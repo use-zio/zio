@@ -135,7 +135,7 @@ TypeScript：
 * 自举替换 reader/evaluator/compiler，不替换宿主运行时；Zio 编译器把 `inline`/`engine/*` 编译为引擎库调用，引擎库落到 host primitive。
 * Bootstrap Rust 与自举 Zio 使用同一协议、同一值矩阵；验收用同一程序跑 AST／元循环／显式 VM／编译产物。
 * `:phase :build` 在编译期调用适配器，产物是内容寻址的外语制品 + 引擎需求，随 bundle 携带；`:phase :run` 才需要运行时引擎。
-* 原始源码块使用规格 §7.3 的 fenced string；外语代码不拼入 Zio 源码，绑定按名称传值且只求值一次。
+* 外部源码使用 `#tag[=[...]=]` 读取宏，产出携带 tag/原文/span 的外部源码节点，不经过 Zio 转义或插值；`inline` 只接受该节点，普通字符串需显式转换。语法与错误/工具规则见上层规格 §7.3。
 * 编译目标（browser/WASI）没有的适配器在 build/load 阶段拒绝；不静默降级到解释器。
 
 ## 10. 能力、安全与版本
