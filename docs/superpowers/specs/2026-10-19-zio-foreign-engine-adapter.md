@@ -88,6 +88,38 @@ stats        → live handles、内存、用量
 
 所有权：标量复制，句柄借用；适配器负责 release；engine close 必须释放全部句柄；泄漏可观测（`stats`）。镜像/会话不能保存外语活动状态；保存时拒绝或记录引擎需求并丢弃句柄，恢复时旧句柄一律失效。
 
+### 5.1 共享变量与上下文
+
+可以共享，但只有显式模式：
+
+1. **引擎实例上下文（默认）**：同一个 engine instance 的 globals/module context 在多次 `eval`/`call` 之间保留。这是外语自己的上下文，不是 Zio 词法环境。
+2. **调用绑定**：`:bindings` 在调用时求值一次，按名称复制进外语调用帧；外语侧修改不回写 Zio。
+3. **命名空间句柄**：适配器可暴露 context/namespace handle，通过 `get`/`set`/`call` 显式读写；Zio 变量与外语变量不自动同名绑定。
+4. **回调**：Zio 闭包注册为回调时可读取其捕获的 Zio 变量；生命周期绑定 engine/session，release 后拒绝；跨线程回调必须回到 owner 线程或显式 poll 点。
+5. **共享 cell/context broker（可选库）**：host-owned、typed、显式 get/set；跨引擎通过 Zio broker 复制或引用，不伪装成普通变量。
+
+不能共享：
+
+* 外语代码隐式读取 Zio 词法/全局环境；必须传参、绑定或回调。
+* 跨引擎/跨进程的对象 identity、指针或活内存；sidecar 只能序列化或经 broker。
+* 把 Zio `set!` 与外语变量隐式绑成同一 cell；需要时使用显式 shared cell，并声明所有权与同步。
+* 镜像/会话保存活动外语上下文；保存时拒绝或记录引擎需求并丢弃句柄。
+* `:phase :build` 访问调用者运行时局部变量；只接受显式构建输入。
+
+并发：`Value` 是 `!Send`，Zio 侧同一时刻只有一个 owner 线程；外语线程回调必须 marshal 回 owner，或在显式 poll 点执行。引擎上下文由单一调用序列化访问，不提供并发共享可变状态。
+
+生命周期：活句柄是 root；engine close 释放全部句柄并使回调失效；session close 释放 engine；恢复后旧句柄一律拒绝。
+
+```lisp
+(def eng (engine/open js/engine {:profile :quickjs}))
+(engine/eval eng "globalThis.counter = 0")
+(engine/eval eng "counter += 1")
+(engine/eval eng "counter")          ;; 1，同一引擎上下文
+
+(def x 42)
+(engine/eval eng #js[[x => x]] {:bindings {:x x}})  ;; 显式复制
+```
+
 ## 6. 传输 profile
 
 | Profile | 适用 | 要求 |
