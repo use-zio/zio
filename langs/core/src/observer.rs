@@ -21,7 +21,7 @@
 //! wants a trace installs an [`Observer`]; nothing here knows one exists.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::span::Span;
@@ -125,6 +125,10 @@ pub struct Observation {
     /// hot-path check costs one branch and no allocation or lock when
     /// absent.
     deadline: Option<(Instant, Duration)>,
+    /// Cooperative cancellation. A host that owns the `Arc` sets it from
+    /// another thread; the fuel checkpoint refuses further work. `None`
+    /// = no cancellation requested, so the hot path pays one branch.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Clone for Observation {
@@ -138,6 +142,7 @@ impl Clone for Observation {
             fuel: Arc::clone(&self.fuel),
             fuel_ceiling: Arc::clone(&self.fuel_ceiling),
             deadline: self.deadline,
+            cancel: self.cancel.clone(),
         }
     }
 }
@@ -209,6 +214,12 @@ impl Observation {
         self.deadline = Some((Instant::now(), duration));
     }
 
+    /// Arm cooperative cancellation. A concurrent host sets the token;
+    /// the next fuel checkpoint refuses work (contract §9).
+    pub(crate) fn set_cancel_token(&mut self, token: Arc<AtomicBool>) {
+        self.cancel = Some(token);
+    }
+
     /// Steps spent so far.
     pub fn fuel_spent(&self) -> u64 {
         self.fuel.load(Ordering::Relaxed)
@@ -228,7 +239,14 @@ impl Observation {
     /// the charge is refused — ceiling spent or deadline expired — and
     /// the caller must stop.
     pub fn spend_fuel_by(&self, units: u64) -> bool {
-        // Deadline first: fuel may be unbounded, but a deadline is a
+        // Cancellation first: it is a request to stop now, not a budget
+        // that the program may outlast. One relaxed load when armed.
+        if let Some(token) = &self.cancel {
+            if token.load(Ordering::Relaxed) {
+                return false;
+            }
+        }
+        // Deadline next: fuel may be unbounded, but a deadline is a
         // promise the fuel ceiling has no opinion on. Absent: one Copy
         // branch, nothing allocated, nothing locked.
         if let Some((start, duration)) = self.deadline {

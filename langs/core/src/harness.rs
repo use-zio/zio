@@ -6,9 +6,10 @@
 //! lands the real `eval` — output capture through [`BudgetedIoHost`],
 //! capability gates through [`CapabilityEnforcingIoHost`], and the
 //! fuel + wall-clock budgets — plus `run_image` (contract §14) and the
-//! typed `CapabilityDenied`/`TimedOut` errors. Process-group kill
-//! isolation on non-cancellable calls and observer `events[]` wiring
-//! remain for Slice 3.
+//! typed `CapabilityDenied`/`TimedOut` errors. Slice 3a wires the cancel
+//! token into the evaluator's fuel checkpoint, so a concurrent caller can
+//! stop a running eval; process-group kill isolation on non-cancellable
+//! calls and observer `events[]` wiring remain.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -175,8 +176,8 @@ impl Session {
         self.poisoned
     }
     /// The flag a concurrent caller can set to cancel the in-flight run.
-    /// The evaluator's fuel checkpoints poll this in a later slice; the
-    /// run boundary checks it now (contract §9).
+    /// The evaluator's fuel checkpoint polls it, so the run stops at the
+    /// next evaluated node instead of at the next boundary (contract §9).
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
         self.cancel_flag.clone()
     }
@@ -212,9 +213,11 @@ impl Session {
     /// fuel checkpoint — a non-terminating program is interrupted while
     /// it runs instead of after `eval_source` returns, and the run
     /// boundary converts the abort into the typed `TimedOut` error
-    /// (contract §8). Both clocks ignore context bootstrap. A native
-    /// call that never re-enters the evaluator cannot be preempted;
-    /// process-group isolation for those is a Slice 3 item.
+    /// (contract §8). A concurrent `cancel` is polled at the same
+    /// checkpoint and surfaces as typed `Cancelled` (contract §9). Both
+    /// clocks ignore context bootstrap. A native call that never
+    /// re-enters the evaluator cannot be preempted; process-group
+    /// isolation for those is a later slice.
     pub fn eval(&self, name: &str, source: &str) -> RunResult {
         let run_id = RunId::new();
         // Consume a pending cancel at the boundary: a run that has not
@@ -242,6 +245,10 @@ impl Session {
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
+        // A cancel request that arrives after the run starts is honoured
+        // at the next fuel checkpoint; the boundary check below turns
+        // that abort into the typed `Cancelled` result.
+        ctx.observation.set_cancel_token(self.cancel_token());
         // The wall-clock clock starts at the run, not at setup: the
         // context bootstrap above runs trusted builtin code only, and a
         // budget that is eaten by setup would flake on slow machines.
@@ -325,7 +332,7 @@ impl Session {
         let inner: Arc<dyn IoHost> = Arc::new(BufferIoHost::new());
         let gated = CapabilityEnforcingIoHost::new(inner, self.capabilities.clone());
         let io: Arc<dyn IoHost> = Arc::new(gated);
-        let ctx = match crate::bootstrap::language_context_with_io(
+        let mut ctx = match crate::bootstrap::language_context_with_io(
             crate::bootstrap::ModuleRoots::empty(),
             io,
         ) {
@@ -335,6 +342,7 @@ impl Session {
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
+        ctx.observation.set_cancel_token(self.cancel_token());
 
         let roots = match crate::image::restore::restore_image(
             &ctx,
@@ -363,6 +371,9 @@ impl Session {
         let result =
             crate::bootstrap::eval_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
         let fuel_spent = ctx.steps_spent();
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return RunResult::err(run_id, EvalError::cancelled(fuel_spent));
+        }
         match result {
             Ok(value) => RunResult {
                 value: Some(value),

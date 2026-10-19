@@ -119,7 +119,7 @@ fn capability_set_immutable() {
 
 // ---- Slice 2: real EvalRuntime, output capture, budgets, image restore ----
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zio_core::harness::Budgets;
 
 #[test]
@@ -211,6 +211,50 @@ fn max_duration_triggers_timed_out() {
     assert!(
         ok.error.is_none(),
         "session must keep running: {:?}",
+        ok.error
+    );
+    assert_eq!(ok.value, Some(Value::Integer(1)));
+}
+
+#[test]
+fn cancel_interrupts_a_running_eval() {
+    // Contract §9: a cancel request must stop work that is already
+    // running, at the evaluator's next fuel checkpoint — not only at the
+    // next run boundary. The program is an unbounded tail-recursive loop,
+    // so without the checkpoint poll it would outlive the test.
+    let s = session();
+    let token = s.cancel_token();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        token.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    let started = Instant::now();
+    let result = s.eval(
+        "cancel-mid-run",
+        "(defn loop-forever () (loop-forever)) (loop-forever)",
+    );
+    canceller.join().expect("canceller thread");
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancel must stop a running eval promptly, took {elapsed:?}"
+    );
+    match &result.error {
+        Some(EvalError::Cancelled { .. }) => {}
+        other => panic!("expected Cancelled for an in-flight run, got {:?}", other),
+    }
+    assert!(result.value.is_none());
+    assert!(
+        !s.is_poisoned(),
+        "cancel is a request, not a session killer"
+    );
+
+    let ok = s.eval("after-mid-run-cancel", "1");
+    assert!(
+        ok.error.is_none(),
+        "session must keep running after mid-run cancel: {:?}",
         ok.error
     );
     assert_eq!(ok.value, Some(Value::Integer(1)));
