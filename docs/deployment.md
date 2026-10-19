@@ -1,6 +1,6 @@
 # 部署与环境契约
 
-本文记录已落地的部署现状：一个 Dokploy Compose 栈、一个 `site` 服务
+本文记录部署契约：每个环境一个 Dokploy Compose 栈、一个 `site` 服务
 （`Dockerfile`：bun 构建 Astro 静态站点 → nginx 托管）。
 Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库，
 其运行与部署不在此栈内。
@@ -29,11 +29,11 @@ docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up
 
 Dokploy 侧走内部网络按域名路由。
 
-## 生产首次切换
+## 部署与域名绑定
 
-1. 在 Dokploy 项目创建/更新栈 `zio`，指向仓库 `docker-compose.dokploy.yml`。
-2. **手动改域名上游**：`zio.lszio.space` 的 domain upstream 从服务 `zio` 切到 `site`（compose 文件头部有注释提醒）。
-3. 部署后验证：`curl -fsS -o /dev/null -w '%{http_code}\n' https://zio.lszio.space/` 返回 `200`；`curl -fsS https://zio.lszio.space/examples/manifest.tsv` 返回示例清单。
+1. Dokploy 的 `zio` / `zio-dev` 栈分别指向 `main` / `dev` 的 `docker-compose.dokploy.yml`。
+2. 两个域名的上游都必须为服务 `site`、端口 `80`。2026-10-17 已完成旧服务名 `zio` → `site` 的绑定迁移；旧绑定会让 Dokploy 在构建前报 `service "zio" does not exist in the compose`，即使旧容器仍在运行。
+3. 部署后验证：`curl -fsS -o /dev/null -w '%{http_code}\n' https://zio.lszio.space/` 返回 `200`；`curl -fsS https://zio.lszio.space/examples/manifest.tsv` 返回示例清单。开发域名同样验证，并在浏览器运行 REPL；CI 通过或部署入队不代表线上已更新。
 
 ## 静态资源与 WASM
 
@@ -51,6 +51,15 @@ Dokploy 侧走内部网络按域名路由。
 镜像/commit；Dokploy 栈本身的配置（域名上游、预览用 secrets/vars）按下列
 运维清单维护。
 
+### 公网入口排障
+
+公网入口经过 `aliyun` 上的 FRPS，转发至 `labray` 的 Traefik，再按域名进入 `site`。公网边缘主机不是应用部署主机；不要因边缘 Docker 中没有容器就重新初始化部署。
+
+- FRP：`web` / `websecure` / `dokploy` 必须由实际部署主机注册，不能由 Mac 等客户端的同名代理抢占后转发到空的本机端口。部署主机启动时网络可能尚未就绪，客户端必须能重试初次连接失败。
+- Traefik：`/etc/traefik/traefik.yml` 是静态配置；`http.middlewares` / `http.routers` 等属于动态配置目录。写错位置会使入口容器持续重启；修复前备份配置，保留已有路由、认证中间件与 ACME 证书存储。
+- 应用：入口恢复后再核对域名上游与部署日志。Zio 是无状态站点，无需清理数据卷、重建 Swarm 或重启其他应用。
+
+
 ## CI 与预览
 
 - `.github/workflows/ci.yml`：push 覆盖 `main` 与 `dev`；jobs 为 `build and test`
@@ -60,5 +69,5 @@ Dokploy 侧走内部网络按域名路由。
 ## 手动运维清单（未自动化）
 
 - [ ] GitHub 分支保护：`main`/`dev` 设必需检查——需在 GitHub 仓库设置手动配置。
-- [ ] Dokploy 域名上游切换：`zio` 与 `zio-dev` 两个栈都从服务 `zio` 切到 `site`。
+- [x] Dokploy 域名上游：`zio` 与 `zio-dev` 两个栈均绑定 `site:80`（2026-10-17）。
 - [ ] 预览所需 `DOKPLOY_*` secrets/vars 与 `PREVIEW_ZONE` 在 GitHub 仓库配置。
