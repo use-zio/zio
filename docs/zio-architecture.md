@@ -140,11 +140,16 @@ WASM 与 WASI 已有不同运行时及导出入口，权限、资源闭包和实
 解释型和编译型外部语言都通过引擎库接入；Zio 核心不吸收各外语语义。
 `inline` 是外语源码入口，不是所有引擎必须提供 `eval`：执行、编译模块或
 生成制品由引擎合同决定，值转换、错误、资源生命周期与授权必须显式。
-这些通用 API 是规划，不在本轮宣称实现。
+通用适配器合同见[外部语言引擎适配](superpowers/specs/2026-10-19-zio-foreign-engine-adapter.md)：
+一个引擎库 + 一个协议，语言差异下沉到适配器，bootstrap Rust 与自举 Zio
+共用同一值矩阵和调用路径。这些通用 API 是规划，不在本轮宣称实现。
 
 原生 CLI 已装配 QuickJS，以显式 `js/*` 操作访问独立引擎；浏览器 bridge
 通过页面对象解析 `js/…` 点号名称，仍限解释执行。两者不是同一个 JS 宿主，
 也不意味着已实现跨执行面一致性或通用 `inline`；Rust 引擎仍为规划。
+JS 不绑定 QuickJS：QuickJS、browser、Node 是同一 JS 适配器的 profile，
+TypeScript 经固定转译器后交给选定 profile；三者共享 ECMAScript 值子集，
+DOM、Node 内建模块与 npm 按 profile 声明，不跨 profile 假装兼容。
 
 ## 4 规划性能目标
 
@@ -183,4 +188,5 @@ release build 与 machine metadata。
 | [glossary.md](glossary.md) | 术语参考 |
 | [superpowers/plans/2026-10-07-language-first-layout.md](superpowers/plans/2026-10-07-language-first-layout.md) | 当前目录切换合同；旧 T/C/I/H/G 与 W 计划保留历史证据 |
 | [语言与工具链规格](superpowers/specs/2026-10-11-zio-language-toolchain-design.md) | 当前语义独立、元循环/自举、镜像与发行目标 |
+| [外部语言引擎适配](superpowers/specs/2026-10-19-zio-foreign-engine-adapter.md) | 通用引擎库、适配器协议、JS profile/TypeScript、Python/Go sidecar 边界 |
 | [主计划](superpowers/plans/2026-10-11-zio-language-toolchain.md) | 当前工作包、依赖与验收顺序 |
