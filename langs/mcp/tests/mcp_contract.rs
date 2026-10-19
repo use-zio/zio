@@ -37,9 +37,20 @@ impl ServerProcess {
 
     /// Send one request line, read exactly one response line.
     fn call(&mut self, method: &str, params: Value) -> Value {
-        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        self.send(1, method, params);
+        self.response(method)
+    }
+
+    /// Send a request without waiting; used to keep a cancel request in
+    /// flight while an eval is running.
+    fn send(&mut self, id: u64, method: &str, params: Value) {
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         writeln!(self.stdin, "{request}").expect("write request");
         self.stdin.flush().expect("flush request");
+    }
+
+    /// Read one response line.
+    fn response(&mut self, method: &str) -> Value {
         let mut line = String::new();
         self.stdout
             .read_line(&mut line)
@@ -155,4 +166,60 @@ fn close_session_releases() {
         "message: {}",
         again["error"]["message"]
     );
+}
+
+#[test]
+fn cancel_stops_a_running_eval_over_the_wire() {
+    use std::time::{Duration, Instant};
+
+    let mut server = ServerProcess::start();
+    let created = server.call("create_session", json!({}));
+    let session_id = created["result"]["session_id"]
+        .as_u64()
+        .expect("create_session returns session_id");
+
+    // Unbounded tail-recursive loop: it cannot finish on its own, so the
+    // only way this test ends is the cancel request being serviced while
+    // the eval is running.
+    server.send(
+        10,
+        "eval",
+        json!({
+            "session_id": session_id,
+            "name": "burn",
+            "source": "(defn loop-forever () (loop-forever)) (loop-forever)",
+        }),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    server.send(11, "cancel", json!({ "session_id": session_id }));
+
+    let mut eval_response = None;
+    let mut cancel_response = None;
+    while eval_response.is_none() || cancel_response.is_none() {
+        let response = server.response("cancel-round-trip");
+        match response["id"].as_u64() {
+            Some(10) => eval_response = Some(response),
+            Some(11) => cancel_response = Some(response),
+            other => panic!("unexpected response id: {other:?}"),
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cancel must stop the run promptly, took {:?}",
+        started.elapsed()
+    );
+
+    let eval_response = eval_response.unwrap();
+    assert!(eval_response.get("error").is_none(), "result envelope");
+    assert_eq!(eval_response["result"]["error"]["kind"], "Cancelled");
+    assert!(cancel_response.unwrap()["result"]["ok"].as_bool().unwrap());
+
+    // The session is not poisoned; the next run still works.
+    let ok = server.call(
+        "eval",
+        json!({ "session_id": session_id, "name": "after", "source": "1" }),
+    );
+    assert_eq!(ok["result"]["value"]["kind"], "integer");
+    assert_eq!(ok["result"]["value"]["value"], "1");
 }

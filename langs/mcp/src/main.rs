@@ -7,13 +7,15 @@
 //! result envelope `output[]`, so no harness output leaks to real stdout
 //! (contract §7/§13).
 //!
-//! Sessions live server-side, keyed by the harness-generated `SessionId`,
-//! and survive transport reconnects (contract §2). Remote restart is
-//! explicitly out of scope for this slice (contract §13; ZIO-012).
+//! Sessions live server-side, keyed by the harness-generated `SessionId`;
+//! a reconnect within the same server process reuses the id. Remote
+//! restart is explicitly out of scope for this slice (contract §13;
+//! ZIO-012).
 //!
-//! Slice 1 caveats:
+//! Caveats:
 //! - line-delimited JSON, not Content-Length framing;
-//! - synchronous, one request at a time (no async I/O);
+//! - `eval`/`run` execute on a worker thread so `cancel` can be serviced
+//!   while a run is in flight; other methods answer inline;
 //! - `ValueRef`: integers as decimal strings (bigint precision, contract
 //!   §6 row 6); every other value is a to-string fallback;
 //! - `CapabilitySet` in zio-core has no union constructor yet, so
@@ -22,8 +24,10 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufWriter, Write};
-use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -34,7 +38,8 @@ use zio_core::harness::Budgets;
 use zio_core::span::Span;
 use zio_core::value::Value;
 use zio_core::{
-    Capability, CapabilitySet, Diagnostic, ObserverEvent, RunResult, Session, SessionDefaults,
+    Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunResult, Session,
+    SessionDefaults,
 };
 
 // JSON-RPC 2.0 standard codes.
@@ -42,6 +47,8 @@ const CODE_PARSE_ERROR: i64 = -32700;
 const CODE_INVALID_REQUEST: i64 = -32600;
 const CODE_METHOD_NOT_FOUND: i64 = -32601;
 const CODE_INVALID_PARAMS: i64 = -32602;
+/// Server-level error for a session worker that has stopped.
+const CODE_INTERNAL_ERROR: i64 = -32603;
 /// Server-level error for a session the server does not know. Harness
 /// errors travel inside result envelopes; the typed harness-error codes
 /// (-32001 CapabilityDenied, -32002 Cancelled, -32003 TimedOut, -32004
@@ -49,20 +56,62 @@ const CODE_INVALID_PARAMS: i64 = -32602;
 /// request level instead.
 const CODE_SESSION_NOT_FOUND: i64 = -32000;
 
+/// One command for a session's dedicated thread. `Session` and every
+/// `Value` it holds are `!Send` (ADR-014), so the session is created and
+/// kept on its own thread; only plain data crosses the channel.
+enum Command {
+    Compile {
+        name: String,
+        source: String,
+        request_id: Json,
+        out: Sender<Json>,
+    },
+    Eval {
+        name: String,
+        source: String,
+        request_id: Json,
+        out: Sender<Json>,
+    },
+    Run {
+        image_path: std::path::PathBuf,
+        request_id: Json,
+        out: Sender<Json>,
+    },
+    Close,
+}
+
+/// A registered session: the queue into its worker and the cancel token
+/// the request loop can set without touching the (non-`Send`) session.
+#[derive(Clone)]
+struct SessionHandle {
+    commands: Sender<Command>,
+    cancel: Arc<AtomicBool>,
+}
+
 /// Server state (contract §2/§13): sessions keyed by harness-generated
-/// `SessionId`. Wrapped in `Arc<Mutex<…>>` so a later async slice can
-/// move session calls to worker threads; Slice 1 is single-threaded and
-/// the mutex is uncontended.
+/// `SessionId`. Each session owns a thread, so `cancel` is serviced while
+/// an eval is in flight without moving the `!Send` runtime.
 #[derive(Default)]
 struct Server {
-    sessions: Mutex<HashMap<u64, Arc<Mutex<Session>>>>,
+    sessions: Mutex<HashMap<u64, SessionHandle>>,
 }
 
 fn main() {
+    // Responses are written by one thread; workers may finish out of
+    // order, and JSON-RPC ids let the client match them.
+    let (tx, rx) = mpsc::channel::<Json>();
+    thread::spawn(move || {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
+        for response in rx {
+            if writeln!(out, "{response}").is_err() || out.flush().is_err() {
+                return; // Client went away; stop writing to its pipe.
+            }
+        }
+    });
+
     let server = Server::default();
     let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
             break; // EOF or fatal stdin error: nothing left to serve.
@@ -71,35 +120,98 @@ fn main() {
         if line.is_empty() {
             continue;
         }
-        let response = server.handle(line);
-        if writeln!(out, "{response}").is_err() || out.flush().is_err() {
-            break; // Client went away; stop writing to its pipe.
+        server.handle(line, &tx);
+    }
+    // stdin is closed: no more requests can arrive. Returning exits the
+    // process, and any in-flight session threads go with it.
+}
+
+/// The dedicated thread for one session. It owns the `Session` for its
+/// whole life, so no `Value` ever crosses a thread boundary.
+fn session_worker(
+    capabilities: CapabilitySet,
+    defaults: SessionDefaults,
+    ready: Sender<(u64, Arc<AtomicBool>)>,
+    commands: mpsc::Receiver<Command>,
+) {
+    let session = Session::new(capabilities, defaults);
+    let session_id = session.id.0;
+    if ready.send((session_id, session.cancel_token())).is_err() {
+        return;
+    }
+    while let Ok(command) = commands.recv() {
+        match command {
+            Command::Compile {
+                name,
+                source,
+                request_id,
+                out,
+            } => {
+                let result = session.compile(&name, &source);
+                let _ = out.send(result_response(request_id, compile_envelope(&result)));
+            }
+            Command::Eval {
+                name,
+                source,
+                request_id,
+                out,
+            } => {
+                let result = session.eval(&name, &source);
+                let _ = out.send(result_response(request_id, run_envelope(&result)));
+            }
+            Command::Run {
+                image_path,
+                request_id,
+                out,
+            } => {
+                let result = session.run_image(&image_path);
+                let _ = out.send(result_response(request_id, run_envelope(&result)));
+            }
+            Command::Close => {
+                session.close();
+                return;
+            }
         }
     }
 }
 
 impl Server {
     /// Dispatch one JSON-RPC request line to its method; every request
-    /// earns exactly one response line.
-    fn handle(&self, line: &str) -> Json {
+    /// earns exactly one response line. `eval`/`run` hand the response to
+    /// a worker; everything else answers inline.
+    fn handle(&self, line: &str, tx: &Sender<Json>) {
         let request: Json = match serde_json::from_str(line) {
             Ok(value) => value,
-            Err(_) => return error_response(Json::Null, CODE_PARSE_ERROR, "parse error"),
+            Err(_) => {
+                let _ = tx.send(error_response(Json::Null, CODE_PARSE_ERROR, "parse error"));
+                return;
+            }
         };
         let id = request.get("id").cloned().unwrap_or(Json::Null);
         let Some(method) = request.get("method").and_then(Json::as_str) else {
-            return error_response(id, CODE_INVALID_REQUEST, "invalid request");
+            let _ = tx.send(error_response(id, CODE_INVALID_REQUEST, "invalid request"));
+            return;
         };
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-        match method {
+        let response = match method {
             "create_session" => self.create_session(&params, id),
-            "compile" => self.compile(&params, id),
-            "eval" => self.eval(&params, id),
-            "run" => self.run(&params, id),
+            "compile" => {
+                self.compile(&params, id, tx);
+                return;
+            }
+            "eval" => {
+                self.spawn_eval(&params, id, tx);
+                return;
+            }
+            "run" => {
+                self.spawn_run(&params, id, tx);
+                return;
+            }
             "cancel" => self.cancel(&params, id),
             "close_session" => self.close_session(&params, id),
             _ => error_response(id, CODE_METHOD_NOT_FOUND, "method not found"),
-        }
+        };
+        let _ = tx.send(response);
     }
 
     /// Create a session with the requested capabilities and budgets
@@ -114,85 +226,136 @@ impl Server {
             Ok(budgets) => budgets,
             Err(message) => return error_response(id, CODE_INVALID_PARAMS, message),
         };
-        let session = Session::new(capabilities, SessionDefaults::with_budgets(budgets));
-        let session_id = session.id.0;
+        let session_capabilities = capabilities;
+        let session_defaults = SessionDefaults::with_budgets(budgets);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (commands, command_rx) = mpsc::channel();
+        thread::spawn(move || {
+            session_worker(session_capabilities, session_defaults, ready_tx, command_rx)
+        });
+        let (session_id, cancel) = match ready_rx.recv() {
+            Ok(ready) => ready,
+            Err(_) => {
+                return error_response(
+                    id,
+                    CODE_SESSION_NOT_FOUND,
+                    "session thread failed to start",
+                );
+            }
+        };
         self.sessions
             .lock()
-            .insert(session_id, Arc::new(Mutex::new(session)));
+            .insert(session_id, SessionHandle { commands, cancel });
         result_response(id, json!({ "session_id": session_id }))
     }
 
-    /// Compile source without executing it (contract §5).
-    fn compile(&self, params: &Json, id: Json) -> Json {
-        let session = match self.with_session(params, id.clone()) {
-            Ok(session) => session,
-            Err(response) => return response,
+    /// Compile source without executing it (contract §5), on the
+    /// session's own thread.
+    fn compile(&self, params: &Json, id: Json, out: &Sender<Json>) {
+        let handle = match self.with_session(params, id.clone()) {
+            Ok(handle) => handle,
+            Err(response) => {
+                let _ = out.send(response);
+                return;
+            }
         };
         let Ok((name, source)) = name_and_source(params) else {
-            return error_response(
+            let _ = out.send(error_response(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: name and source are strings",
-            );
+            ));
+            return;
         };
-        let result = session.lock().compile(&name, source);
-        result_response(
-            id,
-            json!({
-                "run_id": result.run_id.0,
-                "module": if result.module.is_some() { json!({ "type": "compiled" }) } else { Json::Null },
-                "exports": result.exports,
-                "dependencies": result.dependencies,
-                "warnings": result.warnings.iter().map(diag_json).collect::<Vec<_>>(),
-                "errors": result.errors.iter().map(diag_json).collect::<Vec<_>>(),
-            }),
-        )
+        let command = Command::Compile {
+            name,
+            source: source.to_string(),
+            request_id: id.clone(),
+            out: out.clone(),
+        };
+        if handle.commands.send(command).is_err() {
+            let _ = out.send(error_response(
+                id,
+                CODE_INTERNAL_ERROR,
+                "session worker stopped",
+            ));
+        }
     }
 
     /// Evaluate source in a fresh context (contract §6). Harness errors
     /// are returned inside the result envelope, not as JSON-RPC errors:
-    /// the response is a success carrying `error` (contract §10).
-    fn eval(&self, params: &Json, id: Json) -> Json {
-        let session = match self.with_session(params, id.clone()) {
-            Ok(session) => session,
-            Err(response) => return response,
+    /// the response is a success carrying `error` (contract §10). The run
+    /// executes on the session's thread so `cancel` can be serviced.
+    fn spawn_eval(&self, params: &Json, id: Json, out: &Sender<Json>) {
+        let handle = match self.with_session(params, id.clone()) {
+            Ok(handle) => handle,
+            Err(response) => {
+                let _ = out.send(response);
+                return;
+            }
         };
         let Ok((name, source)) = name_and_source(params) else {
-            return error_response(
+            let _ = out.send(error_response(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: name and source are strings",
-            );
+            ));
+            return;
         };
-        let result = session.lock().eval(&name, source);
-        result_response(id, run_envelope(&result))
+        let command = Command::Eval {
+            name,
+            source: source.to_string(),
+            request_id: id.clone(),
+            out: out.clone(),
+        };
+        if handle.commands.send(command).is_err() {
+            let _ = out.send(error_response(
+                id,
+                CODE_INTERNAL_ERROR,
+                "session worker stopped",
+            ));
+        }
     }
 
-    /// Run a `.zio-image` (contract §14).
-    fn run(&self, params: &Json, id: Json) -> Json {
-        let session = match self.with_session(params, id.clone()) {
-            Ok(session) => session,
-            Err(response) => return response,
+    /// Run a `.zio-image` (contract §14) on the session's thread.
+    fn spawn_run(&self, params: &Json, id: Json, out: &Sender<Json>) {
+        let handle = match self.with_session(params, id.clone()) {
+            Ok(handle) => handle,
+            Err(response) => {
+                let _ = out.send(response);
+                return;
+            }
         };
         let Some(image_path) = params.get("image_path").and_then(Json::as_str) else {
-            return error_response(
+            let _ = out.send(error_response(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: image_path is a string",
-            );
+            ));
+            return;
         };
-        let result = session.lock().run_image(Path::new(image_path));
-        result_response(id, run_envelope(&result))
+        let command = Command::Run {
+            image_path: std::path::PathBuf::from(image_path),
+            request_id: id.clone(),
+            out: out.clone(),
+        };
+        if handle.commands.send(command).is_err() {
+            let _ = out.send(error_response(
+                id,
+                CODE_INTERNAL_ERROR,
+                "session worker stopped",
+            ));
+        }
     }
 
-    /// Acknowledge a cancel request; the flag is consumed by the next run
-    /// boundary (contract §9).
+    /// Cancel a running eval. The token is set without touching the
+    /// session thread, so the request is honoured while it is busy.
     fn cancel(&self, params: &Json, id: Json) -> Json {
-        let session = match self.with_session(params, id.clone()) {
-            Ok(session) => session,
+        let handle = match self.with_session(params, id.clone()) {
+            Ok(handle) => handle,
             Err(response) => return response,
         };
-        session.lock().cancel();
+        handle.cancel.store(true, Ordering::SeqCst);
         result_response(id, json!({ "ok": true }))
     }
 
@@ -207,19 +370,18 @@ impl Server {
         };
         match self.sessions.lock().remove(&session_id) {
             None => error_response(id, CODE_SESSION_NOT_FOUND, "session not found"),
-            Some(session) => {
-                // The map held the last reference; hand the session to
-                // Session::close for explicit release.
-                if let Ok(mutex) = Arc::try_unwrap(session) {
-                    mutex.into_inner().close();
-                }
+            Some(handle) => {
+                // Ask a running eval to stop, then queue the close behind
+                // it. The worker owns the session and releases it.
+                handle.cancel.store(true, Ordering::SeqCst);
+                let _ = handle.commands.send(Command::Close);
                 result_response(id, json!({ "ok": true }))
             }
         }
     }
 
     /// Look up the session named by `params.session_id`.
-    fn with_session(&self, params: &Json, id: Json) -> Result<Arc<Mutex<Session>>, Json> {
+    fn with_session(&self, params: &Json, id: Json) -> Result<SessionHandle, Json> {
         let Some(session_id) = params.get("session_id").and_then(Json::as_u64) else {
             return Err(error_response(
                 id,
@@ -313,6 +475,18 @@ fn opt_u64(object: &serde_json::Map<String, Json>, key: &str) -> Result<Option<u
 }
 
 // ── Wire serializers ──────────────────────────────────────────────
+
+/// `CompileResult` → the contract §5 envelope.
+fn compile_envelope(result: &CompileResult) -> Json {
+    json!({
+        "run_id": result.run_id.0,
+        "module": if result.module.is_some() { json!({ "type": "compiled" }) } else { Json::Null },
+        "exports": result.exports,
+        "dependencies": result.dependencies,
+        "warnings": result.warnings.iter().map(diag_json).collect::<Vec<_>>(),
+        "errors": result.errors.iter().map(diag_json).collect::<Vec<_>>(),
+    })
+}
 
 /// `RunResult` → the contract §6 envelope. Harness errors ride inside
 /// the envelope (`error`), so a failed run is still a successful
