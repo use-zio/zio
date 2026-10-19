@@ -85,10 +85,7 @@ fn signal(args: &[Sexp], env: &Arc<Env>, engine: &dyn EvalEngine) -> Result<Tail
     let name = match &name_val {
         Value::Symbol(s) => s.clone(),
         other => {
-            return Err(EvalError::type_error(
-                "symbol",
-                other.value_type().to_string(),
-            ));
+            return Err(EvalError::type_error("symbol", other.value_type()));
         }
     };
     let mut payload = Vector::new();
@@ -219,11 +216,11 @@ pub fn do_restart_case(
     match engine.eval_expr(body, env, tail) {
         Ok(r) => {
             engine.pop_restart_frame();
-            return Ok(r);
+            Ok(r)
         }
         Err(EvalError::RestartRequested { name, args, span }) => {
             engine.pop_restart_frame();
-            match frames.iter().find(|f| f.name == &*name) {
+            match frames.iter().find(|f| f.name == *name) {
                 Some(clause) => {
                     if clause.params.len() != args.len() {
                         return Err(EvalError::custom(format!(
@@ -263,10 +260,7 @@ pub fn do_invoke_restart(
     let name = match &name_val {
         Value::Symbol(s) => s.clone(),
         other => {
-            return Err(EvalError::type_error(
-                "symbol",
-                other.value_type().to_string(),
-            ));
+            return Err(EvalError::type_error("symbol", other.value_type()));
         }
     };
     let mut vals = Vector::new();
@@ -292,10 +286,7 @@ pub fn do_find_restart(
     let name = match &name_val {
         Value::Symbol(s) => s.clone(),
         other => {
-            return Err(EvalError::type_error(
-                "symbol",
-                other.value_type().to_string(),
-            ));
+            return Err(EvalError::type_error("symbol", other.value_type()));
         }
     };
     Ok(TailResult::Value(engine.find_restart(&name)?))
@@ -319,10 +310,10 @@ pub fn do_unwind_protect(
     let body_result = engine.eval_expr(&args[0], env, tail);
     let mut cleanup_err: Option<EvalError> = None;
     for cleanup in &args[1..] {
-        if let Err(e) = engine.eval_expr(cleanup, env, false) {
-            if cleanup_err.is_none() {
-                cleanup_err = Some(e);
-            }
+        if let Err(e) = engine.eval_expr(cleanup, env, false)
+            && cleanup_err.is_none()
+        {
+            cleanup_err = Some(e);
         }
     }
     match (body_result, cleanup_err) {
