@@ -21,7 +21,7 @@ first-stage portable compiler self-hosting. Runtime images (M00–M02),
 independent native/browser/WASI application export (A00–A02) and the native JS
 engine (J00) are no longer mere targets — each is a verified work package with a
 dated acceptance record in the work-package table below. Still separate targets:
-J01 execution-parity, the Rust engine and `inline`/raw blocks (R00/E00), and the
+J01 execution-parity, the generic engine adapter, Rust/JS-profile/Python/Go adapters and `inline`/tagged source blocks (R00/E00, ZIO-027/028/029), and the
 complete one-install distribution (D00/D01).
 
 Status meanings:
@@ -158,7 +158,7 @@ commands were exercised on 2026-10-16.
 | J00 native QuickJS engine | Historically accepted (rquickjs 0.11 / QuickJS, MIT) | 2026-10-13 | [`contribs/native/js`](../contribs/native/js) (`zio-js`; identity-checked handles, BigInt, limits, no host authority); [`js_contract.rs`](../contribs/native/js/tests/js_contract.rs) (11) + [`interop_contract.rs`](../contribs/native/js/tests/interop_contract.rs) (5); [`examples/interop/js.zio`](../examples/interop/js.zio) | `cargo run -p zio-cli -- examples/interop/js.zio`; `cargo test -p zio-js` |
 | J01 JS cross-execution parity | Not implemented | — | plan J01 checklists unstarted (compiled-parity, browser DOM/Worker isolation) | none yet; continuation → ZIO-015 |
 | R00 Rust engine + stable ABI | Not implemented | — | plan R00 checklists unstarted (versioned C ABI, offline engine pack) | none yet; continuation → ZIO-021 |
-| E00 inline / raw blocks / tooling | Not implemented | — | plan E00 checklists unstarted (inline macro, `#"TAG` raw strings, injections, LSP) | none yet; continuation → ZIO-021 |
+| E00 inline / tagged source blocks / tooling | Not implemented | — | plan E00 checklists unstarted (inline macro, `#tag[=[...]=]` reader macro, injections, LSP) | none yet; continuation → ZIO-021 |
 | D00 complete default distribution | Partially implemented; complete acceptance pending | — | `tools/install.sh` and release workflow assemble native development resources; browser assets remain separate, optional Rust pack absent | `ZIO_PROFILE=debug bash tools/install.sh /tmp/zio-install`; clean-install/full-resource checks → ZIO-016 |
 | D01 all-target release acceptance | Acceptance outstanding | — | Existing release CI is not a completed all-target/offline acceptance table | `bash tools/smoke-toolchain-artifacts.sh` covers native only; full matrix → ZIO-017 |
 

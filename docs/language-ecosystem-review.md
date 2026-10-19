@@ -27,7 +27,7 @@ Zio 已经有语言生态的骨架：Rust 引导、Zio reader/evaluator/compiler
 | 执行器 | [AST evaluator](../langs/core/src/eval.rs)、[元循环入口](../langs/core/src/interpreter.rs)、[字节码 VM](../langs/core/src/bytecode.rs) | 切到 VM 自动获得线程安全、GC 或并行能力 |
 | 镜像 | [save/restore/wire](../langs/core/src/image/mod.rs)、[镜像合同](../langs/core/tests/image_contract.rs)；M00–M02 有历史验收记录 | 任意宿主资源、活动调用栈、JS heap 都能序列化；恢复等于恢复权限 |
 | 应用制品 | [共享 bundle](../langs/core/src/bundle.rs)、[CLI builder](../langs/cli/src/bundle.rs)、[制品合同](../langs/cli/tests/bundle_contract.rs)；A00–A02 有历史证据 | native 是机器码 AOT；浏览器包已离线自包含；WASI 构建不需要开发工具 |
-| 互操作 | [原生 QuickJS](../contribs/native/js/src/lib.rs)、[JS 库](../libs/interop/js.zio)、浏览器 bridge；J00 有验收记录 | 原生/浏览器 × AST/compiled 四组合一致；Rust engine、inline、raw block 已完成 |
+| 互操作 | [原生 QuickJS](../contribs/native/js/src/lib.rs)、[JS 库](../libs/interop/js.zio)、浏览器 bridge；J00 有验收记录 | 原生/浏览器 × AST/compiled 四组合一致；Rust/Python/Go 适配器、inline、`#tag` 外部源码块已完成 |
 | 开发工具 | [formatter](../langs/core/src/fmt.rs)、[LSP](../contribs/language-server/src/main.rs)、[静态分析](../contribs/language-server/src/analysis.rs)、[Tree-sitter](../contribs/tree-sitter-zio/grammar.js)、编辑器插件 | LSP 已复用编译器全部名称/宏解析；已有 debugger、profiler 和项目系统 |
 | 库与发行 | `libs/std`、Rill、Numa、Loom、learning；[安装器](../tools/install.sh)、[发布流水线](../.github/workflows/release.yml) | 库已独立版本化、包管理器已交付、所有平台均已运行验收、完整开发发行已完成 |
 
@@ -61,7 +61,7 @@ Zio 已经有语言生态的骨架：Rust 引导、Zio reader/evaluator/compiler
 
 现有过程宏接收 datum；`syntax-rules` 只覆盖部分卫生行为，自由标识符仍在调用点按名解析。AST 遇调用时展开，编译入口在编译阶段展开，依赖运行时局部捕获的宏不能直接搬到编译期。这些是语言设计边界。
 
-建议：保留 datum 宏作为显式高级入口；逐步建立有词法绑定身份和来源链的 syntax object，定义 definition-site/use-site、展开阶段导入、编译缓存输入、宏执行能力。编辑器不因打开文件就执行任意宏。先做跨模块宏的最小闭环，再讨论更复杂 reader 扩展与外语 raw block。
+建议：保留 datum 宏作为显式高级入口；逐步建立有词法绑定身份和来源链的 syntax object，定义 definition-site/use-site、展开阶段导入、编译缓存输入、宏执行能力。编辑器不因打开文件就执行任意宏。先做跨模块宏的最小闭环，再讨论更复杂 reader 扩展与外语 tagged source block。
 
 README 的“没有特殊形式不可用宏替代”比[哲学文档](zio-philosophy.md)当前论述更强；后者已经正确说明宏依赖最小求值、绑定和控制原语，应统一措辞。
 

@@ -149,7 +149,8 @@ Zio 字符串转义；普通字符串不能隐式当源码。变量/上下文共
 
 原生 CLI 已装配 QuickJS，以显式 `js/*` 操作访问独立引擎；浏览器 bridge
 通过页面对象解析 `js/…` 点号名称，仍限解释执行。两者不是同一个 JS 宿主，
-也不意味着已实现跨执行面一致性或通用 `inline`；Rust 引擎仍为规划。
+也不意味着已实现跨执行面一致性或通用 `inline`；Node/TypeScript、Python/Go
+与 Rust 适配器仍为规划。
 JS 不绑定 QuickJS：QuickJS、browser、Node 是同一 JS 适配器的 profile，
 TypeScript 经固定转译器后交给选定 profile；三者共享 ECMAScript 值子集，
 DOM、Node 内建模块与 npm 按 profile 声明，不跨 profile 假装兼容。

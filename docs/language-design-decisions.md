@@ -77,7 +77,7 @@ mindmap
 | D11 | future 同步，channel 可阻塞；Value !Send；ADR-014 线程 VM/CSP 方向已采纳 | 共享堆线程需锁与 GC 协议；隔离 VM 易分权但要消息编码；协作调度适合 I/O 但仍不等于并行 | **细化隔离 VM + 可传递消息子集**，先定义任务/取消/超时/背压；原生线程后端须证明类型安全，browser Worker/WASI 逐项声明。禁止任意闭包/JS handle 直接跨 VM；需 ADR 补充采纳 |
 | D12 | AST、元循环、显式 VM 共存，默认源码仍 AST | 立刻 VM 默认减少路径但风险大；永久独立语义维护成本高；按覆盖门槛渐进切换可回滚 | **一份语言合同，多实现共测**；AST 留作引导/参考，VM 达到语义/工具/目标门槛后再决定默认。自举固定点与真实程序验收分开；JIT/AOT 由 profiling 驱动 |
 | D13 | `.zioc`、image、bundle 各有合同；WASI 逐应用编译 | 锁 runtime 版本最简单；兼容读取器增加维护；全平台统一镜像需限制 portable 子集 | **语言/stdlib/bytecode/image/ABI 独立版本协商**；首版允许精确 runtime 匹配并明确拒绝。保存静止状态，动态能力必须保留或显式封闭；用户不依赖 Rust 的 WASI 模板/载荷方案须单独完成 |
-| D14 | native JS 与 browser bridge 分离；Rust engine/inline 规划 | 每引擎自定义接口快但碎片化；过早通用接口会阻碍实际集成；先共同最小合同可演进 | **先完成原生/浏览器共用 JS 绑定合同，再扩 Rust 与 inline**；声明目标、值转换、identity、回调、Promise、异常、预算和授权。未知 capability 明确拒绝；Rust ABI 不传不稳定 Rust 布局 |
+| D14 | native JS（QuickJS）与 browser bridge 分离；Rust/Python/Go、Node/TS 规划 | 每引擎自定义接口快但碎片化；过早通用接口会阻碍实际集成；先共同最小合同可演进 | **统一为一套引擎适配协议**（2026-10-19 采纳）：Zio 引擎库 + 版本化 host 协议；JS 是语言适配器，QuickJS/browser/Node 是 profile，TS 经固定转译；Rust 走版本化 C ABI，Python/Go 默认 sidecar。声明目标、值转换、identity、回调、Promise、异常、预算和授权；不暴露 Zio 词法环境；Rust ABI 不传不稳定布局 |
 | D15 | require 加载模块，未构成包管理 | 单一 registry 体验统一但初始运维重；path/git 可先离线闭环；依赖冲突自动多版本会影响模块身份 | **先 path/git + 锁文件 + 摘要 + 离线缓存**，初版冲突显式拒绝。manifest 文件格式待 RFC；定义包/模块身份、目标条件依赖、语言约束和 macro deps；干净环境可复现构建后再上 registry |
 | D16 | LSP/formatter/grammar 已有；分析规则多处维护 | LSP 执行用户宏语义强但有副作用；仅语法分析安全但不完整；共享无副作用分析 + 受控显式展开较平衡 | **统一符号/模块/来源/诊断合同**；不要求 parser 实现完全相同。项目 check、LSP、compiler 对同源同配置给相符解析；断点须回到原源码，宏来源链保留；文件打开不运行用户代码 |
 | D17 | std 与 Rill/Numa/Loom 等成熟度不一 | 全捆绑便捷但发行重；全外置难上手；小 std 加可选官方包可分层维护 | **core → std → 官方扩展 → 第三方**。std 先集合、文本、错误、I/O、路径、测试、时间/随机的可注入边界；Rill 作首个依赖样板，Numa/Loom 按独立需求验收；每库需 API、示例、合同和版本 |
