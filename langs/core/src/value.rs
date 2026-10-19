@@ -168,6 +168,45 @@ impl std::fmt::Display for ZosInstance {
         write!(f, "#<{}>", self.header.class.name)
     }
 }
+
+/// A condition value (condition contract §2): a typed, named,
+/// exception-like value that is *signalled* rather than returned. `name`
+/// is the symbol dispatch key for `with-handlers`; `payload` holds the
+/// values supplied at signalling; `span` carries source provenance when
+/// known.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Condition {
+    pub name: String,
+    pub payload: Vector<Value>,
+    pub span: Option<crate::span::Span>,
+}
+
+impl Condition {
+    pub fn new(
+        name: impl Into<String>,
+        payload: Vector<Value>,
+        span: Option<crate::span::Span>,
+    ) -> Self {
+        Condition {
+            name: name.into(),
+            payload,
+            span,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn payload(&self) -> &Vector<Value> {
+        &self.payload
+    }
+
+    pub fn span(&self) -> Option<crate::span::Span> {
+        self.span
+    }
+}
+
 /// Runtime value — the output of evaluation.
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -185,6 +224,8 @@ pub enum Value {
     NativeFunction(NativeFn),
     Macro(Arc<Macro>),
     Char(char),
+    /// A condition value (contract §2): named, carries payload + span.
+    Condition(Arc<Condition>),
     /// ZOS heap object — entry point for the runtime object system.
     Object(Box<dyn crate::zos::object::ZosObject>),
     /// Mutable byte vector (Buffer).
@@ -231,6 +272,7 @@ impl PartialEq for Value {
             (Value::Function(a), Value::Function(b)) => Arc::ptr_eq(a, b),
             (Value::Macro(a), Value::Macro(b)) => Arc::ptr_eq(a, b),
             (Value::Char(a), Value::Char(b)) => a == b,
+            (Value::Condition(a), Value::Condition(b)) => a == b,
             (Value::NativeFunction(a), Value::NativeFunction(b)) => a.eq(b),
             (Value::Object(a), Value::Object(b)) => a == b,
             (Value::Buffer(a), Value::Buffer(b)) => Arc::ptr_eq(a, b),
@@ -261,6 +303,7 @@ impl Hash for Value {
             Value::Macro(m) => Arc::as_ptr(m).hash(state),
             Value::NativeFunction(nf) => nf.hash(state),
             Value::Char(c) => c.hash(state),
+            Value::Condition(c) => c.hash(state),
             Value::Object(o) => o.hash(state),
             Value::Buffer(b) => Arc::as_ptr(b).hash(state),
             Value::Future(f) => Arc::as_ptr(f).hash(state),
@@ -286,6 +329,7 @@ impl Value {
             Value::NativeFunction(_) => "native-function",
             Value::Macro(_) => "macro",
             Value::Char(_) => "character",
+            Value::Condition(_) => "condition",
             Value::Object(_) => "object",
             Value::Buffer(_) => "buffer",
             Value::Future(_) => "future",
@@ -379,6 +423,7 @@ impl std::fmt::Display for Value {
                 write!(f, "#<macro {} ({})>", m.name, parts.join(" "))
             }
             Value::Char(c) => write!(f, "#\\{c}"),
+            Value::Condition(c) => write!(f, "#<condition {}>", c.name),
             Value::Object(o) => write!(f, "#<{}>", o.header().class.name),
             Value::Buffer(b) => {
                 let len = b.lock().len();
