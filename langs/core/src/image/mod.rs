@@ -80,6 +80,9 @@ pub fn savability(value: &Value) -> Savability {
             Savability::Identity
         }
         Value::NativeFunction(_) => Savability::Registered,
+        // In-flight conditions are explicitly out of slice scope (contract
+        // §14, ZIO-012); a stored condition value is refused until then.
+        Value::Condition(_) => Savability::Refused,
         Value::Future(_) | Value::Channel(_) => Savability::Refused,
     }
 }
@@ -257,6 +260,9 @@ impl Encoder {
                 Ok(Encoded::Ref(id))
             }
             Value::Object(object) => self.object(object.as_ref(), path).map(Encoded::Ref),
+            Value::Condition(_) => Err(EvalError::invalid_form(format!(
+                "condition cannot be encoded at {path}"
+            ))),
             Value::Future(_) => Err(EvalError::invalid_form(format!(
                 "active resource cannot be encoded: future at {path}"
             ))),

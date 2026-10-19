@@ -57,6 +57,9 @@ impl ClassRegistry {
                 .find_by_name("Character")
                 .unwrap_or_else(|| top.clone()),
             Value::Object(o) => o.header().class.clone(),
+            Value::Condition(_) => self
+                .find_by_name("Condition")
+                .unwrap_or_else(|| top.clone()),
             Value::Buffer(_) => self.find_by_name("Buffer").unwrap_or_else(|| top.clone()),
             Value::Future(_) => self.find_by_name("Future").unwrap_or_else(|| top.clone()),
             Value::Channel(_) => self.find_by_name("Channel").unwrap_or_else(|| top.clone()),

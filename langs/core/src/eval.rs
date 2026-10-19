@@ -90,7 +90,77 @@ impl ModuleRegistry for EvalContext {
 
 // ── EvalEngine marker supertrait for backward compat ──────────────
 
-impl EvalEngine for EvalContext {}
+impl EvalEngine for EvalContext {
+    fn push_handler_frame(&self, frame: crate::context::HandlerFrame) {
+        self.handler_frames.borrow_mut().push(frame);
+    }
+
+    fn pop_handler_frame(&self) {
+        self.handler_frames.borrow_mut().pop();
+    }
+
+    fn push_restart_frame(&self, frame: crate::context::RestartFrame) {
+        self.restart_frames.borrow_mut().push(frame);
+    }
+
+    fn pop_restart_frame(&self) {
+        self.restart_frames.borrow_mut().pop();
+    }
+
+    fn signal_condition(&self, condition: crate::value::Condition) -> Result<(), EvalError> {
+        // Snapshot before invoking: a handler may itself push more frames.
+        let frames: Vec<crate::context::HandlerFrame> =
+            self.handler_frames.borrow().iter().cloned().collect();
+        for frame in frames.iter().rev() {
+            if frame.name != condition.name {
+                continue;
+            }
+            let cond = Value::Condition(Arc::new(condition.clone()));
+            let mut result = apply(frame.handler.clone(), Vector::unit(cond), self)?;
+            // A handler that returns (or whose tail call returns) declines:
+            // continue the walk outward. A TailCall is executed because it is
+            // the handler body's behaviour, not a value it produced.
+            loop {
+                match result {
+                    TailResult::Value(_) => break,
+                    TailResult::TailCall(func, args) => result = apply(func, args, self)?,
+                    TailResult::Recur(_) => break,
+                }
+            }
+        }
+        Err(EvalError::condition(Value::Condition(Arc::new(condition))))
+    }
+
+    fn invoke_restart(&self, name: &str, args: Vector<Value>) -> Result<(), EvalError> {
+        let found = self
+            .restart_frames
+            .borrow()
+            .iter()
+            .rev()
+            .any(|f| f.name == name);
+        if !found {
+            return Err(EvalError::custom(format!("no restart named '{name}'")));
+        }
+        Err(EvalError::restart_requested(name, args))
+    }
+
+    fn find_restart(&self, name: &str) -> Result<Value, EvalError> {
+        let found = self
+            .restart_frames
+            .borrow()
+            .iter()
+            .rev()
+            .any(|f| f.name == name);
+        if !found {
+            return Ok(Value::Nil);
+        }
+        let captured = name.to_string();
+        Ok(Value::NativeFunction(crate::value::NativeFn::new(
+            format!("restart:{captured}"),
+            move |args, _| Err(EvalError::restart_requested(&captured, args)),
+        )))
+    }
+}
 
 /// Public API: evaluate an S-expression in the given context.
 /// Uses a trampoline loop for proper tail-call optimization.

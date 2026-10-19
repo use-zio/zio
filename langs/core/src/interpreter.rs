@@ -1438,7 +1438,10 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::Cancelled { span, .. }
         | EvalError::CapabilityDenied { span, .. }
         | EvalError::TimedOut { span, .. }
-        | EvalError::LoadError(_, span) => span,
+        | EvalError::LoadError(_, span)
+        | EvalError::Condition { span, .. }
+        | EvalError::RestartRequested { span, .. }
+        | EvalError::WithCleanupError { span, .. } => span,
     }
 }
 
