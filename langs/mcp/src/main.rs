@@ -1,4 +1,4 @@
-//! Zio MCP basic service (ZIO-009): stdio JSON-RPC 2.0 over the harness
+//! Zio MCP basic service (ZIO-009): stdio MCP over the harness
 //! (contract: docs/superpowers/specs/2026-10-16-zio-execution-harness-contract.md §5–§15).
 //!
 //! Wire format: one JSON-RPC 2.0 request per stdin line, one response
@@ -7,15 +7,25 @@
 //! result envelope `output[]`, so no harness output leaks to real stdout
 //! (contract §7/§13).
 //!
+//! Standard MCP lifecycle on that stream: `initialize` →
+//! `notifications/initialized` → `tools/list` → `tools/call`. The six
+//! tools are `create_session`, `compile`, `eval`, `run`, `cancel`,
+//! `close_session` (contract §13); every operation goes through
+//! `tools/call`, and each result is the harness envelope serialized as
+//! text in the standard `content` array.
+//!
 //! Sessions live server-side, keyed by the harness-generated `SessionId`;
 //! a reconnect within the same server process reuses the id. Remote
 //! restart is explicitly out of scope for this slice (contract §13;
-//! ZIO-012).
+//! ZIO-012) and is stated in every tool description.
 //!
 //! Caveats:
 //! - line-delimited JSON, not Content-Length framing;
 //! - `eval`/`run` execute on a worker thread so `cancel` can be serviced
-//!   while a run is in flight; other methods answer inline;
+//!   while a run is in flight; other tools answer inline;
+//! - `cancel` is addressed by `SessionId + RunId` (contract §3/§9): the
+//!   token is armed only when the id names the in-flight run; a
+//!   mismatched or already-delivered id is a typed error;
 //! - `ValueRef`: integers as decimal strings (bigint precision, contract
 //!   §6 row 6); every other value is a to-string fallback;
 //! - `CapabilitySet` in zio-core has no union constructor yet, so
@@ -38,7 +48,7 @@ use zio_core::harness::Budgets;
 use zio_core::span::Span;
 use zio_core::value::Value;
 use zio_core::{
-    Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunResult, Session,
+    Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunId, RunResult, Session,
     SessionDefaults,
 };
 
@@ -55,6 +65,18 @@ const CODE_INTERNAL_ERROR: i64 = -32603;
 /// LoadError) are reserved for when a typed error surfaces at the
 /// request level instead.
 const CODE_SESSION_NOT_FOUND: i64 = -32000;
+/// A `cancel` named a `run_id` that is not the in-flight run — it was
+/// never assigned to this session, or its result was already delivered
+/// (contract §3/§9). The running eval is not interrupted.
+const CODE_RUN_NOT_FOUND: i64 = -32005;
+
+// MCP protocol versions this server speaks; `initialize` echoes a
+// client's version only when it is one of these, else answers with the
+// latest (PROTOCOL_VERSION below).
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+const PROTOCOL_VERSION: &str = "2025-06-18";
+const SERVER_NAME: &str = "zio-mcp";
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One command for a session's dedicated thread. `Session` and every
 /// `Value` it holds are `!Send` (ADR-014), so the session is created and
@@ -80,12 +102,14 @@ enum Command {
     Close,
 }
 
-/// A registered session: the queue into its worker and the cancel token
-/// the request loop can set without touching the (non-`Send`) session.
+/// A registered session: the queue into its worker, the cancel token
+/// the request loop can set without touching the (non-`Send`) session,
+/// and the tracker of the run currently in flight (contract §3/§9).
 #[derive(Clone)]
 struct SessionHandle {
     commands: Sender<Command>,
     cancel: Arc<AtomicBool>,
+    in_flight: Arc<Mutex<Option<RunId>>>,
 }
 
 /// Server state (contract §2/§13): sessions keyed by harness-generated
@@ -131,12 +155,19 @@ fn main() {
 fn session_worker(
     capabilities: CapabilitySet,
     defaults: SessionDefaults,
-    ready: Sender<(u64, Arc<AtomicBool>)>,
+    ready: Sender<(u64, Arc<AtomicBool>, Arc<Mutex<Option<RunId>>>)>,
     commands: mpsc::Receiver<Command>,
 ) {
     let session = Session::new(capabilities, defaults);
     let session_id = session.id.0;
-    if ready.send((session_id, session.cancel_token())).is_err() {
+    if ready
+        .send((
+            session_id,
+            session.cancel_token(),
+            session.in_flight_tracker(),
+        ))
+        .is_err()
+    {
         return;
     }
     while let Ok(command) = commands.recv() {
@@ -148,7 +179,7 @@ fn session_worker(
                 out,
             } => {
                 let result = session.compile(&name, &source);
-                let _ = out.send(result_response(request_id, compile_envelope(&result)));
+                let _ = out.send(tool_result(request_id, compile_envelope(&result)));
             }
             Command::Eval {
                 name,
@@ -157,7 +188,7 @@ fn session_worker(
                 out,
             } => {
                 let result = session.eval(&name, &source);
-                let _ = out.send(result_response(request_id, run_envelope(&result)));
+                let _ = out.send(tool_result(request_id, run_envelope(&result)));
             }
             Command::Run {
                 image_path,
@@ -165,7 +196,7 @@ fn session_worker(
                 out,
             } => {
                 let result = session.run_image(&image_path);
-                let _ = out.send(result_response(request_id, run_envelope(&result)));
+                let _ = out.send(tool_result(request_id, run_envelope(&result)));
             }
             Command::Close => {
                 session.close();
@@ -177,8 +208,9 @@ fn session_worker(
 
 impl Server {
     /// Dispatch one JSON-RPC request line to its method; every request
-    /// earns exactly one response line. `eval`/`run` hand the response to
-    /// a worker; everything else answers inline.
+    /// earns exactly one response line (notifications earn none).
+    /// `tools/call` for `eval`/`run`/`compile` hands the response to a
+    /// worker; everything else answers inline.
     fn handle(&self, line: &str, tx: &Sender<Json>) {
         let request: Json = match serde_json::from_str(line) {
             Ok(value) => value,
@@ -192,26 +224,182 @@ impl Server {
             let _ = tx.send(error_response(id, CODE_INVALID_REQUEST, "invalid request"));
             return;
         };
+        // `notifications/initialized` is accepted silently: a
+        // notification carries no id and earns no response.
+        if method == "notifications/initialized" {
+            return;
+        }
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
         let response = match method {
-            "create_session" => self.create_session(&params, id),
-            "compile" => {
-                self.compile(&params, id, tx);
+            "initialize" => self.initialize(&params, id),
+            "tools/list" => self.tools_list(&params, id),
+            "tools/call" => {
+                self.tools_call(&params, id, tx);
                 return;
             }
-            "eval" => {
-                self.spawn_eval(&params, id, tx);
-                return;
-            }
-            "run" => {
-                self.spawn_run(&params, id, tx);
-                return;
-            }
-            "cancel" => self.cancel(&params, id),
-            "close_session" => self.close_session(&params, id),
             _ => error_response(id, CODE_METHOD_NOT_FOUND, "method not found"),
         };
         let _ = tx.send(response);
+    }
+
+    /// MCP `initialize`: echo a supported client protocol version, else
+    /// answer with the server's latest; advertise the `tools`
+    /// capability only.
+    fn initialize(&self, params: &Json, id: Json) -> Json {
+        let requested = params.get("protocolVersion").and_then(Json::as_str);
+        let protocol_version = match requested {
+            Some(version) if SUPPORTED_PROTOCOL_VERSIONS.contains(&version) => version.to_string(),
+            _ => PROTOCOL_VERSION.to_string(),
+        };
+        result_response(
+            id,
+            json!({
+                "protocolVersion": protocol_version,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
+            }),
+        )
+    }
+
+    /// MCP `tools/list`: the six tools of contract §13 with JSON-Schema
+    /// `inputSchema`. Every description states the two hard limits of
+    /// this slice: stdout is protocol-only (contract §7) and remote
+    /// restart is not supported (ZIO-012 territory).
+    fn tools_list(&self, _params: &Json, id: Json) -> Json {
+        let session_id_property = json!({
+            "type": "integer",
+            "description": "Session id returned by create_session.",
+        });
+        result_response(
+            id,
+            json!({
+                "tools": [
+                    {
+                        "name": "create_session",
+                        "description": "Create a session; returns session_id. Capabilities and budgets are granted at creation and are immutable for the session's lifetime. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "capabilities": {
+                                    "type": "object",
+                                    "description": "Capability flags to grant; currently at most one of FileRead/FileWrite/Network/ProcessSpawn/JsEngine may be true.",
+                                },
+                                "budgets": {
+                                    "type": "object",
+                                    "description": "Optional run budgets: fuel (integer), max_duration_ms (integer), max_output_bytes (integer).",
+                                },
+                            },
+                            "required": [],
+                        },
+                    },
+                    {
+                        "name": "compile",
+                        "description": "Compile source without executing it (static phase; no user code runs). Result envelope: run_id, module, exports, dependencies, warnings, errors. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                                "name": { "type": "string", "description": "Module name for diagnostics." },
+                                "source": { "type": "string", "description": "Source text to compile." },
+                            },
+                            "required": ["session_id", "source"],
+                        },
+                    },
+                    {
+                        "name": "eval",
+                        "description": "Evaluate source in a fresh context; returns the result envelope (value/error/output/events/fuel_spent/run_id), with stdout output captured into the envelope. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                                "name": { "type": "string", "description": "Module name for diagnostics." },
+                                "source": { "type": "string", "description": "Source text to evaluate." },
+                            },
+                            "required": ["session_id", "source"],
+                        },
+                    },
+                    {
+                        "name": "run",
+                        "description": "Run a .zio-image by path in a fresh context; returns the result envelope (value/error/output/events/fuel_spent/run_id), with stdout output captured into the envelope. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                                "image_path": { "type": "string", "description": "Path of the .zio-image to run." },
+                            },
+                            "required": ["session_id", "image_path"],
+                        },
+                    },
+                    {
+                        "name": "cancel",
+                        "description": "Cancel the in-flight run addressed by session_id + run_id: the token is armed only when run_id names the run currently executing, so a mismatched or already-delivered run_id is a typed error and does not interrupt the running eval. Without run_id, cancels whatever is in flight. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                                "run_id": {
+                                    "type": "integer",
+                                    "description": "RunId from a result envelope; must match the in-flight run.",
+                                },
+                            },
+                            "required": ["session_id"],
+                        },
+                    },
+                    {
+                        "name": "close_session",
+                        "description": "Release the session and its resources; the session_id becomes invalid. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                            },
+                            "required": ["session_id"],
+                        },
+                    },
+                ]
+            }),
+        )
+    }
+
+    /// MCP `tools/call`: the single entry point for every operation —
+    /// the raw custom method names are replaced by this surface
+    /// (contract §13). `eval`/`run`/`compile` execute on the session's
+    /// worker thread so `cancel` stays serviceable mid-run; the rest
+    /// answer inline.
+    fn tools_call(&self, params: &Json, id: Json, out: &Sender<Json>) {
+        let Some(name) = params.get("name").and_then(Json::as_str) else {
+            let _ = out.send(tool_error(
+                id,
+                CODE_INVALID_PARAMS,
+                "invalid params: name is a string",
+            ));
+            return;
+        };
+        let arguments = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        match name {
+            "create_session" => {
+                let _ = out.send(self.create_session(&arguments, id));
+            }
+            "compile" => self.compile(&arguments, id, out),
+            "eval" => self.spawn_eval(&arguments, id, out),
+            "run" => self.spawn_run(&arguments, id, out),
+            "cancel" => {
+                let _ = out.send(self.cancel(&arguments, id));
+            }
+            "close_session" => {
+                let _ = out.send(self.close_session(&arguments, id));
+            }
+            _ => {
+                let _ = out.send(tool_error(
+                    id,
+                    CODE_METHOD_NOT_FOUND,
+                    format!("unknown tool: {name}"),
+                ));
+            }
+        }
     }
 
     /// Create a session with the requested capabilities and budgets
@@ -220,11 +408,11 @@ impl Server {
     fn create_session(&self, params: &Json, id: Json) -> Json {
         let capabilities = match parse_capabilities(params) {
             Ok(set) => set,
-            Err(message) => return error_response(id, CODE_INVALID_PARAMS, message),
+            Err(message) => return tool_error(id, CODE_INVALID_PARAMS, message),
         };
         let budgets = match parse_budgets(params) {
             Ok(budgets) => budgets,
-            Err(message) => return error_response(id, CODE_INVALID_PARAMS, message),
+            Err(message) => return tool_error(id, CODE_INVALID_PARAMS, message),
         };
         let session_capabilities = capabilities;
         let session_defaults = SessionDefaults::with_budgets(budgets);
@@ -233,20 +421,21 @@ impl Server {
         thread::spawn(move || {
             session_worker(session_capabilities, session_defaults, ready_tx, command_rx)
         });
-        let (session_id, cancel) = match ready_rx.recv() {
+        let ready = match ready_rx.recv() {
             Ok(ready) => ready,
             Err(_) => {
-                return error_response(
-                    id,
-                    CODE_SESSION_NOT_FOUND,
-                    "session thread failed to start",
-                );
+                return tool_error(id, CODE_SESSION_NOT_FOUND, "session thread failed to start");
             }
         };
-        self.sessions
-            .lock()
-            .insert(session_id, SessionHandle { commands, cancel });
-        result_response(id, json!({ "session_id": session_id }))
+        self.sessions.lock().insert(
+            ready.0,
+            SessionHandle {
+                commands,
+                cancel: ready.1,
+                in_flight: ready.2,
+            },
+        );
+        tool_result(id, json!({ "session_id": ready.0 }))
     }
 
     /// Compile source without executing it (contract §5), on the
@@ -260,7 +449,7 @@ impl Server {
             }
         };
         let Ok((name, source)) = name_and_source(params) else {
-            let _ = out.send(error_response(
+            let _ = out.send(tool_error(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: name and source are strings",
@@ -274,7 +463,7 @@ impl Server {
             out: out.clone(),
         };
         if handle.commands.send(command).is_err() {
-            let _ = out.send(error_response(
+            let _ = out.send(tool_error(
                 id,
                 CODE_INTERNAL_ERROR,
                 "session worker stopped",
@@ -283,8 +472,8 @@ impl Server {
     }
 
     /// Evaluate source in a fresh context (contract §6). Harness errors
-    /// are returned inside the result envelope, not as JSON-RPC errors:
-    /// the response is a success carrying `error` (contract §10). The run
+    /// are returned inside the result envelope, not as tool errors: the
+    /// response is a success carrying `error` (contract §10). The run
     /// executes on the session's thread so `cancel` can be serviced.
     fn spawn_eval(&self, params: &Json, id: Json, out: &Sender<Json>) {
         let handle = match self.with_session(params, id.clone()) {
@@ -295,7 +484,7 @@ impl Server {
             }
         };
         let Ok((name, source)) = name_and_source(params) else {
-            let _ = out.send(error_response(
+            let _ = out.send(tool_error(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: name and source are strings",
@@ -309,7 +498,7 @@ impl Server {
             out: out.clone(),
         };
         if handle.commands.send(command).is_err() {
-            let _ = out.send(error_response(
+            let _ = out.send(tool_error(
                 id,
                 CODE_INTERNAL_ERROR,
                 "session worker stopped",
@@ -327,7 +516,7 @@ impl Server {
             }
         };
         let Some(image_path) = params.get("image_path").and_then(Json::as_str) else {
-            let _ = out.send(error_response(
+            let _ = out.send(tool_error(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: image_path is a string",
@@ -340,7 +529,7 @@ impl Server {
             out: out.clone(),
         };
         if handle.commands.send(command).is_err() {
-            let _ = out.send(error_response(
+            let _ = out.send(tool_error(
                 id,
                 CODE_INTERNAL_ERROR,
                 "session worker stopped",
@@ -348,34 +537,51 @@ impl Server {
         }
     }
 
-    /// Cancel a running eval. The token is set without touching the
-    /// session thread, so the request is honoured while it is busy.
+    /// Cancel via `SessionId + RunId` (contract §3/§9). With `run_id`,
+    /// the token is armed only when the id names the run actually in
+    /// flight; a mismatched or already-delivered id is a typed error and
+    /// leaves the running eval untouched. Without `run_id`, cancels
+    /// whatever is in flight (legacy behaviour, kept for the
+    /// session-level tests).
     fn cancel(&self, params: &Json, id: Json) -> Json {
         let handle = match self.with_session(params, id.clone()) {
             Ok(handle) => handle,
             Err(response) => return response,
         };
-        handle.cancel.store(true, Ordering::SeqCst);
-        result_response(id, json!({ "ok": true }))
+        let Some(run_id) = params.get("run_id").and_then(Json::as_u64) else {
+            handle.cancel.store(true, Ordering::SeqCst);
+            return tool_result(id, json!({ "ok": true }));
+        };
+        let in_flight = (*handle.in_flight.lock()).map(|run| run.0);
+        if in_flight == Some(run_id) {
+            handle.cancel.store(true, Ordering::SeqCst);
+            tool_result(id, json!({ "ok": true, "run_id": run_id }))
+        } else {
+            tool_error(
+                id,
+                CODE_RUN_NOT_FOUND,
+                format!("run {run_id} is not in flight"),
+            )
+        }
     }
 
     /// Remove the session from the map and release it (contract §2).
     fn close_session(&self, params: &Json, id: Json) -> Json {
         let Some(session_id) = params.get("session_id").and_then(Json::as_u64) else {
-            return error_response(
+            return tool_error(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: session_id is a non-negative integer",
             );
         };
         match self.sessions.lock().remove(&session_id) {
-            None => error_response(id, CODE_SESSION_NOT_FOUND, "session not found"),
+            None => tool_error(id, CODE_SESSION_NOT_FOUND, "session not found"),
             Some(handle) => {
                 // Ask a running eval to stop, then queue the close behind
                 // it. The worker owns the session and releases it.
                 handle.cancel.store(true, Ordering::SeqCst);
                 let _ = handle.commands.send(Command::Close);
-                result_response(id, json!({ "ok": true }))
+                tool_result(id, json!({ "ok": true }))
             }
         }
     }
@@ -383,7 +589,7 @@ impl Server {
     /// Look up the session named by `params.session_id`.
     fn with_session(&self, params: &Json, id: Json) -> Result<SessionHandle, Json> {
         let Some(session_id) = params.get("session_id").and_then(Json::as_u64) else {
-            return Err(error_response(
+            return Err(tool_error(
                 id,
                 CODE_INVALID_PARAMS,
                 "invalid params: session_id is a non-negative integer",
@@ -391,11 +597,7 @@ impl Server {
         };
         match self.sessions.lock().get(&session_id).cloned() {
             Some(session) => Ok(session),
-            None => Err(error_response(
-                id,
-                CODE_SESSION_NOT_FOUND,
-                "session not found",
-            )),
+            None => Err(tool_error(id, CODE_SESSION_NOT_FOUND, "session not found")),
         }
     }
 }
@@ -631,4 +833,32 @@ fn error_response(id: Json, code: i64, message: impl Into<String>) -> Json {
         "id": id,
         "error": { "code": code, "message": message.into() },
     })
+}
+
+/// Standard MCP `tools/call` result: the harness payload serialized as
+/// text in a `content` array, `isError: false`. The harness envelope
+/// fields (value/error/output/events/fuel_spent/run_id) survive intact
+/// inside the text (contract §5/§6/§13).
+fn tool_result(id: Json, payload: Json) -> Json {
+    result_response(
+        id,
+        json!({
+            "content": [ { "type": "text", "text": payload.to_string() } ],
+            "isError": false,
+        }),
+    )
+}
+
+/// Standard MCP `tools/call` error result: a structured `{ code,
+/// message }` payload as text, `isError: true`. Same code space as the
+/// JSON-RPC errors (session not found -32000, run not in flight -32005).
+fn tool_error(id: Json, code: i64, message: impl Into<String>) -> Json {
+    let payload = json!({ "code": code, "message": message.into() });
+    result_response(
+        id,
+        json!({
+            "content": [ { "type": "text", "text": payload.to_string() } ],
+            "isError": true,
+        }),
+    )
 }
