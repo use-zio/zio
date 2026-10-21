@@ -92,6 +92,17 @@ fn cancel_flag_before_call() {
     );
     assert!(cancelled.value.is_none());
     assert!(
+        cancelled.output.is_empty(),
+        "a pending cancel runs no program code, so no output may be captured, got {:?}",
+        cancelled.output
+    );
+    assert!(
+        cancelled.events.is_empty(),
+        "a pending cancel runs no program code, so no events may be captured, got {:?}",
+        cancelled.events
+    );
+    assert_eq!(cancelled.fuel_spent, 0, "a pending cancel spends no fuel");
+    assert!(
         !s.is_poisoned(),
         "cancel is a request, not a session killer"
     );
@@ -214,6 +225,62 @@ fn max_duration_triggers_timed_out() {
         ok.error
     );
     assert_eq!(ok.value, Some(Value::Integer(1)));
+}
+
+#[test]
+fn max_duration_retains_output_and_truncation_event() {
+    // Interrupted runs retain the same bounded capture as ordinary errors.
+    let defaults = SessionDefaults::with_budgets(Budgets {
+        fuel: Some(u64::MAX),
+        max_duration: Some(Duration::from_millis(100)),
+        max_output_bytes: Some(8),
+    });
+    let s = Session::new(CapabilitySet::empty(), defaults);
+    let payload = "x".repeat(64);
+    let result = s.eval(
+        "burn-keep",
+        &format!(
+            r#"(println "keep") (print "{payload}") (defn loop-forever () (loop-forever)) (loop-forever)"#
+        ),
+    );
+    match &result.error {
+        Some(EvalError::TimedOut { .. }) => {}
+        other => panic!("expected TimedOut for over-budget run, got {:?}", other),
+    }
+    assert!(result.value.is_none());
+    assert_eq!(
+        result.output,
+        vec!["keep".to_string()],
+        "output captured before the deadline must be retained, got {:?}",
+        result.output
+    );
+    assert!(
+        result.events.iter().any(|e| e.kind == "OutputTruncated"),
+        "truncation flagged before the deadline must be retained, got {:?}",
+        result.events
+    );
+    assert!(
+        result.fuel_spent > 0,
+        "fuel accounting must survive a timeout, got {}",
+        result.fuel_spent
+    );
+    assert!(!s.is_poisoned(), "max_duration must not poison");
+
+    // The deadline is per-run: the session keeps running, with a fresh
+    // context and no stale output/events from the interrupted run.
+    let ok = s.eval("after-duration-keep", "1");
+    assert!(
+        ok.error.is_none(),
+        "session must keep running: {:?}",
+        ok.error
+    );
+    assert_eq!(ok.value, Some(Value::Integer(1)));
+    assert!(ok.output.is_empty(), "no stale output, got {:?}", ok.output);
+    assert!(ok.events.is_empty(), "no stale events, got {:?}", ok.events);
+    assert!(
+        ok.run_id != result.run_id,
+        "the next run must get a fresh RunId"
+    );
 }
 
 #[test]

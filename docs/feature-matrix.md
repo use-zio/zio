@@ -205,3 +205,21 @@ baseline above; this is not a newly tagged release or a complete M1 claim.
 The query contract and implementation passed specification then code-quality
 review by an OMP `baocloud/DeepSeek-V4-flash` child. Runtime harness, MCP,
 condition/restart, long-session GC and remote resume remain separate tasks.
+
+## Interrupted harness output verification — 2026-10-21
+
+ZIO-008 slice on the current Linux x64, workspace 0.2.2 working tree; not a
+release or a completion claim for the remaining budget/isolation work.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test harness_contract` | 17 passed; new timeout regression failed before the fix (`[]` instead of `["keep"]`) and passed after it | Native harness only |
+| `cargo test -p zio-mcp --test mcp_contract` | 6 passed | Existing lifecycle, capability, cancellation and RunId contracts |
+| `cargo build -p zio-mcp`, then real stdio `initialize` / `tools/call` | Both timeout and in-flight cancellation retained `output: ["ok"]`, one `OutputTruncated` event and matching nonzero envelope/error fuel counts; value was null | Fuel explicitly enabled; cancellation sent after the program had time to print |
+| Next eval and close on each interrupted session | Returned exact integer `3`, fresh RunId, empty output/events, then closed successfully | Not long-session GC, rollback, process-group isolation or remote restart |
+
+Wire scenario: create a session with fuel `1000000000000`, output cap 4 bytes,
+and a 250 ms timeout; evaluate
+`(print "ok") (print "overflow") (defn spin () (spin)) (spin)`.
+For cancellation, use a 5-second timeout and send `cancel` after 1 second.
+Then evaluate `(+ 1 2)` in the same session and close it.

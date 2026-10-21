@@ -47,6 +47,7 @@
 - `output[]`：被捕获的 stdout 风格打印串（§7）；`events[]`：带 `span` 的 observer 事件（`langs/core/src/observer.rs` 的 `Observer` 事件流；`Observation::spend_fuel` 记录点 `langs/core/src/observer.rs:203`）。
 - `fuel_spent`：本次 run 消耗的 fuel（§8）。
 - 二选一：`value` 或 `error`；两者并存时以 `error` 为准（错误即结果，见 §10）。
+- 运行中取消或超时不丢弃此前捕获的 `output[]`、`OutputTruncated` 事件及 `fuel_spent`；错误仍是 `Cancelled` / `TimedOut`，`value` 为空，`run_id` 不变。执行前已收到取消时没有程序输出，消耗为零。取消优先于超时，超时优先于程序自身结果；后续 run 不继承输出和事件。
 
 ## 7. Output capture
 

@@ -293,13 +293,17 @@ impl Session {
         let elapsed = start.elapsed();
 
         // Outcome priority: a cancel that landed mid-run wins, then the
-        // wall-clock budget, then the program's own result.
-        if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return RunResult::err(run_id, EvalError::cancelled(fuel_spent));
-        }
-        if matches!(self.defaults.max_duration, Some(limit) if elapsed > limit) {
-            return RunResult::err(run_id, EvalError::timed_out(elapsed, fuel_spent));
-        }
+        // wall-clock budget, then the program's own result. Unlike the
+        // pre-run boundary, this abort is funnelled through the envelope
+        // below so already-captured output and `OutputTruncated` events
+        // survive a mid-run `Cancelled`/`TimedOut` (contract §7/§8/§9).
+        let result = if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            Err(EvalError::cancelled(fuel_spent))
+        } else if matches!(self.defaults.max_duration, Some(limit) if elapsed > limit) {
+            Err(EvalError::timed_out(elapsed, fuel_spent))
+        } else {
+            result
+        };
         let output = probe.into_output_lines();
         let mut events = Vec::new();
         if probe.truncated() {
