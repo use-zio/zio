@@ -374,20 +374,59 @@ fn run_image_not_found_returns_clear_error() {
 }
 
 #[test]
-fn run_image_round_trips_a_root_value() {
-    use zio_core::bootstrap;
-    use zio_core::image::{ImageLimits, save};
-    use zio_core::io::StdIoHost;
+fn cancel_flag_before_run_image() {
+    // Contract §9 parity with eval (`cancel_flag_before_call`): a pending
+    // cancel is consumed at the run_image boundary — before any image
+    // I/O — so the run comes back as typed Cancelled with zero
+    // fuel/output/events, and the next run on the same missing path
+    // reports the real failure instead of inheriting the stale token.
+    let s = session();
+    s.cancel();
+    let missing = std::path::Path::new("/nonexistent/path.zio-image");
+    let cancelled = s.run_image(missing);
+    match &cancelled.error {
+        Some(EvalError::Cancelled { fuel_spent: 0, .. }) => {}
+        other => panic!(
+            "pending cancel must surface as Cancelled with zero fuel before any image read, got {:?}",
+            other
+        ),
+    }
+    assert!(cancelled.value.is_none());
+    assert!(
+        cancelled.output.is_empty(),
+        "a pending cancel runs no program code, so no output may be captured, got {:?}",
+        cancelled.output
+    );
+    assert!(
+        cancelled.events.is_empty(),
+        "a pending cancel runs no program code, so no events may be captured, got {:?}",
+        cancelled.events
+    );
+    assert_eq!(cancelled.fuel_spent, 0, "a pending cancel spends no fuel");
+    assert!(
+        !s.is_poisoned(),
+        "cancel is a request, not a session killer"
+    );
+    // The flag is consumed: the next run reaches the file system and
+    // reports the true failure (io failure), never a stale Cancelled.
+    let failed = s.run_image(missing);
+    assert_ne!(
+        failed.run_id, cancelled.run_id,
+        "each run gets its own RunId"
+    );
+    assert!(
+        matches!(&failed.error, Some(EvalError::Custom(message, _)) if message.starts_with("io failure:")),
+        "after the token is consumed the missing image must fail as an I/O error, got {:?}",
+        failed.error
+    );
+}
 
-    // Save a tiny image with one root in a throwaway temp path.
-    let ctx1 = bootstrap::language_context_with_io(
-        bootstrap::ModuleRoots::empty(),
-        std::sync::Arc::new(StdIoHost),
-    )
-    .expect("ctx1");
-    let root = bootstrap::eval_source(&ctx1, "src.zio", "(+ 1 2)").expect("root");
-    let mut image = save::save_image(&ctx1, std::slice::from_ref(&root), &ImageLimits::default())
-        .expect("save");
+#[test]
+fn run_image_restores_a_named_root_value() {
+    use zio_core::image::{ImageLimits, encode_graph};
+
+    let mut image =
+        encode_graph(&[Value::Integer(3)], &ImageLimits::default()).expect("encode scalar root");
     image.root_names = vec!["root-0".into()];
     let text = image.canonical().expect("canonical");
 
@@ -404,31 +443,13 @@ fn run_image_round_trips_a_root_value() {
     std::fs::write(&path, &text).expect("write");
     let load_path = path.clone();
 
-    // The full path: load the image through the harness and eval the
-    // entry. The save/restore lives in a known-bad image format that
-    // carries modules + envs, so we only assert that the loader either
-    // returns a clean error (acceptable: an image round-trip with
-    // module-bearing envs is not the Slice 2 acceptance) or, if it
-    // succeeds, exposes a numeric value. The contract is: a non-poisoned
-    // session and no panic.
+    // Restore a self-contained scalar image, without native module requirements.
     let s = session();
     let result = s.run_image(&load_path);
     // Clean up the temp file regardless of outcome.
     let _ = std::fs::remove_file(&path);
 
     assert!(!s.is_poisoned(), "image run must not poison the session");
-    match &result.error {
-        Some(e) => {
-            // The contract is satisfied if the failure is named (LoadError
-            // or a clear custom message) and the session survives.
-            eprintln!("run_image load reported (acceptable in Slice 2): {e}");
-        }
-        None => {
-            // If a value came back, it should be the saved root.
-            assert!(
-                result.value.is_some(),
-                "value envelope must be present when no error"
-            );
-        }
-    }
+    assert_eq!(result.error, None, "scalar image must restore successfully");
+    assert_eq!(result.value, Some(Value::Integer(3)));
 }
