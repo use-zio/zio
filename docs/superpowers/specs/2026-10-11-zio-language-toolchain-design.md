@@ -142,28 +142,53 @@ options 必须指定 `:phase`（`:run` 或 `:build`）、`:mode`（`:expression`
 ;; 规划接口，不可直接复制到当前 REPL
 (require :libs.interop.js :as js)
 (require :libs.interop.inline :refer [inline])
-(inline js/engine {:phase :run :mode :expression} "Math.max(1, 2)")
+(inline js/engine {:phase :run :mode :expression} #js[[Math.max(1, 2)]])
 (inline js/engine {:phase :run :mode :function :bindings {:x 7}}
-  "(x) => x * x")
+  #js[[(x) => x * x]])
 ```
 
 `:bindings` 的值在调用时求值一次，按名称传入；不替换源码字符。构建阶段仅允许明确常量或显式构建输入，不能访问调用者运行时局部变量。外语 `${...}` 保持外语语义。`:module` 返回模块／导出句柄，`:function` 执行显式函数边界，`:expression` 返回表达式值；各引擎公布支持项。
 
-新增通用原始文本格式采用带标签 fenced 字符串：`#"TAG` 起始直到单独一行 `TAG"#`，内容不进行 Zio 转义或插值；结束标记冲突可改 TAG。TAG 为 ASCII 字母开头、后续字母数字下划线，起始行之后换行是结构分隔，内容自身换行保留。未闭合报起始 source span；普通双引号、单引号 quote、反引号 quasiquote 均不改义。Reader、Zio reader、Tree-sitter injection、LSP 和文档同时迁移。
+外部源码不使用普通字符串。Reader 提供带标签长括号读取宏，源码不经过 Zio 转义或插值：
+
+```text
+foreign-block := "#" tag "[" "="* "[" content "]" "="* "]"
+tag           := [A-Za-z][A-Za-z0-9_+-]*
+```
+
+开括号和闭括号的 `=` 数量必须相同；内容本身允许任意字符，出现闭括号序列时增加 `=` 层级。层级上限 32，未闭合报 `#` 处的起始 span，空 tag、空内容之外的畸形形式明确拒绝。
 
 ```lisp
-;; 规划的原始多行字符串：JS 块仍是标准 JS
 (inline js/engine {:phase :run :mode :function :bindings {:x 7}}
-  #"JS
+  #js[=[
 (x) => {
   const label = `value=${x}`;
   return { label, value: x * x };
 }
-JS"#
-)
+]=])
+
+(inline js/engine {:phase :run :mode :expression}
+  #js[[Math.max(1, 2)]])
+
+(inline js/engine {:phase :build :mode :module :dialect :ts}
+  #ts[=[
+export function square(x: number): number { return x * x; }
+]=])
 ```
 
-字符串本身不指定 JS 解析模式；语言来自 inline 引擎。编辑器可识别 literal engine，动态 engine 不保证静态 injection。错误记录 Zio 调用位置及外语块起始、外语行列，不能只显示宏生成代码位置。
+读取宏产出一等的外部源码节点，不是普通字符串：
+
+* 节点携带 `tag`、`level`、原始 `text`、整体 `span` 与内容 `content_span`；内容逐字节保留，CRLF/LF 不归一化，文件级 BOM 之外不重写字节。
+* 直接求值外部源码节点是错误：它只能由 `inline` 或引擎运行函数消费；`quote` 得到数据，打印时按原 tag/level 重现。
+* `inline` 只接受该节点；普通字符串必须用显式函数转换或改写，避免两套转义规则。`foreign-source-text`/`foreign-source-tag` 是显式访问器，不做隐式字符串强转。
+* 外语中的反斜杠、引号、`${...}`、括号、注释和模板字符串全部保持原样；reader 不解释外语语法。行首换行、缩进与尾部空白都属于内容。
+* 外部源码节点的 equality/hash 按 `tag + text`；`level` 只影响重现，不参与语义身份。
+* 错误位置由内容起点计算外语行列；适配器返回的外语 span 必须与 `content_span`、Zio 调用 span 一起报告，不能只给宏生成位置。
+* formatter 将整个节点视为原子：不改写内部文本、不重排缩进，只格式化周围的 Zio 形式。
+* Tree-sitter external scanner 保存 tag/level 状态，支持增量编辑和未闭合输入；已知 tag 才提供 injection，未知 tag 不做语言假设。LSP 只分析、不执行外语源码。
+* tag 必须与 `inline` 的引擎描述符声明匹配；不匹配或引擎不支持该 tag 时在展开/编译阶段拒绝。普通双引号、单引号 quote、反引号 quasiquote、JS 模板字符串均不改变含义。
+
+tag 指定源码语言（用于 reader、injection 与适配器选择）；`inline` 的引擎描述值指定 profile、阶段和能力。两者不匹配时拒绝；动态 engine 不做静态 injection。
 
 ### 7.4 执行限制
 

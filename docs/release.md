@@ -36,7 +36,7 @@ Scope — what this preview claims:
   and aarch64.
 - **Explicitly not claimed**: Rust-free bootstrap, long-session reliability,
   remote restart, standard MCP, full isolation, or a complete package
-  manager. `inline`/raw blocks, the Rust engine and JIT remain planned.
+  manager. `inline`/tagged foreign-source blocks, the Rust/Python/Go engine adapters and JIT remain planned.
 
 Local release-profile acceptance (2026-10-17): a clean temporary directory
 with only the installed tree on `ZIO_PATH` passed exact integer arithmetic,
@@ -96,8 +96,8 @@ interpreted and compiled languages integrate through engine libraries;
 `inline` denotes foreign-code entry, not necessarily immediate `eval`.
 Native JavaScript is already bundled this way (J00: a QuickJS realm via the
 `zio-js` crate, installed in the CLI's script context as `js/*`), but there is
-no evaluation of arbitrary Rust source, no `inline`/raw-block tooling, and no
-bundled Rust engine yet. Some CLI/API proposals in the design are now
+no evaluation of arbitrary Rust source, no `inline`/tagged-source tooling, and no
+bundled Rust/Python/Go engine adapter yet. Some CLI/API proposals in the design are now
 available commands (`zio image save/inspect/run`, `zio compile`, `zio build`,
 `zio self-build`, `zio fmt`, `zio lsp`); the rest remain proposals, not
 commands a user can run.

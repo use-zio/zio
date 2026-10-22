@@ -187,8 +187,9 @@ WASM-browser 和 WASM-WASI，不把 bin/WASM 拆成两个顶层类别。
 解释型与编译型外部语言通过引擎库接入。`inline` 是外语代码入口，不是所有
 引擎都必须执行的 `eval`：解释引擎可以执行代码，编译引擎可以产生模块或制品，
 各自声明值转换、生命周期、能力与错误合同，不能把外语语义变成 Zio 核心语义。
-当前 JS bridge 仅在 WASM，`js` dotted resolver 仅在解释器路径；native CLI
-没有 JS 引擎，不把它们误称为通用 inline 已交付。
+当前原生 CLI 已装配 QuickJS（J00），浏览器 bridge 是另一宿主入口；
+Node/TypeScript、Python/Go、Rust 适配器和通用 inline 仍未交付，不能把
+某一 profile 的实跑当作通用引擎已完成。
 
 完整开发发行目标一次配齐解释器、编译器、LSP、语法/编辑器资源、WASM 与文档，
 不是让用户逐个补装才能获得完整工具链。最小应用产物可裁剪开发工具与未使用
