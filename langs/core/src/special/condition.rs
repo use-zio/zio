@@ -30,6 +30,32 @@ impl Drop for PopHandlers<'_> {
     }
 }
 
+/// Pop exactly the restart frames owned by this scope, including zero.
+struct PopRestarts<'e>(&'e dyn EvalEngine, usize);
+
+impl Drop for PopRestarts<'_> {
+    fn drop(&mut self) {
+        for _ in 0..self.1 {
+            self.0.pop_restart_frame();
+        }
+    }
+}
+
+/// Drain calls inside the dynamic extent, but let loop recur unwind normally.
+fn finish_protected(
+    mut result: TailResult,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    while let TailResult::TailCall(function, args) = result {
+        result = crate::eval::apply(function, args, engine)?;
+        // Recur from a callee cannot target a loop in its caller.
+        if matches!(result, TailResult::Recur(_)) {
+            return Err(EvalError::custom("unexpected recur"));
+        }
+    }
+    Ok(result)
+}
+
 // ── condition? ─────────────────────────────────────────────────────
 
 /// (condition? v) — predicate (contract §2).
@@ -150,7 +176,8 @@ pub fn do_with_handlers(
     for frame in frames {
         engine.push_handler_frame(frame);
     }
-    let result = eval_last_body(&args[1..], env, tail, engine);
+    let result = eval_last_body(&args[1..], env, tail, engine)
+        .and_then(|result| finish_protected(result, engine));
     drop(guard);
     result
 }
@@ -213,14 +240,16 @@ pub fn do_restart_case(
     for frame in &frames {
         engine.push_restart_frame(frame.clone());
     }
-    match engine.eval_expr(body, env, tail) {
-        Ok(r) => {
-            engine.pop_restart_frame();
-            Ok(r)
-        }
+    let guard = PopRestarts(engine, frames.len());
+    let result = engine
+        .eval_expr(body, env, tail)
+        .and_then(|result| finish_protected(result, engine));
+    match result {
+        Ok(r) => Ok(r),
         Err(EvalError::RestartRequested { name, args, span }) => {
-            engine.pop_restart_frame();
-            match frames.iter().find(|f| f.name == *name) {
+            // The selected clause runs outside this binding's extent.
+            drop(guard);
+            match frames.iter().rev().find(|f| f.name == *name) {
                 Some(clause) => {
                     if clause.params.len() != args.len() {
                         return Err(EvalError::custom(format!(
@@ -235,10 +264,7 @@ pub fn do_restart_case(
                 None => Err(EvalError::RestartRequested { name, args, span }),
             }
         }
-        Err(e) => {
-            engine.pop_restart_frame();
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }
 
@@ -307,7 +333,9 @@ pub fn do_unwind_protect(
     if args.is_empty() {
         return Err(EvalError::invalid_form("unwind-protect requires a body"));
     }
-    let body_result = engine.eval_expr(&args[0], env, tail);
+    let body_result = engine
+        .eval_expr(&args[0], env, tail)
+        .and_then(|result| finish_protected(result, engine));
     let mut cleanup_err: Option<EvalError> = None;
     for cleanup in &args[1..] {
         if let Err(e) = engine.eval_expr(cleanup, env, false)

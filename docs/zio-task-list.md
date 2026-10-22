@@ -31,6 +31,8 @@ Groiz 的目标规划、候选评价、自动采用政策、训练策略和实�
 | 应用导出 | A00 native、A01 browser、A02 WASI 已有实现与不同程度证据 | 补真实浏览器、资源闭包、干净环境和完整发行验收 |
 | JS 引擎 | J00 native QuickJS 已有实现；browser bridge 独立 | 完成 J01 跨 profile 执行路径一致性；Node/TypeScript 见 ZIO-028 |
 | 格式化、LSP、语法资源 | 已有工具与资源 | 统一语义信息，补安装、诊断和编辑器验收 |
+| 执行 harness 与 MCP | 检查点取消已有；独立 `zio-mcp` 已实现标准 initialize/tools 生命周期 | 完整预算、不可取消调用隔离、统一 `zio mcp` 与长会话仍独立验收 |
+| condition/restart | AST 与源码定义的元循环已有同步 handler/restart/cleanup 对照回归 | 补显式 VM、预算/取消条件一致性；不等于远程恢复，已发布 WASM 尚未重建验收 |
 | 文档与设计 | 已有评审、D01–D30、博客与思维导图 | 把待决策项转成可验证合同，避免文档互相冲突 |
 
 ## 3. 第一批任务

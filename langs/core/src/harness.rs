@@ -339,6 +339,10 @@ impl Session {
     pub fn run_image(&self, image_path: &Path) -> RunResult {
         let run_id = RunId::new();
         let _in_flight = self.mark_in_flight(run_id);
+        // Consume cancellation before file I/O, matching the eval boundary.
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return RunResult::err(run_id, EvalError::cancelled(0));
+        }
         let bytes = match std::fs::read(image_path) {
             Ok(b) => b,
             Err(e) => {

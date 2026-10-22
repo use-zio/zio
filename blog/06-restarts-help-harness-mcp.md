@@ -1,6 +1,6 @@
 # 让 Agent 进入语言运行时：从 Common Lisp restart 到 help、harness 与 MCP
 
-更新：2026-10-16。这篇文章区分已经落地的查询与仍在设计的恢复、harness、MCP。ZIO-003/004 已提供查询合同、native CLI/REPL 实现与行为验收；condition/restart、执行 harness 和 MCP API 仍为规划。详细结构见[AI 交互设计 §4](../docs/ai-language-interaction.md#4-查询合同-v1zio-003)，当前证据见[特性矩阵](../docs/feature-matrix.md)。
+更新：2026-10-22。查询、AST 与源码定义元循环的同步 condition/restart、部分执行 harness 与独立 stdio MCP 服务已有实现；显式 VM 恢复一致性、预算/取消条件、完整预算、长会话和远程恢复仍未完成。下文把当前接口与设计目标分开；详细结构见[AI 交互设计 §4](../docs/ai-language-interaction.md#4-查询合同-v1zio-003)，当前证据见[特性矩阵](../docs/feature-matrix.md)。
 
 一个新语言想让 AI 用起来，除了让模型能写出正确括号，还需要回答几个实际问题：它怎样找到可用函数，怎样确认某项特性真的存在，怎样运行实验，以及程序出问题后怎样继续？
 
@@ -35,6 +35,40 @@ Common Lisp 将问题拆开：condition 描述发生了什么；handler 决定�
 按这些规则，handler 选择 use-value 并传入 21，read-count 返回替代值，外围计算得到 42。实际使用应选择适用的 restart，并验证恢复参数；例子只为说明控制路径。
 
 这里仍存在退栈：`restart-case` 转移到所选子句前，会退去它与信号位置之间的动态帧。关键是 handler 在这些恢复点仍有效时作出选择，外部计算可以继续；不能把它描述为“完全不退任何栈”。[CL restart-case](https://www.lispworks.com/documentation/HyperSpec/Body/m_rst_ca.htm)
+
+### 当前 Zio：恢复点必须活到受保护调用结束
+
+下面是 native AST 同步恢复路径。元循环曾在同类 restart 程序上报 `symbol not found: restart-case`；该失败基线之后，本轮补入源码控制流，并通过 AST/meta 对照合同，而不是把原先不存在的测试当作历史证据：
+
+```zio
+(defn read-input [] (error! 'read-failure "unavailable"))
+(defn guarded []
+  (with-handlers ((read-failure (fn [c] (invoke-restart 'use 42))))
+    (unwind-protect
+      (restart-case (read-input) (use (v) v))
+      (println "cleanup"))))
+(println (guarded))
+;; cleanup
+;; 42
+```
+
+`guarded` 的最后一个表达式处于尾位置，但不能先撤销 handler/restart，
+再让外层 trampoline 执行 `read-input`；同样，cleanup 必须在调用完成或退栈时运行，
+而不是在返回一个待执行调用时提前运行。
+
+AST 实现在这些动态边界内消化 `TailResult::TailCall`，保留尾位置标记和
+`Recur`，让 loop 的下一轮在正常退栈、清理后继续。每个 `restart-case`
+按自己实际压入的子句数弹出帧：多个子句不能留下过期恢复点，零个子句不能
+误删外层恢复点。所选 restart 子句在本次绑定撤销后执行。
+这些行为由 [`condition_restart_contract.rs`](../langs/core/tests/condition_restart_contract.rs)
+覆盖。新增 [`meta_condition_contract.rs`](../langs/core/tests/meta_condition_contract.rs)
+对照元循环：handler 在信号现场按动态 continuation 搜索；restart 转移逐帧退出，
+在选中绑定移除后才运行子句；`unwind-protect` 在正常返回、错误、restart 和直接
+`recur` 时调度 cleanup，并保留原错误与首个 cleanup 错误。最终 raise 放在受保护
+单步之外，避免再次捕获后重复清理。Rust 仅构造 condition、传输 restart 与组合
+typed error，不执行目标 handler 或 restart 子句。显式 VM、远程恢复、活动栈快照
+和已发布 WASM 的重建验收仍不在本次交付内。
+
 
 ## 2. 对 Agent 有价值的是可查询的选择
 

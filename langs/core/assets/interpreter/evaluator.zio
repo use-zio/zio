@@ -126,7 +126,30 @@
     ((= (get action :op) :call)
       (put (put (put s :mode :apply) :callable (get action :callable)) :args values))
     ((= (get action :op) :loop) (zi-e-loop s (get action :info) values))
-    ((= (get action :op) :recur) (zi-e-loop s (get action :info) values))
+    ((= (get action :op) :recur)
+      (put (put s :mode :exit) :exit {:kind :recur :info (get action :info) :values values}))
+    ((= (get action :op) :condition-predicate)
+      (zi-e-value s (interpreter/condition :predicate (get values 0))))
+    ((= (get action :op) :find-restart)
+      (let [name (zi-e-condition-name s (get values 0))]
+        (zi-e-value s (if (zi-e-find-restart (get s :stack) name)
+          (interpreter/condition :callable name) nil))))
+    ((= (get action :op) :invoke-restart)
+      (let [name (get action :name)]
+        (if (zi-e-find-restart (get s :stack) name) true
+          (zi-e-fail s :custom (str "no restart named '" name "'")))
+        (interpreter/condition :restart name values (zi-e-span s))))
+    ((= (get action :op) :signal)
+      (let [condition (interpreter/condition :make (get action :name) values (get action :span))]
+        (zi-e-signal-next s condition
+          (zi-e-handlers (get s :stack) (get action :name)))))
+    ((= (get action :op) :handlers)
+      (let [handlers (loop [i 0 out []]
+        (if (= i (count values)) out
+          (recur (+ i 1) (vector-conj out {:name (get (get action :names) i)
+            :callable (get values i)}))))]
+        (zi-e-sequence (zi-e-push s (put (zi-e-frame s :handlers) :handlers handlers))
+          (get action :body) (get s :env) (get s :tail))))
     (else (zi-e-fail s :invalid-form "invalid evaluator collection continuation"))))
 (defn zi-e-let-next [s f]
   (let [inits (get f :inits) i (get f :index)]
@@ -167,27 +190,152 @@
 ;; doc: Catch clauses are searched in reverse source order, and errors remain
 ;; typed native handles until caught or rethrown. Handler errors unwind outward.
 (defn zi-e-unwind [s error]
-  (loop [state s]
-    (if (= (count (get state :stack)) 0) (interpreter/raise (get error :error))
-      (let [f (first (get state :stack))
-            next (zi-e-restore (put state :stack (zi-e-pop (get state :stack))) f)]
-        (cond
-          ((= (get f :op) :module)
-            (do (interpreter/module :take-exports (get f :inner)) (recur next)))
-          ((= (get f :op) :try)
-            (let [handlers (get f :handlers)
-                  chosen (loop [i 0]
-                    (if (= i (count handlers)) nil
-                      (let [h (get handlers i)]
-                        (if (or (= (get h :type) "any")
-                                (= (get h :type) (get error :type-name (zi-e-key-name (get error :type))))) h
-                          (recur (+ i 1))))))]
-              (if chosen
-                (let [env (interpreter/env :new (get f :env))]
-                  (interpreter/env :set env "*error*" (get error :message))
-                  (zi-e-sequence next (get chosen :body) env (get f :tail)))
-                (recur next))))
-          (else (recur next)))))))
+  (put (put s :mode :exit) :exit {:kind :error :error error}))
+;; doc: Dynamic scopes live on the target continuation stack. Native mechanisms
+;; construct typed values/transfers only; selection and unwind stay in Zio.
+(defn zi-e-condition-name [s value]
+  (if (= (type value) :symbol) value (zi-e-type s "symbol" (zi-e-value-type value))))
+(defn zi-e-restart-clause [clauses name]
+  (loop [i (- (count clauses) 1)]
+    (if (< i 0) nil
+      (let [clause (get clauses i)]
+        (if (= name (get clause :name)) clause (recur (- i 1)))))))
+(defn zi-e-find-restart [stack name]
+  (if (= (count stack) 0) nil
+    (let [f (first stack)
+          clause (if (= (get f :op) :restarts)
+                   (zi-e-restart-clause (get f :clauses) name) nil)]
+      (if clause clause (zi-e-find-restart (zi-e-pop stack) name)))))
+(defn zi-e-handlers [stack name]
+  (loop [frames stack out []]
+    (if (= (count frames) 0) out
+      (let [f (first frames)
+            found (if (= (get f :op) :handlers)
+              (loop [i (- (count (get f :handlers)) 1) values out]
+                (if (< i 0) values
+                  (let [h (get (get f :handlers) i)]
+                    (recur (- i 1) (if (= (get h :name) name)
+                      (vector-conj values (get h :callable)) values))))) out)]
+        (recur (zi-e-pop frames) found)))))
+(defn zi-e-signal-next [s condition handlers]
+  (if (= (count handlers) 0)
+    (put (put s :mode :uncaught) :condition condition)
+    (let [f (put (put (zi-e-frame s :signal-next) :condition condition)
+                 :handlers (zi-e-tail handlers 1))]
+      (zi-e-callback (zi-e-push s f) (get handlers 0) [condition]))))
+(defn zi-e-clean-finish [s pending failure]
+  (if failure
+    (if (= (get pending :kind) :error)
+      (put (put (put s :mode :combine-cleanup) :cause (get pending :error)) :cleanup failure)
+      (zi-e-unwind s failure))
+    (if (= (get pending :kind) :value) (zi-e-value s (get pending :value))
+      (put (put s :mode :exit) :exit pending))))
+(defn zi-e-clean-next [s f]
+  (let [nodes (get f :nodes)]
+    (if (= (count nodes) 0)
+      (zi-e-clean-finish s (get f :pending) (get f :failure nil))
+      (zi-e-node (zi-e-push s (put f :nodes (zi-e-tail nodes 1)))
+        (get nodes 0) (get f :env) false))))
+(defn zi-e-clean-start [s f pending]
+  (zi-e-clean-next s (put (put (put f :op :cleanup-next) :pending pending) :failure nil)))
+(defn zi-e-exit-step [s]
+  (let [exit (get s :exit) stack (get s :stack)
+        error (get exit :error nil)]
+    (cond
+      ((and (= (get exit :kind) :recur)
+            (= (count stack) (get (get exit :info) :depth)))
+        (zi-e-loop s (get exit :info) (get exit :values)))
+      ((= (count stack) 0)
+        (put (put s :mode :raise) :error error))
+      (else
+        (let [f (first stack)
+              next (zi-e-restore (put s :stack (zi-e-pop stack)) f)
+              op (get f :op)]
+          (cond
+            ((= op :cleanup) (zi-e-clean-start next f exit))
+            ((= op :cleanup-next)
+              (zi-e-clean-next next (put f :failure (or (get f :failure nil) error))))
+            ((= op :module)
+              (interpreter/module :take-exports (get f :inner))
+              (put (put next :mode :exit) :exit exit))
+            ((and (= op :restarts) error (get error :restart-name nil))
+              (let [clause (zi-e-restart-clause (get f :clauses) (get error :restart-name))]
+                (if clause
+                  (let [params (get clause :params) values (get error :restart-args)]
+                    (if (= (count params) (count values)) true
+                      (zi-e-fail next :custom
+                        (str "restart '" (get clause :name) "' arity mismatch: expected "
+                          (count params) ", got " (count values))))
+                    (let [env (interpreter/env :new (get f :env))]
+                      (zi-e-bind-values env params values)
+                      (zi-e-sequence next (get clause :body) env (get f :tail))))
+                  (put (put next :mode :exit) :exit exit))))
+            ((and (= op :try) error (not (get error :restart-name nil)))
+              (let [handlers (get f :handlers)
+                    chosen (loop [i 0]
+                      (if (= i (count handlers)) nil
+                        (let [h (get handlers i)]
+                          (if (or (= (get h :type) "any")
+                                  (= (get h :type) (get error :type-name
+                                    (zi-e-key-name (get error :type))))) h
+                            (recur (+ i 1))))))]
+                (if chosen
+                  (let [env (interpreter/env :new (get f :env))]
+                    (interpreter/env :set env "*error*" (get error :message))
+                    (zi-e-sequence next (get chosen :body) env (get f :tail)))
+                  (put (put next :mode :exit) :exit exit))))
+            (else (put (put next :mode :exit) :exit exit))))))))
+(defn zi-e-condition-special [s op args]
+  (cond
+    ((= op "with-handlers")
+      (zi-e-check s (> (count args) 0) "with-handlers requires clauses and a body")
+      (let [node (get args 0)]
+        (zi-e-check s (= (get node :kind) :list) "with-handlers clauses must be a list")
+        (let [parsed (loop [i 0 names [] functions []]
+          (if (= i (count (get node :children))) [names functions]
+            (let [clause (get (get node :children) i) xs (get clause :children)]
+              (zi-e-check s (and (= (get clause :kind) :list) (= (count xs) 2))
+                "handler clause must be (name handler-fn)")
+              (let [name (zi-e-symbol s (get xs 0) "handler condition name")]
+                (recur (+ i 1) (vector-conj names (interpreter/scalar :symbol name))
+                  (vector-conj functions (get xs 1)))))))]
+          (zi-e-many s (get parsed 1) {:op :handlers :names (get parsed 0)
+            :body (zi-e-tail args 1)}))))
+    ((= op "restart-case")
+      (zi-e-check s (> (count args) 0) "restart-case requires a body")
+      (let [clauses (loop [i 1 out []]
+        (if (= i (count args)) out
+          (let [node (get args i) xs (get node :children)]
+            (zi-e-check s (and (= (get node :kind) :list) (>= (count xs) 2))
+              "restart clause must be (name (params...) body...)")
+            (let [name (zi-e-symbol s (get xs 0) "restart name")
+                  params (zi-e-params s (get xs 1))]
+              (zi-e-check s (nil? (get params 1))
+                "restart params cannot use &rest (fixed arity contract)")
+              (recur (+ i 1) (vector-conj out {:name (interpreter/scalar :symbol name)
+                :params (get params 0) :body (zi-e-tail xs 2)}))))))]
+        (zi-e-node (zi-e-push s (put (zi-e-frame s :restarts) :clauses clauses))
+          (get args 0) (get s :env) (get s :tail))))
+    ((= op "unwind-protect")
+      (zi-e-check s (> (count args) 0) "unwind-protect requires a body")
+      (zi-e-node (zi-e-push s (put (zi-e-frame s :cleanup) :nodes (zi-e-tail args 1)))
+        (get args 0) (get s :env) (get s :tail)))
+    ((= op "condition?")
+      (zi-e-arity s 1 (count args))
+      (zi-e-many s args {:op :condition-predicate}))
+    ((= op "find-restart")
+      (zi-e-arity s 1 (count args))
+      (zi-e-many s args {:op :find-restart}))
+    ((or (= op "signal-condition!") (= op "error!") (= op "invoke-restart"))
+      (if (= op "invoke-restart") (zi-e-min s 1 (count args))
+        (zi-e-check s (> (count args) 0)
+          "condition name required: (signal-condition! <name> <payload>...)"))
+      (let [node (get args 0)
+            f (put (put (zi-e-frame s :condition-name) :operation op)
+              :args (zi-e-tail args 1))]
+        (zi-e-node (zi-e-push s (put f :name-span (get node :span nil)))
+          node (get s :env) false)))
+    (else nil)))
 ;; doc: Quasiquotation has its own explicit traversal frames; active unquotes
 ;; share the target lexical environment, and only list/vector children splice.
 (defn zi-e-quasi [s node depth]
@@ -308,6 +456,18 @@
         (if value (zi-e-sequence state (get f :body) (get f :env) (get f :tail))
           (zi-e-cond state (get f :clauses))))
       ((= op :try) (zi-e-value state value))
+      ((or (= op :handlers) (= op :restarts)) (zi-e-value state value))
+      ((= op :cleanup)
+        (zi-e-clean-start state f {:kind :value :value value}))
+      ((= op :cleanup-next) (zi-e-clean-next state f))
+      ((= op :signal-next)
+        (zi-e-signal-next state (get f :condition) (get f :handlers)))
+      ((= op :condition-name)
+        (let [name (zi-e-condition-name state value)]
+          (zi-e-many state (get f :args)
+            (if (= (get f :operation) "invoke-restart")
+              {:op :invoke-restart :name name}
+              {:op :signal :name name :span (get f :name-span)}))))
       ((= op :call-head)
         (let [descriptor (interpreter/callable-info value)]
           (if (= (zi-e-get descriptor :kind) :macro)
@@ -568,7 +728,8 @@
         (zi-e-check s (= (count args) 2) "loop body must be a single expression (use do for multiple)")
         (zi-e-many s (get bindings 1)
           {:op :loop :info {:names (get bindings 0) :body (get args 1)
-                           :outer (get s :env) :span (get s :span)}})))
+                           :outer (get s :env) :span (get s :span)
+                           :depth (count (get s :stack))}})))
     ((= op "recur")
       (if (get s :tail) true (zi-e-fail s :recur-not-tail nil))
       (if (get s :loop nil) true (zi-e-fail s :recur-without-loop nil))
@@ -579,7 +740,7 @@
     ((= op "require") (zi-e-require s args))
     ((or (= op "defclass") (= op "defgeneric") (= op "defmethod")
          (= op "call-next-method") (= op "defpackage")) (zi-e-zos s op args))
-    (else nil)))
+    (else (zi-e-condition-special s op args))))
 (defn zi-e-evaluate [s]
   (let [node (get s :node) kind (get node :kind)]
     (cond
@@ -676,16 +837,24 @@
     ((= (get s :mode) :quasi) (zi-e-quasi-step s))
     ((= (get s :mode) :sequence) (zi-e-sequence s (get s :nodes) (get s :env) (get s :tail)))
     ((= (get s :mode) :value) (zi-e-resume s))
+    ((= (get s :mode) :exit) (zi-e-exit-step s))
+    ((= (get s :mode) :uncaught) (interpreter/condition :uncaught (get s :condition)))
+    ((= (get s :mode) :combine-cleanup)
+      (interpreter/condition :cleanup (get (get s :cause) :error)
+        (get (get s :cleanup) :error) nil))
     (else (zi-e-fail s :invalid-form "invalid evaluator state"))))
 ;; doc: One protected step preserves typed failures and target source locations.
 ;; Both tail and ordinary target calls are transitions, not recursive host calls.
 (defn zi-e-run [initial]
   (loop [state initial]
-    (if (and (= (get state :mode) :value) (= (count (get state :stack)) 0))
-      (get state :value)
-      (let [result (interpreter/protect zi-e-step [state] (zi-e-span state))]
-        (if (get result :ok) (recur (get result :value))
-          (recur (zi-e-unwind state result)))))))
+    (cond
+      ((= (get state :mode) :raise) (interpreter/raise (get (get state :error) :error)))
+      ((and (= (get state :mode) :value) (= (count (get state :stack)) 0))
+        (get state :value))
+      (else
+        (let [result (interpreter/protect zi-e-step [state] (zi-e-span state))]
+          (if (get result :ok) (recur (get result :value))
+            (recur (zi-e-unwind state result))))))))
 ;; doc: Evaluate a reader-produced syntax vector in the declared environment.
 (defn zi-eval [nodes env-handle]
   (zi-e-run {:mode :sequence :nodes nodes :env env-handle :tail true
