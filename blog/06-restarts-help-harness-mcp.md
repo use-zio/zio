@@ -1,6 +1,6 @@
 # 让 Agent 进入语言运行时：从 Common Lisp restart 到 help、harness 与 MCP
 
-更新：2026-10-22。查询、AST 与源码定义元循环的同步 condition/restart、部分执行 harness 与独立 stdio MCP 服务已有实现；显式 VM 恢复一致性、预算/取消条件、完整预算、长会话和远程恢复仍未完成。下文把当前接口与设计目标分开；详细结构见[AI 交互设计 §4](../docs/ai-language-interaction.md#4-查询合同-v1zio-003)，当前证据见[特性矩阵](../docs/feature-matrix.md)。
+更新：2026-10-24。查询、AST／源码定义元循环／显式 VM 的同步 condition/restart、部分执行 harness 与独立 stdio MCP 服务已有实现；预算/取消条件、完整预算、长会话和远程恢复仍未完成。下文把当前接口与设计目标分开；详细结构见[AI 交互设计 §4](../docs/ai-language-interaction.md#4-查询合同-v1zio-003)，当前证据见[特性矩阵](../docs/feature-matrix.md)。
 
 一个新语言想让 AI 用起来，除了让模型能写出正确括号，还需要回答几个实际问题：它怎样找到可用函数，怎样确认某项特性真的存在，怎样运行实验，以及程序出问题后怎样继续？
 
@@ -66,8 +66,22 @@ AST 实现在这些动态边界内消化 `TailResult::TailCall`，保留尾位�
 在选中绑定移除后才运行子句；`unwind-protect` 在正常返回、错误、restart 和直接
 `recur` 时调度 cleanup，并保留原错误与首个 cleanup 错误。最终 raise 放在受保护
 单步之外，避免再次捕获后重复清理。Rust 仅构造 condition、传输 restart 与组合
-typed error，不执行目标 handler 或 restart 子句。显式 VM、远程恢复、活动栈快照
-和已发布 WASM 的重建验收仍不在本次交付内。
+typed error，不执行目标 handler 或 restart 子句。
+
+显式 VM 使用相同源码，但恢复点不是未定义的普通函数调用：Zio 编译器把
+`with-handlers`、`restart-case` 和 `unwind-protect` lowering 为动态帧指令。
+每个帧记录所属调用层；信号先查询仍存活的 handler，再按需要退栈，恢复时返回
+绑定 restart 的那一层，而不是把外层 PC 当成失败函数的 PC。
+清理代码虽然编译为可调用代码块，仍共享原词法绑定，不会因新增函数边界让
+cleanup 中的 `def` 消失。原错误与 cleanup 错误同时保留，后续 cleanup 仍会执行。
+
+这里必须区分两种“原生应用”：直接打包 `.zio` 内嵌源码，由 AST 执行；
+先 `compile` 为 `.zioc` 再打包，才验证 VM。当前回归会删除源码和 `.zioc`，
+再在清空环境的独立进程运行应用，观察 `cleanup` 和 `42`。
+[`vm_condition_contract.rs`](../langs/core/tests/vm_condition_contract.rs) 还覆盖
+跨调用层、原生高阶回调、重复恢复、protected recur 与畸形制品拒绝。
+旧 `try/catch any` 不再把 restart 控制转移当作普通错误吞掉。
+远程恢复、活动栈快照、预算/取消条件和已发布 WASM 的重建验收仍不在本次交付内。
 
 
 ## 2. 对 Agent 有价值的是可查询的选择

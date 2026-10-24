@@ -7,7 +7,7 @@
 > 2026-10-15 新增[语言与生态评审](language-ecosystem-review.md)、
 > [关键设计决策及思维导图](language-design-decisions.md)和[完整生态路线图草案](ecosystem-roadmap.md)。
 > 草案梳理语义、运行时、项目工具、包与库、稳定发行的依赖和验收，尚未替代已采纳的工具链规格与工作包。
-> [AI 交互主线](ai-language-interaction.md)的查询已实验性交付；harness 已有输出/fuel/deadline 与检查点取消。当前独立 `zio-mcp` 已实现标准 stdio MCP 生命周期和 tools 包装，尚非统一 `zio mcp`。condition/restart 的 AST 与源码定义元循环同步路径已有对照回归；此前元循环缺失的报错已作为本轮失败基线并修复。显式 VM 恢复一致性、预算/取消条件、不可取消调用隔离、完整内存/编译预算、长会话与远程恢复仍未完成。已发布 WASM 尚未随本次源码重建验收。现状与证据见[特性矩阵](feature-matrix.md)。
+> [AI 交互主线](ai-language-interaction.md)的查询已实验性交付；harness 已有输出/fuel/deadline 与检查点取消。当前独立 `zio-mcp` 已实现标准 stdio MCP 生命周期和 tools 包装，尚非统一 `zio mcp`。condition/restart 的 AST、源码定义元循环与显式 VM 同步路径已有对照回归，并实跑 `.zioc` 原生应用；源码打包走 AST，不能代替编译路径验收。预算/取消条件、不可取消调用隔离、完整内存/编译预算、长会话与远程恢复仍未完成。已发布 WASM 尚未随本次源码重建验收。现状与证据见[特性矩阵](feature-matrix.md)。
 
 > 2026-10-11 当前主线：语义独立的通用 Lisp、元循环/自举与运行时镜像，
 > 最终以全套开发发行和可裁剪应用产物交付。

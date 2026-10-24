@@ -79,11 +79,14 @@ implements the standard stdio MCP lifecycle (`initialize`,
 `notifications/initialized`, `tools/list`, `tools/call`) and six harness tools.
 The alpha's “standard MCP not claimed” statement above remains a release-time
 record, not the current implementation status. Local condition/restart now has
-AST and source-defined metacircular synchronous paths, with shared behavior
-contracts in `meta_condition_contract.rs`. The earlier missing-meta probe is
-the failing-before baseline for this implementation, not release evidence.
-Explicit-VM parity, budget/cancellation conditions and remote restart remain
-unfinished; no published-WASM acceptance is claimed for these changes.
+AST, source-defined metacircular and explicit bytecode synchronous paths, with
+shared behavior contracts in `meta_condition_contract.rs` and
+`vm_condition_contract.rs`. The explicit VM also runs wire-roundtripped recovery
+programs and source-less `.zioc` native applications; source-input bundles use
+the AST and are not evidence of compiled parity. Legacy `try/catch` now leaves
+restart control transfers to their binding scope. These source changes do not
+replace published artifacts. Budget/cancellation conditions and remote restart
+remain unfinished; no published-WASM acceptance is claimed.
 
 ## Complete distribution target (planned)
 

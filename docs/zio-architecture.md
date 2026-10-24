@@ -111,7 +111,7 @@ Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不�
 | 运行时镜像 | `langs/core/src/image/`、CLI `image save/inspect/run` | 已有图格式、共享/循环/闭包保存恢复与重新授权；不是活动执行栈暂停/恢复 |
 | 应用导出 | CLI `build --target native\|browser\|wasm-wasi` | 实验性 runtime + source/bytecode/image payload；不是机器码 AOT，各宿主能力分别声明 |
 | 开发发行 | `tools/install.sh`、发布工作流 | 0.2.2 alpha 提供 Linux 双架构归档、同版本工具/库/文档；浏览器 WASM 单独发布，完整一站式与全目标验收仍未完成 |
-| 本地 condition/restart | `langs/core/tests/condition_restart_contract.rs`、`meta_condition_contract.rs` | AST 与源码定义的元循环已有同步 handler/restart/cleanup 对照回归；动态选择与退出在 Zio continuation 中，Rust `interpreter/condition` 仅提供 typed 值和错误传输机制。显式 VM、预算/取消条件与远程暂停恢复未完成 |
+| 本地 condition/restart | `langs/core/tests/condition_restart_contract.rs`、`meta_condition_contract.rs`、`vm_condition_contract.rs` | AST、源码定义元循环与显式 VM 已有同步 handler/restart/cleanup 对照回归。VM 由 Zio 编译器 lowering 到控制指令，动态帧记录所属调用层，handler 在退栈前选择，cleanup 复用词法绑定；`.zioc` 原生应用已实跑，不回退 AST。预算/取消条件与远程暂停恢复未完成 |
 
 第一条主线以现有 AST、bytecode、Zio 编译器为引导基础，固定语言语义与
 源码位置合同，补齐 Zio 元循环求值器和编译前端，验收编译器产物运行并编译自身、

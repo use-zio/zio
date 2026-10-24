@@ -1,6 +1,6 @@
 # Zio 当前语言参考
 
-日期：2026-10-11。范围：L00 语言合同、L01 显式元循环执行面与 L02 首轮工具链自举；不代表镜像、应用导出或完整发行已经交付。
+日期：2026-10-24。范围：当前语言语义、L00–L02 执行与自举合同，以及同步本地 condition/restart；镜像、应用导出与完整发行的实施状态以[特性矩阵](feature-matrix.md)为准。
 
 本文是写当前 Zio 程序时的语义入口；历史教程与设计文档冲突时，先依据当前实现与行为合同核对，不能把历史目标当成已支持功能。语言由表达式、值、作用域和可观察行为定义，不由某个 Rust trait 或宿主内存布局定义。
 
@@ -291,6 +291,8 @@ require 接受点分隔模块名（符号或关键字），已加载模块复用
 
 try 顺序执行 body；成功返回最后结果，失败转入匹配的尾部 catch。catch type 可为符号／关键字；类别包括 `symbol-not-found`、`type-error`、`wrong-arg-count`、`division-by-zero`、通用 `error`，`any` 匹配全部。handler 有局部 `*error*` 字符串，不是结构化异常对象；无匹配则传播原错误。当前 AST 从末尾收集 catch，因而多个匹配 catch 由**源码最后的匹配子句优先**；不要误以为按源码首个匹配。try body 当前不承接外层尾位置，匹配 handler 的最后表达式可承接。
 
+`invoke-restart` 产生控制转移，不是 legacy catch 的错误；即使 `catch any` 也不能截获它。所选 restart 子句自身报出的普通错误仍可被外层 catch 捕获。
+
 **当前没有 finally 特殊子句。** `(finally ...)` 被当作普通表达式，通常报未绑定符号；它不保证清理资源。L00 合同必须记录此拒绝边界，不把设计中的 finally 目标当作能力；后续增加需要同时定义正常／异常／handler 失败下的次序与错误覆盖规则。
 
 未捕获错误的名义类别包括：未绑定符号、不可调用值、参数个数（精确／至少／范围）、越界、类型错误、除零、非法形式、宏错误、非尾位置 recur、无 loop 的 recur，以及宿主／自定义错误。reader 类别包括 EOF、意外 token、奇数映射项、quote 缺失表达式和畸形字符串。入口可能将 reader 错误包装成求值错误；类别与原始载荷应保留为可核对合同，不只比较错误文本的一个偶然词句。
@@ -298,6 +300,29 @@ try 顺序执行 body；成功返回最后结果，失败转入匹配的尾部 c
 源码错误附带可用的 source span（字节区间、行列）及注册的 source name；跨文件 require 应保留实际失败文件来源。quote／宏生成的数据不自动拥有原源码的全部位置，不能伪造精确 span。错误类别、载荷、source name／span 与此前输出是四项独立观察，不能因为最终值一致就忽略它们。
 
 显式编译产物携带可选原始源码版本；同名文件后来更新、产物经 JSON 迁移到新会话，都不能重定位已有函数／宏的错误。没有来源元数据的旧产物保留错误类别，但不借用当前同名文件伪造精确位置。
+
+### 同步 condition、handler、restart 与 cleanup
+
+当前源码的 AST、Zio 元循环与显式编译／VM 均支持以下本地同步形式：
+
+- `(signal-condition! name payload...)`／`(error! name payload...)`：name 求值后必须为符号；payload 从左到右求值。未恢复时返回结构化 condition 错误，并保留信号来源。
+- `(condition? value)`：判断是否为 condition 值。
+- `(with-handlers ((name handler-fn) ...) body...)`：handler 按动态范围查找，最近匹配优先；函数接收一个 condition。正常返回表示拒绝处理，继续查找外层；handler 选择发生在清理和退栈之前。
+- `(restart-case body (name [params...] clause-body...) ...)`：提供固定参数个数的恢复入口，最近的同名入口优先。`(invoke-restart 'name args...)` 退出至绑定入口，先清理途经的受保护范围，再执行子句；子句结果替代 body 结果。
+- `(find-restart 'name)`：返回当前动态范围内可调用的恢复入口，找不到为 `nil`；退出后不能恢复已结束的计算。
+- `(unwind-protect body cleanup...)`：保留 body 的结果，正常返回、错误、restart 转移和受保护的 loop `recur` 均执行 cleanup。顺序由内向外；某个 cleanup 失败仍继续其余 cleanup，原错误在前、首个 cleanup 错误附后。cleanup 使用原词法绑定与定义范围。
+
+```zio
+(restart-case
+  (with-handlers ((read-failure (fn [c] (invoke-restart 'use-value 42))))
+    (unwind-protect
+      (error! 'read-failure "unavailable")
+      (println "cleanup")))
+  (use-value [value] value))
+;; 输出 cleanup，结果 42
+```
+
+显式编译制品经 JSON round-trip 与 `.zioc` 原生应用已有运行验证；直接打包 `.zio` 的源码入口仍走 AST，不能代替 VM 验收。以上不包含预算／取消 condition 的恢复政策、活动执行栈保存或远程 restart，也不表示已发布的 WASM 已随源码升级。完整合同见 [condition/restart](superpowers/specs/2026-10-16-zio-condition-restart-contract.md)，当前行为覆盖见 [`vm_condition_contract.rs`](../langs/core/tests/vm_condition_contract.rs)。
 
 ## I/O、同步占位与浏览器
 
