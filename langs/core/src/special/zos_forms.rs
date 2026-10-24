@@ -528,6 +528,8 @@ pub fn do_try(
     let result = eval_last_body(body_slice, env, false, engine);
     match result {
         Ok(r) => Ok(r),
+        // Restart transfers must reach their binding scope, not legacy catches.
+        Err(e @ EvalError::RestartRequested { .. }) => Err(e),
         Err(e) => {
             let error_type = extract_error_type(&e);
             for (catch_type, handler) in &catch_clauses {

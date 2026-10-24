@@ -78,6 +78,14 @@
               ((or (= op 'fn) (= op 'let) (= op 'let*) (= op 'loop)
                    (= op 'module) (= op 'defmacro) (= op 'defmethod)
                    (= op 'quote) (= op 'catch)) s)
+              ;; Restart clause bodies run in a fresh lexical scope with
+              ;; their own params (contract §4); defs inside them must not
+              ;; reserve slots in the restart-case's scope. Only the body
+              ;; is an ordinary same-scope expression. with-handlers
+              ;; handler expressions and unwind-protect cleanup forms stay
+              ;; on the else branch: they eval in the enclosing scope.
+              ((= op 'restart-case)
+                (if (> (count x) 1) (zc-reserve-form s (zc-get x 1)) s))
               (else (zc-reserve-forms s x))))))
       (else s))))
 (defn zc-reserve-forms [s forms]

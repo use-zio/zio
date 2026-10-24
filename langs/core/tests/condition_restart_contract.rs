@@ -205,3 +205,116 @@ fn row11_handler_lexical_bindings_do_not_leak_into_protected_body() {
         "name resolution error: {err}"
     );
 }
+
+#[test]
+fn restart_frames_do_not_outlive_their_scope() {
+    for src in [
+        "(do (restart-case 5 (r () 1) (s () 2)) (find-restart 'r))",
+        "(do (restart-case (invoke-restart 'r 7) (r (v) v) (s (v) v)) (find-restart 'r))",
+        "(do (try (restart-case (error! 'x) (r () 1) (s () 2)) (catch any 0)) (find-restart 'r))",
+    ] {
+        let (result, _) = run(src);
+        assert_eq!(result.unwrap(), Value::Nil, "{src}");
+    }
+}
+
+#[test]
+fn zero_clause_restart_scope_does_not_remove_outer_restart() {
+    let (result, _) =
+        run("(restart-case (do (restart-case 5) (invoke-restart 'outer 42)) (outer (v) v))");
+    assert_eq!(result.unwrap(), Value::Integer(42));
+}
+
+#[test]
+fn tail_position_with_handlers_keeps_handlers_active() {
+    let (result, _) = run("(defn raiser [] (error! 'x))
+         (restart-case
+           (do (defn guarded [] (with-handlers ((x (fn [c] (invoke-restart 'use 42)))) (raiser)))
+               (guarded))
+           (use (v) v))");
+    assert_eq!(result.unwrap(), Value::Integer(42));
+}
+
+#[test]
+fn tail_position_restart_case_keeps_restarts_active() {
+    let (result, _) = run("(defn raiser [] (invoke-restart 'use 5))
+         (defn guarded [] (restart-case (raiser) (use (v) (* v 2))))
+         (guarded)");
+    assert_eq!(result.unwrap(), Value::Integer(10));
+}
+
+#[test]
+fn tail_position_unwind_protect_runs_cleanup_after_body() {
+    let (result, trace) = run("(defn body [] (log-cleanup! \"body\") 7)
+         (defn guarded [] (unwind-protect (body) (log-cleanup! \"cleanup\")))
+         (guarded)");
+    assert_eq!(result.unwrap(), Value::Integer(7));
+    assert_eq!(trace, vec!["body", "cleanup"]);
+}
+
+#[test]
+fn tail_position_full_recovery_pipeline() {
+    let (result, trace) = run("(defn read-input [] (error! 'read-failure \"unavailable\"))
+         (defn guarded []
+           (with-handlers ((read-failure (fn [c] (invoke-restart 'use 42))))
+             (unwind-protect
+               (restart-case (read-input) (use (v) v))
+               (log-cleanup! \"done\"))))
+         (guarded)");
+    assert_eq!(result.unwrap(), Value::Integer(42));
+    assert_eq!(trace, vec!["done"]);
+}
+
+#[test]
+fn duplicate_restart_names_select_nearest_binding() {
+    let (result, _) = run("(restart-case (invoke-restart 'same) (same () 1) (same () 2))");
+    assert_eq!(result.unwrap(), Value::Integer(2));
+}
+
+#[test]
+fn protected_tail_positions_preserve_recur() {
+    for body in [
+        "(with-handlers () (if (= n 0) n (recur (- n 1))))",
+        "(restart-case (if (= n 0) n (recur (- n 1))))",
+        "(unwind-protect (if (= n 0) n (recur (- n 1))) (log-cleanup! \"step\"))",
+    ] {
+        let (result, trace) = run(&format!("(loop [n 2] {body})"));
+        assert_eq!(result.unwrap(), Value::Integer(0), "{body}");
+        if body.starts_with("(unwind-protect") {
+            assert_eq!(trace, vec!["step", "step", "step"]);
+        }
+    }
+}
+
+#[test]
+fn protected_loop_tail_call_finishes_inside_scope() {
+    let (result, trace) = run("(defn body [] (log-cleanup! \"body\") (error! 'x))
+         (defn guarded []
+           (with-handlers ((x (fn [c] (invoke-restart 'use 42))))
+             (restart-case
+               (unwind-protect (loop [n 0] (body)) (log-cleanup! \"cleanup\"))
+               (use (v) v))))
+         (guarded)");
+    assert_eq!(result.unwrap(), Value::Integer(42));
+    assert_eq!(trace, vec!["body", "cleanup"]);
+}
+
+#[test]
+fn protected_calls_cannot_recur_into_the_callers_loop() {
+    for body in [
+        "(with-handlers () (callee))",
+        "(restart-case (callee))",
+        "(unwind-protect (callee) (log-cleanup! \"cleanup\"))",
+    ] {
+        let (result, trace) = run(&format!(
+            "(defn callee [] (recur 0)) (loop [n 1] (if (= n 0) 99 {body}))"
+        ));
+        assert!(
+            matches!(result, Err(EvalError::Custom(_, _))),
+            "{body}: {result:?}"
+        );
+        if body.starts_with("(unwind-protect") {
+            assert_eq!(trace, vec!["cleanup"]);
+        }
+    }
+}

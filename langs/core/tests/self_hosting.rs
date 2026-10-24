@@ -74,6 +74,11 @@ fn the_compiled_compiler_compiles_programs() {
         ("defn", "(defn sq [x] (* x x)) (sq 7)", Value::Integer(49)),
         ("let*", "(let* [a 1 b 2] (+ a b))", Value::Integer(3)),
         (
+            "condition/restart/cleanup",
+            "(let [n 0] (restart-case (with-handlers ((oops (fn [c] (invoke-restart 'fallback 40)))) (unwind-protect (error! 'oops) (set! n (+ n 2)))) (fallback [v] (+ v n))))",
+            Value::Integer(42),
+        ),
+        (
             "loop/recur",
             "(loop [n 0 acc 1] (if (< n 5) (recur (+ n 1) (* acc 2)) acc))",
             Value::Integer(32),

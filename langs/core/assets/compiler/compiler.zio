@@ -92,14 +92,21 @@
 (defn zc-record [s]
   {:name (get s :name) :params (get s :params) :rest (get s :rest) :locals (get s :locals)
    :captures (get s :captures) :code (get s :code) :debug (get s :debug)})
-(defn zc-function-mode [s name raw body depth]
+(defn zc-register-function [s name raw body depth shared-scope]
   (let* [parsed (zc-params s raw)
          params (get parsed 0) rest (get parsed 1)
          plan (zc-capture-plan s)
          visible (get plan 0) captured (get plan 1) bindings (get plan 2)
          index (count (get s :functions))
+         shared-owned (if shared-scope
+                        (reduce (fn [owned key]
+                          (if (if (get (get s :owned) key nil) true
+                                  (get (get s :forward) key nil))
+                            (put owned key (get bindings key)) owned)) {} captured)
+                        {})
          child (assoc s :code [] :debug [] :locals 0 :env bindings
-                   :owned {} :forward {} :loop nil :depth depth
+                   :owned shared-owned :forward {} :loop nil :depth depth
+                   :dyn []
                    :params params :rest rest :name name
                    :captures (map (fn [k] (get visible k)) captured)
                    :functions (vector-conj (get s :functions) nil))
@@ -114,8 +121,17 @@
          with-rest (if rest (zc-alloc with-params (symbol rest)) with-params)
          compiled (zc-emit (zc-sequence with-rest body true) [:return])
          functions (zc-vset (get compiled :functions) index (zc-record compiled))
-         parent (put (put s :functions functions) :constants (get compiled :constants))]
-    (zc-emit parent [:closure index])))
+         result (put (put s :functions functions) :constants (get compiled :constants))
+         restored (if shared-scope
+                    (reduce (fn [outer key]
+                      (let [binding (get visible key nil)]
+                        (if binding (zc-own outer key binding) outer)))
+                      result (zc-order (get compiled :owned)))
+                    result)]
+    [restored index]))
+(defn zc-function-mode [s name raw body depth]
+  (let [registered (zc-register-function s name raw body depth false)]
+    (zc-emit (first registered) [:closure (second registered)])))
 (defn zc-function [s raw body] (zc-function-mode s nil raw body 1))
 (defn zc-named-function [s name raw body] (zc-function-mode s name raw body 1))
 (defn zc-if [s args tail]
@@ -166,7 +182,8 @@
          bound (zc-bindings prepared (get args 0) (not (= mode 'loop)) s)
          state (get bound 0) slots (get bound 1)
          start (count (get state :code))
-         loop-frame {:start start :slots slots :catch-depth (get s :catch-depth 0)}
+         loop-frame {:start start :slots slots :catch-depth (get s :catch-depth 0)
+                     :dyn-count (count (get s :dyn []))}
          inner (put state :loop (if (= mode 'loop) loop-frame (get s :loop)))
          compiled (zc-sequence inner (zc-tail args 1) (if (= mode 'loop) true tail))]
     (zc-scope compiled s)))
@@ -175,8 +192,21 @@
     (zc-check s (= (count args) (count (get frame :slots))) "recur argument count mismatch")
     (let* [evaluated (zc-many s args)
            unwound (loop [n (- (get s :catch-depth 0) (get frame :catch-depth 0)) state evaluated]
-                     (if (= n 0) state (recur (- n 1) (zc-emit state [:clear-error]))))]
-      (zc-emit (loop [i (- (count args) 1) state unwound]
+                     (if (= n 0) state (recur (- n 1) (zc-emit state [:clear-error]))))
+           ;; Dynamic condition/restart/cleanup frames opened since the
+           ;; loop began must be closed before the jump, innermost-first:
+           ;; unwind-protect cleanups run, handler/restart scopes just pop.
+           ;; The loop frame's count is the chain depth at loop start, so
+           ;; frames belonging to enclosing scopes are never touched.
+           dyns (get s :dyn [])
+           dyn-min (get frame :dyn-count 0)
+           popped (loop [j (- (count dyns) 1) state unwound]
+                    (if (< j dyn-min) state
+                      (recur (- j 1)
+                        (zc-emit state [(if (= (get dyns j) :handlers) :end-with-handlers
+                                          (if (= (get dyns j) :restart-case) :end-restart-case
+                                            :end-unwind-protect))]))))]
+      (zc-emit (loop [i (- (count args) 1) state popped]
                  (if (< i 0) state
                    (recur (- i 1) (zc-emit state [:bind (get (get frame :slots) i)]))))
                [:jump (get frame :start)]))))
@@ -251,6 +281,129 @@
     (zc-patch (zc-patch patched handler-index [:handler (get handlers 1)]) jump-index [:jump end])))
 (defn zc-metadata [s op args]
   (zc-emit (zc-constant s (compiler/datum (apply list args))) [:metadata (compiler/name op)]))
+
+;; ── condition / restart / cleanup lowering (contract §2–§5) ───────────
+;; Each protected form records its dynamic frame kind in :dyn; zc-recur
+;; closes frames opened since the loop began (running unwind-protect
+;; cleanups) before jumping back. Handler functions are ordinary compiled
+;; closures; restart clause bodies run in this function with their params
+;; bound to freshly allocated slots.
+(defn zc-dyn-open [s kind] (put s :dyn (vector-conj (get s :dyn []) kind)))
+(defn zc-dyn-close [s] (put s :dyn (slice (get s :dyn) 0 (- (count (get s :dyn)) 1))))
+;; A call in tail position may only become a tail call when no dynamic
+;; scope is active: with-handlers/restart-case/unwind-protect frames are
+;; popped by End* instructions emitted after the call, and a tail call
+;; would skip them, leaking the frames past this function's return. The
+;; value is equivalent either way; only frame reuse differs.
+(defn zc-call-op [s tail]
+  (if (if tail (= (count (get s :dyn [])) 0) false) :tail-call :call))
+
+(defn zc-signal [s args]
+  (zc-check s (> (count args) 0) "condition name required: (signal-condition! <name> <payload>...)")
+  (zc-emit (put (zc-many s args) :position (zc-position (get args 0))) [:signal (- (count args) 1)]))
+(defn zc-invoke-restart [s args]
+  (zc-check s (> (count args) 0) "invoke-restart requires a name")
+  (zc-emit (put (zc-many s args) :position (get s :position)) [:invoke-restart (- (count args) 1)]))
+(defn zc-find-restart [s args]
+  (zc-check s (= (count args) 1) "find-restart requires one argument")
+  (zc-emit (put (zc-expr s (get args 0) false) :position (get s :position)) [:find-restart]))
+(defn zc-condition-q [s args]
+  (zc-check s (= (count args) 1) "condition? requires one argument")
+  (zc-emit (zc-expr s (get args 0) false) [:condition?]))
+
+(defn zc-with-handlers [s args tail]
+  (zc-check s (> (count args) 0) "with-handlers requires clauses and a body")
+  (let* [clauses (compiler/form (get args 0))
+         checked (zc-check s (list? clauses) "with-handlers clauses must be a list")
+         evaluated (loop [i 0 state checked]
+                     (if (>= i (count clauses)) state
+                       (let [clause (compiler/form (get clauses i))]
+                         (zc-check state (if (list? clause) (= (count clause) 2) false)
+                           "handler clause must be (name handler-fn)")
+                         (let [name (compiler/datum (get clause 0))]
+                           (zc-check state (symbol? name) "handler condition name must be a symbol")
+                           (recur (+ i 1)
+                             (zc-expr (zc-constant state name) (get clause 1) false))))))
+         opened (zc-emit (zc-dyn-open evaluated :handlers) [:with-handlers (count clauses)])
+         body-state (zc-sequence opened (zc-tail args 1) tail)
+         closed (zc-emit body-state [:end-with-handlers])]
+    (zc-dyn-close closed)))
+
+(defn zc-unwind-protect [s args tail]
+  (zc-check s (> (count args) 0) "unwind-protect requires a body")
+  (let* [prepared (zc-reserve-forms s args)
+         registered (loop [i 1 state prepared fns []]
+                      (if (>= i (count args)) [state fns]
+                        (let [r (zc-register-function state nil [] [(get args i)] (get state :depth) true)]
+                          (recur (+ i 1) (first r) (vector-conj fns (second r))))))
+         state0 (get registered 0)
+         fns (get registered 1)
+         opened (zc-emit (zc-dyn-open state0 :unwind-protect) [:unwind-protect fns])
+         body-state (zc-expr opened (get args 0) tail)
+         closed (zc-emit body-state [:end-unwind-protect])]
+    (zc-dyn-close closed)))
+
+(defn zc-restart-case [s args tail]
+  (zc-check s (> (count args) 0) "restart-case requires a body")
+  (let* [validated (loop [i 1 state s]
+                     (if (>= i (count args)) state
+                       (let [clause (compiler/form (get args i))]
+                         (zc-check state (if (list? clause) (> (count clause) 1) false)
+                           "restart clause must be (name (params...) body...)")
+                         (let [name (compiler/datum (get clause 0))]
+                           (zc-check state (symbol? name) "restart name must be a symbol")
+                           (let [parsed (zc-params state (get clause 1))
+                                 checked (zc-check state (= (get parsed 1) nil)
+                                   "restart params cannot use &rest (fixed arity contract)")]
+                             (recur (+ i 1) checked))))))
+         table-index (count (get validated :code))
+         opened (zc-emit (zc-dyn-open validated :restart-case) [:restart-case []])
+         body-state (zc-expr opened (get args 0) tail)
+         closed (zc-emit body-state [:end-restart-case])
+         jump-index (count (get closed :code))
+         initial (zc-emit closed [:jump 0])
+         ;; Clause bodies run after the restart-case's frame is gone, so
+         ;; they see the enclosing (not the restart-case's own) dyn chain.
+         initial-out (zc-dyn-close initial)
+         clauses (loop [i 1 state initial-out entries [] exits []]
+                   (if (>= i (count args)) [state entries exits]
+                     (let [clause (compiler/form (get args i))
+                           name (compiler/datum (get clause 0))
+                           params (get (zc-params state (get clause 1)) 0)
+                           target (count (get state :code))
+                           ;; Fresh lexical scope at the restart-case site
+                           ;; (contract §4: the clause body sees the
+                           ;; restart-case's env plus its own params). Code
+                           ;; and slot allocation stay on the accumulated
+                           ;; state; env/owned/forward/depth/loop are
+                           ;; restored afterwards so one clause's bindings
+                           ;; never leak into the next clause or the code
+                           ;; following the restart-case.
+                           frame (put (put (put state :env (zc-visible validated))
+                                       :owned {}) :forward {})
+                           scope (reduce (fn [st pname] (zc-alloc st (symbol pname)))
+                                    (put frame :depth (+ (get validated :depth) 1)) params)
+                           bound (loop [j (- (count params) 1) bstate scope]
+                                   (if (< j 0) bstate
+                                     (recur (- j 1)
+                                       (zc-emit bstate
+                                         [:bind (get (get (get bstate :owned) (symbol (get params j))) 1)]))))
+                           compiled-body (zc-sequence bound (zc-tail clause 2) tail)
+                           exit-idx (count (get compiled-body :code))
+                           compiled (zc-emit compiled-body [:jump 0])
+                           restored (put (zc-scope compiled initial-out)
+                                     :catch-depth (get initial-out :catch-depth 0))]
+                       (recur (+ i 1) restored
+                         (vector-conj entries [name (count params) target])
+                         (vector-conj exits exit-idx)))))
+         result (get clauses 0)
+         end (count (get result :code))
+         patched (reduce (fn [state i] (zc-patch state i [:jump end]))
+                   (reduce (fn [state i] (zc-patch state i [:jump end])) result (get clauses 2))
+                   [jump-index])
+         entries (map (fn [e] [(compiler/name (get e 0)) (get e 1) (get e 2)]) (get clauses 1))]
+    (zc-patch patched table-index [:restart-case entries])))
+
 (defn zc-module [s args]
   (zc-check s (> (count args) 0) "module requires a name")
   (let* [explicit (= (compiler/datum (zc-get args 1)) :export)
@@ -371,6 +524,14 @@
               ((= op 'cond) (zc-cond located args tail))
               ((= op 'defmacro) (zc-macro located args))
               ((= op 'try) (zc-try located args tail))
+              ((= op 'with-handlers) (zc-with-handlers located args tail))
+              ((= op 'restart-case) (zc-restart-case located args tail))
+              ((= op 'unwind-protect) (zc-unwind-protect located args tail))
+              ((= op 'invoke-restart) (zc-invoke-restart located args))
+              ((= op 'find-restart) (zc-find-restart located args))
+              ((= op 'condition?) (zc-condition-q located args))
+              ((= op 'signal-condition!) (zc-signal located args))
+              ((= op 'error!) (zc-signal located args))
               ((= op 'module) (zc-module located args))
               ((= op 'require) (zc-metadata located :require args))
               ((= op 'export) (zc-metadata located :export args))
@@ -378,8 +539,8 @@
               ((= op 'defgeneric) (zc-metadata located :generic args))
               ((= op 'defclass) (zc-class located args))
               ((= op 'defmethod) (zc-method located args))
-              ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(if tail :tail-call :call) (count args)]))
-              (else (zc-emit (put (zc-many (zc-expr located (get x 0) false) args) :position (get located :position)) [(if tail :tail-call :call) (count args)]))))))
+              ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))
+              (else (zc-emit (put (zc-many (zc-expr located (get x 0) false) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
       (else (zc-constant located x)))))
 (defn zio--compile [name forms]
   (let* [state {:name name :source-name name :position nil :code [] :debug [] :locals 0 :env {}

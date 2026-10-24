@@ -74,6 +74,20 @@ npm/crates versions; registry metadata changes with the next publication.
 The site's footer identifies the actual documentation build independently
 from the alpha release linked by its installation guide.
 
+Current source is newer than that historical alpha scope: `zio-mcp` now
+implements the standard stdio MCP lifecycle (`initialize`,
+`notifications/initialized`, `tools/list`, `tools/call`) and six harness tools.
+The alpha's “standard MCP not claimed” statement above remains a release-time
+record, not the current implementation status. Local condition/restart now has
+AST, source-defined metacircular and explicit bytecode synchronous paths, with
+shared behavior contracts in `meta_condition_contract.rs` and
+`vm_condition_contract.rs`. The explicit VM also runs wire-roundtripped recovery
+programs and source-less `.zioc` native applications; source-input bundles use
+the AST and are not evidence of compiled parity. Legacy `try/catch` now leaves
+restart control transfers to their binding scope. These source changes do not
+replace published artifacts. Budget/cancellation conditions and remote restart
+remain unfinished; no published-WASM acceptance is claimed.
+
 ## Complete distribution target (planned)
 
 The [language and toolchain design](superpowers/specs/2026-10-11-zio-language-toolchain-design.md)

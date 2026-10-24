@@ -17,7 +17,7 @@ use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, SourceMap, Span};
 use crate::special::TailResult;
 use crate::syntax::SyntaxNode;
-use crate::value::{Function, Macro, NativeFn, Value};
+use crate::value::{Condition, Function, Macro, NativeFn, Value};
 
 const SOURCES: [(&str, &str); 3] = [
     (
@@ -175,15 +175,33 @@ impl State {
                 error = error.with_fallback_span(fallback);
                 let kind = crate::special::zos_forms::extract_error_type(&error);
                 let message = error.to_string();
+                let restart_fields = match &error {
+                    EvalError::RestartRequested { name, args, .. } => Some((
+                        Value::Symbol(name.to_string()),
+                        Value::Vector(args.as_ref().clone()),
+                    )),
+                    _ => None,
+                };
                 let mut errors = self.errors.borrow_mut();
                 let handle = errors.len();
                 errors.push(Some(error));
-                map([
-                    ("ok", Value::Boolean(false)),
-                    ("error", Value::Integer(handle as i64)),
-                    ("type", keyword(kind)),
-                    ("message", Value::String(message)),
-                ])
+                if let Some((name, args)) = restart_fields {
+                    map([
+                        ("ok", Value::Boolean(false)),
+                        ("error", Value::Integer(handle as i64)),
+                        ("type", keyword(kind)),
+                        ("message", Value::String(message)),
+                        ("restart-name", name),
+                        ("restart-args", args),
+                    ])
+                } else {
+                    map([
+                        ("ok", Value::Boolean(false)),
+                        ("error", Value::Integer(handle as i64)),
+                        ("type", keyword(kind)),
+                        ("message", Value::String(message)),
+                    ])
+                }
             }
         }
     }
@@ -274,6 +292,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         "reader-protect",
         "raise",
         "error",
+        "condition",
         "module",
         "zos",
         "source",
@@ -556,6 +575,7 @@ fn mechanism(
             arity(&args, 3)?;
             Err(typed_error(&args[0], &args[1])?.with_opt_span(span(&args[2], engine)?))
         }
+        "condition" => condition(state, &args, engine),
         "module" => module(state, &args, engine),
         "zos" => zos(state, &args, engine),
         "source" => {
@@ -644,6 +664,99 @@ fn environment(
         }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter environment operation",
+        )),
+    }
+}
+
+fn condition(
+    state: &State,
+    args: &Vector<Value>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    minimum(args, 2)?;
+    match keyword_text(&args[0])? {
+        "make" => {
+            arity(args, 4)?;
+            let name = match &args[1] {
+                Value::Symbol(name) => name.clone(),
+                other => return Err(EvalError::type_error("symbol", other.value_type())),
+            };
+            let payload = vector_value(&args[2])?.clone();
+            Ok(Value::Condition(Arc::new(Condition::new(
+                name,
+                payload,
+                span(&args[3], engine)?,
+            ))))
+        }
+        "predicate" => {
+            arity(args, 2)?;
+            Ok(Value::Boolean(matches!(args[1], Value::Condition(_))))
+        }
+        "name" => {
+            arity(args, 2)?;
+            match &args[1] {
+                Value::Condition(condition) => Ok(Value::Symbol(condition.name.clone())),
+                other => Err(EvalError::type_error("condition", other.value_type())),
+            }
+        }
+        "uncaught" => {
+            arity(args, 2)?;
+            let condition = match &args[1] {
+                Value::Condition(condition) => condition.clone(),
+                other => return Err(EvalError::type_error("condition", other.value_type())),
+            };
+            // EvalError::condition seeds the error span from the
+            // condition's own target span; no dispatch happens here.
+            Err(EvalError::condition(Value::Condition(condition)))
+        }
+        "restart" => {
+            arity(args, 4)?;
+            let name = match &args[1] {
+                Value::Symbol(name) => name.clone(),
+                other => return Err(EvalError::type_error("symbol", other.value_type())),
+            };
+            let restart_args = vector_value(&args[2])?.clone();
+            Err(EvalError::restart_requested(name, restart_args)
+                .with_opt_span(span(&args[3], engine)?))
+        }
+        "callable" => {
+            arity(args, 2)?;
+            let name = match &args[1] {
+                Value::Symbol(name) => name.clone(),
+                other => return Err(EvalError::type_error("symbol", other.value_type())),
+            };
+            let captured = name;
+            Ok(Value::NativeFunction(NativeFn::new(
+                format!("restart:{captured}"),
+                move |call_args, _| Err(EvalError::restart_requested(&captured, call_args)),
+            )))
+        }
+        "cleanup" => {
+            arity(args, 4)?;
+            let cause_handle = integer(&args[1])?;
+            let cleanup_handle = integer(&args[2])?;
+            let errors = state.errors.borrow();
+            let cause = errors
+                .get(cause_handle)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| EvalError::invalid_form("invalid interpreter error handle"))?
+                .clone();
+            let cleanup = errors
+                .get(cleanup_handle)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| EvalError::invalid_form("invalid interpreter error handle"))?
+                .clone();
+            drop(errors);
+            let context = cause.span_context().clone();
+            Err(EvalError::WithCleanupError {
+                cause: Box::new(cause),
+                cleanup: Box::new(cleanup),
+                span: context,
+            }
+            .with_opt_span(span(&args[3], engine)?))
+        }
+        _ => Err(EvalError::invalid_form(
+            "unknown interpreter condition operation",
         )),
     }
 }
