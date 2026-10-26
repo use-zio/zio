@@ -1,6 +1,7 @@
 ---
 import { getCollection, render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import DocExecution from '../../components/DocExecution.astro';
 const buildInfo = import.meta.env.ZIO_BUILD_INFO;
 
 export async function getStaticPaths() {
@@ -25,7 +26,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       </div>
     </div>
   </section>
-  <article class="section prose container">
+  <article class="section prose container" data-zio-examples>
     {entry.data.symbols.length > 8 && (
       <nav class="symbol-toc">
         {entry.data.symbols.map((s) => <a href={`#${s.name}`}><code>{s.name}</code></a>)}
@@ -33,4 +34,5 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
     )}
     <Content />
   </article>
+  <DocExecution />
 </Base>

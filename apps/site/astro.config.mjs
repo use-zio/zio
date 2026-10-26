@@ -14,7 +14,10 @@ export default defineConfig({
   site: 'https://zio.lszio.space',
   base: '/',
   integrations: [mdx()],
-  markdown: { processor: satteri({ mdastPlugins: [repositoryLinks] }) },
+  markdown: {
+    shikiConfig: { langAlias: { zio: 'clojure' } },
+    processor: satteri({ mdastPlugins: [repositoryLinks] }),
+  },
   vite: {
     define: {
       'import.meta.env.ZIO_BUILD_INFO': JSON.stringify(getBuildInfo(fileURLToPath(new URL('../../', import.meta.url)))),

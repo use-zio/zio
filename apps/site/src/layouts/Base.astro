@@ -20,6 +20,7 @@ const links = [
   { href: `${base}/intro/`, label: '语言介绍' },
   { href: `${base}/docs/`, label: '文档' },
   { href: `${base}/libraries/`, label: '库' },
+  { href: `${base}/roadmap/`, label: '路线图与特性' },
   { href: `${base}/playground/`, label: 'Playground' },
 ];
 const footerLinks = [
@@ -74,6 +75,7 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
        click/jump, mermaid fences, table scroll wrappers (scripts/doc-rich.js). -->
   <script>
     import '../scripts/doc-rich.js';
+    import '../scripts/doc-execution';
   </script>
 
   <footer>
