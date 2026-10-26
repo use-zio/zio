@@ -44,45 +44,88 @@ pub fn eval_special_form(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<Option<TailResult>, EvalError> {
+    let Some(handler) = special_form_handler(name) else {
+        return Ok(None);
+    };
+    handler(args, env, tail, engine).map(Some)
+}
+
+/// The handler for `name`, if it names a special form.
+///
+/// The single source both [`eval_special_form`] and
+/// [`is_special_form_name`] read, so the "is this a call we can skip
+/// collecting argument forms for" predicate cannot drift from the
+/// dispatcher that would have handled it.
+type SpecialHandler =
+    fn(&[Sexp], &Arc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
+
+pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // Select before calling: one return slot, not one per handler in debug
     // builds. This dispatcher sits on every recursive AST evaluation path.
-    let handler: fn(&[Sexp], &Arc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError> =
-        match name {
-            "quote" => |args, _, _, _| data::do_quote(args),
-            "quasiquote" => |args, env, _, engine| data::do_quasiquote(args, env, engine),
-            "unquote" | "unquote-splicing" => {
-                return Err(EvalError::invalid_form(format!(
-                    "{name} (~ / ~@) used outside quasiquote (`)"
-                )));
-            }
-            "set!" => |args, env, _, engine| data::do_set(args, env, engine),
-            "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
-            "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
-            "if" => control::do_if,
-            "do" => control::do_do,
-            "fn" => |args, env, _, _| bindings::do_fn(args, env),
-            "let" => letloop::do_let,
-            "let*" => letloop::do_let_star,
-            "loop" => |args, env, _, engine| letloop::do_loop(args, env, engine),
-            "recur" => letloop::do_recur,
-            "defmacro" => |args, env, _, engine| bindings::do_defmacro(args, env, engine),
-            "and" => control::do_and,
-            "or" => control::do_or,
-            "cond" => control::do_cond,
-            "module" => |args, env, _, engine| module_forms::do_module(args, env, engine),
-            "require" => |args, env, _, engine| module_forms::do_require(args, env, engine),
-            "export" => |args, env, _, engine| module_forms::do_export(args, env, engine),
-            "defclass" => |args, env, _, engine| zos_forms::do_defclass(args, env, engine),
-            "defgeneric" => |args, env, _, engine| zos_forms::do_defgeneric(args, env, engine),
-            "defmethod" => |args, env, _, engine| zos_forms::do_defmethod(args, env, engine),
-            "call-next-method" => {
-                |args, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
-            }
-            "defpackage" => |args, env, _, engine| zos_forms::do_defpackage(args, env, engine),
-            "try" => zos_forms::do_try,
-            _ => return Ok(None),
-        };
-    handler(args, env, tail, engine).map(Some)
+    Some(match name {
+        "quote" => |args, _, _, _| data::do_quote(args),
+        "quasiquote" => |args, env, _, engine| data::do_quasiquote(args, env, engine),
+        "unquote" => unquote_outside_quasiquote,
+        "unquote-splicing" => unquote_splicing_outside,
+        "set!" => |args, env, _, engine| data::do_set(args, env, engine),
+        "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
+        "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
+        "if" => control::do_if,
+        "do" => control::do_do,
+        "fn" => |args, env, _, _| bindings::do_fn(args, env),
+        "let" => letloop::do_let,
+        "let*" => letloop::do_let_star,
+        "loop" => |args, env, _, engine| letloop::do_loop(args, env, engine),
+        "recur" => letloop::do_recur,
+        "defmacro" => |args, env, _, engine| bindings::do_defmacro(args, env, engine),
+        "and" => control::do_and,
+        "or" => control::do_or,
+        "cond" => control::do_cond,
+        "module" => |args, env, _, engine| module_forms::do_module(args, env, engine),
+        "require" => |args, env, _, engine| module_forms::do_require(args, env, engine),
+        "export" => |args, env, _, engine| module_forms::do_export(args, env, engine),
+        "defclass" => |args, env, _, engine| zos_forms::do_defclass(args, env, engine),
+        "defgeneric" => |args, env, _, engine| zos_forms::do_defgeneric(args, env, engine),
+        "defmethod" => |args, env, _, engine| zos_forms::do_defmethod(args, env, engine),
+        "call-next-method" => {
+            |args, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
+        }
+        "defpackage" => |args, env, _, engine| zos_forms::do_defpackage(args, env, engine),
+        "try" => zos_forms::do_try,
+        _ => return None,
+    })
+}
+
+/// `unquote`/`unquote-splicing` are special in name but always an error
+/// at dispatch time; kept as table entries so [`is_special_form_name`]
+/// stays true for them.
+fn unquote_outside_quasiquote(
+    _: &[Sexp],
+    _: &Arc<Env>,
+    _: bool,
+    _: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    Err(EvalError::invalid_form(
+        "unquote (~ / ~@) used outside quasiquote (`)",
+    ))
+}
+
+fn unquote_splicing_outside(
+    _: &[Sexp],
+    _: &Arc<Env>,
+    _: bool,
+    _: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    Err(EvalError::invalid_form(
+        "unquote-splicing (~ / ~@) used outside quasiquote (`)",
+    ))
+}
+
+/// Whether `name` dispatches to a special form — without evaluating or
+/// collecting anything. The plain-call fast path in the evaluator reads
+/// this before deciding it must materialize argument forms.
+pub fn is_special_form_name(name: &str) -> bool {
+    special_form_handler(name).is_some()
 }
 // ── Shared Helpers ─────────────────────────────────────────────────
 

@@ -210,17 +210,48 @@ fn eval_list(
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let first = &list[0];
-    let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
-    if let Sexp::Symbol(name, _) = first {
-        if let Some(result) = eval_special_form(name, &args, env, tail, engine)? {
-            return Ok(result);
+    // Materialized argument forms are needed only by special forms and
+    // macros (`&[Sexp]` contracts). A plain call — the common case —
+    // evaluates the operator and arguments straight off the list, with
+    // no Vec of cloned forms per call.
+    let needs_forms = match first {
+        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name),
+        _ => false,
+    };
+    if needs_forms {
+        let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
+        if let Sexp::Symbol(name, _) = first {
+            if let Some(result) = eval_special_form(name, &args, env, tail, engine)? {
+                return Ok(result);
+            }
         }
+        let func_val = eval_inner(first, env, false, engine)?.into_value();
+        if let Value::Macro(m) = &func_val {
+            return eval_macro(m, first, &args, env, tail, engine);
+        }
+        let evaled_args = eval_arguments(&args, env, engine)?;
+        return call_with_report(func_val, evaled_args, first, tail, engine);
     }
     let func_val = eval_inner(first, env, false, engine)?.into_value();
     if let Value::Macro(m) = &func_val {
+        let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
         return eval_macro(m, first, &args, env, tail, engine);
     }
-    let evaled_args = eval_arguments(&args, env, engine)?;
+    let mut evaled_args = Vector::new();
+    for item in list.iter().skip(1) {
+        evaled_args.push_back(eval_inner(item, env, false, engine)?.into_value());
+    }
+    call_with_report(func_val, evaled_args, first, tail, engine)
+}
+
+/// Report the call (when somebody is watching) and hand it to `finish_call`.
+fn call_with_report(
+    func_val: Value,
+    evaled_args: Vector<Value>,
+    first: &Sexp,
+    tail: bool,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
     let observation = engine.observation();
     if observation.is_active() {
         let name = match first {
