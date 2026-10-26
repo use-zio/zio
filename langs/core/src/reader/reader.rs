@@ -5,13 +5,20 @@ use crate::reader::lexer::{Token, tokenize};
 use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, Span};
 
+/// Deepest nesting (explicit delimiters on the reader's stack, plus
+/// reader-macro recursion) one program may reach. Real code and data
+/// nest a few dozen levels; the ceiling exists so a pathological
+/// `((((…` source is refused with a structured error instead of
+/// exercising unbounded heap growth and recursive drop.
+pub const MAX_NESTING: usize = 4_096;
+
 /// Read a single S-expression from the input string.
 /// Produces a Sexp with source spans attached (using SourceId::NONE,
 /// which means spans are stripped for backward compat).
 pub fn read(input: &str) -> Result<Sexp, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
-    let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input)?;
+    let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0)?;
     if let Some(token) = tokens.peek() {
         return Err(
             ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
@@ -51,7 +58,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
 pub fn read_with_source(input: &str, source_id: SourceId) -> Result<Sexp, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
-    let (sexp, _) = read_from_tokens(&mut tokens, source_id, input)?;
+    let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0)?;
     if let Some(token) = tokens.peek() {
         return Err(
             ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
@@ -71,7 +78,7 @@ pub fn read_program(input: &str) -> Result<Vec<Sexp>, ReaderError> {
     let mut tokens = tokens.into_iter().peekable();
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input)?;
+        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0)?;
         results.push(strip_spans(sexp));
     }
     Ok(results)
@@ -87,7 +94,7 @@ pub fn read_program_with_source(
     let mut tokens = tokens.into_iter().peekable();
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input)?;
+        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0)?;
         results.push(sexp);
     }
     Ok(results)
@@ -106,11 +113,19 @@ fn token_span(input: &str, source_id: SourceId, start: BytePos, end: BytePos) ->
 
 /// Read from tokens using an explicit stack.
 /// Stack entries: (open_delim, items, start_pos_of_delim).
+///
+/// `depth` counts reader-macro recursion (`'`/`` ` ``/`~`/`~@`, `#(`,
+/// `#{`); combined with the explicit stack's length it bounds total
+/// tree depth, which also bounds the recursive drop of the tree.
 fn read_from_tokens(
     tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>,
     source_id: SourceId,
     input: &str,
+    depth: usize,
 ) -> Result<(Sexp, bool), ReaderError> {
+    if depth > MAX_NESTING {
+        return Err(ReaderError::NestingTooDeep(MAX_NESTING));
+    }
     let mut stack: Vec<(String, Vector<Sexp>, BytePos)> = Vec::new();
 
     // Precompute line starts once so every span gets a real line/column.
@@ -140,7 +155,7 @@ fn read_from_tokens(
                     return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                 }
                 // Reader macro: 'x → (quote x)
-                let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
@@ -166,7 +181,7 @@ fn read_from_tokens(
                     "~" => "unquote",
                     _ => "unquote-splicing",
                 };
-                let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol(form.into(), Some(span_of(start, start)));
@@ -196,7 +211,8 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                                    let (inner, _) =
+                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -226,7 +242,8 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                                    let (inner, _) =
+                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -270,6 +287,13 @@ fn read_from_tokens(
                 }
             }
             "(" | "[" | "{" => {
+                // The explicit stack is the nesting counter for plain
+                // delimiters: combined with `depth` it bounds tree
+                // depth, so the built tree's recursive drop stays
+                // bounded too.
+                if stack.len() + depth >= MAX_NESTING {
+                    return Err(ReaderError::NestingTooDeep(MAX_NESTING).at(span_of(start, end)));
+                }
                 stack.push((token.text.clone(), Vector::new(), start));
             }
             ")" | "]" | "}" => {

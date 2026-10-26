@@ -145,6 +145,7 @@ fn output_truncation_at_max_output_bytes_marks_event() {
         fuel: None,
         max_duration: None,
         max_output_bytes: Some(8),
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let payload = "x".repeat(64);
@@ -165,6 +166,7 @@ fn fuel_exhaustion_does_not_poison_session() {
         fuel: Some(8),
         max_duration: None,
         max_output_bytes: None,
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let bad = s.eval(
@@ -188,6 +190,7 @@ fn max_duration_triggers_timed_out() {
         fuel: None,
         max_duration: Some(Duration::from_millis(10)),
         max_output_bytes: None,
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let result = s.eval(

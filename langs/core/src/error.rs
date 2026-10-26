@@ -14,6 +14,8 @@ pub enum ReaderError {
     MissingQuoteExpr,
     #[error("Malformed string: {0}")]
     MalformedString(String),
+    #[error("nesting deeper than {0} is refused")]
+    NestingTooDeep(usize),
     #[error("{error} at line {}, col {}", .span.line, .span.col)]
     Located { error: Box<ReaderError>, span: Span },
 }
@@ -368,6 +370,18 @@ impl EvalError {
     pub fn step_limit_exhausted(spent: u64) -> Self {
         EvalError::Custom(
             format!("step limit exhausted after {spent} evaluation steps"),
+            SpanContext::DUMMY,
+        )
+    }
+
+    /// The host's recursion budget ran out. Like
+    /// [`EvalError::step_limit_exhausted`], this is a budget fact, not a
+    /// program defect: the same source may succeed under a higher
+    /// ceiling. A native stack abort would have killed the process —
+    /// this error is the structured alternative.
+    pub fn stack_depth_exhausted(depth: u64, ceiling: u64) -> Self {
+        EvalError::Custom(
+            format!("execution stopped: call depth {depth} reached the depth ceiling of {ceiling}"),
             SpanContext::DUMMY,
         )
     }

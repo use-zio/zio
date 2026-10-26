@@ -135,8 +135,8 @@ fn eval_inner(
     if !observation.spend_fuel() {
         return Err(EvalError::step_limit_exhausted(observation.fuel_spent()));
     }
-    let result = eval_inner_observed(expr, env, tail, engine)
-        .map_err(|error| error.with_fallback_span(expr.span()));
+    let result = eval_inner_observed(expr, env, tail, engine);
+    let result = result.map_err(|error| error.with_fallback_span(expr.span()));
     if observation.is_active() {
         if let Err(error) = &result {
             let message = error.to_string();
@@ -145,6 +145,16 @@ fn eval_inner(
     }
     result
 }
+
+/// Stack bytes that must remain before the evaluator reuses the current
+/// stack segment; below this, `maybe_grow` allocates a fresh segment of
+/// [`EVAL_STACK_SEGMENT`] bytes. The red zone is small because eval
+/// frames are individually small; the segment is what a deep-but-flat
+/// recursion burst allocates at once.
+#[cfg(not(target_arch = "wasm32"))]
+const EVAL_RED_ZONE: usize = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const EVAL_STACK_SEGMENT: usize = 32 * 1024 * 1024;
 
 fn eval_inner_observed(
     expr: &Sexp,
@@ -318,12 +328,46 @@ pub fn apply(
             if f.compiled.is_some() {
                 return crate::bytecode::invoke_function(&f, args, engine).map(TailResult::Value);
             }
-            let env = if f.rest_param.is_some() {
-                Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
-            } else {
-                Env::bind(&f.env, &f.params, &args)?
+            // One unit per interpreted call frame: this is the only
+            // arm whose nesting grows the host stack (the VM keeps its
+            // frames on the heap). A tail loop hops through here
+            // without nesting, so its depth hovers near one; genuine
+            // recursion climbs to the host's ceiling and is refused
+            // with a structured error instead of a stack abort. The
+            // segment grower keeps those frames off the thread's
+            // initial stack, so the depth ceiling — not the OS stack
+            // limit — is the binding constraint. wasm32 has no segment
+            // machinery; its hosts bound depth explicitly. Expression
+            // nesting is bounded by the reader's nesting ceiling, so
+            // the grower is not needed per evaluated node.
+            let observation = engine.observation();
+            let _depth = match observation.enter_depth() {
+                Ok(guard) => guard,
+                Err(()) => {
+                    return Err(EvalError::stack_depth_exhausted(
+                        observation.depth_reached(),
+                        observation.depth_ceiling(),
+                    ));
+                }
             };
-            engine.eval_expr(&f.body, &env, true)
+            #[cfg(not(target_arch = "wasm32"))]
+            return stacker::maybe_grow(EVAL_RED_ZONE, EVAL_STACK_SEGMENT, || {
+                let env = if f.rest_param.is_some() {
+                    Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
+                } else {
+                    Env::bind(&f.env, &f.params, &args)?
+                };
+                engine.eval_expr(&f.body, &env, true)
+            });
+            #[cfg(target_arch = "wasm32")]
+            {
+                let env = if f.rest_param.is_some() {
+                    Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
+                } else {
+                    Env::bind(&f.env, &f.params, &args)?
+                };
+                engine.eval_expr(&f.body, &env, true)
+            }
         }
         Value::NativeFunction(nf) => {
             let result = nf.call(args, engine)?;

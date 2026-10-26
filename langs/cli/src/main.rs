@@ -53,7 +53,11 @@ fn make_ctx(roots: ModuleRoots) -> Result<EvalContext, EvalError> {
 }
 
 fn repl_ctx() -> Result<EvalContext, EvalError> {
-    make_ctx(language_roots(&[])?)
+    // The REPL outlives its inputs; a runaway recursive experiment must
+    // report an error, not take the whole session down with the stack.
+    let ctx = make_ctx(language_roots(&[])?)?;
+    ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
+    Ok(ctx)
 }
 
 fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
@@ -65,7 +69,17 @@ fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
 // ── Script runner ───────────────────────────────────────────────
 
 /// Run a script in the language context, without application host bindings.
-fn run_script(path: &str, extra_roots: &[PathBuf]) -> Result<Value, EvalError> {
+///
+/// `depth_limit` arms the recursion ceiling: `None` uses the CLI default,
+/// a named value is used verbatim, and the caller refuses an explicit
+/// `0`. The plain path runs the caller's own code, but a stack abort is
+/// not a result an interactive caller can act on, so the default is
+/// bounded here too.
+fn run_script(
+    path: &str,
+    extra_roots: &[PathBuf],
+    depth_limit: Option<u64>,
+) -> Result<Value, EvalError> {
     // USAGE documents `-` as stdin for the plain run; the bounded run
     // path has its own stdin handling and this is the shared case.
     let (source, name) = if path == "-" {
@@ -82,6 +96,12 @@ fn run_script(path: &str, extra_roots: &[PathBuf]) -> Result<Value, EvalError> {
         )
     };
     let ctx = script_ctx(path, extra_roots)?;
+    // `Some(0)` never reaches here: the caller refuses it so both
+    // surfaces share one rule about explicit zero.
+    match depth_limit {
+        None => ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH),
+        Some(n) => ctx.set_depth_ceiling(n),
+    }
     // A script `load`s siblings by relative path for the same reason an
     // application does: the file it was handed may be anywhere, and the
     // files it ships with are next to it.
@@ -122,10 +142,26 @@ struct BoundedRun {
     entry: Option<String>,
     step_limit: u64,
     timeout_ms: u64,
+    depth_limit: Option<u64>,
     source_name: String,
 }
 
 impl BoundedRun {
+    /// The ceiling this run arms: the caller's, or the harness default
+    /// when none was named. An explicit `0` is refused rather than
+    /// treated as "unbounded", mirroring `step_limit`: the caller who
+    /// passes `0` is the caller about to run a candidate that recurses
+    /// without stopping.
+    fn depth_limit(&self) -> Result<u64, EvalError> {
+        match self.depth_limit {
+            None => Ok(zio_core::harness::DEFAULT_RUN_DEPTH),
+            Some(0) => Err(EvalError::custom(
+                "invalid-input: --depth-limit must be greater than zero",
+            )),
+            Some(n) => Ok(n),
+        }
+    }
+
     fn step_limit(&self) -> Result<u64, EvalError> {
         if self.step_limit == 0 {
             return Err(EvalError::custom(
@@ -155,13 +191,18 @@ fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
 
 /// Call `entry` with no arguments, or with the framed request when the
 /// caller asked for one.
+///
+/// `apply` alone can return a `TailCall` — an entry whose body ends in
+/// a call is the normal case, not an error — so the dispatch goes
+/// through the trampoline (`call_value`) instead of `into_value`'s
+/// panic.
 fn call_entry(ctx: &EvalContext, entry: &str, argument: Option<Value>) -> Result<Value, EvalError> {
     let function = lookup(ctx, entry)?;
     let args = match argument {
         Some(value) => zio_core::im::vector![value],
         None => zio_core::im::Vector::new(),
     };
-    zio_core::eval::apply(function, args, ctx).map(|tail| tail.into_value())
+    zio_core::bytecode::call_value(function, args, ctx)
 }
 
 /// Run a candidate and report what actually happened.
@@ -176,8 +217,10 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
     };
     let started = std::time::Instant::now();
     let outcome = (|| -> Result<Value, EvalError> {
+        let depth_limit = run.depth_limit()?;
         let ctx = candidate_ctx()?;
         ctx.set_step_ceiling(limit);
+        ctx.set_depth_ceiling(depth_limit);
         eval_source(&ctx, &run.source_name, source)?;
         let value = match &run.entry {
             Some(entry) => call_entry(&ctx, entry, None)?,
@@ -518,7 +561,9 @@ fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
         .get(&entry)
         .ok_or_else(|| EvalError::custom(format!("application does not define {entry}")))?;
     let args = zio_core::im::vector![string_vector(argv), launch.config(argv)];
-    zio_core::eval::apply(function, args, &ctx).map(|tail| tail.into_value())
+    // Same trampoline as `call_entry`: an entry body ending in a call
+    // surfaces as TailCall, and into_value would panic on the normal case.
+    zio_core::bytecode::call_value(function, args, &ctx)
 }
 
 // ── REPL ────────────────────────────────────────────────────────
@@ -601,6 +646,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --entry NAME     call NAME after the source loads, with no arguments\n\
        --step-limit N   stop after N evaluator steps (required with --entry)\n\
        --timeout-ms N   wall-clock ceiling for the run (default 30000)\n\
+       --depth-limit N  max recursion depth (default 100000; 0 is refused)\n\
        --emit-framed    print one NDJSON result envelope instead of the value\n\
        --args ARG       pass ARG to the application entry (repeatable)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
@@ -756,6 +802,7 @@ fn main() {
         entry: None,
         step_limit: 0,
         timeout_ms: 30_000,
+        depth_limit: None,
         source_name: "candidate.zio".to_string(),
     };
     let mut framed = false;
@@ -813,6 +860,7 @@ fn main() {
             "--entry" => bounded.entry = Some(value()),
             "--step-limit" => bounded.step_limit = number("--step-limit").max(0) as u64,
             "--timeout-ms" => bounded.timeout_ms = number("--timeout-ms").max(0) as u64,
+            "--depth-limit" => bounded.depth_limit = Some(number("--depth-limit").max(0) as u64),
             "--emit-framed" => framed = true,
             other if other.starts_with("--") => {
                 eprintln!("unknown option: {other}\n{USAGE}");
@@ -888,7 +936,13 @@ fn main() {
         return;
     };
 
-    let result = run_script(&path, &extra_roots);
+    // An explicit `--depth-limit 0` is refused on the plain path too:
+    // one rule for both surfaces, no surprise unbounded run.
+    if let Some(0) = bounded.depth_limit {
+        eprintln!("Error: invalid-input: --depth-limit must be greater than zero");
+        std::process::exit(2);
+    }
+    let result = run_script(&path, &extra_roots, bounded.depth_limit);
 
     match result {
         Ok(val) => {

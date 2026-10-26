@@ -6,10 +6,60 @@ use crate::error::EvalError;
 use crate::value::Value;
 use im::Vector;
 
-#[derive(Debug)]
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
     outer: Option<Arc<Env>>,
+}
+
+/// Bounded `Debug`: an environment cycle (a `fn` closes over the scope
+/// that defines it) sent the derived impl through Function → Env →
+/// Function until the stack died. The abort then ate the diagnostic
+/// that was being formatted — panic messages on cyclic scopes killed
+/// the process instead of printing. Binding names and the parent chain
+/// shape are what a scope diagnostic needs; values are reached through
+/// the language's own tools.
+impl std::fmt::Debug for Env {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+        self.debug_chain(f, &seen)
+    }
+}
+
+impl Env {
+    fn debug_chain(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        seen: &std::cell::RefCell<std::collections::HashSet<usize>>,
+    ) -> std::fmt::Result {
+        // Identity is the allocation address: Arcs in one chain are
+        // alive while the chain is formatted, so addresses distinguish
+        // distinct scopes and catch the cycle.
+        if !seen.borrow_mut().insert(std::ptr::from_ref(self) as usize) {
+            return f.write_str("#<Env cycle>");
+        }
+        let data = self.data.borrow();
+        let mut names: Vec<&str> = data.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        let mut s = f.debug_struct("Env");
+        s.field("bindings", &names);
+        match &self.outer {
+            Some(outer) => s.field("outer", &EnvDebug { env: outer, seen }),
+            None => s.field("outer", &Option::<&Env>::None),
+        };
+        s.finish()
+    }
+}
+
+/// Binds a parent scope to the seen-set of the chain being formatted.
+struct EnvDebug<'a> {
+    env: &'a Arc<Env>,
+    seen: &'a std::cell::RefCell<std::collections::HashSet<usize>>,
+}
+
+impl std::fmt::Debug for EnvDebug<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.env.debug_chain(f, self.seen)
+    }
 }
 
 impl Env {

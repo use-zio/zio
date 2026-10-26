@@ -120,6 +120,15 @@ pub struct Observation {
     fuel: Arc<AtomicU64>,
     /// Ceiling on `fuel`. `0` = unbounded.
     fuel_ceiling: Arc<AtomicU64>,
+    /// Current native recursion depth of the evaluator (evaluation
+    /// frames on the host stack right now). Goes up and down with
+    /// recursion, unlike `fuel`; the guard returned by
+    /// [`Observation::enter_depth`] keeps it in sync with unwind.
+    depth: Arc<AtomicU64>,
+    /// Ceiling on `depth`. `0` = unbounded. A host that runs code it
+    /// did not write arms this so runaway recursion reports a
+    /// structured error instead of aborting the process.
+    depth_ceiling: Arc<AtomicU64>,
     /// Wall-clock deadline, `(start, duration)`. Crate hosts arm it to
     /// bound a run's time; `None` = no deadline. `Copy`, so the
     /// hot-path check costs one branch and no allocation or lock when
@@ -137,6 +146,8 @@ impl Clone for Observation {
             payloads: Arc::clone(&self.payloads),
             fuel: Arc::clone(&self.fuel),
             fuel_ceiling: Arc::clone(&self.fuel_ceiling),
+            depth: Arc::clone(&self.depth),
+            depth_ceiling: Arc::clone(&self.depth_ceiling),
             deadline: self.deadline,
         }
     }
@@ -257,6 +268,55 @@ impl Observation {
     /// not perturbed by another context observing at the same time.
     pub fn payloads_built(&self) -> u64 {
         self.payloads.load(Ordering::Relaxed)
+    }
+}
+
+/// Raised one evaluation frame and popped on exit — including unwind.
+///
+/// The depth counter tracks native recursion *right now*, so a
+/// trampolined tail loop that re-enters the evaluator millions of times
+/// still hovers around 1: only genuinely nested evaluation raises it.
+pub struct DepthGuard<'a>(&'a AtomicU64);
+
+impl Drop for DepthGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Observation {
+    /// Bound this context's evaluation to `ceiling` nested evaluation
+    /// frames. `0` lifts the bound. The evaluator charges one unit per
+    /// native recursion level, so a program that recurses past the
+    /// ceiling gets a structured depth error instead of aborting the
+    /// host process.
+    pub fn set_depth_ceiling(&self, ceiling: u64) {
+        self.depth_ceiling.store(ceiling, Ordering::Relaxed);
+        self.depth.store(0, Ordering::Relaxed);
+    }
+
+    /// Deepest evaluation frame charged so far — the current nesting
+    /// level, not a cumulative count.
+    pub fn depth_reached(&self) -> u64 {
+        self.depth.load(Ordering::Relaxed)
+    }
+
+    /// The armed depth ceiling. `0` = unbounded.
+    pub fn depth_ceiling(&self) -> u64 {
+        self.depth_ceiling.load(Ordering::Relaxed)
+    }
+
+    /// Enter one evaluation frame. `Err(())` means the ceiling is
+    /// exceeded and the caller must stop — the counter is already
+    /// restored, so a rejected entry leaves no residue.
+    pub fn enter_depth(&self) -> Result<DepthGuard<'_>, ()> {
+        let depth = self.depth.fetch_add(1, Ordering::Relaxed) + 1;
+        let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
+        if ceiling != 0 && depth > ceiling {
+            self.depth.fetch_sub(1, Ordering::Relaxed);
+            return Err(());
+        }
+        Ok(DepthGuard(&self.depth))
     }
 }
 

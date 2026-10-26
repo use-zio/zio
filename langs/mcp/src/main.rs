@@ -295,10 +295,12 @@ fn parse_budgets(params: &Json) -> Result<Budgets, String> {
     let fuel = opt_u64(object, "fuel")?;
     let max_duration = opt_u64(object, "max_duration_ms")?.map(Duration::from_millis);
     let max_output_bytes = opt_u64(object, "max_output_bytes")?.map(|bytes| bytes as usize);
+    let depth = opt_u64(object, "depth")?;
     Ok(Budgets {
         fuel,
         max_duration,
         max_output_bytes,
+        depth,
     })
 }
 

@@ -193,6 +193,19 @@ impl EvalContext {
         self.observation.fuel_spent()
     }
 
+    /// Bound evaluation to `ceiling` nested evaluation frames, enforced
+    /// by the evaluator. `0` is unbounded. A host running code it did
+    /// not write sets this so runaway recursion reports a structured
+    /// error instead of aborting the process.
+    pub fn set_depth_ceiling(&self, ceiling: u64) {
+        self.observation.set_depth_ceiling(ceiling);
+    }
+
+    /// Current evaluation nesting against the ceiling.
+    pub fn depth_reached(&self) -> u64 {
+        self.observation.depth_reached()
+    }
+
     /// Charge `units` of execution. Every evaluator path funnels
     /// through here so a ceiling cannot be side-stepped by taking a
     /// different route through the same program.

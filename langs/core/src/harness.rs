@@ -114,6 +114,9 @@ pub struct Budgets {
     pub max_duration: Option<Duration>,
     /// Per-stream output cap. `None` = unbounded.
     pub max_output_bytes: Option<usize>,
+    /// Max nested evaluation frames. `None` = harness default
+    /// ([`DEFAULT_RUN_DEPTH`]); `Some(0)` explicitly unbounded.
+    pub depth: Option<u64>,
 }
 
 /// Session configuration.
@@ -125,7 +128,19 @@ pub struct SessionDefaults {
     pub max_duration: Option<Duration>,
     /// Per-stream output cap (contract §7). `None` = unbounded.
     pub max_output_bytes: Option<usize>,
+    /// Max nested evaluation frames. `None` = [`DEFAULT_RUN_DEPTH`].
+    pub depth: Option<u64>,
 }
+
+/// Depth ceiling a harness run arms when the launcher did not name one.
+///
+/// Sized above any legitimate program depth the AST evaluator reaches
+/// in practice, and far below what runaway recursion would consume in
+/// time or stack segments before reporting; combined with the
+/// evaluator's segment grower this keeps a hostile candidate from
+/// aborting the host process. `Some(0)` in `Budgets`/`SessionDefaults`
+/// explicitly lifts it.
+pub const DEFAULT_RUN_DEPTH: u64 = 100_000;
 
 impl SessionDefaults {
     /// Construct with explicit budgets.
@@ -134,7 +149,14 @@ impl SessionDefaults {
             fuel: budgets.fuel,
             max_duration: budgets.max_duration,
             max_output_bytes: budgets.max_output_bytes,
+            depth: budgets.depth,
         }
+    }
+
+    /// The depth ceiling this session arms on a run: the caller's, or
+    /// the harness default when unspecified.
+    pub fn depth_ceiling(&self) -> u64 {
+        self.depth.unwrap_or(DEFAULT_RUN_DEPTH)
     }
 }
 
@@ -242,6 +264,11 @@ impl Session {
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
+        // Recursion is bounded by default: a session runs code the host
+        // did not write, and "the ceiling you named" plus "the harness
+        // default when you named none" is the same contract fuel has.
+        // `Some(0)` is the explicit lift.
+        ctx.set_depth_ceiling(self.defaults.depth_ceiling());
         // The wall-clock clock starts at the run, not at setup: the
         // context bootstrap above runs trusted builtin code only, and a
         // budget that is eaten by setup would flake on slow machines.
@@ -335,6 +362,7 @@ impl Session {
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
+        ctx.set_depth_ceiling(self.defaults.depth_ceiling());
 
         let roots = match crate::image::restore::restore_image(
             &ctx,
