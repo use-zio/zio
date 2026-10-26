@@ -6,9 +6,12 @@
 //! lands the real `eval` — output capture through [`BudgetedIoHost`],
 //! capability gates through [`CapabilityEnforcingIoHost`], and the
 //! fuel + wall-clock budgets — plus `run_image` (contract §14) and the
-//! typed `CapabilityDenied`/`TimedOut` errors. Process-group kill
-//! isolation on non-cancellable calls and observer `events[]` wiring
-//! remain for Slice 3.
+//! typed `CapabilityDenied`/`TimedOut` errors. Slice 3a wires the cancel
+//! token into the evaluator's fuel checkpoint, so a concurrent caller can
+//! stop a running eval; process-group kill isolation on non-cancellable
+//! calls and observer `events[]` wiring remain. Slice 4 tracks the
+//! in-flight `RunId` per session so a launcher can address `cancel` by
+//! `SessionId + RunId` (contract §3/§9).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -170,6 +173,13 @@ pub struct Session {
     capabilities: CapabilitySet,
     defaults: SessionDefaults,
     cancel_flag: Arc<AtomicBool>,
+    /// The `RunId` of the run currently executing on this session, if
+    /// any. Published before an eval/compile/run starts and cleared when
+    /// it returns, so a launcher can address `cancel` by
+    /// `SessionId + RunId` without touching the (non-`Send`) session
+    /// (contract §3/§9). It is plain data, so only the tracker — never a
+    /// `Value` — crosses threads.
+    in_flight: Arc<Mutex<Option<RunId>>>,
     poisoned: bool,
     /// Module registry (Slice 1: empty; reserved for later).
     _modules: Mutex<Vec<Value>>,
@@ -185,6 +195,7 @@ impl Session {
             capabilities,
             defaults,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            in_flight: Arc::new(Mutex::new(None)),
             poisoned: false,
             _modules: Mutex::new(Vec::new()),
         }
@@ -197,15 +208,31 @@ impl Session {
         self.poisoned
     }
     /// The flag a concurrent caller can set to cancel the in-flight run.
-    /// The evaluator's fuel checkpoints poll this in a later slice; the
-    /// run boundary checks it now (contract §9).
+    /// The evaluator's fuel checkpoint polls it, so the run stops at the
+    /// next evaluated node instead of at the next boundary (contract §9).
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
         self.cancel_flag.clone()
+    }
+
+    /// Clone of the in-flight run tracker (contract §3/§9). A launcher
+    /// reads it to match a `cancel(session_id, run_id)` against the run
+    /// actually executing; only plain `RunId` data crosses threads.
+    pub fn in_flight_tracker(&self) -> Arc<Mutex<Option<RunId>>> {
+        self.in_flight.clone()
+    }
+
+    /// Mark `run_id` as in flight for the duration of its run. The guard
+    /// clears the marker when the run returns, so an already-delivered
+    /// `RunId` never matches a later `cancel` (contract §3).
+    fn mark_in_flight(&self, run_id: RunId) -> InFlightGuard<'_> {
+        *self.in_flight.lock() = Some(run_id);
+        InFlightGuard(&self.in_flight)
     }
 
     /// Compile source without executing it (contract §5).
     pub fn compile(&self, name: &str, source: &str) -> CompileResult {
         let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
         let ctx = match crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()) {
             Ok(c) => c,
             Err(e) => return CompileResult::err(run_id, vec![diag_from(e, None)]),
@@ -234,11 +261,14 @@ impl Session {
     /// fuel checkpoint — a non-terminating program is interrupted while
     /// it runs instead of after `eval_source` returns, and the run
     /// boundary converts the abort into the typed `TimedOut` error
-    /// (contract §8). Both clocks ignore context bootstrap. A native
-    /// call that never re-enters the evaluator cannot be preempted;
-    /// process-group isolation for those is a Slice 3 item.
+    /// (contract §8). A concurrent `cancel` is polled at the same
+    /// checkpoint and surfaces as typed `Cancelled` (contract §9). Both
+    /// clocks ignore context bootstrap. A native call that never
+    /// re-enters the evaluator cannot be preempted; process-group
+    /// isolation for those is a later slice.
     pub fn eval(&self, name: &str, source: &str) -> RunResult {
         let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
         // Consume a pending cancel at the boundary: a run that has not
         // started is cancelled cleanly (contract §9, matrix row 1).
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
@@ -269,6 +299,10 @@ impl Session {
         // default when you named none" is the same contract fuel has.
         // `Some(0)` is the explicit lift.
         ctx.set_depth_ceiling(self.defaults.depth_ceiling());
+        // A cancel request that arrives after the run starts is honoured
+        // at the next fuel checkpoint; the boundary check below turns
+        // that abort into the typed `Cancelled` result.
+        ctx.observation.set_cancel_token(self.cancel_token());
         // The wall-clock clock starts at the run, not at setup: the
         // context bootstrap above runs trusted builtin code only, and a
         // budget that is eaten by setup would flake on slow machines.
@@ -286,13 +320,17 @@ impl Session {
         let elapsed = start.elapsed();
 
         // Outcome priority: a cancel that landed mid-run wins, then the
-        // wall-clock budget, then the program's own result.
-        if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return RunResult::err(run_id, EvalError::cancelled(fuel_spent));
-        }
-        if matches!(self.defaults.max_duration, Some(limit) if elapsed > limit) {
-            return RunResult::err(run_id, EvalError::timed_out(elapsed, fuel_spent));
-        }
+        // wall-clock budget, then the program's own result. Unlike the
+        // pre-run boundary, this abort is funnelled through the envelope
+        // below so already-captured output and `OutputTruncated` events
+        // survive a mid-run `Cancelled`/`TimedOut` (contract §7/§8/§9).
+        let result = if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            Err(EvalError::cancelled(fuel_spent))
+        } else if matches!(self.defaults.max_duration, Some(limit) if elapsed > limit) {
+            Err(EvalError::timed_out(elapsed, fuel_spent))
+        } else {
+            result
+        };
         let output = probe.into_output_lines();
         let mut events = Vec::new();
         if probe.truncated() {
@@ -327,6 +365,11 @@ impl Session {
     /// root as the entry point.
     pub fn run_image(&self, image_path: &Path) -> RunResult {
         let run_id = RunId::new();
+        let _in_flight = self.mark_in_flight(run_id);
+        // Consume cancellation before file I/O, matching the eval boundary.
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return RunResult::err(run_id, EvalError::cancelled(0));
+        }
         let bytes = match std::fs::read(image_path) {
             Ok(b) => b,
             Err(e) => {
@@ -352,7 +395,7 @@ impl Session {
         let inner: Arc<dyn IoHost> = Arc::new(BufferIoHost::new());
         let gated = CapabilityEnforcingIoHost::new(inner, self.capabilities.clone());
         let io: Arc<dyn IoHost> = Arc::new(gated);
-        let ctx = match crate::bootstrap::language_context_with_io(
+        let mut ctx = match crate::bootstrap::language_context_with_io(
             crate::bootstrap::ModuleRoots::empty(),
             io,
         ) {
@@ -363,6 +406,7 @@ impl Session {
             ctx.set_step_ceiling(fuel);
         }
         ctx.set_depth_ceiling(self.defaults.depth_ceiling());
+        ctx.observation.set_cancel_token(self.cancel_token());
 
         let roots = match crate::image::restore::restore_image(
             &ctx,
@@ -391,6 +435,9 @@ impl Session {
         let result =
             crate::bootstrap::eval_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
         let fuel_spent = ctx.steps_spent();
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return RunResult::err(run_id, EvalError::cancelled(fuel_spent));
+        }
         match result {
             Ok(value) => RunResult {
                 value: Some(value),
@@ -453,6 +500,17 @@ impl RunResult {
             fuel_spent: 0,
             run_id,
         }
+    }
+}
+
+/// Clears the session's in-flight marker when the run that set it
+/// returns (contract §3: a `RunId` is invalid once its result is
+/// delivered, so a later `cancel` for it must not match).
+struct InFlightGuard<'a>(&'a Arc<Mutex<Option<RunId>>>);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock() = None;
     }
 }
 

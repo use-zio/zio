@@ -173,6 +173,7 @@ fn value_class_name(v: &Value) -> String {
         Value::NativeFunction(_) => "NativeFunction".into(),
         Value::Macro(_) => "Macro".into(),
         Value::Char(_) => "Character".into(),
+        Value::Condition(_) => "Condition".into(),
         Value::Object(o) => o.header().class.name.clone(),
         Value::Buffer(_) => "Buffer".into(),
         Value::Future(_) => "Future".into(),

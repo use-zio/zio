@@ -1,4 +1,6 @@
 use crate::span::Span;
+use crate::value::Value;
+use im::Vector;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -163,6 +165,30 @@ pub enum EvalError {
         capability: String,
         span: SpanContext,
     },
+    /// A condition was signalled and no dynamic handler recovered it
+    /// (condition contract §8). Rendered to the session as
+    /// `uncaught-condition: <name>` with payload and span attached; the
+    /// condition value itself carries name, payload, and its own span.
+    Condition {
+        condition: Box<Value>,
+        span: SpanContext,
+    },
+    /// Internal control transfer (condition contract §4): a handler
+    /// invoked a restart and the request is travelling to the binding
+    /// `restart-case`, which catches it and runs the restart body. Never
+    /// surfaces as a session error.
+    RestartRequested {
+        name: Box<str>,
+        args: Box<Vector<Value>>,
+        span: SpanContext,
+    },
+    /// A cleanup form failed while unwinding for an existing exit cause
+    /// (condition contract §5). Both are reported, original first.
+    WithCleanupError {
+        cause: Box<EvalError>,
+        cleanup: Box<EvalError>,
+        span: SpanContext,
+    },
     /// The run exceeded its wall-clock budget (harness contract §8).
     /// The budget check is at the run boundary in Slice 2, so the
     /// measurement is approximate, never nanosecond-precise.
@@ -261,6 +287,30 @@ impl std::fmt::Display for EvalError {
                 capability,
                 span: ctx,
             } => write!(f, "capability denied: {capability}{}", ctx.location()),
+            EvalError::Condition {
+                condition,
+                span: ctx,
+            } => {
+                write!(f, "uncaught-condition: ")?;
+                match &**condition {
+                    Value::Condition(c) => {
+                        write!(f, "{}{}", c.name, ctx.location())?;
+                        for p in c.payload.iter() {
+                            write!(f, " {p}")?;
+                        }
+                    }
+                    _ => write!(f, "<invalid condition>{}", ctx.location())?,
+                }
+                Ok(())
+            }
+            EvalError::RestartRequested {
+                name, span: ctx, ..
+            } => {
+                write!(f, "restart: {name}{}", ctx.location())
+            }
+            EvalError::WithCleanupError { cause, cleanup, .. } => {
+                write!(f, "{cause}; during cleanup: {cleanup}")
+            }
             TimedOut {
                 elapsed_ms,
                 fuel_spent,
@@ -410,6 +460,61 @@ impl EvalError {
         }
     }
 
+    /// A condition was signalled and no dynamic handler recovered it.
+    /// `condition` must be a `Value::Condition`; its own span seeds the
+    /// error's source context.
+    pub fn condition(condition: Value) -> Self {
+        let span = match &condition {
+            Value::Condition(c) => c
+                .span
+                .map(SpanContext::from_span)
+                .unwrap_or(SpanContext::DUMMY),
+            _ => SpanContext::DUMMY,
+        };
+        EvalError::Condition {
+            condition: Box::new(condition),
+            span,
+        }
+    }
+
+    /// Internal control transfer for a restart invocation (contract §4).
+    pub fn restart_requested(name: impl Into<String>, args: Vector<Value>) -> Self {
+        EvalError::RestartRequested {
+            name: name.into().into_boxed_str(),
+            args: Box::new(args),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// The source context attached to this error, wherever it lives in
+    /// the variant. Used to carry the primary cause's location forward
+    /// when chaining a cleanup failure.
+    pub fn span_context(&self) -> &SpanContext {
+        use EvalError::*;
+        match self {
+            SymbolNotFound(_, c)
+            | InvalidForm(_, c)
+            | MacroError(_, c)
+            | LoadError(_, c)
+            | Custom(_, c) => c,
+            NotAFunction { span, .. }
+            | WrongArgCount { span, .. }
+            | WrongArgCountMin { span, .. }
+            | WrongArgCountRange { span, .. }
+            | IndexOutOfBounds { span, .. }
+            | TypeError { span, .. }
+            | DivisionByZero { span }
+            | RecurNotTail { span }
+            | RecurWithoutLoop { span }
+            | Cancelled { span, .. }
+            | CapabilityDenied { span, .. }
+            | TimedOut { span, .. }
+            | Condition { span, .. }
+            | RestartRequested { span, .. }
+            | WithCleanupError { span, .. } => span,
+        }
+    }
+
     /// The run exceeded its wall-clock budget (harness contract §8).
     pub fn timed_out(elapsed: Duration, fuel_spent: u64) -> Self {
         EvalError::TimedOut {
@@ -476,6 +581,20 @@ impl EvalError {
                 capability,
                 span: ctx,
             },
+            Self::Condition { condition, .. } => Self::Condition {
+                condition,
+                span: ctx,
+            },
+            Self::RestartRequested { name, args, .. } => Self::RestartRequested {
+                name,
+                args,
+                span: ctx,
+            },
+            Self::WithCleanupError { cause, cleanup, .. } => Self::WithCleanupError {
+                cause,
+                cleanup,
+                span: ctx,
+            },
             Self::TimedOut {
                 elapsed_ms,
                 fuel_spent,
@@ -517,7 +636,10 @@ impl EvalError {
             | Self::Cancelled { span, .. }
             | Self::CapabilityDenied { span, .. }
             | Self::TimedOut { span, .. }
-            | Self::LoadError(_, span) => span,
+            | Self::LoadError(_, span)
+            | Self::Condition { span, .. }
+            | Self::RestartRequested { span, .. }
+            | Self::WithCleanupError { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

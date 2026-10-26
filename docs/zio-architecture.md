@@ -22,7 +22,7 @@ Rust 是引导与机制层，承载 Reader、值/内存、执行后端、可信�
 | 标准库 | `langs/core/assets/std/core.zio`、`libs/std/` | 内嵌启动库与 persistent、entity、protocol、pipeline、datalog 等 Zio 模块；成熟度分别见特性矩阵 |
 | 领域库 | `libs/numa/`、`libs/rill/`、`libs/loom/`、`libs/learning/` | 数值、CLI 解析、模型会话、学习与记忆组合；不是已独立发行的 Rust 业务库 |
 | 宿主与模型适配 | `contribs/native/{host,js,loom}/` | 平台能力、原生 QuickJS 与模型/工具/预算/传输适配；`loom` crate 与 Zio `libs/loom/` 分属不同层 |
-| 语言执行入口 | `langs/core/src/harness.rs`、`langs/mcp/` | 部分执行预算/结果封装及自定义 stdio JSON-RPC；不是标准 MCP，也不承诺完整取消或长会话可靠性 |
+| 语言执行入口 | `langs/core/src/harness.rs`、`langs/mcp/` | 执行预算/结果封装、检查点取消与标准 stdio MCP 生命周期；当前为独立 `zio-mcp`，不是已统一的 `zio mcp`；不承诺完整隔离或长会话可靠性 |
 | 语言工具适配 | `contribs/language-server/`、`contribs/tree-sitter-zio/`、`contribs/editors/` | 已有 LSP、grammar/queries/parser 与编辑器资源；存在事实不代表完整协议/发行验收 |
 | 语言站点 | `apps/site/` | 语言介绍、文档与 WASM playground |
 
@@ -77,7 +77,7 @@ flowchart TD
 ```text
 langs/core/ (Reader、AST eval/apply、bytecode、ZOS、WASM、执行 harness)
 langs/cli/ (zio-cli：REPL、脚本、编译、镜像、导出、格式化与 LSP 入口)
-langs/{wasi,mcp}/ (WASI 应用运行时、自定义 JSON-RPC 服务适配)
+langs/{wasi,mcp}/ (WASI 应用运行时、标准 stdio MCP 服务适配)
 langs/core/assets/{compiler,interpreter}/ (Zio 前端与元循环实现)
 contribs/{language-server,tree-sitter-zio,editors}/ (语言工具与编辑器适配)
 contribs/native/{host,js,loom}/ (可信宿主、QuickJS、模型/会话适配)
@@ -111,6 +111,7 @@ Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不�
 | 运行时镜像 | `langs/core/src/image/`、CLI `image save/inspect/run` | 已有图格式、共享/循环/闭包保存恢复与重新授权；不是活动执行栈暂停/恢复 |
 | 应用导出 | CLI `build --target native\|browser\|wasm-wasi` | 实验性 runtime + source/bytecode/image payload；不是机器码 AOT，各宿主能力分别声明 |
 | 开发发行 | `tools/install.sh`、发布工作流 | 0.2.2 alpha 提供 Linux 双架构归档、同版本工具/库/文档；浏览器 WASM 单独发布，完整一站式与全目标验收仍未完成 |
+| 本地 condition/restart | `langs/core/tests/condition_restart_contract.rs`、`meta_condition_contract.rs`、`vm_condition_contract.rs` | AST、源码定义元循环与显式 VM 已有同步 handler/restart/cleanup 对照回归。VM 由 Zio 编译器 lowering 到控制指令，动态帧记录所属调用层，handler 在退栈前选择，cleanup 复用词法绑定；`.zioc` 原生应用已实跑，不回退 AST。预算/取消条件与远程暂停恢复未完成 |
 
 第一条主线以现有 AST、bytecode、Zio 编译器为引导基础，固定语言语义与
 源码位置合同，补齐 Zio 元循环求值器和编译前端，验收编译器产物运行并编译自身、
@@ -150,11 +151,20 @@ source/bytecode/初始镜像 + runtime，不是机器码 AOT；浏览器 WASM �
 解释型和编译型外部语言都通过引擎库接入；Zio 核心不吸收各外语语义。
 `inline` 是外语源码入口，不是所有引擎必须提供 `eval`：执行、编译模块或
 生成制品由引擎合同决定，值转换、错误、资源生命周期与授权必须显式。
-这些通用 API 是规划，不在本轮宣称实现。
+通用适配器合同见[外部语言引擎适配](superpowers/specs/2026-10-19-zio-foreign-engine-adapter.md)：
+一个引擎库 + 一个协议，语言差异下沉到适配器，bootstrap Rust 与自举 Zio
+共用同一值矩阵和调用路径。外部源码用 `#tag[=[...]=]` 读取宏进入，不经过
+Zio 字符串转义；普通字符串不能隐式当源码。变量/上下文共享只走显式绑定、引擎
+上下文/句柄、回调或 broker，不把 Zio 词法环境暴露给外语。这些通用 API 是规划，
+不在本轮宣称实现。
 
 原生 CLI 已装配 QuickJS，以显式 `js/*` 操作访问独立引擎；浏览器 bridge
 通过页面对象解析 `js/…` 点号名称，仍限解释执行。两者不是同一个 JS 宿主，
-也不意味着已实现跨执行面一致性或通用 `inline`；Rust 引擎仍为规划。
+也不意味着已实现跨执行面一致性或通用 `inline`；Node/TypeScript、Python/Go
+与 Rust 适配器仍为规划。
+JS 不绑定 QuickJS：QuickJS、browser、Node 是同一 JS 适配器的 profile，
+TypeScript 经固定转译器后交给选定 profile；三者共享 ECMAScript 值子集，
+DOM、Node 内建模块与 npm 按 profile 声明，不跨 profile 假装兼容。
 
 另一个方向是**入站嵌入**：Rust/JS 宿主直接装配 Zio，复用已有
 `language_context` / `eval_source` 与 WASM `ZioSession`，不经 CLI/MCP 子进程。

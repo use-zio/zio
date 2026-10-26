@@ -34,7 +34,7 @@ use crate::error::EvalError;
 use crate::macros;
 use crate::sexp::Sexp;
 use crate::special::TailResult;
-use crate::value::{Function, Macro, NativeFn, Value};
+use crate::value::{Condition, Function, Macro, NativeFn, Value};
 
 // ─── Public wire-level types ────────────────────────────────────────────
 
@@ -419,6 +419,42 @@ pub enum Instruction {
     Handler(Vec<(String, usize)>),
     Unhandler,
     ClearError,
+    /// `(with-handlers ((name handler-fn) ...) body ...)` — dynamic handler
+    /// scope (condition contract §3). Pops `2n` stack values: name symbol
+    /// then handler value per clause, pushed in source order. The stack
+    /// frame is popped by `EndWithHandlers` or by error unwinding; handler
+    /// dispatch walks this frame innermost-first at the signal site and
+    /// handler functions are ordinary values invoked at dispatch time.
+    WithHandlers(usize),
+    EndWithHandlers,
+    /// `(restart-case body (name (params...) body2...) ...)` — dynamic
+    /// restart scope (contract §4). Entries: `(restart-name, arity,
+    /// target-pc)`; `invoke-restart` transfers to the nearest matching
+    /// binding by unwinding intervening frames and jumping to `target-pc`
+    /// with the invoke args bound to the clause parameter slots. Popped by
+    /// `EndRestartCase` or by the transfer itself.
+    RestartCase(Vec<(String, usize, usize)>),
+    EndRestartCase,
+    /// `(unwind-protect body cleanup...)` — run every cleanup on any exit
+    /// from the body (contract §5). `cleanup_fns` are zero-arg function
+    /// records in this module, one per cleanup form, evaluated lazily by
+    /// `EndUnwindProtect` and by error unwinding. A failing cleanup form
+    /// never suppresses the original exit cause.
+    UnwindProtect(Vec<usize>),
+    EndUnwindProtect,
+    /// `(error! / signal-condition! name payload...)` — raise a typed
+    /// condition (contract §2): pops `n` payload values then the name
+    /// symbol (name evaluated first, payloads left-to-right) and raises
+    /// `EvalError::Condition`.
+    Signal(usize),
+    /// `(invoke-restart name arg...)` — transfer to the nearest dynamic
+    /// restart (contract §4). Pops `n` args then the name; validates the
+    /// restart exists and raises `RestartRequested`.
+    InvokeRestart(usize),
+    /// `(find-restart name)` — the restart callable or `nil` (contract §4).
+    FindRestart,
+    /// `(condition? v)` — predicate (contract §2).
+    ConditionQ,
     /// Metadata form: `(require a.b)` etc. The arg list sits on the stack
     /// as a single pre-collected Value; the VM defers to the module special
     /// form so behavior matches the interpreter.
@@ -747,6 +783,11 @@ struct HandlerFrame {
     stack_len: usize,
     env: Arc<Env>,
     error_depth: usize,
+    /// Dynamic-chain length when this legacy try/catch table was pushed.
+    /// Unwinding compares it with the top dynamic frame's index so an
+    /// inner catch never loses an outer dynamic scope (and vice versa):
+    /// whichever boundary was pushed later runs first.
+    dyn_boundary: usize,
 }
 
 #[derive(Debug)]
@@ -921,6 +962,154 @@ struct CallFrame {
     call_pc: usize,
 }
 
+/// One dynamic condition/restart/cleanup frame (condition contract §3–§5).
+/// Lives on a chain shared by every `run_loop` invocation of this thread:
+/// nested `call_value` loops inherit the full dynamic chain, so dynamic
+/// extent survives calls into compiled functions and native HOF callbacks.
+/// Frame pop = dynamic-extent end; there is no separate registry.
+///
+/// `owner` is the number of suspended call frames (`calls.len()`) when the
+/// frame was pushed. Unwinding processes a frame only with the owner
+/// activation's exact state (module, locals, operand stack): restart
+/// targets jump in the owner's function, cleanup closures capture the
+/// owner's bindings, and a callee error never interprets a caller's
+/// restart PC or cleanup index in the callee's module.
+#[derive(Debug, Clone)]
+enum DynFrame {
+    /// `(with-handlers ...)` — clauses in source order; dispatch matches
+    /// from the end, so a duplicate name selects the last clause.
+    WithHandlers {
+        clauses: Vec<(String, Value, bool)>,
+        owner: usize,
+    },
+    /// `(restart-case ...)` — name, fixed arity, clause target pc.
+    RestartCase {
+        clauses: Vec<(String, usize, usize)>,
+        stack_len: usize,
+        owner: usize,
+        env: Arc<Env>,
+        error_depth: usize,
+        handler_depth: usize,
+    },
+    /// `(unwind-protect ...)` — one zero-arg function record per cleanup
+    /// form; closures are built lazily when the frame is exited.
+    UnwindProtect {
+        cleanup_fns: Vec<usize>,
+        owner: usize,
+    },
+}
+
+impl DynFrame {
+    fn owner_depth(&self) -> usize {
+        match self {
+            Self::WithHandlers { owner, .. }
+            | Self::RestartCase { owner, .. }
+            | Self::UnwindProtect { owner, .. } => *owner,
+        }
+    }
+}
+
+#[derive(Default)]
+struct VmDynamicState {
+    frames: RefCell<Vec<DynFrame>>,
+    // A condition crossing nested VM calls is dispatched once, not at every
+    // caller's unwind boundary. Weak identity does not retain old conditions.
+    dispatched: RefCell<Option<Weak<Condition>>>,
+}
+
+impl VmDynamicState {
+    fn dispatch(&self, mut error: EvalError, engine: &dyn EvalEngine) -> EvalError {
+        'signal: loop {
+            let condition = match &error {
+                EvalError::Condition { condition, .. } => match condition.as_ref() {
+                    Value::Condition(condition) => Arc::clone(condition),
+                    _ => return error,
+                },
+                _ => return error,
+            };
+            if self
+                .dispatched
+                .borrow()
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|previous| Arc::ptr_eq(&previous, &condition))
+            {
+                return error;
+            }
+            *self.dispatched.borrow_mut() = Some(Arc::downgrade(&condition));
+            let mut handlers = Vec::new();
+            for (frame, entry) in self.frames.borrow().iter().enumerate().rev() {
+                if let DynFrame::WithHandlers { clauses, .. } = entry {
+                    for (clause, (name, handler, enabled)) in clauses.iter().enumerate().rev() {
+                        if *enabled && *name == condition.name {
+                            handlers.push((frame, clause, handler.clone()));
+                        }
+                    }
+                }
+            }
+            for (frame, clause, handler) in handlers {
+                if let Some(DynFrame::WithHandlers { clauses, .. }) =
+                    self.frames.borrow_mut().get_mut(frame)
+                {
+                    clauses[clause].2 = false;
+                }
+                let result = call_value(
+                    handler,
+                    Vector::unit(Value::Condition(Arc::clone(&condition))),
+                    engine,
+                );
+                if let Some(DynFrame::WithHandlers { clauses, .. }) =
+                    self.frames.borrow_mut().get_mut(frame)
+                {
+                    clauses[clause].2 = true;
+                }
+                match result {
+                    Ok(_) => {
+                        *self.dispatched.borrow_mut() = Some(Arc::downgrade(&condition));
+                    }
+                    Err(next) => {
+                        error = next;
+                        continue 'signal;
+                    }
+                }
+            }
+            return error;
+        }
+    }
+}
+
+// The dynamic chain for the whole thread, tagged with the executor that
+// created it. Each `run_loop` invocation records `dyn_base` (chain length
+// at entry): error unwinding consumes only frames at or above that
+// boundary, so a nested `call_value` loop never pops frames owned by an
+// outer loop. Nested loops of the same executor share the chain (dynamic
+// extent must survive calls into compiled functions and native HOF
+// callbacks); an independent evaluation on the same thread runs on a
+// fresh chain and restores the previous one on exit.
+std::thread_local! {
+    static VM_DYN_FRAMES: RefCell<Option<(usize, Rc<VmDynamicState>)>> =
+        const { RefCell::new(None) };
+}
+
+/// One decision of the dynamic-frame walk during error unwinding.
+enum DynStep {
+    /// Frame consumed; keep unwinding.
+    Continue,
+    /// Run these cleanup function records, then combine failures with the
+    /// error being unwound.
+    RunCleanup(Vec<usize>),
+    /// Restart transfer: truncate the operand stack, push the invoke
+    /// args, and resume normal execution at the clause target.
+    Transfer {
+        target: usize,
+        args: Vector<Value>,
+        stack_len: usize,
+        env: Arc<Env>,
+        error_depth: usize,
+        handler_depth: usize,
+    },
+}
+
 fn run_loop(
     mut module: Arc<ModuleArtifact>,
     mut fn_index: usize,
@@ -928,6 +1117,51 @@ fn run_loop(
     lexical_env: &Arc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
+    // The dynamic chain is shared across nested `run_loop` invocations of
+    // the SAME executor (compiled closures and native HOF callbacks keep
+    // their caller's dynamic extent), but two independent evaluations on
+    // one thread must not see each other's frames. The chain is tagged
+    // with the executor's identity at creation; a loop whose executor
+    // differs runs on a fresh chain and restores the previous one on exit.
+    let (dyn_frames, dyn_chain) = VM_DYN_FRAMES.with(|slot| {
+        let identity = engine as *const dyn EvalEngine as *const u8 as usize;
+        let existing = { slot.borrow().clone() };
+        match existing {
+            Some((tag, shared)) if tag == identity => (shared, DynChainClaim::Shared),
+            Some(previous @ (_, _)) => {
+                let shared = Rc::new(VmDynamicState::default());
+                *slot.borrow_mut() = Some((identity, Rc::clone(&shared)));
+                (shared, DynChainClaim::Borrowed(Some(previous)))
+            }
+            None => {
+                let shared = Rc::new(VmDynamicState::default());
+                *slot.borrow_mut() = Some((identity, Rc::clone(&shared)));
+                (shared, DynChainClaim::Owner)
+            }
+        }
+    });
+    enum DynChainClaim {
+        /// This loop created the chain: clear the slot on exit.
+        Owner,
+        /// This loop shares the chain with its caller: leave the slot alone.
+        Shared,
+        /// This loop displaced another executor's chain: restore it on exit.
+        Borrowed(Option<(usize, Rc<VmDynamicState>)>),
+    }
+    struct DynChainGuard(DynChainClaim);
+    impl Drop for DynChainGuard {
+        fn drop(&mut self) {
+            VM_DYN_FRAMES.with(|slot| {
+                match std::mem::replace(&mut self.0, DynChainClaim::Shared) {
+                    DynChainClaim::Owner => *slot.borrow_mut() = None,
+                    DynChainClaim::Shared => {}
+                    DynChainClaim::Borrowed(previous) => *slot.borrow_mut() = previous,
+                }
+            });
+        }
+    }
+    let _dyn_chain = DynChainGuard(dyn_chain);
+    let dyn_base = dyn_frames.frames.borrow().len();
     let mut pc = 0;
     let mut env = lexical_env.clone();
     let mut stack = Vec::new();
@@ -1073,6 +1307,18 @@ fn run_loop(
                 }
                 Instruction::Call(n) | Instruction::TailCall(n) => {
                     let tail = matches!(instr, Instruction::TailCall(_));
+                    if tail {
+                        let frames = dyn_frames.frames.borrow();
+                        if frames.len() > dyn_base
+                            && frames
+                                .last()
+                                .is_some_and(|frame| frame.owner_depth() == calls.len())
+                        {
+                            return Err(EvalError::invalid_form(
+                                "tail call would discard a dynamic scope",
+                            ));
+                        }
+                    }
                     let start = stack
                         .len()
                         .checked_sub(n)
@@ -1130,7 +1376,19 @@ fn run_loop(
                     }
                     stack.push(call_value(func, args, engine)?);
                 }
-                Instruction::Return => return Ok(Some(stack.pop().unwrap_or(Value::Nil))),
+                Instruction::Return => {
+                    let frames = dyn_frames.frames.borrow();
+                    if frames.len() > dyn_base
+                        && frames
+                            .last()
+                            .is_some_and(|frame| frame.owner_depth() == calls.len())
+                    {
+                        return Err(EvalError::invalid_form(
+                            "return with an unclosed dynamic scope",
+                        ));
+                    }
+                    return Ok(Some(stack.pop().unwrap_or(Value::Nil)));
+                }
                 Instruction::VectorN(n) => {
                     let start = stack
                         .len()
@@ -1188,6 +1446,7 @@ fn run_loop(
                     stack_len: stack.len(),
                     env: env.clone(),
                     error_depth: error_envs.len(),
+                    dyn_boundary: dyn_frames.frames.borrow().len(),
                 }),
                 Instruction::Unhandler => {
                     handlers
@@ -1198,6 +1457,226 @@ fn run_loop(
                     env = error_envs
                         .pop()
                         .ok_or_else(|| EvalError::custom("unbalanced catch"))?;
+                }
+                Instruction::WithHandlers(n) => {
+                    let count = 2 * n;
+                    if stack.len() < count {
+                        return Err(EvalError::custom("with-handlers stack underflow"));
+                    }
+                    let start = stack.len() - count;
+                    let values = stack.drain(start..).collect::<Vec<_>>();
+                    let mut clauses = Vec::with_capacity(n);
+                    for pair in values.chunks(2) {
+                        let name = match &pair[0] {
+                            Value::Symbol(s) => s.clone(),
+                            other => {
+                                return Err(EvalError::type_error("symbol", other.value_type()));
+                            }
+                        };
+                        clauses.push((name, pair[1].clone(), true));
+                    }
+                    dyn_frames.frames.borrow_mut().push(DynFrame::WithHandlers {
+                        clauses,
+                        owner: calls.len(),
+                    });
+                }
+                Instruction::EndWithHandlers => {
+                    let mut frames = dyn_frames.frames.borrow_mut();
+                    if frames.len() <= dyn_base
+                        || !matches!(frames.last(), Some(DynFrame::WithHandlers { owner, .. }) if *owner == calls.len())
+                    {
+                        return Err(EvalError::invalid_form(
+                            "end-with-handlers outside its scope",
+                        ));
+                    }
+                    match frames.pop() {
+                        Some(DynFrame::WithHandlers { .. }) => {}
+                        other => {
+                            return Err(EvalError::custom(format!(
+                                "unbalanced end-with-handlers (found {other:?})"
+                            )));
+                        }
+                    }
+                }
+                Instruction::RestartCase(table) => {
+                    dyn_frames.frames.borrow_mut().push(DynFrame::RestartCase {
+                        clauses: table,
+                        stack_len: stack.len(),
+                        owner: calls.len(),
+                        env: env.clone(),
+                        error_depth: error_envs.len(),
+                        handler_depth: handlers.len(),
+                    });
+                }
+                Instruction::EndRestartCase => {
+                    let mut frames = dyn_frames.frames.borrow_mut();
+                    if frames.len() <= dyn_base
+                        || !matches!(frames.last(), Some(DynFrame::RestartCase { owner, .. }) if *owner == calls.len())
+                    {
+                        return Err(EvalError::invalid_form(
+                            "end-restart-case outside its scope",
+                        ));
+                    }
+                    match frames.pop() {
+                        Some(DynFrame::RestartCase { .. }) => {}
+                        other => {
+                            return Err(EvalError::custom(format!(
+                                "unbalanced end-restart-case (found {other:?})"
+                            )));
+                        }
+                    }
+                }
+                Instruction::UnwindProtect(cleanup_fns) => {
+                    dyn_frames
+                        .frames
+                        .borrow_mut()
+                        .push(DynFrame::UnwindProtect {
+                            cleanup_fns,
+                            owner: calls.len(),
+                        });
+                }
+                Instruction::EndUnwindProtect => {
+                    let mut frames = dyn_frames.frames.borrow_mut();
+                    if frames.len() <= dyn_base
+                        || !matches!(frames.last(), Some(DynFrame::UnwindProtect { owner, .. }) if *owner == calls.len())
+                    {
+                        return Err(EvalError::invalid_form(
+                            "end-unwind-protect outside its scope",
+                        ));
+                    }
+                    let cleanup_fns = match frames.pop() {
+                        Some(DynFrame::UnwindProtect { cleanup_fns, .. }) => cleanup_fns,
+                        other => {
+                            return Err(EvalError::custom(format!(
+                                "unbalanced end-unwind-protect (found {other:?})"
+                            )));
+                        }
+                    };
+                    drop(frames);
+                    // Cleanups run on the normal-body exit too, all of
+                    // them; a failing cleanup never skips the rest.
+                    let mut first_failure: Option<EvalError> = None;
+                    for idx in cleanup_fns {
+                        let closure = make_function_value(&module, idx, &mut locals, &env);
+                        match closure {
+                            Ok(closure) => {
+                                if let Err(e) = call_value(closure, Vector::new(), engine)
+                                    && first_failure.is_none()
+                                {
+                                    first_failure = Some(e);
+                                }
+                            }
+                            Err(e) => {
+                                if first_failure.is_none() {
+                                    first_failure = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(e) = first_failure {
+                        return Err(e);
+                    }
+                }
+                Instruction::Signal(n) => {
+                    if stack.len() < n + 1 {
+                        return Err(EvalError::custom("signal stack underflow"));
+                    }
+                    let start = stack.len() - (n + 1);
+                    let mut values = stack.drain(start..);
+                    let name_value = values
+                        .next()
+                        .ok_or_else(|| EvalError::custom("signal missing name"))?;
+                    let payload: Vector<Value> = values.collect();
+                    let name = match &name_value {
+                        Value::Symbol(s) => s.clone(),
+                        other => {
+                            return Err(EvalError::type_error("symbol", other.value_type()));
+                        }
+                    };
+                    let span = span_at(&module, fn_index, pc - 1, source_id);
+                    let condition = Value::Condition(Arc::new(Condition::new(name, payload, span)));
+                    return Err(EvalError::condition(condition));
+                }
+                Instruction::InvokeRestart(n) => {
+                    if stack.len() < n + 1 {
+                        return Err(EvalError::custom("invoke-restart stack underflow"));
+                    }
+                    let start = stack.len() - (n + 1);
+                    let mut values = stack.drain(start..);
+                    let name_value = values
+                        .next()
+                        .ok_or_else(|| EvalError::custom("invoke-restart missing name"))?;
+                    let args: Vector<Value> = values.collect();
+                    let name = match &name_value {
+                        Value::Symbol(s) => s.clone(),
+                        other => {
+                            return Err(EvalError::type_error("symbol", other.value_type()));
+                        }
+                    };
+                    let found = dyn_frames.frames.borrow().iter().any(|frame| {
+                        matches!(
+                            frame,
+                            DynFrame::RestartCase { clauses, .. }
+                                if clauses.iter().any(|(n, _, _)| n == &name)
+                        )
+                    });
+                    if !found {
+                        return Err(EvalError::custom(format!("no restart named '{name}'")));
+                    }
+                    return Err(EvalError::restart_requested(name, args));
+                }
+                Instruction::FindRestart => {
+                    let name_value = pop_stack(&mut stack)?;
+                    let name = match &name_value {
+                        Value::Symbol(s) => s.clone(),
+                        other => {
+                            return Err(EvalError::type_error("symbol", other.value_type()));
+                        }
+                    };
+                    let found = dyn_frames.frames.borrow().iter().any(|frame| {
+                        matches!(
+                            frame,
+                            DynFrame::RestartCase { clauses, .. }
+                                if clauses.iter().any(|(n, _, _)| n == &name)
+                        )
+                    });
+                    if !found {
+                        stack.push(Value::Nil);
+                    } else {
+                        let captured = name;
+                        let state = Rc::downgrade(&dyn_frames);
+                        stack.push(Value::NativeFunction(NativeFn::new(
+                            format!("restart:{captured}"),
+                            move |args, engine| {
+                                let active = state.upgrade().filter(|state| {
+                                    VM_DYN_FRAMES.with(|slot| {
+                                        slot.borrow().as_ref().is_some_and(|(identity, current)| {
+                                            *identity
+                                                == engine as *const dyn EvalEngine as *const u8
+                                                    as usize
+                                                && Rc::ptr_eq(current, state)
+                                        })
+                                    })
+                                });
+                                let found = active.as_ref().is_some_and(|state| {
+                                    state.frames.borrow().iter().any(|frame| {
+                                        matches!(frame, DynFrame::RestartCase { clauses, .. }
+                                        if clauses.iter().any(|(name, _, _)| name == &captured))
+                                    })
+                                });
+                                if !found {
+                                    return Err(EvalError::custom(format!(
+                                        "no restart named '{captured}'"
+                                    )));
+                                }
+                                Err(EvalError::restart_requested(&captured, args))
+                            },
+                        )));
+                    }
+                }
+                Instruction::ConditionQ => {
+                    let value = pop_stack(&mut stack)?;
+                    stack.push(Value::Boolean(matches!(value, Value::Condition(_))));
                 }
                 Instruction::Metadata(op) => {
                     let payload = pop_stack(&mut stack)?;
@@ -1261,40 +1740,210 @@ fn run_loop(
                 let mut error_pc = fault_pc;
                 loop {
                     error = attach_instruction_span(error, &module, fn_index, error_pc, source_id);
-                    let kind = crate::special::zos_forms::extract_error_type(&error);
+                    // Dispatch before unwinding; callbacks share this state,
+                    // but a propagated condition must not run its handlers twice.
+                    error = dyn_frames.dispatch(error, engine);
+                    // Phase B — unwind the innermost remaining boundary of
+                    // the current activation: dynamic frames the activation
+                    // owns, then its legacy try/catch tables, then suspend
+                    // the activation and continue with its caller. A frame
+                    // is consumed at most once per error, cleanups run
+                    // innermost-first, and a restart transfer resumes with
+                    // the owner activation's exact module/locals/stack.
                     let mut caught = false;
-                    while let Some(handler) = handlers.pop() {
-                        if let Some((_, target)) = handler
+                    loop {
+                        loop {
+                            let step: Option<DynStep> = {
+                                let mut frames = dyn_frames.frames.borrow_mut();
+                                if frames.len() <= dyn_base {
+                                    None
+                                } else {
+                                    let owner = frames.last().map(|f| f.owner_depth()).unwrap();
+                                    if owner > calls.len() {
+                                        return Err(EvalError::custom(format!(
+                                            "dynamic frame owner {owner} above activation depth {}",
+                                            calls.len()
+                                        )));
+                                    }
+                                    if owner != calls.len() {
+                                        None // caller activation: unwind it next
+                                    } else {
+                                        let inner = match handlers.last() {
+                                            Some(handler) => frames.len() > handler.dyn_boundary,
+                                            None => true,
+                                        };
+                                        if !inner {
+                                            None // legacy catch is the innermost boundary
+                                        } else {
+                                            match frames.pop().unwrap() {
+                                                DynFrame::WithHandlers { .. } => {
+                                                    Some(DynStep::Continue)
+                                                }
+                                                DynFrame::UnwindProtect { cleanup_fns, .. } => {
+                                                    Some(DynStep::RunCleanup(cleanup_fns))
+                                                }
+                                                DynFrame::RestartCase {
+                                                    clauses,
+                                                    stack_len,
+                                                    env: restart_env,
+                                                    error_depth,
+                                                    handler_depth,
+                                                    ..
+                                                } => {
+                                                    let transfer = match &error {
+                                                        EvalError::RestartRequested {
+                                                            name,
+                                                            args,
+                                                            ..
+                                                        } => clauses
+                                                            .iter()
+                                                            .rev()
+                                                            .find(|(n, _, _)| n == &**name)
+                                                            .map(|(n, arity, target)| {
+                                                                (
+                                                                    n.clone(),
+                                                                    args.as_ref().clone(),
+                                                                    *arity,
+                                                                    *target,
+                                                                )
+                                                            }),
+                                                        _ => None,
+                                                    };
+                                                    match transfer {
+                                                        Some((_, args, arity, target))
+                                                            if args.len() == arity =>
+                                                        {
+                                                            Some(DynStep::Transfer {
+                                                                target,
+                                                                args,
+                                                                stack_len,
+                                                                env: restart_env,
+                                                                error_depth,
+                                                                handler_depth,
+                                                            })
+                                                        }
+                                                        Some((n, args, arity, _)) => {
+                                                            error = EvalError::custom(format!(
+                                                                "restart '{n}' arity mismatch: expected {arity}, got {}",
+                                                                args.len()
+                                                            ));
+                                                            Some(DynStep::Continue)
+                                                        }
+                                                        None => Some(DynStep::Continue),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            let Some(step) = step else { break };
+                            match step {
+                                DynStep::Continue => {}
+                                DynStep::RunCleanup(cleanup_fns) => {
+                                    let mut first_failure: Option<EvalError> = None;
+                                    for idx in cleanup_fns {
+                                        let closure =
+                                            make_function_value(&module, idx, &mut locals, &env);
+                                        match closure {
+                                            Ok(closure) => {
+                                                if let Err(e) =
+                                                    call_value(closure, Vector::new(), engine)
+                                                    && first_failure.is_none()
+                                                {
+                                                    first_failure = Some(e);
+                                                }
+                                            }
+                                            Err(e) => {
+                                                if first_failure.is_none() {
+                                                    first_failure = Some(e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    error = match (error, first_failure) {
+                                        (cause, None) => cause,
+                                        (cause, Some(cleanup)) => {
+                                            let span = cause.span_context().clone();
+                                            EvalError::WithCleanupError {
+                                                cause: Box::new(cause),
+                                                cleanup: Box::new(cleanup),
+                                                span,
+                                            }
+                                        }
+                                    };
+                                }
+                                DynStep::Transfer {
+                                    target,
+                                    args,
+                                    stack_len,
+                                    env: restart_env,
+                                    error_depth,
+                                    handler_depth,
+                                } => {
+                                    stack.truncate(stack_len);
+                                    env = restart_env;
+                                    error_envs.truncate(error_depth);
+                                    handlers.truncate(handler_depth);
+                                    for value in args {
+                                        stack.push(value);
+                                    }
+                                    pc = target;
+                                    caught = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if caught {
+                            break;
+                        }
+                        // Legacy try/catch tables of the current activation,
+                        // interleaved with dynamic frames by push order.
+                        let Some(handler) = handlers.last() else {
+                            // No boundaries left inside this activation:
+                            // unwind to the caller and walk its frames.
+                            let Some(frame) = calls.pop() else {
+                                return Err(error);
+                            };
+                            module = frame.module;
+                            fn_index = frame.fn_index;
+                            locals = frame.locals;
+                            env = frame.env;
+                            stack = frame.stack;
+                            handlers = frame.handlers;
+                            error_envs = frame.error_envs;
+                            source_id = frame.source_id;
+                            pc = frame.pc;
+                            error_pc = frame.call_pc;
+                            break;
+                        };
+                        if matches!(error, EvalError::RestartRequested { .. }) {
+                            handlers.pop();
+                            continue;
+                        }
+                        let kind = crate::special::zos_forms::extract_error_type(&error);
+                        if let Some(target) = handler
                             .table
                             .iter()
-                            .find(|(name, _)| name == kind || name == "any")
+                            .find(|(name, _)| *name == kind || *name == "any")
+                            .map(|(_, target)| *target)
                         {
+                            let handler = handlers.pop().unwrap();
                             stack.truncate(handler.stack_len);
                             error_envs.truncate(handler.error_depth);
                             error_envs.push(handler.env.clone());
                             env = Arc::new(Env::new(Some(handler.env)));
                             env.set("*error*".into(), Value::String(error.to_string()));
-                            pc = *target;
+                            pc = target;
                             caught = true;
                             break;
                         }
+                        handlers.pop();
                     }
                     if caught {
+                        *dyn_frames.dispatched.borrow_mut() = None;
                         break;
                     }
-                    let Some(frame) = calls.pop() else {
-                        return Err(error);
-                    };
-                    module = frame.module;
-                    fn_index = frame.fn_index;
-                    locals = frame.locals;
-                    env = frame.env;
-                    stack = frame.stack;
-                    handlers = frame.handlers;
-                    error_envs = frame.error_envs;
-                    source_id = frame.source_id;
-                    pc = frame.pc;
-                    error_pc = frame.call_pc;
                 }
             }
         }
@@ -1305,6 +1954,50 @@ fn pop_stack(stack: &mut Vec<Value>) -> Result<Value, EvalError> {
     stack
         .pop()
         .ok_or_else(|| EvalError::custom("operand stack underflow"))
+}
+
+/// Build a function value for a module function record, snapshoting the
+/// capture descriptors against the current locals. Used to lazily
+/// materialize cleanup closures (and any future deferred closure) at the
+/// point they actually run, so ordinary paths allocate nothing.
+fn make_function_value(
+    module: &Arc<ModuleArtifact>,
+    fn_index: usize,
+    locals: &mut [LocalSlot],
+    env: &Arc<Env>,
+) -> Result<Value, EvalError> {
+    let target = module
+        .functions
+        .get(fn_index)
+        .ok_or_else(|| EvalError::custom("function index out of range"))?;
+    let captures = snapshot_captures(&target.captures, locals)?;
+    Ok(Value::Function(Arc::new(Function {
+        params: target.params.clone(),
+        rest_param: target.rest.clone(),
+        body: Sexp::Nil,
+        env: env.clone(),
+        compiled: Some(Arc::new(Closure {
+            module: Arc::clone(module),
+            fn_index,
+            captures,
+        })),
+    })))
+}
+
+/// Resolve the source span of an instruction, mirroring
+/// `attach_instruction_span` so a signalled condition carries its own
+/// provenance before the error-context attach runs.
+fn span_at(
+    module: &ModuleArtifact,
+    fn_index: usize,
+    pc: usize,
+    source_id: Option<crate::span::SourceId>,
+) -> Option<crate::span::Span> {
+    let (line, col) = module.functions.get(fn_index)?.debug.get(pc)?.as_ref()?;
+    let source = module.source.as_ref()?;
+    let mut span = *source.spans.get()?.get(&(*line, *col))?;
+    span.source_id = source_id?;
+    Some(span)
 }
 
 fn metadata_forms(payload: Value) -> Result<Vec<Sexp>, EvalError> {
@@ -1505,7 +2198,10 @@ fn attach_instruction_span(
         | EvalError::Cancelled { span, .. }
         | EvalError::CapabilityDenied { span, .. }
         | EvalError::TimedOut { span, .. }
-        | EvalError::LoadError(_, span) => span,
+        | EvalError::LoadError(_, span)
+        | EvalError::Condition { span, .. }
+        | EvalError::RestartRequested { span, .. }
+        | EvalError::WithCleanupError { span, .. } => span,
     };
     if context.span.is_some() {
         return error;
@@ -1661,6 +2357,14 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         .iter()
         .map(value_to_constant)
         .collect::<Result<_, _>>()?;
+    if entry >= fn_records.len() {
+        return Err(EvalError::invalid_form(format!(
+            "entry function index {entry} out of range"
+        )));
+    }
+    for record in fn_records.iter() {
+        validate_function(record, fn_records.len(), consts.len())?;
+    }
     // Optional: a module that predates the field, or one compiled
     // without an exported entry, still decodes. Callers that need the
     // name decide for themselves whether its absence is fatal.
@@ -1820,6 +2524,134 @@ fn validate_declarations(record: &FunctionRecord) -> Result<(), EvalError> {
     Ok(())
 }
 
+/// Fail-closed cross-reference validation for a decoded function: jump
+/// targets, restart targets, legacy catch targets, function indices,
+/// constant indices and count operands must all stay inside bounded,
+/// meaningful ranges so a malformed artifact can never drive an invalid
+/// jump, an out-of-range index, or a size overflow at run time.
+fn validate_function(
+    record: &FunctionRecord,
+    function_count: usize,
+    constant_count: usize,
+) -> Result<(), EvalError> {
+    // Structured operands (clause tables, cleanup lists) and per-step
+    // value counts are bounded far below usize::MAX so every `2 * n`,
+    // `n + 1` and capacity computation in the runtime is overflow-safe.
+    const MAX_STRUCTURED: usize = 1 << 16;
+    const MAX_ARG_COUNT: usize = 1 << 20;
+    let bound = record
+        .captures
+        .len()
+        .checked_add(record.params.len())
+        .and_then(|count| count.checked_add(usize::from(record.rest.is_some())))
+        .ok_or_else(|| EvalError::invalid_form("local count overflow"))?;
+    let local_size = record.locals.max(bound);
+    let code_len = record.code.len();
+    for instruction in &record.code {
+        let index_err = |what: &str, index: usize| -> EvalError {
+            EvalError::invalid_form(format!("{what} index {index} out of range"))
+        };
+        match instruction {
+            Instruction::Const(index) => {
+                if *index >= constant_count {
+                    return Err(index_err("constant", *index));
+                }
+            }
+            Instruction::Local(index)
+            | Instruction::Store(index)
+            | Instruction::Bind(index)
+            | Instruction::SetLocal(index)
+            | Instruction::StoreCapture(index) => {
+                if *index >= local_size {
+                    return Err(index_err("local", *index));
+                }
+            }
+            Instruction::Capture(index) => {
+                if *index >= record.captures.len() {
+                    return Err(index_err("capture", *index));
+                }
+            }
+            Instruction::Jump(target)
+            | Instruction::JumpFalse(target)
+            | Instruction::JumpTrue(target) => {
+                if *target >= code_len {
+                    return Err(index_err("jump target", *target));
+                }
+            }
+            Instruction::Closure(index) => {
+                if *index >= function_count {
+                    return Err(index_err("closure function", *index));
+                }
+            }
+            Instruction::Call(n) | Instruction::TailCall(n) | Instruction::VectorN(n) => {
+                if *n > MAX_ARG_COUNT {
+                    return Err(EvalError::invalid_form(format!(
+                        "call/vector count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            Instruction::MapN(n) => {
+                if *n > MAX_ARG_COUNT {
+                    return Err(EvalError::invalid_form(format!(
+                        "map count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            Instruction::Handler(table) => {
+                if table.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("handler table too large"));
+                }
+                for (_, target) in table {
+                    if *target >= code_len {
+                        return Err(index_err("handler target", *target));
+                    }
+                }
+            }
+            Instruction::WithHandlers(n) => {
+                if *n > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form(format!(
+                        "with-handlers clause count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            Instruction::RestartCase(table) => {
+                if table.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("restart table too large"));
+                }
+                for (_, arity, target) in table {
+                    if *target >= code_len {
+                        return Err(index_err("restart target", *target));
+                    }
+                    if *arity > MAX_ARG_COUNT {
+                        return Err(EvalError::invalid_form(format!(
+                            "restart arity {arity} exceeds ceiling"
+                        )));
+                    }
+                }
+            }
+            Instruction::UnwindProtect(fns) => {
+                if fns.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("cleanup list too large"));
+                }
+                for index in fns {
+                    if *index >= function_count {
+                        return Err(index_err("cleanup function", *index));
+                    }
+                }
+            }
+            Instruction::Signal(n) | Instruction::InvokeRestart(n) => {
+                if *n > MAX_ARG_COUNT {
+                    return Err(EvalError::invalid_form(format!(
+                        "signal count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> {
     let items = match v {
         Value::Vector(v) | Value::List(v) => v.clone(),
@@ -1892,6 +2724,66 @@ fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> {
         }
         Ok(out)
     };
+    let ints_arg = |i: usize| -> Result<Vec<usize>, EvalError> {
+        let v = list_arg(i)?;
+        let mut out = Vec::with_capacity(v.len());
+        for item in v.iter() {
+            match item {
+                Value::Integer(n) if *n >= 0 => out.push(*n as usize),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "expected non-negative int list, got {other}"
+                    )));
+                }
+            }
+        }
+        Ok(out)
+    };
+    let restart_arg = |i: usize| -> Result<Vec<(String, usize, usize)>, EvalError> {
+        let v = list_arg(i)?;
+        let mut out = Vec::with_capacity(v.len());
+        for entry in v.iter() {
+            let triple = match entry {
+                Value::List(p) | Value::Vector(p) => p.clone(),
+                _ => {
+                    return Err(EvalError::custom(
+                        "restart entry must be [name arity target]",
+                    ));
+                }
+            };
+            if triple.len() != 3 {
+                return Err(EvalError::custom(
+                    "restart entry must be [name arity target]",
+                ));
+            }
+            let name = match &triple[0] {
+                Value::String(s) => s.clone(),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "restart name must be string, got {other}"
+                    )));
+                }
+            };
+            let arity = match &triple[1] {
+                Value::Integer(i) if *i >= 0 => *i as usize,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "restart arity must be non-negative int, got {other}"
+                    )));
+                }
+            };
+            let target = match &triple[2] {
+                Value::Integer(i) => *i as usize,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "restart target must be int, got {other}"
+                    )));
+                }
+            };
+            out.push((name, arity, target));
+        }
+        Ok(out)
+    };
     Ok(match op.as_str() {
         "const" => Instruction::Const(int_arg(1)?),
         "pop" => Instruction::Pop,
@@ -1945,6 +2837,37 @@ fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> {
         "handler" => Instruction::Handler(table_arg(1)?),
         "unhandler" => Instruction::Unhandler,
         "clear-error" => Instruction::ClearError,
+        "with-handlers" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::WithHandlers(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "with-handlers requires one non-negative count",
+                ));
+            }
+        },
+        "end-with-handlers" if items.len() == 1 => Instruction::EndWithHandlers,
+        "restart-case" => Instruction::RestartCase(restart_arg(1)?),
+        "end-restart-case" if items.len() == 1 => Instruction::EndRestartCase,
+        "unwind-protect" => Instruction::UnwindProtect(ints_arg(1)?),
+        "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
+        "signal" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::Signal(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "signal requires one non-negative count",
+                ));
+            }
+        },
+        "invoke-restart" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::InvokeRestart(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "invoke-restart requires one non-negative count",
+                ));
+            }
+        },
+        "find-restart" if items.len() == 1 => Instruction::FindRestart,
+        "condition?" if items.len() == 1 => Instruction::ConditionQ,
         "metadata" => Instruction::Metadata(str_arg(1)?),
         "macro" => Instruction::Macro(str_arg(1)?),
         "macro-rules" => Instruction::MacroRules(str_arg(1)?),
@@ -2411,6 +3334,39 @@ fn instruction_to_value(i: &Instruction) -> Value {
         ),
         Instruction::Unhandler => v(Value::Keyword("unhandler".into())),
         Instruction::ClearError => v(Value::Keyword("clear-error".into())),
+        Instruction::WithHandlers(n) => vv(
+            Value::Keyword("with-handlers".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::EndWithHandlers => v(Value::Keyword("end-with-handlers".into())),
+        Instruction::RestartCase(table) => vv(
+            Value::Keyword("restart-case".into()),
+            Value::Vector(
+                table
+                    .iter()
+                    .map(|(name, arity, target)| {
+                        Value::Vector(vector![
+                            Value::String(name.clone()),
+                            Value::Integer(*arity as i64),
+                            Value::Integer(*target as i64),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        Instruction::EndRestartCase => v(Value::Keyword("end-restart-case".into())),
+        Instruction::UnwindProtect(fns) => vv(
+            Value::Keyword("unwind-protect".into()),
+            Value::Vector(fns.iter().map(|i| Value::Integer(*i as i64)).collect()),
+        ),
+        Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
+        Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),
+        Instruction::InvokeRestart(n) => vv(
+            Value::Keyword("invoke-restart".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::FindRestart => v(Value::Keyword("find-restart".into())),
+        Instruction::ConditionQ => v(Value::Keyword("condition?".into())),
         Instruction::Metadata(s) => vv(Value::Keyword("metadata".into()), Value::String(s.clone())),
         Instruction::Macro(s) => vv(Value::Keyword("macro".into()), Value::String(s.clone())),
         Instruction::MacroRules(s) => vv(
@@ -2580,6 +3536,26 @@ enum WireInstruction {
     Unhandler,
     #[serde(rename = "clear-error")]
     ClearError,
+    #[serde(rename = "with-handlers")]
+    WithHandlers(usize),
+    #[serde(rename = "end-with-handlers")]
+    EndWithHandlers,
+    #[serde(rename = "restart-case")]
+    RestartCase(Vec<(String, usize, usize)>),
+    #[serde(rename = "end-restart-case")]
+    EndRestartCase,
+    #[serde(rename = "unwind-protect")]
+    UnwindProtect(Vec<usize>),
+    #[serde(rename = "end-unwind-protect")]
+    EndUnwindProtect,
+    #[serde(rename = "signal")]
+    Signal(usize),
+    #[serde(rename = "invoke-restart")]
+    InvokeRestart(usize),
+    #[serde(rename = "find-restart")]
+    FindRestart,
+    #[serde(rename = "condition?")]
+    ConditionQ,
     #[serde(rename = "metadata")]
     Metadata(String),
     #[serde(rename = "macro")]
@@ -2748,6 +3724,15 @@ impl ModuleArtifact {
         for c in w.constants.iter() {
             constants.push_back(wire_to_constant(c)?);
         }
+        if w.entry >= functions.len() {
+            return Err(EvalError::invalid_form(format!(
+                "entry function index {} out of range",
+                w.entry
+            )));
+        }
+        for record in functions.iter() {
+            validate_function(record, functions.len(), constants.len())?;
+        }
         Ok(ModuleArtifact {
             version: w.version,
             name: w.name.clone(),
@@ -2796,6 +3781,16 @@ fn instruction_to_wire(i: &Instruction) -> WireInstruction {
         }
         Instruction::Unhandler => WireInstruction::Unhandler,
         Instruction::ClearError => WireInstruction::ClearError,
+        Instruction::WithHandlers(n) => WireInstruction::WithHandlers(*n),
+        Instruction::EndWithHandlers => WireInstruction::EndWithHandlers,
+        Instruction::RestartCase(table) => WireInstruction::RestartCase(table.clone()),
+        Instruction::EndRestartCase => WireInstruction::EndRestartCase,
+        Instruction::UnwindProtect(fns) => WireInstruction::UnwindProtect(fns.clone()),
+        Instruction::EndUnwindProtect => WireInstruction::EndUnwindProtect,
+        Instruction::Signal(n) => WireInstruction::Signal(*n),
+        Instruction::InvokeRestart(n) => WireInstruction::InvokeRestart(*n),
+        Instruction::FindRestart => WireInstruction::FindRestart,
+        Instruction::ConditionQ => WireInstruction::ConditionQ,
         Instruction::Metadata(s) => WireInstruction::Metadata(s.clone()),
         Instruction::Macro(s) => WireInstruction::Macro(s.clone()),
         Instruction::MacroRules(s) => WireInstruction::MacroRules(s.clone()),
@@ -2842,6 +3837,22 @@ fn wire_to_instruction(w: &WireInstruction) -> Result<Instruction, EvalError> {
         }
         WireInstruction::Unhandler => Instruction::Unhandler,
         WireInstruction::ClearError => Instruction::ClearError,
+        WireInstruction::WithHandlers(n) => Instruction::WithHandlers(*n),
+        WireInstruction::EndWithHandlers => Instruction::EndWithHandlers,
+        WireInstruction::RestartCase(t) => {
+            let mut table = Vec::with_capacity(t.len());
+            for (name, arity, target) in t.iter() {
+                table.push((name.clone(), *arity, *target));
+            }
+            Instruction::RestartCase(table)
+        }
+        WireInstruction::EndRestartCase => Instruction::EndRestartCase,
+        WireInstruction::UnwindProtect(fns) => Instruction::UnwindProtect(fns.clone()),
+        WireInstruction::EndUnwindProtect => Instruction::EndUnwindProtect,
+        WireInstruction::Signal(n) => Instruction::Signal(*n),
+        WireInstruction::InvokeRestart(n) => Instruction::InvokeRestart(*n),
+        WireInstruction::FindRestart => Instruction::FindRestart,
+        WireInstruction::ConditionQ => Instruction::ConditionQ,
         WireInstruction::Metadata(s) => Instruction::Metadata(s.clone()),
         WireInstruction::Macro(s) => Instruction::Macro(s.clone()),
         WireInstruction::MacroRules(s) => Instruction::MacroRules(s.clone()),

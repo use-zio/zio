@@ -143,6 +143,7 @@ pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
         Value::NativeFunction(_) => "native-fn",
         Value::Macro(_) => "macro",
         Value::Char(_) => "character",
+        Value::Condition(_) => "condition",
         Value::Object(_) => "object",
         Value::Buffer(_) => "buffer",
         Value::Future(_) => "future",

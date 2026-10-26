@@ -15,7 +15,7 @@ ZIO-001～034。新方向不要求当前 alpha 等待全部平台，也不表示
 > 2026-10-15 新增[语言与生态评审](language-ecosystem-review.md)、
 > [关键设计决策及思维导图](language-design-decisions.md)和[完整生态路线图草案](ecosystem-roadmap.md)。
 > 草案梳理语义、运行时、项目工具、包与库、稳定发行的依赖和验收，尚未替代已采纳的工具链规格与工作包。
-> [AI 交互主线](ai-language-interaction.md)的查询已实验性交付；语言执行 harness 有部分输出／fuel／deadline 实现，`langs/mcp/` 是源码侧自定义 JSON-RPC，**不是标准 MCP 服务**。condition/restart 已有合同但尚无本地恢复实现；执行中取消、不可取消调用隔离、内存预算、MCP 生命周期与远程恢复仍未完成。现状与证据见[特性矩阵](feature-matrix.md)。
+> [AI 交互主线](ai-language-interaction.md)的查询已实验性交付；harness 已有输出/fuel/deadline 与检查点取消。当前独立 `zio-mcp` 已实现标准 stdio MCP 生命周期和 tools 包装，尚非统一 `zio mcp`。condition/restart 的 AST、源码定义元循环与显式 VM 同步路径已有对照回归，并实跑 `.zioc` 原生应用；源码打包走 AST，不能代替编译路径验收。预算/取消条件、不可取消调用隔离、完整内存/编译预算、长会话与远程恢复仍未完成。已发布 WASM 尚未随本次源码重建验收。现状与证据见[特性矩阵](feature-matrix.md)。
 
 > 2026-10-11 当前主线：语义独立的通用 Lisp、元循环/自举与运行时镜像，
 > 最终以全套开发发行和可裁剪应用产物交付。
@@ -96,7 +96,7 @@ DOM 示例转向独立完整 Playground；规划/不支持能力不自动求值�
 首轮 bin 是 bytecode/初始镜像 + runtime 打包，不是机器码 AOT；完整开发发行与最小
 应用产物分开。`inline` 是外语代码入口，不必然 eval；解释执行或编译制品由引擎
 库合同决定。native CLI 已提供 QuickJS（J00）；浏览器 dotted resolver 是另一宿主入口，
-J01 跨宿主/编译路径一致性、Rust 引擎和 inline 仍待实现，不能宣称通用引擎全套交付。
+J01 跨 profile 一致性、通用引擎适配协议、Rust/Python/Go 适配器和 inline 仍待实现，不能宣称通用引擎全套交付。
 
 依赖方向：先固定语义与运行机制，A/B 可按共同合同分别推进；镜像恢复须有
 明确的代码/模块绑定和资源能力合同；导出消费稳定制品与恢复入口；完整发行再

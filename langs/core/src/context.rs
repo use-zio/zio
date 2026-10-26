@@ -1,12 +1,36 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use im::Vector;
+
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::module::{Module, ModuleTable};
 use crate::sexp::Sexp;
 use crate::special::TailResult;
 use crate::value::Value;
+
+/// One `(with-handlers)` clause: a condition name and its handler
+/// function. Lives on the engine's dynamic handler chain, not in the
+/// lexical env (condition contract §3).
+#[derive(Debug, Clone)]
+pub struct HandlerFrame {
+    pub name: String,
+    pub handler: Value,
+}
+
+/// One `(restart-case)` clause: restart name, argument contract, body,
+/// and the lexical env in which the restart was established. Restart
+/// invocation transfers control back to the binding restart-case, which
+/// binds its params to the invoke args and evaluates the body (contract
+/// §4).
+#[derive(Debug, Clone)]
+pub struct RestartFrame {
+    pub name: String,
+    pub params: Vector<String>,
+    pub body: Vec<Sexp>,
+    pub env: Arc<Env>,
+}
 
 /// Minimal evaluation capability — eval and environment access.
 /// Embedding scenarios that don't need modules or ZOS only need this trait.
@@ -110,6 +134,43 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     ) -> Option<Result<Value, EvalError>> {
         None
     }
+
+    // ── dynamic condition / restart chain (condition contract §2–§5) ──
+
+    /// Push a handler frame for the duration of a `with-handlers` body.
+    /// Engines without condition support ignore the frame.
+    fn push_handler_frame(&self, _frame: HandlerFrame) {}
+    fn pop_handler_frame(&self) {}
+
+    /// Push a restart frame for the duration of a `restart-case` body.
+    fn push_restart_frame(&self, _frame: RestartFrame) {}
+    fn pop_restart_frame(&self) {}
+
+    /// Signal a condition: walk the dynamic handler chain innermost-first
+    /// and invoke the first name-matching handler. `Ok(())` means every
+    /// matching handler declined (returned normally) or none matched, so
+    /// the condition continues outward; an `Err` is either the handler's
+    /// chosen recovery (`RestartRequested`), a re-signal, or a handler
+    /// failure. The default engine has no dynamic handlers: the condition
+    /// is uncaught.
+    fn signal_condition(&self, condition: crate::value::Condition) -> Result<(), EvalError> {
+        Err(EvalError::condition(Value::Condition(Arc::new(condition))))
+    }
+
+    /// Raise the control transfer for `invoke-restart`: finds the nearest
+    /// dynamic restart with this name. The binding `restart-case` catches
+    /// the transfer and runs the restart body under the invoke args. The
+    /// default engine has no restarts: this errors.
+    fn invoke_restart(&self, name: &str, _args: Vector<Value>) -> Result<(), EvalError> {
+        Err(EvalError::custom(format!("no restart named '{name}'")))
+    }
+
+    /// Find a restart by name: returns the restart function, or `nil` when
+    /// no restart with that name is in scope (contract §4). The default
+    /// engine has no restarts.
+    fn find_restart(&self, _name: &str) -> Result<Value, EvalError> {
+        Ok(Value::Nil)
+    }
 }
 
 /// Type for the injectable module loader function.
@@ -140,6 +201,12 @@ pub struct EvalContext {
     /// case every branch, call, error, and macro expansion is reported as
     /// it happens. See [`crate::observer`].
     pub observation: crate::observer::Observation,
+    /// Dynamic handler frames for `with-handlers` (contract §3): pushed at
+    /// entry, popped when the body exits. Walked innermost-first at signal
+    /// time. Distinct from the lexical env chain; no new binding mode.
+    pub handler_frames: std::cell::RefCell<Vec<HandlerFrame>>,
+    /// Dynamic restart frames for `restart-case` (contract §4).
+    pub restart_frames: std::cell::RefCell<Vec<RestartFrame>>,
 }
 
 impl EvalContext {
@@ -157,6 +224,8 @@ impl EvalContext {
             source_dir: std::cell::RefCell::new(None),
             module_exports: std::cell::RefCell::new(Vec::new()),
             observation: crate::observer::Observation::default(),
+            handler_frames: std::cell::RefCell::new(Vec::new()),
+            restart_frames: std::cell::RefCell::new(Vec::new()),
         }
     }
 

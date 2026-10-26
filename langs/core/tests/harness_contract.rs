@@ -92,6 +92,17 @@ fn cancel_flag_before_call() {
     );
     assert!(cancelled.value.is_none());
     assert!(
+        cancelled.output.is_empty(),
+        "a pending cancel runs no program code, so no output may be captured, got {:?}",
+        cancelled.output
+    );
+    assert!(
+        cancelled.events.is_empty(),
+        "a pending cancel runs no program code, so no events may be captured, got {:?}",
+        cancelled.events
+    );
+    assert_eq!(cancelled.fuel_spent, 0, "a pending cancel spends no fuel");
+    assert!(
         !s.is_poisoned(),
         "cancel is a request, not a session killer"
     );
@@ -119,7 +130,7 @@ fn capability_set_immutable() {
 
 // ---- Slice 2: real EvalRuntime, output capture, budgets, image restore ----
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zio_core::harness::Budgets;
 
 #[test]
@@ -220,6 +231,107 @@ fn max_duration_triggers_timed_out() {
 }
 
 #[test]
+fn max_duration_retains_output_and_truncation_event() {
+    // Interrupted runs retain the same bounded capture as ordinary errors.
+    let defaults = SessionDefaults::with_budgets(Budgets {
+        fuel: Some(u64::MAX),
+        max_duration: Some(Duration::from_millis(100)),
+        max_output_bytes: Some(8),
+        depth: None,
+    });
+    let s = Session::new(CapabilitySet::empty(), defaults);
+    let payload = "x".repeat(64);
+    let result = s.eval(
+        "burn-keep",
+        &format!(
+            r#"(println "keep") (print "{payload}") (defn loop-forever () (loop-forever)) (loop-forever)"#
+        ),
+    );
+    match &result.error {
+        Some(EvalError::TimedOut { .. }) => {}
+        other => panic!("expected TimedOut for over-budget run, got {:?}", other),
+    }
+    assert!(result.value.is_none());
+    assert_eq!(
+        result.output,
+        vec!["keep".to_string()],
+        "output captured before the deadline must be retained, got {:?}",
+        result.output
+    );
+    assert!(
+        result.events.iter().any(|e| e.kind == "OutputTruncated"),
+        "truncation flagged before the deadline must be retained, got {:?}",
+        result.events
+    );
+    assert!(
+        result.fuel_spent > 0,
+        "fuel accounting must survive a timeout, got {}",
+        result.fuel_spent
+    );
+    assert!(!s.is_poisoned(), "max_duration must not poison");
+
+    // The deadline is per-run: the session keeps running, with a fresh
+    // context and no stale output/events from the interrupted run.
+    let ok = s.eval("after-duration-keep", "1");
+    assert!(
+        ok.error.is_none(),
+        "session must keep running: {:?}",
+        ok.error
+    );
+    assert_eq!(ok.value, Some(Value::Integer(1)));
+    assert!(ok.output.is_empty(), "no stale output, got {:?}", ok.output);
+    assert!(ok.events.is_empty(), "no stale events, got {:?}", ok.events);
+    assert!(
+        ok.run_id != result.run_id,
+        "the next run must get a fresh RunId"
+    );
+}
+
+#[test]
+fn cancel_interrupts_a_running_eval() {
+    // Contract §9: a cancel request must stop work that is already
+    // running, at the evaluator's next fuel checkpoint — not only at the
+    // next run boundary. The program is an unbounded tail-recursive loop,
+    // so without the checkpoint poll it would outlive the test.
+    let s = session();
+    let token = s.cancel_token();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        token.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    let started = Instant::now();
+    let result = s.eval(
+        "cancel-mid-run",
+        "(defn loop-forever () (loop-forever)) (loop-forever)",
+    );
+    canceller.join().expect("canceller thread");
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancel must stop a running eval promptly, took {elapsed:?}"
+    );
+    match &result.error {
+        Some(EvalError::Cancelled { .. }) => {}
+        other => panic!("expected Cancelled for an in-flight run, got {:?}", other),
+    }
+    assert!(result.value.is_none());
+    assert!(
+        !s.is_poisoned(),
+        "cancel is a request, not a session killer"
+    );
+
+    let ok = s.eval("after-mid-run-cancel", "1");
+    assert!(
+        ok.error.is_none(),
+        "session must keep running after mid-run cancel: {:?}",
+        ok.error
+    );
+    assert_eq!(ok.value, Some(Value::Integer(1)));
+}
+
+#[test]
 fn capability_denied_for_file_read() {
     // No FileRead capability → the gate refuses before touching the
     // substrate; the error is a typed `CapabilityDenied`, not a custom
@@ -266,20 +378,59 @@ fn run_image_not_found_returns_clear_error() {
 }
 
 #[test]
-fn run_image_round_trips_a_root_value() {
-    use zio_core::bootstrap;
-    use zio_core::image::{ImageLimits, save};
-    use zio_core::io::StdIoHost;
+fn cancel_flag_before_run_image() {
+    // Contract §9 parity with eval (`cancel_flag_before_call`): a pending
+    // cancel is consumed at the run_image boundary — before any image
+    // I/O — so the run comes back as typed Cancelled with zero
+    // fuel/output/events, and the next run on the same missing path
+    // reports the real failure instead of inheriting the stale token.
+    let s = session();
+    s.cancel();
+    let missing = std::path::Path::new("/nonexistent/path.zio-image");
+    let cancelled = s.run_image(missing);
+    match &cancelled.error {
+        Some(EvalError::Cancelled { fuel_spent: 0, .. }) => {}
+        other => panic!(
+            "pending cancel must surface as Cancelled with zero fuel before any image read, got {:?}",
+            other
+        ),
+    }
+    assert!(cancelled.value.is_none());
+    assert!(
+        cancelled.output.is_empty(),
+        "a pending cancel runs no program code, so no output may be captured, got {:?}",
+        cancelled.output
+    );
+    assert!(
+        cancelled.events.is_empty(),
+        "a pending cancel runs no program code, so no events may be captured, got {:?}",
+        cancelled.events
+    );
+    assert_eq!(cancelled.fuel_spent, 0, "a pending cancel spends no fuel");
+    assert!(
+        !s.is_poisoned(),
+        "cancel is a request, not a session killer"
+    );
+    // The flag is consumed: the next run reaches the file system and
+    // reports the true failure (io failure), never a stale Cancelled.
+    let failed = s.run_image(missing);
+    assert_ne!(
+        failed.run_id, cancelled.run_id,
+        "each run gets its own RunId"
+    );
+    assert!(
+        matches!(&failed.error, Some(EvalError::Custom(message, _)) if message.starts_with("io failure:")),
+        "after the token is consumed the missing image must fail as an I/O error, got {:?}",
+        failed.error
+    );
+}
 
-    // Save a tiny image with one root in a throwaway temp path.
-    let ctx1 = bootstrap::language_context_with_io(
-        bootstrap::ModuleRoots::empty(),
-        std::sync::Arc::new(StdIoHost),
-    )
-    .expect("ctx1");
-    let root = bootstrap::eval_source(&ctx1, "src.zio", "(+ 1 2)").expect("root");
-    let mut image = save::save_image(&ctx1, std::slice::from_ref(&root), &ImageLimits::default())
-        .expect("save");
+#[test]
+fn run_image_restores_a_named_root_value() {
+    use zio_core::image::{ImageLimits, encode_graph};
+
+    let mut image =
+        encode_graph(&[Value::Integer(3)], &ImageLimits::default()).expect("encode scalar root");
     image.root_names = vec!["root-0".into()];
     let text = image.canonical().expect("canonical");
 
@@ -296,31 +447,13 @@ fn run_image_round_trips_a_root_value() {
     std::fs::write(&path, &text).expect("write");
     let load_path = path.clone();
 
-    // The full path: load the image through the harness and eval the
-    // entry. The save/restore lives in a known-bad image format that
-    // carries modules + envs, so we only assert that the loader either
-    // returns a clean error (acceptable: an image round-trip with
-    // module-bearing envs is not the Slice 2 acceptance) or, if it
-    // succeeds, exposes a numeric value. The contract is: a non-poisoned
-    // session and no panic.
+    // Restore a self-contained scalar image, without native module requirements.
     let s = session();
     let result = s.run_image(&load_path);
     // Clean up the temp file regardless of outcome.
     let _ = std::fs::remove_file(&path);
 
     assert!(!s.is_poisoned(), "image run must not poison the session");
-    match &result.error {
-        Some(e) => {
-            // The contract is satisfied if the failure is named (LoadError
-            // or a clear custom message) and the session survives.
-            eprintln!("run_image load reported (acceptable in Slice 2): {e}");
-        }
-        None => {
-            // If a value came back, it should be the saved root.
-            assert!(
-                result.value.is_some(),
-                "value envelope must be present when no error"
-            );
-        }
-    }
+    assert_eq!(result.error, None, "scalar image must restore successfully");
+    assert_eq!(result.value, Some(Value::Integer(3)));
 }

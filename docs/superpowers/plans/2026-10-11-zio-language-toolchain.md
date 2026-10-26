@@ -343,7 +343,7 @@ Expected: 49，版本/target错误拒绝；编译器失败非零；无grant不�
 **Files:** 新建 `libs/interop/inline.zio`、`contribs/tree-sitter-zio/queries/injections.scm`、必要`src/scanner.c`；修改 Rust/Zio reader、syntax/span、compiler、Tree-sitter grammar/corpus、LSP analysis/protocol、语法文档与API注释。
 
 - [ ] 按规格实现 `(inline engine options source)` 宏与运行函数，options明确phase/mode/bindings。run绑定求值一次且通过参数传值；build拒绝运行时局部值，只接显式构建输入。不将Zio值拼入外语字符串。
-- [ ] `#"TAG` fenced原始字符串具有固定起止规则、冲突换tag、无转义/无插值、来源跨度；结束行后才能跟其他Zio形式。Rust和Zioreader同时支持。单引号quote、反引号quasiquote和JS模板不改义。
+- [ ] `#tag[=[...]=]` 读取宏：tag/level 匹配、无转义/无插值、内容与整体 span、层级上限、未闭合定位；产出一等外部源码节点，直接求值拒绝，`inline` 只接受该节点。Rust 与 Zio reader 同语法、同错误类别。单引号 quote、反引号 quasiquote 和 JS 模板不改义。
 - [ ] Tree-sitter external scanner保存delimiter状态支持增量编辑和未闭合输入；已知literal引擎提供injection，动态引擎不伪装已知语言。LSP只分析，不执行JS/Rust源码。
 - [ ] 跑JS expression/function/module和Rust支持的module build组合；错误阶段/mode拒绝，raw源码里的引号/括号/`${}`保持原样，绑定副作用只执行一次。
 
@@ -351,10 +351,9 @@ Expected: 49，版本/target错误拒绝；编译器失败非零；无grant不�
 
 ```lisp
 (inline js/engine {:phase :run :mode :function :bindings {:x 7}}
-  #"JS
+  #js[=[
 (x) => ({label: `value=${x}`, value: x * x})
-JS"#
-)
+]=])
 ```
 
 Run: reader/CLI语料、`tree-sitter test`（cwd `contribs/tree-sitter-zio`）、`python3 tools/lsp_probe.py target/debug/zio-lsp`、真实编辑器/浏览器源码错误例子。

@@ -10,7 +10,7 @@ This is the minimal condition/handler/restart/cleanup contract (D09) for M2, ref
 
 * Predicate: `condition?` — true iff the value is a condition.
 
-* Constructors: `signal-condition!` and `error!` (both raise; `error!` additionally marks the condition as an error for session-level reporting).
+* Signalling forms: `signal-condition!` and `error!` both raise. Current AST/meta/VM implementations share the same condition/uncaught-report path; the intended additional session-level error mark for `error!` is not yet represented as a separate flag.
 
 * A condition carries:
 
@@ -24,7 +24,7 @@ This is the minimal condition/handler/restart/cleanup contract (D09) for M2, ref
 
 * Form: `(with-handlers ((<condition-name> <handler-fn>) ...) <body> ...)` — handler clauses (name → function) plus a protected body. The handler-fn receives the condition as its single argument.
 
-* The handler binds `condition-name` to a function whose result-domain is a *restart* (see §4). When a condition matching a name is signalled inside `<body>`, the outermost (most recent) matching handler on the dynamic chain is invoked; whatever it does determines recovery or re-raise.
+* The handler binds `condition-name` to a function whose result-domain is a *restart* (see §4). When a condition matching a name is signalled inside `<body>`, the innermost (most recent) matching handler on the dynamic chain is invoked. A normal return declines handling; restart invocation transfers control to the selected binding.
 
 * Unmatched conditions re-raise unchanged through the handler to the next outer handler.
 
@@ -85,23 +85,28 @@ Observable result on all three: `(sum (read-input))` never completes normally; `
 
 ### 6b. Explicit VM (`langs/core/src/bytecode.rs`)
 
-* Conditions cross the bytecode boundary explicitly: a `signal` opcode raises (rather than a plain error opcode), leaving a condition on the value stack; `invoke-restart` opcode performs the control transfer.
+Status (2026-10-24): **implemented for synchronous native bytecode execution**.
 
-* The handler table lives **on the VM stack frame** (a per-frame handler slot), so frame pop = dynamic-extent end for its handlers; no separate registry.
-
-* `restart-case` compiles to a frame with restart entries (name + target PC + arity); `invoke-restart` validates arity and `jump`s to the restart body.
-
-* Cleanup is frame metadata: frame unwind (`return`/`signal`/`invoke-restart`) first runs the frame's cleanup list innermost-first.
-
-* Budget checks (§10) happen at the same per-instruction point as today's fuel accounting (`langs/core/src/observer.rs:203`).
+* The Zio compiler lowers the eight condition/restart forms to explicit instructions; target expressions are not sent back to the Rust AST evaluator. Wire codecs round-trip these instructions and validate targets, indices, tables and count bounds.
+* Dynamic frames belong to a specific VM call activation. Native higher-order callbacks share their active executor's chain; an independent context gets its own chain. Owner boundaries prevent a callee from applying a caller's restart PC or cleanup function index to the wrong module or locals.
+* `signal` raises a condition with the name expression's original source location. Handler selection occurs before unwinding, leaving inner restarts and cleanup frames live until the handler has chosen a transfer. A handler remains available for later signals in its dynamic scope.
+* `restart-case` records name, target PC and fixed arity; a validated transfer restores the binding activation and its operand/catch state, removes the binding and enters the clause. Normal exit removes the frame too.
+* `unwind-protect` records compiled cleanup code sharing the enclosing lexical cells and definition scope. Normal return, errors, restart transfers and protected `recur` run cleanups innermost-first; remaining cleanup forms still run after a failure, preserving the original cause and first cleanup failure.
+* Tail-call frame reuse is disabled only while the current compiled function has protected dynamic scopes. Valid enclosing-loop `recur` closes scopes opened since that loop before rebinding and jumping. Nested functions do not inherit the caller's static loop or cleanup chain.
+* Instructions still consume the existing VM fuel. The §10/§11 condition-level fuel/cancellation recovery policy is **not implemented by this synchronous slice**.
 
 ### 6c. Zio metacircular (`langs/core/assets/interpreter/evaluator.zio`)
 
-* The handler is stored in a **dynamic env cell** (a special name in the environment chain, e.g. `%handlers`, pushed by `with-handlers` expansion); lookup walks the env chain, not lexical bindings. The interpreter's env API is `interpreter/env :new/:get/:set` (`langs/core/assets/interpreter/evaluator.zio:76-88`).
+Status (2026-10-22): **implemented for synchronous AST/meta behavior**, with
+`langs/core/tests/meta_condition_contract.rs` exercising recovery, cleanup,
+typed failures and target source spans. The earlier `symbol not found:
+restart-case` probe and four failing tests are the before-fix baseline.
 
-* The restart is a **closure over the body env**: `restart-case` expands to binding a closure that captures the continuation env at the restart site, so invoking it re-enters evaluation at that point with the substitute value.
+* The meta path stores handlers and restart clauses on the existing explicit continuation stack. Handler search walks live dynamic frames at the signal site; handler calls are ordinary machine transitions, not Rust AST evaluation or lexical environment lookup.
 
-* `unwind-protect` expands to a form whose cleanup the meta-evaluator runs on any non-local exit of the protected body (meta-level matching of eval's exit paths); macro lowering in `langs/core/assets/interpreter/expand.zio`.
+* `restart-case` stores its clause parameters, source body and lexical environment in a continuation frame. A typed restart transfer unwinds intervening frames, then evaluates the selected clause after removing its binding frame. `find-restart` returns a native transfer callable; the source machine, not that callable, selects and evaluates the clause.
+
+* `unwind-protect` schedules cleanup continuations for normal values, typed errors, restart transfers and loop `recur`. Cleanup failures retain the original typed cause and first cleanup failure. Terminal errors are raised outside the protected step so a completed cleanup is not replayed. Rust `interpreter/condition` supplies condition values, typed transfer callables and error combination only; target handler dispatch, clause selection and unwind stay in Zio.
 
 ## 7. Dynamic vs lexical scope
 
@@ -116,6 +121,8 @@ Observable result on all three: `(sum (read-input))` never completes normally; `
 * **Restart returns**: when a handler invokes a restart that returns a value, the protected body is unwound — all `unwind-protect` cleanups between the restart site and the body run innermost-first — and the restart's return value **replaces** the body's value. Execution continues after the `with-handlers`/`restart-case` instead of resuming the failed computation (no automatic retry; a retry is just a restart that calls the failing fn again).
 
 * **Decline**: a handler that does not invoke a restart returns normally from the handler fn; the condition then propagates outward to the next handler on the dynamic chain. A handler may also explicitly re-raise (`signal-condition!` the same or another name).
+
+* **Legacy catch boundary**: restart invocation is an internal control transfer, not a legacy `try/catch` error. Even `catch any` leaves it to the binding `restart-case`; errors from the selected restart clause remain ordinary catchable errors. AST, meta and VM use this rule.
 
 * **No handler**: the condition reaches the session boundary; the session observes `uncaught-condition: <name>` (payload and span attached), with all intervening cleanups already run.
 
@@ -149,9 +156,10 @@ Observable result on all three: `(sum (read-input))` never completes normally; `
 
 | Aspect                            | AST (`langs/core/src/eval.rs`)                                                                    | Explicit VM (`langs/core/src/bytecode.rs`)                                                     | Zio meta (`assets/interpreter/evaluator.zio`)                          |
 | --------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Handler storage                   | dynamic handler frame stack in eval context (alongside `Arc<Env>` in `env.rs`)                    | handler table on VM stack frame                                                                | dynamic env cell (`%handlers`) in env chain (`interpreter/env :set`)  |
-| Restart invocation                | captured control transfer at `restart-case` site; value substitution                              | `invoke-restart` opcode; arity check vs frame restart entries; jump to restart body            | closure over body env invoked to re-enter evaluation                   |
-| Cleanup timing                    | in eval unwind loop, innermost-first, before exit delivery                                        | frame cleanup list run on any frame pop (return/signal/restart)                                | meta `unwind-protect` exit hooks on all non-local exits                |
+| Delivery status (2026-10-24) | Synchronous behavior implemented; budget/cancel conditions pending | Synchronous behavior implemented; portable and native application contracts | Synchronous behavior implemented; shared executor contracts |
+| Handler storage | dynamic handler frame stack in eval context | per-executor dynamic chain tagged by owning call activation; callbacks share only their executor's chain | live dynamic frames on the explicit continuation stack |
+| Restart invocation | typed control transfer caught by the binding scope | explicit opcode, fixed arity and target PC, restored operand/catch state | typed transfer unwinds to a clause frame, then runs its body in the binding's lexical environment |
+| Cleanup timing | innermost-first before exit delivery | compiled cleanup functions sharing enclosing bindings; normal/error/transfer/recur exits run all cleanup forms | explicit cleanup/exit continuations, including loop recur; final raise outside protected steps |
 | Span propagation                  | condition carries span; `EvalError` path preserves it (`langs/core/src/eval.rs`, `span.rs`)       | source/debug metadata via source provenance (`langs/core/src/span.rs`) attached at `signal`    | span via reader/debug metadata (`langs/core/src/reader`)               |
 | Not implemented (all three alike) | — cross-request suspension, async restarts, debugger/editor integration, retry policies (see §14) | same                                                                                           | same                                                                   |
 

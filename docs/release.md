@@ -45,7 +45,7 @@ Scope — what this preview claims:
   and aarch64.
 - **Explicitly not claimed**: Rust-free bootstrap, long-session reliability,
   remote restart, standard MCP, full isolation, or a complete package
-  manager. `inline`/raw blocks, the Rust engine and JIT remain planned.
+  manager. `inline`/tagged foreign-source blocks, the Rust/Python/Go engine adapters and JIT remain planned.
 
 Local release-profile acceptance (2026-10-17): a clean temporary directory
 with only the installed tree on `ZIO_PATH` passed exact integer arithmetic,
@@ -83,6 +83,20 @@ npm/crates versions; registry metadata changes with the next publication.
 The site's footer identifies the actual documentation build independently
 from the alpha release linked by its installation guide.
 
+Current source is newer than that historical alpha scope: `zio-mcp` now
+implements the standard stdio MCP lifecycle (`initialize`,
+`notifications/initialized`, `tools/list`, `tools/call`) and six harness tools.
+The alpha's “standard MCP not claimed” statement above remains a release-time
+record, not the current implementation status. Local condition/restart now has
+AST, source-defined metacircular and explicit bytecode synchronous paths, with
+shared behavior contracts in `meta_condition_contract.rs` and
+`vm_condition_contract.rs`. The explicit VM also runs wire-roundtripped recovery
+programs and source-less `.zioc` native applications; source-input bundles use
+the AST and are not evidence of compiled parity. Legacy `try/catch` now leaves
+restart control transfers to their binding scope. These source changes do not
+replace published artifacts. Budget/cancellation conditions and remote restart
+remain unfinished; no published-WASM acceptance is claimed.
+
 ## Complete distribution target (planned)
 
 The [language and toolchain design](superpowers/specs/2026-10-11-zio-language-toolchain-design.md)
@@ -110,8 +124,8 @@ External interpreted and compiled languages integrate through engine libraries;
 `inline` denotes foreign-code entry, not necessarily immediate `eval`.
 Native JavaScript is already bundled this way (J00: a QuickJS realm via the
 `zio-js` crate, installed in the CLI's script context as `js/*`), but there is
-no evaluation of arbitrary Rust source, no `inline`/raw-block tooling, and no
-bundled Rust engine yet. Some CLI/API proposals in the design are now
+no evaluation of arbitrary Rust source, no `inline`/tagged-source tooling, and no
+bundled Rust/Python/Go engine adapter yet. Some CLI/API proposals in the design are now
 available commands (`zio image save/inspect/run`, `zio compile`, `zio build`,
 `zio self-build`, `zio fmt`, `zio lsp`); the rest remain proposals, not
 commands a user can run. Compiler self-bootstrap does not mean Rust-free

@@ -383,3 +383,50 @@ fn undeclared_module_refuses_the_build() {
     );
     assert!(!work.join("app").exists(), "a refused build left an app");
 }
+
+#[test]
+fn compiled_recovery_app_runs_without_a_checkout() {
+    let work = scratch("compiled-recovery");
+    let source = work.join("recovery.zio");
+    let module = work.join("recovery.zioc");
+    let app = work.join("app");
+    std::fs::write(
+        &source,
+        "(restart-case (with-handlers ((oops (fn [c] (invoke-restart 'fallback 42)))) (unwind-protect (error! 'oops) (println \"cleanup\"))) (fallback [v] v))",
+    )
+    .expect("write source");
+    let compile = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        .arg("compile")
+        .arg(&source)
+        .arg("-o")
+        .arg(&module)
+        .output()
+        .expect("compiler runs");
+    assert!(
+        compile.status.success(),
+        "compile failed: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        .arg("build")
+        .arg(&module)
+        .args(["--target", "native", "-o"])
+        .arg(&app)
+        .output()
+        .expect("bundle build runs");
+    assert!(
+        build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    std::fs::remove_file(&source).expect("remove source");
+    std::fs::remove_file(&module).expect("remove module");
+    let run = run_isolated(&app, &work);
+    assert!(
+        run.status.success(),
+        "compiled application failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "cleanup\n42\n");
+    std::fs::remove_dir_all(work).expect("remove application");
+}

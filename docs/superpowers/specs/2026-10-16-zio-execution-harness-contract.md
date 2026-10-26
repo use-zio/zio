@@ -47,6 +47,7 @@
 - `output[]`：被捕获的 stdout 风格打印串（§7）；`events[]`：带 `span` 的 observer 事件（`langs/core/src/observer.rs` 的 `Observer` 事件流；`Observation::spend_fuel` 记录点 `langs/core/src/observer.rs:203`）。
 - `fuel_spent`：本次 run 消耗的 fuel（§8）。
 - 二选一：`value` 或 `error`；两者并存时以 `error` 为准（错误即结果，见 §10）。
+- 运行中取消或超时不丢弃此前捕获的 `output[]`、`OutputTruncated` 事件及 `fuel_spent`；错误仍是 `Cancelled` / `TimedOut`，`value` 为空，`run_id` 不变。执行前已收到取消时没有程序输出，消耗为零。取消优先于超时，超时优先于程序自身结果；后续 run 不继承输出和事件。
 
 ## 7. Output capture
 
@@ -119,6 +120,7 @@
 ## 14. Image interaction
 
 - harness 经 `image::restore_image`（`langs/core/src/image/restore.rs:31`）载入 `.zio-image`（`langs/core` 镜像模块，M02 已提供 save/restore 与 CLI 合同：`zio image save/inspect/run`，`langs/cli/src/commands.rs`），在**全新上下文**中运行，并按名绑定镜像根（root-names 合同）。
+- `eval` 与 `run_image` 在各自入口消费预先收到的取消；镜像取消必须先于文件读取、解析和恢复，返回零 fuel、空输出/事件的 `Cancelled`。取消不遗留到下一次运行，后续缺失镜像仍报告实际 I/O 错误。
 - 恢复不绕过授予边界：镜像本身不携带能力，恢复后的能力仍由 launcher 按 §4 授予；镜像内任一根外访问 → `CapabilityDenied`。
 - 静态镜像 ≠ 保存的活动执行栈（任务清单 §2 与 ZIO-012 明确区分）；harness v1 不做恢复后暂停/续跑，镜像载入只提供初始模块与环境。
 

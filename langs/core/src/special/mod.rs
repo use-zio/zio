@@ -9,6 +9,7 @@ use crate::sexp::Sexp;
 use crate::value::Value;
 
 mod bindings;
+mod condition;
 mod control;
 mod data;
 mod letloop;
@@ -92,6 +93,14 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         }
         "defpackage" => |args, env, _, engine| zos_forms::do_defpackage(args, env, engine),
         "try" => zos_forms::do_try,
+        "with-handlers" => condition::do_with_handlers,
+        "restart-case" => condition::do_restart_case,
+        "invoke-restart" => condition::do_invoke_restart,
+        "find-restart" => condition::do_find_restart,
+        "unwind-protect" => condition::do_unwind_protect,
+        "condition?" => condition::do_condition_q,
+        "signal-condition!" => condition::do_signal_condition,
+        "error!" => condition::do_error_bang,
         _ => return None,
     })
 }
