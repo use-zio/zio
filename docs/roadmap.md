@@ -2,6 +2,14 @@
 
 当前发布为 [0.2.2 alpha](release.md)：语言与开发工具预览，不是下述全部里程碑的完成声明。能力与发布验收见[特性矩阵](feature-matrix.md)，任务状态与排期以 paca 为准。
 
+2026-10-20 已采纳[发行、产物、嵌入与目标平台合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)。
+站点[可视化路线图与特性探索](/roadmap/)区分已有、部分和规划；任务逻辑编号扩至
+ZIO-001～034。新方向不要求当前 alpha 等待全部平台，也不表示 registry 已迁移。
+
+2026-10-25 补充[研究与应用方向](project-direction.md)：保持现有语言与工具链主线，
+优先响应真实消费者对来源追踪、受限执行、嵌入和长期实例的需求；
+不新增并行任务台账，不把 GROIZ、论文或 Zioo 的完成作为语言发行条件。
+
 > 2026-10-16 聚焦 Zio 的后续工作见[任务清单](zio-task-list.md)：优先打通查询、编译执行与 restart，补齐长会话可靠性，再推进工具、库与发行。该清单汇总优先级和验收；已采纳工具链工作包继续维护实现细项及历史证据。
 
 > 2026-10-15 新增[语言与生态评审](language-ecosystem-review.md)、
@@ -31,6 +39,29 @@ WASM 与文档；最小应用产物不强制带开发工具或未用引擎。
 
 **排期依据**：按合同依赖与真实验收推进。旧版本号、估时、LOC 和测试数量
 不作为当前交付承诺；测试用于证明行为，不以凑数量定义完成。
+
+**发行收敛**：一个公共 Rust 集成/引导包（名称待核验；不是依赖未发布私有 path crates
+的 facade），npm 两包 `@zio-lang/zio-cli` / `@zio-lang/zio-core`，GitHub 完整开发发行
++ 独立 WASM 子集，同次发行同版本；内部 workspace crates 无须强制合并。
+当前仍是六个 crates、旧 `@lszio` 名称与 `zio_core_bg.wasm`；
+`zio_core.wasm` 是公共文件目标，未改名/发布。统一 `compile/build/image/self-build/fmt/lsp/mcp`
+CLI 仍差 `zio mcp`，不把规划命令写成安装用法。
+
+**多产物与互操作**：`.zioc`、静态 image、native/browser/WASI 已有各自合同；
+嵌入库、firmware、JS/Python 可 import 模块为新增规划。出站 FFI、Rust/JS 直接嵌入 Zio、
+真正 Zio→外语转译分开；宿主模块先包装 Zio runtime/编译制品，不冒充纯外语源码。
+嵌入复用已有 Rust assembly 与 WASM `ZioSession`，统一值/错误/owner/能力合同待实现。
+自举保留 Rust 机制，不等于 Rust-free 或 MCU 自编译。
+
+**目标扩展**：按 OS + CPU + ABI/toolchain + profile + board 验收。Linux x86_64/aarch64
+已发行；Windows/macOS、ARM32/edge Linux 及 ESP32 为后续方向。ESP32 是
+Xtensa/RISC-V，不是 ARM；std/no_std 可行性未证明。设备先运行开发机交叉构建的
+预编译逻辑，再测动态 eval；堆栈/时间/看门狗/更新恢复有实板证据，不宣称硬实时。
+
+**当前在线执行 profile**：文档示例显式送到可编辑的真实 WASM module Worker，
+显示输出/错误；stop/timeout 销毁 Worker 与会话。无直接页面 DOM、原生文件/进程/
+设备/模型宿主，但 JS interop 可触及网络等 Worker API，只运行可信代码，不是安全沙箱。
+DOM 示例转向独立完整 Playground；规划/不支持能力不自动求值。
 
 ---
 

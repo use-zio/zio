@@ -12,6 +12,9 @@ Rust 承担引导实现、运行时机制与可信宿主，而不是语言身份
 `libs/`，原生宿主机制在 `contribs/native/`。设计哲学见
 [docs/zio-philosophy.md](docs/zio-philosophy.md)。
 
+研究与应用方向见[项目边界与近期取舍](docs/project-direction.md)：Zio 保持通用语言身份，
+GROIZ 承担学习与演化运行平台，Zioo 是独立数字生命应用；论文与应用不成为语言发行前置条件。
+
 ## 示例
 
 ```lisp

@@ -13,6 +13,15 @@ complete developer distribution described below. Capability status is
 authoritative in [feature-matrix.md](feature-matrix.md); this page only
 describes how releases are produced.
 
+The accepted next distribution contract is
+[distribution, targets and embedding](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md).
+It plans one public Rust integration/bootstrap package (name not yet chosen),
+two npm packages (`@zio-lang/zio-cli`, `@zio-lang/zio-core`) and same-version
+GitHub full developer distributions plus a separate WASM subset. These are
+targets, not migrated or published names. Internal workspace crates need not
+collapse, but the public Rust package must work without unpublished private
+path dependencies or a checkout-only facade.
+
 ## v0.2.2 — alpha preview release
 
 v0.2.2 is a language/toolchain **alpha preview**: the GitHub release is a
@@ -91,8 +100,13 @@ those remain targets. The M00–M02, L02 and A00–A02 statuses are historical
 acceptance recorded in the feature matrix, not re-run for this document.
 
 The planned complete developer package includes the interpreter, compiler,
-LSP, syntax resources, WASM and documentation in one release. External
-interpreted and compiled languages integrate through engine libraries;
+LSP, syntax resources, WASM and documentation in one release and one version.
+The unified CLI target covers `compile/build/image/self-build/fmt/lsp/mcp`;
+`zio mcp` is not implemented yet (current entry: standalone `zio-mcp`).
+The public WASM filename target is `zio_core.wasm`; current wasm-bindgen
+output is still `zio_core_bg.wasm` with its glue. This round does not rename
+assets, migrate registries or republish 0.2.2.
+External interpreted and compiled languages integrate through engine libraries;
 `inline` denotes foreign-code entry, not necessarily immediate `eval`.
 Native JavaScript is already bundled this way (J00: a QuickJS realm via the
 `zio-js` crate, installed in the CLI's script context as `js/*`), but there is
@@ -100,7 +114,8 @@ no evaluation of arbitrary Rust source, no `inline`/raw-block tooling, and no
 bundled Rust engine yet. Some CLI/API proposals in the design are now
 available commands (`zio image save/inspect/run`, `zio compile`, `zio build`,
 `zio self-build`, `zio fmt`, `zio lsp`); the rest remain proposals, not
-commands a user can run.
+commands a user can run. Compiler self-bootstrap does not mean Rust-free
+runtime/bootstrap or compiling on an MCU.
 
 Minimal application artifacts are a different product:
 
@@ -121,6 +136,23 @@ Minimal application artifacts are a different product:
 - Images must preserve object sharing, cycles and closures. External resources
   require explicit reconstruction or saving must be rejected; restoring an
   image must obtain fresh host grants rather than restoring authority.
+- Additional planned application/integration outputs are embedded libraries,
+  firmware and importable JS/Python host modules. Host modules first wrap the
+  Zio runtime/compiled artifact; they are not runtime-free source transpilation.
+  Outbound FFI (Zio calls a foreign language), inbound embedding (Rust/JS calls
+  Zio directly), and true transpilation are independent contracts. Rust/JS
+  embedding builds on existing `language_context` / `eval_source` and
+  `ZioSession`; the unified value/error/ownership/capability API is still planned.
+
+Support is declared by OS + CPU + ABI/toolchain + runtime profile + board
+(where applicable), not by “ARM support” alone. Linux GNU x86_64/aarch64 are
+already released; Windows/macOS/ARM32 remain planned. ESP32 uses Xtensa or
+RISC-V, not ARM: `std`/`no_std` viability is unproven. MCU work starts with
+development-host cross-built precompiled logic, then separately measures
+dynamic evaluation, heap/stack/time/watchdog budgets and safe firmware updates;
+hard-real-time behavior is not claimed. None of those future targets is a
+prerequisite for the current alpha. See the accepted contract for the matrix
+and ZIO-016/017/030–034 acceptance; explore it on the site's [roadmap](/roadmap/).
 
 Groiz is an independent project ([lszio/groiz](https://github.com/lszio/groiz)),
 not carried in this repository and not a required component of the language

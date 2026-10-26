@@ -2,11 +2,18 @@
 
 更新：2026-10-16。范围：语言、编译器、执行器、开发工具、通用库与发行。
 
-> **任务执行入口在 paca：zio 项目（P0/P1/P2 Epic + ZIO-001～025 任务）。** 本文件保留为规划全文镜像；任务状态、排期与后续增改以 paca 为准。
+> **任务执行入口在 paca：zio 项目（P0/P1/P2 Epic + ZIO-001～034 任务）。** 本文件保留为规划全文镜像；任务状态、排期与后续增改以 paca 为准。ZIO-0NN 是任务标题中的逻辑编号，paca 自动 `#number` 另含 Epic 记录，不能用自动编号替代标题标签。
 
 这是聚焦 Zio 的待办入口，按依赖安排工作；不是本轮实现记录，也不代表设计草案已全部采纳。已采纳的工具链合同和历史验收继续以[工具链工作包](superpowers/plans/2026-10-11-zio-language-toolchain.md)为准。涉及语义变更的任务，先完成设计取舍，再形成该子系统的实现计划。
 
 当前目标：**让人和 AI 都能查询、编译、执行、诊断和修复 Zio 程序，再把这套能力做成长时间运行、可安装、可复现的语言生态。**
+
+本轮已采纳[发行、产物、嵌入与目标平台合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)：
+一个公共 Rust 集成/引导包（名待核验、无不可获取的私有 path 依赖 facade）、
+两个 npm 包 `@zio-lang/zio-cli` / `@zio-lang/zio-core`、同版本 GitHub 完整开发发行
++ WASM 子集。现有六 crates、旧 `@lszio` 名称与 `zio_core_bg.wasm` 未迁移；
+公共 `zio_core.wasm` 为目标。多产物、Rust/JS 嵌入、JS/Python 宿主模块和新平台按下表
+独立验收；本轮不实施 registry/编译后端/平台迁移，当前 alpha 不等待全部未来目标。
 
 ## 1. 聚焦边界
 
@@ -75,11 +82,14 @@ ZIO-002 按议题分批落地，不成为全部工作的总闸门；某项修改
 | ZIO-013 | 项目配置、依赖与锁文件合同及实现；D15 | ZIO-001；涉及语义时通过 ZIO-002 对应议题 | 新项目、入口、依赖解析、缓存与锁文件可复现；断网/缺包/版本冲突行为明确；不把“文件能被 load”当完整包管理 |
 | ZIO-014 | LSP/格式化/测试/诊断整合；D16 | ZIO-003；涉及语义时通过 ZIO-002 对应议题 | 复用已有工具，统一符号/模块/源码位置信息；安装后可跳转、补全、诊断、格式化和运行项目测试；宏相关限制明确 |
 | ZIO-015 | JS 宿主与编译路径一致性；续接 J01 | ZIO-001 | native/browser、AST/编译路径对显式绑定、类型转换、精度、错误和能力限制有对照；浏览器 Worker 超时与终止有真实验收 |
-| ZIO-016 | 完整开发发行；续接 D00 | ZIO-001、ZIO-015 | 在声明支持的系统干净安装；解释器、编译器、同版本 LSP、语法资源、WASM、文档及许可证齐备；普通用户不依赖源码检出和 Rust 开发环境 |
-| ZIO-017 | 多目标产物和发行回归；续接 A01/A02/D01 | ZIO-016 | native、真实浏览器、WASI 按支持矩阵实跑；浏览器资源闭包和离线约束明确；WASI 区分 runtime/payload 与单应用产物；缺证据的平台不标已支持 |
+| ZIO-016 | 完整开发发行；续接 D00 | ZIO-001、ZIO-015 | 在声明支持的系统干净安装，不依赖检出/Rust 开发环境；一个可独立发布消费的公共 Rust 集成/引导包、两个 npm 包 `@zio-lang/zio-cli` / `@zio-lang/zio-core`、GitHub 完整开发发行 + WASM 子集，同版本/同 tag；不得以未发布私有 path 依赖冒充单包。解释器/编译器/LSP/语法/WASM/文档/许可齐备；统一 compile/build/image/self-build/fmt/lsp/mcp 入口；WASM `zio_core.wasm` 迁移覆盖 glue/加载器/清单；当前名称和独立 `zio-mcp` 在实施前如实标注。仍待实现/验收 |
+| ZIO-017 | 多目标产物和发行回归；续接 A01/A02/D01 | ZIO-016 | OS/CPU/ABI/profile/board 支持矩阵与证据；native、真实浏览器、WASI 实跑，`.zioc`/image/应用制品版本兼容；native runtime+payload 不称机器码 AOT；资源闭包/离线约束明确，WASI runtime/payload 与应用分开；嵌入库、firmware、JS/Python 模块按对应任务接入，不把规划目标当完成或要求当前 alpha 等待全平台；当前少包/改名方案不作已发布声明 |
 | ZIO-018 | 标准库合同与可发布库样板；D08/D17 | ZIO-013、ZIO-014 | 划清核心/标准库/官方扩展；补字符串、集合、序列、错误、I/O 等实际缺口；至少一个库可独立安装、生成文档、测试和升级，不重复新建已有库 |
 | ZIO-019 | 调试、追踪和性能基线；D16 | ZIO-008、ZIO-010 | 可定位源码/宏展开/VM/native 失败；可观察运行、内存、句柄和取消；建立可复现基准后再决定优化，不把执行轨迹等同于确定性重放 |
 | ZIO-020 | 版本绑定与稳定发行政策；D13/D18/D23 | ZIO-002、ZIO-011、ZIO-017、ZIO-018、ZIO-019 | 制品/模块/镜像兼容版本明确；旧会话的代码绑定不被全局热替换悄悄改变；升级/拒绝/迁移策略可验收；发布前检查清单可执行 |
+| ZIO-030（P1 / M4） | Rust/JS 直接嵌入与统一运行时 API | ZIO-026；预算与生命周期依赖 ZIO-008/010 | 复用 `language_context`/`eval_source` 与 WASM `ZioSession`，不经 CLI/MCP；持久/隔离上下文、parse/compile/load/eval/call、显式绑定、类型化值/错误/span、owner/句柄释放、输出/预算/取消有真实 Rust/JS 示例；browser/Node 能力明确；公共 Rust 包最多一个 |
+| ZIO-032（P1 / M4） | Windows/macOS/ARM 与边缘 Linux 目标 | ZIO-016/017、ZIO-030 | 解耦 Linux 专属 host；按 OS/CPU/ABI/profile/board 记录能力与实跑；Windows/macOS 的 x86_64/ARM64、按需 ARM32 分别验收；语言运行/开发工具/隔离分开，不能用空隔离实现冒充支持；干净安装/嵌入/应用实跑；SDK 按需，不新增架构专用 registry 包；当前仅 Linux 双架构已发行 |
+| ZIO-034（P1 / docs / site） | 发行与多目标文档同步、可视化路线图和在线执行探索 | 本轮已采纳方向；现有 Astro/WASM 引擎 | 架构/发行/roadmap/任务镜像一致；站点可视化路线图与已有/部分/规划探索；文档示例送至可编辑真实 WASM 执行，显示输出/错误；阻塞程序可停止/超时且页面响应；无直接 DOM/native FS/process/device/model host，JS Worker API（含网络）可达，限可信代码且不称安全沙箱；不支持/规划特性不自动执行；桌面/移动/文档路径真实浏览器验收；不实施 registry/新平台迁移 |
 
 长期运行的“恢复”分三种：本地 restart 是处理当前条件；暂停/恢复是保留活动执行状态；进程重启后的持久任务恢复是根据日志/检查点重新调度。ZIO-012 不自动交付第三种，也不把已有静态镜像当作活动栈快照。
 
@@ -92,8 +102,17 @@ ZIO-002 按议题分批落地，不成为全部工作的总闸门；某项修改
 | ZIO-023 | 计算/模型/工具后端可替换适配 | ZIO-013、ZIO-018 | 按真实需求扩展 Numa/Loom 等现有入口；一个真实后端加一个替代/测试后端验证统一结果、错误、取消、预算和制品信息；不要求语言核心内置训练框架 |
 | ZIO-024 | AI 使用与外部应用验收样板 | ZIO-006、ZIO-009；长期场景另需 ZIO-011，远程恢复另需 ZIO-012 | agent 能发现 API、编译示例、理解诊断、修复错误；有界探索有成功率/成本记录；Groiz 单实例和多实例分别提供外部验收，失败归因到具体通用能力 |
 | ZIO-025 | 测量驱动的高级优化 | ZIO-019、ZIO-020 | JIT/机器码 AOT、完整 MOP、并发回收等逐项提出需求与基准，独立评审投入；不会以语言“完整”为由无限扩充首版门槛 |
+| ZIO-027 | 通用外部引擎适配协议与 engine-host | ZIO-001；与 ZIO-021 共用 Rust 路径 | 一个 Zio 引擎库 + 版本化 host 协议；描述符、值矩阵、句柄身份、错误、取消/限额、in-process 与 sidecar 两 profile；bootstrap 与自举共用同一路径；JS 适配器重构到该协议后有行为对照 |
+| ZIO-028 | JS 多运行时 profile 与 TypeScript | ZIO-027、J00 | QuickJS、browser、Node 是同一 JS 适配器的 profile；各自能力/限制显式；TypeScript 经固定转译器、source map 与错误位置；DOM/Node/npm 不跨 profile 假装兼容 |
+| ZIO-029 | Python/Go sidecar 适配器 | ZIO-027；Python 先行，Go 复用同一协议 | sidecar 进程组、stdout 协议、stderr 诊断、超时 kill、内存/输出限额；import roots 与包安装边界显式；Python 与 Go 至少各一个真实调用/错误/取消验收 |
+| ZIO-031（P2 / M4） | JS/Python 宿主模块导出与转译后端边界 | ZIO-030、ZIO-017、ZIO-020 | 宿主 import 后真实调用 Zio，值/错误/资源/版本明确；先包装 Zio runtime/编译制品，不宣传为 runtime-free 纯 JS/Python；出站 FFI/入站嵌入/源码转译分开；真正转译另定语义子集、动态 eval/宏/condition 和拒绝边界；不新增每后端独立公开包 |
+| ZIO-033（P2 / IoT） | ESP32/MCU 运行时与物联网固件原型 | ZIO-026、ZIO-010/011、ZIO-030、ZIO-032 的宿主解耦 | 指定芯片/board；ESP32 Xtensa/RISC-V 非 ARM，std/no_std 可行性待测；开发机交叉构建预编译逻辑+runtime，ELF/烧录镜像/分区/版本校验；实板 GPIO/传感器、Flash/RAM/堆栈/步数/时间/句柄/内存稳态、安全态/看门狗/更新恢复有证据；动态 reader/宏/eval 另测；硬实时 ISR/驱动原生，不称硬实时，不要求 MCU 自编译或携带开发工具 |
 
 P2 表示另开工作流或后续排期；R00/E00 的既有承诺没有被取消。ZIO-024 的短会话 AI 验收应从第一条闭环可用时开始，不必等待所有 P1/P2 完成。
+
+2026-10-20 采纳时快照：ZIO-016/017、ZIO-030～033 保持 Backlog；本轮仅
+ZIO-034 为 In Progress，不能把“方向已采纳/文档已写”记为运行时完成。
+后续状态以 paca 为准。站点入口：[路线图与特性探索](/roadmap/)。
 
 ## 5. 用可运行结果安排里程碑
 
@@ -120,7 +139,7 @@ M1/M2 与 M4 可按依赖并行排期，M3 是长期运行能力的门槛。此�
 
 ## 7. 任务执行与开发流程（paca 驱动）
 
-**paca zio 项目是唯一的任务入口**（Epic：P0/P1/P2；任务：ZIO-001～025，均含前置任务与验收条件）。仓库内不建并行的本地待办清单；本文件与 paca `Planning/Zio 任务清单` 互为镜像，任务状态、排期与增改以 paca 为准。
+**paca zio 项目是唯一的任务入口**（Epic：P0/P1/P2；任务标题标签：ZIO-001～034，均含前置任务与验收条件）。仓库内不建并行的本地待办清单；本文件与 paca `Planning/Zio 任务清单` 互为镜像，任务状态、排期与增改以 paca 为准。
 
 ### 7.1 任务生命周期
 

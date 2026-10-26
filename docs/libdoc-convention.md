@@ -35,6 +35,22 @@
 `def`、`defn`、`defmacro`、`defstruct`、`defprotocol`、`defentity`、
 `defclass`、`defgeneric`、`defmethod` 的顶层（列 0）表单。
 
+## 在线探索
+
+站点在语言介绍、语法入门、语言参考和 API 示例中，为 `zio`、`lisp`、`clojure`
+代码块提供「在此探索」：只载入编辑器，不自动执行。历史计划、实现手册与其他
+设计文档默认不添加代码块入口，仍可手动输入程序。作者可以用
+`<pre data-zio-example><code>…</code></pre>` 显式标记完整示例，或用
+`<article class="prose" data-zio-examples>` 为已核对的学习内容启用入口。
+读者确认后在 Browser WASM Worker 中运行；原生模块、CLI、设备和规划语法不能
+因此获得浏览器支持。环境、停止/超时与会话边界见
+[在线执行合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md#7-本轮在线探索与执行-profile)。
+
+API 参考生成器用 `data-zio-signature` 标记含省略号的签名块；签名保留高亮但不提供
+执行入口。真实示例仍来自源码注释。手写文档中的设计草案或仅宿主可运行的片段，
+可以用 `<div data-zio-no-exec>` 包裹代码块（围栏前后留空行）来明确禁止探索入口；
+不要把 shell 命令标为 Lisp。
+
 ## 验证
 
 ```sh

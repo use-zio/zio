@@ -24,6 +24,17 @@ dated acceptance record in the work-package table below. Still separate targets:
 J01 execution-parity, the Rust engine and `inline`/raw blocks (R00/E00), and the
 complete one-install distribution (D00/D01).
 
+The accepted [distribution/embedding/target direction](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)
+adds fewer public packages, Rust/JS embedding, host-module outputs and desktop/
+edge/MCU targets (ZIO-030–034). Adoption is not backend/platform delivery.
+One public Rust integration/bootstrap package (name unchosen), two npm packages
+`@zio-lang/zio-cli` / `@zio-lang/zio-core`, and same-version GitHub full developer
+distributions plus a WASM subset are targets. Current publication remains six
+crates and `@lszio/zio` / `@lszio/zio-core`; no registry migration happened here.
+The public WASM target is `zio_core.wasm`; current output remains
+`zio_core_bg.wasm`. No checkout-only facade with private path dependencies
+satisfies the Rust package acceptance; internal crates need not collapse.
+
 Status meanings:
 
 - **Stable**: covered by the referenced unit or executable-example contract.
@@ -100,12 +111,18 @@ unmodified release checkout.
 | Zio metacircular reader/evaluator/expander | Experimental | [`langs/core/assets/interpreter/reader.zio`](../langs/core/assets/interpreter/reader.zio), [`evaluator.zio`](../langs/core/assets/interpreter/evaluator.zio), [`expand.zio`](../langs/core/assets/interpreter/expand.zio); explicit `zio-meta-read` / `zio-meta-eval` entries with unchanged default executor. [`langs/core/tests/meta_interpreter_contract.rs`](../langs/core/tests/meta_interpreter_contract.rs) has 17 contracts for Unicode/source revisions, callbacks without target Stage 0 eval, recursion, macro semantics, module authorization and synchronous future/chan/ZOS behavior. [`syntax_atom_contract.rs`](../langs/core/tests/syntax_atom_contract.rs) covers strict syntax atoms and registered UTF-8 byte spans. [Language reference](language-reference.md) records runtime evidence and limits. |
 | Complete first-stage compiler self-hosting | Experimental / L02 verified (accepted 2026-10-11) | Zio reader/expander/evaluator plus [`analyze.zio`](../langs/core/assets/compiler/analyze.zio) and compiler build byte-identical Stage 1/2/3 artifacts in fresh contexts. Actual `self-build --verify` confirms compiled entries, sum=10 and closure=15; omitted helpers cannot fall back to Stage0. Rust bootstrap/VM remain; no Rust-free or full-distribution claim. |
 | Runtime images | Experimental / M00–M02 verified (accepted 2026-10-11–12) | [`langs/core/src/image/`](../langs/core/src/image/): wire format with bounded validation, identity interning, save of explicit roots with parent chains and the module table, two-pass restore committing into a fresh context. `zio image save/inspect/run` and `zio compile -o` in [`langs/cli/src/commands.rs`](../langs/cli/src/commands.rs); restore runs under host grants (root-limited I/O), outside the source tree. [`image_contract.rs`](../langs/core/tests/image_contract.rs): 23 contracts; [`tools/smoke-toolchain-artifacts.sh`](../tools/smoke-toolchain-artifacts.sh) proves cross-process save/inspect/run, canary refusal and granted file access. Bundled applications (A00–A02) are separate targets. |
-| Execution harness | Experimental / partial ZIO-008; timeout regression corrected 2026-10-17 | [`langs/core/src/harness.rs`](../langs/core/src/harness.rs): immutable session capabilities; compile/eval/image restore use the existing runtime. Eval captures bounded output (`OutputTruncated` event), enforces typed file capability denial and fuel. `max_duration` interrupts evaluator work at shared fuel checkpoints even with unlimited fuel, then returns typed `TimedOut`; trusted context bootstrap is excluded. Calls that never return to a checkpoint still require process isolation. Cancel remains a run-boundary flag. [Contract](superpowers/specs/2026-10-16-zio-execution-harness-contract.md); [`harness_contract.rs`](../langs/core/tests/harness_contract.rs): 15 contracts, including infinite-recursion timeout and subsequent session reuse. Open: process-group kill, mid-run cancel, memory budget, complete compile/image budgets and observer event wiring. |
+| Execution harness | Experimental / partial ZIO-008; timeout regression corrected 2026-10-17; recursion depth budgeted 2026-10-26 | [`langs/core/src/harness.rs`](../langs/core/src/harness.rs): immutable session capabilities; compile/eval/image restore use the existing runtime. Eval captures bounded output (`OutputTruncated` event), enforces typed file capability denial and fuel. `max_duration` interrupts evaluator work at shared fuel checkpoints even with unlimited fuel, then returns typed `TimedOut`; trusted context bootstrap is excluded. Calls that never return to a checkpoint still require process isolation. Cancel remains a run-boundary flag. Recursion is a budget too: sessions arm `DEFAULT_RUN_DEPTH` (100 000 interpreted call frames) unless `Budgets.depth` names one (`Some(0)` = explicit lift); the evaluator charges one unit per interpreted `apply` frame and refuses past the ceiling with a structured `depth ceiling` error — a runaway `(defn s [n] (+ 1 (s n)))` no longer aborts the process the way it still did on 2026-10-25 with step/deadline armed. The native stack itself grows on demand (`stacker` segments, non-wasm), so legitimate depth below the ceiling completes on a default thread; the reader refuses source nesting past 4 096 with `NestingTooDeep`. Tail loops consume no depth. [`bounded_execution.rs`](../langs/core/tests/bounded_execution.rs) (9 contracts); [Contract](superpowers/specs/2026-10-16-zio-execution-harness-contract.md); [`harness_contract.rs`](../langs/core/tests/harness_contract.rs): 15 contracts, including infinite-recursion timeout and subsequent session reuse. Open: process-group kill, mid-run cancel, memory budget, complete compile/image budgets and observer event wiring. |
 | Custom JSON-RPC execution service over the harness (**not standard MCP**) | Experimental / partial ZIO-009 | [`langs/mcp/`](../langs/mcp/): `zio-mcp` provides line-delimited stdio JSON-RPC methods `create_session`, `compile`, `eval`, `run`, `cancel`, `close_session`. Integers use decimal strings; execution errors are structured `result.error` values with a `kind` (e.g. `TimedOut`), not JSON-RPC protocol errors. User output stays inside the result envelope. Sessions are process-local and disappear when stdio EOF exits the server. Actual smoke: `initialize` and `tools/list` return -32601; there is no standard MCP lifecycle/tools wrapping or remote restart. Timeout smoke (2026-10-17): unlimited-fuel recursive eval returns `TimedOut` at 20 ms, then the same session returns integer 42. [`mcp_contract.rs`](../langs/mcp/tests/mcp_contract.rs) covers run IDs, typed capability refusal, missing sessions and close. |
 | Independent native/browser/WASI application export | A00–A02 verified (accepted 2026-10-12–13; A01 real-browser DOM acceptance outstanding) | A00: `zio build INPUT --target native -o APP` produces one executable (runtime + JSON payload + checksummed footer) from source, `.zioc` or `.zio-image`; [`bundle_contract.rs`](../langs/cli/tests/bundle_contract.rs) runs it with no checkout and no zio on PATH (49 + dynamic eval 50, image entry keeps restored state), refuses damaged payloads and undeclared modules. A01: the same payload contract runs in the browser — `--target browser` emits one HTML (glue URL + inline payload) and `ZioSession.run_bundle` executes it in the wasm engine ([`tools/a01-browser-harness.mjs`](../tools/a01-browser-harness.mjs) proves 49/50 through the shipped engine). A02: [`langs/wasi`](../langs/wasi) builds a WASI-imports-only runtime (payload compiled in per app); `wasmtime run` produces 49/50, the image entry prints 1, file access needs preopen **and** `--grant`, and browser-only `js/*` dependencies are refused at build time. AOT compilation remains a separate target. |
 | Groiz application | Maintained in its own repository | Groiz code, docs and its landing page live in [lszio/groiz](https://github.com/lszio/groiz); this repository neither carries nor builds them. The Zio site links to that repository instead of carrying Groiz content. |
 | External JS/Rust engine libraries and `inline` | Native JS delivered (J00, accepted 2026-10-13, rquickjs 0.11); J01/R00/E00 Planned | J00: [`contribs/native/js`](../contribs/native/js) binds a QuickJS realm (rquickjs 0.11, MIT) with identity-checked handles, exact BigInt crossing, non-finite refusal, interrupt and heap-cap limits, and no host authority; [`libs/interop/js.zio`](../libs/interop/js.zio) is the Zio wrapper and [`examples/interop/js.zio`](../examples/interop/js.zio) the acceptance program (16 engine + Zio contracts). Compiled-execution parity, browser DOM/Worker isolation and the Rust engine (R00) remain separate targets. |
 | Complete one-install Zio development distribution | Partially implemented; complete acceptance pending | D00/D01: existing installer includes interpreter/compiler, LSP, syntax resources, libraries, docs and native JS; browser WASM ships separately. One-install resource closure, optional offline Rust engine pack and clean-environment acceptance remain targets. See [release scope](release.md). |
+| Rust/JS direct embedding | Existing API foundations / unified contract Planned (ZIO-030) | `language_context` / `eval_source` and WASM `ZioSession` provide existing entry points. Planned public contract covers persistent/isolated contexts, parse/compile/load/eval/call, host bindings, typed values/errors/spans, owner/handle release, budgets/cancellation and capability profiles; direct embedding does not route through CLI/MCP. |
+| JS/Python importable host modules and true transpilation | Planned (ZIO-031) | First export wraps compatible Zio runtime/compiled artifacts. It is inbound hosting, not outbound FFI and not runtime-free JS/Python transpilation. True source backends separately declare semantics, eval/macros/condition, source maps and unsupported cases. No new per-backend public registry packages. |
+| Desktop/edge target expansion | Linux x86_64/aarch64 released; Windows/macOS/ARM32 Planned (ZIO-032) | Support binds OS + CPU + ABI/toolchain + profile + board. Language execution, full developer installation and isolation need separate evidence. ARM Linux gateways are not bare-metal MCU; see the [target matrix](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md#5-目标矩阵与发布门槛). |
+| ESP32/MCU firmware | Planned / feasibility unproven (ZIO-033) | ESP32 Xtensa/RISC-V is not ARM. Neither std nor no_std viability is established. Start with host-cross-built runtime + precompiled logic on a named board; separately measure dynamic eval, Flash/RAM/heap/stack/time/handle budgets, watchdog safe-state and update recovery. No hard-real-time or MCU self-build claim; not a current alpha gate. |
+| Local condition/handler/restart/cleanup | Experimental / synchronous AST + meta + explicit VM; partial ZIO-006 | [`condition_restart_contract.rs`](../langs/core/tests/condition_restart_contract.rs), [`meta_condition_contract.rs`](../langs/core/tests/meta_condition_contract.rs) and [`vm_condition_contract.rs`](../langs/core/tests/vm_condition_contract.rs) cover dynamic selection before cleanup, scoped/callable restarts, recovery, cleanup error precedence, target spans and protected recur. VM contracts serialize artifacts into fresh contexts, exercise native callbacks and reject malformed recovery instructions. The compiled-compiler corpus and source-less `.zioc` native application also exercise recovery; source-input bundles alone are not VM evidence. Legacy `try/catch` does not intercept restart control transfers. Budget/cancellation conditions, activity suspension and remote restart remain incomplete; no published-WASM acceptance is claimed. |
+| Documentation execution and feature exploration | Site delivery ZIO-034; not new backend support | [Roadmap source](../apps/site/src/pages/roadmap/index.astro) separates existing/partial/planned features. Doc examples use a real WASM module Worker with editable source and output/errors; stop/timeout destroys the Worker and session. No direct page DOM/native filesystem/process/device/model host. This is **not a secure sandbox**: existing JS interop can reach Worker APIs including network; trusted code only. Full Playground is separately DOM-capable. Planned/unsupported features never auto-evaluate; current delivery acceptance belongs to ZIO-034. |
 | Source formatter (`zio fmt`) | Experimental | [`langs/core/src/fmt.rs`](../langs/core/src/fmt.rs) is a layout pass over the token stream — atoms are reproduced exactly as read, `;` comments are attached to the forms they follow, and the output is idempotent (contracts in `fmt.rs` and [`langs/cli/tests/fmt_contract.rs`](../langs/cli/tests/fmt_contract.rs), including a whole-repository idempotence walk). `zio fmt` formats stdin or files with `--write`/`--check`; the LSP answers `textDocument/formatting` with the same formatter. |
 | `zio lsp` language-server delegation | Experimental | `zio lsp` execs the `zio-lsp` installed beside the `zio` binary and passes the arguments through; editors may still start `zio-lsp` directly — both paths run the same server. |
 | LSP and Tree-sitter implementation resources | Experimental | [`contribs/language-server/src/main.rs`](../contribs/language-server/src/main.rs), [`contribs/tree-sitter-zio/grammar.js`](../contribs/tree-sitter-zio/grammar.js); current source exists, complete installation/inline injection/protocol coverage remains separately verified. |
@@ -129,6 +146,13 @@ unmodified release checkout.
 | Memory model (Arc cycles) | Known, anchored (ADR-015) | self-referential closures leak by design until the VM-phase GC decision |
 | Landing site | Stable | Astro static build: [`apps/site/src/pages/index.astro`](../apps/site/src/pages/index.astro) (landing), [`apps/site/src/pages/agent/index.astro`](../apps/site/src/pages/agent/index.astro) (Agent & LLM), wasm engine committed at `apps/site/public/wasm`, rebuilt with `tools/build-wasm.sh` |
 | Groiz landing page | Maintained in lszio/groiz | The Groiz exposition page left this repository with the product rename; the site links to [lszio/groiz](https://github.com/lszio/groiz) instead of carrying Groiz content |
+
+The unified future CLI covers `compile/build/image/self-build/fmt/lsp/mcp`.
+The first six entry groups already exist; the final one remains the standalone
+`zio-mcp` above. Self-bootstrap retains Rust mechanisms and does not imply MCU
+self-build. `.zioc`, static images and native/browser/WASI outputs already have
+separate contracts; embedded libraries, firmware and JS/Python modules are
+additional planned artifacts, not evidence of machine-code AOT.
 
 The stable reader row now includes the set literal: `#{…}` reads as a
 map-backed `set` from the bootstrap stdlib, and quasiquote (`` ` ``/`~`/`~@`)
@@ -161,11 +185,21 @@ commands were exercised on 2026-10-16.
 | D00 complete default distribution | Partially implemented; complete acceptance pending | — | `tools/install.sh` and release workflow assemble native development resources; browser assets remain separate, optional Rust pack absent | `ZIO_PROFILE=debug bash tools/install.sh /tmp/zio-install`; clean-install/full-resource checks → ZIO-016 |
 | D01 all-target release acceptance | Acceptance outstanding | — | Existing release CI is not a completed all-target/offline acceptance table | `bash tools/smoke-toolchain-artifacts.sh` covers native only; full matrix → ZIO-017 |
 
-## Paca task alignment (ZIO-001..025)
+## Paca task alignment (ZIO-001..034)
 
 Task status and scheduling live only in paca (zio project `84831034-2dfc-4d7b-8983-a2e2027d6530`); [`zio-task-list.md`](zio-task-list.md) mirrors requirements and prerequisites, not live completion status. Capability rows above describe implementation and evidence; they do not assign paca completion states. Adopted contracts cover [query metadata](language-reference.md), [condition/restart](superpowers/specs/2026-10-16-zio-condition-restart-contract.md) and [execution harness](superpowers/specs/2026-10-16-zio-execution-harness-contract.md); a contract does not complete its implementation.
 
 Old-package continuation per [task-list §6](zio-task-list.md): J01→ZIO-015, D00→ZIO-016, A01/A02/D01→ZIO-017, R00/E00→ZIO-021. L00–L02, M00–M02, A00, A02 and J00 are historically accepted above and are not restarted; their remaining gaps (A01 real-browser acceptance, A02 pinned wasmtime run, per-app WASI compilation without local rustc) live in the continuation tasks.
+
+The former heading anchor is retained for existing links:
+<a id="paca-task-alignment-zio-001025"></a>
+
+ZIO-030 (P1/M4) covers direct embedding; ZIO-031 (P2/M4) host modules and
+transpilation boundaries; ZIO-032 (P1/M4) desktop/edge targets; ZIO-033 (P2/IoT)
+MCU firmware; ZIO-034 (P1/docs/site) this documentation/site delivery.
+ZIO-016/017 acceptance now includes the accepted same-version/fewer-package
+direction without marking those release tasks complete. These logical numbers
+are the task-title labels; paca's generated `#number` includes Epic records.
 
 ## Current-run evidence — 2026-10-16
 
@@ -204,3 +238,117 @@ baseline above; this is not a newly tagged release or a complete M1 claim.
 The query contract and implementation passed specification then code-quality
 review by an OMP `baocloud/DeepSeek-V4-flash` child. Runtime harness, MCP,
 condition/restart, long-session GC and remote resume remain separate tasks.
+
+## Documentation exploration acceptance — 2026-10-20
+
+ZIO-034 was exercised on local production-built pages from HEAD `f8a2526` plus
+the uncommitted documentation/site changes. This is not a deployment, release,
+new compiler backend or platform-support claim. The existing WASM files were
+reused; no Rust runtime source changed.
+
+| Surface / scenario | Observed result | Boundary |
+| --- | --- | --- |
+| `bun run build` in `apps/site` | 98 static pages built; MDX bundler directive warnings remain | No Rust tests or new-platform acceptance |
+| `/roadmap/`, real Chromium | Five dependency-ordered stages; 13 searchable capabilities; status/environment filtering, empty/reset state and feature deep links worked | Planned targets have no pretend runnable example |
+| Four online feature examples | Expressions `(7 36 {:answer 42})`, macro `42`, query `(:native false)`, object slot `10` | Browser core, not native/FFI/backend parity |
+| Worker evaluation | Captured `doc output` and exact integer `1234567890123456789`; later evaluation read a prior definition and returned `42`; parse error then valid evaluation recovered | Definition persistence belongs to this Worker, not the native fresh-context harness |
+| Infinite evaluation | Page search remained responsive; Stop returned `Cancelled`; a 1-second ceiling returned `TimedOut`; both discarded state and allowed a new run returning `42` | Worker termination, not VM heap isolation or rollback |
+| Output handling | 3,000 printed lines were truncated at the capture limit; final result `3000` remained visible; HTML-looking output stayed text | Output/result limits do not bound total runtime heap |
+| MDX, Markdown and API reference | `/syntax/` example returned `3`; the `zio` fence in `/docs/language-reference/` returned `42`; API signatures kept highlighting with no execution action, real examples loaded into the editor | External libraries are not automatically loaded: a Datalog example reported missing `transact`, rather than a fabricated result |
+| 1440px desktop and 390px mobile | Visual inspection; mobile search and execution returned `mobile` / `42`; editor and cards fit the viewport | No hardware, Windows/macOS or MCU execution |
+
+To repeat: build and serve `apps/site/dist`, visit `/roadmap/`, load a feature
+with “在此探索”, then explicitly run it. Define a variable and read it in a
+second run; stop or time out an infinite loop and verify that variable is no
+longer bound. `/syntax/`, `/docs/language-reference/` and `/reference/std-datalog/`
+exercise the three documentation rendering paths. Only trusted code should run:
+JS interop can access Worker APIs including network.
+
+## Interrupted harness output verification — 2026-10-21
+
+ZIO-008 slice on the current Linux x64, workspace 0.2.2 working tree; not a
+release or a completion claim for the remaining budget/isolation work.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test harness_contract` | 17 passed; new timeout regression failed before the fix (`[]` instead of `["keep"]`) and passed after it | Native harness only |
+| `cargo test -p zio-mcp --test mcp_contract` | 6 passed | Existing lifecycle, capability, cancellation and RunId contracts |
+| `cargo build -p zio-mcp`, then real stdio `initialize` / `tools/call` | Both timeout and in-flight cancellation retained `output: ["ok"]`, one `OutputTruncated` event and matching nonzero envelope/error fuel counts; value was null | Fuel explicitly enabled; cancellation sent after the program had time to print |
+| Next eval and close on each interrupted session | Returned exact integer `3`, fresh RunId, empty output/events, then closed successfully | Not long-session GC, rollback, process-group isolation or remote restart |
+
+Wire scenario: create a session with fuel `1000000000000`, output cap 4 bytes,
+and a 250 ms timeout; evaluate
+`(print "ok") (print "overflow") (defn spin () (spin)) (spin)`.
+For cancellation, use a 5-second timeout and send `cancel` after 1 second.
+Then evaluate `(+ 1 2)` in the same session and close it.
+
+## Image pre-run cancellation verification — 2026-10-22
+
+ZIO-008 native harness slice, Linux x64 workspace 0.2.2 working tree; not a
+release or completion claim for image execution budgets or host isolation.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cancel_flag_before_run_image` | Failed before the fix: missing-file I/O error won over pending cancellation; passed after the fix, with zero fuel/output/events and no stale cancellation on the next missing-file run | Cancellation consumed before image I/O |
+| `cargo test -p zio-core --test harness_contract` | 18 passed; scalar image restore now requires exact integer `3`, rather than accepting either an error or a value | Self-contained scalar image, not module-bearing image compatibility |
+| `cargo test -p zio-core --test condition_restart_contract` | 20 passed, including existing uncommitted restart scope regressions | Native AST coverage, not explicit VM parity |
+| `cargo test -p zio-mcp --test mcp_contract` | 6 passed | Existing standard MCP lifecycle and cancellation contracts |
+| Real stdio MCP `cancel` → `run` on missing image → `eval (+ 1 2)` → close | `Cancelled` with zero fuel and empty output/events, then exact integer `3` with a fresh RunId; before the fix the cancellation leaked into the next eval | Pending session cancellation, not non-cooperative host-call interruption |
+
+## Source-defined metacircular recovery — 2026-10-22
+
+Native Linux x64 workspace 0.2.2 working tree, not a tagged or published release.
+Rust supplies `interpreter/condition` value/error mechanisms; target handler
+search, restart selection and cleanup/recur unwind execute in `evaluator.zio`.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| New `meta_condition_contract` | Four initial tests failed on missing forms/cleanup before implementation; all five final tests passed, covering shared AST/meta recovery cases, validation categories, original-first cleanup errors, target spans and per-iteration cleanup | No explicit-VM conformance claim |
+| `RUST_MIN_STACK=134217728 cargo test --workspace` | 440 passed across 43 suites | Current working tree includes previously uncommitted harness/restart changes |
+| Workspace/all-target Clippy with CI allow-list; owned Rust `rustfmt --check` | Passed | No new lint suppression |
+| Rebuilt `zio-mcp`, real stdio lifecycle and `tools/call` | AST/meta both returned fallback `42` with cleanup output, retry `2`, abandon `0`; meta cleanup failure retained `original` before division-by-zero and still printed `remaining`; same session then returned `3` and closed | Native source build only; browser/WASM, remote recovery and budget/cancellation conditions remain unverified or unimplemented |
+
+## Current-run evidence — synchronous explicit VM recovery (2026-10-24)
+
+Source working tree based on `0e66ced`; these observations are not a new release or a browser/WASI acceptance.
+
+| Check | Observed result | Boundary |
+| --- | --- | --- |
+| New `vm_condition_contract` | Ten tests passed: fresh-context wire execution, live dynamic handlers, repeated recovery, lexical cleanup definitions, legacy catch boundaries, source locations, protected recur, callback isolation, deep VM calls and malformed control data | Original five-test baseline failed on missing VM forms; synchronous native execution only |
+| `cargo test --workspace --all-features` | 470 passed across 44 suites | Default-feature inventory is separately generated as 451 tests |
+| `cargo fmt --all -- --check`; CI-flag workspace/all-target Clippy | Passed | No new lint suppression |
+| `bash tools/smoke-self-build.sh` | Stage 1/2/3 each 870,030 bytes, byte-identical; compiled entries verified; sum=10 and closure=15 | Rust bootstrap/VM retained; not Rust-free or machine-code AOT |
+| Real `.zio` → `.zioc` → native application, then delete source and module | Recovery printed `cleanup` then `42`; cleanup-defined mutual bindings returned `42`; protected recur printed `0`, `1`, `2` then returned `2` under an empty environment | Unlike source-input bundles, this runs explicit portable bytecode |
+| Real uncaught condition from source-less `.zioc` application | Preserved `oops`, payload `7`, line 2 / column 9, matching AST | Exact signal-name provenance, not just matching error text |
+| `bash tools/project-status.sh --check` | Passed | Inventory and matrix evidence links only |
+
+Budget/cancellation conditions, GC/long-session cleanup, activity suspension, remote restart and published-WASM runtime acceptance remain separate work.
+
+## Recursion depth budget verification — 2026-10-26
+
+Source working tree on `cab653d` (dev) with the depth-budget slice uncommitted;
+Linux x64, not a tagged release and not a completion claim for memory budgets,
+process isolation or mid-run cancellation.
+
+Before: `(defn deep [n] (if (zero? n) 0 (+ 1 (deep (- n 1))))) (deep 1000000)` with
+`--step-limit 1000000000 --timeout-ms 60000` aborted the process (`stack overflow,
+aborting`, exit 134, signal SIGABRT, debug CLI 2026-10-25 tree) — no envelope, no
+structured error. After the slice the same run reports a failed envelope.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| Same repro, framed bounded run (`--entry main --step-limit 1000000000 --emit-framed`) | `status failed`, `error "execution stopped: call depth 100000 reached the depth ceiling of 100000"`, exit 1; before the slice: SIGABRT with no output | Debug CLI; release untested this slice |
+| Same run with `--depth-limit 100` | Fails fast at depth 100, same structured shape | — |
+| `(deep 50000)` plain script and via `--entry` | Completes, result `50000` — stacker segments carry frames past the 8 MiB thread stack | ~20 s debug CLI at 50 k frames; release not separately timed |
+| Tail loop `(loop [i 0] (if (< i 3000000) (recur (+ i 1)) i))` via `--entry`, default budgets | `completed`, result `3000000` — trampolined loops charge no depth | — |
+| REPL pipe of `(d 500000)` then `(+ 1 2)` | Depth error printed, REPL survives, next input returns `3` | — |
+| `cargo test -p zio-core --test bounded_execution` | 9 passed (structured depth error, default ceiling armed, `Some(0)` lift, 5 000-frame legit depth, tail-loop-no-depth with ceiling 10, reader nesting refusal, cyclic-scope `Debug` bounded, all-budgets interplay, source location) | Native AST evaluator only |
+| `cargo test --workspace --all-features` (pre-eval_list-rewrite tree) | All suites passed, 0 failed | Final tree re-run pending in the same session |
+| Criterion vs same-day pre-change baseline (release) | `loop_1k` −5.4 %, `loop_10k` −4.6 %, `fn_call` −5.9 %, `closure_call` −16.5 % (eval_list no longer clones argument forms per call); `map_over_15` +1.8 % (depth/stack probe per native HOF element call) | Micro-benchmarks on one machine; not an end-to-end claim |
+| Buggy entry dispatch found while verifying | `call_entry`/app-entry applied `into_value()` to `apply`'s result: an entry whose body ends in a call returned `TailCall` and panicked; the panic then re-aborted formatting cyclic envs via derived `Debug`. Fixed: trampoline via `bytecode::call_value`; `Env` Debug is now cycle-bounded | Panic path verified via gdb backtrace; other `into_value` callers evaluate non-tail and are unchanged |
+
+Remaining boundaries: wasm32 hosts get the depth ceiling API but no segment
+grower and no default ceiling (browser abort surface unchanged); structural
+native recursion on extreme runtime data (e.g. equality over loop-built
+million-deep lists) is not covered by the evaluator budget; the self-hosting
+compiler's own form walk predates this slice and is tracked by its own test.

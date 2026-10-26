@@ -1,6 +1,6 @@
 # Zio 系统架构
 
-> 更新：2026-10-17 · 0.2.2 alpha 的架构与能力边界。
+> 更新：2026-10-20 · 0.2.2 alpha 历史基线、当前源码与已采纳演进方向分列。
 >
 > 本页区分语言职责、已交付的实验性工具链与规划目标；当前写法见[语言参考](language-reference.md)，发布范围与实跑证据见[发布说明](release.md)和[特性矩阵](feature-matrix.md)。
 > 权威目标见[语言与工具链规格](superpowers/specs/2026-10-11-zio-language-toolchain-design.md)，
@@ -127,13 +127,23 @@ Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不�
 也不承诺任意引擎状态恢复。同 runtime/格式版本的 portable 子集要求跨
 native/browser/WASI 恢复；平台资源仅在匹配 profile 与恢复器下恢复，否则拒绝。
 
-以源码为输入，四类产物为完整开发发行版、编译模块（便携字节码）、
-运行时镜像与应用产物。native bin、WASM-browser、WASM-WASI 是应用产物子类型。
-native bin 封装 source/bytecode/初始镜像 + runtime，不是机器码 AOT；浏览器
-WASM 与 WASI 已有不同运行时及导出入口，权限、资源闭包和实际验收须分别声明。
-完整开发发行目标是统一交付解释器、编译器、LSP、语法/编辑器资源、WASM 与文档；
-最小应用产物只带运行所需机制、库和引擎，可裁剪开发工具。独立应用（如 Groiz）
-是独立消费者，不进入语言发行必要组成。
+以源码为输入，产物包括 `.zioc` 便携编译模块、`.zio-image` 静态运行时镜像、
+native/browser/WASI 应用，以及规划中的嵌入库、firmware 和 JS/Python 宿主模块；
+完整开发发行是包含工具/资源的另一类交付。native bin 封装
+source/bytecode/初始镜像 + runtime，不是机器码 AOT；浏览器 WASM 与 WASI
+已有不同入口，权限、资源闭包和实际验收分别声明。
+
+已采纳[少包发行与多目标合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)：
+一个公共 Rust 集成/引导包（名称待核验，不用依赖未发布私有 path crates 的 facade），
+两个 npm 包 `@zio-lang/zio-cli` / `@zio-lang/zio-core`，GitHub 完整开发发行 + WASM
+子集，均同版本。内部 crates 无须强制合并。当前 0.2.2 仍为六个公共 crates、
+旧 `@lszio` 包名；公共 WASM 目标 `zio_core.wasm` 尚未替换当前
+`zio_core_bg.wasm`。本轮不实施发布/改名。
+
+完整开发发行目标统一解释器、编译器、LSP、语法/编辑器资源、WASM 与文档，
+以 `zio compile/build/image/self-build/fmt/lsp/mcp` 组织入口；其中 `zio mcp` 尚未
+实现。最小应用只带实际运行依赖，可裁剪开发工具。独立应用（如 Groiz）不进入必要组成。
+自举继续复用 Rust VM/引导机制，不等于 Rust-free，也不要求 MCU 自编译。
 
 ### 3.5 外部引擎库与 inline
 
@@ -146,6 +156,14 @@ WASM 与 WASI 已有不同运行时及导出入口，权限、资源闭包和实
 通过页面对象解析 `js/…` 点号名称，仍限解释执行。两者不是同一个 JS 宿主，
 也不意味着已实现跨执行面一致性或通用 `inline`；Rust 引擎仍为规划。
 
+另一个方向是**入站嵌入**：Rust/JS 宿主直接装配 Zio，复用已有
+`language_context` / `eval_source` 与 WASM `ZioSession`，不经 CLI/MCP 子进程。
+上下文持久/隔离、parse/compile/load/eval/call、结构化值/错误/span、owner/线程、
+句柄释放/回调、预算/取消与显式能力矩阵的统一公共合同仍待 ZIO-030。
+这与上面的出站 FFI 不同。ZIO-031 的 JS/Python 可 import 模块先包装 Zio runtime
+与编译制品；真正转译是独立规划后端，必须声明语义子集、动态 eval/宏/condition
+及拒绝边界，不能把包装模块宣传为不依赖 Zio runtime 的纯 JS/Python。
+
 ## 4 规划性能目标
 
 当前可复现的 AST 测量见[AST evaluator baseline](../benchmarks/README.md)。
@@ -157,15 +175,29 @@ release build 与 machine metadata。
 
 ## 5 跨平台目标
 
-| 目标 | Rust target | 状态 |
-|------|-------------|------|
-| Linux x86_64 | `x86_64-unknown-linux-gnu` | 开发与历史运行验证平台；本轮未运行 |
-| macOS ARM | `aarch64-apple-darwin` | 目标平台，本轮未验证 |
-| macOS x86_64 | `x86_64-apple-darwin` | 目标平台，本轮未验证 |
-| Windows | `x86_64-pc-windows-msvc` | 目标平台，本轮未验证 |
-| 浏览器 WASM | `wasm32-unknown-unknown` | 已有 playground/JS bridge；独立产物与发行验收另列 |
-| WASI | 目标与能力合同由新规格固定 | 规划；不由浏览器 WASM 实跑证明 |
-| ARM Linux | `aarch64-unknown-linux-gnu` | 目标平台，本轮未验证 |
+支持声明绑定 OS + CPU + ABI/toolchain + runtime profile + board（设备适用时）；
+语言运行、完整开发工具与安全隔离分别验收。详细矩阵与 MCU 资源合同见
+[已采纳规格](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)。
+
+| OS/环境 | CPU | ABI/profile/board | 状态 |
+|------|------|------|------|
+| Linux | x86_64 | GNU / native development + runtime | 0.2.2 alpha 已发行 |
+| Linux | aarch64 | GNU / native development + runtime；边缘板另验 | 0.2.2 alpha 已发行，不代表所有 ARM 设备 |
+| Windows | x86_64、ARM64 | MSVC 等具体 ABI 按目标核验 | 规划，不声明已支持 |
+| macOS | x86_64、ARM64 | Apple Darwin / native | 规划，不声明已支持 |
+| ARM Linux/edge | ARM32 | ISA、ABI、SDK 与 board 按需求确定 | 规划，独立于 aarch64 |
+| 浏览器 | wasm32 | wasm-bindgen / page 或 Worker | 已有引擎；profile 能力分别声明 |
+| WASI | wasm32 | WASI ABI/runtime 按产物声明 | 已有实验性导出，不由浏览器验证代替 |
+| ESP32/MCU | Xtensa 或 RISC-V | 精确芯片/SDK/board；std/no_std 可行性未证明 | 规划，不是 ARM；Cortex-M 等另行验收 |
+
+MCU 先在开发机交叉构建 runtime + 预编译逻辑，实板闭环后再测动态解释。
+Flash/RAM/堆栈/执行时间/句柄预算、看门狗、超限安全态和更新校验/恢复必须有证据；
+硬实时 ISR 与驱动留原生层，不宣称硬实时或设备自举。当前 alpha 不等待全部未来目标。
+
+站点[路线图](/roadmap/)提供特性探索；文档执行使用真实 WASM module Worker，
+可编辑、显示输出/错误，停止/超时销毁 Worker 和会话。它无直接页面 DOM、原生文件/
+进程/设备/模型宿主，但现有 `js/eval` 可访问 Worker API（含网络）：只运行可信代码，
+不是安全沙箱。完整 Playground 是另一 DOM-capable 页面；规划功能不自动执行。
 
 ---
 
@@ -183,4 +215,6 @@ release build 与 machine metadata。
 | [glossary.md](glossary.md) | 术语参考 |
 | [superpowers/plans/2026-10-07-language-first-layout.md](superpowers/plans/2026-10-07-language-first-layout.md) | 当前目录切换合同；旧 T/C/I/H/G 与 W 计划保留历史证据 |
 | [语言与工具链规格](superpowers/specs/2026-10-11-zio-language-toolchain-design.md) | 当前语义独立、元循环/自举、镜像与发行目标 |
+| [外部语言引擎适配](superpowers/specs/2026-10-19-zio-foreign-engine-adapter.md) | 通用引擎库、适配器协议、JS profile/TypeScript、Python/Go sidecar 边界 |
+| [发行、产物、嵌入与平台合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md) | 少包/同版本发行、多产物、入站嵌入/出站 FFI/转译、OS/CPU/ABI/profile/board 与 ESP32 边界 |
 | [主计划](superpowers/plans/2026-10-11-zio-language-toolchain.md) | 当前工作包、依赖与验收顺序 |
