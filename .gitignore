@@ -27,3 +27,8 @@ __pycache__/
 apps/site/node_modules/
 apps/site/dist/
 apps/site/.astro/
+
+# macOS metadata (the Projects volume is not APFS-native, so the system
+# writes AppleDouble sidecars next to every file).
+._*
+.DS_Store
