@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
+use zio_core::bootstrap::{ModuleRoots, eval_source, language_context, language_context_with_io};
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::error::EvalError;
+use zio_core::io::CapturingIoHost;
 use zio_core::im::Vector;
 use zio_core::value::Value;
 
@@ -216,9 +217,14 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         Err(error) => return envelope("refused", Value::Nil, "", false, &error.to_string(), 0),
     };
     let started = std::time::Instant::now();
+    // The candidate prints into this host, not onto the real stdout: the
+    // envelope carries the output, and the framed stream stays one
+    // NDJSON frame a worker can parse.
+    let printed = Arc::new(CapturingIoHost::new());
     let outcome = (|| -> Result<Value, EvalError> {
         let depth_limit = run.depth_limit()?;
-        let ctx = candidate_ctx()?;
+        let io: Arc<dyn zio_core::io::IoHost> = printed.clone();
+        let ctx = language_context_with_io(ModuleRoots::empty(), io)?;
         ctx.set_step_ceiling(limit);
         ctx.set_depth_ceiling(depth_limit);
         eval_source(&ctx, &run.source_name, source)?;
@@ -238,10 +244,19 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         }
         Ok(value)
     })();
-    let spent = 0; // re-read from the context below when it survives
-    let _ = spent;
+    const OUTPUT_CAP: usize = 64 * 1024;
+    let text = printed.text();
+    let (output, truncated) = if text.len() > OUTPUT_CAP {
+        let mut cut = OUTPUT_CAP;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        (text[..cut].to_string(), true)
+    } else {
+        (text, false)
+    };
     match outcome {
-        Ok(value) => envelope("completed", value, "", false, "", 0),
+        Ok(value) => envelope("completed", value, &output, truncated, "", 0),
         Err(error) => {
             let message = error.to_string();
             let status = if message.contains("step ceiling") || message.contains("timeout") {
@@ -253,7 +268,7 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
             } else {
                 "failed"
             };
-            envelope(status, Value::Nil, "", false, &message, 0)
+            envelope(status, Value::Nil, &output, truncated, &message, 0)
         }
     }
 }
@@ -286,10 +301,17 @@ fn envelope(
 /// Print one envelope as a single NDJSON line, so a supervisor reading
 /// the child's stdout never has to guess where a record ends.
 fn emit_framed(value: &Value) {
-    let mut text = String::new();
-    let _ = value.pretty_print(&mut text, 0);
-    let line = text.replace('\n', " ");
-    println!("{line}");
+    // A frame consumer parses NDJSON with a strict JSON parser, so the
+    // envelope ships as real JSON — the Zio map printer's `:keyword`
+    // spelling is not a frame. The envelope is strings, integers and nil
+    // by construction; the fallback turns a serialization surprise into
+    // a failed frame rather than a line no consumer can read.
+    match zio_core::builtins::json::to_json(value) {
+        Ok(json) => println!("{json}"),
+        Err(_) => println!(
+            r#"{{"status":"failed","result":null,"output":"","output-truncated":false,"error":"result not representable as JSON","steps":0}}"#
+        ),
+    }
 }
 
 // ── Application launch ──────────────────────────────────────────

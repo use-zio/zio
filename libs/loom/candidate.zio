@@ -7,7 +7,7 @@
 ;; on another), so one loop was fed by two different reply formats.
 ;; Here the contract is defined once:
 ;;
-;;   * `loom--candidate-extract` is the canonical extraction. A reply
+;;   * `candidate-extract` is the canonical extraction. A reply
 ;;     yields a source when the whole text is a JSON object carrying a
 ;;     non-empty string "source", or when its first ```-fenced block is
 ;;     such an object, or when the first fenced block is itself the
@@ -15,11 +15,11 @@
 ;;     JSON embedded in prose without a fence, and empty fenced blocks
 ;;     are not programs, and treating them as one would execute
 ;;     whatever the model happened to say.
-;;   * `loom--candidate-prompt` is the canonical prompt. It asks for
+;;   * `candidate-prompt` is the canonical prompt. It asks for
 ;;     the JSON shape; the fenced-block branch of the extraction is the
 ;;     honest answer to a model that ignores instructions, not a second
 ;;     format the harness promotes.
-;;   * `loom--complete-binding` / `loom--execute-binding` are the
+;;   * `make-complete-binding` / `make-execute-binding` are the
 ;;     reference host bindings. Each factory validates its config and
 ;;     returns the binding closure; the host assembles both from its
 ;;     own grants — which endpoint a model call may reach, which jail a
@@ -35,29 +35,29 @@
 ;;
 ;; Modules in this library stay self-contained: the two small helpers
 ;; below mirror libs/loom/session.zio rather than requiring it.
-;; doc: (loom--key k) — keyword→string normalization used by loom--get.
-(defn loom--key [k] (if (keyword? k) (str (symbol k)) k))
-;; doc: (loom--get m k fallback) — get that tolerates string/keyword key mismatch.
-(defn loom--get [m k fallback]
-  (get m k (get m (if (keyword? k) (loom--key k) (keyword k)) fallback)))
-;; doc: (loom--require ok message) — errors with a "loom: " prefix unless ok is truthy.
-(defn loom--require [ok message] (if ok true (error (str "loom: " message))))
+;; doc: (candidate--key k) — keyword→string normalization used by candidate--get.
+(defn candidate--key [k] (if (keyword? k) (str (symbol k)) k))
+;; doc: (candidate--get m k fallback) — get that tolerates string/keyword key mismatch.
+(defn candidate--get [m k fallback]
+  (get m k (get m (if (keyword? k) (candidate--key k) (keyword k)) fallback)))
+;; doc: (candidate--require ok message) — errors with a "loom: " prefix unless ok is truthy.
+(defn candidate--require [ok message] (if ok true (error (str "loom: " message))))
 
 ;; The default program-shape rules. A host overrides these with its own
 ;; execution model's rules (whole-file program vs a named entrypoint);
 ;; the reply format itself is not host policy, so it is not a parameter.
-;; doc: loom--candidate-instructions — the default rules a host may override
+;; doc: candidate-instructions — the default rules a host may override
 ;; doc: with :program-instructions; the reply format is not overridable.
-(def loom--candidate-instructions
+(def candidate-instructions
   (str "The program must be complete and self-contained, compute its answer "
     "rather than hardcoding the expected output, and must not use eval, load, or require."
   ))
 
-;; doc: (loom--json-source text) — the whole text as a JSON object carrying a
+;; doc: (candidate--json-source text) — the whole text as a JSON object carrying a
 ;; doc: non-empty string "source"; nil on parse failure, any other shape, or
 ;; doc: an empty source. A JSON body is data, and only a string source names
 ;; doc: a program.
-(defn loom--json-source [text]
+(defn candidate--json-source [text]
   (if (not (string? text)) nil
     (let* [trimmed (str-trim text)]
       (if (= trimmed "") nil
@@ -67,14 +67,14 @@
               (if (and (string? source) (not (= source ""))) source nil)) nil
           ))))))
 
-;; doc: (loom--fence-span text) — the first ```-fenced span, trimmed; nil
+;; doc: (candidate--fence-span text) — the first ```-fenced span, trimmed; nil
 ;; doc: when there is no fence or the span is empty.
-(defn loom--fence-span [text]
+(defn candidate--fence-span [text]
   (let* [parts (str-split "```" text)]
     (if (< (count parts) 2) nil
       (let* [span (str-trim (get parts 1 ""))] (if (= span "") nil span)))))
 
-;; doc: (loom--strip-tag span) — the program-path view of a fenced span: a
+;; doc: (candidate--strip-tag span) — the program-path view of a fenced span: a
 ;; doc: first line that looks like a language tag (short, no "(") is
 ;; doc: dropped; a whole span that looks like a tag alone is no program at
 ;; doc: all — a Zio program is an s-expression and always carries "(".
@@ -82,7 +82,7 @@
 ;; doc: and executed an empty string for it. Applied AFTER the JSON
 ;; doc: attempt, never before: a multi-line fenced JSON object starts with
 ;; doc: "{" and the tag rule would eat it.
-(defn loom--strip-tag [span]
+(defn candidate--strip-tag [span]
   (let* [lines (str-split "\n" span)]
     (if
       (and (not (str-contains? (get lines 0 "") "("))
@@ -96,31 +96,31 @@
           )] (if (= body "") nil body)) span
     )))
 
-;; doc: (loom--candidate-extract text) — the canonical reply→source
+;; doc: (candidate-extract text) — the canonical reply→source
 ;; doc: extraction, in order: the whole text as a JSON object carrying a
 ;; doc: source; the first fenced span as such an object; the tag-stripped
 ;; doc: span as such an object (a tagged fenced JSON — the tag made the
 ;; doc: raw-span attempt fail); the tag-stripped span as the program.
 ;; doc: nil when none matches. Deterministic: same text, same source,
 ;; doc: on every host.
-(defn loom--candidate-extract [text]
+(defn candidate-extract [text]
   (if (not (string? text)) nil
-    (or (loom--json-source text)
-      (let* [span (loom--fence-span text)]
+    (or (candidate--json-source text)
+      (let* [span (candidate--fence-span text)]
         (if (nil? span) nil
-          (or (loom--json-source span)
-            (let* [block (loom--strip-tag span)]
-              (if (nil? block) nil (or (loom--json-source block) block)))))))))
+          (or (candidate--json-source span)
+            (let* [block (candidate--strip-tag span)]
+              (if (nil? block) nil (or (candidate--json-source block) block)))))))))
 
-;; doc: (loom--candidate-prompt task feedback instructions) — the canonical
+;; doc: (candidate-prompt task feedback instructions) — the canonical
 ;; doc: prompt. `instructions` carries the host's program-shape rules (nil
-;; doc: selects loom--candidate-instructions); `feedback` nil means a first
+;; doc: selects candidate-instructions); `feedback` nil means a first
 ;; doc: attempt, a feedback map means a revision whose execution report is
 ;; doc: carried whole, not paraphrased — a revision shown a paraphrase of
 ;; doc: why it failed is a revision guessing.
-(defn loom--candidate-prompt [task feedback instructions]
+(defn candidate-prompt [task feedback instructions]
   (let*
-    [rules (if (nil? instructions) loom--candidate-instructions instructions)
+    [rules (if (nil? instructions) candidate-instructions instructions)
       format-ask
       (str "Answer with JSON of exactly this shape and nothing else: "
         "{\"source\": \"<the program>\"}."
@@ -132,21 +132,21 @@
       (str "Write a Zio program that accomplishes this task.\n" rules
         "\n\nTask: " task "\n\n" format-ask "\n\n"
         "The previous attempt failed to execute.\n" "Execution report: status="
-        (loom--get feedback :status "failed") " error="
-        (loom--get feedback :error "no error detail was reported") "\n"
+        (candidate--get feedback :status "failed") " error="
+        (candidate--get feedback :error "no error detail was reported") "\n"
         "Fix that specific failure."
       ))))
 
-;; doc: (loom--body-head response) — the first 200 bytes of a response body:
+;; doc: (candidate--body-head response) — the first 200 bytes of a response body:
 ;; doc: bounded evidence for an error message, not a log dump. Requires the
 ;; doc: loom host bindings.
-(defn loom--body-head [response]
+(defn candidate--body-head [response]
   (let*
-    [bytes (host/bytes-utf8 (loom--get response :body (host/bytes []))) size
+    [bytes (host/bytes-utf8 (candidate--get response :body (host/bytes []))) size
       (host/byte-length bytes)]
     (host/bytes-utf8 (host/byte-slice bytes 0 (if (> size 200) 200 size)))))
 
-;; doc: (loom--complete-binding config) — the reference harness-complete
+;; doc: (make-complete-binding config) — the reference harness-complete
 ;; doc: binding: (fn [task feedback]) → {:source ... :text ...} when the
 ;; doc: reply named a program, {:text ...} otherwise (a reply with no
 ;; doc: source is not a program). config {:base-url :model :api-key-env
@@ -157,39 +157,39 @@
 ;; doc: failure raises — the run ends with the real error rather than
 ;; doc: spending turns against a provider that cannot answer. Requires
 ;; doc: the loom host bindings.
-(defn loom--complete-binding [config]
-  (loom--require (not (= "" (loom--get config :base-url "")))
+(defn make-complete-binding [config]
+  (candidate--require (not (= "" (candidate--get config :base-url "")))
     "complete binding needs :base-url"
   )
-  (loom--require (not (= "" (loom--get config :model "")))
+  (candidate--require (not (= "" (candidate--get config :model "")))
     "complete binding needs :model"
   )
-  (loom--require (string? (loom--get config :api-key-env nil))
+  (candidate--require (string? (candidate--get config :api-key-env nil))
     "complete binding needs :api-key-env"
   )
-  (let* [base-url (loom--get config :base-url "") model
-      (loom--get config :model "") completions
-      (loom--get config :completions "")
+  (let* [base-url (candidate--get config :base-url "") model
+      (candidate--get config :model "") completions
+      (candidate--get config :completions "")
       ;; A config that names :completions uses it verbatim (a provider
       ;; whose path is not the standard /chat/completions); otherwise
       ;; the standard path is appended to the base URL.
       endpoint
       (if (= completions "") (str base-url "/chat/completions") completions)
-      api-key-env (loom--get config :api-key-env "") temperature
-      (loom--get config :temperature nil) max-tokens
-      (loom--get config :max-tokens 2048) instructions
-      (loom--get config :program-instructions nil)]
+      api-key-env (candidate--get config :api-key-env "") temperature
+      (candidate--get config :temperature nil) max-tokens
+      (candidate--get config :max-tokens 2048) instructions
+      (candidate--get config :program-instructions nil)]
     (fn [task feedback]
       (let*
         [key (host/getenv api-key-env) _authority
-          (loom--require (and (string? key) (not (= key "")))
+          (candidate--require (and (string? key) (not (= key "")))
             (str "missing API key: export " api-key-env
               " (the host decides which names the app may read)"
             )) body
           {:model model
             :messages [
               {:role "user"
-                :content (loom--candidate-prompt task feedback instructions)}]
+                :content (candidate-prompt task feedback instructions)}]
             :max_tokens max-tokens
           } body
           (if (nil? temperature) body (assoc body :temperature temperature))
@@ -199,21 +199,21 @@
               :headers {"Authorization" (str "Bearer " key)
                 "Content-Type" "application/json"
               } :body (json-stringify body)}) status (get response :status 0)]
-        (loom--require (= status 200)
-          (str "provider answered " status ": " (loom--body-head response)))
+        (candidate--require (= status 200)
+          (str "provider answered " status ": " (candidate--body-head response)))
         (let*
-          [reply (json-parse (host/bytes-utf8 (loom--get response :body (host/bytes []))))
-            choice (first (loom--get reply :choices [])) content
-            (loom--get (loom--get choice :message {}) :content nil)]
+          [reply (json-parse (host/bytes-utf8 (candidate--get response :body (host/bytes []))))
+            choice (first (candidate--get reply :choices [])) content
+            (candidate--get (candidate--get choice :message {}) :content nil)]
           (if (nil? content) {:text "the provider returned no message content"}
-            (let [source (loom--candidate-extract content)]
+            (let [source (candidate-extract content)]
               (if (nil? source) {:text content} {:source source :text content}))))))))
 
-;; doc: (loom--read-frame proc deadline-ms) — the ready marker is consumed
+;; doc: (candidate--read-frame proc deadline-ms) — the ready marker is consumed
 ;; doc: by process-start; the next frame is the envelope. eof before a
 ;; doc: frame means the child died without one. Requires the loom host
 ;; doc: bindings.
-(defn loom--read-frame [proc deadline-ms]
+(defn candidate--read-frame [proc deadline-ms]
   (loop []
     (let* [reply (host/process-read proc 5000) status (get reply :status "")]
       (if (= status "frame") (get reply :frame)
@@ -222,7 +222,7 @@
             (error "timeout: candidate did not answer inside its deadline")
             (recur)))))))
 
-;; doc: (loom--execute-binding config) — the reference harness-execute-zio
+;; doc: (make-execute-binding config) — the reference harness-execute-zio
 ;; doc: binding: (fn [source]) → {:status "completed"|"failed" :error
 ;; doc: :output}. config {:zio-bin :scratch :jail-scratch :app-share
 ;; doc: :step-limit :timeout-ms}: the candidate is staged under a
@@ -234,24 +234,24 @@
 ;; doc: binds it. Needs Linux namespaces on the host; where isolation is
 ;; doc: missing the execution refuses honestly rather than running with
 ;; doc: fuller authority. Requires the loom host bindings.
-(defn loom--execute-binding [config]
-  (loom--require
-    (and (string? (loom--get config :zio-bin nil))
-      (not (= "" (loom--get config :zio-bin ""))))
+(defn make-execute-binding [config]
+  (candidate--require
+    (and (string? (candidate--get config :zio-bin nil))
+      (not (= "" (candidate--get config :zio-bin ""))))
     "execute binding needs :zio-bin"
   )
-  (loom--require
-    (and (string? (loom--get config :scratch nil))
-      (not (= "" (loom--get config :scratch ""))))
+  (candidate--require
+    (and (string? (candidate--get config :scratch nil))
+      (not (= "" (candidate--get config :scratch ""))))
     "execute binding needs :scratch"
   )
   (let*
-    [zio-bin (loom--get config :zio-bin "") scratch
-      (loom--get config :scratch "") jail-scratch
-      (loom--get config :jail-scratch "/scratch") app-share
-      (loom--get config :app-share "") step-limit
-      (loom--get config :step-limit 1000000) timeout-ms
-      (loom--get config :timeout-ms 60000)]
+    [zio-bin (candidate--get config :zio-bin "") scratch
+      (candidate--get config :scratch "") jail-scratch
+      (candidate--get config :jail-scratch "/scratch") app-share
+      (candidate--get config :app-share "") step-limit
+      (candidate--get config :step-limit 1000000) timeout-ms
+      (candidate--get config :timeout-ms 60000)]
     (fn [source]
       (let*
         [run-dir (str (host/clock-ms)) host-dir (str scratch "/agent/" run-dir)
@@ -274,20 +274,20 @@
                     :timeout-ms timeout-ms :max-frame-bytes 1048576
                     :max-address-space 2147483648 :max-cpu-seconds 300
                     :max-processes 64
-                  }) frame (loom--read-frame proc (+ started timeout-ms))]
+                  }) frame (candidate--read-frame proc (+ started timeout-ms))]
               (host/process-kill proc)
               (if (nil? frame)
                 {:status "failed"
                   :error "candidate exited without a result envelope" :output ""
                 }
-                (let* [status (str (loom--get frame :status "failed"))]
+                (let* [status (str (candidate--get frame :status "failed"))]
                   {:status (if (= status "completed") "completed" "failed")
-                    :error (str (loom--get frame :error ""))
-                    :output (str (loom--get frame :output))})))
+                    :error (str (candidate--get frame :error ""))
+                    :output (str (candidate--get frame :output))})))
             (catch any {:status "failed" :error (str *error*) :output ""}))]
         outcome
       ))))
 
-(export loom--candidate-extract loom--candidate-prompt loom--complete-binding
-  loom--execute-binding loom--candidate-instructions
+(export candidate-extract candidate-prompt make-complete-binding
+  make-execute-binding candidate-instructions
 )

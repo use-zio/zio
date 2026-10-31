@@ -15,10 +15,10 @@ Loom 提供几块可以独立理解的能力：`agent` 根据执行反馈继续�
 不调用模型，也能创建并检查会话预算的初始状态：
 
 ```lisp
-(load "libs/loom/session.zio")
+(require :libs.loom.session :refer [make-budget])
 
 (def ledger
-  (loom--budget-new
+  (make-budget
     {:max-calls 3
      :max-cost-micros 10000
      :per-call-ceiling-micros 2000}))

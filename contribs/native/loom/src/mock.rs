@@ -528,7 +528,7 @@ pub mod test_support {
     pub use super::{embed_recording_text, llm_recording_text, parse_answer_lines};
 }
 
-/// Rust mirror of `libs/loom/proposer.zio` `llm--parse-answer` (对拍): trim
+/// Rust mirror of `libs/loom/proposer.zio` `proposer--parse-answer` (对拍): trim
 /// each line, drop empty / comment / markdown-fence lines, keep order.
 /// The proposer contract test asserts the pure-Zio parser and this
 /// reference agree on the same canned answers.

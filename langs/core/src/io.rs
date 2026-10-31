@@ -94,6 +94,69 @@ impl IoHost for StdIoHost {
     }
 }
 
+/// StdIoHost that records what the program prints instead of forwarding
+/// it to the real stdout. The framed runner's envelope carries the output,
+/// so a worker consuming frames reads a stream whose every line is a
+/// frame — a noisy candidate cannot pollute it, and its output is not
+/// lost either.
+#[derive(Debug, Default, Clone)]
+pub struct CapturingIoHost {
+    output: Arc<Mutex<String>>,
+}
+
+impl CapturingIoHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Everything the program printed so far, in print order.
+    pub fn text(&self) -> String {
+        self.output.lock().clone()
+    }
+}
+
+impl IoHost for CapturingIoHost {
+    fn print(&self, msg: &str) -> Result<(), EvalError> {
+        self.output.lock().push_str(msg);
+        Ok(())
+    }
+
+    fn println(&self, msg: &str) -> Result<(), EvalError> {
+        let mut output = self.output.lock();
+        output.push_str(msg);
+        output.push('\n');
+        Ok(())
+    }
+
+    fn read_line(&self) -> Result<String, EvalError> {
+        StdIoHost.read_line()
+    }
+
+    fn current_dir(&self) -> Result<String, EvalError> {
+        StdIoHost.current_dir()
+    }
+
+    fn read_file(&self, path: &str) -> Result<String, EvalError> {
+        StdIoHost.read_file(path)
+    }
+
+    fn write_file(&self, path: &str, data: &str) -> Result<(), EvalError> {
+        StdIoHost.write_file(path, data)
+    }
+
+    fn file_exists(&self, path: &str) -> Result<bool, EvalError> {
+        StdIoHost.file_exists(path)
+    }
+
+    fn canonicalize_path(&self, path: &str) -> Result<String, EvalError> {
+        StdIoHost.canonicalize_path(path)
+    }
+
+    fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
+        StdIoHost.is_directory(path)
+    }
+}
+
 /// In-memory buffered I/O host for unit tests, REPL testing, and sandboxed
 /// execution. Files live in a virtual in-memory filesystem — no real
 /// filesystem access.

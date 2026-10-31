@@ -241,15 +241,17 @@ installer that rebuilt for the runner's own host would ship the host's
 binary in a cross-compiled archive: an x86_64 macOS archive carrying an
 arm64 binary is a wrong answer that looks like success.
 
-Only the two Linux targets are built, and that is a statement about the
-code, not a scheduling choice: `zio-host`'s restricted-process and
-filesystem mechanisms are Linux implementations (`libc`'s `O_PATH`,
-`close_range`, `getrandom`, `std::os::unix` descriptors), so the crate
-does not compile for macOS or Windows. `restrict`ed execution on those
-platforms would need its own implementation of the same boundary, not a
-stub that reports success without one. The archives are therefore honest
-today: two Linux targets, and an npm CLI that names the archive it did
-not find on any other platform.
+The release matrix also builds macOS (aarch64 and x86_64). `zio-host`
+compiles there since 2026-10-31: the errno, `O_PATH`, `getrandom` and
+`close_range` call sites carry macOS branches (`__error`, canonicalize,
+`getentropy`, a `fcntl` CLOEXEC sweep), and capability roots keep both
+the granted and the canonical spelling of a directory, because macOS
+symlinks `/tmp` into `/private/tmp`. What macOS archives do not have is
+namespace isolation: `restrict`ed process execution refuses with
+`capability-denied` on non-Linux hosts rather than pretending, so a
+macOS run is honest about the boundary it lacks. Windows remains
+unbuilt for the same reason as before — an implementation gap, not a
+stub.
 
 ## The native archive
 

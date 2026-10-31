@@ -6,6 +6,7 @@ use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::macros;
+use crate::observer::{TeachingCall, teach_render, TEACH_MAX_ARGS};
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_special_form};
 use crate::value::Value;
@@ -330,6 +331,46 @@ fn call_with_report(
         };
         observation.report(crate::observer::EventKind::Call, || name, first.span());
     }
+    if observation.teaching_active() {
+        // Compiled callees are reported by the VM at its own call
+        // instruction, which knows the callee's compiled name; the
+        // interpreted side reports everything else here, keyed by the
+        // call-site symbol. Arguments render under the teaching caps
+        // and only after the activity check.
+        let compiled = matches!(&func_val, Value::Function(f) if f.compiled.is_some());
+        if !compiled {
+            let name = match first {
+                Sexp::Symbol(name, _) => name.clone(),
+                other => other.to_string(),
+            };
+            let mut truncated = false;
+            let args: Vec<String> = evaled_args
+                .iter()
+                .take(TEACH_MAX_ARGS)
+                .map(|arg| teach_render(arg, 0, &mut truncated))
+                .collect();
+            let truncated = truncated || evaled_args.len() > TEACH_MAX_ARGS;
+            let (line, col, module) = match first.span() {
+                Some(span) => (
+                    span.line,
+                    span.col,
+                    engine.source_map().source_name(span.source_id),
+                ),
+                None => (0, 0, String::from("<unknown>")),
+            };
+                observation.report_teaching_call(&mut TeachingCall {
+                sequence: 0,
+                name,
+                module,
+                line,
+                col,
+                depth: observation.depth_reached() as usize,
+                tail,
+                args,
+                truncated,
+            });
+        }
+    }
     finish_call(func_val, evaled_args, tail, engine)
 }
 
@@ -406,12 +447,30 @@ fn finish_call(
     // Native calls finish here and retain their source span. Only Zio
     // functions need trampoline re-entry.
     if tail && matches!(function, Value::Function(_)) {
+        let observation = engine.observation();
+        if observation.is_active() {
+            observation.report(
+                crate::observer::EventKind::TailCall,
+                || "function".to_string(),
+                None,
+            );
+        }
         return Ok(TailResult::TailCall(function, args));
     }
     let mut result = apply(function, args, engine)?;
     loop {
         match result {
-            TailResult::Value(_) => return Ok(result),
+            TailResult::Value(_) => {
+                let observation = engine.observation();
+                if observation.is_active() {
+                    let kind = match &result {
+                        TailResult::Value(v) => v.value_type().to_string(),
+                        _ => String::from("value"),
+                    };
+                    observation.report(crate::observer::EventKind::Return, || kind, None);
+                }
+                return Ok(result);
+            }
             TailResult::TailCall(function, args) => result = apply(function, args, engine)?,
             TailResult::Recur(_) => return Err(EvalError::custom("unexpected recur")),
         }

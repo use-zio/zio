@@ -1,0 +1,270 @@
+;; ── zio.ui — the agent UI rendering contract: hiccup data, not HTML ─
+;;
+;; An agent renders to the developer through ONE data shape and N
+;; frontends. The agent (or a tool call it makes) produces hiccup:
+;;
+;;   [:tag {attrs} child …]     tag is a keyword, attrs optional map,
+;;                              children are nodes or plain strings
+;;
+;; The data IS the contract. `hiccup->html` renders it for the web
+;; console; the TUI (the OpenTUI frontend under apps/loom/tui) renders
+;; the same vectors as terminal boxes; Emacs can pretty-print it. No
+;; frontend ever receives markup the agent wrote — strings are always
+;; escaped and tags are whitelisted, so a model can compose layout but
+;; cannot inject script or raw HTML.
+;;
+;; Macros are the ergonomic layer:
+;;   * (defui name [props & children] …body…) defines a component — a
+;;     function whose returned node is validated on every call, so a
+;;     broken component fails loudly instead of rendering markup it
+;;     did not intend. Callers that define components must also refer
+;;     ui-valid? (the expansion calls it in the caller's scope).
+;;   * (ui literal-node) validates a literal hiccup form at expansion.
+;;
+;; The model-facing surface is `tool-spec`: an OpenAI-compatible tool
+;; declaration named render_ui whose arguments carry the hiccup.
+;; `from-reply` extracts it from a model response (a render_ui tool
+;; call first, then message content parsing as JSON {"text" … "ui" …}).
+;;
+;; Modules in this library stay self-contained: the small helpers below
+;; mirror libs/loom/session.zio rather than requiring it.
+(defn ui--key [k] (if (keyword? k) (str (symbol k)) k))
+(defn ui--get [m k fallback]
+  (get m k (get m (if (keyword? k) (ui--key k) (keyword k)) fallback)))
+(defn ui--replace [text pattern value]
+  ;; str-join is variadic (separator first, parts as individual args):
+  ;; the split parts go through apply, never as one collection argument.
+  (apply str-join (into [(str value)] (str-split pattern text))))
+
+;; ── the whitelist ────────────────────────────────────────────────
+;; Layout vocabulary, not a page: a component vocabulary the agent can
+;; compose, the frontend styles. No script, no style, no iframe, no
+;; event handlers — a class is the only attribute a model may set.
+(def ui--allowed-tags
+  ["div" "span" "h1" "h2" "h3" "p" "pre" "code" "ul" "ol" "li"
+   "table" "thead" "tbody" "tr" "td" "th" "strong" "em" "br" "hr"
+   "blockquote"])
+(def ui--allowed-attrs ["class"])
+(def ui--void-tags ["br" "hr"])
+
+(defn ui--escape [s]
+  ;; & first: the entities introduced afterwards are not double-escaped.
+  (ui--replace (ui--replace (ui--replace
+    (ui--replace (ui--replace s "&" "&amp;") "<" "&lt;") ">" "&gt;")
+    "\"" "&quot;") "'" "&#39;"))
+
+;; doc: (ui-node? x) — true when x is a hiccup node: a vector whose first
+;; doc: element is a tag KEYWORD. Canonical hiccup is keyword-tagged;
+;; doc: JSON-shaped hiccup (string tags — a model's tool arguments cannot
+;; doc: carry keywords) is normalized by ui--normalize at the from-reply
+;; doc: boundary, before validation. A vector of nodes (e.g. a map result
+;; doc: over components) is a children collection, not a node.
+(defn ui-node? [x]
+  (and (vector? x) (keyword? (get x 0 nil))))
+
+(defn ui--tag-of [node] (name (get node 0)))
+
+;; doc: (ui--normalize x) — JSON-shaped hiccup to canonical hiccup: a
+;; doc: vector whose head is a tag string gets a keyword head; children
+;; doc: normalize recursively. Data vectors that were never markup become
+;; doc: nodes with unknown tags and are refused by ui-valid? — evidence,
+;; doc: not silent passthrough.
+(defn ui--normalize [x]
+  (cond
+    ((vector? x)
+     (if (= (count x) 0) []
+       (let* [head (get x 0)
+              ;; The head is either the tag (string → keyword) or, when
+              ;; this vector is a collection of nodes, the first node —
+              ;; which needs the same treatment, recursively.
+              norm-head (cond
+                          ((string? head) (keyword head))
+                          ((vector? head) (ui--normalize head))
+                          (else head))]
+         (loop [i 1 out [norm-head]]
+           (if (>= i (count x)) out
+             (recur (+ i 1) (vector-conj out (ui--normalize (get x i nil)))))))))
+    (else x)))
+(defn ui--attrs-of [node]
+  (let [second (get node 1 nil)] (if (map? second) second {})))
+(defn ui--children-start [node]
+  (if (map? (get node 1 nil)) 2 1))
+(defn ui--tag-allowed? [tag]
+  (reduce (fn [found t] (if found true (= t tag))) false ui--allowed-tags))
+(defn ui--attr-entries [attrs]
+  (map (fn [k] [k (get attrs k nil)]) (keys attrs)))
+
+(defn ui--valid-attrs? [attrs]
+  (reduce (fn [ok entry]
+            (if (not ok) false
+              (let* [raw-key (get entry 0)
+                     k (if (keyword? raw-key) (name raw-key) (str raw-key))
+                     v (get entry 1)]
+                (if (reduce (fn [found a] (if found true (= a k))) false ui--allowed-attrs)
+                  (if (or (string? v) (number? v) (= v true)) true false)
+                  false))))
+          true (ui--attr-entries attrs)))
+
+(defn ui--valid-children? [x i]
+  (if (>= i (count x)) true
+    (if (ui-valid? (get x i nil)) (ui--valid-children? x (+ i 1)) false)))
+
+;; doc: (ui-valid? x) — true when x is renderable hiccup: a node, a plain
+;; doc: string/number, nil, or a (possibly nested) collection of those.
+;; doc: Unknown tags, disallowed attributes and non-whitelisted shapes
+;; doc: are invalid — validation is the security boundary, not the renderer.
+(defn ui-valid? [x]
+  (cond
+    ((nil? x) true)
+    ((string? x) true)
+    ((number? x) true)
+    ((ui-node? x)
+     (let* [tag (ui--tag-of x)]
+       (if (not (ui--tag-allowed? tag)) false
+         (if (not (ui--valid-attrs? (ui--attrs-of x))) false
+           (ui--valid-children? x (ui--children-start x))))))
+    ;; A children collection: map over components returns a LIST in zio,
+    ;; a hand-built one is a vector — both are valid where children go.
+    ((list? x) (reduce (fn [ok child] (if ok (ui-valid? child) false)) true x))
+    ((vector? x) (ui--valid-children? x 0))
+    (else false)))
+
+(defn ui--render-attrs [attrs]
+  (if (= (count attrs) 0) ""
+    (apply str-join
+      (into [""]
+        (map (fn [entry]
+               (let* [raw-key (get entry 0)
+                      k (if (keyword? raw-key) (name raw-key) (str raw-key))]
+                 (str " " k "=\"" (ui--escape (str (get entry 1))) "\"")))
+          (ui--attr-entries attrs))))))
+
+(defn ui--render-children [node i acc]
+  (if (>= i (count node)) acc
+    (ui--render-children node (+ i 1) (vector-conj acc (hiccup->html (get node i nil))))))
+
+;; doc: (hiccup->html x) — renders validated hiccup to an HTML string for
+;; doc: the web frontend. Strings and attribute values are escaped; a tag
+;; doc: outside the whitelist is an error, never passthrough markup.
+;; doc: Collections render in order, nil renders empty.
+(defn hiccup->html [x]
+  (cond
+    ((nil? x) "")
+    ((string? x) (ui--escape x))
+    ((number? x) (str x))
+    ((ui-node? x)
+     (let* [tag (ui--tag-of x)]
+       (if (not (ui--tag-allowed? tag))
+         (error (str "ui: tag not allowed: " tag))
+         (let* [open (str "<" tag (ui--render-attrs (ui--attrs-of x)) ">")
+                kids (apply str-join (into [""] (ui--render-children x (ui--children-start x) [])))]
+           (if (reduce (fn [found t] (if found true (= t tag))) false ui--void-tags)
+             (str "<" tag (ui--render-attrs (ui--attrs-of x)) "/>")
+             (str open kids "</" tag ">"))))))
+    ;; Collections (list from map, vector hand-built) render in order.
+    ((list? x)
+     (apply str-join (into [""] (map (fn [child] (hiccup->html child)) x))))
+    ((vector? x)
+     (apply str-join (into [""] (map (fn [child] (hiccup->html child)) x))))
+    (else (error "ui: not renderable hiccup"))))
+
+;; ── macros ───────────────────────────────────────────────────────
+;; doc: (ui literal) — validates a literal hiccup form at expansion time;
+;; doc: an invalid literal fails to compile instead of failing at render.
+(defmacro ui [form]
+  (if (ui-valid? form) form (error "ui: invalid hiccup literal")))
+
+;; doc: (defui name [props & children] body…) — defines a component: a
+;; doc: function whose returned node is validated on every call. The
+;; doc: expansion calls ui-valid? in the caller's scope, so a caller
+;; doc: defining components refers it alongside defui.
+(defmacro defui [name params & body]
+  `(defn ~name ~params
+     (let [node (do ~@body)]
+       (if (ui-valid? node) node
+         (error "ui: component produced invalid hiccup")))))
+
+;; ── reference components ─────────────────────────────────────────
+;; The props maps tolerate string/keyword keys (a model's tool-call
+;; arguments arrive as JSON, i.e. string keys).
+
+(defui panel [props & children]
+  [:div {:class "loom-ui-panel"}
+   [:h3 {:class "loom-ui-panel-title"} (str (ui--get props :title ""))]
+   (into [:div {:class "loom-ui-panel-body"}] children)])
+
+(defui kv [props]
+  [:table {:class "loom-ui-kv"}
+   (map (fn [row]
+          [:tr {}
+           [:td {:class "loom-ui-kv-key"} (str (get row 0 ""))]
+           [:td {:class "loom-ui-kv-val"} (str (get row 1 ""))]])
+     (ui--get props :rows []))])
+
+(defui metric [props]
+  [:div {:class "loom-ui-metric"}
+   [:span {:class "loom-ui-metric-label"} (str (ui--get props :label ""))]
+   [:strong {:class "loom-ui-metric-value"} (str (ui--get props :value ""))]])
+
+(defui code-block [props]
+  [:pre {:class "loom-ui-code"}
+   [:code {} (str (ui--get props :text ""))]])
+
+;; ── the model-facing tool ────────────────────────────────────────
+;; doc: tool-spec — the render_ui tool declaration: pass it in a
+;; doc: session's tools vector so the model can ask for a UI block.
+;; doc: The arguments carry hiccup data; rendering stays frontend-side.
+(def tool-spec
+  {:type "function"
+   :function {:name "render_ui"
+              :description
+              (str "Render an interactive UI block in the developer's frontend. "
+                   "Compose it from hiccup nodes: [:tag {\"class\" \"…\"} child …]. "
+                   "Children are nodes or plain strings; strings are always escaped — "
+                   "there is no raw HTML, no script, no style.")
+              :parameters
+              {:type "object"
+               :properties
+               {:ui {:type "array"
+                     :description
+                     (str "One hiccup node, or a vector of hiccup nodes. "
+                          "A node is [tag, attrs?, children…]; allowed tags: "
+                          "div span h1 h2 h3 p pre code ul ol li table thead tbody "
+                          "tr td th strong em br hr blockquote.")}}
+               :required ["ui"]}}})
+
+;; doc: (from-reply response) — extracts the UI a model asked to render
+;; doc: from a normalized model response. In order: a render_ui tool call
+;; doc: (arguments carry :ui), then message content parsing as a JSON
+;; doc: object with a non-empty valid "ui". Returns {:text :ui} with
+;; doc :ui-error evidence when a tool call carried invalid hiccup; nil
+;; doc: when the reply asked for no UI. Rendering is frontend-side —
+;; doc: this module never executes what a model sent.
+(defn from-reply [response]
+  (if (not (map? response)) nil
+    (let* [message (get response :message {}) calls (get message :tool_calls [])
+           call (reduce
+                  (fn [found c]
+                    (if (and (nil? found) (= (str (get c :name "")) "render_ui")) c found))
+                  nil calls)]
+      (if (not (nil? call))
+        (let* [args (get call :arguments nil) raw (ui--get args :ui nil)
+               ui (ui--normalize raw)]
+          (if (ui-valid? ui)
+            {:text (str (get message :content "")) :ui ui}
+            {:text (str (get message :content "")) :ui nil
+             :ui-error "render_ui carried invalid hiccup"}))
+        (let* [content (get message :content nil)]
+          (if (not (string? content)) nil
+            (let* [parsed (try (json-parse (str-trim content)) (catch any nil))]
+              (if (not (map? parsed)) nil
+                (let* [ui (ui--normalize (get parsed "ui" nil))]
+                  ;; A vector is a UI request; anything else (no key, a
+                  ;; string, a number) is not — a reply is not UI just
+                  ;; because it happens to be JSON.
+                  (if (and (vector? ui) (ui-valid? ui))
+                    {:text (str (get parsed "text" "")) :ui ui}
+                    nil))))))))))
+
+(export ui-node? ui-valid? hiccup->html tool-spec from-reply
+        panel kv metric code-block defui ui)

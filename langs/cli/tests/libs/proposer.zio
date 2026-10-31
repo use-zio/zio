@@ -6,40 +6,40 @@
   (if ok (println "PASS" name) (println "FAIL" name)))
 
 ;; template fill: keyword holes replaced, other data untouched
-(def filled (llm--fill '(request (k :k) (samples :samples))
+(def filled (proposer--fill '(request (k :k) (samples :samples))
                        {:k "3" :samples "[[1 3]]"}))
 (check "fill-holes" (= (str filled) "(request (k \"3\") (samples \"[[1 3]]\"))"))
-(check "fill-leaves-unknown-data" (= (str (llm--fill '(a :missing b) {})) "(a :missing b)"))
+(check "fill-leaves-unknown-data" (= (str (proposer--fill '(a :missing b) {})) "(a :missing b)"))
 
 ;; parse: drops empty / comment / fence lines, trims, keeps order
 (check "parse-drops-noise"
-       (= (llm--parse-answer "```lisp\n(+ x 1)\n;; note\n\n  (* x 2)  \n```")
+       (= (proposer--parse-answer "```lisp\n(+ x 1)\n;; note\n\n  (* x 2)  \n```")
           ["(+ x 1)" "(* x 2)"]))
-(check "parse-nil-is-empty" (= (llm--parse-answer nil) []))
+(check "parse-nil-is-empty" (= (proposer--parse-answer nil) []))
 
 ;; extract: dedup first occurrence, cap at k, order preserved
 (check "extract-caps-and-dedups"
-       (= (llm--extract "(+ x 1)\n(+ x 1)\n(* x 2)\n(- x 1)\n(+ 0 x)" 3)
+       (= (proposer--extract "(+ x 1)\n(+ x 1)\n(* x 2)\n(- x 1)\n(+ 0 x)" 3)
           ["(+ x 1)" "(* x 2)" "(- x 1)"]))
 
 ;; prompt rendering: task fields, history and structure land in the prompt
 (def task {:samples '[[1 3] [2 5]] :ops '[+ *] :constants '[0 1] :max-depth 2})
-(def prompt (llm--render-prompt task
+(def prompt (proposer--render-prompt task
                                 (list {:generation 0 :candidates '["(+ x 1)"] :scores '[1002]})
                                 2))
 (check "prompt-has-task" (str-contains? prompt "samples \"[[1 3] [2 5]]\""))
 (check "prompt-has-ops" (str-contains? prompt "allowed-ops"))
 (check "prompt-has-history" (str-contains? prompt "generation 0"))
 (check "prompt-empty-history-ok"
-       (str-contains? (llm--render-prompt task (list) 2) "previous-generations"))
+       (str-contains? (proposer--render-prompt task (list) 2) "previous-generations"))
 
 ;; correction prompt: deterministic, mentions the format
 (check "correction-mentions-format"
-       (str-contains? (llm--correction "P" "junk") "one S-expression per line"))
+       (str-contains? (proposer--correction "P" "junk") "one S-expression per line"))
 (check "correction-on-nil-answer"
-       (str-contains? (llm--correction "P" nil) "call failed"))
+       (str-contains? (proposer--correction "P" nil) "call failed"))
 
 ;; constructor produces a callable proposer
-(check "constructor-is-fn" (fn? (make-llm-proposer {:k 2})))
+(check "constructor-is-fn" (fn? (make-proposer {:k 2})))
 
 (println "proposer contract done")

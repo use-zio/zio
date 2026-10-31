@@ -20,15 +20,94 @@
         "<h1>loom</h1><p>web root not granted; pass --app-web-root in the launcher</p>"
       ))))
 
+;; The query string arrives pre-split from the host ("a=b&c=d"). Only
+;; what a poller needs is parsed; anything malformed reads as absent.
+(defn loom-app--query-map [query]
+  (if (or (nil? query) (= query "")) {}
+    (reduce (fn [acc pair]
+              (let [kv (str-split "=" pair)]
+                (if (= (count kv) 2) (put acc (get kv 0) (get kv 1)) acc)))
+            {} (str-split "&" query))))
+
+;; Percent-decode what a traced file path can carry when a client
+;; percent-encodes it for transport. Only the escapes a real path uses
+;; are decoded; anything else stays literal — a path needing more
+;; decoding is a path nobody traced.
+(defn loom-app--url-decode [s]
+  (if (or (nil? s) (= s "")) ""
+    (let* [a (apply str-join (into ["/"] (str-split "%2F" s)))
+           b (apply str-join (into [":"] (str-split "%3A" a)))
+           c (apply str-join (into [" "] (str-split "%20" b)))]
+      c)))
+
 ;; Every route returns {:status :body} or {:status :html}; the loop
-;; replies exactly once.
+;; replies exactly once. A route may add :cors true — the landing page
+;; on groiz.lszio.space is the one cross-origin reader, and it reads
+;; (never triggers): health liveness and the teaching trace. Model
+;; authority (chat, run) stays same-origin.
 (defn loom-app--respond [request]
   (let* [method (get request :method "GET") path (get request :path "/")]
     (cond
       ((and (= method "GET") (or (= path "/") (= path "/index.html")))
         {:status 200 :html (loom-app--index (get request :web-root ""))})
       ((and (= method "GET") (= path "/api/health"))
-        {:status 200 :body {:status "ok"}})
+        (let* [snap (try (host/trace-since) (catch any nil))]
+          {:status 200 :cors true
+            :body (if (nil? snap) {:status "ok" :teach false}
+                    {:status "ok" :teach true
+                      :trace-cursor (get snap :cursor 0)})}))
+      ((and (= method "GET") (= path "/api/trace"))
+        (let* [query (loom-app--query-map (get request :query ""))
+            after-str (get query "after" "")
+            ;; Omitted `after` reads the whole ring; an explicit N reads
+            ;; events after N — the same cursor contract as grove's
+            ;; /api/events, which is what a poller needs.
+            after (if (= after-str "") nil (try (json-parse after-str) (catch any nil)))
+            args (if (nil? after) {} {:after after}) snap
+            (try (host/trace-since args)
+              (catch any {:events [] :cursor 0 :dropped 0
+                          :error (str "trace unavailable: " *error*)}))]
+          {:status 200 :cors true :body snap}))
+      ((and (= method "GET") (= path "/api/source"))
+        ;; The panel fetches the file a trace event names so the
+        ;; highlight is the code that actually ran. The launcher's read
+        ;; roots are the boundary — host/read-bytes refuses anything
+        ;; outside them — so this route can only ever serve what the
+        ;; launcher already let the app read. `..` is refused outright.
+        (let* [query (loom-app--query-map (get request :query ""))
+            name (loom-app--url-decode (get query "path" ""))
+            suspicious (or (= name "")
+              (str-contains? name "..")
+              (not (str-ends-with? name ".zio")))
+            text (if suspicious nil
+              (try (host/bytes-utf8 (host/read-bytes name)) (catch any nil)))]
+          (if (nil? text)
+            {:status 404 :body {"error" "source unavailable (not under a launcher read root)"}}
+            {:status 200 :body {"path" name "source" text}})))
+      ((and (= method "POST") (= path "/api/run"))
+        (let*
+          [payload
+            (try
+              (json-parse
+                (host/bytes-utf8 (get request :body (host/bytes "{}"))))
+              (catch any {})) text
+            (str (get-key payload "message" (get-key payload :message "")))
+            asked (get-key payload "max_turns" (get-key payload :max-turns 2))
+            asked (if (integer? asked) asked 2)
+            turns (if (< asked 1) 1 (if (> asked 3) 3 asked))
+            result
+            (if (= text "") {:status "failed" :error "empty task"}
+              (try
+                (loom-app--oneshot
+                  (loom-app--provider (get request :provider-config ""))
+                  text turns {:root (get request :root "")})
+                (catch any {:status "failed" :error (str *error*)})))]
+          {:status 200
+            :body {"status" (str (get result :status "unknown"))
+                   "turns" (get result :turns 0)
+                   "error" (get result :error nil)
+                   "output" (if (nil? (get result :execution nil)) nil
+                              (get-key (get result :execution {}) :output nil))}}))
       ((and (= method "POST") (= path "/api/chat"))
         (let*
           [payload
@@ -36,25 +115,41 @@
               (json-parse
                 (host/bytes-utf8 (get request :body (host/bytes "{}"))))
               (catch any {})) text
-            (str (loom--get payload "message" (loom--get payload :message "")))
+            (str (get-key payload "message" (get-key payload :message "")))
             turn
             (if (= text "") {:reply "(empty message)" :cost nil}
-              (loom-app--turn text))]
-          {:status 200
-            :body {"reply" (get turn :reply) "cost_micros" (get turn :cost nil)}}))
+              (loom-app--turn text))
+            body
+            {"reply" (get turn :reply) "cost_micros" (get turn :cost nil)}
+            body
+            (if (nil? (get turn :ui nil)) body (put body "ui" (get turn :ui)))
+            body
+            (if (nil? (get turn :ui-error nil)) body
+              (put body "ui_error" (get turn :ui-error)))]
+          {:status 200 :body body}))
       ((= method "GET") {:status 404 :body {"error" "not-found"}})
       (else {:status 405 :body {"error" "method-not-allowed"}}))))
 
 (defn loom-app--send [listener id response]
-  (if (nil? (get response :html nil))
-    (host/http-reply listener id
-      {:status (get response :status 500)
-        :headers {"content-type" "application/json"}
-        :body (json-stringify (get response :body {"error" "no body"}))})
-    (host/http-reply listener id
-      {:status (get response :status 500)
-        :headers {"content-type" "text/html; charset=utf-8"}
-        :body (get response :html)})))
+  (let* [cors (if (get response :cors nil)
+                "https://groiz.lszio.space" nil)
+        json-headers
+        (if (nil? cors) {"content-type" "application/json"}
+          {"content-type" "application/json"
+            "access-control-allow-origin" cors})
+        html-headers
+        (if (nil? cors) {"content-type" "text/html; charset=utf-8"}
+          {"content-type" "text/html; charset=utf-8"
+            "access-control-allow-origin" cors})]
+    (if (nil? (get response :html nil))
+      (host/http-reply listener id
+        {:status (get response :status 500)
+          :headers json-headers
+          :body (json-stringify (get response :body {"error" "no body"}))})
+      (host/http-reply listener id
+        {:status (get response :status 500)
+          :headers html-headers
+          :body (get response :html)}))))
 
 (defn loom-app--serve [parsed]
   (let*
@@ -72,8 +167,10 @@
     (if (loom-app--loopback? bind) nil
       (println
         "loom serve: non-loopback bind — granted by launcher env LOOM_PUBLIC_BIND"))
+    ;; The web session carries loom's render_ui tool: the model can ask
+    ;; for a UI block and the console renders the hiccup it returns.
     (loom-app--start-session (loom-app--provider (get opts :provider-config ""))
-      opts
+      (assoc opts :tools [tool-spec])
     )
     (let [listener (host/http-listen {:address bind :timeout-ms 30000})]
       (println (str "loom serve on " bind " — " (loom-app--budget-report)))
@@ -85,6 +182,9 @@
                 (try
                   (loom-app--respond
                     {:method (get raw :method "GET") :path (get raw :path "/")
-                      :body (get raw :body nil) :web-root web-root
+                      :query (get raw :query "") :body (get raw :body nil)
+                      :web-root web-root
+                      :root (get config :root "")
+                      :provider-config (get opts :provider-config "")
                     }) (catch any {:status 500 :body {"error" (str *error*)}}))]
               (loom-app--send listener id response) (recur))))))))

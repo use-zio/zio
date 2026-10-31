@@ -20,11 +20,12 @@
 ;; the ledger's own 0-cost rule, not this app's.
 (require :libs.rill.cli :refer [rill-parse rill-help rill-dispatch])
 (require :libs.loom.session :refer
-  [loom--session loom--session-call loom--budget-new loom--budget-spent
-    loom--budget-unobserved loom--get
+  [make-session session-call make-budget budget-spent
+    budget-unobserved get-key
   ])
 (require :libs.loom.candidate :refer
-  [loom--complete-binding loom--execute-binding])
+  [make-complete-binding make-execute-binding])
+(require :libs.loom.ui :refer [tool-spec from-reply])
 
 ;; ---------- shared helpers (chat/oneshot/serve all use these) ----------
 (defn loom-app--need [ok message]
@@ -40,18 +41,18 @@
   )
   (let*
     [config (json-parse (host/bytes-utf8 (host/read-bytes path))) base
-      (str (loom--get config :baseURL "")) model
-      (str (loom--get config :model ""))]
+      (str (get-key config :baseURL "")) model
+      (str (get-key config :model ""))]
     (loom-app--need (not (= base "")) "provider config needs baseURL")
     (loom-app--need (not (= model "")) "provider config needs model") {
       :base-url base :model model
-      :completions (str (loom--get config :completions ""))
-      :api-key-env (str (loom--get config :apiKeyEnv "LOOM_LLM_API_KEY"))
+      :completions (str (get-key config :completions ""))
+      :api-key-env (str (get-key config :apiKeyEnv "LOOM_LLM_API_KEY"))
       ;; The session's http layer reads the secret reference under this
       ;; name; the candidate binding reads it under :api-key-env.
-      :secret-env (str (loom--get config :apiKeyEnv "LOOM_LLM_API_KEY"))
-      :temperature (loom--get config :temperature nil)
-      :max-tokens (loom--get config :maxTokens 2048)}))
+      :secret-env (str (get-key config :apiKeyEnv "LOOM_LLM_API_KEY"))
+      :temperature (get-key config :temperature nil)
+      :max-tokens (get-key config :maxTokens 2048)}))
 
 ;; ---------- in-process budget ledger ----------
 (def loom-app--ledger nil)
@@ -63,7 +64,7 @@
 
 (defn loom-app--install-budget [opts]
   (set! loom-app--ledger
-    (loom--budget-new
+    (make-budget
       {:max-calls (get opts :max-calls 200)
         :max-cost-micros (get opts :max-cost-micros 20000000)
         :per-call-ceiling-micros (get opts :per-call-ceiling-micros 2000000)}))
@@ -71,8 +72,8 @@
 )
 
 (defn loom-app--budget-report []
-  (str "spent " (get (loom--budget-spent loom-app--budget-tx) :result 0)
-    " micros (" (get (loom--budget-unobserved loom-app--budget-tx) :result 0)
+  (str "spent " (get (budget-spent loom-app--budget-tx) :result 0)
+    " micros (" (get (budget-unobserved loom-app--budget-tx) :result 0)
     " unobserved)"
   ))
 

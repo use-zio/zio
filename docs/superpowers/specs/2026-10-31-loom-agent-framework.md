@@ -105,7 +105,7 @@ codex 登录过期(401)。三者都不是 loom 侧问题,后端恢复后一条
 
 ## 5. provider 即插件;成熟库的边界
 
-- 内置 Zio OpenAI 兼容适配(`loom--http-json` / `loom--model-respond`,约 40 行)
+- 内置 Zio OpenAI 兼容适配(`session/http-json` 路径下的 `session--http-json` / `model-respond`,约 40 行)
   保留为零依赖默认与合同参照实现,loom 不重复实现各 provider 细节。
 - 其它 provider 走 T2 sidecar,用各语言成熟适配(litellm、Vercel AI SDK、
   async-openai 等)。
@@ -130,7 +130,9 @@ Loom 作为 agent 框架需要自己的门面,三层前端共用 `libs/loom`:
   时才允许非回环绑定,裁决仍在启动器)。启动器 `apps/loom/loom` 是
   权限唯一裁决点,合同同 groiz 启动器。
 - **Web**(`apps/loom/web/` + `serve`):`GET /` 会话控制台、
-  `POST /api/chat` 走同一预算会话、`GET /api/health` 探活。候选 diff
+  `POST /api/chat` 走同一预算会话(会话携带 `ui/tool-spec`,回复可携带
+  hiccup 数据块,见 [agent 渲染合同](2026-10-31-agent-ui-rendering.md))、
+  `GET /api/health` 探活。候选 diff
   视图与 transcript 渲染是后续项(候选代码展示归 zio)。
 - **Emacs**(`apps/loom/emacs/loom.el`):`loom-chat`(comint)、
   `loom-run`、`loom-serve`。
@@ -172,7 +174,13 @@ groiz 里的 Rust 分两类,处置不同:
    装配,grove-app 的 agent host 携带 Rust 镜像,两侧案例表逐条对拍。证据:
    `langs/cli/tests/libs/candidate.zio` 合同(26 项)+ grove-app 镜像单元
    测试与脚本化 ModelHost 合同。真实启动器路径(Linux jail)实跑仍待验收。
-2. L1 行为表,`agent-run` 参数化。
+2. **L1 行为表 — 已实现(2026-10-31)**:`agent-run [task behavior]`,
+   行为表数据 `{:complete :execute :extract :revise :candidate? :price
+   :max-turns}`,必填缺失拒绝;`set!` 全局注入从 apps/loom 与 groiz
+   装配层移除,装配层直接构造行为表。命名同步收敛:导出裸名、私有前缀
+   = 模块名(candidate--/session--/external--/proposer--/acp--)。证据:
+   `langs/cli/tests/libs/agent.zio` 合同(重试/天花板/必填拒绝/:price
+   钩子/自定义 candidate?)。
 3. L2/L3:`defplugin` + 安装事务 + retractor 合同测试。
 4. **T2 sidecar 与外部 agent 适配器(已实现,2026-10-31)**:`host/sidecar-start`
    底座(启动器逐个授予、无 jail、rlimits/帧合同保留)+ `libs/loom/external.zio`

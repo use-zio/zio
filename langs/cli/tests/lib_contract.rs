@@ -108,6 +108,64 @@ fn agent_library_contract() {
             "source-of-present",
             "feedback-keeps-error",
             "feedback-defaults",
+            // The behavior table is the loop's only input: required
+            // decision points are refused, the hooks observe every
+            // turn, and a custom :candidate? decides what ends the loop.
+            "behavior-requires-complete",
+            "behavior-requires-execute",
+            "price-per-turn",
+            "price-run-exhausted",
+            "custom-candidate-stops-early",
+            "custom-candidate-turns",
+            "custom-candidate-calls",
+        ],
+    );
+}
+
+#[test]
+fn ui_library_contract() {
+    let out = run_contract("ui.zio");
+    assert_markers(
+        &out,
+        "ui.zio",
+        &[
+            // Node shape accepts keyword tags; JSON-shaped hiccup
+            // (string tags) is normalized at the from-reply boundary,
+            // where data vectors are refused as evidence.
+            "node-keyword-tag",
+            "node-string-tag",
+            "node-collection-not-node",
+            "normalize-string-tag",
+            "normalize-data-pair-refused",
+            // The renderer escapes everything and whitelists tags.
+            "escape-string",
+            "render-nested",
+            "render-string-tag-raw-refused",
+            "render-void",
+            "render-collection",
+            // The whitelist is the security boundary.
+            "script-tag-refused",
+            "valid-rejects-unknown-tag",
+            "valid-rejects-style-attr",
+            "valid-rejects-onclick-attr",
+            // defui components validate their output on every call.
+            "defui-good",
+            "defui-validates-output",
+            // Reference components render and tolerate string props.
+            "panel-valid",
+            "panel-string-props",
+            "metric-renders-value",
+            "code-block-escapes",
+            // The render_ui extraction: tool call first, JSON content
+            // second, invalid hiccup is evidence, plain replies extract
+            // nothing.
+            "tool-spec-name",
+            "from-tool-ui",
+            "from-json-text",
+            "from-json-ui",
+            "from-bad-ui-nil",
+            "from-bad-reports-error",
+            "from-plain-reply",
         ],
     );
 }

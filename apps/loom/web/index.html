@@ -11,7 +11,7 @@
          height: 100vh; }
   header { padding: 10px 16px; border-bottom: 1px solid #26262e; color: #8f8fa3; }
   header b { color: #e8e8f0; }
-  #log { flex: 1; overflow-y: auto; padding: 16px; }
+  #log { flex: 1; overflow-y: auto; padding: 16px; min-height: 120px; }
   .msg { margin: 0 0 12px; white-space: pre-wrap; }
   .msg .who { color: #8f8fa3; margin-right: 8px; }
   .msg.you .who { color: #7aa2f7; }
@@ -23,12 +23,94 @@
   button { background: #2b3a5e; color: #dbe4ff; border: 0; padding: 9px 18px;
            border-radius: 6px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
+  /* ── hiccup UI blocks: the agent composes layout, the console styles it.
+         The tag whitelist lives in libs/loom/ui.zio AND here — a block is
+         rendered only through these elements, text is always textContent. */
+  .ui-block { border: 1px solid #26262e; border-radius: 8px; padding: 10px 14px;
+              margin: 0 0 12px; background: #14141a; }
+  .ui-block h1, .ui-block h2, .ui-block h3 { margin: 0 0 8px; font-size: 14px; color: #e8e8f0; }
+  .ui-block p, .ui-block pre, .ui-block ul, .ui-block ol, .ui-block blockquote { margin: 0 0 8px; }
+  .ui-block pre, .ui-block code { background: #0d0d12; border-radius: 4px; }
+  .ui-block pre { padding: 8px 10px; overflow-x: auto; }
+  .ui-block table { border-collapse: collapse; margin: 0 0 8px; }
+  .ui-block td, .ui-block th { padding: 3px 10px 3px 0; color: #c4c4d0; }
+  .loom-ui-panel-title { color: #7ee2d0; }
+  .loom-ui-metric-label { color: #8f8fa3; margin-right: 8px; }
+  .loom-ui-metric-value { color: #7ee2d0; }
+
+  /* ── the function-execution panel: the teaching port's consumer.
+         Events come from GET /api/trace (the teaching ring); the source
+         highlight is the file the event names, fetched once per module. */
+  #trace { height: 42vh; border-top: 1px solid #26262e; display: flex;
+           flex-direction: column; min-height: 220px; }
+  #trace-bar { display: flex; gap: 10px; align-items: center; padding: 8px 14px;
+               border-bottom: 1px solid #1e1e26; color: #8f8fa3; font-size: 13px; }
+  #trace-bar input { padding: 5px 9px; font-size: 13px; max-width: 300px; }
+  #trace-bar button { padding: 5px 12px; font-size: 13px; }
+  #trace-bar .stat { color: #565664; }
+  #trace-main { flex: 1; display: flex; min-height: 0; }
+  #trace-src { flex: 1.2; overflow: auto; border-right: 1px solid #1e1e26;
+               background: #0d0d12; font-size: 12.5px; line-height: 1.45; }
+  #trace-src .ln { display: block; padding: 0 10px 0 0; white-space: pre; }
+  #trace-src .no { display: inline-block; width: 3.2ch; text-align: right;
+                   margin-right: 12px; color: #3c3c4a; user-select: none; }
+  #trace-src .cur { background: #2b3a5e; color: #eef2ff; border-radius: 2px; }
+  #trace-src .cur .no { color: #9fb4f5; }
+  #trace-right { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #phases { display: flex; gap: 2px; padding: 8px 12px 4px; align-items: center;
+            height: 26px; overflow: hidden; }
+  #phases .ph { font-size: 11px; padding: 2px 8px; border-radius: 9px;
+                background: #1c1c24; color: #6f6f80; white-space: nowrap; }
+  #timeline { height: 16px; margin: 0 12px 6px; display: flex; align-items: flex-end;
+              gap: 1px; overflow: hidden; cursor: crosshair; }
+  #timeline .tick { width: 3px; min-height: 3px; border-radius: 1px; opacity: .85; }
+  #timeline .tick:hover { opacity: 1; outline: 1px solid #e8e8f0; }
+  #stack { flex: 1; overflow-y: auto; padding: 4px 12px 10px; font-size: 12.5px; }
+  #stack .ev { padding: 1px 6px; border-radius: 3px; white-space: nowrap;
+               overflow: hidden; text-overflow: ellipsis; }
+  #stack .ev .nm { font-weight: 600; }
+  #stack .ev .ar { color: #8f8fa3; }
+  #stack .ev .tr { color: #e0af68; font-size: 11px; }
+  #stack .ev.cur { background: #221d33; outline: 1px solid #4a4a5a; }
+  #stack .ev.ret { color: #565664; }
+  #trace-note { padding: 4px 12px 8px; color: #565664; font-size: 11.5px; }
+  .ph-ask { background: #1d2b4f !important; color: #9fb4f5 !important; }
+  .ph-extract { background: #12333a !important; color: #7ee2d0 !important; }
+  .ph-exec { background: #3a2a12 !important; color: #e0af68 !important; }
+  .ph-check { background: #2b1d3f !important; color: #c4a7f5 !important; }
+  .ph-revise { background: #3a1d2c !important; color: #f5a7c4 !important; }
+  .tick-ask { background: #5b7bd5; } .tick-extract { background: #4ec9b0; }
+  .tick-exec { background: #e0af68; } .tick-check { background: #b48ef5; }
+  .tick-revise { background: #f5a7c4; } .tick-other { background: #3c3c4a; }
 </style>
 </head>
 <body>
 <header><b>loom</b> — agent framework console · <span id="state">connecting…</span></header>
 <div id="log"></div>
 <form id="f"><input id="i" autocomplete="off" placeholder="message…"><button id="send">send</button></form>
+
+<div id="trace">
+  <div id="trace-bar">
+    <b style="color:#e8e8f0">函数执行实况</b>
+    <input id="task" placeholder="task for the agent loop…">
+    <button id="run">run</button>
+    <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+      <input type="checkbox" id="poll" checked style="width:auto"> 轮询
+    </label>
+    <span class="stat" id="trace-stat"></span>
+  </div>
+  <div id="trace-main">
+    <div id="trace-src"></div>
+    <div id="trace-right">
+      <div id="phases"></div>
+      <div id="timeline"></div>
+      <div id="stack"></div>
+      <div id="trace-note">trace = libs/loom/agent.zio 的实时调用环(教学端口,白名单=agent.zio;实参按上限截断)。
+        run 是同步的:事件在该次 run 返回后一次性出现。</div>
+    </div>
+  </div>
+</div>
+
 <script>
 const log = document.getElementById('log'), input = document.getElementById('i'),
       send = document.getElementById('send'), state = document.getElementById('state');
@@ -46,12 +128,266 @@ function add(cls, who, text, cost) {
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
 }
+// ── hiccup renderer: the same data shape libs/loom/ui.zio validates.
+//    Whitelisted tags only, one attribute (class), text via textContent —
+//    a model can compose layout but cannot inject script or markup.
+const UI_TAGS = new Set(['div','span','h1','h2','h3','p','pre','code','ul','ol','li',
+  'table','thead','tbody','tr','td','th','strong','em','br','hr','blockquote']);
+function renderHiccup(node) {
+  if (node === null || node === undefined) return document.createDocumentFragment();
+  if (typeof node === 'string' || typeof node === 'number') {
+    return document.createTextNode(String(node));
+  }
+  if (Array.isArray(node)) {
+    if (node.length === 0) return document.createDocumentFragment();
+    const head = node[0];
+    if (typeof head !== 'string' || !UI_TAGS.has(head)) {
+      // Not a node — a collection of children.
+      const frag = document.createDocumentFragment();
+      for (const child of node) frag.appendChild(renderHiccup(child));
+      return frag;
+    }
+    let i = 1;
+    const el = document.createElement(head);
+    if (i < node.length && node[i] !== null && typeof node[i] === 'object' && !Array.isArray(node[i])) {
+      const attrs = node[i];
+      for (const k of Object.keys(attrs)) {
+        if (k === 'class') el.className = String(attrs[k]);
+      }
+      i = 2; // the attrs slot, empty or not, is exactly one element
+    }
+    for (; i < node.length; i++) el.appendChild(renderHiccup(node[i]));
+    return el;
+  }
+  return document.createDocumentFragment();
+}
+function addUi(block) {
+  const div = document.createElement('div');
+  div.className = 'ui-block';
+  div.appendChild(renderHiccup(block));
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
 async function health() {
   try {
     const r = await fetch('/api/health');
+    const data = await r.json();
     state.textContent = r.ok ? 'session ready' : 'upstream error';
-  } catch (e) { state.textContent = 'unreachable'; }
+    traceArmed = !!data.teach;
+  } catch (e) { state.textContent = 'unreachable'; traceArmed = false; }
+  renderTraceStat();
 }
+
+// ── the function-execution panel ─────────────────────────────────
+//    Polls the teaching ring through GET /api/trace; renders the
+//    traced source (fetched once per module from /api/source), the
+//    call stack with capped arguments, the phase ribbon and a
+//    clickable timeline. The panel never executes anything — it reads
+//    what the teaching port already reported.
+const PHASES = [
+  ['complete', 'ask', 'ph-ask', 'tick-ask'],
+  ['extract', 'extract', 'ph-extract', 'tick-extract'],
+  ['execute', 'execute', 'ph-exec', 'tick-exec'],
+  ['candidate?', 'check', 'ph-check', 'tick-check'],
+  ['revise', 'revise', 'ph-revise', 'tick-revise'],
+];
+function phaseOf(name) {
+  for (const p of PHASES) if (p[0] === name) return p;
+  return null;
+}
+const srcCache = new Map();      // module path → {lines: [...], ok: bool}
+let events = [];                 // teaching events, in sequence order
+let cursor = null;               // last seen sequence (null = never polled)
+let dropped = 0;
+let traceArmed = null;
+let selectedSeq = null;
+const STACK_SHOW = 120;
+
+function renderTraceStat() {
+  const stat = document.getElementById('trace-stat');
+  if (traceArmed === false) {
+    stat.textContent = '教学端口未开启(启动器未授予 LOOM_TEACH_MODULES)';
+  } else if (traceArmed === true) {
+    stat.textContent = `events ${events.length} · cursor ${cursor ?? '—'}`
+      + (dropped > 0 ? ` · dropped ${dropped}` : '');
+  } else {
+    stat.textContent = 'connecting…';
+  }
+}
+
+async function fetchSource(module) {
+  if (srcCache.has(module)) return srcCache.get(module);
+  let entry = { ok: false, lines: [] };
+  try {
+    const r = await fetch('/api/source?path=' + encodeURIComponent(module));
+    if (r.ok) {
+      const data = await r.json();
+      entry = { ok: true, lines: String(data.source).split('\n') };
+    }
+  } catch (e) { /* stays {ok:false} */ }
+  srcCache.set(module, entry);
+  return entry;
+}
+
+function renderSource(currentEvent) {
+  const pane = document.getElementById('trace-src');
+  if (!events.length) { pane.textContent = '(no trace yet — run the loop)'; return; }
+  const current = currentEvent || latestCall();
+  const module = current ? current.module : null;
+  const entry = module ? srcCache.get(module) : null;
+  if (!module || !entry || !entry.ok) {
+    pane.textContent = module ? `(source unavailable: ${module})` : '(no trace yet)';
+    return;
+  }
+  const curLine = current && current.module === module ? current.line : 0;
+  pane.textContent = '';
+  // A window around the current line, wide enough to feel like a file.
+  const from = Math.max(0, (curLine || 1) - 18);
+  const to = Math.min(entry.lines.length, (curLine || 1) + 24);
+  for (let i = from; i < to; i++) {
+    const ln = document.createElement('span');
+    ln.className = 'ln' + (i + 1 === curLine ? ' cur' : '');
+    const no = document.createElement('span');
+    no.className = 'no'; no.textContent = String(i + 1);
+    ln.appendChild(no);
+    ln.appendChild(document.createTextNode(entry.lines[i] ?? ''));
+    pane.appendChild(ln);
+  }
+  const el = pane.querySelector('.cur');
+  if (el) el.scrollIntoView({ block: 'center' });
+}
+
+function latestCall() {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].kind === 'call') return events[i];
+  }
+  return null;
+}
+
+function renderStack() {
+  const stack = document.getElementById('stack');
+  stack.textContent = '';
+  const tail = events.slice(-STACK_SHOW);
+  const minDepth = tail.length ? Math.min(...tail.map(e => e.depth)) : 0;
+  for (const ev of tail) {
+    const div = document.createElement('div');
+    const ph = ev.kind === 'call' ? phaseOf(ev.name) : null;
+    div.className = 'ev' + (ev.kind === 'return' ? ' ret' : '')
+      + (ev.seq === selectedSeq ? ' cur' : '');
+    div.style.paddingLeft = (6 + Math.max(0, ev.depth - minDepth) * 14) + 'px';
+    if (ev.kind === 'return') {
+      div.textContent = `↩ ${ev.value}`;
+    } else {
+      const nm = document.createElement('span');
+      nm.className = 'nm'; nm.textContent = ev.name + (ev.tail ? ' ⁽ᵗ⁾' : '');
+      div.appendChild(nm);
+      const ar = document.createElement('span');
+      ar.className = 'ar';
+      ar.textContent = ' ' + (ev.args.length ? ev.args.join(' ') : '()');
+      div.appendChild(ar);
+      if (ev.truncated) {
+        const tr = document.createElement('span');
+        tr.className = 'tr'; tr.textContent = ' ⋯';
+        div.appendChild(tr);
+      }
+    }
+    div.title = `#${ev.seq} ${ev.module.split('/').pop()}:${ev.line}:${ev.col}`;
+    div.addEventListener('click', () => { selectedSeq = ev.seq; renderAll(ev); });
+    stack.appendChild(div);
+  }
+  stack.scrollTop = stack.scrollHeight;
+}
+
+function renderPhases() {
+  const bar = document.getElementById('phases');
+  bar.textContent = '';
+  const named = events.filter(e => e.kind === 'call' && phaseOf(e.name)).slice(-10);
+  for (const ev of named) {
+    const ph = phaseOf(ev.name);
+    const el = document.createElement('span');
+    el.className = 'ph ' + ph[2];
+    el.textContent = ph[1] + (ev.tail ? ' ↺' : '');
+    el.title = `#${ev.seq} ${ev.name} at line ${ev.line}`;
+    el.addEventListener('click', () => { selectedSeq = ev.seq; renderAll(ev); });
+    bar.appendChild(el);
+  }
+  if (!named.length) {
+    const el = document.createElement('span');
+    el.className = 'ph'; el.textContent = traceArmed ? '等待循环…' : '—';
+    bar.appendChild(el);
+  }
+}
+
+function renderTimeline() {
+  const tl = document.getElementById('timeline');
+  tl.textContent = '';
+  const tail = events.slice(-160);
+  for (const ev of tail) {
+    const tick = document.createElement('span');
+    const ph = ev.kind === 'call' ? phaseOf(ev.name) : null;
+    tick.className = 'tick ' + (ph ? ph[3] : 'tick-other');
+    tick.style.height = ev.kind === 'call'
+      ? (4 + Math.min(10, (ev.args || []).join(' ').length / 24)) + 'px' : '2px';
+    tick.title = `#${ev.seq} ${ev.kind} ${ev.name ?? ''}`;
+    tick.addEventListener('click', () => { selectedSeq = ev.seq; renderAll(ev); });
+    tl.appendChild(tick);
+  }
+}
+
+function renderAll(currentEvent) {
+  renderSource(currentEvent);
+  renderStack();
+  renderPhases();
+  renderTimeline();
+  renderTraceStat();
+}
+
+async function pollTrace() {
+  if (!document.getElementById('poll').checked || traceArmed !== true) return;
+  try {
+    const url = cursor === null ? '/api/trace' : '/api/trace?after=' + cursor;
+    const r = await fetch(url);
+    if (!r.ok) return;
+    const data = await r.json();
+    dropped = data.dropped ?? dropped;
+    if (data.events && data.events.length) {
+      for (const ev of data.events) events.push(ev);
+      if (events.length > 4000) events = events.slice(-3000);
+      cursor = data.cursor;
+      selectedSeq = null;
+      const current = latestCall();
+      if (current && !srcCache.has(current.module)) await fetchSource(current.module);
+      renderAll();
+    } else if (cursor === null) {
+      cursor = data.cursor ?? 0;
+      renderTraceStat();
+    }
+  } catch (e) { /* serve busy with the run — next poll picks it up */ }
+}
+setInterval(pollTrace, 400);
+
+document.getElementById('run').addEventListener('click', async () => {
+  const task = document.getElementById('task').value.trim();
+  if (!task) return;
+  const btn = document.getElementById('run');
+  btn.disabled = true; btn.textContent = 'running…';
+  try {
+    const r = await fetch('/api/run', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({message: task})
+    });
+    const data = await r.json();
+    add('you', 'run»', task);
+    add(data.status === 'candidate' ? '' : 'err', 'loop»',
+        `status ${data.status} · turns ${data.turns}` + (data.error ? ` · ${data.error}` : ''));
+  } catch (err) {
+    add('err', 'loom!', String(err));
+  }
+  btn.disabled = false; btn.textContent = 'run';
+  cursor = null; // read the full ring on the next poll
+  pollTrace();
+});
+
 health();
 document.getElementById('f').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -66,7 +402,11 @@ document.getElementById('f').addEventListener('submit', async (e) => {
     });
     const data = await r.json();
     if (data.error) add('err', 'loom!', data.error);
-    else add('', 'loom»', data.reply, data.cost_micros);
+    else {
+      add('', 'loom»', data.reply, data.cost_micros);
+      if (data.ui) addUi(data.ui);
+      if (data.ui_error) add('err', 'loom!', '[ui] ' + data.ui_error);
+    }
   } catch (err) {
     add('err', 'loom!', String(err));
   }

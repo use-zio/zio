@@ -226,9 +226,14 @@ fn nested_require_shares_source_registration() {
         .expect_err("undefined symbol inside module must fail");
     let span = expect_span(&err);
     assert_eq!(span.line, 1, "error must point at the module body");
+    // The resolver registers the canonical path (ModuleRoots::new
+    // canonicalizes the roots it is given). macOS symlinks /var into
+    // /private/var, so the expectation is canonicalized too rather than
+    // assumed to be the raw tempdir spelling.
+    let canonical_fixture = fx.dir.canonicalize().expect("canonical fixture dir");
     assert_eq!(
         ctx.source_map().source_name(span.source_id),
-        fx.dir.join("boom.zio").to_string_lossy().into_owned(),
+        canonical_fixture.join("boom.zio").to_string_lossy().into_owned(),
         "error must be registered under the module's own source"
     );
 }

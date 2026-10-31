@@ -1323,7 +1323,7 @@ fn run_loop(
                         .len()
                         .checked_sub(n)
                         .ok_or_else(|| EvalError::custom("call stack underflow"))?;
-                    let args = stack.drain(start..).collect();
+                    let args: Vector<Value> = stack.drain(start..).collect();
                     let func = pop_stack(&mut stack)?;
                     if let Value::Function(f) = &func {
                         if let Some(closure) = &f.compiled {
@@ -1331,6 +1331,59 @@ fn run_loop(
                                 closure.module.functions.get(closure.fn_index).ok_or_else(
                                     || EvalError::custom("closure references missing function"),
                                 )?;
+                            // The bytecode path was invisible to the
+                            // evidence port ("invoke_function emits
+                            // nothing"); both ports report here now. The
+                            // teaching port names the CALLER's module —
+                            // the redaction boundary an allowlist
+                            // matches on — and renders the arguments
+                            // under its caps, only once opted in.
+                            {
+                                let observation = engine.observation();
+                                let callee_name = target
+                                    .name
+                                    .clone()
+                                    .unwrap_or_else(|| "#<function>".into());
+                                if observation.is_active() {
+                                    let kind = if tail {
+                                        crate::observer::EventKind::TailCall
+                                    } else {
+                                        crate::observer::EventKind::Call
+                                    };
+                                    observation.report(kind, || callee_name.clone(), None);
+                                }
+                                if observation.teaching_active() {
+                                    let mut truncated = false;
+                                    let rendered: Vec<String> = args
+                                        .iter()
+                                        .take(crate::observer::TEACH_MAX_ARGS)
+                                        .map(|arg| {
+                                            crate::observer::teach_render(arg, 0, &mut truncated)
+                                        })
+                                        .collect();
+                                    let truncated = truncated
+                                        || args.len() > crate::observer::TEACH_MAX_ARGS;
+                                    let (line, col) = record
+                                        .debug
+                                        .get(fault_pc)
+                                        .copied()
+                                        .flatten()
+                                        .unwrap_or((0, 0));
+                                    observation.report_teaching_call(
+                                        &mut crate::observer::TeachingCall {
+                                            sequence: 0,
+                                            name: callee_name,
+                                            module: module.name.clone(),
+                                            line,
+                                            col,
+                                            depth: calls.len(),
+                                            tail,
+                                            args: rendered,
+                                            truncated,
+                                        },
+                                    );
+                                }
+                            }
                             let next_module = closure.module.clone();
                             let next_source = next_module
                                 .source
@@ -1387,7 +1440,32 @@ fn run_loop(
                             "return with an unclosed dynamic scope",
                         ));
                     }
-                    return Ok(Some(stack.pop().unwrap_or(Value::Nil)));
+                    drop(frames);
+                    let value = stack.pop().unwrap_or(Value::Nil);
+                    {
+                        let observation = engine.observation();
+                        if observation.is_active() {
+                            let kind = value.value_type().to_string();
+                            observation.report(crate::observer::EventKind::Return, || kind, None);
+                        }
+                        if observation.teaching_active() {
+                            let (line, col) =
+                                record.debug.get(fault_pc).copied().flatten().unwrap_or((0, 0));
+                            let module_name = module.name.clone();
+                            let value_kind = value.value_type().to_string();
+                            observation.report_teaching_return(
+                                &mut crate::observer::TeachingReturn {
+                                    sequence: 0,
+                                    module: module_name,
+                                    line,
+                                    col,
+                                    depth: calls.len(),
+                                    value_kind,
+                                },
+                            );
+                        }
+                    }
+                    return Ok(Some(value));
                 }
                 Instruction::VectorN(n) => {
                     let start = stack

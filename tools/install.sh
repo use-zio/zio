@@ -85,7 +85,7 @@ write_manifest() {
       size="$(wc -c < "$f" | tr -d ' ')"
       if [ "$first" = "1" ]; then first=0; else printf ',\n'; fi
       printf '    {"path": "%s", "bytes": %s, "sha256": "%s"}' "$rel" "$size" "$sum"
-    done < <(cd "$TARGET" && find . -type f ! -path './manifest.json' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$TARGET/$f"; done)
+    done < <(cd "$TARGET" && find . -type f ! -name '._*' ! -name '.DS_Store' ! -path './manifest.json' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$TARGET/$f"; done)
     printf '\n  ]\n'
     printf '}\n'
   } > "$TARGET/manifest.json"
@@ -199,8 +199,11 @@ find "$TARGET/share" -type d -name 'tests' -empty -delete 2>/dev/null || true
 
 cat > "$TARGET/bin/zio-env.sh" <<'ENVSH'
 # Source this to get a Zio that can load the installed libraries.
-export ZIO_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../share/zio" && pwd)"
-export PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd):$PATH"
+# bash keeps the sourced file in BASH_SOURCE; zsh and the POSIX shells
+# put it in $0 when sourced, so the default covers every one of them.
+_zio_self="${BASH_SOURCE[0]:-$0}"
+export ZIO_PATH="$(cd "$(dirname "$_zio_self")/../share/zio" && pwd)"
+export PATH="$(cd "$(dirname "$_zio_self")" && pwd):$PATH"
 ENVSH
 chmod 0644 "$TARGET/bin/zio-env.sh"
 
@@ -214,6 +217,13 @@ ENVPS1
 fi
 
 write_manifest
+
+# macOS materialises extended attributes as AppleDouble sidecars when the
+# working copy lives on a non-APFS volume: `cp -R` copies existing ones as
+# ordinary files and writing new files creates fresh ones, so this is the
+# last staging step. The manifest excludes them, so deleting after it
+# cannot desynchronise the two.
+find "$TARGET" \( -name '._*' -o -name '.DS_Store' \) -delete 2>/dev/null || true
 
 echo
 echo "installed to $TARGET"

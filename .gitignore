@@ -32,3 +32,4 @@ apps/site/.astro/
 # writes AppleDouble sidecars next to every file).
 ._*
 .DS_Store
+dist/

@@ -101,13 +101,20 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             archive: zio-linux-aarch64
-          # macOS and Windows are absent because zio-host does not
-          # compile for them: its restricted-process and filesystem
-          # mechanisms are Linux implementations of the boundary, not
-          # portable ones. An archive for a platform the crate cannot
-          # build for would be a claim, and a stub boundary would be a
-          # worse one, so the gap is named here and in docs/release.md
-          # instead of being papered over with a target that fails.
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: zio-macos-aarch64
+          - target: x86_64-apple-darwin
+            os: macos-13
+            archive: zio-macos-x86_64
+          # Windows is absent because zio-host does not compile for it.
+          # macOS archives carry the same honest narrowing: the language,
+          # toolchain, LSP and JS realm run, while namespace-isolated
+          # process execution (the jail) refuses with capability-denied
+          # because it needs Linux namespaces — an implementation gap the
+          # error names, not a stub that pretends to succeed. Windows
+          # stays named here and in docs/release.md rather than papered
+          # over with a target that fails.
     steps:
       - uses: actions/checkout@v4
         with:

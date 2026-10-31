@@ -61,7 +61,7 @@ fn learn_ctx(
         let source = std::fs::read_to_string(&path).expect("lib exists");
         load_source(&ctx, lib, &source);
     }
-    eval_str(&ctx, "(def propose (make-llm-proposer {:k 3 :retries 1}))").unwrap();
+    eval_str(&ctx, "(def propose (make-proposer {:k 3 :retries 1}))").unwrap();
     (ctx, recorder, scripted)
 }
 

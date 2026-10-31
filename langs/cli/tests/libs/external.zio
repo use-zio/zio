@@ -11,37 +11,37 @@
     (println "FAIL" label "got:" actual "want:" expected)))
 
 ;; ---------- manifest validation ----------
-(def refused-name (try (loom--adapter-load {:mode "subprocess" :executable "/x" :argv ["a"] :cwd "/t"}) (catch any :refused)))
+(def refused-name (try (adapter-load {:mode "subprocess" :executable "/x" :argv ["a"] :cwd "/t"}) (catch any :refused)))
 (check "manifest-refuses-missing-name" refused-name :refused)
-(def refused-mode (try (loom--adapter-load {:name "a" :mode "wat" :executable "/x" :argv ["a"] :cwd "/t"}) (catch any :refused)))
+(def refused-mode (try (adapter-load {:name "a" :mode "wat" :executable "/x" :argv ["a"] :cwd "/t"}) (catch any :refused)))
 (check "manifest-refuses-unknown-mode" refused-mode :refused)
-(def refused-exe (try (loom--adapter-load {:name "a" :mode "subprocess" :argv ["a"] :cwd "/t"}) (catch any :refused)))
+(def refused-exe (try (adapter-load {:name "a" :mode "subprocess" :argv ["a"] :cwd "/t"}) (catch any :refused)))
 (check "manifest-refuses-missing-executable" refused-exe :refused)
-(def refused-argv (try (loom--adapter-load {:name "a" :mode "subprocess" :executable "/x" :cwd "/t"}) (catch any :refused)))
+(def refused-argv (try (adapter-load {:name "a" :mode "subprocess" :executable "/x" :cwd "/t"}) (catch any :refused)))
 (check "manifest-refuses-missing-argv" refused-argv :refused)
-(def refused-cwd (try (loom--adapter-load {:name "a" :mode "subprocess" :executable "/x" :argv ["a"]}) (catch any :refused)))
+(def refused-cwd (try (adapter-load {:name "a" :mode "subprocess" :executable "/x" :argv ["a"]}) (catch any :refused)))
 (check "manifest-refuses-missing-cwd" refused-cwd :refused)
-(def refused-relay (try (loom--adapter-load {:name "a" :mode "relay" :executable "/x" :argv ["a"] :cwd "/t"}) (catch any :refused)))
+(def refused-relay (try (adapter-load {:name "a" :mode "relay" :executable "/x" :argv ["a"] :cwd "/t"}) (catch any :refused)))
 (check "manifest-refuses-relay-without-resume" refused-relay :refused)
-(def ok-sub (loom--adapter-load {:name "a" :mode "subprocess" :executable "/x" :argv ["a"] :cwd "/t"}))
-(check "manifest-accepts-subprocess" (loom--get ok-sub :mode "") "subprocess")
+(def ok-sub (adapter-load {:name "a" :mode "subprocess" :executable "/x" :argv ["a"] :cwd "/t"}))
+(check "manifest-accepts-subprocess" (external--get ok-sub :mode "") "subprocess")
 
 ;; ---------- agents.json loading ----------
-(def dup (try (loom--adapters-load "{\"agents\": [{\"name\": \"a\", \"mode\": \"subprocess\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\"}, {\"name\": \"a\", \"mode\": \"acp\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\"}]}") (catch any :refused)))
+(def dup (try (adapters-load "{\"agents\": [{\"name\": \"a\", \"mode\": \"subprocess\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\"}, {\"name\": \"a\", \"mode\": \"acp\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\"}]}") (catch any :refused)))
 (check "adapters-refuse-duplicate-names" dup :refused)
-(def pair (loom--adapters-load "{\"agents\": [{\"name\": \"a\", \"mode\": \"subprocess\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\"}, {\"name\": \"b\", \"mode\": \"acp\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\", \"framing\": \"content-length\"}]}"))
+(def pair (adapters-load "{\"agents\": [{\"name\": \"a\", \"mode\": \"subprocess\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\"}, {\"name\": \"b\", \"mode\": \"acp\", \"executable\": \"/x\", \"argv\": [\"a\"], \"cwd\": \"/t\", \"framing\": \"content-length\"}]}"))
 (check "adapters-load-two" (count pair) 2)
 
 ;; ---------- dotted path ----------
 (def nested {"params" {"update" {"text" "hi"}}})
-(check "path-nested" (loom--path nested "params.update.text") "hi")
-(check "path-missing-hop" (loom--path nested "params.missing.text") nil)
-(check "path-non-map" (loom--path "flat" "a.b") nil)
+(check "path-nested" (path nested "params.update.text") "hi")
+(check "path-missing-hop" (path nested "params.missing.text") nil)
+(check "path-non-map" (path "flat" "a.b") nil)
 ;; Event streams nest arrays of content blocks: a vector hop resolves to
 ;; the first element carrying the next hop (omp message_end shape).
 (def streamed {"message" {"role" "assistant" "content" [{"type" "text" "text" "pong"}]}})
-(check "path-vector-hop" (loom--path streamed "message.content.text") "pong")
-(check "path-vector-empty" (loom--path {"content" []} "content.text") nil)
+(check "path-vector-hop" (path streamed "message.content.text") "pong")
+(check "path-vector-empty" (path {"content" []} "content.text") nil)
 
 ;; ---------- reply scan filter ----------
 ;; omp-style streams echo the user's prompt through the same reply
@@ -52,27 +52,27 @@
   {"type" "message_end" "message" {"role" "assistant" "content" [{"type" "text" "text" "pong"}]}}])
 (def plain-adapter {})
 (def filtered-adapter {"filter-field" "message.role" "filter-value" "assistant"})
-(check "reply-in-complete-stream-takes-assistant" (loom--reply-in (loom--frames-of echoed plain-adapter) "message.content.text") "pong")
+(check "reply-in-complete-stream-takes-assistant" (external--reply-in (external--frames-of echoed plain-adapter) "message.content.text") "pong")
 ;; A stream cut short (killed mid-turn) ends on the user's echo: the
 ;; unfiltered scan reads the PROMPT back as the answer, the filtered
 ;; one honestly reports no text.
 (def truncated [
   {"type" "session" "id" "S1"}
   {"type" "message_end" "message" {"role" "user" "content" [{"type" "text" "text" "the prompt"}]}}])
-(check "reply-in-truncated-echoes-prompt" (loom--reply-in (loom--frames-of truncated plain-adapter) "message.content.text") "the prompt")
-(check "reply-in-filter-refuses-echo" (loom--reply-in (loom--frames-of truncated filtered-adapter) "message.content.text") nil)
+(check "reply-in-truncated-echoes-prompt" (external--reply-in (external--frames-of truncated plain-adapter) "message.content.text") "the prompt")
+(check "reply-in-filter-refuses-echo" (external--reply-in (external--frames-of truncated filtered-adapter) "message.content.text") nil)
 ;; Session ids scan the UNFILTERED stream (relay-ask does this): the
 ;; session event predates any role filter.
-(check "reply-in-session-id-unfiltered" (loom--reply-in truncated "id") "S1")
+(check "reply-in-session-id-unfiltered" (external--reply-in truncated "id") "S1")
 
 ;; ---------- argv templates ----------
 (check "fill-prompt"
-       (into [] (loom--fill ["run" "--task" "{prompt}"] [["prompt" "sum 1..10"]]))
+       (into [] (fill ["run" "--task" "{prompt}"] [["prompt" "sum 1..10"]]))
        ["run" "--task" "sum 1..10"])
 (check "fill-session-and-prompt"
-       (into [] (loom--fill ["resume" "{session}" "{prompt}"] [["prompt" "hi"] ["session" "S9"]]))
+       (into [] (fill ["resume" "{session}" "{prompt}"] [["prompt" "hi"] ["session" "S9"]]))
        ["resume" "S9" "hi"])
-(check "fill-no-match" (into [] (loom--fill ["--json"] [["prompt" "hi"]])) ["--json"])
+(check "fill-no-match" (into [] (fill ["--json"] [["prompt" "hi"]])) ["--json"])
 
 ;; The journal is host-gated (it stamps host/clock-ms), so it is
 ;; exercised by the app's smoke, not this bare-source contract.

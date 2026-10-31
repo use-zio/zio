@@ -39,96 +39,96 @@
 ;;
 ;; Modules in this library stay self-contained: the small helpers mirror
 ;; libs/loom/session.zio rather than requiring it.
-(defn loom--key [k] (if (keyword? k) (str (symbol k)) k))
-(defn loom--get [m k fallback]
-  (get m k (get m (if (keyword? k) (loom--key k) (keyword k)) fallback)))
-(defn loom--require [ok message] (if ok true (error (str "loom: " message))))
-(defn loom--contains [xs x]
+(defn external--key [k] (if (keyword? k) (str (symbol k)) k))
+(defn external--get [m k fallback]
+  (get m k (get m (if (keyword? k) (external--key k) (keyword k)) fallback)))
+(defn external--require [ok message] (if ok true (error (str "loom: " message))))
+(defn external--contains? [xs x]
   (reduce (fn [found y] (if found true (= x y))) false xs))
 
 ;; The ledger primitives are session.zio's contract; the metered ask
 ;; reserves and settles through them so an external agent's calls land
 ;; on the same ledger as model calls.
-(require :libs.loom.session :refer [loom--reserve loom--settle])
+(require :libs.loom.session :refer [reserve settle])
 
-;; doc: (loom--path value dotted) — walk a dotted string path ("a.b.c")
+;; doc: (path value dotted) — walk a dotted string path ("a.b.c")
 ;; doc: through maps (string keys); nil when any hop is missing. The
 ;; doc: separator is a literal "." — str-split does not take regexes.
 ;; doc: Vectors in the path (event streams nest arrays of content blocks)
 ;; doc: resolve to the FIRST element that carries the next hop non-nil.
-(defn loom--path [value dotted]
+(defn path [value dotted]
   (reduce
     (fn [node key]
-      (cond ((map? node) (loom--get node key nil))
+      (cond ((map? node) (external--get node key nil))
         ((vector? node)
           (reduce
             (fn [found item]
               (if (not (nil? found)) found
-                (let [hit (loom--path item key)] (if (nil? hit) nil hit)))) nil
+                (let [hit (path item key)] (if (nil? hit) nil hit)))) nil
             node
           )) (else nil))) value (str-split "." dotted)))
 
 ;; ---------- manifest ----------
-(def loom--adapter-modes ["subprocess" "acp" "relay"])
+(def external--adapter-modes ["subprocess" "acp" "relay"])
 
-;; doc: (loom--adapter-load config) — validate an adapter manifest and
+;; doc: (adapter-load config) — validate an adapter manifest and
 ;; doc: return it normalized. Refusals name the gap: a manifest that
 ;; doc: cannot say which executable it runs, in which mode, never
 ;; doc: reaches the host.
-(defn loom--adapter-load [config] (let*
-    [name (str (loom--get config :name "")) mode
-      (str (loom--get config :mode "")) executable
-      (str (loom--get config :executable "")) argv (loom--get config :argv [])]
-    (loom--require (not (= name "")) "adapter manifest needs :name")
-    (loom--require (loom--contains loom--adapter-modes mode)
+(defn adapter-load [config] (let*
+    [name (str (external--get config :name "")) mode
+      (str (external--get config :mode "")) executable
+      (str (external--get config :executable "")) argv (external--get config :argv [])]
+    (external--require (not (= name "")) "adapter manifest needs :name")
+    (external--require (external--contains? external--adapter-modes mode)
       (str "adapter " name ": unknown mode " mode))
-    (loom--require (not (= executable ""))
+    (external--require (not (= executable ""))
       (str "adapter " name " needs :executable"))
     ;; subprocess/acp speak through :argv; relay speaks through
     ;; :resume-argv (the agent owns the session, loom only forwards).
     (if (= mode "relay") nil
-      (loom--require (> (count argv) 0) (str "adapter " name " needs :argv")))
-    (loom--require (not (= "" (str (loom--get config :cwd ""))))
+      (external--require (> (count argv) 0) (str "adapter " name " needs :argv")))
+    (external--require (not (= "" (str (external--get config :cwd ""))))
       (str "adapter " name " needs :cwd (a granted root)"))
     (if (= mode "relay")
-      (loom--require (not (nil? (loom--get config :resume-argv nil)))
+      (external--require (not (nil? (external--get config :resume-argv nil)))
         (str "adapter " name ": relay mode needs :resume-argv")) nil
     ) (assoc config :name name :mode mode :executable executable :argv argv)))
 
-;; doc: (loom--adapters-load text) — parse an agents.json object and
+;; doc: (adapters-load text) — parse an agents.json object and
 ;; doc: validate every entry; a duplicate name is a refusal, not a shadow.
-(defn loom--adapters-load [text]
+(defn adapters-load [text]
   (let* [parsed (try (json-parse text) (catch any nil))]
-    (loom--require (map? parsed) "agents config must be a JSON object")
-    (let* [entries (loom--get parsed "agents" [])]
-      (loom--require (vector? entries) "agents config needs an \"agents\" array"
+    (external--require (map? parsed) "agents config must be a JSON object")
+    (let* [entries (external--get parsed "agents" [])]
+      (external--require (vector? entries) "agents config needs an \"agents\" array"
       )
-      (let [loaded (map loom--adapter-load entries)]
+      (let [loaded (map adapter-load entries)]
         (reduce
           (fn [seen adapter]
-            (let [name (loom--get adapter :name "")]
-              (loom--require (not (loom--contains seen name))
+            (let [name (external--get adapter :name "")]
+              (external--require (not (external--contains? seen name))
                 (str "duplicate adapter name: " name)) (conj seen name))) []
           loaded
         ) loaded
       ))))
 
 ;; ---------- the shared sidecar frame plumbing ----------
-;; doc: (loom--sidecar adapter argv) — spawn a granted sidecar with the
+;; doc: (sidecar adapter argv) — spawn a granted sidecar with the
 ;; doc: manifest's framing/environment/timeout; a non-granted executable
 ;; doc: is refused by the host, and that refusal surfaces here whole.
-(defn loom--sidecar [adapter argv]
+(defn sidecar [adapter argv]
   (host/sidecar-start
-    {:executable (loom--get adapter :executable "") :argv argv
-      :cwd (loom--get adapter :cwd "")
-      :framing (loom--get adapter :framing "ndjson")
-      :environment (loom--get adapter :environment {})
-      :timeout-ms (loom--get adapter :timeout-ms 600000)}))
+    {:executable (external--get adapter :executable "") :argv argv
+      :cwd (external--get adapter :cwd "")
+      :framing (external--get adapter :framing "ndjson")
+      :environment (external--get adapter :environment {})
+      :timeout-ms (external--get adapter :timeout-ms 600000)}))
 
-;; doc: (loom--drain proc deadline-ms) — collect frames until eof; on a
+;; doc: (drain proc deadline-ms) — collect frames until eof; on a
 ;; doc: deadline the process is killed and the partial transcript is
 ;; doc: returned (the caller reports what actually arrived).
-(defn loom--drain [proc deadline-ms]
+(defn drain [proc deadline-ms]
   (loop [frames []]
     (if (> (host/clock-ms) deadline-ms) (do (host/process-kill proc) frames)
       (let* [reply (host/process-read proc 500) status (get reply :status "")]
@@ -136,82 +136,82 @@
           ((= status "frame") (recur (vector-conj frames (get reply :frame))))
           ((= status "eof") frames) (else (recur frames)))))))
 
-;; doc: (loom--reply-in frames field) — the LAST frame carrying a
+;; doc: (external--reply-in frames field) — the LAST frame carrying a
 ;; doc: non-empty string at the dotted field path; agents that stream
 ;; doc: progress frames end with the answer, so a later match overwrites
 ;; doc: an earlier one (last frame wins; no reverse pass needed).
-(defn loom--reply-in [frames field]
+(defn external--reply-in [frames field]
   (reduce
     (fn [found frame]
-      (let* [value (loom--path frame field)]
+      (let* [value (path frame field)]
         (if (and (string? value) (not (= value ""))) value found))) nil frames
   ))
 
 ;; ---------- argv templates ----------
-;; doc: (loom--fill template args) — substitute {prompt} / {session}
+;; doc: (fill template args) — substitute {prompt} / {session}
 ;; doc: placeholders; replace is split+join, zio has no str-replace.
-(defn loom--replace [text pattern value]
+(defn external--replace [text pattern value]
   ;; str-join is variadic (separator first, parts as individual args):
   ;; the split parts go through apply, never as one collection argument.
   (apply str-join (into [(str value)] (str-split pattern text))))
 
-(defn loom--fill [template args]
+(defn fill [template args]
   (map
     (fn [part]
       (reduce
         (fn [text pair]
-          (loom--replace text (str "{" (get pair 0) "}") (get pair 1))) part
+          (external--replace text (str "{" (get pair 0) "}") (get pair 1))) part
         args
       )) template
   ))
 
 ;; ---------- mode: subprocess & relay (NDJSON agents) ----------
-;; doc: (loom--frames-of frames adapter) — frames the reply scan may
+;; doc: (external--frames-of frames adapter) — frames the reply scan may
 ;; doc: consider. Event-stream agents (omp) put the same reply field on
 ;; doc: the user's own echo frame, so a manifest may narrow the scan:
 ;; doc: :filter-field / :filter-value keep only frames whose dotted field
 ;; doc: matches ("message.role" = "assistant").
-(defn loom--frames-of [frames adapter]
+(defn external--frames-of [frames adapter]
   (let*
-    [ff (loom--get adapter :filter-field nil) fv
-      (str (loom--get adapter :filter-value ""))]
+    [ff (external--get adapter :filter-field nil) fv
+      (str (external--get adapter :filter-value ""))]
     (if (nil? ff) frames
-      (filter (fn [frame] (= (str (loom--path frame ff)) fv)) frames))))
+      (filter (fn [frame] (= (str (path frame ff)) fv)) frames))))
 
-(defn loom--subprocess-ask [adapter prompt]
+(defn external--subprocess-ask [adapter prompt]
   (let*
     [argv
-      (into [] (loom--fill (loom--get adapter :argv []) [["prompt" prompt]]))
-      proc (loom--sidecar adapter argv) frames
-      (loom--drain proc
-        (+ (host/clock-ms) (loom--get adapter :timeout-ms 600000))) field
-      (loom--get adapter :field "text")] (host/process-kill proc)
-    {:text (loom--reply-in (loom--frames-of frames adapter) field)
+      (into [] (fill (external--get adapter :argv []) [["prompt" prompt]]))
+      proc (sidecar adapter argv) frames
+      (drain proc
+        (+ (host/clock-ms) (external--get adapter :timeout-ms 600000))) field
+      (external--get adapter :field "text")] (host/process-kill proc)
+    {:text (external--reply-in (external--frames-of frames adapter) field)
       :frames frames :session-id nil
     }))
 
-(defn loom--relay-ask [adapter prompt session-id]
+(defn external--relay-ask [adapter prompt session-id]
   (let*
     [argv
       (into []
-        (loom--fill (loom--get adapter :resume-argv [])
+        (fill (external--get adapter :resume-argv [])
           [["prompt" prompt] ["session" (or session-id "")]])) proc
-      (loom--sidecar adapter argv) frames
-      (loom--drain proc
-        (+ (host/clock-ms) (loom--get adapter :timeout-ms 600000))) field
-      (loom--get adapter :field "text") session-field
-      (loom--get adapter :session-field "session_id")] (host/process-kill proc)
-    {:text (loom--reply-in (loom--frames-of frames adapter) field)
+      (sidecar adapter argv) frames
+      (drain proc
+        (+ (host/clock-ms) (external--get adapter :timeout-ms 600000))) field
+      (external--get adapter :field "text") session-field
+      (external--get adapter :session-field "session_id")] (host/process-kill proc)
+    {:text (external--reply-in (external--frames-of frames adapter) field)
       :frames frames
       ;; The session id comes from EVERY frame (the session event may be
       ;; long gone by the reply), never the filtered subset.
-      :session-id (loom--reply-in frames session-field)}))
+      :session-id (external--reply-in frames session-field)}))
 
 ;; ---------- mode: acp (Content-Length JSON-RPC over the sidecar) ----
-;; doc: (loom--acp-request proc id method params deadline) — one
+;; doc: (external--acp-request proc id method params deadline) — one
 ;; doc: JSON-RPC exchange; notifications on the way are ignored.
 ;; doc: Returns the result map. Requires :framing content-length.
-(defn loom--acp-request [proc id method params deadline]
+(defn external--acp-request [proc id method params deadline]
   (host/process-write proc {:jsonrpc "2.0" :id id :method method :params params})
   (loop []
     (cond
@@ -222,22 +222,22 @@
           (cond
             ((= status "frame")
               (let*
-                [frame (get reply :frame) frame-id (loom--get frame :id nil)]
+                [frame (get reply :frame) frame-id (external--get frame :id nil)]
                 (if (and (not (nil? frame-id)) (= frame-id id))
-                  (let [err (loom--get frame :error nil)]
-                    (if (nil? err) (loom--get frame :result {})
+                  (let [err (external--get frame :error nil)]
+                    (if (nil? err) (external--get frame :result {})
                       (do (host/process-kill proc)
                         (error
                           (str "ACP agent error: "
-                            (loom--get err :message "unknown")))))) (recur))))
+                            (external--get err :message "unknown")))))) (recur))))
             ((= status "eof")
               (do (host/process-kill proc)
                 (error "ACP agent closed the connection"))) (else (recur))))))))
 
-;; doc: (loom--acp-prompt proc id session-id prompt deadline) — the
+;; doc: (external--acp-prompt proc id session-id prompt deadline) — the
 ;; doc: prompt round: agent_message_chunk notifications accumulate into
 ;; doc: the reply text until the prompt's own response arrives.
-(defn loom--acp-prompt [proc id session-id prompt deadline]
+(defn external--acp-prompt [proc id session-id prompt deadline]
   (host/process-write proc
     {:jsonrpc "2.0" :id id :method "session/prompt"
       :params {:sessionId session-id :prompt [{:type "text" :text prompt}]}})
@@ -251,79 +251,79 @@
           (cond
             ((= status "frame")
               (let*
-                [frame (get reply :frame) frame-id (loom--get frame :id nil)]
+                [frame (get reply :frame) frame-id (external--get frame :id nil)]
                 (if (and (not (nil? frame-id)) (= frame-id id)) chunks
                   (let*
-                    [update (loom--path frame "params.update") kind
-                      (str (loom--get update :sessionUpdate ""))]
+                    [update (path frame "params.update") kind
+                      (str (external--get update :sessionUpdate ""))]
                     (if (= kind "agent_message_chunk")
                       (let
                         [text
-                          (loom--get (loom--get update :content {}) :text "")]
+                          (external--get (external--get update :content {}) :text "")]
                         (recur (str chunks text))) (recur chunks))))))
             ((= status "eof")
               (do (host/process-kill proc)
                 (error "ACP agent closed the connection")))
             (else (recur chunks))))))))
 
-(defn loom--acp-ask [adapter prompt]
+(defn external--acp-ask [adapter prompt]
   (let*
-    [deadline (+ (host/clock-ms) (loom--get adapter :timeout-ms 600000)) proc
-      (loom--sidecar adapter (loom--get adapter :argv [])) init
-      (loom--acp-request proc 1 "initialize"
+    [deadline (+ (host/clock-ms) (external--get adapter :timeout-ms 600000)) proc
+      (sidecar adapter (external--get adapter :argv [])) init
+      (external--acp-request proc 1 "initialize"
         {:protocolVersion 1 :clientCapabilities {}} deadline
       ) _v
-      (loom--require (>= (loom--get init :protocolVersion 0) 1)
+      (external--require (>= (external--get init :protocolVersion 0) 1)
         "ACP agent answered an unknown protocol version"
       ) session
-      (loom--acp-request proc 2 "session/new"
-        {:cwd (loom--get adapter :cwd "") :mcpServers []} deadline
-      ) session-id (loom--get session :sessionId nil) _s
-      (loom--require (not (nil? session-id))
+      (external--acp-request proc 2 "session/new"
+        {:cwd (external--get adapter :cwd "") :mcpServers []} deadline
+      ) session-id (external--get session :sessionId nil) _s
+      (external--require (not (nil? session-id))
         "ACP session/new returned no sessionId"
-      ) text (loom--acp-prompt proc 3 session-id prompt deadline)]
+      ) text (external--acp-prompt proc 3 session-id prompt deadline)]
     (host/process-kill proc) {:text text :frames [] :session-id session-id}))
 
 ;; ---------- journal ----------
-;; doc: (loom--journal-append journal event) — prepend one event; the
+;; doc: (journal-append journal event) — prepend one event; the
 ;; doc: journal is data, the newest entry first.
-(defn loom--journal-append [journal event]
+(defn journal-append [journal event]
   (vector-conj journal (assoc event :at-ms (host/clock-ms))))
 
 ;; ---------- the ask surface ----------
-;; doc: (loom--adapter-ask adapter prompt session-id) — dispatch on the
+;; doc: (adapter-ask adapter prompt session-id) — dispatch on the
 ;; doc: mode; returns {:text :session-id :frames}. A nil text means the
 ;; doc: agent answered without a recognizable reply field — evidence,
 ;; doc: not a fabricated answer.
-(defn loom--adapter-ask [adapter prompt session-id]
-  (let* [mode (loom--get adapter :mode "")]
-    (cond ((= mode "subprocess") (loom--subprocess-ask adapter prompt))
-      ((= mode "relay") (loom--relay-ask adapter prompt session-id))
-      ((= mode "acp") (loom--acp-ask adapter prompt))
+(defn adapter-ask [adapter prompt session-id]
+  (let* [mode (external--get adapter :mode "")]
+    (cond ((= mode "subprocess") (external--subprocess-ask adapter prompt))
+      ((= mode "relay") (external--relay-ask adapter prompt session-id))
+      ((= mode "acp") (external--acp-ask adapter prompt))
       (else (error (str "loom: unknown adapter mode " mode))))))
 
-;; doc: (loom--adapter-ask-metered adapter prompt session-id tx) — the
+;; doc: (adapter-ask-metered adapter prompt session-id tx) — the
 ;; doc: budgeted ask: an external agent's cost is unobservable here, so
 ;; doc: the hold settles unknown on every call (the ledger records what
 ;; doc: could not be priced instead of pretending it was free).
-(defn loom--adapter-ask-metered [adapter prompt session-id tx]
+(defn adapter-ask-metered [adapter prompt session-id tx]
   (let*
-    [name (loom--get adapter :name "?") id
+    [name (external--get adapter :name "?") id
       (str "adapter-" name "-" (host/clock-ms))]
-    (loom--require (not (nil? tx)) "metered ask needs a budget tx")
-    (loom--reserve-loom tx id)
+    (external--require (not (nil? tx)) "metered ask needs a budget tx")
+    (external--reserve tx id)
     (try
-      (let* [result (loom--adapter-ask adapter prompt session-id)]
-        (loom--settle-loom tx id) result
-      ) (catch any (loom--settle-loom tx id) (error (str *error*))))))
+      (let* [result (adapter-ask adapter prompt session-id)]
+        (external--settle tx id) result
+      ) (catch any (external--settle tx id) (error (str *error*))))))
 
 ;; The budget primitives live in libs/loom/session.zio; named locally so
 ;; the metered ask reads plainly and the module stays self-contained at
 ;; the call sites.
-(defn loom--reserve-loom [tx id] (loom--reserve tx id "adapter" 0))
-(defn loom--settle-loom [tx id] (loom--settle tx id nil))
+(defn external--reserve [tx id] (reserve tx id "adapter" 0))
+(defn external--settle [tx id] (settle tx id nil))
 
-(export loom--adapter-load loom--adapters-load loom--adapter-ask
-  loom--adapter-ask-metered loom--journal-append loom--path loom--sidecar
-  loom--drain loom--fill
+(export adapter-load adapters-load adapter-ask
+  adapter-ask-metered journal-append path sidecar
+  drain fill
 )

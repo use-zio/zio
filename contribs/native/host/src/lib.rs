@@ -9,6 +9,7 @@ use zio_core::error::EvalError;
 
 pub mod execution;
 pub mod storage;
+pub mod teach;
 pub mod tensor;
 pub mod transport;
 pub mod values;
@@ -173,5 +174,8 @@ pub fn install(ctx: &EvalContext, policy: HostPolicy) -> Result<(), EvalError> {
     // must be present even when every capability flag is false, because
     // its whole job is to run code with no capabilities at all.
     execution::install(ctx, &policy);
+    // The teaching port arms only when the launcher granted its
+    // environment name; absent that grant this is a no-op.
+    teach::install(ctx, &policy);
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! L2 contract (ADR-016 / synthesis-plan §3): `make-llm-proposer` end to
+//! L2 contract (ADR-016 / synthesis-plan §3): `make-proposer` end to
 //! end under scripted and replay mocks — offline by construction. Also
 //! the 对拍 between the pure-Zio answer parser and its Rust mirror.
 
@@ -65,7 +65,7 @@ fn proposer_ctx(
     let path = workspace_root().join("libs/loom").join("proposer.zio");
     let source = std::fs::read_to_string(&path).expect("proposer.zio exists");
     load_source(&ctx, "proposer.zio", &source);
-    eval_str(&ctx, "(def propose (make-llm-proposer {:k 3 :retries 1}))").unwrap();
+    eval_str(&ctx, "(def propose (make-proposer {:k 3 :retries 1}))").unwrap();
     (ctx, recorder, scripted)
 }
 
@@ -172,14 +172,14 @@ fn history_and_task_render_into_the_prompt() {
 #[test]
 fn missing_host_surfaces_capability_denied() {
     // stdlib + proposer loaded, hosts installed as None: the bindings
-    // exist but deny. llm--ask must re-raise that configuration error
+    // exist but deny. proposer--ask must re-raise that configuration error
     // instead of burning retries on it.
     let ctx = bare_ctx();
     install(&ctx, None, None);
     let path = workspace_root().join("libs/loom").join("proposer.zio");
     let source = std::fs::read_to_string(&path).unwrap();
     load_source(&ctx, "proposer.zio", &source);
-    eval_str(&ctx, "(def propose (make-llm-proposer {:k 3 :retries 2}))").unwrap();
+    eval_str(&ctx, "(def propose (make-proposer {:k 3 :retries 2}))").unwrap();
     let err = propose(&ctx, "[]").unwrap_err();
     assert!(
         err.to_string().contains("capability-denied"),
@@ -214,7 +214,7 @@ fn zio_parse_matches_the_rust_reference() {
             out.push('"');
             out
         };
-        let zio_lines = eval_str(&ctx, &format!("(llm--parse-answer {literal})")).unwrap();
+        let zio_lines = eval_str(&ctx, &format!("(proposer--parse-answer {literal})")).unwrap();
         let expected: Vec<Value> = parse_answer_lines(answer)
             .into_iter()
             .map(Value::String)

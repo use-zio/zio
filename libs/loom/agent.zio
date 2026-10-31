@@ -1,31 +1,47 @@
 ;; ── zio.agent — the agent's own decision logic, in Zio ─────────────
 ;;
-;; This module used to be a data model whose `step` echoed canned text:
-;; the shape of an agent, with none of the behaviour. It is now the
-;; part that decides — route, validate, revise, stop — and the two
-;; things it cannot do itself are host bindings:
+;; This module decides — route, validate, revise, stop — and the things
+;; it cannot do itself arrive as a BEHAVIOR TABLE: one per-session map
+;; of decision points, passed in as a parameter (spec §3 L1). No free
+;; variables, no `set!`-installed globals: the loop's behavior is
+;; readable from its argument, and swapping a decision point happens at
+;; a turn boundary by passing a different map.
 ;;
-;;   (harness-complete task feedback) -> a reply map with "source"
-;;   (harness-execute-zio source)     -> an outcome map with "status"
+;;   :complete   (fn [task feedback]) → reply map. Required. How to ask
+;;               the model; reference: candidate/make-complete-binding.
+;;   :execute    (fn [source]) → outcome map with :status. Required.
+;;               How to run a candidate; reference:
+;;               candidate/make-execute-binding.
+;;   :extract    (fn [reply]) → source or nil. What counts as a program
+;;               in a reply. Default: source-of.
+;;   :revise     (fn [outcome]) → the feedback map the next turn sees.
+;;               Default: feedback-of.
+;;   :candidate? (fn [outcome]) → does this outcome end the loop as a
+;;               candidate. Default: an outcome whose :status is
+;;               "completed".
+;;   :price      (fn [turn reply outcome]) → metering hook, called once
+;;               per turn after execution. A host wires its budget
+;;               ledger here; the loop itself never prices.
+;;   :max-turns  the turn ceiling. The host also meters calls
+;;               independently — a program cannot grant itself more
+;;               turns than the grant allows.
 ;;
 ;; The split is the point. This file decides *when* to ask the model
-;; and *what* to do with the answer; the host decides what a model
+;; and *what* to do with the answer; the behavior decides what a model
 ;; call costs, what a program is allowed to reach, and how long it may
-;; run. A program cannot grant itself more turns than the grant allows
-;; — the host counts them, so a loop here that asks for ten thousand
-;; turns gets the number the grant gave it.
-;;
+;; run. Required keys are refused, not defaulted: a behavior that
+;; cannot say how to ask or how to run is not a behavior.
 
 ;; A reply with no source is not a program. Treating it as one would
 ;; hand the host an empty string and report whatever the sandbox said
 ;; about it, which reads like a result about the model's code when the
 ;; model never wrote any.
 ;;
-;; Both host bindings return keyword-keyed maps — that is the Zio map
-;; convention, and reading them with string keys returns the default
-;; every time, which is how a failed turn ends up looking like it
-;; carried no error at all.
-;; doc: (source-of reply) — extracts the model's program source string from a harness-complete
+;; Both reference bindings return keyword-keyed maps — that is the Zio
+;; map convention, and reading them with string keys returns the
+;; default every time, which is how a failed turn ends up looking like
+;; it carried no error at all.
+;; doc: (source-of reply) — extracts the model's program source string from a
 ;; doc: reply map, or nil when the reply carries no :source. Reads keyword keys only.
 (defn source-of [reply]
   (let* [source (get reply :source "")]
@@ -36,40 +52,60 @@
 ;; The feedback the next turn sees. The error is carried whole, not
 ;; summarized: a revision that is shown a paraphrase of why it failed
 ;; is a revision guessing.
-;; doc: (feedback-of outcome) — builds the feedback map the next turn sees from a
-;; doc: harness-execute-zio outcome: {:status :error :turns}. The error text is carried whole.
+;; doc: (feedback-of outcome) — builds the feedback map the next turn sees from an
+;; doc: execute outcome: {:status :error :turns}. The error text is carried whole.
 (defn feedback-of [outcome]
   {:status (get outcome :status "failed")
    :error (get outcome :error "no error detail was reported")
    :turns (get outcome :turns 0)})
 
+;; The default "what is a candidate" decision: an execution outcome
+;; whose status is "completed". A behavior overrides this to widen or
+;; narrow what ends the loop.
+(def agent--completed? (fn [outcome] (= (get outcome :status "failed") "completed")))
+
 ;; Run the agent loop.
 ;;
-;; `max-turns` is the ceiling the host passed in from the grant, not a
-;; number this function decided: the call count is also metered there,
-;; so a program that ignored this argument would still be stopped.
-;; doc: (agent-run task max-turns) — the agent loop: each turn asks the harness-complete host
-;; doc: binding for source (requires loom host bindings), executes it via harness-execute-zio,
-;; doc: and feeds execution failures back for revision. Returns {:status "candidate"
-;; doc: :turns :execution} on success or {:status "exhausted" :turns :last} when max-turns
-;; doc: is hit. max-turns is the host-granted ceiling; the host meters calls independently.
-(defn agent-run [task max-turns]
-  (loop [turn 0 feedback nil]
-    (if (>= turn max-turns)
-      {:status "exhausted"
-       :turns turn
-       :last feedback}
-      (let* [reply (harness-complete task feedback)
-             source (source-of reply)
-             outcome (if (nil? source)
-                       {:status "failed"
-                        :error "the model returned no source to execute"}
-                       (harness-execute-zio source))]
-        (if (= (get outcome :status "failed") "completed")
-          {:status "candidate"
-           :turns (+ turn 1)
-           :execution outcome}
-          (recur (+ turn 1) (feedback-of outcome)))))))
+;; `max-turns` in the behavior is the ceiling the host passed in from
+;; the grant, not a number this function decided: the call count is
+;; also metered there, so a program that ignored this argument would
+;; still be stopped.
+;; doc: (agent-run task behavior) — the agent loop over a behavior table
+;; doc: {:complete :execute :extract :revise :candidate? :price :max-turns}.
+;; doc: Returns {:status "candidate" :turns :execution} on success or
+;; doc: {:status "exhausted" :turns :last} when the ceiling is hit.
+;; doc: :complete and :execute are required; the loop refuses a behavior
+;; doc: that cannot ask or cannot run.
+(defn agent-run [task behavior]
+  (let* [b (if (map? behavior) behavior {})
+         complete (get b :complete nil)
+         _complete (if (fn? complete) true
+                     (error "loom: agent behavior requires :complete (fn [task feedback])"))
+         execute (get b :execute nil)
+         _execute (if (fn? execute) true
+                    (error "loom: agent behavior requires :execute (fn [source])"))
+         max-turns (get b :max-turns 3)
+         extract (get b :extract source-of)
+         revise (get b :revise feedback-of)
+         candidate? (get b :candidate? agent--completed?)
+         price (get b :price nil)]
+    (loop [turn 0 feedback nil]
+      (if (>= turn max-turns)
+        {:status "exhausted"
+         :turns turn
+         :last feedback}
+        (let* [reply (complete task feedback)
+               source (extract reply)
+               outcome (if (nil? source)
+                         {:status "failed"
+                          :error "the model returned no source to execute"}
+                         (execute source))
+               _metered (if (nil? price) true (price turn reply outcome))]
+          (if (candidate? outcome)
+            {:status "candidate"
+             :turns (+ turn 1)
+             :execution outcome}
+            (recur (+ turn 1) (revise outcome))))))))
 
 
 (export agent-run source-of feedback-of)

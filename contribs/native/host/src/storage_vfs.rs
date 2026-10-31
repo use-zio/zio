@@ -374,7 +374,10 @@ unsafe extern "C" fn control(
             use std::os::unix::fs::MetadataExt;
             let moved = match (current, state.entry.metadata()) {
                 (Ok(current), Ok(Some(named))) => {
-                    current.dev() != named.st_dev || current.ino() != named.st_ino
+                    // st_dev is i32 on macOS and u64 on Linux; Metadata::dev()
+                    // is u64 everywhere, so the libc side is the one to widen.
+                    current.dev() != named.st_dev as u64
+                        || current.ino() != named.st_ino
                 }
                 _ => true,
             };

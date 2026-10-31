@@ -19,12 +19,20 @@
 //!
 //! The core never imports an AI, a harness, or a product. A host that
 //! wants a trace installs an [`Observer`]; nothing here knows one exists.
+//!
+//! The teaching port ([`TeachingObserver`]) is a second consumer with a
+//! second contract. The evidence port answers "what ran" and never
+//! carries a value; the teaching port answers "show me" and carries
+//! argument renderings under explicit caps. The two contracts share one
+//! sequence counter — a learner's panel and an evidence log read the
+//! same run in the same order — but never each other's payloads.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::span::Span;
+use crate::value::Value;
 
 /// What kind of thing happened. A closed set: a host that has never
 /// heard of a kind cannot act on it, and adding one is a deliberate
@@ -107,6 +115,10 @@ pub trait Observer: Send + Sync {
 #[derive(Default)]
 pub struct Observation {
     observer: parking_lot::RwLock<Option<Arc<dyn Observer>>>,
+    /// The teaching port: a second consumer, separately opted in. Held
+    /// behind the same lock shape as `observer` so a host can attach it
+    /// at any boundary it owns without touching the evidence port.
+    teaching: parking_lot::RwLock<Option<Arc<dyn TeachingObserver>>>,
     sequence: Arc<AtomicU64>,
     /// Per-port payload count. The global counter above is for a
     /// process-wide view; this one is what a test can measure without a
@@ -146,6 +158,7 @@ impl Clone for Observation {
     fn clone(&self) -> Self {
         Observation {
             observer: parking_lot::RwLock::new(self.observer.read().clone()),
+            teaching: parking_lot::RwLock::new(self.teaching.read().clone()),
             sequence: Arc::clone(&self.sequence),
             payloads: Arc::clone(&self.payloads),
             fuel: Arc::clone(&self.fuel),
@@ -164,6 +177,45 @@ impl Observation {
     /// number their events in one order.
     pub fn attach(&self, observer: Arc<dyn Observer>) {
         *self.observer.write() = Some(observer);
+    }
+
+    /// Attach the teaching port, separately from the evidence port. A
+    /// host installs it at a boundary it owns (a launcher-granted env
+    /// name, an explicit API call) — the core never arms it itself.
+    pub fn attach_teaching(&self, observer: Arc<dyn TeachingObserver>) {
+        *self.teaching.write() = Some(observer);
+    }
+
+    /// Whether the teaching port is attached. The emission sites check
+    /// this before rendering any argument, so an unwatched run builds
+    /// no teaching payload at all.
+    pub fn teaching_active(&self) -> bool {
+        self.teaching.read().is_some()
+    }
+
+    /// Report one call on the teaching port. The sequence is assigned
+    /// here from the shared counter, so the two ports interleave in one
+    /// order. Cheap when detached: the payload was built by the caller
+    /// only after it checked [`Observation::teaching_active`].
+    pub fn report_teaching_call(&self, event: &mut TeachingCall) {
+        let observer = self.teaching.read().clone();
+        let Some(observer) = observer else {
+            return;
+        };
+        event.sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+        self.payloads.fetch_add(1, Ordering::Relaxed);
+        observer.on_teaching_call(event);
+    }
+
+    /// Report a returning frame on the teaching port.
+    pub fn report_teaching_return(&self, event: &mut TeachingReturn) {
+        let observer = self.teaching.read().clone();
+        let Some(observer) = observer else {
+            return;
+        };
+        event.sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+        self.payloads.fetch_add(1, Ordering::Relaxed);
+        observer.on_teaching_return(event);
     }
 
     pub fn is_active(&self) -> bool {
@@ -379,5 +431,172 @@ impl Observer for RecordingObserver {
 
     fn recorded_recording(&self) -> Option<Vec<Event>> {
         Some(self.events())
+    }
+}
+
+// ── the teaching port ────────────────────────────────────────────
+//
+// Where `Event` is a fact ("a call happened here") and never a value,
+// a teaching event is what a learner needs: the call, where it sits,
+// and the arguments it received — rendered under caps. The caps ARE
+// the contract: a rendering that grew with the data would be a leak
+// with a timestamp on it, and "never a value dump" is what keeps the
+// evidence port small. These constants bound the teaching port's
+// growth instead; the caller checks `teaching_active` before building
+// any of it, so an unobserved run pays one branch.
+
+/// Arguments rendered per call, beyond which the rest is an ellipsis.
+pub const TEACH_MAX_ARGS: usize = 8;
+/// Characters rendered per argument before truncation.
+pub const TEACH_ARG_CHARS: usize = 200;
+/// Collection nesting rendered before an ellipsis.
+pub const TEACH_RENDER_DEPTH: usize = 3;
+/// Elements of one collection rendered before an ellipsis.
+pub const TEACH_SEQ_WIDTH: usize = 6;
+
+/// One call, as the teaching port reports it.
+pub struct TeachingCall {
+    /// Assigned at report time from the shared sequence counter, so an
+    /// evidence log and a teaching panel interleave in one order.
+    pub sequence: u64,
+    /// The callee's source-level name when known, `"<fn>"` when not.
+    pub name: String,
+    /// The CALLER's module name — where the call happens. This is the
+    /// redaction boundary: a teaching allowlist matches on this field,
+    /// so a loop's decisions are visible while the modules deeper in
+    /// (where credentials travel) stay outside the port.
+    pub module: String,
+    /// The call site inside the caller, when the module carries debug
+    /// line information. `0` when unknown.
+    pub line: usize,
+    pub col: usize,
+    /// Call-frame depth at the site (0 = a top-level call).
+    pub depth: usize,
+    /// True when the call site is a tail call.
+    pub tail: bool,
+    /// Capped renderings of the arguments, in call order.
+    pub args: Vec<String>,
+    /// True when any cap was hit — the panel can mark the event honest.
+    pub truncated: bool,
+}
+
+/// A call returning. The value is reported as its kind only: what a
+/// call returned is the program's own business; that it returned is
+/// the learner's.
+pub struct TeachingReturn {
+    pub sequence: u64,
+    /// The module whose frame is closing.
+    pub module: String,
+    pub line: usize,
+    pub col: usize,
+    pub depth: usize,
+    pub value_kind: String,
+}
+
+/// The port. Implemented by a host that opted in — a ring buffer, a
+/// live panel feed — and installed through
+/// [`Observation::attach_teaching`].
+pub trait TeachingObserver: Send + Sync {
+    fn on_teaching_call(&self, event: &TeachingCall);
+    fn on_teaching_return(&self, event: &TeachingReturn);
+}
+
+/// Render one value for the teaching port under the caps.
+///
+/// Collections recurse to [`TEACH_RENDER_DEPTH`] and show
+/// [`TEACH_SEQ_WIDTH`] elements; strings quote and truncate; a map's
+/// keys are sorted for a stable panel order; anything callable renders
+/// as its kind, never its capture state.
+pub fn teach_render(value: &Value, depth: usize, truncated: &mut bool) -> String {
+    if depth > TEACH_RENDER_DEPTH {
+        *truncated = true;
+        return "…".into();
+    }
+    let rendered = match value {
+        Value::Nil => "nil".into(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Integer(i) => i.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Char(c) => format!("\\{}", c.escape_default()),
+        Value::String(s) => {
+            let shown: String = s.chars().take(TEACH_ARG_CHARS).collect();
+            if s.chars().count() > TEACH_ARG_CHARS {
+                *truncated = true;
+                format!("\"{}…\"", shown)
+            } else {
+                format!("\"{}\"", s)
+            }
+        }
+        Value::Symbol(s) => s.clone(),
+        Value::Keyword(k) => k.clone(),
+        Value::List(items) | Value::Vector(items) => {
+            render_sequence(&format!("{}-of", value.value_type()), items, depth, truncated)
+        }
+        Value::Map(map) => {
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            for (key, item) in map.iter() {
+                pairs.push((
+                    teach_render(key, depth + 1, truncated),
+                    teach_render(item, depth + 1, truncated),
+                ));
+            }
+            pairs.sort();
+            let mut out = String::from("{");
+            if pairs.len() > TEACH_SEQ_WIDTH {
+                *truncated = true;
+            }
+            for (key, item) in pairs.iter().take(TEACH_SEQ_WIDTH) {
+                if out.len() > 1 {
+                    out.push(' ');
+                }
+                out.push_str(key);
+                out.push(' ');
+                out.push_str(item);
+            }
+            if pairs.len() > TEACH_SEQ_WIDTH {
+                out.push_str(&format!(" …(+{})", pairs.len() - TEACH_SEQ_WIDTH));
+            }
+            out.push('}');
+            out
+        }
+        Value::Function(_) => "#<function>".into(),
+        Value::NativeFunction(f) => format!("#<native {}>", f.name()),
+        Value::Macro(_) => "#<macro>".into(),
+        Value::Condition(c) => format!("#<condition {}>", c.name),
+        other => format!("#<{}>", other.value_type()),
+    };
+    cap_chars(rendered, truncated)
+}
+
+fn render_sequence(
+    _kind: &str,
+    items: &im::Vector<Value>,
+    depth: usize,
+    truncated: &mut bool,
+) -> String {
+    let mut out = String::from("[");
+    if items.len() > TEACH_SEQ_WIDTH {
+        *truncated = true;
+    }
+    for item in items.iter().take(TEACH_SEQ_WIDTH) {
+        if out.len() > 1 {
+            out.push(' ');
+        }
+        out.push_str(&teach_render(item, depth + 1, truncated));
+    }
+    if items.len() > TEACH_SEQ_WIDTH {
+        out.push_str(&format!(" …(+{})", items.len() - TEACH_SEQ_WIDTH));
+    }
+    out.push(']');
+    out
+}
+
+fn cap_chars(text: String, truncated: &mut bool) -> String {
+    if text.chars().count() > TEACH_ARG_CHARS {
+        *truncated = true;
+        let shown: String = text.chars().take(TEACH_ARG_CHARS).collect();
+        format!("{}…", shown)
+    } else {
+        text
     }
 }

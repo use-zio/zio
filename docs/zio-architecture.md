@@ -85,7 +85,7 @@ libs/{std,numa,rill,loom,learning}/ (Zio 模块，不是 Rust workspace crate)
 ```
 
 具体 Cargo feature 与依赖以实际 manifest 为准，不在文档复制固定 crate/测试数量。
-`libs/loom/agent.zio` 提供通用 agent 循环 `agent-run`，`libs/loom/proposer.zio` 是提议器。
+`libs/loom/agent.zio` 提供通用 agent 循环 `agent-run`(行为表参数化,spec L1),`libs/loom/ui.zio` 是 agent 渲染合同(hiccup 数据 + render_ui 工具),`libs/loom/proposer.zio` 是提议器。
 `libs/learning/` 持学习与记忆组合，`libs/numa/vector.zio` 持向量计算，
 学习/评价/发布治理不进入通用计算或传输适配器。
 

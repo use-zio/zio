@@ -38,6 +38,12 @@
 ;; respond with `protocolVersionMismatch`. The list of versions lives
 ;; in one place (`acp--protocol-versions`).
 
+;; Modules in this library stay self-contained: this membership helper
+;; mirrors libs/loom/session.zio's session--contains? rather than
+;; requiring it.
+(defn acp--contains? [xs x]
+  (reduce (fn [found y] (if found true (= x y))) false xs))
+
 ;; doc: acp--protocol — protocol name this module speaks.
 (def acp--protocol "acp")
 ;; doc: acp--protocol-versions — protocol versions this implementation accepts/negotiates.
@@ -59,9 +65,9 @@
 ;; doc: (acp--require ok message) — errors with an "acp: " prefix unless ok is truthy.
 (defn acp--require [ok message] (if ok true (error (str "acp: " message))))
 
-;; doc: (acp--has-key m k) — true when key k is present in m (sentinel-based, so nil-valued
+;; doc: (acp--has-key? m k) — true when key k is present in m (sentinel-based, so nil-valued
 ;; doc: keys still count as present).
-(defn acp--has-key [m k]
+(defn acp--has-key? [m k]
   ;; Test for key presence without needing a separate `contains?`.
   ;; (get m k acp--sentinel) returns the sentinel only when missing.
   (not (acp--is-not-found (get m k acp--sentinel))))
@@ -76,7 +82,7 @@
   (acp--require (map? value) "frame must be an object")
   (acp--require (= "2.0" (get value :jsonrpc "2.0")) (str "jsonrpc version mismatch: " (get value :jsonrpc nil)))
   (let* [id (get value :id nil) method (get value :method nil)
-         has-result (acp--has-key value :result) has-error (acp--has-key value :error)]
+         has-result (acp--has-key? value :result) has-error (acp--has-key? value :error)]
     (if (nil? method)
       (do (acp--require (not (nil? id)) "response missing id")
           (acp--require (not (= has-result has-error)) "response must have exactly one of result/error")
@@ -334,8 +340,8 @@
   ;; Returns {:client client' :reply-or-continue value} where
   ;; value is the response frame if id matches, otherwise "continue".
   (let* [incoming-id (get read :id nil)
-         has-result (acp--has-key read :result)
-         has-error (acp--has-key read :error)
+         has-result (acp--has-key? read :result)
+         has-error (acp--has-key? read :error)
          cb (get (get client :callbacks) :on-notification nil)
          server-handler (get (get client :callbacks) :on-server-request nil)]
     (cond
@@ -382,7 +388,7 @@
             (if (= (get outcome :reply-or-continue "continue") "continue")
               (recur (get outcome :client client) (- remaining 50))
               (let* [reply (get outcome :reply-or-continue nil)]
-                (if (acp--has-key reply :error)
+                (if (acp--has-key? reply :error)
                   (let* [err (get reply :error nil)]
                     (if (= (get err :code -1) acp--err--canceled)
                       (assoc client :error (get err :message nil))
@@ -417,7 +423,7 @@
          response (acp--client-send client "initialize" {:client-info client-info :protocol (first advertised)} timeout-ms)
          peer (get response :result nil)]
     (acp--require (not (nil? peer)) "missing peer info")
-    (acp--require (loom--contains advertised (get peer :protocol nil)) "server protocol not in client list")
+    (acp--require (acp--contains? advertised (get peer :protocol nil)) "server protocol not in client list")
     (assoc client :peer peer :server-caps (get peer :capabilities {}))))
 
 ;; doc: (acp--session-new client params timeout-ms) — sends session/new; returns
@@ -541,7 +547,7 @@
 (defn acp--handler-initialize [server-info capabilities]
   (fn [server params]
     (let* [client-version (or (get params :protocol nil) (first (get params :protocols acp--protocol-versions)))]
-      (if (not (loom--contains acp--protocol-versions client-version))
+      (if (not (acp--contains? acp--protocol-versions client-version))
         (acp--error acp--err--protocol-mismatch "no common protocol version" {:client client-version :server acp--protocol-versions})
         {:protocol client-version :server-name (get server-info :name "acp")
                    :server-version (get server-info :version "1")

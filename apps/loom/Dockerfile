@@ -30,11 +30,13 @@ COPY --from=build /src/target/release/zio-cli /usr/local/bin/zio
 COPY apps/loom /opt/zio/apps/loom
 COPY libs /opt/zio/libs
 # The image IS the launcher here: it grants the public-bind escape and
-# points the launcher at the shipped binary and data root.
+# the teaching trace (the web console's function-execution panel polls
+# it), and points the launcher at the shipped binary and data root.
 ENV ZIO_BIN=/usr/local/bin/zio \
     LOOM_ROOT=/data \
-    LOOM_APP_ENV=LOOM_PUBLIC_BIND \
-    LOOM_PUBLIC_BIND=1
+    LOOM_APP_ENV="LOOM_PUBLIC_BIND LOOM_TEACH_MODULES" \
+    LOOM_PUBLIC_BIND=1 \
+    LOOM_TEACH_MODULES=agent
 EXPOSE 7512
 RUN chmod +x /opt/zio/apps/loom/docker/entrypoint.sh
 ENTRYPOINT ["/opt/zio/apps/loom/docker/entrypoint.sh"]

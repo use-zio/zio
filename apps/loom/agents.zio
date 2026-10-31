@@ -7,7 +7,7 @@
 ;; metered on the app's ledger and journaled: the external agent's
 ;; transcript becomes loom's evidence, whoever owns the session.
 (require :libs.loom.external :refer
-  [loom--adapters-load loom--adapter-ask-metered loom--journal-append])
+  [adapters-load adapter-ask-metered journal-append])
 
 (def loom-app--agent-session-id nil)
 (def loom-app--journal [])
@@ -18,14 +18,14 @@
     (loom-app--need (not (= root ""))
       "agents need --root (the launcher's LOOM_ROOT)"
     )
-    (loom--adapters-load
+    (adapters-load
       (host/bytes-utf8 (host/read-bytes (str root "/agents.json"))))))
 
 (defn loom-app--find-adapter [adapters name]
   (reduce
     (fn [found a]
       (if (not (nil? found)) found
-        (if (= (str (loom--get a :name "")) name) a nil))) nil adapters
+        (if (= (str (get-key a :name "")) name) a nil))) nil adapters
   ))
 
 (defn loom-app--adapter-for [opts]
@@ -44,13 +44,13 @@
 (defn loom-app--agent-turn [adapter text]
   (let*
     [result
-      (loom--adapter-ask-metered adapter text loom-app--agent-session-id
+      (adapter-ask-metered adapter text loom-app--agent-session-id
         loom-app--budget-tx
       )] (set! loom-app--agent-session-id (get result :session-id))
     (set! loom-app--journal
-      (loom--journal-append loom-app--journal
-        {:agent (str (loom--get adapter :name "?"))
-          :mode (str (loom--get adapter :mode "?"))
+      (journal-append loom-app--journal
+        {:agent (str (get-key adapter :name "?"))
+          :mode (str (get-key adapter :mode "?"))
           :text (str (get result :text ""))})) {
       ;; A nil text is evidence (the agent errored, or the stream never
       ;; carried the manifest's reply field) — say so, never echo nil.
@@ -67,8 +67,8 @@
         (map
           (fn [a]
             (println
-              (str "  " (loom--get a :name "?") "  mode="
-                (loom--get a :mode "?") "  " (loom--get a :executable "?"))))
+              (str "  " (get-key a :name "?") "  mode="
+                (get-key a :mode "?") "  " (get-key a :executable "?"))))
           adapters
         )))) nil
 )

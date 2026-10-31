@@ -20,7 +20,11 @@ categories = ["compilers", "development-tools"]
 # that requirement in one place; members inherit it with
 # `workspace = true`.
 [workspace.dependencies]
-zio-core = { version = "0.2.2", path = "langs/core" }
+# default-features = false: zio-core's own defaults are empty, but the
+# explicit false is what lets langs/wasi inherit this entry with
+# `default-features = false` — cargo rejects that override against an
+# implied `true`.
+zio-core = { version = "0.2.2", path = "langs/core", default-features = false }
 zio-host = { version = "0.2.2", path = "contribs/native/host" }
 zio-js = { version = "0.2.2", path = "contribs/native/js" }
 

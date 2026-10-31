@@ -23,9 +23,15 @@ apps/loom/loom serve --provider-config /tmp/loom/provider.json   # http://127.0.
 
 - **chat** — 交互会话,走 loom 预算账本(默认 200 次调用 / 2000 万 micros 上限,可用
   `--max-calls` 等覆盖);无报价的调用按"未观察"记账,不静默免费。
-- **run** — 一次性 agent 循环(`libs/loom/agent.zio` + candidate 参考绑定);候选在
+- **run** — 一次性 agent 循环(`libs/loom/agent.zio`,行为表参数化:装配层直接
+  构造 `{:complete :execute :max-turns …}`,无全局注入);候选在
   数据根的 `agent/` 下执行,需要 Linux namespaces 的 jail,缺失时诚实拒绝并把
   失败当证据继续。
+- **UI 渲染** — 会话携带 `libs/loom/ui` 的 `render_ui` 工具声明;模型可用 hiccup
+  数据(`[:tag {"class" "…"} …]`)请求 UI 块,`POST /api/chat` 回复带 `ui` 字段,
+  web 控制台渲染(白名单 + 全量转义)。离线验收:`tools/smoke-ui.sh`;
+  设计合同见 [docs/superpowers/specs/2026-10-31-agent-ui-rendering.md](../../docs/superpowers/specs/2026-10-31-agent-ui-rendering.md),
+  TUI 参考前端在 `tui/`。
 - **serve** — 本地 HTTP 面(仅回环地址):`GET /` 是 web 控制台,`POST /api/chat`
   走同一个预算会话,`GET /api/health` 探活。容器部署在反代后面需要绑
   `0.0.0.0` 时,由启动器授予 env 名 `LOOM_PUBLIC_BIND`(值 `1`)放行 ——
