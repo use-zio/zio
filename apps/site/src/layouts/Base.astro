@@ -44,8 +44,8 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
   <meta name="description" content={description}>
   <meta name="theme-color" content="#EDF2F4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#18232C" media="(prefers-color-scheme: dark)">
-  {/* 主题引导:首帧前解析 system/light/dark 并写 data-theme,避免闪烁。
-      偏好存 localStorage "zt-theme",与 loom/groiz 共用同一键。 */}
+  {/* 主题引导 + 循环切换:inline 保证原地执行(Astro 会把普通 <script>
+      打进模块链,ztTheme 曾因此未定义)。键与 loom/groiz 共用。 */}
   <script is:inline>
     (function () {
       var p; try { p = localStorage.getItem('zt-theme'); } catch (e) {}
@@ -55,23 +55,17 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
       document.documentElement.dataset.theme = d ? 'dark' : 'light';
       document.documentElement.dataset.themePref = p;
     })();
-  </script>
-  <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`}>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  <script>
-    // 主题循环 system → light → dark(与 loom/groiz 同一实现)。
     window.ztTheme = {
       order: ['system', 'light', 'dark'],
       glyph: { system: '◐', light: '☀', dark: '☾' },
       label: { system: '跟随系统', light: '浅色', dark: '深色' },
       get() { return document.documentElement.dataset.themePref || 'system'; },
       apply(p) {
-        const d = p === 'dark' || (p === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-        document.documentElement.dataset.theme = d ? 'dark' : 'light';
+        var dd = p === 'dark' ||
+          (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dd ? 'dark' : 'light';
         document.documentElement.dataset.themePref = p;
-        const b = document.getElementById('themeBtn');
+        var b = document.getElementById('themeBtn');
         if (b) {
           b.textContent = this.glyph[p];
           b.setAttribute('aria-label', '切换主题（当前：' + this.label[p] + '）');
@@ -81,10 +75,14 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
       set(p) { try { localStorage.setItem('zt-theme', p); } catch (e) {} this.apply(p); },
       cycle() { this.set(this.order[(this.order.indexOf(this.get()) + 1) % 3]); },
     };
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
       if (ztTheme.get() === 'system') ztTheme.apply('system');
     });
   </script>
+  <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`}>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 </head>
 <body>
   <div class="bg-glow"></div>
