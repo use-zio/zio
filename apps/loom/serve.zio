@@ -1,0 +1,90 @@
+;; serve — the local HTTP surface the web and Emacs frontends talk to.
+;;
+;; A poll loop over the host's http primitives, one route table, one
+;; reply per request: each handler RETURNS a response map and the loop
+;; sends it, so a handler error can never double-reply. Three routes:
+;; GET / (+ /index.html) serves the web chat page from the launcher's
+;; web root, GET /api/health answers liveness, POST /api/chat runs one
+;; turn of the same budgeted session `chat` uses. Non-loopback binds
+;; are refused unless the launcher grants the LOOM_PUBLIC_BIND env name
+;; with value 1 — the container deploy behind its reverse proxy needs
+;; 0.0.0.0 — because this surface carries the user's model authority.
+(defn loom-app--loopback? [bind]
+  (or (str-starts-with? bind "127.0.0.1") (str-starts-with? bind "localhost")
+    (str-starts-with? bind "[::1]")))
+
+(defn loom-app--index [web-root]
+  (try (host/bytes-utf8 (host/read-bytes (str web-root "/index.html")))
+    (catch any
+      (str
+        "<h1>loom</h1><p>web root not granted; pass --app-web-root in the launcher</p>"
+      ))))
+
+;; Every route returns {:status :body} or {:status :html}; the loop
+;; replies exactly once.
+(defn loom-app--respond [request]
+  (let* [method (get request :method "GET") path (get request :path "/")]
+    (cond
+      ((and (= method "GET") (or (= path "/") (= path "/index.html")))
+        {:status 200 :html (loom-app--index (get request :web-root ""))})
+      ((and (= method "GET") (= path "/api/health"))
+        {:status 200 :body {:status "ok"}})
+      ((and (= method "POST") (= path "/api/chat"))
+        (let*
+          [payload
+            (try
+              (json-parse
+                (host/bytes-utf8 (get request :body (host/bytes "{}"))))
+              (catch any {})) text
+            (str (loom--get payload "message" (loom--get payload :message "")))
+            turn
+            (if (= text "") {:reply "(empty message)" :cost nil}
+              (loom-app--turn text))]
+          {:status 200
+            :body {"reply" (get turn :reply) "cost_micros" (get turn :cost nil)}}))
+      ((= method "GET") {:status 404 :body {"error" "not-found"}})
+      (else {:status 405 :body {"error" "method-not-allowed"}}))))
+
+(defn loom-app--send [listener id response]
+  (if (nil? (get response :html nil))
+    (host/http-reply listener id
+      {:status (get response :status 500)
+        :headers {"content-type" "application/json"}
+        :body (json-stringify (get response :body {"error" "no body"}))})
+    (host/http-reply listener id
+      {:status (get response :status 500)
+        :headers {"content-type" "text/html; charset=utf-8"}
+        :body (get response :html)})))
+
+(defn loom-app--serve [parsed]
+  (let*
+    [opts (get parsed :options) config (get parsed :launcher {}) bind
+      (if (= (str (get opts :bind "")) "")
+        (str (get config :bind "127.0.0.1:7512")) (str (get opts :bind)))
+      web-root (str (get config :web-root ""))]
+    (loom-app--need
+      (or (loom-app--loopback? bind)
+        (= (str (try (host/getenv "LOOM_PUBLIC_BIND") (catch any ""))) "1"))
+      (str "serve refuses non-loopback bind " bind
+        " (loopback-only unless the launcher grants LOOM_PUBLIC_BIND=1;"
+        " the surface carries model authority)"
+      ))
+    (if (loom-app--loopback? bind) nil
+      (println
+        "loom serve: non-loopback bind — granted by launcher env LOOM_PUBLIC_BIND"))
+    (loom-app--start-session (loom-app--provider (get opts :provider-config ""))
+      opts
+    )
+    (let [listener (host/http-listen {:address bind :timeout-ms 30000})]
+      (println (str "loom serve on " bind " — " (loom-app--budget-report)))
+      (loop []
+        (let [raw (host/http-next listener 200)]
+          (if (nil? raw) (recur)
+            (let*
+              [id (get raw :id) response
+                (try
+                  (loom-app--respond
+                    {:method (get raw :method "GET") :path (get raw :path "/")
+                      :body (get raw :body nil) :web-root web-root
+                    }) (catch any {:status 500 :body {"error" (str *error*)}}))]
+              (loom-app--send listener id response) (recur))))))))

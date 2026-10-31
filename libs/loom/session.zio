@@ -251,7 +251,12 @@
 ;; doc: unknown and the error re-raised.
 (defn loom--session-call [session content options]
   (loom--require (not (get session :cancelled)) "cancelled session")
-  (let* [id (str "req-" (get session :next-request)) messages (vector-conj (get session :messages) {:role "user" :content content})
+  (let* [;; The attempt id, not the turn id: a failed turn consumes its
+         ;; reservation (settled unknown) without advancing next-request,
+         ;; so a retry must not re-request the poisoned id. The clock
+         ;; suffix keeps attempts unique; next-request stays the
+         ;; conversation's logical turn counter.
+         id (str "req-" (get session :next-request) "-" (host/clock-ms)) messages (vector-conj (get session :messages) {:role "user" :content content})
          request (assoc options :request_id id :messages messages :tools (get session :tools)
                                 :max_output_tokens (loom--get options :max_output_tokens 4096))
          tx (get session :budget-tx)]
@@ -273,7 +278,8 @@
 (defn loom--tool-result [session call-id content options]
   (let* [messages (vector-conj (get session :messages) {:role "tool" :tool_call_id call-id :content content})
          _valid (loom--validate-messages messages)
-         id (str "req-" (get session :next-request)) tx (get session :budget-tx)
+         ;; Attempt id, for the same reason as loom--session-call.
+         id (str "req-" (get session :next-request) "-" (host/clock-ms)) tx (get session :budget-tx)
          request (assoc options :request_id id :messages messages :tools (get session :tools)
                                 :max_output_tokens (loom--get options :max_output_tokens 4096))]
     (loom--reserve tx id "model" 0)

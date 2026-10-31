@@ -326,6 +326,9 @@ struct AppLaunch {
     /// launcher, like every other grant: an app that could name its own
     /// secrets would be reading whatever the process happens to hold.
     env_names: Vec<String>,
+    /// Executables granted as sidecars (external agent adapters). They
+    /// run without the jail; only launcher-named paths start.
+    sidecars: Vec<PathBuf>,
     /// Extra key/value pairs the launcher wants in the config map.
     extra: Vec<(String, String)>,
 }
@@ -511,6 +514,9 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     for name in &launch.env_names {
         policy.environment.insert(name.clone());
     }
+    // Sidecar grants are exact executable paths the launcher named; the
+    // application's own config cannot add to this list.
+    policy.sidecars = launch.sidecars.clone();
     zio_host::install(&ctx, policy)?;
     Ok(ctx)
 }
@@ -634,7 +640,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
 [--timeout-ms N] [--emit-framed] [script.zio|-]\n\
        zio --app PATH --app-root DIR [--app-share DIR] [--app-resource-root DIR]\n\
        \x20        [--app-web-root DIR] [--app-tensor-backend FILE] [--app-tensor-python FILE]\n\
-       \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]...\n\
+       \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
        zio self-build [--verify] [--out-dir DIR]\n\
        zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n\
@@ -855,6 +861,7 @@ fn main() {
             "--app-bind" => launch.bind = Some(value()),
             "--app-workers" => launch.workers = Some(number("--app-workers")),
             "--app-env" => launch.env_names.push(value()),
+            "--app-sidecar" => launch.sidecars.push(path()),
             "--args" => app_argv.push(value()),
             "--lib-dir" => extra_roots.push(PathBuf::from(value())),
             "--entry" => bounded.entry = Some(value()),

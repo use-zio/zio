@@ -1,0 +1,72 @@
+;; chat — an interactive session over the budgeted loom model session.
+;;
+;; Input is plain lines on stdin (the core `read-line` builtin); the
+;; session, its history and its budget live across turns in defs that
+;; `set!` updates — single-threaded CLI, so the ledger is exact. A turn
+;; that errors (budget exhausted, provider refused) prints the real
+;; error and keeps the loop: an exhausted budget is evidence, not a
+;; crash. Cost lines are printed only when the provider reported one;
+;; the exit line always separates observed from unobserved spend.
+(require :libs.loom.session :refer
+  [loom--session loom--session-call loom--budget-spent loom--budget-unobserved
+    loom--get
+  ])
+
+(def loom-app--session nil)
+
+(defn loom-app--start-session [provider opts]
+  (set! loom-app--session
+    (loom--session provider
+      (str
+        (get opts :system
+          "You are Loom, a small agent harness running on the user's machine. Be concise."
+        )) (loom-app--install-budget opts) [])))
+
+;; One chat turn. Returns {:reply :cost} — cost is nil unless the
+;; provider reported one (the ledger still absorbs the hold either way).
+(defn loom-app--turn [text]
+  (let*
+    [result (loom--session-call loom-app--session text {}) response
+      (get result :response) settlement (get result :settlement {})]
+    (set! loom-app--session (get result :session)) {
+      :reply (str
+        (loom--get (loom--get response :message {}) :content "(no content)"))
+      ;; loom--settle returns the tx envelope {:ledger :result}; the
+      ;; observed cost lives on the settled reservation under :result.
+      :cost (loom--get (loom--get settlement :result {}) :actual nil)}))
+
+;; One turn, whichever backend the session uses: the model session, or
+;; an external agent adapter (--agent). Both meter on the same ledger.
+(defn loom-app--dispatch-turn [adapter text]
+  (if (nil? adapter) (loom-app--turn text) (loom-app--agent-turn adapter text)))
+
+(defn loom-app--chat [parsed]
+  (let*
+    [opts (get parsed :options) agent-name (str (get opts :agent "")) adapter
+      (if (= agent-name "") nil (loom-app--adapter-for opts)) provider
+      (if (nil? adapter) (loom-app--provider (get opts :provider-config "")) nil
+      )]
+    (if (nil? adapter) (loom-app--start-session provider opts)
+      (loom-app--install-budget opts))
+    (println
+      (if (nil? adapter)
+        "Loom chat — Ctrl-D, an empty line, or :quit ends the session"
+        (str "Loom chat via agent '" agent-name
+          "' — Ctrl-D, an empty line, or :quit ends the session"
+        )))
+    (loop []
+      (do (println "loom>")
+        (let*
+          [line (try (read-line) (catch any nil)) text
+            (if (nil? line) nil (str-trim line))]
+          (if (or (nil? text) (= text "") (= text ":quit"))
+            (do (println (str "session ended — " (loom-app--budget-report))) nil
+            )
+            (let*
+              [turn
+                (try (loom-app--dispatch-turn adapter text)
+                  (catch any {:reply (str "error: " *error*) :cost nil}))]
+              (println (get turn :reply))
+              (let [cost (get turn :cost nil)]
+                (if (not (nil? cost)) (println (str "  (" cost " micros)"))))
+              (recur))))))))

@@ -1,0 +1,73 @@
+;; oneshot — the one-shot agent loop: task → model → jail → revise.
+;;
+;; This is the same shape as grove's launcher path, minus the
+;; application: loom's reference bindings assembled over this app's
+;; grants. The candidate jail needs the launcher's write root (--root,
+;; i.e. LOOM_ROOT in the launcher) and ZIO_BIN; where namespace
+;; isolation is missing the execution refuses honestly and the loop
+;; treats that refusal as evidence, exhausting the turn ceiling — the
+;; run reports what actually happened, never a simulated success.
+(require :libs.loom.candidate :refer
+  [loom--complete-binding loom--execute-binding])
+
+(def harness-complete nil)
+(def harness-execute-zio nil)
+
+(def loom-app--run-defaults
+  {:timeout-ms 60000 :step-limit 1000000
+    :program-instructions (str
+      "Zio is a Lisp: define functions with defn, end the program "
+      "with the value to report. The program runs with no libraries "
+      "and no host access."
+    )})
+
+(defn loom-app--oneshot [provider task max-turns opts]
+  (let*
+    [root (get opts :root "") _
+      (loom-app--need (not (= root ""))
+        "run needs --root (the launcher's write root, LOOM_ROOT)"
+      ) zio-bin (try (host/getenv "ZIO_BIN") (catch any nil)) _
+      (loom-app--need (and (not (= zio-bin nil)) (not (= zio-bin "")))
+        "run needs ZIO_BIN (the launcher grants it via --app-env)"
+      )]
+    (set! harness-complete
+      (loom--complete-binding
+        {:base-url (get provider :base-url "") :model (get provider :model "")
+          :completions (get provider :completions "")
+          :api-key-env (get provider :api-key-env "")
+          :temperature (get provider :temperature nil)
+          :max-tokens (get provider :max-tokens nil)
+          :program-instructions (get loom-app--run-defaults
+            :program-instructions
+          )}))
+    (set! harness-execute-zio
+      (loom--execute-binding
+        {:zio-bin zio-bin :scratch root
+          :step-limit (get loom-app--run-defaults :step-limit)
+          :timeout-ms (get loom-app--run-defaults :timeout-ms)}))
+    (require :libs.loom.agent :refer [agent-run])
+    (let [result (agent-run task max-turns)]
+      (set! harness-complete nil)
+      (set! harness-execute-zio nil) result
+    )))
+
+(defn loom-app--run [parsed]
+  (let* [opts (get parsed :options) task (str (get opts :task ""))]
+    (loom-app--need (not (= task "")) "run needs --task")
+    (let*
+      [provider (loom-app--provider (get opts :provider-config "")) result
+        (loom-app--oneshot provider task (get opts :max-turns 3) opts) status
+        (str (get result :status "unknown"))]
+      (println (str "status: " status "  turns: " (get result :turns 0)))
+      (if (= status "candidate")
+        (do
+          (println
+            (str "output: " (loom--get (get result :execution {}) :output "")))
+          (println
+            (str "candidate staged under the data root's agent/ directory")) nil
+        )
+        (do
+          (println
+            (str "last error: " (loom--get (get result :last {}) :error "none")))
+          nil
+        )))))

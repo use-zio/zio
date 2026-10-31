@@ -1,0 +1,179 @@
+;; ── Loom CLI app — the agent framework's own front door ────────────
+;;
+;; Three commands over the libs/loom library, no application layer in
+;; between: `chat` (an interactive session over the budgeted model
+;; session), `run` (a one-shot agent loop with the candidate bindings),
+;; and `serve` (a local HTTP surface the web and Emacs frontends talk
+;; to). This app is deliberately thin: everything it does is a loom
+;; library call plus the honest wiring of launcher-granted authority
+;; (env names, read roots, the write root) into loom's config shapes.
+;;
+;; Launched by the sibling `loom` script: ZIO_APP_ENTRY names this
+;; entry, the launcher grants the roots, and the host calls
+;; (loom--main argv config) with argv = the --args vector and config =
+;; the launcher's flag map (:root :bind :web-root ...). Argv wins over
+;; a launcher default, exactly like the grove app.
+;;
+;; Budget discipline: chat and serve run on an in-process ledger
+;; (single-threaded CLI, so a `set!`-based tx is exact). A call with no
+;; reported cost is absorbed as unknown spend, never silently free —
+;; the ledger's own 0-cost rule, not this app's.
+(require :libs.rill.cli :refer [rill-parse rill-help rill-dispatch])
+(require :libs.loom.session :refer
+  [loom--session loom--session-call loom--budget-new loom--budget-spent
+    loom--budget-unobserved loom--get
+  ])
+(require :libs.loom.candidate :refer
+  [loom--complete-binding loom--execute-binding])
+
+;; ---------- shared helpers (chat/oneshot/serve all use these) ----------
+(defn loom-app--need [ok message]
+  (if ok true (error (str "loom-app: " message))))
+
+;; The provider config is a JSON file under a launcher-granted read
+;; root: {"baseURL": "...", "model": "...", "apiKeyEnv": "...",
+;; "temperature": ..., "maxTokens": ..., "completions": "..."}. The key
+;; is never in the file — the config names the environment variable.
+(defn loom-app--provider [path]
+  (loom-app--need (and (string? path) (not (= path "")))
+    "chat/run/serve need --provider-config (a JSON file under a granted read root)"
+  )
+  (let*
+    [config (json-parse (host/bytes-utf8 (host/read-bytes path))) base
+      (str (loom--get config :baseURL "")) model
+      (str (loom--get config :model ""))]
+    (loom-app--need (not (= base "")) "provider config needs baseURL")
+    (loom-app--need (not (= model "")) "provider config needs model") {
+      :base-url base :model model
+      :completions (str (loom--get config :completions ""))
+      :api-key-env (str (loom--get config :apiKeyEnv "LOOM_LLM_API_KEY"))
+      ;; The session's http layer reads the secret reference under this
+      ;; name; the candidate binding reads it under :api-key-env.
+      :secret-env (str (loom--get config :apiKeyEnv "LOOM_LLM_API_KEY"))
+      :temperature (loom--get config :temperature nil)
+      :max-tokens (loom--get config :maxTokens 2048)}))
+
+;; ---------- in-process budget ledger ----------
+(def loom-app--ledger nil)
+
+(defn loom-app--budget-tx [f]
+  (let* [result (f loom-app--ledger)]
+    (set! loom-app--ledger (get result :ledger)) result
+  ))
+
+(defn loom-app--install-budget [opts]
+  (set! loom-app--ledger
+    (loom--budget-new
+      {:max-calls (get opts :max-calls 200)
+        :max-cost-micros (get opts :max-cost-micros 20000000)
+        :per-call-ceiling-micros (get opts :per-call-ceiling-micros 2000000)}))
+  loom-app--budget-tx
+)
+
+(defn loom-app--budget-report []
+  (str "spent " (get (loom--budget-spent loom-app--budget-tx) :result 0)
+    " micros (" (get (loom--budget-unobserved loom-app--budget-tx) :result 0)
+    " unobserved)"
+  ))
+
+;; ---------- command modules ----------
+(load "chat.zio")
+(load "oneshot.zio")
+(load "agents.zio")
+(load "serve.zio")
+
+;; ---------- CLI spec ----------
+(defn loom-app--contains-name [opt names]
+  (reduce (fn [found n] (if found true (= (get opt :name) n))) false names))
+
+(def loom--cli-options
+  [
+    {:name "root" :key :root
+      :help "Data root: the write root; candidates stage under it"
+    } {:name "bind" :key :bind :help "HTTP bind address (loopback only)"}
+    {:name "provider-config" :key :provider-config
+      :help "Provider JSON file under a granted read root"
+    } {:name "task" :key :task :help "Task for `run`"}
+    {:name "max-turns" :key :max-turns :type :integer :min 1 :max 4294967295
+      :help "Turn ceiling for `run`"
+    } {:name "system" :key :system :help "System preamble for chat/serve"}
+    {:name "max-calls" :key :max-calls :type :integer :min 1
+      :help "Budget: call ceiling"
+    }
+    {:name "max-cost-micros" :key :max-cost-micros :type :integer :min 1
+      :help "Budget: shared cost ceiling"
+    }
+    {:name "per-call-ceiling-micros" :key :per-call-ceiling-micros
+      :type :integer :min 1 :help "Budget: worst-case hold per call"
+    }
+    {:name "agent" :key :agent
+      :help "Adapter name for `ask`/`chat --agent` (see `loom agents`)"
+    } {:name "message" :key :message :help "One-shot message for `ask`"}])
+
+(def loom--cli-spec
+  {:name "loom" :summary "The Loom agent framework's CLI: chat, run, serve, ask"
+    :options loom--cli-options
+    :command-order ["chat" "run" "serve" "agents" "ask"]
+    :commands {
+      "chat" {
+        :summary "Interactive session (model provider, or --agent for an adapter)"
+        :options (filter
+          (fn [o]
+            (loom-app--contains-name o
+              ["provider-config" "agent" "system" "max-calls" "max-cost-micros"
+                "per-call-ceiling-micros"
+              ])) loom--cli-options
+        )}
+      "run" {:summary "One-shot agent loop: task → model → jail → revise"
+        :options (filter
+          (fn [o]
+            (loom-app--contains-name o
+              ["root" "provider-config" "task" "max-turns"])) loom--cli-options
+        )}
+      "serve" {:summary "Local HTTP surface for the web/Emacs frontends"
+        :options (filter
+          (fn [o]
+            (loom-app--contains-name o
+              ["bind" "provider-config" "system" "max-calls" "max-cost-micros"
+                "per-call-ceiling-micros"
+              ])) loom--cli-options
+        )}
+      "agents" {:summary "List the configured external agent adapters"
+        :options (filter (fn [o] (loom-app--contains-name o ["root"]))
+          loom--cli-options
+        )}
+      "ask" {:summary "One message to an external agent through its adapter"
+        :options (filter
+          (fn [o]
+            (loom-app--contains-name o
+              ["root" "agent" "message" "max-calls" "max-cost-micros"
+                "per-call-ceiling-micros"
+              ])) loom--cli-options
+        )}}})
+
+(defn loom-app--chat-handler [parsed] (loom-app--chat parsed))
+(defn loom-app--run-handler [parsed] (loom-app--run parsed))
+(defn loom-app--serve-handler [parsed] (loom-app--serve parsed))
+(defn loom-app--agents-handler [parsed] (loom-app--agents parsed))
+(defn loom-app--ask-handler [parsed] (loom-app--ask parsed))
+
+(defn loom-app--handlers []
+  {"chat" loom-app--chat-handler "run" loom-app--run-handler
+    "serve" loom-app--serve-handler "agents" loom-app--agents-handler
+    "ask" loom-app--ask-handler
+  })
+
+;; Help is answered before dispatch, and the launcher's config map fills
+;; in the options argv did not set; argv wins. Same shape as the grove
+;; app's entry — the two apps share one launch contract.
+(defn loom--main [argv config]
+  (let*
+    [parsed (rill-parse loom--cli-spec argv) opts
+      (reduce
+        (fn [out key]
+          (if (nil? (get out key nil)) (assoc out key (get config key nil)) out))
+        (get parsed :options {}) (keys config)) parsed
+      (assoc parsed :options opts) parsed (assoc parsed :launcher config) result
+      (if (get parsed :help) (rill-help loom--cli-spec (get parsed :command))
+        (rill-dispatch parsed (loom-app--handlers)))] result
+  ))

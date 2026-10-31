@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# loom — launcher for the Loom CLI app (apps/loom/main.zio).
+#
+# The launcher is where authority is decided: which environment names
+# the app may read, which directories are read/write roots. The app
+# side cannot widen any of it. Mirrors the groiz launcher's contract.
+#
+#   LOOM_ROOT       data root (read+write); `run` stages candidates under it
+#   LOOM_LLM_API_KEY  the provider key (or set another name and grant it
+#                     via LOOM_APP_ENV, e.g. LOOM_APP_ENV="OPENAI_API_KEY")
+#   ZIO_BIN         override the zio CLI path (default: repo target tree)
+#
+# Usage: loom chat|run|serve [loom flags]
+
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+
+ZIO_BIN="${ZIO_BIN:-$ROOT/target/release/zio-cli}"
+if [ ! -x "$ZIO_BIN" ]; then ZIO_BIN="$ROOT/target/debug/zio-cli"; fi
+if [ ! -x "$ZIO_BIN" ]; then
+  echo "loom: no zio CLI at target/{release,debug}/zio-cli — build it (cargo build -p zio-cli) or set ZIO_BIN" >&2
+  exit 1
+fi
+
+LAUNCH=(--app "$ROOT/apps/loom/main.zio"
+        --app-web-root "$ROOT/apps/loom/web"
+        --app-share "$ROOT"
+        --app-env LOOM_LLM_API_KEY
+        --app-env ZIO_BIN)
+
+if [ -n "${LOOM_ROOT:-}" ]; then
+  LAUNCH+=(--app-root-dir "$LOOM_ROOT")
+fi
+# Granted sidecar executables (external agent adapters). Space-separated;
+# the app cannot add to this list, only use what the launcher named.
+if [ -n "${LOOM_SIDECARS:-}" ]; then
+  for sidecar in $LOOM_SIDECARS; do LAUNCH+=(--app-sidecar "$sidecar"); done
+fi
+if [ -n "${LOOM_APP_ENV:-}" ]; then
+  for name in $LOOM_APP_ENV; do LAUNCH+=(--app-env "$name"); done
+fi
+
+export ZIO_APP_ENTRY=loom--main
+# One --args token per argument, like the groiz launcher: the CLI's own
+# parser consumes everything up to --args, so app argv cannot ride bare.
+APP_ARGS=()
+for arg in "$@"; do APP_ARGS+=(--args "$arg"); done
+exec "$ZIO_BIN" "${LAUNCH[@]}" ${APP_ARGS[@]+"${APP_ARGS[@]}"}

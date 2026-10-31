@@ -1,0 +1,63 @@
+//! Sidecar spawn probe: the no-jail spawn path (granted executable,
+//! rlimits, frame contract) end to end. On macOS this is the only
+//! exercise launch() gets — the jail refuses on non-Linux before spawn.
+
+use std::path::PathBuf;
+
+use zio_host::transport::process::{Process, ProcessConfig, ProcessRead};
+use zio_host::HostPolicy;
+
+fn sidecar_policy(executable: &str) -> HostPolicy {
+    let mut policy = HostPolicy::default();
+    policy.process = true;
+    policy.sidecars = vec![PathBuf::from(executable)];
+    policy.read_roots = vec![PathBuf::from("/usr"), PathBuf::from("/bin")];
+    policy
+}
+
+#[test]
+fn sidecar_spawns_python_and_reads_a_frame() {
+    let policy = sidecar_policy("/usr/bin/python3");
+    let config = ProcessConfig::from_json(
+        serde_json::json!({
+            "executable": "/usr/bin/python3",
+            "argv": ["/Volumes/Data/Projects/zio/apps/loom/tools/mock-agent-cli.py", "--prompt", "hi"],
+            "cwd": "/usr",
+            "timeout-ms": 10000
+        }),
+        &policy,
+    )
+    .expect("config");
+    let mut process = Process::start_sidecar(&config, &policy)
+        .expect("sidecar spawn");
+    // Drain to EOF: the mock streams a status frame, then the result.
+    let mut seen = String::new();
+    loop {
+        match process.read(std::time::Duration::from_millis(500)).expect("read") {
+            ProcessRead::Frame(frame) => seen.push_str(&frame.to_string()),
+            ProcessRead::Timeout => continue,
+            ProcessRead::Eof => break,
+        }
+    }
+    process.kill().expect("kill");
+    assert!(seen.contains("mock agent"), "frames: {seen}");
+}
+
+#[test]
+fn an_ungranted_executable_is_refused_not_run() {
+    let mut policy = sidecar_policy("/usr/bin/python3");
+    policy.read_roots.push(PathBuf::from("/bin"));
+    let config = ProcessConfig::from_json(
+        serde_json::json!({
+            "executable": "/bin/echo", "argv": ["hi"], "cwd": "/usr",
+            "timeout-ms": 10000
+        }),
+        &policy,
+    )
+    .expect("config");
+    let error = match Process::start_sidecar(&config, &policy) {
+        Err(error) => error,
+        Ok(_) => panic!("non-granted sidecar must refuse"),
+    };
+    assert!(error.to_string().contains("not a granted sidecar"), "{error}");
+}

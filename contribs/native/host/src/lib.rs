@@ -26,6 +26,11 @@ pub struct HostPolicy {
     /// Fixed installed backend authority; source configuration cannot replace it.
     pub trusted_tensor_backend: Option<PathBuf>,
     pub trusted_tensor_python: Option<PathBuf>,
+    /// Executables the launcher named explicitly as sidecars (external
+    /// agent CLIs, ACP agents). They run without the jail — an external
+    /// agent needs its own runtime and home — but still under setpgid,
+    /// rlimits and the frame contract. Only listed paths start.
+    pub sidecars: Vec<PathBuf>,
 }
 
 impl HostPolicy {
@@ -112,13 +117,32 @@ impl HostPolicy {
 
     /// Capture canonical roots before handing policy to a source execution.
     pub fn canonicalized(mut self) -> Result<Self, EvalError> {
-        for root in self.read_roots.iter_mut().chain(&mut self.write_roots) {
-            *root = root.canonicalize().map_err(|error| {
+        // A granted root may be named through a symlink (/tmp is one into
+        // /private/tmp on macOS). Requests may arrive in either spelling,
+        // and both name the same directory, so the canonical form joins
+        // the grant instead of replacing it: dropping the granted spelling
+        // would refuse paths the launcher did authorize. The descriptor
+        // walk at entry time — not this spelling bookkeeping — is what
+        // stops a path from escaping a root.
+        let mut canonical_read = Vec::new();
+        for root in self.read_roots.iter() {
+            canonical_read.push(root.canonicalize().map_err(|error| {
                 EvalError::custom(format!(
                     "invalid-input: capability root {}: {error}",
                     root.display()
                 ))
-            })?;
+            })?);
+        }
+        let mut canonical_write = Vec::new();
+        for root in self.write_roots.iter() {
+            canonical_write.push(root.canonicalize().map_err(|error| {
+                EvalError::custom(format!(
+                    "invalid-input: capability root {}: {error}",
+                    root.display()
+                ))
+            })?);
+        }
+        for root in self.read_roots.iter().chain(self.write_roots.iter()) {
             if !root.is_dir() {
                 return Err(EvalError::custom(format!(
                     "invalid-input: capability root is not a directory: {}",
@@ -126,6 +150,16 @@ impl HostPolicy {
                 )));
             }
         }
+        let add_read: Vec<PathBuf> = canonical_read
+            .into_iter()
+            .filter(|c| !self.read_roots.contains(c))
+            .collect();
+        self.read_roots.extend(add_read);
+        let add_write: Vec<PathBuf> = canonical_write
+            .into_iter()
+            .filter(|c| !self.write_roots.contains(c))
+            .collect();
+        self.write_roots.extend(add_write);
         Ok(self)
     }
 }

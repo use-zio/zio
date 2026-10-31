@@ -1,0 +1,106 @@
+;; libs/loom/candidate.zio contract — the reply→source contract.
+;;
+;; The extraction cases below are the canonical table; the Rust mirror
+;; in grove-app's agent host keeps an identical list (对拍). The binding
+;; factories are validated structurally here: their closures read the
+;; loom host bindings at call time, which a bare-source context does not
+;; carry — the transport path is exercised by the embedding host's own
+;; contract tests.
+(load "libs/loom/candidate.zio")
+
+(defn check [label actual expected]
+  (if (= actual expected) (println "PASS" label)
+    (println "FAIL" label "got:" actual "want:" expected)))
+
+;; ---------- extraction: JSON shapes ----------
+(check "json-bare" (loom--candidate-extract "{\"source\": \"(println 42)\"}")
+  "(println 42)"
+)
+(check "json-fenced-tagged"
+  (loom--candidate-extract "```json\n{\"source\": \"(+ 1 2)\"}\n```") "(+ 1 2)"
+)
+(check "json-fenced-bare"
+  (loom--candidate-extract "```\n{\"source\": \"(+ 1 2)\"}\n```") "(+ 1 2)"
+)
+;; Multi-line JSON inside a fence: the tag rule must not eat the "{"
+;; line, so the JSON attempt runs on the raw span before tag-stripping.
+(check "json-fenced-multiline"
+  (loom--candidate-extract "```\n{\n  \"source\": \"(+ 1 2)\"\n}\n```")
+  "(+ 1 2)"
+)
+(check "json-prose-fenced"
+  (loom--candidate-extract
+    "Here is the program:\n```json\n{\"source\": \"(+ 1 2)\"}\n```"
+  ) "(+ 1 2)"
+)
+(check "json-source-keeps-inner-fence"
+  (loom--candidate-extract "{\"source\": \"```zio\\n(+ 1 2)\\n```\"}")
+  "```zio\n(+ 1 2)\n```"
+)
+(check "json-without-source" (loom--candidate-extract "{\"answer\": 42}") nil)
+(check "json-empty-source" (loom--candidate-extract "{\"source\": \"\"}") nil)
+(check "json-non-string-source" (loom--candidate-extract "{\"source\": 42}") nil
+)
+
+;; ---------- extraction: fenced program shapes ----------
+(check "fence-tagged-program"
+  (loom--candidate-extract "```zio\n(defn f [x] (* x 2))\n(f 21)\n```")
+  "(defn f [x] (* x 2))\n(f 21)"
+)
+(check "fence-untagged-program"
+  (loom--candidate-extract "```\n(defn f [x] (* x 2))\n```")
+  "(defn f [x] (* x 2))"
+)
+(check "fence-prose-wrapped"
+  (loom--candidate-extract "Sure:\n```zio\n(println \"ok\")\n```\ndone")
+  "(println \"ok\")"
+)
+(check "fence-first-block-wins"
+  (loom--candidate-extract "```zio\n(first)\n```\nmid\n```\n(second)\n```")
+  "(first)"
+)
+(check "fence-empty" (loom--candidate-extract "```\n```") nil)
+(check "fence-tag-only" (loom--candidate-extract "```zio\n```") nil)
+
+;; ---------- extraction: refusals ----------
+(check "prose-only-refused"
+  (loom--candidate-extract "I cannot write that program.") nil
+)
+(check "empty-refused" (loom--candidate-extract "") nil)
+(check "nil-refused" (loom--candidate-extract nil) nil)
+(check "non-string-refused" (loom--candidate-extract 42) nil)
+
+;; ---------- prompt ----------
+(def p1 (loom--candidate-prompt "sum the list" nil nil))
+(check "prompt-names-task" (str-contains? p1 "Task: sum the list") true)
+(check "prompt-asks-json" (str-contains? p1 "{\"source\": \"<the program>\"}")
+  true
+)
+(check "prompt-default-rules"
+  (str-contains? p1 "must not use eval, load, or require") true
+)
+(def p2
+  (loom--candidate-prompt "sum" {:status "failed" :error "boom" :turns 1}
+    "custom rules"
+  ))
+(check "prompt-revision-reports-error" (str-contains? p2 "error=boom") true)
+(check "prompt-revision-custom-rules" (str-contains? p2 "custom rules") true)
+
+;; ---------- binding factories: structural validation ----------
+(def refused-complete (try (loom--complete-binding {}) (catch any :refused)))
+(check "complete-binding-refuses-empty-config" refused-complete :refused)
+(def refused-model
+  (try (loom--complete-binding {:base-url "http://x"}) (catch any :refused)))
+(check "complete-binding-refuses-missing-model" refused-model :refused)
+(def complete-closure
+  (loom--complete-binding {:base-url "http://x" :model "m" :api-key-env "K"}))
+(check "complete-binding-returns-closure"
+  (if complete-closure :closure :nothing) :closure
+)
+
+(def refused-execute (try (loom--execute-binding {}) (catch any :refused)))
+(check "execute-binding-refuses-empty-config" refused-execute :refused)
+(def execute-closure (loom--execute-binding {:zio-bin "zio" :scratch "/tmp/s"}))
+(check "execute-binding-returns-closure" (if execute-closure :closure :nothing)
+  :closure
+)

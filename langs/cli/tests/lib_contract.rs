@@ -113,6 +113,97 @@ fn agent_library_contract() {
 }
 
 #[test]
+fn candidate_library_contract() {
+    let out = run_contract("candidate.zio");
+    assert_markers(
+        &out,
+        "candidate.zio",
+        &[
+            // JSON shapes: whole-text, fenced (tagged, bare, multi-line),
+            // prose-wrapped; the source string keeps an inner fence.
+            "json-bare",
+            "json-fenced-tagged",
+            "json-fenced-bare",
+            "json-fenced-multiline",
+            "json-prose-fenced",
+            "json-source-keeps-inner-fence",
+            "json-without-source",
+            "json-empty-source",
+            "json-non-string-source",
+            // Fenced programs: tag stripped, prose wrapped, first block
+            // wins, empty fences refuse.
+            "fence-tagged-program",
+            "fence-untagged-program",
+            "fence-prose-wrapped",
+            "fence-first-block-wins",
+            "fence-empty",
+            "fence-tag-only",
+            // Bare prose, empty and non-string replies are not programs.
+            "prose-only-refused",
+            "empty-refused",
+            "nil-refused",
+            "non-string-refused",
+            // The prompt names the task, asks for the JSON shape, carries
+            // the host's rules, and a revision reports the failure whole.
+            "prompt-names-task",
+            "prompt-asks-json",
+            "prompt-default-rules",
+            "prompt-revision-reports-error",
+            "prompt-revision-custom-rules",
+            // Factories validate config and return closures without
+            // touching the host bindings.
+            "complete-binding-refuses-empty-config",
+            "complete-binding-refuses-missing-model",
+            "complete-binding-returns-closure",
+            "execute-binding-refuses-empty-config",
+            "execute-binding-returns-closure",
+        ],
+    );
+}
+
+#[test]
+fn external_library_contract() {
+    let out = run_contract("external.zio");
+    assert_markers(
+        &out,
+        "external.zio",
+        &[
+            // A manifest that cannot say what it runs, in which mode,
+            // never reaches the host.
+            "manifest-refuses-missing-name",
+            "manifest-refuses-unknown-mode",
+            "manifest-refuses-missing-executable",
+            "manifest-refuses-missing-argv",
+            "manifest-refuses-missing-cwd",
+            "manifest-refuses-relay-without-resume",
+            "manifest-accepts-subprocess",
+            // Duplicate adapter names are a refusal, not a shadow.
+            "adapters-refuse-duplicate-names",
+            "adapters-load-two",
+            // Dotted reply paths walk string-keyed maps and refuse to
+            // guess past a missing hop.
+            "path-nested",
+            "path-missing-hop",
+            "path-non-map",
+            "path-vector-hop",
+            "path-vector-empty",
+            // The reply scan honors the manifest's frame filter: an
+            // agent that echoes the prompt through the same field does
+            // not get its prompt read back as the answer.
+            "reply-in-complete-stream-takes-assistant",
+            "reply-in-truncated-echoes-prompt",
+            "reply-in-filter-refuses-echo",
+            "reply-in-session-id-unfiltered",
+            // Argv templates fill {prompt} / {session} and leave the
+            // rest verbatim.
+            "fill-prompt",
+            "fill-session-and-prompt",
+            "fill-no-match",
+        ],
+    );
+}
+
+#[test]
 fn protocol_library_contract() {
     let out = run_contract("protocol.zio");
     assert_markers(

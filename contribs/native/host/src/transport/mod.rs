@@ -313,6 +313,22 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             Ok(process_handle(process))
         });
     }
+    // Sidecars — granted executables outside the jail (external agents).
+    // The allowlist check lives in start_sidecar, at spawn time, so a
+    // policy flipped after install cannot widen what already started.
+    {
+        let policy_sidecar = Arc::clone(&policy);
+        bind(ctx, "host/sidecar-start", move |args, _| {
+            if !policy_sidecar.process {
+                return Err(capability("process"));
+            }
+            values::arity(&args, 1)?;
+            let json = values::to_json(&args[0])?;
+            let config = ProcessConfig::from_json(json, &policy_sidecar)?;
+            let process = Process::start_sidecar(&config, &policy_sidecar)?;
+            Ok(process_handle(process))
+        });
+    }
     {
         let policy_2 = Arc::clone(&policy);
         bind(ctx, "host/process-read", move |args, engine| {

@@ -345,6 +345,53 @@ impl Process {
         Self::launch(command, config, None)
     }
 
+    /// A granted sidecar: an executable the launcher named explicitly
+    /// (`--app-sidecar`), run without the jail — an external agent needs
+    /// its own runtime and home — but still under setpgid, rlimits and
+    /// the same frame contract as every other child. Only paths on the
+    /// policy's sidecar allowlist start; anything else is a refusal, not
+    /// a weaker execution.
+    pub fn start_sidecar(
+        config: &ProcessConfig,
+        policy: &HostPolicy,
+    ) -> Result<Self, EvalError> {
+        if !policy.process {
+            return Err(EvalError::custom("capability-denied: process"));
+        }
+        // The sidecar allowlist is the grant for the executable itself —
+        // an agent CLI lives outside every read root by design — so the
+        // comparison is canonicalized path equality, not a read-root
+        // walk. The working directory, by contrast, stays inside the
+        // launcher's granted roots.
+        let executable = config.executable.canonicalize().map_err(|error| {
+            EvalError::custom(format!(
+                "artifact-unavailable: {}: {error}",
+                config.executable.display()
+            ))
+        })?;
+        let granted = policy
+            .sidecars
+            .iter()
+            .any(|path| path.canonicalize().map(|c| c == executable).unwrap_or(false));
+        if !granted {
+            return Err(EvalError::custom(format!(
+                "capability-denied: {} is not a granted sidecar",
+                config.executable.display()
+            )));
+        }
+        let cwd = policy.read_path(&config.cwd)?;
+        if !executable.is_file() || !cwd.is_dir() {
+            return Err(invalid("sidecar executable/cwd are unavailable"));
+        }
+        let mut command = Command::new(executable);
+        command
+            .args(&config.argv)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(&config.environment);
+        Self::launch(command, config, None)
+    }
+
     fn launch(
         mut command: Command,
         config: &ProcessConfig,
@@ -360,18 +407,33 @@ impl Process {
         let address = config.max_address_space;
         let cpu = config.max_cpu_seconds;
         let processes = config.max_processes;
+        // RLIMIT_AS accepts a finite cap on Linux only: Darwin rejects
+        // one with EINVAL, so the address-space ceiling is a documented
+        // platform gap on macOS — CPU, NPROC, NOFILE still bind there,
+        // and the reader caps output bytes independently.
+        #[cfg(target_os = "macos")]
+        let _ = address;
+        #[cfg(target_os = "macos")]
+        let limits = [
+            (libc::RLIMIT_CPU, cpu),
+            (libc::RLIMIT_NPROC, processes),
+            (libc::RLIMIT_NOFILE, 256),
+            (libc::RLIMIT_CORE, 0),
+        ];
+        #[cfg(not(target_os = "macos"))]
+        let limits = [
+            (libc::RLIMIT_AS, address),
+            (libc::RLIMIT_CPU, cpu),
+            (libc::RLIMIT_NPROC, processes),
+            (libc::RLIMIT_NOFILE, 256),
+            (libc::RLIMIT_CORE, 0),
+        ];
         unsafe {
             command.pre_exec(move || {
                 if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                for (kind, limit) in [
-                    (libc::RLIMIT_AS, address),
-                    (libc::RLIMIT_CPU, cpu),
-                    (libc::RLIMIT_NPROC, processes),
-                    (libc::RLIMIT_NOFILE, 256),
-                    (libc::RLIMIT_CORE, 0),
-                ] {
+                for (kind, limit) in limits {
                     let limit = libc::rlimit {
                         rlim_cur: limit as libc::rlim_t,
                         rlim_max: limit as libc::rlim_t,
@@ -382,6 +444,21 @@ impl Process {
                 }
                 // CLOEXEC keeps Rust's spawn error pipe until exec while closing
                 // every unrelated inherited capability at the exec boundary.
+                #[cfg(target_os = "macos")]
+                {
+                    // No close_range syscall on macOS: mark every descriptor
+                    // above the stdio trio close-on-exec up to the limit that
+                    // RLIMIT_NOFILE just set — the same exec-boundary effect
+                    // CLOSE_RANGE_CLOEXEC produces on Linux.
+                    let limit = libc::getdtablesize();
+                    for fd in 3..limit {
+                        let flags = libc::fcntl(fd, libc::F_GETFD);
+                        if flags >= 0 {
+                            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
                 if libc::syscall(
                     libc::SYS_close_range,
                     3u32,
