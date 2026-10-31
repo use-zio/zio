@@ -111,10 +111,29 @@ CORS=$(curl -s -D - -o /dev/null "http://127.0.0.1:$SERVE_PORT/api/trace" | grep
 echo "$CORS" | grep -q "groiz.lszio.space" \
   || { echo "FAIL: /api/trace must allow the landing-page origin"; exit 1; }
 
+# The landing page may also trigger ONE BOUNDED RUN (metered, clamped
+# server-side); chat stays same-origin. Preflight answers the narrow
+# grant (POST + content-type), not a reflection of the request.
+RUN_CORS=$(curl -s -D - -o /dev/null -X POST "http://127.0.0.1:$SERVE_PORT/api/run" \
+  -H 'content-type: application/json' -d '{"message":"print the sum 1..10"}' \
+  | grep -i "access-control-allow-origin" || true)
+echo "$RUN_CORS" | grep -q "groiz.lszio.space" \
+  || { echo "FAIL: /api/run must allow the landing-page origin"; exit 1; }
+PREFLIGHT=$(curl -s -D - -o /dev/null -X OPTIONS "http://127.0.0.1:$SERVE_PORT/api/run" \
+  -H 'Origin: https://groiz.lszio.space' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: content-type')
+echo "$PREFLIGHT" | grep -qi "^HTTP/.* 204" \
+  || { echo "FAIL: /api/run preflight must answer 204: $PREFLIGHT"; exit 1; }
+echo "$PREFLIGHT" | grep -qi "access-control-allow-methods: *POST" \
+  || { echo "FAIL: preflight must grant POST"; exit 1; }
+echo "$PREFLIGHT" | grep -qi "access-control-allow-headers: *content-type" \
+  || { echo "FAIL: preflight must grant content-type"; exit 1; }
+
 NO_CORS=$(curl -s -D - -o /dev/null -X POST "http://127.0.0.1:$SERVE_PORT/api/chat" \
   -H 'content-type: application/json' -d '{"message":"plain hello"}' | grep -ci "access-control-allow-origin" || true)
 if [ "$NO_CORS" != "0" ]; then
-  echo "FAIL: model-authority routes must stay same-origin (no CORS)"; exit 1
+  echo "FAIL: open-ended chat must stay same-origin (no CORS)"; exit 1
 fi
 
 echo "PASS: trace smoke (teaching port + run + cursor + CORS, offline)"

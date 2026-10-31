@@ -15,7 +15,14 @@ export default defineConfig({
   base: '/',
   integrations: [mdx()],
   markdown: {
-    shikiConfig: { langAlias: { zio: 'clojure' } },
+    // Dual themes with defaultColor:false: shiki emits --shiki-light /
+    // --shiki-dark CSS variables and global.css switches on data-theme —
+    // a hardcoded dark build-time theme would stay dark in light mode.
+    shikiConfig: {
+      langAlias: { zio: 'clojure' },
+      themes: { light: 'github-light', dark: 'github-dark' },
+      defaultColor: false,
+    },
     processor: satteri({ mdastPlugins: [repositoryLinks] }),
   },
   vite: {

@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#18232C" media="(prefers-color-scheme: dark)">
 <script>
 /* 主题引导:首帧前解析 system/light/dark 并写 data-theme,避免闪烁。
-   偏好存 localStorage "zt-theme",与 groiz 落地页共用同一键。 */
+   偏好存 localStorage "zt-theme",与 groiz 控制面共用同一键。 */
 (function () {
   var p; try { p = localStorage.getItem('zt-theme'); } catch (e) {}
   if (p !== 'light' && p !== 'dark') p = 'system';
@@ -220,8 +220,9 @@ html[data-theme="dark"] .zt-grain::after { opacity: .04; }
 </style>
 <style>
   /* ── Loom · 对话空间(Conversation Space)───────────────────────
-     会话是页面的中心;trace 面板是观察窗。扁平为主,
-     只有输入控件与用户消息用软表面(M1)。 */
+     布局合同:会话是主体(左列,居中阅读宽),trace 是 Inspector(右栏,
+     可收起)——观察窗不与对话争空间。消息按类型渲染:
+     user(意图芯片)/ event(agent 事件行)/ text(对话正文)/ err(警示)。*/
   * { box-sizing: border-box; }
   body {
     margin: 0; height: 100vh;
@@ -250,38 +251,63 @@ html[data-theme="dark"] .zt-grain::after { opacity: .04; }
   }
   .state-badge[data-state="ready"] { color: var(--status-success); border-color: color-mix(in srgb, var(--status-success) 35%, transparent); }
   .state-badge[data-state="error"], .state-badge[data-state="down"] { color: var(--status-danger); border-color: color-mix(in srgb, var(--status-danger) 35%, transparent); }
-  .theme-btn {
-    flex: none; width: 30px; height: 30px;
+  .topbar button {
+    flex: none;
     display: inline-flex; align-items: center; justify-content: center;
     border: 1px solid var(--border-default); border-radius: var(--zt-radius-full);
     background: var(--bg-elevated); color: var(--text-secondary);
-    font-size: 14px; cursor: pointer;
+    font-size: 13px; cursor: pointer;
     transition: color var(--zt-motion-fast) var(--zt-ease), border-color var(--zt-motion-fast) var(--zt-ease);
   }
-  .theme-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+  .topbar button:hover { color: var(--text-primary); border-color: var(--border-strong); }
+  .topbar .theme-btn { width: 30px; height: 30px; }
+  .topbar .inspector-btn { height: 30px; padding: 0 12px; font-family: var(--zt-font-mono); }
+  body.no-inspector #inspector { display: none; }
 
-  /* ── 会话列:居中 760px,长文可读 ── */
-  #log { flex: 1; overflow-y: auto; padding: 20px 16px; min-height: 120px; }
-  #log > * { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
+  /* ── 双栏:会话 | Inspector ── */
+  #app { flex: 1; display: flex; min-height: 0; }
+  #convo { flex: 1.15; display: flex; flex-direction: column; min-width: 0; }
+  #inspector { flex: 1; display: flex; flex-direction: column; min-width: 0; border-left: 1px solid var(--border-default); background: var(--bg-surface); }
+
+  /* ── 会话列:居中 720px,消息四类型 ── */
+  #log { flex: 1; overflow-y: auto; padding: 20px 16px 12px; min-height: 120px; }
+  #log > * { max-width: 720px; margin-left: auto; margin-right: auto; width: 100%; }
   .msg { margin: 0 0 12px; white-space: pre-wrap; }
   .msg .who { font-family: var(--zt-font-mono); font-size: 12px; color: var(--text-tertiary); margin-right: 8px; }
-  .msg.you {
+  /* 用户意图(you» / run»):右侧软表面芯片 */
+  .msg.user {
     background: var(--accent-subtle);
     border: 1px solid color-mix(in srgb, var(--accent-primary) 22%, transparent);
     padding: 10px 14px;
     border-radius: var(--zt-radius-lg) var(--zt-radius-lg) var(--zt-radius-sm) var(--zt-radius-lg);
-    max-width: min(85%, 640px);
+    max-width: min(85%, 620px);
     margin-left: auto; margin-right: 0;
     margin-bottom: 14px;
   }
-  .msg.you .who { color: var(--accent-primary); }
+  .msg.user .who { color: var(--accent-primary); }
+  /* agent 事件(loop»):安静的事件行,不用气泡 */
+  .msg.event {
+    font-family: var(--zt-font-mono); font-size: 12.5px;
+    color: var(--text-secondary);
+    border-left: 2px solid var(--ph-ask);
+    background: color-mix(in srgb, var(--ph-ask) 7%, transparent);
+    padding: 6px 12px; border-radius: var(--zt-radius-sm);
+  }
+  /* 对话文本(loom»):正文 */
+  .msg.text { color: var(--text-primary); }
+  /* 错误(loom!):警示行 */
   .msg.err {
     color: var(--status-danger);
     background: color-mix(in srgb, var(--status-danger) 7%, transparent);
     border-left: 3px solid var(--status-danger);
     padding: 8px 12px; border-radius: var(--zt-radius-sm);
   }
-  .msg .cost { color: var(--text-tertiary); font-size: 12px; margin-left: 8px; font-family: var(--zt-font-mono); font-variant-numeric: tabular-nums; }
+  .msg .cost {
+    color: var(--text-tertiary); font-size: 11.5px; margin-left: 8px;
+    font-family: var(--zt-font-mono); font-variant-numeric: tabular-nums;
+    border: 1px solid var(--border-default); border-radius: var(--zt-radius-full);
+    padding: 0 8px; white-space: nowrap;
+  }
 
   /* ── hiccup UI blocks: the agent composes layout, the console styles it.
          The tag whitelist lives in libs/loom/ui.zio AND here — a block is
@@ -303,9 +329,9 @@ html[data-theme="dark"] .zt-grain::after { opacity: .04; }
   .loom-ui-metric-label { color: var(--text-tertiary); margin-right: 8px; }
   .loom-ui-metric-value { color: var(--accent-primary); font-variant-numeric: tabular-nums; }
 
-  /* ── 输入区 ── */
+  /* ── 输入区:会话列底部 ── */
   #f { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border-default); background: var(--bg-surface); }
-  .composer { display: flex; gap: 8px; max-width: 792px; margin: 0 auto; width: 100%; }
+  .composer { display: flex; gap: 8px; max-width: 752px; margin: 0 auto; width: 100%; }
   #f input {
     flex: 1; background: var(--bg-elevated);
     border: 1px solid var(--input-border); color: var(--text-primary);
@@ -322,18 +348,15 @@ html[data-theme="dark"] .zt-grain::after { opacity: .04; }
   #f button:hover { background: var(--button-bg-hover); }
   #f button:disabled { opacity: .5; cursor: default; }
 
-  /* ── the function-execution panel: the teaching port's consumer.
-         Events come from GET /api/trace (the teaching ring); the source
-         highlight is the file the event names, fetched once per module. */
-  #trace {
-    height: 42vh; min-height: 220px;
-    border-top: 1px solid var(--border-default);
-    display: flex; flex-direction: column;
-    background: var(--bg-surface);
-  }
+  /* ── Inspector = the function-execution panel: the teaching port's
+         consumer. Events come from GET /api/trace (the teaching ring);
+         the source highlight is the file the event names, fetched once
+         per module. The panel never executes anything — it reads what
+         the teaching port already reported. */
+  #trace { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   #trace-bar { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--border-default); color: var(--text-secondary); font-size: 13px; flex-wrap: wrap; }
   #trace-bar b { color: var(--text-primary); font-weight: 650; }
-  #trace-bar input { padding: 5px 9px; font-size: 13px; max-width: 300px; font-family: var(--zt-font-mono); background: var(--bg-elevated); border: 1px solid var(--input-border); color: var(--text-primary); border-radius: var(--zt-radius-sm); }
+  #trace-bar input { padding: 5px 9px; font-size: 13px; max-width: 260px; font-family: var(--zt-font-mono); background: var(--bg-elevated); border: 1px solid var(--input-border); color: var(--text-primary); border-radius: var(--zt-radius-sm); flex: 1; }
   #trace-bar input:focus { outline: none; border-color: var(--accent-primary); }
   #trace-bar button {
     padding: 5px 12px; font-size: 13px;
@@ -387,8 +410,9 @@ html[data-theme="dark"] .zt-grain::after { opacity: .04; }
   .tick-exec { background: var(--ph-exec); } .tick-check { background: var(--ph-check); }
   .tick-revise { background: var(--ph-revise); } .tick-other { background: var(--border-strong); }
 
-  @media (max-width: 640px) {
-    #trace { height: 50vh; }
+  @media (max-width: 900px) {
+    #app { flex-direction: column; }
+    #inspector { flex: none; height: 46vh; border-left: 0; border-top: 1px solid var(--border-default); }
     .brand-sub { display: none; }
   }
 </style>
@@ -399,40 +423,51 @@ html[data-theme="dark"] .zt-grain::after { opacity: .04; }
   <span class="brand-sub">对话空间 · agent framework console</span>
   <span class="spacer"></span>
   <span class="state-badge" id="state" data-state="connecting">connecting…</span>
+  <button id="toggleInspector" class="inspector-btn" type="button" aria-pressed="true" aria-label="收起/展开函数执行面板" title="收起/展开函数执行面板">◱ trace</button>
   <button id="themeBtn" class="theme-btn" type="button" aria-label="切换主题">◐</button>
 </header>
-<div id="log"></div>
-<form id="f"><div class="composer"><input id="i" autocomplete="off" placeholder="发消息给 loom…"><button id="send">发送</button></div></form>
-
-<div id="trace">
-  <div id="trace-bar">
-    <b>函数执行实况</b>
-    <input id="task" placeholder="task for the agent loop…">
-    <button id="run">run</button>
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
-      <input type="checkbox" id="poll" checked style="width:auto"> 轮询
-    </label>
-    <span class="stat" id="trace-stat"></span>
-  </div>
-  <div id="trace-main">
-    <div id="trace-src"></div>
-    <div id="trace-right">
-      <div id="phases"></div>
-      <div id="timeline"></div>
-      <div id="stack"></div>
-      <div id="trace-note">trace = libs/loom/agent.zio 的实时调用环(教学端口,白名单=agent.zio;实参按上限截断)。
-        run 是同步的:事件在该次 run 返回后一次性出现。</div>
+<div id="app">
+  <main id="convo">
+    <div id="log"></div>
+    <form id="f"><div class="composer"><input id="i" autocomplete="off" placeholder="发消息给 loom…"><button id="send">发送</button></div></form>
+  </main>
+  <aside id="inspector">
+    <div id="trace">
+      <div id="trace-bar">
+        <b>函数执行实况</b>
+        <input id="task" placeholder="task for the agent loop…">
+        <button id="run">run</button>
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+          <input type="checkbox" id="poll" checked style="width:auto"> 轮询
+        </label>
+        <span class="stat" id="trace-stat"></span>
+      </div>
+      <div id="trace-main">
+        <div id="trace-src"></div>
+        <div id="trace-right">
+          <div id="phases"></div>
+          <div id="timeline"></div>
+          <div id="stack"></div>
+          <div id="trace-note">trace = libs/loom/agent.zio 的实时调用环(教学端口,白名单=agent.zio;实参按上限截断)。
+            run 是同步的:事件在该次 run 返回后一次性出现。</div>
+        </div>
+      </div>
     </div>
-  </div>
+  </aside>
 </div>
 
 <script>
 const log = document.getElementById('log'), input = document.getElementById('i'),
       send = document.getElementById('send'), state = document.getElementById('state');
+// ── 消息模型:一个 add() 按发送者分级,调用方代码不变 ──
+//    you»/run» = 用户意图(右侧芯片);loop» = agent 事件行;
+//    loom» = 对话正文;err 类 / loom! = 警示行。
 function add(cls, who, text, cost) {
   const div = document.createElement('div');
-  div.className = 'msg ' + cls;
-  div.textContent = '';
+  const kind = cls === 'err' ? 'err'
+    : (who === 'you»' || who === 'run»') ? 'user'
+    : (who === 'loop»') ? 'event' : 'text';
+  div.className = 'msg ' + kind;
   const whoSpan = document.createElement('span'); whoSpan.className = 'who'; whoSpan.textContent = who;
   div.appendChild(whoSpan);
   div.appendChild(document.createTextNode(text));
@@ -732,6 +767,18 @@ document.getElementById('f').addEventListener('submit', async (e) => {
   send.disabled = false; input.focus(); health();
 });
 input.focus();
+
+/* ── Inspector 收起/展开:观察窗让位给会话,偏好记住 ── */
+const inspectorBtn = document.getElementById('toggleInspector');
+function applyInspector(hidden) {
+  document.body.classList.toggle('no-inspector', hidden);
+  inspectorBtn.textContent = hidden ? '◫ trace' : '◱ trace';
+  inspectorBtn.setAttribute('aria-pressed', String(!hidden));
+  try { localStorage.setItem('loom-inspector', hidden ? 'hidden' : 'shown'); } catch (e) {}
+}
+inspectorBtn.addEventListener('click', () =>
+  applyInspector(!document.body.classList.contains('no-inspector')));
+try { applyInspector(localStorage.getItem('loom-inspector') === 'hidden'); } catch (e) {}
 
 /* ── 主题:system → light → dark 循环,三产品共用 localStorage 键 ── */
 window.ztTheme = {

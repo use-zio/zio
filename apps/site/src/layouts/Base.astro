@@ -16,12 +16,14 @@ const { title, description } = Astro.props;
 // subpath, so every join below writes `${base}/…` explicitly rather than
 // relying on which shape it got.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+// 导航按设计指南的场景划分:Overview(intro)/ Playground / Documentation(docs
+// + libraries)/ 路线图;Journal 尚无真实内容页,不加假入口。
 const links = [
   { href: `${base}/intro/`, label: '语言介绍' },
+  { href: `${base}/playground/`, label: 'Playground' },
   { href: `${base}/docs/`, label: '文档' },
   { href: `${base}/libraries/`, label: '库' },
   { href: `${base}/roadmap/`, label: '路线图与特性' },
-  { href: `${base}/playground/`, label: 'Playground' },
 ];
 const footerLinks = [
   { href: `${base}/syntax/`, label: '语法' },
@@ -40,10 +42,49 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{title}</title>
   <meta name="description" content={description}>
+  <meta name="theme-color" content="#EDF2F4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#18232C" media="(prefers-color-scheme: dark)">
+  {/* 主题引导:首帧前解析 system/light/dark 并写 data-theme,避免闪烁。
+      偏好存 localStorage "zt-theme",与 loom/groiz 共用同一键。 */}
+  <script is:inline>
+    (function () {
+      var p; try { p = localStorage.getItem('zt-theme'); } catch (e) {}
+      if (p !== 'light' && p !== 'dark') p = 'system';
+      var d = p === 'dark' ||
+        (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = d ? 'dark' : 'light';
+      document.documentElement.dataset.themePref = p;
+    })();
+  </script>
   <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`}>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <script>
+    // 主题循环 system → light → dark(与 loom/groiz 同一实现)。
+    window.ztTheme = {
+      order: ['system', 'light', 'dark'],
+      glyph: { system: '◐', light: '☀', dark: '☾' },
+      label: { system: '跟随系统', light: '浅色', dark: '深色' },
+      get() { return document.documentElement.dataset.themePref || 'system'; },
+      apply(p) {
+        const d = p === 'dark' || (p === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = d ? 'dark' : 'light';
+        document.documentElement.dataset.themePref = p;
+        const b = document.getElementById('themeBtn');
+        if (b) {
+          b.textContent = this.glyph[p];
+          b.setAttribute('aria-label', '切换主题（当前：' + this.label[p] + '）');
+          b.title = '主题：' + this.label[p];
+        }
+      },
+      set(p) { try { localStorage.setItem('zt-theme', p); } catch (e) {} this.apply(p); },
+      cycle() { this.set(this.order[(this.order.indexOf(this.get()) + 1) % 3]); },
+    };
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (ztTheme.get() === 'system') ztTheme.apply('system');
+    });
+  </script>
 </head>
 <body>
   <div class="bg-glow"></div>
@@ -60,6 +101,7 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
         ))}
       </ul>
       <div class="nav-actions">
+        <button id="themeBtn" class="theme-btn" type="button" aria-label="切换主题">◐</button>
         <slot name="actions">
           <a href={`${base}/contribute/`} class="btn btn-secondary">如何贡献</a>
         </slot>
@@ -99,5 +141,6 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
       {buildInfo.dirty === true && <span>包含未提交修改</span>}
     </div>
   </footer>
+  <script is:inline>ztTheme.apply(ztTheme.get());</script>
 </body>
 </html>

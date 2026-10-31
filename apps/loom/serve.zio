@@ -42,9 +42,12 @@
 
 ;; Every route returns {:status :body} or {:status :html}; the loop
 ;; replies exactly once. A route may add :cors true — the landing page
-;; on groiz.lszio.space is the one cross-origin reader, and it reads
-;; (never triggers): health liveness and the teaching trace. Model
-;; authority (chat, run) stays same-origin.
+;; on groiz.lszio.space is the one cross-origin reader. It may READ
+;; (health liveness, the teaching trace) and trigger ONE BOUNDED RUN:
+;; /api/run is metered and clamped server-side (max_turns 1-3), the
+;; same spending surface the console already exposes — no new
+;; launcher grant. Chat (open-ended session conversation) and
+;; /api/source stay same-origin.
 (defn loom-app--respond [request]
   (let* [method (get request :method "GET") path (get request :path "/")]
     (cond
@@ -84,6 +87,11 @@
           (if (nil? text)
             {:status 404 :body {"error" "source unavailable (not under a launcher read root)"}}
             {:status 200 :body {"path" name "source" text}})))
+      ((and (= method "OPTIONS") (= path "/api/run"))
+        ;; Preflight for the groiz control plane's Run view. The browser
+        ;; sends Access-Control-Request-Method/Headers; answer the narrow
+        ;; grant (POST, content-type) rather than reflecting the request.
+        {:status 204 :cors true :preflight true})
       ((and (= method "POST") (= path "/api/run"))
         (let*
           [payload
@@ -102,7 +110,7 @@
                   (loom-app--provider (get request :provider-config ""))
                   text turns {:root (get request :root "")})
                 (catch any {:status "failed" :error (str *error*)})))]
-          {:status 200
+          {:status 200 :cors true
             :body {"status" (str (get result :status "unknown"))
                    "turns" (get result :turns 0)
                    "error" (get result :error nil)
@@ -132,24 +140,33 @@
 
 (defn loom-app--send [listener id response]
   (let* [cors (if (get response :cors nil)
-                "https://groiz.lszio.space" nil)
-        json-headers
-        (if (nil? cors) {"content-type" "application/json"}
-          {"content-type" "application/json"
-            "access-control-allow-origin" cors})
-        html-headers
-        (if (nil? cors) {"content-type" "text/html; charset=utf-8"}
-          {"content-type" "text/html; charset=utf-8"
-            "access-control-allow-origin" cors})]
-    (if (nil? (get response :html nil))
+                "https://groiz.lszio.space" nil)]
+    (if (get response :preflight nil)
+      ;; 204 with the narrow preflight grant — no body, cached 10 min.
       (host/http-reply listener id
-        {:status (get response :status 500)
-          :headers json-headers
-          :body (json-stringify (get response :body {"error" "no body"}))})
-      (host/http-reply listener id
-        {:status (get response :status 500)
-          :headers html-headers
-          :body (get response :html)}))))
+        {:status 204
+          :headers {"access-control-allow-origin" (str cors)
+                    "access-control-allow-methods" "POST"
+                    "access-control-allow-headers" "content-type"
+                    "access-control-max-age" "600"}
+          :body ""})
+      (let* [json-headers
+              (if (nil? cors) {"content-type" "application/json"}
+                {"content-type" "application/json"
+                  "access-control-allow-origin" cors})
+              html-headers
+              (if (nil? cors) {"content-type" "text/html; charset=utf-8"}
+                {"content-type" "text/html; charset=utf-8"
+                  "access-control-allow-origin" cors})]
+        (if (nil? (get response :html nil))
+          (host/http-reply listener id
+            {:status (get response :status 500)
+              :headers json-headers
+              :body (json-stringify (get response :body {"error" "no body"}))})
+          (host/http-reply listener id
+            {:status (get response :status 500)
+              :headers html-headers
+              :body (get response :html)}))))))
 
 (defn loom-app--serve [parsed]
   (let*
