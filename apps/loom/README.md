@@ -109,3 +109,25 @@ docker run -p 7512:7512 \
 镜像 env 里烘焙了 `LOOM_PUBLIC_BIND=1`(经 `LOOM_APP_ENV` 授予),所以
 入口脚本可以绑 `0.0.0.0:7512`;外部 agent 适配器(sidecar)不进容器,
 线上是纯模型会话面。
+
+## 函数执行实况(teaching trace)
+
+教学端口是第二个观测消费者,授权即开启:
+
+```sh
+LOOM_TEACH_MODULES=agent apps/loom/loom serve   # 启动器把这个名字授予 app
+```
+
+- 授权后 web 控制台出现"函数执行实况"面板:`POST /api/run` 跑一轮真实
+  agent-run,`GET /api/trace?after=N` 游标轮询(省略 after 读全环),
+  `GET /api/source?path=…` 取被追踪模块源码(读根内,`..` 拒绝)。
+- 白名单 = **调用方模块名**:只监听 `agent` 匹配的模块——循环的判定
+  带实参可见,凭据流经的模块(session.zio 等)在端口外。实参按上限
+  截断(每参 200 字符、8 个、深度 3),截断有标记。
+- 环形缓冲 2000 事件,溢出丢最旧并在每次应答里带 `dropped` 计数。
+- 未授权时 `host/trace-since` 与 `POST /api/run` 不存在——诚实拒绝面。
+- 离线门:`apps/loom/tools/smoke-trace.sh`(授权→run→游标→CORS→源码)。
+
+groiz 落地页 04 章是同一 trace 合同的第二个消费者:REPLAY 嵌真实离线
+trace,LIVE 轮询本控制台(serve 对 `GET /api/trace` 只授予
+`https://groiz.lszio.space` 一个跨源读者)。

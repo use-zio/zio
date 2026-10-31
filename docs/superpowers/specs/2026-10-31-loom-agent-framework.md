@@ -193,3 +193,18 @@ groiz 里的 Rust 分两类,处置不同:
 
 **开放问题**:`memory.rs` 归属;session log schema;T1 QuickJS 桥接的能力
 授予形状。
+
+## 追记(2026-10-31 下午):教学端口与函数执行实况
+
+SICP 审核(spec:2026-10-31-sicp-review-zio-loom-groiz.md §2.3)的 M1–M4 全部落地:
+
+- **M2** `observer.rs` 教学端口(TeachingCall/TeachingReturn,实参按上限渲染),
+  eval.rs/bytecode.rs 双路径发射(顺带补齐 TailCall/Return);宿主侧 TeachingRing
+  只在启动器授予 `LOOM_TEACH_MODULES` 时装配(`contribs/native/host/src/teach.rs`)。
+- **M3** `host/trace-since` 游标合同与 grove `/api/events` 一致;serve 增加
+  `GET /api/trace`(CORS 仅授予落地页)、`POST /api/run`、`GET /api/source`(读根内)。
+- **M4** web 控制台"函数执行实况"面板;groiz 落地页 04 章为第二个消费者
+  (REPLAY 真实离线 trace + LIVE 轮询本控制台)。
+- 部署:loom.lszio.space 已上线 teach:true,`/api/run`+`/api/trace` 线上验收通过
+  (容器内 jail 以 capability-denied 诚实拒绝,循环修订两轮耗尽——trace 如实呈现)。
+

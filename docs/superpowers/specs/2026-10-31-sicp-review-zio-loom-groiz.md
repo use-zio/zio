@@ -91,6 +91,16 @@ candidate/session/external 三处各有一份(文件头声明"self-contained"
 | M3 | `serve` 增加 `GET /api/trace?after=N` 游标端点(环形缓冲),与 groiz `/api/events` 同形状;200ms 轮询即"实时",不需要 WS/SSE | serve.zio |
 | M4 | 前端面板:源码 span 高亮 + 调用栈(带实参)+ 阶段带 + 时间轴(原型已做,见 §5) | web |
 
+> **实现状态(2026-10-31,M1–M4 已落地)**:M2 教学观测器 = `observer.rs` 第二端口
+> (TeachingCall/TeachingReturn,TEACH_* 上限,截断标注)+ eval.rs/bytecode.rs 发射点
+> (TailCall/Return 两条路径都补齐);宿主侧 TeachingRing(`contribs/native/host/src/teach.rs`,
+> 2000 事件环形缓冲 + dropped 计数),授权 = 启动器授予 `LOOM_TEACH_MODULES` 环境名;
+> M3 = `host/trace-since`(游标合同同 grove /api/events)+ serve `GET /api/trace`
+> (CORS 仅授予 groiz 落地页)+ `POST /api/run` + `GET /api/source`(读根内);
+> M4 = apps/loom/web 函数执行实况面板 + 落地页 04(REPLAY 嵌入真实离线 trace + LIVE 轮询)。
+> 白名单边界:教学端口按**调用方模块名**过滤——agent.zio 的循环可见,凭据流经的模块在端口外。
+> 线上验收:loom.lszio.space(teach:true + run/trace/source)已通过。
+
 SICP 语义:M2 是"另一个消费者开另一个端口",端口模型本来就允许;
 证据 trace(无值)与服务 trace(带值、有上限)是两个合同,互不污染。
 
