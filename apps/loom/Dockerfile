@@ -25,7 +25,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/zio-cli /usr/local/bin/zio
+# The app's requires resolve under the launcher-granted root (/opt/zio,
+# the launcher's ../..), so the libs tree ships beside apps/loom.
 COPY apps/loom /opt/zio/apps/loom
+COPY libs /opt/zio/libs
 # The image IS the launcher here: it grants the public-bind escape and
 # points the launcher at the shipped binary and data root.
 ENV ZIO_BIN=/usr/local/bin/zio \
