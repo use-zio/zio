@@ -50,7 +50,7 @@
   #trace-bar .stat { color: #565664; }
   #trace-main { flex: 1; display: flex; min-height: 0; }
   #trace-src { flex: 1.2; overflow: auto; border-right: 1px solid #1e1e26;
-               background: #0d0d12; font-size: 12.5px; line-height: 1.45; }
+               background: #0d0d12; font-size: 12.5px; line-height: 1.45; position: relative; }
   #trace-src .ln { display: block; padding: 0 10px 0 0; white-space: pre; }
   #trace-src .no { display: inline-block; width: 3.2ch; text-align: right;
                    margin-right: 12px; color: #3c3c4a; user-select: none; }
@@ -254,7 +254,10 @@ function renderSource(currentEvent) {
     pane.appendChild(ln);
   }
   const el = pane.querySelector('.cur');
-  if (el) el.scrollIntoView({ block: 'center' });
+  if (el) {
+    // Pane-relative scroll: scrollIntoView would scroll the page too.
+    pane.scrollTop = el.offsetTop - pane.clientHeight / 2;
+  }
 }
 
 function latestCall() {
