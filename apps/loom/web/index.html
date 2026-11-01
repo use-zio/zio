@@ -265,10 +265,50 @@ html[data-theme="dark"] {
   .topbar .inspector-btn { height: 30px; padding: 0 12px; font-family: var(--zt-font-mono); }
   body.no-inspector #inspector { display: none; }
 
-  /* ── 双栏:会话 | Inspector ── */
+  /* ── 三栏:会话轨 | 对话 | Inspector ── */
   #app { flex: 1; display: flex; min-height: 0; }
+  #rail {
+    flex: none; width: 220px; border-right: 1px solid var(--border-default);
+    background: var(--bg-surface); padding: 14px 12px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  #rail h5 { margin: 2px 6px 4px; font-size: 12px; color: var(--text-tertiary); font-weight: 600; }
+  .sess-card {
+    padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent-primary) 40%, transparent);
+    border-radius: var(--zt-radius-md); background: var(--accent-subtle);
+  }
+  .sess-card b { display: block; font-size: 13px; color: var(--text-primary); }
+  .sess-card small { color: var(--text-secondary); font-size: 12px; }
+  .sess-soon {
+    padding: 10px 12px; border: 1px dashed var(--border-strong);
+    border-radius: var(--zt-radius-md); font-size: 12.5px; color: var(--text-tertiary);
+  }
+  .sess-soon b { display: block; font-weight: 600; }
   #convo { flex: 1.15; display: flex; flex-direction: column; min-width: 0; }
   #inspector { flex: 1; display: flex; flex-direction: column; min-width: 0; border-left: 1px solid var(--border-default); background: var(--bg-surface); }
+
+  /* 控制面不可达横幅:诚实离线,不假装在线 */
+  #net-banner {
+    display: none; padding: 8px 16px; text-align: center;
+    background: color-mix(in srgb, var(--status-warning) 12%, var(--bg-surface));
+    border-bottom: 1px solid color-mix(in srgb, var(--status-warning) 40%, transparent);
+    color: var(--status-warning); font-size: 13px;
+  }
+  body.net-down #net-banner { display: block; }
+
+  /* 空态:一句话说明 + 下一步动作(不只有插画) */
+  #log .log-empty {
+    text-align: center; color: var(--text-tertiary); font-size: 13.5px;
+    padding: 42px 16px 30px;
+  }
+  #log .log-empty .hint-ex { margin-top: 10px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  #log .log-empty .hint-ex button {
+    border: 1px solid var(--border-default); background: var(--bg-elevated);
+    color: var(--text-secondary); border-radius: var(--zt-radius-full);
+    padding: 5px 14px; font-size: 12.5px; cursor: pointer;
+    transition: color var(--zt-motion-fast) var(--zt-ease), border-color var(--zt-motion-fast) var(--zt-ease);
+  }
+  #log .log-empty .hint-ex button:hover { color: var(--accent-primary); border-color: var(--accent-primary); }
 
   /* ── 会话列:居中 720px,消息四类型 ── */
   #log { flex: 1; overflow-y: auto; padding: 20px 16px 12px; min-height: 120px; }
@@ -316,9 +356,14 @@ html[data-theme="dark"] {
   .ui-block {
     background: var(--card-bg);
     border: 1px solid var(--card-border);
+    border-left: 3px solid var(--accent-primary);
     border-radius: var(--zt-radius-lg);
     box-shadow: var(--card-shadow);
     padding: 14px 16px; margin: 0 0 12px;
+  }
+  .ui-block .artifact-tag {
+    font-size: 11.5px; color: var(--text-tertiary); margin: 0 0 10px;
+    display: flex; justify-content: space-between;
   }
   .ui-block h1, .ui-block h2, .ui-block h3 { margin: 0 0 8px; font-size: 14px; color: var(--text-primary); }
   .ui-block p, .ui-block pre, .ui-block ul, .ui-block ol, .ui-block blockquote { margin: 0 0 8px; }
@@ -330,19 +375,25 @@ html[data-theme="dark"] {
   .loom-ui-metric-label { color: var(--text-tertiary); margin-right: 8px; }
   .loom-ui-metric-value { color: var(--accent-primary); font-variant-numeric: tabular-nums; }
 
-  /* ── 输入区:会话列底部 ── */
-  #f { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border-default); background: var(--bg-surface); }
-  .composer { display: flex; gap: 8px; max-width: 752px; margin: 0 auto; width: 100%; }
-  #f input {
-    flex: 1; background: var(--bg-elevated);
-    border: 1px solid var(--input-border); color: var(--text-primary);
-    padding: 10px 14px; border-radius: var(--button-radius); font: inherit;
+  /* ── 输入区:会话列底部。多行 textarea:Enter 发送 / Shift+Enter 换行 ── */
+  #f { padding: 10px 16px 14px; border-top: 1px solid var(--border-default); background: var(--bg-surface); }
+  .composer { max-width: 752px; margin: 0 auto; width: 100%; display: grid; gap: 6px; }
+  .ctx-line { font-size: 12px; color: var(--text-tertiary); }
+  .ctx-line b { color: var(--text-secondary); font-weight: 600; }
+  .composer-row { display: flex; gap: 8px; align-items: flex-end; }
+  #f textarea {
+    flex: 1; resize: none; min-height: 44px; max-height: 168px;
+    padding: 11px 14px; font: inherit; line-height: 1.5;
+    background: var(--bg-elevated); border: 1px solid var(--input-border);
+    color: var(--text-primary); border-radius: var(--button-radius);
     transition: border-color var(--zt-motion-fast) var(--zt-ease);
   }
-  #f input:focus { outline: none; border-color: var(--accent-primary); }
+  #f textarea:focus { outline: none; border-color: var(--accent-primary); }
+  .composer-hint { font-size: 11.5px; color: var(--text-tertiary); }
   #f button {
+    flex: none; height: 44px; padding: 0 20px;
     background: var(--button-bg); color: var(--button-fg);
-    border: 0; padding: 10px 18px; border-radius: var(--button-radius);
+    border: 0; border-radius: var(--button-radius);
     font: inherit; font-weight: 600; cursor: pointer;
     transition: background var(--zt-motion-base) var(--zt-ease);
   }
@@ -412,8 +463,17 @@ html[data-theme="dark"] {
   .tick-revise { background: var(--ph-revise); } .tick-other { background: var(--border-strong); }
 
   @media (max-width: 900px) {
+    /* 移动端:会话轨隐藏;Inspector 转 Drawer(不再折到页底占两屏) */
     #app { flex-direction: column; }
-    #inspector { flex: none; height: 46vh; border-left: 0; border-top: 1px solid var(--border-default); }
+    #rail { display: none; }
+    #inspector {
+      position: fixed; top: 52px; bottom: 0; right: 0; width: min(400px, 94vw);
+      border-left: 1px solid var(--border-default);
+      box-shadow: var(--zt-shadow-lg); z-index: 30;
+      transform: translateX(105%);
+      transition: transform var(--zt-motion-panel) var(--zt-ease);
+    }
+    body:not(.no-inspector) #inspector { transform: none; }
     .brand-sub { display: none; }
   }
 </style>
@@ -423,14 +483,29 @@ html[data-theme="dark"] {
   <span class="brand">loom</span>
   <span class="brand-sub">对话空间 · agent framework console</span>
   <span class="spacer"></span>
+  <a class="brand-sub" href="https://groiz.lszio.space" target="_blank" rel="noopener"
+     style="color:var(--accent-primary);text-decoration:none">groiz 工作区 ↗</a>
   <span class="state-badge" id="state" data-state="connecting">connecting…</span>
   <button id="toggleInspector" class="inspector-btn" type="button" aria-pressed="true" aria-label="收起/展开函数执行面板" title="收起/展开函数执行面板">◱ trace</button>
   <button id="themeBtn" class="theme-btn" type="button" aria-label="切换主题">◐</button>
 </header>
+<div id="net-banner">loom 控制面不可达——显示为离线;消息无法发送。这不是你这边的问题,也不是已废弃。</div>
 <div id="app">
+  <aside id="rail" aria-label="会话">
+    <h5>会话</h5>
+    <div class="sess-card"><b>当前会话</b><small id="sessMeta">今天 · 尚无消息 · 未持久化</small></div>
+    <div class="sess-soon"><b>历史会话 · Coming Soon</b>需要会话存储后端(提案 P-L2,见 zio-eco-docs)。在此之前不出假入口。</div>
+  </aside>
   <main id="convo">
     <div id="log"></div>
-    <form id="f"><div class="composer"><input id="i" autocomplete="off" placeholder="发消息给 loom…"><button id="send">发送</button></div></form>
+    <form id="f"><div class="composer">
+      <div class="ctx-line" id="ctxLine">上下文:<b>内置 provider</b> · 预算由宿主钳制 · 无附件/工具</div>
+      <div class="composer-row">
+        <textarea id="i" rows="1" autocomplete="off" placeholder="发消息给 loom…"></textarea>
+        <button id="send">发送</button>
+      </div>
+      <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+    </div></form>
   </main>
   <aside id="inspector">
     <div id="trace">
@@ -460,10 +535,37 @@ html[data-theme="dark"] {
 <script>
 const log = document.getElementById('log'), input = document.getElementById('i'),
       send = document.getElementById('send'), state = document.getElementById('state');
+// ── 空态:一句话说明 + 真实可执行的下一步(首条消息出现即移除) ──
+function showLogEmpty() {
+  if (log.children.length) return;
+  const empty = document.createElement('div');
+  empty.className = 'log-empty';
+  empty.textContent = '向 loom 说第一句话——回复会带上真实成本;右侧能看到 agent 循环的函数执行实况。';
+  const hints = document.createElement('div');
+  hints.className = 'hint-ex';
+  ['用一句话介绍你自己', '写一个函数并解释它'].forEach((t) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = t;
+    b.addEventListener('click', () => { input.value = t; input.focus(); autosize(); });
+    hints.appendChild(b);
+  });
+  empty.appendChild(hints);
+  log.appendChild(empty);
+}
+function autosize() {
+  input.style.height = 'auto';
+  input.style.height = Math.min(168, input.scrollHeight) + 'px';
+}
+function bumpSessMeta() {
+  const meta = document.getElementById('sessMeta');
+  if (meta) meta.textContent = '今天 · ' + log.querySelectorAll('.msg').length + ' 条消息 · 未持久化';
+}
 // ── 消息模型:一个 add() 按发送者分级,调用方代码不变 ──
 //    you»/run» = 用户意图(右侧芯片);loop» = agent 事件行;
 //    loom» = 对话正文;err 类 / loom! = 警示行。
 function add(cls, who, text, cost) {
+  const empty = log.querySelector('.log-empty');
+  if (empty) empty.remove();
   const div = document.createElement('div');
   const kind = cls === 'err' ? 'err'
     : (who === 'you»' || who === 'run»') ? 'user'
@@ -478,6 +580,7 @@ function add(cls, who, text, cost) {
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
+  bumpSessMeta();
 }
 // ── hiccup renderer: the same data shape libs/loom/ui.zio validates.
 //    Whitelisted tags only, one attribute (class), text via textContent —
@@ -515,6 +618,11 @@ function renderHiccup(node) {
 function addUi(block) {
   const div = document.createElement('div');
   div.className = 'ui-block';
+  const tag = document.createElement('div');
+  tag.className = 'artifact-tag';
+  const label = document.createElement('span'); label.textContent = '成果 · agent 渲染的结构化输出';
+  tag.appendChild(label);
+  div.appendChild(tag);
   div.appendChild(renderHiccup(block));
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -525,8 +633,17 @@ async function health() {
     const data = await r.json();
     state.textContent = r.ok ? 'session ready' : 'upstream error';
     state.dataset.state = r.ok ? 'ready' : 'error';
+    document.body.classList.remove('net-down');
+    // provider 真名等待提案 P-L1;在那之前诚实显示"内置 provider"。
+    const ctx = document.getElementById('ctxLine');
+    if (ctx) ctx.innerHTML = '上下文:<b></b> · 预算由宿主钳制 · 无附件/工具'
+      + (data.teach ? ' · 教学端口开启' : '');
+    ctx.querySelector('b').textContent = data.provider ? String(data.provider) : '内置 provider';
     traceArmed = !!data.teach;
-  } catch (e) { state.textContent = 'unreachable'; state.dataset.state = 'down'; traceArmed = false; }
+  } catch (e) {
+    state.textContent = 'unreachable'; state.dataset.state = 'down'; traceArmed = false;
+    document.body.classList.add('net-down');
+  }
   renderTraceStat();
 }
 
@@ -744,12 +861,13 @@ document.getElementById('run').addEventListener('click', async () => {
 });
 
 health();
+showLogEmpty();
 document.getElementById('f').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = input.value.trim();
   if (!text) return;
   add('you', 'you»', text);
-  input.value = ''; send.disabled = true;
+  input.value = ''; autosize(); send.disabled = true; send.textContent = '发送中…';
   try {
     const r = await fetch('/api/chat', {
       method: 'POST', headers: {'content-type': 'application/json'},
@@ -765,11 +883,20 @@ document.getElementById('f').addEventListener('submit', async (e) => {
   } catch (err) {
     add('err', 'loom!', String(err));
   }
-  send.disabled = false; input.focus(); health();
+  send.disabled = false; send.textContent = '发送'; input.focus(); health();
 });
+/* Enter 发送 / Shift+Enter 换行(多行 composer;表单 submit 仍是按钮路径) */
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    document.getElementById('f').requestSubmit();
+  }
+});
+input.addEventListener('input', autosize);
 input.focus();
 
-/* ── Inspector 收起/展开:观察窗让位给会话,偏好记住 ── */
+/* ── Inspector 收起/展开:观察窗让位给会话,偏好记住。
+      移动端(<900px)Inspector 是 Drawer:无存储偏好时默认收起。 ── */
 const inspectorBtn = document.getElementById('toggleInspector');
 function applyInspector(hidden) {
   document.body.classList.toggle('no-inspector', hidden);
@@ -779,7 +906,11 @@ function applyInspector(hidden) {
 }
 inspectorBtn.addEventListener('click', () =>
   applyInspector(!document.body.classList.contains('no-inspector')));
-try { applyInspector(localStorage.getItem('loom-inspector') === 'hidden'); } catch (e) {}
+try {
+  const stored = localStorage.getItem('loom-inspector');
+  applyInspector(stored ? stored === 'hidden'
+    : matchMedia('(max-width: 900px)').matches);
+} catch (e) { applyInspector(false); }
 
 /* ── 主题:system → light → dark 循环,三产品共用 localStorage 键 ── */
 window.ztTheme = {

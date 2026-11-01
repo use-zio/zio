@@ -83,6 +83,7 @@ function highlightLine(line, state) {
 function enhanceLispBlock(pre) {
   const code = pre.querySelector('code');
   if (!code) return;
+  if (pre.closest('.doc-code')) return; // already wrapped (idempotent)
   const source = code.textContent.replace(/\n$/, '');
   const state = { depth: 0, inComment: false };
   const html = source.split('\n').map((line) => {
@@ -107,6 +108,19 @@ function enhanceLispBlock(pre) {
     }
   });
   pre.classList.add('zio-rich');
+
+  // 签名闭环:文档里的每段 Zio 代码都能一键进 Playground(真实 WASM 可运行)。
+  const shell = document.createElement('div');
+  shell.className = 'doc-code';
+  const bar = document.createElement('div');
+  bar.className = 'doc-code-bar';
+  const pg = document.createElement('a');
+  pg.className = 'pg-btn';
+  pg.href = '/playground/?code=' + encodeURIComponent(source);
+  pg.textContent = '▷ 在 Playground 打开';
+  bar.appendChild(pg);
+  pre.before(shell);
+  shell.append(bar, pre);
 }
 
 // ── paren pair interaction ────────────────────────────────────────────

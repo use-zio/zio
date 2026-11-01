@@ -1,0 +1,40 @@
+---
+// 文档侧栏:搜索(Pagefind,构建期产物存在时生效)+ 分组目录树。
+// 当前页由 aria-current 高亮;构建期生成,无客户端路由。
+import { buildDocTree } from '../lib/doc-tree.mjs';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const { groups } = await buildDocTree(base);
+const current = Astro.url.pathname;
+const isCurrent = (href: string) =>
+  current.replace(/\/$/, '') + '/' === href.replace(/\/$/, '') + '/';
+---
+<aside class="doc-toc">
+  <div id="doc-search" class="doc-search"></div>
+  {groups.map((group) => (
+    <nav aria-label={group.label}>
+      <h4>{group.label}</h4>
+      {group.items.map((item) => (
+        <a href={item.href} aria-current={isCurrent(item.href) ? 'page' : undefined}>{item.title}</a>
+      ))}
+    </nav>
+  ))}
+</aside>
+<script is:inline>
+  // Pagefind 产物仅在构建后存在(dev 下静默跳过,搜索框不出现)。
+  (function initDocSearch() {
+    var mount = document.getElementById('doc-search');
+    if (!mount) return;
+    function boot() {
+      if (!window.PagefindUI) return false;
+      new window.PagefindUI({ element: '#doc-search', showSubResults: true, translations: {
+        placeholder: '搜索文档、教程与参考…', search: '搜索', clear: '清除' } });
+      return true;
+    }
+    if (boot()) return;
+    var s = document.createElement('script');
+    var base = document.querySelector('meta[name="zt-base"]');
+    s.src = (base ? base.content : '/') + 'pagefind/pagefind-ui.js';
+    s.onload = boot;
+    document.head.appendChild(s);
+  })();
+</script>

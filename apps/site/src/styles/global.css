@@ -252,18 +252,7 @@ body {
 }
 
 /* Background Atmosphere:低饱和黛蓝/天青晕,双主题自适应 */
-.bg-glow {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  z-index: -1;
-  background:
-    radial-gradient(circle at 15% 20%, color-mix(in srgb, var(--accent-primary) 7%, transparent) 0%, transparent 45%),
-    radial-gradient(circle at 85% 75%, color-mix(in srgb, var(--zt-sec-cingci) 9%, transparent) 0%, transparent 50%);
-}
+/* .bg-glow 已废弃(总纲 §3.1 禁大面积发光/装饰光效),P4 摘除 */
 
 .container {
   max-width: 1200px;
@@ -400,26 +389,7 @@ header {
   align-items: center;
 }
 
-.eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 0.85rem;
-  color: var(--accent-primary);
-  background: var(--accent-subtle);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 25%, transparent);
-  padding: 6px 14px;
-  border-radius: var(--zt-radius-full);
-  margin-bottom: 24px;
-}
-
-.eyebrow-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: var(--status-success);
-}
+/* .eyebrow / .eyebrow-dot 已废弃(hallmark Floor #9/#10:禁眉题与装饰状态点) */
 
 .hero h1 {
   font-family: var(--zt-font-editorial);
@@ -1142,3 +1112,140 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
     scroll-behavior: auto !important;
   }
 }
+
+/* ── 文档三栏壳(P4:目录/正文/锚点)与签名闭环 ─────────────────── */
+.doc-crumbs {
+  max-width: 1200px; margin: 0 auto; padding: 18px 24px 0;
+  color: var(--text-tertiary); font-size: 0.8rem;
+}
+.doc-crumbs a { color: var(--text-secondary); }
+.doc-crumbs b { color: var(--text-primary); font-weight: 500; }
+
+.doc-layout {
+  max-width: 1200px; margin: 0 auto; padding: 8px 24px 56px;
+  display: grid; grid-template-columns: 220px minmax(0, 1fr) 180px; gap: 44px;
+  align-items: start;
+}
+.doc-toc h4 {
+  margin: 22px 0 6px; font-size: 0.78rem; font-weight: 600;
+  color: var(--text-tertiary);
+}
+.doc-toc a {
+  display: block; padding: 5px 10px; margin: 1px 0;
+  border-radius: var(--zt-radius-sm);
+  color: var(--text-secondary); font-size: 0.85rem;
+}
+.doc-toc a:hover { background: var(--bg-subtle); color: var(--text-primary); text-decoration: none; }
+.doc-toc a[aria-current="page"] {
+  background: var(--accent-subtle); color: var(--accent-primary); font-weight: 600;
+}
+.doc-search { margin-top: 18px; }
+.doc-search .pagefind-ui__search-input {
+  width: 100%; height: 36px; padding: 0 12px;
+  background: var(--bg-surface); border: 1px solid var(--border-default);
+  border-radius: var(--zt-radius-md); color: var(--text-primary);
+  font-family: var(--font-sans); font-size: 0.85rem;
+}
+.doc-search .pagefind-ui__search-input:focus { border-color: var(--accent-primary); outline: none; }
+.doc-search .pagefind-ui__results {
+  margin-top: 10px; padding: 0; list-style: none; font-size: 0.82rem;
+}
+.doc-search .pagefind-ui__result { padding: 8px 0; border-bottom: 1px solid var(--border-default); }
+.doc-search .pagefind-ui__result-title a { color: var(--accent-primary); }
+.doc-search .pagefind-ui__result-excerpt { color: var(--text-tertiary); }
+.doc-search .pagefind-ui__message { color: var(--text-tertiary); font-size: 0.78rem; }
+.doc-search .pagefind-ui__search-clear {
+  background: none; border: none; color: var(--text-tertiary); cursor: pointer;
+}
+
+.doc-body { min-width: 0; padding-top: 4px; }
+.doc-body h1 {
+  font-family: var(--zt-font-editorial); font-size: 2.25rem;
+  line-height: 1.2; margin: 0 0 8px; color: var(--text-primary);
+}
+.doc-lead { color: var(--text-secondary); margin: 0 0 24px; }
+.doc-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 28px; }
+.doc-actions .btn { padding: 7px 14px; font-size: 0.85rem; }
+
+/* 右侧锚点:长文(>3 个 h2)才渲染,粘性跟随 */
+.doc-anchors {
+  position: sticky; top: 76px; font-size: 0.78rem; padding-top: 8px;
+}
+.doc-anchors h5 { margin: 0 0 8px; color: var(--text-tertiary); font-weight: 600; }
+.doc-anchors a {
+  display: block; padding: 3px 0 3px 10px;
+  color: var(--text-tertiary); border-left: 2px solid var(--border-default);
+}
+.doc-anchors a:hover { color: var(--text-primary); text-decoration: none; }
+
+/* 上下篇 */
+.doc-pager {
+  display: flex; justify-content: space-between; gap: 16px;
+  margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border-default);
+}
+.doc-pager a {
+  display: grid; gap: 2px; padding: 12px 16px; min-width: 200px;
+  border: 1px solid var(--border-default); border-radius: var(--zt-radius-lg);
+}
+.doc-pager a:hover { border-color: var(--border-strong); text-decoration: none; }
+.doc-pager a.next { text-align: right; justify-items: end; margin-left: auto; }
+.doc-pager small { color: var(--text-tertiary); font-size: 0.75rem; }
+.doc-pager b { color: var(--text-primary); font-size: 0.9rem; }
+
+/* 代码块签名闭环:文档里的 Zio 代码一键进 Playground */
+.doc-code { margin: 0 0 20px; }
+.doc-code .prose pre, .prose .doc-code pre { margin: 0; }
+.doc-code-bar {
+  display: flex; justify-content: flex-end; gap: 8px;
+  padding: 6px 10px; margin-bottom: -1px;
+  background: var(--bg-subtle); border: 1px solid var(--border-default);
+  border-bottom: none; border-radius: var(--zt-radius-md) var(--zt-radius-md) 0 0;
+}
+.doc-code-bar .pg-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: var(--zt-radius-sm);
+  border: 1px solid var(--border-default); background: var(--bg-surface);
+  color: var(--accent-primary); font-size: 0.78rem; cursor: pointer;
+}
+.doc-code-bar .pg-btn:hover { border-color: var(--accent-primary); }
+.doc-code .astro-code { border-radius: 0 0 var(--zt-radius-md) var(--zt-radius-md) !important; }
+
+/* 首页快速开始三步 */
+.steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; counter-reset: step; }
+.step-card {
+  position: relative; padding: 22px 24px 20px;
+  background: var(--bg-surface); border: 1px solid var(--border-default);
+  border-radius: var(--zt-radius-lg);
+}
+.step-card::before {
+  counter-increment: step; content: counter(step);
+  display: grid; place-items: center;
+  width: 28px; height: 28px; margin-bottom: 12px;
+  background: var(--accent-subtle); color: var(--accent-primary);
+  border-radius: var(--zt-radius-full); font-size: 0.85rem; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.step-card h3 { font-size: 1.05rem; margin: 0 0 6px; }
+.step-card p { color: var(--text-secondary); font-size: 0.9rem; margin: 0 0 12px; }
+.step-card a { font-size: 0.9rem; }
+
+/* 参考页符号过滤 */
+.ref-filter {
+  width: 100%; max-width: 360px; height: 36px; padding: 0 12px; margin-bottom: 18px;
+  background: var(--bg-surface); border: 1px solid var(--border-default);
+  border-radius: var(--zt-radius-md); color: var(--text-primary);
+  font-family: var(--font-mono); font-size: 0.85rem;
+}
+.ref-filter:focus { border-color: var(--accent-primary); outline: none; }
+.ref-empty { display: none; color: var(--text-tertiary); font-size: 0.85rem; }
+.ref-empty.on { display: block; }
+
+@media (max-width: 980px) {
+  .doc-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .doc-toc { display: none; }
+  .doc-anchors { display: none; }
+  .steps-grid { grid-template-columns: 1fr; }
+}
+
+/* 锚点跳过吸顶导航 */
+.prose [id], .doc-body [id] { scroll-margin-top: 72px; }

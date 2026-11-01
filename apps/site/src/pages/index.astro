@@ -23,7 +23,6 @@ const scenes = [
   <section class="hero">
     <div class="container hero-grid">
       <div class="hero-content">
-        <div class="eyebrow">Lisp 家族 · 通用编程语言</div>
         <h1>从一个表达式，<br />写出你的程序。</h1>
         <p>Zio 是一门通用 Lisp 语言。以表达式组合计算，以函数处理数据，以宏扩展表达方式；从脚本与数据处理，到浏览器交互和建立自己的应用。</p>
         <div class="hero-cta">
@@ -52,14 +51,27 @@ const scenes = [
     </div>
   </section>
   <section class="section section-tight">
-    <div class="container section-header">
-      <h2>从阅读到运行</h2>
-      <p>按顺序学习语言，按任务查阅库，每个库都有独立介绍和详细 API 文档。</p>
-      <div class="hero-cta learning-links">
-        <a href={`${base}/docs/`} class="btn btn-primary">语言文档</a>
-        <a href={`${base}/libraries/`} class="btn btn-secondary">浏览库</a>
-        <a href={`${base}/roadmap/`} class="btn btn-secondary">探索特性与路线图</a>
-        <a href={`${base}/playground/`} class="btn btn-secondary">运行示例</a>
+    <div class="container">
+      <div class="section-header">
+        <h2>快速开始</h2>
+        <p>三步从零到第一行运行的 Zio；随时进入 Playground 实验。</p>
+      </div>
+      <div class="steps-grid">
+        <div class="step-card">
+          <h3>认识 Zio</h3>
+          <p>了解 Lisp 的表达式、函数、数据与宏，五分钟建立直觉。</p>
+          <a href={`${base}/intro/`}>开始阅读 →</a>
+        </div>
+        <div class="step-card">
+          <h3>语法入门</h3>
+          <p>逐步练习绑定、调用、条件与顺序求值，每段示例可复制。</p>
+          <a href={`${base}/syntax/`}>练习语法 →</a>
+        </div>
+        <div class="step-card">
+          <h3>运行你的程序</h3>
+          <p>在 Playground 修改示例并立即执行——浏览器里就是真实的 Zio。</p>
+          <a href={`${base}/playground/`}>打开 Playground →</a>
+        </div>
       </div>
       <p class="section-link">0.2.2 alpha 预览已发布：<a href="https://github.com/lszio/zio/releases/tag/v0.2.2" target="_blank" rel="noopener">GitHub Release</a> · <code>npm install -g @lszio/zio@alpha</code>（Linux x86_64／aarch64；stable latest 不变）。库与工具链多为实验能力，边界以<a href={`${base}/docs/feature-matrix/`}>特性矩阵</a>为准。</p>
     </div>

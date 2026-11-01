@@ -126,6 +126,15 @@ export function initRepl() {
         badgeEl.classList.add('is-live');
       }
       runEl.disabled = false;
+      // 文档代码块「在 Playground 打开」:?code= 预填并立即执行(签名闭环)。
+      let shared = null;
+      try { shared = new URLSearchParams(location.search).get('code'); } catch (err) {}
+      if (shared && shared.trim()) {
+        inputEl.value = shared;
+        outputEl.replaceChildren();
+        appendLine(outputEl, shared, evaluate(shared));
+        return;
+      }
       runPreset('basics', outputEl);
     })
     .catch((err) => {

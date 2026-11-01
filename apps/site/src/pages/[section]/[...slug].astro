@@ -1,6 +1,8 @@
 ---
 import { getCollection, render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import DocNav from '../../components/DocNav.astro';
+import { buildDocTree, locate } from '../../lib/doc-tree.mjs';
 import DocExecution from '../../components/DocExecution.astro';
 const buildInfo = import.meta.env.ZIO_BUILD_INFO;
 
@@ -17,21 +19,47 @@ export async function getStaticPaths() {
 }
 
 const { entry, section } = Astro.props;
-const { Content } = await render(entry);
+const { Content, headings } = await render(entry);
 const title = entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const { groups, flat } = await buildDocTree(base);
+const { prev, next } = locate(flat, Astro.url.pathname);
+const anchors = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const sectionLabel = section === 'docs' ? '指南' : section === 'book' ? '教程与手册' : '开发札记';
+const sectionHref = section === 'blog' ? `${base}/blog/` : undefined;
 ---
 <Base title={`${title} — Zio`} description={`Zio ${section} · ${title}`}>
-  <section class="hero hero-page-head">
-    <div class="container">
+  <nav class="doc-crumbs" aria-label="面包屑">
+    <a href={`${base}/docs/`}>文档中心</a> › {sectionLabel} › <b>{title}</b>
+  </nav>
+
+  <div class="doc-layout">
+    <DocNav />
+
+    <article class="doc-body">
       <h1>{title}</h1>
-      <div class="hero-cta">
-        <a href={`${base}/${section}/`} class="btn btn-secondary">← 返回目录</a>
+      <div class="doc-actions">
         <a href={`${base}/playground/`} class="btn btn-primary">在 Playground 运行 Zio</a>
         <a href={`https://github.com/lszio/zio/blob/${buildInfo.commit ?? 'main'}/${section}/${entry.id}.md`} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
+        {sectionHref && <a href={sectionHref} class="btn btn-secondary">← 返回目录</a>}
       </div>
-    </div>
-  </section>
-  <article class="section prose container" data-zio-examples={section === 'docs' && entry.id === 'language-reference' ? '' : undefined}><Content /></article>
+      <div class="prose" data-zio-examples={section === 'docs' && entry.id === 'language-reference' ? '' : undefined}>
+        <Content />
+      </div>
+      {(prev || next) && (
+        <nav class="doc-pager" aria-label="上一篇下一篇">
+          {prev && <a href={prev.href}><small>← 上一篇</small><b>{prev.title}</b></a>}
+          {next && <a href={next.href} class="next"><small>下一篇 →</small><b>{next.title}</b></a>}
+        </nav>
+      )}
+    </article>
+
+    {anchors.length >= 3 && (
+      <aside class="doc-anchors" aria-label="本页目录">
+        <h5>本页目录</h5>
+        {anchors.map((h) => <a href={`#${h.slug}`} style={`padding-left:${(h.depth - 2) * 12 + 10}px`}>{h.text}</a>)}
+      </aside>
+    )}
+  </div>
   <DocExecution />
 </Base>

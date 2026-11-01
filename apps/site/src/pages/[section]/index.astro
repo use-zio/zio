@@ -28,6 +28,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <article class="section prose container">
     {section === 'docs' ? (
       <>
+        <div id="hub-search" class="doc-search" style="max-width:520px;margin-bottom:28px;"></div>
         <h2>从这里开始</h2>
         <ol>
           <li><a href={`${base}/intro/`}>认识 Zio</a>：了解 Lisp 的表达式、函数、数据与宏。</li>
@@ -56,4 +57,23 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       </>
     )}
   </article>
+  <script is:inline>
+    // 文档中心搜索(Pagefind 构建期产物;dev 下静默跳过)。
+    (function () {
+      var mount = document.getElementById('hub-search');
+      if (!mount) return;
+      function boot() {
+        if (!window.PagefindUI) return false;
+        new window.PagefindUI({ element: '#hub-search', showSubResults: true, translations: {
+          placeholder: '搜索文档、教程与参考…', search: '搜索', clear: '清除' } });
+        return true;
+      }
+      if (boot()) return;
+      var s = document.createElement('script');
+      var base = document.querySelector('meta[name="zt-base"]');
+      s.src = (base ? base.content : '/') + 'pagefind/pagefind-ui.js';
+      s.onload = boot;
+      document.head.appendChild(s);
+    })();
+  </script>
 </Base>

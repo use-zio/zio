@@ -16,12 +16,11 @@ const { title, description } = Astro.props;
 // subpath, so every join below writes `${base}/…` explicitly rather than
 // relying on which shape it got.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-// 导航按设计指南的场景划分:Overview(intro)/ Playground / Documentation(docs
-// + libraries)/ 路线图;Journal 尚无真实内容页,不加假入口。
+// 导航按任务划分(P4 IA):文档 / Playground / 库 / 路线图;intro 并入文档
+// 体系(页面保留,侧栏可达),导航减一项。Journal 尚无真实内容页,不加假入口。
 const links = [
-  { href: `${base}/intro/`, label: '语言介绍' },
-  { href: `${base}/playground/`, label: 'Playground' },
   { href: `${base}/docs/`, label: '文档' },
+  { href: `${base}/playground/`, label: 'Playground' },
   { href: `${base}/libraries/`, label: '库' },
   { href: `${base}/roadmap/`, label: '路线图与特性' },
 ];
@@ -42,8 +41,9 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{title}</title>
   <meta name="description" content={description}>
-  <meta name="theme-color" content="#EDF2F4" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#18232C" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F5F7FA" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#10151D" media="(prefers-color-scheme: dark)">
+  <meta name="zt-base" content={`${base}/`}>
   {/* 主题引导 + 循环切换:inline 保证原地执行(Astro 会把普通 <script>
       打进模块链,ztTheme 曾因此未定义)。键与 loom/groiz 共用。 */}
   <script is:inline>
@@ -85,8 +85,6 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 </head>
 <body>
-  <div class="bg-glow"></div>
-
   <header>
     <div class="container nav-bar">
       <a href={`${base}/`} class="logo">

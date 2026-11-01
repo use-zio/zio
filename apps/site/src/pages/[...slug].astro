@@ -1,6 +1,8 @@
 ---
 import { getCollection, render } from 'astro:content';
 import Base from '../layouts/Base.astro';
+import DocNav from '../components/DocNav.astro';
+import { locate } from '../lib/doc-tree.mjs';
 import DocExecution from '../components/DocExecution.astro';
 
 // Subpages are external .mdx files under apps/site/content/ — a new page is a new
@@ -14,28 +16,44 @@ export async function getStaticPaths() {
 }
 
 const { entry } = Astro.props;
-const { Content } = await render(entry);
+const { Content, headings } = await render(entry);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const { prev, next } = locate((await (await import('../lib/doc-tree.mjs')).buildDocTree(base)).flat, Astro.url.pathname);
+const anchors = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const crumb = entry.id === 'contribute' ? '贡献与开发' : '入门';
 ---
 <Base title={`${entry.data.title} — Zio`} description={entry.data.description}>
-  <section class="hero hero-page-head">
-    <div class="container">
-      <div class="eyebrow">
-        <span class="eyebrow-dot"></span>
-        {entry.id === 'contribute' ? '贡献与开发' : 'Zio 语言'}
-      </div>
-      <h1>{entry.data.title}</h1>
-      <p class="hero-lead">{entry.data.description}</p>
-      <div class="hero-cta">
-        <a href={`${base}/docs/`} class="btn btn-secondary">学习路线</a>
-        <a href={`${base}/playground/`} class="btn btn-secondary">打开 Playground</a>
-        <a href={`${base}/${entry.id === 'contribute' ? 'book' : 'contribute'}/`} class="btn btn-secondary">{entry.id === 'contribute' ? '实现手册' : '参与开发'}</a>
-      </div>
-    </div>
-  </section>
+  <nav class="doc-crumbs" aria-label="面包屑">
+    <a href={`${base}/docs/`}>文档中心</a> › {crumb} › <b>{entry.data.title}</b>
+  </nav>
 
-  <article class="section prose container" data-zio-examples={['intro', 'syntax'].includes(entry.id) ? '' : undefined}>
-    <Content />
-  </article>
+  <div class="doc-layout">
+    <DocNav />
+
+    <article class="doc-body">
+      <h1>{entry.data.title}</h1>
+      <p class="doc-lead">{entry.data.description}</p>
+      <div class="doc-actions">
+        <a href={`${base}/playground/`} class="btn btn-secondary">打开 Playground</a>
+        {entry.id !== 'contribute' && <a href={`${base}/contribute/`} class="btn btn-secondary">参与开发</a>}
+      </div>
+      <div class="prose" data-zio-examples={['intro', 'syntax'].includes(entry.id) ? '' : undefined}>
+        <Content />
+      </div>
+      {(prev || next) && (
+        <nav class="doc-pager" aria-label="上一篇下一篇">
+          {prev && <a href={prev.href}><small>← 上一篇</small><b>{prev.title}</b></a>}
+          {next && <a href={next.href} class="next"><small>下一篇 →</small><b>{next.title}</b></a>}
+        </nav>
+      )}
+    </article>
+
+    {anchors.length >= 3 && (
+      <aside class="doc-anchors" aria-label="本页目录">
+        <h5>本页目录</h5>
+        {anchors.map((h) => <a href={`#${h.slug}`} style={`padding-left:${(h.depth - 2) * 12 + 10}px`}>{h.text}</a>)}
+      </aside>
+    )}
+  </div>
   <DocExecution />
 </Base>
