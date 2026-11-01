@@ -31,8 +31,19 @@ const footerLinks = [
   { href: 'https://github.com/lszio/zio', label: '源码' },
 ];
 const current = Astro.url.pathname;
-// Hash links stay on the landing page; only the real subpages get aria-current.
-const isActive = (href: string) => !href.includes('#') && current.startsWith(href.replace(/\/$/, ''));
+// 寻路(P4 迭代):深层页(/book/03、/syntax、/reference…)按所属区域点亮顶部
+// 导航——之前前缀只匹配四个区首页,深层导航全灰,用户不知道自己在哪。
+const AREA_PREFIXES: Record<string, string[]> = {
+  [`${base}/docs/`]: ['/docs', '/book', '/intro', '/syntax', '/contribute'],
+  [`${base}/playground/`]: ['/playground'],
+  [`${base}/libraries/`]: ['/libraries', '/reference'],
+  [`${base}/roadmap/`]: ['/roadmap'],
+};
+const stripBase = (p: string) => (base === '' ? p : p.startsWith(base) ? p.slice(base.length) : p);
+const path = stripBase(current).replace(/\/$/, '') || '/';
+const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
+  (prefix) => (prefix === '/' && path === '/') || (prefix !== '/' && path.startsWith(prefix)),
+);
 ---
 <!DOCTYPE html>
 <html lang="zh-CN">

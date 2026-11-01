@@ -322,8 +322,11 @@ header {
   color: var(--text-primary);
 }
 
+/* 当前区域:实底药丸,一眼可见自己在哪(寻路反馈) */
 .nav-links a[aria-current="page"] {
-  color: var(--text-primary);
+  color: var(--accent-primary);
+  background: var(--accent-subtle);
+  font-weight: 600;
 }
 
 /* 主题切换按钮(Base.astro nav-actions) */
