@@ -61,6 +61,10 @@ function appendLine(outputEl, expr, result) {
   cmd.append(prompt, src);
   const out = document.createElement('div');
   out.className = 'output';
+  if (/^Error:/.test(result)) {
+    out.classList.add('err');
+    out.setAttribute('role', 'alert');
+  }
   out.textContent = result; // textContent: engine output is untrusted
   line.append(cmd, out);
   outputEl.append(line);
@@ -110,22 +114,40 @@ export function initRepl() {
     const val = inputEl.value.trim();
     if (!val || !engine) return;
     appendLine(outputEl, val, evaluate(val));
+    inputEl.focus();
   });
   inputEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       formEl.requestSubmit();
+      return;
+    }
+    // Tab 缩进:编辑器的基本流畅度(插入两空格,Shift+Tab 反缩进当前行首)
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const { selectionStart: s, selectionEnd: t, value } = inputEl;
+      if (e.shiftKey) {
+        const ls = value.lastIndexOf('\n', s - 1) + 1;
+        const cut = value.slice(ls, ls + 2) === '  ' ? 2 : 0;
+        if (cut) inputEl.setRangeText('', ls, ls + cut, 'select');
+      } else {
+        inputEl.setRangeText('  ', s, t, 'end');
+      }
     }
   });
+  const clearBtn = document.getElementById('repl-clear');
+  if (clearBtn) clearBtn.addEventListener('click', () => { outputEl.replaceChildren(); inputEl.focus(); });
 
   loadEngine()
     .then((e) => {
       engine = e;
       if (badgeEl) {
-        badgeEl.textContent = '⚡ Real WASM Engine Active (Rust + JS Interop)';
+        badgeEl.textContent = '⚡ 引擎就绪 · 真实 WASM (Rust + JS Interop)';
+        badgeEl.classList.remove('is-loading');
         badgeEl.classList.add('is-live');
       }
       runEl.disabled = false;
+      runEl.textContent = '执行 (Ctrl / ⌘ + Enter)';
       // 文档代码块「在 Playground 打开」:?code= 预填并立即执行(签名闭环)。
       let shared = null;
       try { shared = new URLSearchParams(location.search).get('code'); } catch (err) {}
@@ -140,8 +162,10 @@ export function initRepl() {
     .catch((err) => {
       console.error('WASM load failed:', err);
       if (badgeEl) {
-        badgeEl.textContent = 'WASM 引擎加载失败';
+        badgeEl.textContent = '引擎加载失败——刷新重试';
+        badgeEl.classList.remove('is-loading');
         badgeEl.classList.add('is-failed');
       }
+      runEl.textContent = '引擎不可用';
     });
 }

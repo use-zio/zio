@@ -1,4 +1,6 @@
 ---
+// 共享 WASM REPL:hero(首页终端卡)与 studio(在线运行页,编辑器优先)两种形态。
+// 引擎加载期间给足反馈:徽标转圈、运行钮标"引擎加载中…"。
 const presets = [
   { key: 'basics', label: '表达式与函数' },
   { key: 'jseval', label: 'JS 互操作 (eval & DOM)' },
@@ -7,27 +9,35 @@ const presets = [
   { key: 'csp', label: 'CSP 同步队列演示' },
   { key: 'json', label: 'JSON 序列化' },
 ];
+interface Props { variant?: 'hero' | 'studio' }
+const { variant = 'hero' } = Astro.props;
 ---
-<div class="terminal-card" id="terminal">
+<div class:list={['terminal-card', `repl-${variant}`]} id="terminal">
   <div class="terminal-header">
-    <div class="terminal-dots">
-      <span class="dot dot-red"></span>
-      <span class="dot dot-yellow"></span>
-      <span class="dot dot-green"></span>
-    </div>
-    <span class="terminal-title">Zio WASM Live Terminal</span>
-    <span id="wasm-status-badge" class="logo-tag">⚡ WASM Loading...</span>
+    {variant === 'hero' && (
+      <div class="terminal-dots">
+        <span class="dot dot-red"></span>
+        <span class="dot dot-yellow"></span>
+        <span class="dot dot-green"></span>
+      </div>
+    )}
+    <span class="terminal-title">{variant === 'studio' ? 'Zio 会话 · 浏览器内真实执行' : 'Zio WASM Live Terminal'}</span>
+    <span id="wasm-status-badge" class="logo-tag is-loading">引擎加载中…</span>
   </div>
-  <div class="terminal-presets">
+  <div class="terminal-presets" role="toolbar" aria-label="预设示例">
     {presets.map((p, i) => (
       <button class:list={['preset-btn', { active: i === 0 }]} data-preset={p.key}>{p.label}</button>
     ))}
+    <button type="button" class="preset-btn repl-clear" id="repl-clear">清空输出</button>
   </div>
-  <div class="terminal-body" id="repl-output" role="log" aria-live="polite" aria-label="Zio 执行结果"></div>
   <form id="repl-form" class="repl-editor">
-    <label for="repl-input">Zio 源码（可编辑多行程序；Ctrl / ⌘ + Enter 执行）</label>
-    <textarea id="repl-input" rows="6" spellcheck="false">(defn square [x] (* x x))
+    <label for="repl-input">Zio 源码（多行；Ctrl / ⌘ + Enter 执行，Tab 缩进）</label>
+    <textarea id="repl-input" rows={variant === 'studio' ? 12 : 6} spellcheck="false">(defn square [x] (* x x))
 (square 7)</textarea>
-    <button id="repl-run" type="submit" class="btn btn-primary" disabled>执行 Zio</button>
+    <div class="repl-actions">
+      <button id="repl-run" type="submit" class="btn btn-primary" disabled>引擎加载中…</button>
+      <span class="repl-hint">同一会话保留你定义的函数与数据</span>
+    </div>
   </form>
+  <div class="terminal-body" id="repl-output" role="log" aria-live="polite" aria-label="Zio 执行结果"></div>
 </div>

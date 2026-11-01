@@ -10,7 +10,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <details class="execution-limits">
     <summary>环境能力与限制：不是原生宿主，也不是安全沙箱</summary>
     <p>使用站点随附的 WASM 引擎。支持核心语言，不直接访问页面 DOM、原生文件、进程、设备或模型宿主；文档中的外部模块不会自动加载。JS 互操作仍可能访问 Worker API（包括网络），仅运行可信代码。未来平台、FFI、CLI 命令和设计草案不能在此模拟执行。时间限制由浏览器终止 Worker 实现，不是硬内存隔离。</p>
-    <a href={`${base}/playground/`}>需要 DOM 互操作？进入独立 Playground（仅可信代码） →</a>
+    <a href={`${base}/playground/`}>需要 DOM 互操作？进入独立在线运行环境（仅可信代码） →</a>
   </details>
   <form id="doc-execution-form">
     <label for="doc-execution-source">Zio 源码 <span>Ctrl / ⌘ + Enter 执行 · 最多 64 KiB</span></label>

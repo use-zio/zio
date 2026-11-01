@@ -2,77 +2,92 @@
 import Base from '../layouts/Base.astro';
 import Repl from '../components/Repl.astro';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-const features = [
-  { title: '表达式组成程序', body: '用统一的 S 表达式描述计算。函数调用、条件判断和局部绑定可以自然组合。' },
-  { title: '函数与数据', body: '函数可以传递和返回；列表、向量、映射与集合帮助你组织数据，构建转换流程。' },
-  { title: '代码也是数据', body: '引用保留程序结构，宏在求值前变换表达式，让重复的写法成为可复用的语言表达。' },
-  { title: '对象与多分派', body: '用类描述对象，用通用函数和方法表达行为；根据参数类型选择合适的方法。' },
-  { title: '按需使用库', body: '从标准库出发，按任务选择数值计算、命令行、Agent 会话或学习策略库。' },
-  { title: '原生与浏览器', body: '在命令行运行脚本，或在浏览器使用 Playground。文件、网络和 JavaScript 能力由运行环境提供。' },
-];
+// 首页信息流(P4 迭代,按 zio-ia 任务序):价值主张+真机演示 → 快速开始三步
+// → 按任务选库(列表,非卡片墙) → 语言特性(每条跳到对应文档) → 版本动态。
+// 每个区块回答"下一步去哪",不再堆无跳转的卡片。
 const scenes = [
-  { title: '脚本自动化', body: '组合函数、读写数据，用命令行参数连接日常任务。文件操作需要原生宿主。', href: '/libraries/rill/', label: 'Rill 命令行库' },
-  { title: '数据处理', body: '用集合操作、流水线和数据规则整理结构化信息。先从语言集合与标准库开始。', href: '/libraries/std/', label: '标准库' },
-  { title: '浏览器交互', body: '通过 JavaScript 互操作访问页面对象，在 Playground 修改代码并观察结果。', href: '/playground/', label: '打开 Playground' },
-  { title: '数值计算', body: '表达向量与张量计算。纯数值函数与依赖原生张量宿主的操作在库文档中分别说明。', href: '/libraries/numa/', label: 'Numa 数值库' },
-  { title: 'Agent 编排', body: '组织模型调用、工具和会话；需要相应模型、网络或进程宿主，不由浏览器自动提供。', href: '/libraries/loom/', label: 'Loom 会话库' },
-  { title: '学习与应用', body: '使用学习策略库组织评估与迭代，为模型构建、训练与快照管理提供接口。', href: '/libraries/learning/', label: 'Learning 库' },
+  { task: '脚本自动化', body: '组合函数、读写数据，用命令行参数连接日常任务。', href: '/libraries/rill/', label: 'Rill 命令行库' },
+  { task: '数据处理', body: '集合操作、流水线与数据规则，整理结构化信息。', href: '/libraries/std/', label: '标准库' },
+  { task: '浏览器交互', body: '通过 JavaScript 互操作访问页面对象，即刻可试。', href: '/playground/', label: '在线运行' },
+  { task: '数值计算', body: '向量与张量计算；原生操作的能力边界见文档。', href: '/libraries/numa/', label: 'Numa 数值库' },
+  { task: 'Agent 编排', body: '组织模型调用、工具和会话；需相应宿主支持。', href: '/libraries/loom/', label: 'Loom 会话库' },
+  { task: '学习与评估', body: '学习策略库：评估、迭代与快照管理的接口。', href: '/libraries/learning/', label: 'Learning 库' },
+];
+const features = [
+  { name: '表达式组成程序', href: '/syntax/', body: '统一的 S 表达式描述计算：调用、条件与绑定自然组合。' },
+  { name: '函数与数据', href: '/syntax/', body: '函数可传递可返回；列表、向量、映射与集合组织数据流。' },
+  { name: '代码即数据', href: '/book/10-宏系统与代码生成/', body: '引用保留结构，宏在求值前变换表达式。' },
+  { name: '对象与多分派', href: '/docs/zos-spec/', body: '类描述对象，通用函数按参数类型选择方法。' },
+  { name: '原生与浏览器', href: '/playground/', body: '命令行跑脚本，浏览器里在线运行；宿主能力各有边界。' },
+];
+const steps = [
+  { n: 1, title: '认识 Zio', body: '了解 Lisp 的表达式、函数、数据与宏，五分钟建立直觉。', href: '/intro/', cta: '开始阅读 →' },
+  { n: 2, title: '练习语法', body: '绑定、调用、条件与顺序求值；每段示例可复制。', href: '/syntax/', cta: '语法入门 →' },
+  { n: 3, title: '运行你的程序', body: '浏览器里就是真实的 Zio——修改示例，立即执行。', href: '/playground/', cta: '在线运行 →' },
 ];
 ---
-<Base title="Zio — 通用 Lisp 编程语言" description="Zio 是 Lisp 家族的通用编程语言。从表达式、函数与数据开始，探索库与使用场景，在 Playground 运行代码。">
+<Base title="Zio — 通用 Lisp 编程语言" description="Zio 是 Lisp 家族的通用编程语言。从表达式、函数与数据开始，探索库与使用场景，在浏览器在线运行代码。">
   <section class="hero">
     <div class="container hero-grid">
       <div class="hero-content">
         <h1>从一个表达式，<br />写出你的程序。</h1>
         <p>Zio 是一门通用 Lisp 语言。以表达式组合计算，以函数处理数据，以宏扩展表达方式；从脚本与数据处理，到浏览器交互和建立自己的应用。</p>
         <div class="hero-cta">
-          <a href={`${base}/intro/`} class="btn btn-primary">认识 Zio</a>
-          <a href={`${base}/docs/`} class="btn btn-secondary">开始学习 →</a>
+          <a href={`${base}/docs/`} class="btn btn-primary">开始学习</a>
+          <a href={`${base}/playground/`} class="btn btn-secondary">在线运行 →</a>
         </div>
       </div>
       <Repl />
     </div>
   </section>
-  <section class="section" id="language">
+
+  <section class="section section-tight" id="quickstart">
     <div class="container">
-      <div class="section-header"><h2>小而一致的表达方式</h2><p>先理解语言，再选择解决问题的库。</p></div>
-      <div class="grid-3">
-        {features.map((feature) => <div class="card"><h3>{feature.title}</h3><p>{feature.body}</p></div>)}
+      <div class="section-header"><h2>快速开始</h2><p>三步从零到第一行运行的 Zio。</p></div>
+      <div class="steps-grid">
+        {steps.map((s) => (
+          <div class="step-card">
+            <h3>{s.title}</h3>
+            <p>{s.body}</p>
+            <a href={`${base}${s.href}`}>{s.cta}</a>
+          </div>
+        ))}
       </div>
-      <p class="section-link"><a href={`${base}/syntax/`}>阅读语法与示例 →</a></p>
     </div>
   </section>
+
   <section class="section" id="scenes">
     <div class="container">
-      <div class="section-header"><h2>用 Zio 做什么？</h2><p>同一门语言，不同的任务与运行环境。</p></div>
-      <div class="grid-3">
-        {scenes.map((scene) => <div class="card"><h3>{scene.title}</h3><p>{scene.body}</p><a href={`${base}${scene.href}`}>{scene.label} →</a></div>)}
+      <div class="section-header"><h2>用 Zio 做什么</h2><p>同一门语言，不同的任务；每个任务从对应的库开始。</p></div>
+      <div class="task-list">
+        {scenes.map((s) => (
+          <a class="task-row" href={`${base}${s.href}`}>
+            <b>{s.task}</b>
+            <span>{s.body}</span>
+            <em>{s.label} →</em>
+          </a>
+        ))}
       </div>
     </div>
   </section>
+
+  <section class="section" id="language">
+    <div class="container">
+      <div class="section-header"><h2>小而一致的表达方式</h2><p>每条特性都直接跳到讲它的文档。</p></div>
+      <div class="task-list">
+        {features.map((f) => (
+          <a class="task-row" href={`${base}${f.href}`}>
+            <b>{f.name}</b>
+            <span>{f.body}</span>
+            <em>阅读文档 →</em>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+
   <section class="section section-tight">
     <div class="container">
-      <div class="section-header">
-        <h2>快速开始</h2>
-        <p>三步从零到第一行运行的 Zio；随时进入 Playground 实验。</p>
-      </div>
-      <div class="steps-grid">
-        <div class="step-card">
-          <h3>认识 Zio</h3>
-          <p>了解 Lisp 的表达式、函数、数据与宏，五分钟建立直觉。</p>
-          <a href={`${base}/intro/`}>开始阅读 →</a>
-        </div>
-        <div class="step-card">
-          <h3>语法入门</h3>
-          <p>逐步练习绑定、调用、条件与顺序求值，每段示例可复制。</p>
-          <a href={`${base}/syntax/`}>练习语法 →</a>
-        </div>
-        <div class="step-card">
-          <h3>运行你的程序</h3>
-          <p>在 Playground 修改示例并立即执行——浏览器里就是真实的 Zio。</p>
-          <a href={`${base}/playground/`}>打开 Playground →</a>
-        </div>
-      </div>
       <p class="section-link">0.2.2 alpha 预览已发布：<a href="https://github.com/lszio/zio/releases/tag/v0.2.2" target="_blank" rel="noopener">GitHub Release</a> · <code>npm install -g @lszio/zio@alpha</code>（Linux x86_64／aarch64；stable latest 不变）。库与工具链多为实验能力，边界以<a href={`${base}/docs/feature-matrix/`}>特性矩阵</a>为准。</p>
     </div>
   </section>

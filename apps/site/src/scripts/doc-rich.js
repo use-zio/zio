@@ -117,7 +117,7 @@ function enhanceLispBlock(pre) {
   const pg = document.createElement('a');
   pg.className = 'pg-btn';
   pg.href = '/playground/?code=' + encodeURIComponent(source);
-  pg.textContent = '▷ 在 Playground 打开';
+  pg.textContent = '▷ 在线运行此代码';
   bar.appendChild(pg);
   pre.before(shell);
   shell.append(bar, pre);

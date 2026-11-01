@@ -1249,3 +1249,47 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 
 /* 锚点跳过吸顶导航 */
 .prose [id], .doc-body [id] { scroll-margin-top: 72px; }
+
+/* ── REPL 流畅度(P4 迭代):加载反馈/studio 布局/错误高亮 ────────── */
+.logo-tag.is-loading { color: var(--text-tertiary); }
+.logo-tag.is-loading::before {
+  content: "◌"; display: inline-block; margin-right: 6px;
+  animation: repl-spin 1.2s linear infinite;
+}
+@keyframes repl-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .logo-tag.is-loading::before { animation: none; } }
+
+.output.err { color: var(--status-danger); }
+.repl-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.repl-hint { color: var(--text-tertiary); font-size: 0.8rem; }
+.repl-clear { margin-left: auto; }
+
+/* studio(在线运行页):编辑器优先,宽屏左右分栏 */
+.repl-studio .terminal-body { min-height: 260px; max-height: 420px; overflow-y: auto; }
+@media (min-width: 1100px) {
+  .repl-studio .repl-editor { border-top: 1px solid var(--border-color); }
+  .repl-studio .repl-studio-cols { display: grid; }
+  .repl-studio { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+  .repl-studio .terminal-header,
+  .repl-studio .terminal-presets { grid-column: 1 / -1; }
+  .repl-studio .repl-editor { grid-row: 3; grid-column: 1; border-right: 1px solid var(--border-color); border-top: 0; }
+  .repl-studio .terminal-body { grid-row: 3; grid-column: 2; max-height: none; min-height: 380px; }
+}
+
+/* 任务行列表(首页:按任务选库/语言特性)——替代 6 卡墙 */
+.task-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; max-width: 980px; margin: 0 auto; }
+.task-row {
+  display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 4px 18px; align-items: baseline;
+  padding: 14px 6px; border-bottom: 1px solid var(--border-default);
+  color: inherit; text-decoration: none;
+  transition: background var(--zt-motion-fast) var(--zt-ease);
+}
+.task-row:hover { background: var(--bg-subtle); }
+.task-row b { font-size: 0.95rem; color: var(--text-primary); }
+.task-row span { color: var(--text-secondary); font-size: 0.88rem; grid-column: 2; }
+.task-row em { font-style: normal; color: var(--accent-primary); font-size: 0.85rem; white-space: nowrap; }
+@media (max-width: 900px) {
+  .task-list { grid-template-columns: 1fr; }
+  .task-row { grid-template-columns: 1fr auto; }
+  .task-row span { grid-column: 1 / -1; }
+}

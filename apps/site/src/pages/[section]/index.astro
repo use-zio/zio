@@ -15,13 +15,13 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <section class="hero hero-page-head">
     <div class="container">
       <h1>{titles[section]}</h1>
-      <p>{section === 'docs' ? '先写一个表达式，再把函数、数据与库组合成程序。按下面的顺序学习，也可以随时进入 Playground 实验。' : '这里保留语言实现的深入讲解与开发记录。历史设计和计划有自己的上下文，不代表当前能力承诺。'}</p>
+      <p>{section === 'docs' ? '先写一个表达式，再把函数、数据与库组合成程序。按下面的顺序学习，也可以随时进入在线运行环境实验。' : '这里保留语言实现的深入讲解与开发记录。历史设计和计划有自己的上下文，不代表当前能力承诺。'}</p>
       <div class="hero-cta">
         <a href={`${base}/intro/`} class="btn btn-primary">语言介绍</a>
         <a href={`${base}/syntax/`} class="btn btn-secondary">语法入门</a>
         <a href={`${base}/libraries/`} class="btn btn-secondary">库介绍</a>
         <a href={`${base}/roadmap/`} class="btn btn-secondary">特性与路线图</a>
-        <a href={`${base}/playground/`} class="btn btn-secondary">Playground</a>
+        <a href={`${base}/playground/`} class="btn btn-secondary">在线运行</a>
       </div>
     </div>
   </section>
@@ -33,7 +33,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
         <ol>
           <li><a href={`${base}/intro/`}>认识 Zio</a>：了解 Lisp 的表达式、函数、数据与宏。</li>
           <li><a href={`${base}/syntax/`}>语法入门</a>：逐步练习绑定、调用、条件与顺序求值。</li>
-          <li><a href={`${base}/playground/`}>Playground</a>：修改示例，观察结果和错误。</li>
+          <li><a href={`${base}/playground/`}>在线运行</a>：修改示例，观察结果和错误。</li>
           <li><a href={`${base}/libraries/`}>选择库</a>：按问题找到模块与使用场景。</li>
           <li><a href={`${base}/reference/`}>查阅库参考</a>：阅读签名、参数、语义与源码示例。</li>
         </ol>
