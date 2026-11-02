@@ -10,7 +10,7 @@
 > v0.1 → v0.2 修订见[第 9 节](#9-修订记录)。
 >
 > L1–L4 保留自己的研究编号与已有算术候选合同，不扩写为通用 agent 安全合同。
-> Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库；其独立应用定位与权限依据
+> Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库；其独立应用定位与权限依据
 > [ADR-019](adrs.md#adr-019-groiz-独立应用与同像性逻辑演化)；当前开工顺序见[语言与工具链计划](superpowers/plans/2026-10-11-zio-language-toolchain.md)。
 > 历史 W00–W17 交付记录（CPU 组件与 demo 证据）随宿主 crate 迁往独立项目 Groiz，
 > 不证明新的生成执行、真实 agent 或可审查升级已经完成。

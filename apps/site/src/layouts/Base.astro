@@ -26,7 +26,7 @@ const footerLinks = [
   { href: `${base}/syntax/`, label: '语法' },
   { href: `${base}/reference/`, label: 'API 参考' },
   { href: `${base}/contribute/`, label: '如何贡献' },
-  { href: 'https://github.com/lszio/zio', label: '源码' },
+  { href: 'https://github.com/use-zio/zio', label: '源码' },
 ];
 const current = Astro.url.pathname;
 // Hash links stay on the landing page; only the real subpages get aria-current.
@@ -92,7 +92,7 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
       <span>文档对应此构建 · v{buildInfo.version} · {buildLabel}</span>
       <span>分支：{buildInfo.branch ?? (buildInfo.commit ? 'detached HEAD' : '信息不可用')}</span>
       {buildInfo.commit
-        ? <a href={`https://github.com/lszio/zio/commit/${buildInfo.commit}`}>commit {buildInfo.commit.slice(0, 8)}</a>
+        ? <a href={`https://github.com/use-zio/zio/commit/${buildInfo.commit}`}>commit {buildInfo.commit.slice(0, 8)}</a>
         : <span>Git 构建信息不可用</span>}
       {buildInfo.dirty === true && <span>包含未提交修改</span>}
     </div>

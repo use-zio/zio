@@ -52,7 +52,7 @@ zio/
 
 - [语言架构](../docs/zio-architecture.md)、[ADR-019](../docs/adrs.md#adr-019-groiz-独立应用与同像性逻辑演化)。
 - ZOS 留在语言核心；展开/分析/编译自举（Planned）与编辑器/APP 开发分开验收，Rust 收敛为最小运行时、宿主与性能原语。
-- Numa（连续数值数组/矩阵/向量与后端接口）、Rill（参数/子命令/帮助、命令组合、终端 I/O 与退出状态，不承担语言求值）、Loom（模型/工具/会话/预算/取消/provider/ACP）是按需安装、独立版本发布的官方库，不是语言内置特性；Grove 是独立项目（lszio/groiz），不在本仓库，它消费语言与三库，持学习目标、实验、反馈、检查点、独立评价、人工批准、逻辑演化和 Web，核心无反向依赖。新增能力均 Planned，公共能力仅按真实复用抽取。
+- Numa（连续数值数组/矩阵/向量与后端接口）、Rill（参数/子命令/帮助、命令组合、终端 I/O 与退出状态，不承担语言求值）、Loom（模型/工具/会话/预算/取消/provider/ACP）是按需安装、独立版本发布的官方库，不是语言内置特性；Grove 是独立项目（use-zio/groiz），不在本仓库，它消费语言与三库，持学习目标、实验、反馈、检查点、独立评价、人工批准、逻辑演化和 Web，核心无反向依赖。新增能力均 Planned，公共能力仅按真实复用抽取。
 - 当前 `contribs/native/loom/` 是通用 Rust adapter，`zio-cli`/`langs/cli/` 是未来消费 Rill 的可执行宿主；历史代码与包命令不改名。正式短名不是已确认注册包 ID，未来规范目录和逻辑命名空间见[术语表](../docs/glossary.md)。
 - ACP 是双向 Agent Client Protocol，Loom 的 Planned 顺序为 client/teacher adapter 后 server；普通语言 CLI 不要求 Loom。同像性支持表示和编辑，不保证模型透明、程序正确或 LLM 自述可信。
 

@@ -17,7 +17,7 @@ const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
-const REPO = "lszio/zio";
+const REPO = "use-zio/zio";
 // The version this package installs is its own version. It has to be
 // read from the package root, not from a parent directory: npm publishes
 // the files listed in `files` rooted at the package, so `../package.json`

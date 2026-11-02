@@ -94,7 +94,7 @@ libs/{std,numa,rill,loom,learning}/ (Zio 模块，不是 Rust workspace crate)
 Numa（计算）、Rill（CLI 组合）、Loom（harness）是 Zio 领域库方向，
 不再以独立 Rust 业务库为目标。`libs/rill/cli.zio` 已有参数、子命令和帮助解析组件；
 正式短名不保证注册表包 ID 或已发布版本。只在真实消费需要时补齐公开合同。
-Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库；
+Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库；
 语言仓库不承载其业务与落地页。应用侧的可信授权、事务、隔离和原生后端
 仍按明确合同保留必要宿主边界。
 

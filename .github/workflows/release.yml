@@ -345,7 +345,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/lszio/zio
+          images: ghcr.io/use-zio/zio
           # Disable the action's implicit semver latest; stable aliases
           # are emitted explicitly below.
           flavor: latest=false
@@ -388,7 +388,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/zio-wasm
           cp -R apps/site/public/wasm/. dist/zio-wasm/
-          printf 'Zio browser engine %s\nSource: https://github.com/lszio/zio/tree/%s\nCommit: %s\n' \
+          printf 'Zio browser engine %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' \
             '${{ needs.plan.outputs.version }}' '${{ needs.plan.outputs.tag }}' "$(git rev-parse HEAD)" \
             > dist/zio-wasm/NOTICE.txt
           ls dist

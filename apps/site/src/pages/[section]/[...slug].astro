@@ -27,7 +27,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       <div class="hero-cta">
         <a href={`${base}/${section}/`} class="btn btn-secondary">← 返回目录</a>
         <a href={`${base}/playground/`} class="btn btn-primary">在 Playground 运行 Zio</a>
-        <a href={`https://github.com/lszio/zio/blob/${buildInfo.commit ?? 'main'}/${section}/${entry.id}.md`} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
+        <a href={`https://github.com/use-zio/zio/blob/${buildInfo.commit ?? 'main'}/${section}/${entry.id}.md`} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
       </div>
     </div>
   </section>

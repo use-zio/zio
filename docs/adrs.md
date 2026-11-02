@@ -1,6 +1,6 @@
 # Zio 架构决策记录（ADRs）
 
-> 2026-10-07：以下 ADR 保留历史决策与证据；其中独立 Rust 库/旧目录目标由[当前架构](zio-architecture.md)及[批准目录计划](superpowers/plans/2026-10-07-language-first-layout.md)取代。库目标为 Zio；Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库。历史验收数字不代表本轮重新实跑。
+> 2026-10-07：以下 ADR 保留历史决策与证据；其中独立 Rust 库/旧目录目标由[当前架构](zio-architecture.md)及[批准目录计划](superpowers/plans/2026-10-07-language-first-layout.md)取代。库目标为 Zio；Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库。历史验收数字不代表本轮重新实跑。
 
 > 轻量级架构决策日志。每个 ADR 记录一个关键决策的背景、决策、理由、代价、备选方案。
 >

@@ -6,7 +6,7 @@ order: 10
 
 ## 从一个可复现的问题开始
 
-欢迎改进语言、库、工具和文档。先在 [GitHub](https://github.com/lszio/zio) 查找已有 issue；报告问题时附上最小 Zio 程序、运行方式、预期与实际结果，以及使用的版本和平台。提交改动时说明行为变化，并补充能够覆盖它的测试或示例。设计方向较大的改动，先讨论语义与兼容性，再展开实现。
+欢迎改进语言、库、工具和文档。先在 [GitHub](https://github.com/use-zio/zio) 查找已有 issue；报告问题时附上最小 Zio 程序、运行方式、预期与实际结果，以及使用的版本和平台。提交改动时说明行为变化，并补充能够覆盖它的测试或示例。设计方向较大的改动，先讨论语义与兼容性，再展开实现。
 
 如果只是学习和使用语言，请从[学习路线](/docs/)与[库介绍](/libraries/)开始；这里的实现手册、决策记录和计划面向贡献者，不是用户必须阅读的前置课程。
 
@@ -15,7 +15,7 @@ order: 10
 准备 Git、stable Rust 工具链与 Cargo；构建 CLI 还需 clang 与 libclang——`zio-js` 通过 rquickjs 的 bindgen 特性绑定 QuickJS，缺失会导致依赖构建脚本失败。站点开发另需 Bun。
 
 ```sh
-git clone https://github.com/lszio/zio.git
+git clone https://github.com/use-zio/zio.git
 cd zio
 cargo build -p zio-cli
 cargo run -p zio-cli
@@ -61,7 +61,7 @@ cargo fmt --all -- --check
 RUST_MIN_STACK=134217728 cargo test --workspace
 ```
 
-相关隔离测试要求 Linux 用户、网络、PID 与挂载命名空间可用。缺失环境时的跳过不能当作完整产品验证。Clippy 的目标、排除项与允许列表以 [CI 配置](https://github.com/lszio/zio/blob/main/.github/workflows/ci.yml)为准，不另维护一份容易漂移的命令。站点改动运行 `bun run build`，并在浏览器检查改动页面和 Playground；构建通过不代表交互行为已经验证。
+相关隔离测试要求 Linux 用户、网络、PID 与挂载命名空间可用。缺失环境时的跳过不能当作完整产品验证。Clippy 的目标、排除项与允许列表以 [CI 配置](https://github.com/use-zio/zio/blob/main/.github/workflows/ci.yml)为准，不另维护一份容易漂移的命令。站点改动运行 `bun run build`，并在浏览器检查改动页面和 Playground；构建通过不代表交互行为已经验证。
 
 ## 找到应该修改的位置
 
@@ -105,9 +105,9 @@ RUST_MIN_STACK=134217728 cargo test --workspace
 - [架构决策记录](/docs/adrs/)：理解重要设计选择及其约束。
 - [系统架构](/docs/zio-architecture/)与[求值管线](/docs/eval-pipeline/)：定位组件和执行路径。
 - [路线图](/docs/roadmap/)与[批准的目录计划](/docs/superpowers/plans/2026-10-07-language-first-layout/)：了解方向；计划不是现有能力的保证。
-- [Zio 任务清单](https://github.com/lszio/zio/blob/main/docs/zio-task-list.md)：任务优先级、依赖与验收；与 paca 的 Zio 项目互为镜像，状态和证据以 paca 为准，仓库文档不另建排期台账。
-- [设计与计划目录](https://github.com/lszio/zio/tree/main/docs/superpowers)：浏览其他规格和工作计划。
-- [开发札记](/blog/)与[全部文档源文件](https://github.com/lszio/zio/tree/main/docs)：查找历史讨论和档案。
+- [Zio 任务清单](https://github.com/use-zio/zio/blob/main/docs/zio-task-list.md)：任务优先级、依赖与验收；与 paca 的 Zio 项目互为镜像，状态和证据以 paca 为准，仓库文档不另建排期台账。
+- [设计与计划目录](https://github.com/use-zio/zio/tree/main/docs/superpowers)：浏览其他规格和工作计划。
+- [开发札记](/blog/)与[全部文档源文件](https://github.com/use-zio/zio/tree/main/docs)：查找历史讨论和档案。
 - [当前能力说明](/docs/feature-matrix/)：提交文档与示例前核对可用能力，避免把设计目标写成实现承诺。
 
 提交 pull request 时附上问题背景、改动范围、实际运行的检查及结果；无法运行的检查说明原因，不用推测代替证据。
