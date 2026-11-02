@@ -1,7 +1,7 @@
 # Infrastructure and Full Zio Implementation Plan
 
 > Historical plan (2026-10-07). The Groiz application scope below moved to
-the independent project [lszio/groiz](https://github.com/lszio/groiz) and is no
+the independent project [use-zio/groiz](https://github.com/use-zio/groiz) and is no
 longer carried in this repository; paths and commands below are historical, not
 current layout.
 

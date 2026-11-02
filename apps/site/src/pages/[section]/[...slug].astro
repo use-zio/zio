@@ -40,7 +40,7 @@ const sectionHref = section === 'blog' ? `${base}/blog/` : undefined;
       <h1>{title}</h1>
       <div class="doc-actions">
         <a href={`${base}/playground/`} class="btn btn-primary">在线运行本页代码</a>
-        <a href={`https://github.com/lszio/zio/blob/${buildInfo.commit ?? 'main'}/${section}/${entry.id}.md`} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
+        <a href={`https://github.com/use-zio/zio/blob/${buildInfo.commit ?? 'main'}/${section}/${entry.id}.md`} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
         {sectionHref && <a href={sectionHref} class="btn btn-secondary">← 返回目录</a>}
       </div>
       <div class="prose" data-zio-examples={section === 'docs' && entry.id === 'language-reference' ? '' : undefined}>

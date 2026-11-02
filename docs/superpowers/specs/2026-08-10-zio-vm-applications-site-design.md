@@ -17,7 +17,7 @@
 >
 > **2026-10-05 命名同步**：Numa（计算）、Rill（CLI 组合）、Loom（Agent
 > harness）是按需安装、独立版本发布的官方库，不是 Zio/ZOS 或工具链
-> 内置特性。Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库；
+> 内置特性。Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库；
 > 它消费语言与三库，持学习目标、实验、反馈、检查点、独立评价、人工批准、
 > 逻辑演化与 Web；核心无反向依赖。
 > 当前 `zio-ai`/`ai/` 是 Loom 的起点，`zio-cli`/`cli/` 是未来消费 Rill

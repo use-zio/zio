@@ -168,7 +168,7 @@ hard-real-time behavior is not claimed. None of those future targets is a
 prerequisite for the current alpha. See the accepted contract for the matrix
 and ZIO-016/017/030–034 acceptance; explore it on the site's [roadmap](/roadmap/).
 
-Groiz is an independent project ([lszio/groiz](https://github.com/lszio/groiz)),
+Groiz is an independent project ([use-zio/groiz](https://github.com/use-zio/groiz)),
 not carried in this repository and not a required component of the language
 distribution target.
 
@@ -212,7 +212,7 @@ Pushing the tag triggers `.github/workflows/release.yml`:
 | `crates` | Publishes `zio-core`, `zio-js`, `zio-host`, `zio-lsp`, `zio-wasi`, `zio-cli`, in that order; a version already on the registry is a skip, a rate limit is retried |
 | `npm` | Publishes `@lszio/zio-core`, the WASM engine |
 | `npm-cli` | Publishes `@lszio/zio`, the CLI wrapper that downloads the matching platform archive |
-| `docker` | Pushes `ghcr.io/lszio/zio` |
+| `docker` | Pushes `ghcr.io/use-zio/zio` |
 | `github-release` | Attaches the archives, checksums and the WASM payload (`manifest.json` travels inside each archive, not as a separate asset) |
 
 Every job is gated on `verify`, so a broken test run publishes nothing.
@@ -288,7 +288,7 @@ says which crate is missing.
 | Surface | Artifact | Job |
 |---|---|---|
 | Executables | Two Linux archives, x86_64 and aarch64 (`bin/zio`, `bin/zio-lsp`, `bin/zio-env.sh`, `share/zio/…`, `share/tensor/`, `manifest.json`), with checksums | `native` |
-| Executable container | `ghcr.io/lszio/zio` with `zio` on PATH | `docker` |
+| Executable container | `ghcr.io/use-zio/zio` with `zio` on PATH | `docker` |
 | Rust execution library | [`zio-core`](https://crates.io/crates/zio-core), `zio-js`, `zio-host`, `zio-lsp`, `zio-wasi`, `zio-cli` on crates.io; the `wasm` feature builds the browser engine | `crates` (needs `CRATES_TOKEN`) |
 | npm CLI | `@lszio/zio` — on first run downloads the release archive matching the installed version, verifies it against the published checksum, unpacks and runs `zio` | `npm-cli` (needs `NPM_TOKEN`) |
 | npm engine | `@lszio/zio-core` — the four wasm-bindgen files (`zio_core.js`, `zio_core.d.ts`, `zio_core_bg.wasm`, `zio_core_bg.wasm.d.ts`), separate from the native archives; `ZioSession` locates and loads the Zio runtime in browsers and Node | `npm` (needs `NPM_TOKEN`) |

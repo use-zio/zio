@@ -80,7 +80,7 @@ grammar 与文档，`manifest.json` 记录各组件校验和。
 **Docker**
 
 ```bash
-printf '(+ 1 2 3)\n' | docker run --rm -i ghcr.io/lszio/zio:0.2.2 -
+printf '(+ 1 2 3)\n' | docker run --rm -i ghcr.io/use-zio/zio:0.2.2 -
 ```
 
 按精确版本标签 `0.2.2` 拉取；源码从 stdin 读取（`-`）。
@@ -130,7 +130,7 @@ printf '(+ 1 2 3)\n' | docker run --rm -i ghcr.io/lszio/zio:0.2.2 -
 ## 参与
 
 本地环境、源码位置、库文档约定与检查入口见[贡献指南](apps/site/content/contribute/index.mdx)。
-较大的语义与兼容性变更先在 [GitHub Issues](https://github.com/lszio/zio/issues) 讨论；
+较大的语义与兼容性变更先在 [GitHub Issues](https://github.com/use-zio/zio/issues) 讨论；
 报告问题时附上最小程序、版本、平台与实际输出。
 
 ## License

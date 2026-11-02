@@ -9,7 +9,7 @@
 > 历史重构记录：本文 trait 与结构体是当时的教学摘录，“重构后”结论只指
 > 该次解释器状态改造，不是全部宿主/训练/产品状态集中于 EvalContext 的承诺。
 > Numa（计算）、Rill（CLI 组合）、Loom（Agent harness）是按需安装、独立
-> 版本发布的官方库，不是语言内置特性；Grove（独立项目 lszio/groiz，不在
+> 版本发布的官方库，不是语言内置特性；Grove（独立项目 use-zio/groiz，不在
 > 本仓库）消费语言与三库，负责学习、评价、检查点与发布治理，核心无反向
 > 依赖。三库新增能力仍 Planned。
 > 当前 Rust `loom` adapter 位于 `contribs/native/loom/`，`zio-cli` 是未来消费 Rill 的可执行宿主；

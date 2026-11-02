@@ -1,7 +1,7 @@
 # Infrastructure, full Zio implementation and toolchain self-hosting
 
 > Historical design (2026-10-07). The Groiz application described below lives in
-> the independent project [lszio/groiz](https://github.com/lszio/groiz), not in this
+> the independent project [use-zio/groiz](https://github.com/use-zio/groiz), not in this
 > repository; its intended paths and commands below are historical records.
 
 ## Approved scope
