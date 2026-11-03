@@ -56,16 +56,32 @@ impl Num {
     }
 }
 
+/// Integer overflow is a hard error, not silent wraparound: `+`/`-`/`*`
+/// (and `/` on `i64::MIN / -1`) report it. Exact bignum promotion is the
+/// numeric-tower follow-up; until then the error keeps programs from
+/// silently computing wrong answers.
+fn int_overflow(op: &str, a: i64, b: i64) -> EvalError {
+    EvalError::custom(format!(
+        "integer overflow: ({op} {a} {b}) is outside the 64-bit integer range"
+    ))
+}
+
 pub fn add(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     fold(&args, |a, b| match (a, b) {
-        (Num::Int(x), Num::Int(y)) => Ok(Num::Int(x.wrapping_add(y))),
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_add(y)
+            .map(Num::Int)
+            .ok_or_else(|| int_overflow("+", x, y)),
         (x, y) => Ok(Num::Float(x.as_f64() + y.as_f64())),
     })
 }
 
 pub fn mul(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     fold(&args, |a, b| match (a, b) {
-        (Num::Int(x), Num::Int(y)) => Ok(Num::Int(x.wrapping_mul(y))),
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_mul(y)
+            .map(Num::Int)
+            .ok_or_else(|| int_overflow("*", x, y)),
         (x, y) => Ok(Num::Float(x.as_f64() * y.as_f64())),
     })
 }
@@ -74,12 +90,19 @@ pub fn sub(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     // Unary minus keeps the operand's own type.
     if args.len() == 1 {
         return match Num::of(&args[0])? {
-            Num::Int(i) => Ok(Value::Integer(-i)),
+            Num::Int(i) => i.checked_neg().map(Value::Integer).ok_or_else(|| {
+                EvalError::custom(format!(
+                    "integer overflow: (- {i}) is outside the 64-bit integer range"
+                ))
+            }),
             Num::Float(f) => Ok(Value::Float(-f)),
         };
     }
     fold(&args, |a, b| match (a, b) {
-        (Num::Int(x), Num::Int(y)) => Ok(Num::Int(x.wrapping_sub(y))),
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_sub(y)
+            .map(Num::Int)
+            .ok_or_else(|| int_overflow("-", x, y)),
         (x, y) => Ok(Num::Float(x.as_f64() - y.as_f64())),
     })
 }
@@ -96,7 +119,11 @@ pub fn div(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     fold(&args, |a, b| match (a, b) {
         (Num::Int(_), Num::Int(0)) => Err(EvalError::division_by_zero()),
         // Integer division truncates — existing contract, unchanged.
-        (Num::Int(x), Num::Int(y)) => Ok(Num::Int(x.wrapping_div(y))),
+        // checked_div also covers `i64::MIN / -1`, which overflows.
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_div(y)
+            .map(Num::Int)
+            .ok_or_else(|| int_overflow("/", x, y)),
         (Num::Float(_), Num::Float(0.0)) => Err(EvalError::division_by_zero()),
         (x, y) => {
             let rhs = y.as_f64();
@@ -144,7 +171,9 @@ pub fn mod_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
     if b == 0 {
         return Err(EvalError::custom("division by zero in mod"));
     }
-    Ok(Value::Integer(a % b))
+    // wrapping_rem is exact for every case `%` accepts and turns the one
+    // case `%` would panic on (i64::MIN % -1) into its true value, 0.
+    Ok(Value::Integer(a.wrapping_rem(b)))
 }
 
 // ── Comparison ─────────────────────────────────────────────────────

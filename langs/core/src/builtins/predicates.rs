@@ -223,6 +223,78 @@ pub fn name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
     }
 }
 
+// ── Equivalence: eq? / eqv? / equal? ──────────────────────────────
+
+/// Identity-or-immediate equality (`eq?`).
+///
+/// Symbols and keywords compare by name — the reader interns them
+/// conceptually, and two occurrences of the same symbol are the same
+/// symbol. nil/boolean/char/integer/float are immediates and compare by
+/// value (every integer is fixnum-range today; the numeric-tower work
+/// revisits `eq?` when bignums land). Functions, macros, native
+/// functions, conditions, objects, buffers, futures and channels compare
+/// by identity. Strings and collections have no exposed identity in this
+/// representation, so they are never `eq?` to anything but themselves —
+/// use `eqv?`/`equal?` for those.
+fn is_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Nil, Value::Nil) => true,
+        (Value::Boolean(x), Value::Boolean(y)) => x == y,
+        (Value::Integer(x), Value::Integer(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        (Value::Char(x), Value::Char(y)) => x == y,
+        (Value::Symbol(x), Value::Symbol(y)) => x == y,
+        (Value::Keyword(x), Value::Keyword(y)) => x == y,
+        (Value::Function(x), Value::Function(y)) => Arc::ptr_eq(x, y),
+        (Value::Macro(x), Value::Macro(y)) => Arc::ptr_eq(x, y),
+        (Value::NativeFunction(x), Value::NativeFunction(y)) => x == y,
+        (Value::Condition(x), Value::Condition(y)) => Arc::ptr_eq(x, y),
+        (Value::Buffer(x), Value::Buffer(y)) => Arc::ptr_eq(x, y),
+        (Value::Future(x), Value::Future(y)) => Arc::ptr_eq(x, y),
+        (Value::Channel(x), Value::Channel(y)) => Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+/// `eqv?`: `eq?`, extended with content equality for strings — the heap
+/// values that act like immediates in practice. Collections stay out:
+/// distinct instances are `#f`; use `equal?` for structural comparison.
+fn is_eqv(a: &Value, b: &Value) -> bool {
+    is_eq(a, b) || matches!((a, b), (Value::String(x), Value::String(y)) if x == y)
+}
+
+/// `equal?`: deep structural equality over all values — the same
+/// semantics `=` gives (floats by bit pattern, functions by identity).
+pub fn is_equal(a: &Value, b: &Value) -> bool {
+    a == b
+}
+
+pub fn eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    Ok(Value::Boolean(is_eq(&args[0], &args[1])))
+}
+
+pub fn eqv(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    Ok(Value::Boolean(is_eqv(&args[0], &args[1])))
+}
+
+pub fn equal(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 2 {
+        return Err(EvalError::wrong_arg_count_min(2, args.len()));
+    }
+    for pair in args.iter().zip(args.iter().skip(1)) {
+        if !is_equal(pair.0, pair.1) {
+            return Ok(Value::Boolean(false));
+        }
+    }
+    Ok(Value::Boolean(true))
+}
+
 pub fn register(env: &Arc<Env>) {
     // Type predicates
     env.set(
@@ -298,6 +370,20 @@ pub fn register(env: &Arc<Env>) {
         Value::NativeFunction(NativeFn::new("type", type_fn)),
     );
 
+    // Equivalence
+    env.set(
+        "eq?".into(),
+        Value::NativeFunction(NativeFn::new("eq?", eq)),
+    );
+    env.set(
+        "eqv?".into(),
+        Value::NativeFunction(NativeFn::new("eqv?", eqv)),
+    );
+    env.set(
+        "equal?".into(),
+        Value::NativeFunction(NativeFn::new("equal?", equal)),
+    );
+
     // Conversion
     env.set(
         "str".into(),
@@ -315,4 +401,72 @@ pub fn register(env: &Arc<Env>) {
         "symbol".into(),
         Value::NativeFunction(NativeFn::new("symbol", symbol_fn)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc as StdArc;
+
+    #[test]
+    fn eq_compares_immediates_by_value() {
+        assert!(is_eq(&Value::Nil, &Value::Nil));
+        assert!(is_eq(&Value::Symbol("a".into()), &Value::Symbol("a".into())));
+        assert!(is_eq(&Value::Keyword("k".into()), &Value::Keyword("k".into())));
+        assert!(is_eq(&Value::Integer(7), &Value::Integer(7)));
+        assert!(is_eq(&Value::Char('x'), &Value::Char('x')));
+        assert!(!is_eq(&Value::Integer(1), &Value::Float(1.0)));
+        assert!(!is_eq(&Value::Float(0.0), &Value::Float(-0.0)));
+    }
+
+    #[test]
+    fn eq_compares_references_by_identity() {
+        let native = Value::NativeFunction(NativeFn::new("f", |_, _| Ok(Value::Nil)));
+        assert!(is_eq(&native, &native));
+        let other = Value::NativeFunction(NativeFn::new("f", |_, _| Ok(Value::Nil)));
+        assert!(!is_eq(&native, &other));
+
+        let buffer = Value::Buffer(StdArc::new(parking_lot::Mutex::new(Vec::new())));
+        assert!(is_eq(&buffer, &buffer.clone()));
+        let another = Value::Buffer(StdArc::new(parking_lot::Mutex::new(Vec::new())));
+        assert!(!is_eq(&buffer, &another));
+    }
+
+    #[test]
+    fn eq_rejects_strings_and_collections() {
+        // No exposed identity: equal contents are still not eq?.
+        assert!(!is_eq(&Value::String("a".into()), &Value::String("a".into())));
+        assert!(!is_eq(
+            &Value::List(im::vector![Value::Integer(1)]),
+            &Value::List(im::vector![Value::Integer(1)])
+        ));
+    }
+
+    #[test]
+    fn eqv_extends_eq_with_strings() {
+        assert!(is_eqv(&Value::String("a".into()), &Value::String("a".into())));
+        assert!(!is_eqv(&Value::String("a".into()), &Value::String("b".into())));
+        // Collections still need equal?.
+        assert!(!is_eqv(
+            &Value::Vector(im::vector![Value::Integer(1)]),
+            &Value::Vector(im::vector![Value::Integer(1)])
+        ));
+        // eqv? agrees with eq? everywhere else.
+        assert!(is_eqv(&Value::Integer(7), &Value::Integer(7)));
+        assert!(!is_eqv(&Value::Integer(1), &Value::Float(1.0)));
+    }
+
+    #[test]
+    fn equal_is_deep_and_total() {
+        assert!(is_equal(
+            &Value::List(im::vector![Value::Integer(1), Value::String("s".into())]),
+            &Value::List(im::vector![Value::Integer(1), Value::String("s".into())])
+        ));
+        assert!(is_equal(&Value::String("a".into()), &Value::String("a".into())));
+        assert!(!is_equal(&Value::Integer(1), &Value::Float(1.0)));
+        assert!(!is_equal(
+            &Value::List(im::vector![Value::Integer(1)]),
+            &Value::Vector(im::vector![Value::Integer(1)])
+        ));
+    }
 }
