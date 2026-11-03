@@ -597,8 +597,12 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     Ok(())
 }
 
-/// Parse, compile, and run `source` against `ctx`. Equivalent to
-/// `bootstrap_source` with compilation installed.
+/// Run `source` against `ctx` through the AST loader: every top-level
+/// form goes to `eval_in_context`. Despite the historical name this does
+/// not compile — compiled execution happens only through explicit
+/// artifacts (`compile_source` / `execute_module`). ADR-021 retires this
+/// bootstrap path once the VM becomes the default loader for scripts,
+/// the REPL and `require`.
 pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
     eval_source_text(ctx, name, source)
 }
