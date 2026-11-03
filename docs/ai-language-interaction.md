@@ -2,7 +2,7 @@
 
 更新：2026-10-17。本文保留 AI 交互的设计方向；当前交付范围以 [0.2.2 alpha 发布说明](release.md)与[特性矩阵](feature-matrix.md)为准，不将后续方案写成已实现。
 
-查询合同已采纳并实现；[condition/restart 合同](superpowers/specs/2026-10-16-zio-condition-restart-contract.md)与[执行 harness 合同](superpowers/specs/2026-10-16-zio-execution-harness-contract.md)已形成，但本地 restart 和远程恢复尚未交付。语言执行 harness 有部分实现；`langs/mcp/` 只有自定义 stdio JSON-RPC 服务，**不是标准 MCP server**，尚缺 `initialize` 和 `tools/list`／`tools/call` 等协议表面。
+查询合同已采纳并实现；[condition/restart 合同](superpowers/specs/2026-10-16-zio-condition-restart-contract.md)与[执行 harness 合同](superpowers/specs/2026-10-16-zio-execution-harness-contract.md)已形成，但本地 restart 和远程恢复尚未交付。语言执行 harness 有部分实现；`langs/mcp/` 已实现标准 stdio MCP 生命周期（`initialize`、`notifications/initialized`、`tools/list`、`tools/call`，有契约测试覆盖），但仍是独立 `zio-mcp` 进程而非统一 `zio mcp` 入口，真实客户端端到端验收与长会话可靠性未完成。
 
 关联：[关键决策 D09/D19–D21](language-design-decisions.md) · [生态路线图](ecosystem-roadmap.md) · [编译器/VM/GC 入门](../blog/05-compiler-vm-gc.md) · [condition/restart 与 AI 博客](../blog/06-restarts-help-harness-mcp.md)。
 
@@ -23,7 +23,7 @@ Agent 应能完成这样的闭环：查询当前语言能力 → 找到函数与
 | 观察/预算 | `EvalRuntime::spend`、`Observation`、host 执行机制 | 限额统一、输出捕获、执行状态与取消/暂停生命周期 |
 | 条件/重启 | [ZOS 规格](zos-spec.md)有 condition/restart 方向；当前 try/catch 合同以字符串错误为主 | 未退栈 handler、动态 restart、参数检查、控制转移、清理规则 |
 | 模型与语言执行 harness | Loom 已有模型/工具/预算/取消适配；核心执行 harness 已有 compile/eval/image 入口与部分输出/预算合同 | 两者不等于可恢复 VM；执行中取消、不可取消调用隔离、完整 compile/image 预算与长会话回收尚未完成 |
-| MCP | `langs/mcp/` 已有自定义 stdio JSON-RPC；不是标准 MCP，也未装入原生发行归档 | MCP 生命周期、工具/资源包装、客户端端到端验收；不把 JSON-RPC 连通当作 MCP 兼容 |
+| MCP | `langs/mcp/` 已实现标准 stdio MCP 生命周期与 tools 包装（`initialize`/`tools/list`/`tools/call`，契约测试拉真实进程）；未装入原生发行归档 | 统一 `zio mcp` 入口、资源包装、真实客户端端到端验收；不把 JSON-RPC 连通当作 MCP 兼容 |
 
 ## 2. 方案选择
 

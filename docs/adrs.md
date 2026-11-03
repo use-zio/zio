@@ -1053,3 +1053,161 @@ FFI 表面此前有两种不一致的形态：wasm 侧 `js/eval` 把 JS 结果 D
   只覆盖原生程序。JS 数组/函数到 Zio 复合值的深映射尚未实现（句柄保持
   不透明），需要时按本 ADR 增补映射规则并配契约。
 - `->`/`->>` 是普通宏：展开结果中的裸符号会被求值，线程宏不引入引用语义。
+
+---
+
+## ADR-021: VM 唯一权威执行面
+
+**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，实施序见 [roadmap](roadmap.md)
+
+### 背景
+
+当前语言语义存在三份权威实现：Rust AST 求值器（`eval.rs`）、Zio 元循环
+（`interpreter.rs` + `assets/interpreter/`）、字节码 VM（`bytecode.rs`），
+由三引擎一致性契约（`toolchain_contract.rs`，AST/VM/Meta 三面同跑）钉在一起。
+每个语言特性需实现三遍。自举编译器（L02）已验收，但日常执行默认不走它：
+REPL、脚本、`--app`、bounded runner、require 全部落在 AST 求值器
+（`bytecode.rs` 的 `run_source` 实为 `eval_source_text` 转发，与自身文档
+"Parse, compile, and run" 矛盾）；只有 `compile`/`image`/`self-build`
+显式工件真正执行字节码。自举由此有退化为仪式的风险。
+
+### 决策
+
+1. **字节码 VM 是唯一语义权威执行面**。REPL、脚本运行、`require` 模块加载
+   默认走 compile→VM；REPL 需要增量编译支持（按 form 编译进既有模块环境）。
+2. **Rust AST 求值器降级为 stage-0 引导器**。只要求它能安装并运行 Zio 编译器
+   源码（reader/expand/analyze/compiler），不再跟进新语言特性；它是脚手架，
+   不是语义面。
+3. **元循环定位为教学/观察工具与自举阶段部件**，退出三引擎一致性契约；
+   teaching/observer 端口保持。
+4. **契约测试收敛为两层**：① stage-0 AST 引导能装出编译器并产出与
+   `self-build` 定点一致的工件；② VM 语义契约（吸收现 toolchain/runtime
+   契约中对 VM 的断言）。
+5. reader/expand/analyze/compiler 保持 datum→datum 纯函数管道形态，
+   作为未来多语言模式（`#lang` 式 reader 组合）的扩展点。
+
+### 理由
+
+特性单点实现，成本降为 1/3；自举产物成为日常路径，自举持续被真实使用
+（而非仅验收日实跑一次）；文档与实现的矛盾从根上消除；三份语义实现长期
+漂移的风险（每加一个特性就要对齐三处）不再存在。
+
+### 代价与备选
+
+- 代价：REPL 增量编译是新增工程；`bytecode.rs`（4,500+ 行单文件）需拆分；
+  AST 面冻结期间新特性在引导路径不可用。
+- 备选：维持三引擎（接受三倍成本换取最大语义对照）；渐进收敛
+  （双权威过渡期长，漂移窗口反而更大）。评审后选择一步到位。
+
+## ADR-022: VM 拥有堆与可插拔 GC
+
+**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，与 ADR-021 同批迁移
+
+### 背景
+
+当前内存模型是 Arc/Rc 引用计数 + im 持久化结构。自引用闭包的环境环
+无法回收，且该泄漏被测试固化为预期行为
+（`arc_cycle_in_self_referential_closure_is_leaked`）。互递归闭包等环境环
+在 Lisp 中是常态而非边角。引用计数无法演进为 tracing GC；"多种 GC 方式可
+插拔"的目标要求运行时拥有堆。
+
+### 决策
+
+1. **Value 迁为句柄/索引表示**（u32 slot），堆由 VM 拥有；Rust 侧 API 以
+   句柄操作值，根集由 VM 维护。
+2. **GC 插拔点定义在堆层**：`Collector` trait；首个实现 mark-sweep，
+   预留分代/增量实现的接口；分配路径与写屏障是 trait 的一部分。
+3. im 持久化结构的取舍在迁移中重新评估：结构共享的收益与句柄堆的
+   对象模型统一后决定去留，不预设。
+4. 现有"泄漏即预期"测试改为 GC 正确性契约（环结构可回收）。
+5. FFI/宿主边界（js 句柄、`ZosObject`、`host/*` 不透明值）以显式根注册
+   约定接入，不依赖 Rc 计数保活。
+
+### 理由
+
+与 ADR-021 同向：反正收敛到 VM 为权威，Value 表示改造与执行面收敛一次
+完成，避免"先补环收集器、再迁句柄堆"的两次重构。性能上限（分配局部性、
+GC 与 VM 缓存友好）也只在句柄堆下可期。
+
+### 代价与备选
+
+- 代价：`value.rs` 与全部 builtins 重写，是本决策链中最大单项工程；
+  image 序列化格式需适配句柄堆；wasm 边界全部过一遍。
+- 备选：维持 Arc + 试探式环收集器（工程量小，但"多种 GC"实质放弃、
+  性能上限封死）；暂缓（环泄漏继续累积，数值正确性修复不依赖此项，
+  可先行）。评审后选择句柄堆路线，暂缓项中的正确性修复不阻塞在此。
+
+## ADR-023: 完整 call/cc 进入语言核心
+
+**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，依赖 ADR-021/022
+
+### 背景
+
+当前语言无任何续体原语（无 call/cc、无 delimited continuations）；
+控制转移仅有 condition/restart 与 unwind-protect 的逃逸语义。架构评审中
+在"不进完整 call/cc（Clojure 路线）/ 完整 call/cc / delimited"三选项中，
+用户明确选择完整 call/cc。
+
+### 决策
+
+1. 语言核心提供**完整 first-class `call/cc`**，语义对齐 Scheme（R7RS）：
+   续体是一等值，可存储、可多次调用、可跨 dynamic-wind 重入。
+2. 实现位置在 VM 层：调用帧显式堆分配后，续体 = 帧链快照（复制式语义）；
+   这要求 ADR-021 的 VM 权威化与 ADR-022 的堆改造先行。
+3. 与 condition/restart 的交互需要定义：restart 调用点跨续体重入时
+   handler/restart 帧随快照恢复。
+4. 与动态绑定（dynamic chain）的交互遵循 R7RS `dynamic-wind` 语义。
+5. **预算语义**：续体重入重放执行段时重新计费 fuel——续体不得成为绕过
+   执行预算的手段；wall-clock/cancel 语义在契约测试中钉死。
+
+### 理由
+
+Lisp 家族语义完整性；生成器、回溯、协程等控制结构的最强表达力基础；
+用户明确拍板。
+
+### 代价与备选
+
+- 代价：VM 执行栈必须全堆分配（逃逸分析可后置优化，语义先行）；
+  快照复制成本；fuel/取消模型需在续体语义下重新审计。
+- 备选：escape-only（表达力不足，condition/restart 已覆盖该子集）；
+  delimited continuations（工程更小、性能更好，但用户明确要完整语义；
+  未来如需 delimited 可在其上加 prompt 层，反向不可行）。
+
+---
+
+## ADR-024: Package 模型做实 —— 一等 Package 与符号 intern
+
+**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，排在 ADR-021/022 之后
+
+### 背景
+
+当前 `do_defpackage` 是原型：构造 `Package` 后即丢弃，仅向 env 写
+`*packages*` 等 keyword 指示（`zos_forms.rs` 自述 "can't easily store
+Package as Value"）。与此同时 `module`/`require`/`export` 是另一套独立的
+命名空间机制。两套概念并存且互不接通，是命名空间语义的最大混乱源。
+
+### 决策
+
+1. **Package 成为一等 Value 变体**：持有符号 intern 表与 use/export 关系，
+   可作为值传递、比较、存储。
+2. **defpackage 做实**：创建/修改 Package；`*package*` 动态绑定当前
+   package；reader 按当前 package intern 符号（intern 接口暴露给 zio 层，
+   与 ADR-021 的 datum 管道形态兼容）。
+3. **module 保持文件级加载与打包单位**：`module`/`require`/`export` 负责
+   加载、隔离与导出面；module 环境的符号解析落到 package。两者正交：
+   package 管"符号叫什么"，module 管"代码从哪来、可见什么"。
+4. 实现位置与 ADR-021/022 对齐：package 逻辑主要在 VM 侧；Value 变体
+   随 ADR-022 的句柄堆迁移同步引入，避免两次改 Value。
+
+### 理由
+
+Common Lisp 传统中 package（reader 级符号 interning）与 module/package
+系统（打包加载）正交互补；评审在"砍掉 defpackage 只留 module（Racket 式）"
+与"做实"之间选择了做实，保留 Lisp 家族的符号语义深度。
+
+### 代价与备选
+
+- 代价：reader 与 package 耦合需要 intern 接口；迁移期 defpackage 语义
+  变更——经核查 groiz 与 stdlib 均未使用 defpackage/`*packages*`，
+  无现实破坏面。
+- 备选：砍掉只留 module（更简，但放弃 CL 式符号管理）；评审后选择做实。

@@ -1,5 +1,7 @@
 # design.md — Zio Ecosystem Locked Design System
 
+> **本文件是 UI 设计系统锁**（主题/字体/动效令牌），不是语言或系统架构文档；系统架构见 `docs/zio-architecture.md`，语言设计决策见 `docs/adrs.md`。适用面为 zio/groiz 的站点与前端界面。
+
 > hallmark locked-system 声明。读到本文件即视为 DESIGN.md 存在：**不要 deal 主题，不要引入本系统之外的色板/字体/圆角**。Floor 16 条照常全部适用。
 > P4 在各产品仓工作时，将本文件（或指本文件）放/链接到仓根。
 
