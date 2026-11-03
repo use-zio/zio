@@ -175,11 +175,16 @@ pub struct SourceMap {
     next_id: AtomicUsize,
 }
 
+impl Default for SourceMap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SourceMap {
     pub fn new() -> Self {
-        let mut files = Vec::new();
         // ID 0 is reserved for "no source" / synthetic
-        files.push(None);
+        let files = vec![None];
         SourceMap {
             files: Mutex::new(files),
             next_id: AtomicUsize::new(1),

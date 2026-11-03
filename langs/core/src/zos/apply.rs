@@ -178,5 +178,6 @@ fn value_class_name(v: &Value) -> String {
         Value::Buffer(_) => "Buffer".into(),
         Value::Future(_) => "Future".into(),
         Value::Channel(_) => "Channel".into(),
+        Value::Port(_) => "Port".into(),
     }
 }

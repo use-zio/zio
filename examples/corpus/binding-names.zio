@@ -1,0 +1,54 @@
+;; L01 corpus: binding, mutation and truthiness edges (EKO-002 input).
+;; Observes CURRENT behavior only.
+;; Run: cargo run -p zio-cli -- examples/corpus/binding-names.zio
+
+;; let and let* are BOTH sequential today.
+(println "let seq: " (let [x 2 y (+ x 3)] (* x y)))
+(println "let* seq: " (let* [x 2 y (+ x 3)] (* x y)))
+
+;; A later initializer is not visible to an earlier one in either form.
+(println "let forward-miss: "
+  (try (let [a b b 2] a) (catch symbol-not-found :symbol-not-found)))
+
+;; set! on an unbound name CREATES a binding in the current scope.
+(defn make-fresh []
+  (let [box 0]
+    (set! box 42)
+    box))
+(println "set! existing: " (make-fresh))
+
+(do
+  (set! definitely-unbound-name 7))
+(println "set! created global: " definitely-unbound-name)
+
+;; Local shadowing does not touch the outer binding.
+(def sh 10)
+(let [sh 20] sh)
+(println "outer kept: " sh)
+
+;; Forward local definitions share bindings; reserved names read the
+;; outer value when one exists, else stay unbound.
+(def shared 100)
+(let [reserved shared
+      later (fn [] reserved)]
+  (do
+    (def reserved 5)
+    (later)))
+
+;; and / or special forms short-circuit and keep the original falsy value.
+(println "and short: " (and false (error "not evaluated")))
+(println "or short: " (or :ready (error "not evaluated")))
+(println "and nil kept: " (and nil 1))
+(println "and last: " (and 1 2 3))
+
+;; The stdlib and/or FUNCTION values do not short-circuit; the and
+;; function normalizes falsy results to false.
+(println "fn and all eval: "
+  (try (apply and [false (error "fn and evaluated")])
+       (catch error :error)))
+(println "fn and normalizes: " (apply and [nil 1]))
+
+;; Truthiness: only nil and false are falsy.
+(println "truthy: " (if 0 :zero-truthy :zero-falsy)
+         " " (if "" :empty-truthy :empty-falsy)
+         " " (if '() :quoted-empty-truthy :quoted-empty-falsy))

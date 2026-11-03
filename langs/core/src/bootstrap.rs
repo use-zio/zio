@@ -184,6 +184,18 @@ impl LoadProfile {
                     };
                     let exports = ctx.take_module_exports();
                     evaluation?;
+                    // A file may declare its own (module :name …) form,
+                    // which self-registers under its declared name with
+                    // its own export list. That declared module is what
+                    // the file means to expose; registering the synthetic
+                    // wrapper below would replace it (ModuleTable::register
+                    // is remove+push) with an empty export list, so every
+                    // refer/alias against this file failed. Prefer the
+                    // module the body declared under the requested name.
+                    if let Some(declared) = profile.modules.borrow().find(mod_name) {
+                        let declared = declared.clone();
+                        return Ok(declared);
+                    }
                     let module = Module {
                         name: mod_name.to_vec(),
                         env: module_env,
@@ -234,9 +246,22 @@ pub fn language_context_with_io(
     roots: ModuleRoots,
     io: Arc<dyn IoHost>,
 ) -> Result<EvalContext, EvalError> {
+    language_context_with_io_and_bytes(roots, io, None)
+}
+
+/// Same as [`language_context_with_io`] plus a byte-endpoint substrate
+/// (I02). Passing `None` leaves the byte bindings refusing by name.
+pub fn language_context_with_io_and_bytes(
+    roots: ModuleRoots,
+    io: Arc<dyn IoHost>,
+    byte_io: Option<Arc<dyn crate::io::ByteFileHost>>,
+) -> Result<EvalContext, EvalError> {
     let env = Arc::new(Env::new(None));
     builtins::setup_env(&env);
-    let ctx = EvalContext::with_io(env, Arc::clone(&io));
+    let ctx = match byte_io {
+        Some(byte) => EvalContext::with_io_and_bytes(env, Arc::clone(&io), byte),
+        None => EvalContext::with_io(env, Arc::clone(&io)),
+    };
     let profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
         .with_evaluator(crate::bytecode::run_source);

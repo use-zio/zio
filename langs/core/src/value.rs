@@ -1,3 +1,4 @@
+use parking_lot::Mutex;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -234,6 +235,9 @@ pub enum Value {
     Future(Arc<(parking_lot::Mutex<Option<Value>>, parking_lot::Condvar)>),
     /// CSP Channel for concurrent message passing.
     Channel(Arc<ChannelPair>),
+    /// Handle-typed byte endpoint (Port, I02/I03 spec). Identity value:
+    /// two ports are never equal, closing is observable.
+    Port(Arc<Mutex<crate::io::PortState>>),
 }
 
 #[derive(Debug)]
@@ -278,6 +282,7 @@ impl PartialEq for Value {
             (Value::Buffer(a), Value::Buffer(b)) => Arc::ptr_eq(a, b),
             (Value::Future(a), Value::Future(b)) => Arc::ptr_eq(a, b),
             (Value::Channel(a), Value::Channel(b)) => Arc::ptr_eq(a, b),
+            (Value::Port(a), Value::Port(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -308,6 +313,7 @@ impl Hash for Value {
             Value::Buffer(b) => Arc::as_ptr(b).hash(state),
             Value::Future(f) => Arc::as_ptr(f).hash(state),
             Value::Channel(c) => Arc::as_ptr(c).hash(state),
+            Value::Port(p) => Arc::as_ptr(p).hash(state),
         }
     }
 }
@@ -333,6 +339,7 @@ impl Value {
             Value::Object(_) => "object",
             Value::Buffer(_) => "buffer",
             Value::Future(_) => "future",
+            Value::Port(_) => "port",
             Value::Channel(_) => "channel",
         }
     }
@@ -431,6 +438,14 @@ impl std::fmt::Display for Value {
             }
             Value::Future(_) => write!(f, "#<future>"),
             Value::Channel(_) => write!(f, "#<channel>"),
+            Value::Port(p) => {
+                let state = p.lock();
+                if state.closed {
+                    write!(f, "#<port closed>")
+                } else {
+                    write!(f, "#<port open at {}>", state.cursor)
+                }
+            }
         }
     }
 }

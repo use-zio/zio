@@ -93,7 +93,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             }
             ';' => {
                 // Comment, skip until newline
-                while let Some((_, c)) = chars.next() {
+                for (_, c) in chars.by_ref() {
                     if c == '\n' {
                         break;
                     }

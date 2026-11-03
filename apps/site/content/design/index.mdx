@@ -1,0 +1,43 @@
+---
+title: 设计
+description: 为什么 Zio 是这样设计的，代价是什么——九个语言模块的现状、取舍与下一步。
+order: 0
+---
+
+设计文档回答"为什么"与"代价是什么"。实现事实以[语言参考](/docs/language-reference/)与[特性矩阵](/docs/feature-matrix/)为准；本文不复制第二份完成状态，只做导读。
+
+## 设计原则
+
+- **语义独立于宿主**：Rust 承担值、执行机制与可信能力，Zio 表达语言与库；自举证明可维护性，性能须另测。见[架构](/docs/zio-architecture/)与[哲学](/docs/zio-philosophy/)。
+- **以可观察合同约束多个执行面**：AST 求值器、Zio 元循环与显式字节码 VM 用同一语义语料对照，比较值类别、错误载荷、来源位置与副作用，不允许静默回退。
+- **授权由宿主决定**：模块加载、I/O、引擎、镜像恢复都通过显式授权；包声明需求不能自行取得权限。
+- **显式优于隐式**：同一语言在 native、浏览器、WASI 下的能力差异按 profile 声明，缺失能力明确拒绝，不模拟成功。
+
+完整论述见[架构评审](/docs/language-ecosystem-review/)与[设计决策清单](/docs/language-design-decisions/)；交互式决策图见仓库 `docs/design/`。
+
+## 九个语言模块
+
+每个模块给出现状、取舍与下一步可验证工作。状态标记：**已实现**=有合同覆盖；**部分**=有实现但有已知缺口；**提案**=评审建议，未采纳。
+
+| 模块 | 现状 | 深入阅读 |
+| --- | --- | --- |
+| REPL 与交互 | 部分：会话求值可用；远程恢复未实现 | [AI 交互设计](/docs/ai-language-interaction/) |
+| 类型与值 | 已实现：动态值类别、ZOS 类与泛型函数分派 | [语言参考](/docs/language-reference/) |
+| 数值塔 | 部分：i64/f64 固定宽度；溢出回绕与截断除法是显式边界 | [数值与相等规格（提案）](/docs/superpowers/specs/2026-11-02-l01-values-equality-numeric/) |
+| FFI | 部分：原生 QuickJS 已验收；统一引擎适配器已采纳未实现 | [引擎适配合同](/docs/superpowers/specs/2026-10-19-zio-foreign-engine-adapter/) |
+| ZOS 对象 | 部分：类、实例、多分派子集；槽更新与完整 MOP 未实现 | [ZOS 规范](/docs/zos-spec/) |
+| 错误处理 | 已实现：同步 condition/handler/restart/cleanup 三执行面一致 | [条件系统合同](/docs/superpowers/specs/2026-10-16-zio-condition-restart-contract/) |
+| IO | 部分：文本宿主接口可用；byte 流、Port、Scope 是提案 | [IO 评审（提案）](/docs/superpowers/specs/2026-11-02-composable-io-review/) |
+| 异步 | 部分：预算/取消检查点可用；语言 Task 未实现 | [ADR-014](/docs/adrs/) |
+| GC | 已知缺口：自引用闭包按设计泄漏，等 VM 阶段决定 | [ADR-015](/docs/adrs/) |
+
+## 权衡从哪里读
+
+- **为什么没有静态类型**：动态值支持同像性与运行时扩展；代价是错误更晚出现。类型查询、相等与身份的决定集中在[值与数值规格（提案）](/docs/superpowers/specs/2026-11-02-l01-values-equality-numeric/)。
+- **为什么宏有两套写法**：过程宏接收 datum，`syntax-rules` 覆盖卫生子集；完整的 syntax object 与跨模块宏是待立项方向。见[宏阶段规格（提案）](/docs/superpowers/specs/2026-11-02-l01-macro-phases/)。
+- **为什么名称规则在变**：`set!` 静默创建、require 默认全量导入等现状与长期目标的差异，连同版本边界与迁移语料，见[名称与模块规格（提案）](/docs/superpowers/specs/2026-11-02-l01-names-modules/)。
+- **为什么绑定与编译面有阶段差异**：宏展开时机按执行入口的合同分别定义，属合法差异而非缺陷；见语言参考"宏、macroexpand 与 eval"。
+
+## 状态标记约定
+
+设计材料分三类，阅读时先看标记：**已采纳**（ADR 与合同，如条件系统、引擎适配方向）、**提案**（评审与规格草案，如 IO 组合、四栏目、本文链接的三份 L01 规格）、**历史记录**（带日期的旧验收，不代表当前通过）。当前能力以[特性矩阵](/docs/feature-matrix/)为唯一权威。

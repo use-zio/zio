@@ -280,33 +280,33 @@ unsafe extern "C" fn lock(file: *mut ffi::sqlite3_file, requested: i32) -> i32 {
         return ffi::SQLITE_OK;
     }
     if state.lock == ffi::SQLITE_LOCK_NONE {
-        let result = range_lock(&state.file, libc::F_RDLCK as i16, PENDING, 1);
+        let result = range_lock(&state.file, libc::F_RDLCK as _, PENDING, 1);
         if result != ffi::SQLITE_OK {
             return result;
         }
-        let result = range_lock(&state.file, libc::F_RDLCK as i16, SHARED, 510);
-        range_lock(&state.file, libc::F_UNLCK as i16, PENDING, 1);
+        let result = range_lock(&state.file, libc::F_RDLCK as _, SHARED, 510);
+        range_lock(&state.file, libc::F_UNLCK as _, PENDING, 1);
         if result != ffi::SQLITE_OK {
             return result;
         }
         state.lock = ffi::SQLITE_LOCK_SHARED;
     }
     if requested == ffi::SQLITE_LOCK_RESERVED {
-        let result = range_lock(&state.file, libc::F_WRLCK as i16, RESERVED, 1);
+        let result = range_lock(&state.file, libc::F_WRLCK as _, RESERVED, 1);
         if result == ffi::SQLITE_OK {
             state.lock = requested;
         }
         return result;
     }
     if requested >= ffi::SQLITE_LOCK_PENDING {
-        let result = range_lock(&state.file, libc::F_WRLCK as i16, PENDING, 1);
+        let result = range_lock(&state.file, libc::F_WRLCK as _, PENDING, 1);
         if result != ffi::SQLITE_OK {
             return result;
         }
         state.lock = ffi::SQLITE_LOCK_PENDING;
     }
     if requested == ffi::SQLITE_LOCK_EXCLUSIVE {
-        let result = range_lock(&state.file, libc::F_WRLCK as i16, SHARED, 510);
+        let result = range_lock(&state.file, libc::F_WRLCK as _, SHARED, 510);
         if result == ffi::SQLITE_OK {
             state.lock = requested;
         }
@@ -318,11 +318,11 @@ unsafe extern "C" fn unlock(file: *mut ffi::sqlite3_file, requested: i32) -> i32
     let state = unsafe { state(file) };
     let mut result = ffi::SQLITE_OK;
     if requested == ffi::SQLITE_LOCK_NONE {
-        result = range_lock(&state.file, libc::F_UNLCK as i16, PENDING, 512);
+        result = range_lock(&state.file, libc::F_UNLCK as _, PENDING, 512);
     } else if requested == ffi::SQLITE_LOCK_SHARED {
         for (kind, start, len) in [
-            (libc::F_RDLCK as i16, SHARED, 510),
-            (libc::F_UNLCK as i16, PENDING, 2),
+            (libc::F_RDLCK as _, SHARED, 510),
+            (libc::F_UNLCK as _, PENDING, 2),
         ] {
             let rc = range_lock(&state.file, kind, start, len);
             if rc != ffi::SQLITE_OK {
@@ -342,17 +342,20 @@ unsafe extern "C" fn unlock(file: *mut ffi::sqlite3_file, requested: i32) -> i32
 unsafe extern "C" fn reserved(file: *mut ffi::sqlite3_file, output: *mut i32) -> i32 {
     let state = unsafe { state(file) };
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as i16;
+    lock.l_type = libc::F_WRLCK as _;
     lock.l_whence = libc::SEEK_SET as i16;
     lock.l_start = RESERVED;
     lock.l_len = 1;
     if unsafe { libc::fcntl(state.file.as_raw_fd(), libc::F_OFD_GETLK, &mut lock) } < 0 {
         return ffi::SQLITE_IOERR_CHECKRESERVEDLOCK;
     }
+    // F_UNLCK's libc type differs by platform (c_short on macOS, c_int on
+    // Linux); round the constant through the same field so the width comes
+    // from l_type itself.
+    let mut probe: libc::flock = unsafe { std::mem::zeroed() };
+    probe.l_type = libc::F_UNLCK as _;
     unsafe {
-        *output = i32::from(
-            state.lock >= ffi::SQLITE_LOCK_RESERVED || lock.l_type != libc::F_UNLCK as i16,
-        );
+        *output = i32::from(state.lock >= ffi::SQLITE_LOCK_RESERVED || lock.l_type != probe.l_type);
     }
     ffi::SQLITE_OK
 }
@@ -376,8 +379,7 @@ unsafe extern "C" fn control(
                 (Ok(current), Ok(Some(named))) => {
                     // st_dev is i32 on macOS and u64 on Linux; Metadata::dev()
                     // is u64 everywhere, so the libc side is the one to widen.
-                    current.dev() != named.st_dev as u64
-                        || current.ino() != named.st_ino
+                    current.dev() != named.st_dev as u64 || current.ino() != named.st_ino
                 }
                 _ => true,
             };
@@ -430,12 +432,12 @@ unsafe extern "C" fn shm_map(
         if !shm.metadata().is_ok_and(|m| m.is_file()) {
             return ffi::SQLITE_IOERR_SHMOPEN;
         }
-        if state.writable && range_lock(&shm, libc::F_WRLCK as i16, 128, 1) == ffi::SQLITE_OK {
+        if state.writable && range_lock(&shm, libc::F_WRLCK as _, 128, 1) == ffi::SQLITE_OK {
             if shm.set_len(0).is_err() {
                 return ffi::SQLITE_IOERR_SHMSIZE;
             }
         }
-        let result = range_lock(&shm, libc::F_RDLCK as i16, 128, 1);
+        let result = range_lock(&shm, libc::F_RDLCK as _, 128, 1);
         if result != ffi::SQLITE_OK {
             return result;
         }
@@ -513,7 +515,7 @@ unsafe extern "C" fn shm_lock(
     } else {
         libc::F_RDLCK
     };
-    range_lock(&shm.file, kind as i16, 120 + offset as i64, count as i64)
+    range_lock(&shm.file, kind as _, 120 + offset as i64, count as i64)
 }
 unsafe extern "C" fn shm_barrier(_file: *mut ffi::sqlite3_file) {
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
@@ -523,7 +525,7 @@ unsafe extern "C" fn shm_unmap(file: *mut ffi::sqlite3_file, delete: i32) -> i32
     if let Some(shm) = state.shm.take() {
         if delete != 0
             && state.writable
-            && range_lock(&shm.file, libc::F_WRLCK as i16, 128, 1) == ffi::SQLITE_OK
+            && range_lock(&shm.file, libc::F_WRLCK as _, 128, 1) == ffi::SQLITE_OK
         {
             if unsafe { libc::unlinkat(state.entry.directory.as_raw_fd(), shm.name.as_ptr(), 0) }
                 < 0

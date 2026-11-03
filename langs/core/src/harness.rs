@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::error::EvalError;
-use crate::io::{BufferIoHost, IoHost};
+use crate::io::{BufferIoHost, ByteFileHost, IoHost};
 use crate::span::Span;
 use crate::value::Value;
 
@@ -55,6 +55,12 @@ impl CapabilitySet {
     }
     pub fn contains(&self, bit: Capability) -> bool {
         self.bits & (1 << bit as u64) != 0
+    }
+    /// Union of two explicit grants (I01 §2): the assembled capability
+    /// set is whatever the trusted host unions together, never more.
+    pub fn union(mut self, other: Self) -> Self {
+        self.bits |= other.bits;
+        self
     }
 }
 
@@ -278,15 +284,21 @@ impl Session {
         // Substrate, budget wrapper, capability gate — the gate is
         // outermost so a denied call never touches the capture, and the
         // budget wraps the substrate so every print is accounted.
-        let inner: Arc<dyn IoHost> = Arc::new(BufferIoHost::new());
+        let buffer = Arc::new(BufferIoHost::new());
+        let inner: Arc<dyn IoHost> = buffer.clone();
         let budgeted = BudgetedIoHost::new(inner, self.defaults.max_output_bytes);
         let probe = budgeted.clone();
-        let gated = CapabilityEnforcingIoHost::new(Arc::new(budgeted), self.capabilities.clone());
-        let io: Arc<dyn IoHost> = Arc::new(gated);
+        let gated = Arc::new(
+            CapabilityEnforcingIoHost::new(Arc::new(budgeted), self.capabilities.clone())
+                .with_byte_host(buffer),
+        );
+        let io: Arc<dyn IoHost> = gated.clone();
+        let byte_io: Arc<dyn crate::io::ByteFileHost> = gated.clone();
 
-        let mut ctx = match crate::bootstrap::language_context_with_io(
+        let mut ctx = match crate::bootstrap::language_context_with_io_and_bytes(
             crate::bootstrap::ModuleRoots::empty(),
             io,
+            Some(byte_io),
         ) {
             Ok(c) => c,
             Err(e) => return RunResult::err(run_id, e),
@@ -640,6 +652,11 @@ impl IoHost for BudgetedIoHost {
 /// wired into the context these hosts feed.
 pub struct CapabilityEnforcingIoHost {
     inner: Arc<dyn IoHost>,
+    /// Byte-level endpoints (I02), gated by the same capability bits as
+    /// their text counterparts. Absent when the wrapped host cannot offer
+    /// them — the trait method then reports the missing substrate rather
+    /// than pretending.
+    byte: Option<Arc<dyn ByteFileHost>>,
     capabilities: CapabilitySet,
 }
 
@@ -647,8 +664,70 @@ impl CapabilityEnforcingIoHost {
     pub fn new(inner: Arc<dyn IoHost>, capabilities: CapabilitySet) -> Self {
         CapabilityEnforcingIoHost {
             inner,
+            byte: None,
             capabilities,
         }
+    }
+
+    /// Wire a byte-endpoint substrate under this gate.
+    pub fn with_byte_host(mut self, byte: Arc<dyn ByteFileHost>) -> Self {
+        self.byte = Some(byte);
+        self
+    }
+}
+
+impl ByteFileHost for CapabilityEnforcingIoHost {
+    fn read_bytes(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, EvalError> {
+        if !self.capabilities.contains(Capability::FileRead) {
+            return Err(EvalError::capability_denied("FileRead"));
+        }
+        self.byte
+            .as_ref()
+            .ok_or_else(|| EvalError::custom("host does not grant byte-level file access"))?
+            .read_bytes(path, offset, buf)
+    }
+
+    fn write_bytes(&self, path: &str, offset: u64, bytes: &[u8]) -> Result<usize, EvalError> {
+        if !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.byte
+            .as_ref()
+            .ok_or_else(|| EvalError::custom("host does not grant byte-level file access"))?
+            .write_bytes(path, offset, bytes)
+    }
+
+    fn file_length(&self, path: &str) -> Result<u64, EvalError> {
+        if !self.capabilities.contains(Capability::FileRead) {
+            return Err(EvalError::capability_denied("FileRead"));
+        }
+        self.byte
+            .as_ref()
+            .ok_or_else(|| EvalError::custom("host does not grant byte-level file access"))?
+            .file_length(path)
+    }
+
+    fn open_port(
+        &self,
+        path: &str,
+        mode: crate::io::PortMode,
+    ) -> Result<crate::io::PortState, EvalError> {
+        // Ports ride the same bits as their offset-based counterparts:
+        // reading a port is FileRead, writing or appending is FileWrite.
+        let needed = match mode {
+            crate::io::PortMode::Read => Capability::FileRead,
+            crate::io::PortMode::Write | crate::io::PortMode::Append => Capability::FileWrite,
+        };
+        if !self.capabilities.contains(needed) {
+            return Err(EvalError::capability_denied(match needed {
+                Capability::FileRead => "FileRead",
+                _ => "FileWrite",
+            }));
+        }
+        self.byte
+            .as_ref()
+            .ok_or_else(|| EvalError::custom("host does not grant byte-level file access"))?
+            .open_port(path, mode)
     }
 }
 

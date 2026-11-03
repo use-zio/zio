@@ -257,7 +257,7 @@ fn limits_reject_unbounded_graphs_with_named_errors() {
     assert!(error.to_string().contains("nesting limit"), "{error}");
 
     // Node budget trips without deep recursion: many sibling roots.
-    let roots: Vec<Value> = (0..64).map(|i| Value::Integer(i)).collect();
+    let roots: Vec<Value> = (0..64).map(Value::Integer).collect();
     let tight = ImageLimits {
         max_nodes: 16,
         ..ImageLimits::default()

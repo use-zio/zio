@@ -483,6 +483,38 @@ fn conditional_and_local_definition_results() {
 }
 
 #[test]
+fn float_constants_survive_the_module_wire() {
+    // Regression: the marker writer emits float bits under :bits while the
+    // map reader used to look for :value, so any module holding a float
+    // constant failed validation on restore ("constant missing :value").
+    let source = "[1.5 -0.0 1e999 2.25]";
+    let (ctx, _) = context(&[]);
+    let module = bytecode::compile_source(&ctx, SOURCE, source).unwrap();
+    let wire = bytecode::serialize_module(&module).unwrap();
+    let rebuilt = bytecode::deserialize_module(&wire).unwrap();
+    let floats = |bits: [u64; 4]| {
+        Value::Vector(
+            bits.iter()
+                .map(|b| Value::Float(f64::from_bits(*b)))
+                .collect(),
+        )
+    };
+    let expected = floats([
+        1.5f64.to_bits(),
+        (-0.0f64).to_bits(),
+        f64::INFINITY.to_bits(),
+        2.25f64.to_bits(),
+    ]);
+    // Wire roundtrip preserves the exact bit patterns, and the restored
+    // module agrees with the AST face.
+    assert_eq!(bytecode::execute_module(&ctx, &rebuilt).unwrap(), expected);
+    assert_eq!(
+        bootstrap::eval_source(&ctx, SOURCE, source).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn equal_datum_syntax_keys_compile_deterministically() {
     let source = "(let [n 0]\n\
                     (def result {(do (set! n (+ n 1)) :k) 10\n\

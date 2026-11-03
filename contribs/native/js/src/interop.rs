@@ -69,9 +69,7 @@ pub fn register(ctx: Rc<EvalContext>) {
         native("js/eval", move |args, _| {
             expect(args, 2)?;
             let engine = engines_for_eval.engine(integer(&args[0])?)?;
-            let outcome = engine
-                .eval(&text(&args[1])?)
-                .map_err(|error| js_error(error))?;
+            let outcome = engine.eval(&text(&args[1])?).map_err(js_error)?;
             outcome_value(&outcome)
         }),
     );

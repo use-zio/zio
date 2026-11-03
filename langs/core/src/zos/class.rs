@@ -11,6 +11,12 @@ pub struct ClassRegistry {
     classes: Vec<ClassRef>,
 }
 
+impl Default for ClassRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ClassRegistry {
     pub fn new() -> Self {
         ClassRegistry {
@@ -63,6 +69,7 @@ impl ClassRegistry {
             Value::Buffer(_) => self.find_by_name("Buffer").unwrap_or_else(|| top.clone()),
             Value::Future(_) => self.find_by_name("Future").unwrap_or_else(|| top.clone()),
             Value::Channel(_) => self.find_by_name("Channel").unwrap_or_else(|| top.clone()),
+            Value::Port(_) => self.find_by_name("Port").unwrap_or_else(|| top.clone()),
         }
     }
 }

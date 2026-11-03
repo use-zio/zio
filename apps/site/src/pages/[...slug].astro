@@ -20,15 +20,22 @@ const { Content, headings } = await render(entry);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const { prev, next } = locate((await (await import('../lib/doc-tree.mjs')).buildDocTree(base)).flat, Astro.url.pathname);
 const anchors = headings.filter((h) => h.depth === 2 || h.depth === 3);
-const crumb = entry.id === 'contribute' ? '贡献与开发' : '入门';
+// design/ecosystem 是顶层栏目落地页,不是文档子页:面包屑指向主页,不渲染文档侧栏。
+const SECTION_CRUMBS: Record<string, string> = { contribute: '贡献与开发', design: '设计', ecosystem: '生态' };
+const crumb = SECTION_CRUMBS[entry.id] ?? '入门';
+const isSectionRoot = entry.id === 'design' || entry.id === 'ecosystem';
 ---
 <Base title={`${entry.data.title} — Zio`} description={entry.data.description}>
   <nav class="doc-crumbs" aria-label="面包屑">
-    <a href={`${base}/docs/`}>文档中心</a> › {crumb} › <b>{entry.data.title}</b>
+    {isSectionRoot ? (
+      <><a href={`${base}/`}>主页</a> › <b>{entry.data.title}</b></>
+    ) : (
+      <><a href={`${base}/docs/`}>文档中心</a> › {crumb} › <b>{entry.data.title}</b></>
+    )}
   </nav>
 
-  <div class="doc-layout">
-    <DocNav />
+  <div class={`doc-layout${isSectionRoot ? ' doc-layout--section' : ''}`}>
+    {isSectionRoot ? null : <DocNav />}
 
     <article class="doc-body">
       <h1>{entry.data.title}</h1>

@@ -532,20 +532,6 @@ impl Analysis {
             }
         }
     }
-    pub fn target(&self, point: usize) -> Option<Target> {
-        self.bindings
-            .iter()
-            .find(|b| {
-                b.target.start <= point && point < b.target.end && b.detail != "parameter imported"
-            })
-            .map(|b| b.target.clone())
-            .or_else(|| {
-                self.references
-                    .iter()
-                    .find(|r| r.start <= point && point < r.end)
-                    .and_then(|r| r.target.clone())
-            })
-    }
 }
 fn display(n: &Node) -> String {
     if n.children.is_empty() {

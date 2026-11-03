@@ -79,7 +79,7 @@ impl State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
 
 fn state() -> &'static Mutex<State> {
-    &*STATE
+    &STATE
 }
 
 fn nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {

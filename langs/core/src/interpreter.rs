@@ -356,6 +356,10 @@ fn public_entry(
     source: &str,
 ) -> Result<Value, EvalError> {
     register(ctx);
+    // Meta evaluation retains env handles in interpreter state that the
+    // cycle collector's root set cannot see: keep collection off while
+    // any meta run is live (R01 safety posture).
+    let _meta_guard = crate::gc::MetaCollectionGuard::enter();
     let function = ctx
         .env
         .get_owned(entry)
@@ -1349,6 +1353,10 @@ impl EvalRuntime for RootEngine<'_> {
     fn io(&self) -> &dyn crate::io::IoHost {
         self.underlying.io()
     }
+    fn byte_io(&self) -> Option<&dyn crate::io::ByteFileHost> {
+        self.underlying.byte_io()
+    }
+
     fn observation(&self) -> &crate::observer::Observation {
         self.underlying.observation()
     }
@@ -1392,6 +1400,10 @@ impl EvalRuntime for MetaEngine<'_> {
     fn io(&self) -> &dyn crate::io::IoHost {
         self.underlying.io()
     }
+    fn byte_io(&self) -> Option<&dyn crate::io::ByteFileHost> {
+        self.underlying.byte_io()
+    }
+
     fn observation(&self) -> &crate::observer::Observation {
         self.underlying.observation()
     }

@@ -1,0 +1,57 @@
+;; L01 corpus: value equality and map-key identity (EKO-004 input).
+;; Observes CURRENT behavior only; no proposed semantics are asserted here.
+;; Run: cargo run -p zio-cli -- examples/corpus/values-equality.zio
+
+;; Integers compare exactly across the f64-safe boundary.
+(println "int exact: " (= 9007199254740993 9007199254740993)
+         " / " (= 9007199254740993 9007199254740994))
+
+;; Integer and Float are different variants: no cross-category equality.
+(println "1 vs 1.0: " (= 1 1.0))
+
+;; Float equality is bitwise (f64 to_bits), so these hold:
+(println "0.0 vs -0.0: " (= 0.0 -0.0))
+
+;; Non-finite floats arise from literal/multiply overflow, NOT from
+;; division: float division by zero is a typed error, so NaN is not
+;; reachable through arithmetic today.
+(println "inf literal: " 1e999 " ; inf via multiply: " (* 1.0e308 10.0))
+(println "float div0 refuses: "
+  (try (/ 1.0 0.0) (catch division-by-zero :division-by-zero)))
+(println "inf equal self: " (= 1e999 1e999))
+
+;; nil and the quoted empty list are different values.
+(println "nil vs '(): " (= nil '()))
+(println "nil nil: " (= nil nil))
+
+;; String / keyword / symbol / char are value-equal within their category.
+(println "strings: " (= "a" "a") " keywords: " (= :k :k)
+         " symbols: " (= 'x 'x) " chars: " (= #\a #\a))
+(println "string vs keyword: " (= "k" :k))
+
+;; Sequences compare elementwise by category.
+(println "lists: " (= '(1 2) '(1 2)) " vectors: " (= [1 2] [1 2]))
+(println "list vs vector: " (= '(1 2) [1 2]))
+(println "maps: " (= {:a 1} {:a 1}))
+
+;; Functions, buffers, futures and channels are identical-by-reference.
+(def f (fn [x] x))
+(println "same fn: " (= f f))
+(def f2 (fn [x] x))
+(println "distinct fn same body: " (= f f2))
+(def b (bytes 4))
+(println "same buffer: " (= b b))
+(def b2 (bytes 4))
+(println "distinct buffer: " (= b b2))
+
+;; Map keys follow the same equality+hash contract:
+;; 1 and 1.0 land in different slots; 0.0 and -0.0 collide (same bits).
+(def m {1 :int 1.0 :float})
+(println "map 1 -> " (get m 1) " ; map 1.0 -> " (get m 1.0))
+(def mz {0.0 :pos})
+(println "mz -0.0 default: " (get mz -0.0 :not-found))
+(def minf {1e999 :inf})
+(println "minf inf -> " (get minf 1e999))
+
+;; = is a general value predicate: 0 or 1 arguments return true.
+(println "= arity: " (=) " " (= 5))

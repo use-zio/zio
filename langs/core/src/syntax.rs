@@ -44,7 +44,7 @@ impl Origin {
         }
     }
 
-    fn to_value(self) -> Value {
+    fn to_value(&self) -> Value {
         let mut map = HashMap::new();
         map.insert(Value::Keyword("by".into()), Value::String(self.detail()));
         map.insert(
@@ -345,10 +345,7 @@ impl SyntaxNode {
             Value::Keyword("span".into()),
             self.span.map_or(Value::Nil, span_to_value),
         );
-        map.insert(
-            Value::Keyword("origin".into()),
-            self.origin.clone().to_value(),
-        );
+        map.insert(Value::Keyword("origin".into()), self.origin.to_value());
         Value::Map(map)
     }
 

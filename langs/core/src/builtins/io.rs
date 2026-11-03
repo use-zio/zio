@@ -200,6 +200,100 @@ pub fn spit(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalE
     }
 }
 
+/// (read-bytes path offset len) → buffer — read up to `len` bytes at
+/// `offset` into a fresh buffer (I02). Needs a byte substrate: hosts
+/// without one refuse by name rather than degrading to text.
+pub fn read_bytes_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let path = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => return Err(EvalError::type_error("string", other.value_type())),
+    };
+    let Value::Integer(offset) = &args[1] else {
+        return Err(EvalError::type_error("integer", args[1].value_type()));
+    };
+    let Value::Integer(len) = &args[2] else {
+        return Err(EvalError::type_error("integer", args[2].value_type()));
+    };
+    if *offset < 0 || *len < 0 {
+        return Err(EvalError::custom(
+            "read-bytes: offset/len must be non-negative",
+        ));
+    }
+    let Some(byte_io) = engine.byte_io() else {
+        return Err(EvalError::custom(
+            "read-bytes: host does not grant byte-level file access",
+        ));
+    };
+    let mut buf = vec![0u8; *len as usize];
+    // Capability denials are typed contract signals; other I/O errors get
+    // a call-site prefix (same split as slurp/spit).
+    let read = match byte_io.read_bytes(&path, *offset as u64, &mut buf) {
+        Ok(n) => n,
+        Err(err @ EvalError::CapabilityDenied { .. }) => return Err(err),
+        Err(e) => return Err(EvalError::custom(format!("read-bytes error: {e}"))),
+    };
+    buf.truncate(read);
+    Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(buf))))
+}
+
+/// (write-bytes path offset buf) → integer — write the buffer's bytes at
+/// `offset`, returning the count actually written (I02).
+pub fn write_bytes_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let path = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => return Err(EvalError::type_error("string", other.value_type())),
+    };
+    let Value::Integer(offset) = &args[1] else {
+        return Err(EvalError::type_error("integer", args[1].value_type()));
+    };
+    if *offset < 0 {
+        return Err(EvalError::custom(
+            "write-bytes: offset must be non-negative",
+        ));
+    }
+    let data = match &args[2] {
+        Value::Buffer(b) => b.lock().clone(),
+        other => return Err(EvalError::type_error("buffer", other.value_type())),
+    };
+    let Some(byte_io) = engine.byte_io() else {
+        return Err(EvalError::custom(
+            "write-bytes: host does not grant byte-level file access",
+        ));
+    };
+    match byte_io.write_bytes(&path, *offset as u64, &data) {
+        Ok(n) => Ok(Value::Integer(n as i64)),
+        Err(err @ EvalError::CapabilityDenied { .. }) => Err(err),
+        Err(e) => Err(EvalError::custom(format!("write-bytes error: {e}"))),
+    }
+}
+
+/// (file-length path) → integer — current byte length (I02).
+pub fn file_length_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let path = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => return Err(EvalError::type_error("string", other.value_type())),
+    };
+    let Some(byte_io) = engine.byte_io() else {
+        return Err(EvalError::custom(
+            "file-length: host does not grant byte-level file access",
+        ));
+    };
+    match byte_io.file_length(&path) {
+        Ok(n) => Ok(Value::Integer(n as i64)),
+        Err(err @ EvalError::CapabilityDenied { .. }) => Err(err),
+        Err(e) => Err(EvalError::custom(format!("file-length error: {e}"))),
+    }
+}
+
 pub fn register(env: &Arc<Env>) {
     env.set(
         "print".into(),
@@ -240,5 +334,17 @@ pub fn register(env: &Arc<Env>) {
     env.set(
         "spit".into(),
         Value::NativeFunction(NativeFn::new("spit", spit)),
+    );
+    env.set(
+        "read-bytes".into(),
+        Value::NativeFunction(NativeFn::new("read-bytes", read_bytes_fn)),
+    );
+    env.set(
+        "write-bytes".into(),
+        Value::NativeFunction(NativeFn::new("write-bytes", write_bytes_fn)),
+    );
+    env.set(
+        "file-length".into(),
+        Value::NativeFunction(NativeFn::new("file-length", file_length_fn)),
     );
 }

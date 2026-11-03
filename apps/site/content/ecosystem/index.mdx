@@ -1,0 +1,56 @@
+---
+title: 生态
+description: Zio 有哪些库与工具、在哪个宿主可用、边界在哪里。
+order: 0
+---
+
+生态页回答"用什么、在哪运行"。每条注明状态与来源；**目录存在不代表可独立安装，`require` 不是包管理**——项目与包闭环是路线图工作包，见[路线图](/docs/ecosystem-roadmap/)。
+
+## 库
+
+| 库 | 用途 | 状态 | 入口 |
+| --- | --- | --- | --- |
+| std | 集合、文本、JSON、协议、实体等标准能力 | Experimental | [库介绍](/libraries/std/) · [源码参考](/reference/std-core/) |
+| Rill | 数据驱动的命令行参数解析 | Experimental（独立发布未开始） | [库介绍](/libraries/rill/) |
+| Numa | 数组与数值计算方向 | Planned | [库介绍](/libraries/numa/) |
+| Loom | 模型调用、工具与会话；原生适配器已验收 | Experimental | [库介绍](/libraries/loom/) |
+| learning | 学习策略：评估、迭代与快照接口 | Experimental | [库介绍](/libraries/learning/) |
+
+成熟度以[特性矩阵](/docs/feature-matrix/)为准；Numa 的"Planned"指独立可安装库方向，现有向量组件是起点而非交付。
+
+## 工具
+
+| 工具 | 命令 | 状态 |
+| --- | --- | --- |
+| CLI 求值/脚本 | `zio [选项] 脚本.zio` | Experimental |
+| 编译与自举 | `zio compile` · `zio self-build --verify` | Experimental（L02 已验收三代固定点） |
+| 镜像 | `zio image save/inspect/run` | Experimental |
+| 应用导出 | `zio build --target native\|browser\|wasm-wasi` | Experimental（浏览器 DOM 验收仍缺） |
+| 格式化 | `zio fmt` | Experimental |
+| 语言服务 | `zio lsp`（委托 `zio-lsp`） | Experimental |
+| MCP 服务 | `zio-mcp`（stdio 六工具） | Experimental（统一 `zio mcp` 未交付） |
+| REPL | 交互式会话 | Experimental |
+
+工具的完整用法见[语言参考](/docs/language-reference/)与[贡献指南](/contribute/)；规划中命令（如 `zio new/add/test`）**不可假定已支持**。
+
+## 嵌入与互操作
+
+| 路径 | 现状 | 入口 |
+| --- | --- | --- |
+| 入站嵌入（Rust） | `language_context` / `eval_source` 已有；统一嵌入合同待定 | [贡献指南](/contribute/) |
+| 出站调用 JS | 原生 QuickJS（J00 已验收）：精确 BigInt、身份句柄、无宿主权限 | [互操作样例](https://github.com/use-zio/zio/blob/dev/examples/interop/js.zio) |
+| 浏览器 JS bridge | Worker 内 `js/*`；与原生 realm 不等价 | [在线运行](/playground/) |
+| WASI | 独立 WASI runtime；宿主文件需 preopen 且显式 grant | [发布说明](/docs/release/) |
+| Rust/Python/Go 引擎适配 | 统一 adapter 方向已采纳，实现 Planned | [引擎适配合同](/docs/superpowers/specs/2026-10-19-zio-foreign-engine-adapter/) |
+
+四种外语消费路径（出站库、入站嵌入、子进程、制品）边界不同，不能用"支持 JS"一句话覆盖；详见[架构评审](/docs/language-ecosystem-review/) §B4。
+
+## 独立应用
+
+- **GROIZ**：独立的学习与治理运行平台，代码与文档都在独立仓库 [use-zio/groiz](https://github.com/use-zio/groiz)，不随语言发行；它以真实消费者身份施压 Zio 的宿主能力。语言仓库不携带其业务代码或落地页。
+
+## 支持矩阵与路线
+
+- 当前支持目标与证据分级：[特性矩阵](/docs/feature-matrix/)（Linux x86_64/aarch64 已发布；macOS 已编译并过工作区测试，发布物待 CI；Windows/ARM32 规划中）。
+- 完整生态路线与依赖顺序：[生态路线图](/docs/ecosystem-roadmap/)。
+- 安装与发行：[发布说明](/docs/release/)。

@@ -1814,6 +1814,7 @@ name = "zio-cli"
 version = "0.2.2"
 dependencies = [
  "im",
+ "sha2",
  "zio-core",
  "zio-host",
  "zio-js",
@@ -1827,6 +1828,7 @@ dependencies = [
  "im",
  "itertools 0.12.1",
  "js-sys",
+ "libc",
  "parking_lot",
  "serde",
  "serde_json",

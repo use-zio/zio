@@ -84,6 +84,8 @@ pub fn savability(value: &Value) -> Savability {
         // §14, ZIO-012); a stored condition value is refused until then.
         Value::Condition(_) => Savability::Refused,
         Value::Future(_) | Value::Channel(_) => Savability::Refused,
+        // A port wraps a live OS or table cursor: it is not static state.
+        Value::Port(_) => Savability::Refused,
     }
 }
 
@@ -268,6 +270,9 @@ impl Encoder {
             ))),
             Value::Channel(_) => Err(EvalError::invalid_form(format!(
                 "active resource cannot be encoded: channel at {path}"
+            ))),
+            Value::Port(_) => Err(EvalError::invalid_form(format!(
+                "active resource cannot be encoded: port at {path}"
             ))),
         }
     }

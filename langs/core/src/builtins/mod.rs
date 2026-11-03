@@ -4,6 +4,11 @@
 //! that installs its bindings. `setup_env` is the single entry point used
 //! by the CLI, WASM entry, tests, and benches.
 
+use std::sync::Arc;
+
+use crate::env::Env;
+use crate::value::{NativeFn, Value};
+
 pub mod buffer;
 pub mod collections;
 pub mod concurrency;
@@ -11,16 +16,12 @@ pub mod io;
 pub mod json;
 pub mod macroexpand;
 pub mod numeric;
+pub mod port;
 pub mod predicates;
 pub mod query;
 mod query_metadata;
 pub mod strings;
 pub mod zos_access;
-
-use std::sync::Arc;
-
-use crate::env::Env;
-use crate::value::{NativeFn, Value};
 
 pub fn setup_env(env: &Arc<Env>) {
     numeric::register(env);
@@ -31,6 +32,7 @@ pub fn setup_env(env: &Arc<Env>) {
     macroexpand::register(env);
     io::register(env);
     buffer::register(env);
+    port::register(env);
     concurrency::register(env);
     json::register(env);
 

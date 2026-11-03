@@ -145,6 +145,7 @@ pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
         Value::Char(_) => "character",
         Value::Condition(_) => "condition",
         Value::Object(_) => "object",
+        Value::Port(_) => "port",
         Value::Buffer(_) => "buffer",
         Value::Future(_) => "future",
         Value::Channel(_) => "channel",

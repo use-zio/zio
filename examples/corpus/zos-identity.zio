@@ -1,0 +1,46 @@
+;; L01 corpus: ZOS object identity, methods and GF cache edges (EKO-004/L01 input).
+;; Observes CURRENT behavior only.
+;; Run: cargo run -p zio-cli -- examples/corpus/zos-identity.zio
+
+(defclass Counter nil ((value :initarg :value :accessor counter-value)))
+
+;; Instance construction stores slots from the passed initargs directly.
+(def a (make-instance Counter :value 7))
+(def b (make-instance Counter :value 7))
+(println "slot read: " (slot-value a :value))
+
+;; Identity: two instances with equal slots are NOT equal.
+(println "same instance: " (= a a))
+(println "distinct instances same slots: " (= a b))
+
+;; There is NO slot mutation primitive today (no setf / set-slot):
+;; slots are fixed at make-instance. This is a recorded gap, not a
+;; refusal path — the name simply does not exist.
+(println "no slot writer: "
+  (try (eval '(setf-value a :value 10)) (catch symbol-not-found :no-such-primitive)))
+
+;; Generic functions: primary, before/after ordering.
+(defgeneric describe-c [x])
+(defmethod describe-c ((x Counter)) (list :primary (slot-value x :value)))
+(defmethod describe-c :before ((x Counter)) (println "  before"))
+(defmethod describe-c :after ((x Counter)) (println "  after"))
+(describe-c a)
+
+;; Adding a method invalidates dispatch caches; the new method applies
+;; to the more specific class. A single superclass is written as a LIST.
+(defclass Sub (Counter) ())
+(defmethod describe-c ((x Sub)) :sub-primary)
+(println "after add-method: " (describe-c (make-instance Sub :value 1)))
+(println "base class unaffected: " (describe-c a))
+
+;; Reflected metadata: defclass does NOT bind the class name as a value
+;; (make-instance resolves the name via the registry); reflection
+;; primitives accept INSTANCES and report the instance's class.
+(println "class-of: " (class-of a))
+(println "cpl: " (class-precedence-list (make-instance Sub :value 1)))
+(println "gf methods: " (generic-function-name describe-c))
+
+;; Accessor metadata is NOT an installed function today: reading goes
+;; through slot-value; calling counter-value as a function refuses.
+(println "accessor metadata only: "
+  (try (counter-value a) (catch any :no-accessor-function)))

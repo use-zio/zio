@@ -53,6 +53,7 @@ fn do_let_inner(
     if sequential {
         // let*: each binding sees previous bindings
         let inner_env = Arc::new(Env::new(Some(env.clone())));
+        crate::env::track_env(&inner_env);
         for (i, name) in names.into_iter().enumerate() {
             let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
             inner_env.set(name, val);
@@ -65,6 +66,7 @@ fn do_let_inner(
             init_vals.push(engine.eval_expr(init, env, false)?.into_value());
         }
         let inner_env = Arc::new(Env::new(Some(env.clone())));
+        crate::env::track_env(&inner_env);
         for (name, val) in names.into_iter().zip(init_vals) {
             inner_env.set(name, val);
         }
@@ -105,6 +107,7 @@ pub fn do_loop(
     let num_bindings = names.len();
     loop {
         let loop_env = Arc::new(Env::new(Some(env.clone())));
+        crate::env::track_env(&loop_env);
         for (i, name) in names.iter().enumerate() {
             loop_env.set(name.clone(), values[i].clone());
         }
@@ -194,7 +197,7 @@ mod tests {
                         chars.next();
                     }
                     ';' => {
-                        while let Some(c) = chars.next() {
+                        for c in chars.by_ref() {
                             if c == '\n' {
                                 break;
                             }

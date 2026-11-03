@@ -117,6 +117,7 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Macro(_) => Err(EvalError::macro_error("macro returned a macro value")),
         Value::Char(c) => Ok(Sexp::Char(*c, None)),
         Value::Condition(_) => Err(EvalError::macro_error("macro returned a condition value")),
+        Value::Port(_) => Err(EvalError::macro_error("macro returned a port value")),
         Value::Object(_) => Err(EvalError::macro_error("macro returned an object value")),
         Value::Buffer(_) => Err(EvalError::macro_error("macro returned a buffer value")),
         Value::Future(_) => Err(EvalError::macro_error("macro returned a future value")),
@@ -869,9 +870,8 @@ mod tests {
         let ctx = make_ctx();
         let forms = read("(defmacro eq2 (syntax-rules () ((eq2 x x) 'same)))(eq2 5 6)");
         crate::eval::eval_in_context(&forms[0], &ctx).expect("define eq2");
-        let err = crate::eval::eval_in_context(&forms[1], &ctx)
-            .err()
-            .expect("(eq2 5 6) must not match");
+        let err =
+            crate::eval::eval_in_context(&forms[1], &ctx).expect_err("(eq2 5 6) must not match");
         assert!(format!("{err}").contains("no matching syntax-rules clause"));
     }
 }

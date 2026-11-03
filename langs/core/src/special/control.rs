@@ -25,7 +25,6 @@ pub fn do_if(
     // nothing, which is the whole reason a trace is evidence.
     let observation = engine.observation();
     if observation.is_active() {
-        let taken = taken;
         observation.report(
             crate::observer::EventKind::Branch,
             || {
@@ -197,7 +196,7 @@ mod tests {
                         chars.next();
                     }
                     ';' => {
-                        while let Some(c) = chars.next() {
+                        for c in chars.by_ref() {
                             if c == '\n' {
                                 break;
                             }

@@ -1,6 +1,6 @@
 # Zio 当前语言参考
 
-日期：2026-10-24。范围：当前语言语义、L00–L02 执行与自举合同，以及同步本地 condition/restart；镜像、应用导出与完整发行的实施状态以[特性矩阵](feature-matrix.md)为准。
+日期：2026-11-03。范围：当前语言语义、L00–L02 执行与自举合同，以及同步本地 condition/restart；镜像、应用导出与完整发行的实施状态以[特性矩阵](feature-matrix.md)为准。
 
 本文是写当前 Zio 程序时的语义入口；历史教程与设计文档冲突时，先依据当前实现与行为合同核对，不能把历史目标当成已支持功能。语言由表达式、值、作用域和可观察行为定义，不由某个 Rust trait 或宿主内存布局定义。
 
@@ -327,6 +327,22 @@ try 顺序执行 body；成功返回最后结果，失败转入匹配的尾部 c
 ## I/O、同步占位与浏览器
 
 `print`／`println` 对字符串输出原内容，参数间空格，println 加换行；`prn` 输出可读表示（字符串含引号／转义）。这些调用返回 `nil`。`read-line` 去掉行尾 CR／LF，读取失败当前返回 `nil`。`slurp`、`spit`、`load` 通过宿主 I/O；`load` 顺序求值全部形式并返回最后值。宿主能力的拒绝是错误，不是静默读取宿主任意路径。
+
+### 字节级文件端点（I02，实验面）
+
+字节端点与文本 `slurp`/`spit` 平行，需要宿主提供**字节底层**；没有该底层的宿主（浏览器 WASM 会话、无注入的嵌入运行时）按名拒绝，不退化为文本：
+
+```zio
+(write-bytes "/tmp/blob.bin" 0 (bytes "hello "))  ;; → 写入计数 6
+(write-bytes "/tmp/blob.bin" 6 (bytes "world"))   ;; → 5；文件现为 11 字节
+(file-length "/tmp/blob.bin")                     ;; → 11
+(def buf (read-bytes "/tmp/blob.bin" 0 64))       ;; → Buffer，读到 EOF 为止
+(buffer->string buf)                              ;; → "hello world"
+```
+
+- 单位是字节；`offset`/`len` 为非负整数。`read-bytes` 返回实际读到的字节数构成的 Buffer，offset 达到文件末尾时为空 Buffer；`write-bytes` 返回实际写入计数，过去末尾的写入由底层语义决定（内存表零填、真实文件 seek 扩展）。0 字节写入仍创建目标。
+- `(bytes x)` 从整数/字符串/字节列表构造 Buffer；`buffer-get`/`buffer-set!`/`buffer-length` 操作单字节。`buffer->string` 是 UTF-8 视图，非法序列为具名错误，不用替换字符。
+- 能力门控与文本端点同位：FileRead 管 `read-bytes`/`file-length`，FileWrite 管 `write-bytes`；能力拒绝是类型化错误（`capability denied: FileRead` 形式）。原生 CLI 面向真实文件系统；harness 沙箱会话面向其虚拟文件表；两后端以同一语料对测（`io_contract.rs`）。
 
 `future-call` **立即同步执行**零参数函数并包装结果，错误在调用点传播；无后台线程。promise 经 deliver 后可 deref，未交付的 promise 当前快速报错而非等待。channel 是同步宿主消息队列；空队列 recv 与满的有界队列 send 可以阻塞当前执行线程。不能以存在 future／chan 名称推断并发调度、取消、安全隔离或不会阻塞。
 

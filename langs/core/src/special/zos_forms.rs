@@ -493,7 +493,7 @@ pub fn do_try(
     }
 
     // Parse: (try body (catch type handler-body) ...)
-    let body_exprs: Vec<Sexp> = args.iter().cloned().collect();
+    let body_exprs: Vec<Sexp> = args.to_vec();
 
     // Separate body from catch clauses
     let mut body_end = body_exprs.len();

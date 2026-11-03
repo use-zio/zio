@@ -1,0 +1,49 @@
+;; L01 corpus: numeric contract edges (EKO-004 / review B3 input).
+;; Observes CURRENT behavior only.
+;; Run: cargo run -p zio-cli -- examples/corpus/numeric-edges.zio
+
+;; Overflow wraps at 64 bits (wrapping_add/sub/mul/div in builtins/numeric.rs).
+(println "max+1 wraps: " (+ 9223372036854775807 1))
+(println "min-1 wraps: " (- -9223372036854775808 1))
+(println "mul wraps: " (* 4294967296 4294967296))
+
+;; Division truncates toward zero.
+(println "(/ 7 2): " (/ 7 2) " ; (/ -7 2): " (/ -7 2))
+
+;; Division by zero is a typed error; catch the category.
+(println "div0: "
+  (try (/ 1 0) (catch division-by-zero :division-by-zero)))
+
+;; Integer division zero case is also division-by-zero.
+(println "0/0 int: "
+  (try (/ 0 0) (catch division-by-zero :division-by-zero)))
+
+;; mod is integer-only, remainder keeps the dividend sign.
+(println "mod: " (mod 7 3) " " (mod -7 3) " "
+  (try (mod 7 0) (catch error :error)))
+
+;; Mixed arithmetic promotes to Float.
+(println "mixed: " (+ 1 2.5) " " (/ 7 2.0))
+
+;; Ordering: exact integer compare, mixed compare without widening.
+(println "exact <: " (< 9007199254740993 9007199254740994))
+(println "mixed cmp: " (< 9007199254740993 9007199254740994.0))
+
+;; Non-finite floats come from literals or multiply overflow; division
+;; refuses zero divisors instead of producing them.
+(println "ord inf: "
+  (try (< 1 1e999) (catch error :refused)))
+(println "sqrt -1: "
+  (try (sqrt -1) (catch error :refused)))
+(println "sqrt 2: " (sqrt 2))
+
+;; Float display can look integral while staying a distinct category:
+;; the reference notes 1.0 may print as 1.
+(println "float display: " 1.0 " ; category check: " (= 1 1.0))
+
+;; + and * currently require at least one argument.
+(println "+ arity: "
+  (try (+) (catch wrong-arg-count :wrong-arg-count)))
+
+;; = differs from + here: 0 or 1 args return true.
+(println "= arity: " (=) " " (= 1))

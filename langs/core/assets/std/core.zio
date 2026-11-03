@@ -102,6 +102,24 @@
       (first args)
       (apply or (rest args)))))
 
+;; doc: (with-open [p expr fin?]...) body... — bind each resource, run
+;; doc: the body, and close in REVERSE order on every exit path (normal,
+;; doc: error, or restart transfer) via unwind-protect. A two-element
+;; doc: binding [p expr] closes with port-close; a third element names an
+;; doc: explicit finalizer function called with the binding. Body errors
+;; doc: are preserved; a failing close is appended, never replacing them.
+(defmacro with-open [bindings & body]
+  (if (= (count bindings) 0)
+    `(do ~@body)
+    (let [p (nth bindings 0)
+          resource (nth bindings 1)
+          fin (if (> (count bindings) 2) (nth bindings 2) (quote port-close))
+          more (drop 3 bindings)]
+      `(let [~p ~resource]
+         (unwind-protect
+           (with-open ~more ~@body)
+           (~fin ~p))))))
+
 ;; ── Sequence ─────────────────────────────────────────────────
 
 ;; doc: (first coll) — first element: car of a list, index 0 of a vector.

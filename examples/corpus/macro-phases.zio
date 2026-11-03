@@ -1,0 +1,45 @@
+;; L01 corpus: macro expansion phases and syntax-rules subset (EKO-003 input).
+;; Observes CURRENT behavior only.
+;; Run: cargo run -p zio-cli -- examples/corpus/macro-phases.zio
+
+;; Procedural macros receive UNevaluated forms; expansion happens at the
+;; phase of the entry (AST: at evaluation; explicit compile: at compile).
+(defmacro twice [e] `(+ ~e ~e))
+(println "twice: " (twice 3))
+(println "expand-1: " (macroexpand-1 '(twice 3)))
+
+;; macroexpand repeats on the OUTERMOST form only, never subforms.
+(defmacro wrap [e] `(list ~e))
+(println "expand outer only: " (macroexpand '(wrap (twice 3))))
+
+;; eval finds bindings in the GLOBAL session environment, not the
+;; caller's lexical scope.
+(def gval 41)
+(println "eval global: "
+  (let [gval 999] (eval 'gval)))
+
+;; syntax-rules supported subset: ordered clauses, _ wildcard, tail
+;; ellipsis, template renaming; free references stay call-site names.
+(defmacro choose-first
+  (syntax-rules ()
+    ((_ x y) x)))
+(println "syntax-rules clause: " (choose-first 1 2))
+
+(defmacro snoc-list
+  (syntax-rules ()
+    ((_ item ...) (list item ...))))
+(println "ellipsis: " (snoc-list 1 2 3))
+
+;; Quasiquote depths: nested backquote protects inner unquotes.
+(def depth-1 `(a ~(+ 1 1)))
+(def depth-2 `(a `(b ~~(+ 1 1))))
+(println "depth1: " depth-1)
+(println "depth2: " depth-2)
+
+;; Splicing vectors and lists at depth 1.
+(println "splice list: " `[0 ~@(list 1 2)])
+(println "splice vector: " `(0 ~@[10 20]))
+
+;; Template misuse is refused: splice outside a template.
+(println "bare unquote refused: "
+  (try (eval (read-string "(unquote 1)")) (catch any :refused)))

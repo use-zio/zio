@@ -29,6 +29,11 @@ web-sys = { version = "0.3", optional = true, features = ["Document", "Element",
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 stacker = "0.1"
 
+[target.'cfg(all(not(target_arch = "wasm32"), target_os = "macos"))'.dependencies]
+# malloc_zone_pressure_relief after a sweep: macOS libmalloc keeps freed
+# small blocks resident, so RSS never reflects a sweep without it.
+libc = "0.2"
+
 [features]
 default = []
 wasm = ["wasm-bindgen", "js-sys", "web-sys"]

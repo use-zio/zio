@@ -625,8 +625,8 @@ fn parse_datum(lexer: &mut Lexer<'_>) -> Result<Datum, HostError> {
     match lexer.next_token()? {
         Some(Token::Str(s)) => Ok(Datum::Str(s)),
         Some(Token::Num(f)) => Ok(Datum::Num(f)),
-        Some(Token::LParen) => parse_seq(lexer, Token::RParen).map(|v| Datum::List(v)),
-        Some(Token::LBracket) => parse_seq(lexer, Token::RBracket).map(|v| Datum::Vect(v)),
+        Some(Token::LParen) => parse_seq(lexer, Token::RParen).map(Datum::List),
+        Some(Token::LBracket) => parse_seq(lexer, Token::RBracket).map(Datum::Vect),
         Some(other) => Err(unexpected(&other)),
         None => Err(HostError::new(
             HostErrorKind::Protocol,

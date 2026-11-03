@@ -2,23 +2,21 @@
 import Base from '../layouts/Base.astro';
 import Repl from '../components/Repl.astro';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-// 首页信息流(P4 迭代,按 zio-ia 任务序):价值主张+真机演示 → 快速开始三步
-// → 按任务选库(列表,非卡片墙) → 语言特性(每条跳到对应文档) → 版本动态。
-// 每个区块回答"下一步去哪",不再堆无跳转的卡片。
+// 首页四区块(按 2026-11-02 站点评审 §3.1):定位+首课入口 → 三个可验证
+// 概念 → 从任务到库(带状态) → 真实版本与宿主限制。可执行练习属 W02,
+// 本页只做入口,不放假运行按钮。
 const scenes = [
-  { task: '脚本自动化', body: '组合函数、读写数据，用命令行参数连接日常任务。', href: '/libraries/rill/', label: 'Rill 命令行库' },
-  { task: '数据处理', body: '集合操作、流水线与数据规则，整理结构化信息。', href: '/libraries/std/', label: '标准库' },
-  { task: '浏览器交互', body: '通过 JavaScript 互操作访问页面对象，即刻可试。', href: '/playground/', label: '在线运行' },
-  { task: '数值计算', body: '向量与张量计算；原生操作的能力边界见文档。', href: '/libraries/numa/', label: 'Numa 数值库' },
-  { task: 'Agent 编排', body: '组织模型调用、工具和会话；需相应宿主支持。', href: '/libraries/loom/', label: 'Loom 会话库' },
-  { task: '学习与评估', body: '学习策略库：评估、迭代与快照管理的接口。', href: '/libraries/learning/', label: 'Learning 库' },
+  { task: '脚本自动化', body: '组合函数、读写数据，用命令行参数连接日常任务。', href: '/libraries/rill/', label: 'Rill 命令行库', status: 'Experimental' },
+  { task: '数据处理', body: '集合操作、流水线与数据规则，整理结构化信息。', href: '/libraries/std/', label: '标准库', status: 'Experimental' },
+  { task: '浏览器交互', body: '通过 JavaScript 互操作访问页面对象，即刻可试。', href: '/playground/', label: '在线运行', status: 'Experimental' },
+  { task: '数值计算', body: '向量与张量计算；原生操作的能力边界见文档。', href: '/libraries/numa/', label: 'Numa 数值库', status: 'Planned' },
+  { task: 'Agent 编排', body: '组织模型调用、工具和会话；需相应宿主支持。', href: '/libraries/loom/', label: 'Loom 会话库', status: 'Experimental' },
+  { task: '学习与评估', body: '学习策略库：评估、迭代与快照管理的接口。', href: '/libraries/learning/', label: 'Learning 库', status: 'Experimental' },
 ];
-const features = [
-  { name: '表达式组成程序', href: '/syntax/', body: '统一的 S 表达式描述计算：调用、条件与绑定自然组合。' },
-  { name: '函数与数据', href: '/syntax/', body: '函数可传递可返回；列表、向量、映射与集合组织数据流。' },
-  { name: '代码即数据', href: '/book/10-宏系统与代码生成/', body: '引用保留结构，宏在求值前变换表达式。' },
-  { name: '对象与多分派', href: '/docs/zos-spec/', body: '类描述对象，通用函数按参数类型选择方法。' },
-  { name: '原生与浏览器', href: '/playground/', body: '命令行跑脚本，浏览器里在线运行；宿主能力各有边界。' },
+const concepts = [
+  { name: '代码即数据', href: '/book/10-宏系统与代码生成/', body: '引用保留程序结构，数据可以当程序求值。' },
+  { name: '宏', href: '/book/10-宏系统与代码生成/', body: '宏在求值前变换表达式；过程宏与 syntax-rules 子集各有边界。' },
+  { name: '对象与多分派', href: '/docs/zos-spec/', body: '类描述对象，通用函数按参数类型选择方法；非完整 MOP。' },
 ];
 const steps = [
   { n: 1, title: '认识 Zio', body: '了解 Lisp 的表达式、函数、数据与宏，五分钟建立直觉。', href: '/intro/', cta: '开始阅读 →' },
@@ -43,7 +41,7 @@ const steps = [
 
   <section class="section section-tight" id="quickstart">
     <div class="container">
-      <div class="section-header"><h2>快速开始</h2><p>三步从零到第一行运行的 Zio。</p></div>
+      <div class="section-header"><h2>十分钟第一课</h2><p>从第一个表达式到一次可恢复的错误，三步入门。</p></div>
       <div class="steps-grid">
         {steps.map((s) => (
           <div class="step-card">
@@ -56,26 +54,11 @@ const steps = [
     </div>
   </section>
 
-  <section class="section" id="scenes">
+  <section class="section" id="concepts">
     <div class="container">
-      <div class="section-header"><h2>用 Zio 做什么</h2><p>同一门语言，不同的任务；每个任务从对应的库开始。</p></div>
+      <div class="section-header"><h2>三个可验证概念</h2><p>每条概念都跳到讲它的参考或合同，不在首页假装运行。</p></div>
       <div class="task-list">
-        {scenes.map((s) => (
-          <a class="task-row" href={`${base}${s.href}`}>
-            <b>{s.task}</b>
-            <span>{s.body}</span>
-            <em>{s.label} →</em>
-          </a>
-        ))}
-      </div>
-    </div>
-  </section>
-
-  <section class="section" id="language">
-    <div class="container">
-      <div class="section-header"><h2>小而一致的表达方式</h2><p>每条特性都直接跳到讲它的文档。</p></div>
-      <div class="task-list">
-        {features.map((f) => (
+        {concepts.map((f) => (
           <a class="task-row" href={`${base}${f.href}`}>
             <b>{f.name}</b>
             <span>{f.body}</span>
@@ -86,9 +69,24 @@ const steps = [
     </div>
   </section>
 
+  <section class="section" id="scenes">
+    <div class="container">
+      <div class="section-header"><h2>从任务到库</h2><p>同一门语言，不同的任务；状态与能力边界以特性矩阵为准。</p></div>
+      <div class="task-list">
+        {scenes.map((s) => (
+          <a class="task-row" href={`${base}${s.href}`}>
+            <b>{s.task}</b>
+            <span>{s.body}</span>
+            <em>{s.status} · {s.label} →</em>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+
   <section class="section section-tight">
     <div class="container">
-      <p class="section-link">0.2.2 alpha 预览已发布：<a href="https://github.com/use-zio/zio/releases/tag/v0.2.2" target="_blank" rel="noopener">GitHub Release</a> · <code>npm install -g @lszio/zio@alpha</code>（Linux x86_64／aarch64；stable latest 不变）。库与工具链多为实验能力，边界以<a href={`${base}/docs/feature-matrix/`}>特性矩阵</a>为准。</p>
+      <p class="section-link">0.2.2 alpha 预览已发布：<a href="https://github.com/use-zio/zio/releases/tag/v0.2.2" target="_blank" rel="noopener">GitHub Release</a> · <code>npm install -g @lszio/zio@alpha</code>（Linux x86_64／aarch64；stable latest 不变）。库与工具链多为实验能力，支持目标与证据分级见<a href={`${base}/docs/feature-matrix/`}>特性矩阵</a>；browser／native 能力差异与长期会话的已知风险见<a href={`${base}/docs/language-ecosystem-review/`}>架构评审</a>，完整计划在<a href={`${base}/docs/ecosystem-roadmap/`}>生态路线图</a>。</p>
     </div>
   </section>
   <script>

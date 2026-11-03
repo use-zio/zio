@@ -14,8 +14,8 @@
 //! says so.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 use serde_json::{Value as Json, json};
@@ -53,7 +53,9 @@ impl TeachingRing {
     }
 
     fn admits(&self, module: &str) -> bool {
-        self.allow.iter().any(|needle| module.contains(needle.as_str()))
+        self.allow
+            .iter()
+            .any(|needle| module.contains(needle.as_str()))
     }
 
     fn push(&self, event: Json) {
@@ -190,7 +192,10 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             None
         } else {
             let Value::Map(options) = &args[0] else {
-                return Err(EvalError::type_error("trace options map", args[0].value_type()));
+                return Err(EvalError::type_error(
+                    "trace options map",
+                    args[0].value_type(),
+                ));
             };
             match options.get(&Value::Keyword("after".into())) {
                 None | Some(Value::Nil) => None,
@@ -209,8 +214,14 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             Value::Keyword("events".into()),
             Value::Vector(events.iter().map(json_to_value).collect()),
         );
-        out.insert(Value::Keyword("cursor".into()), Value::Integer(cursor as i64));
-        out.insert(Value::Keyword("dropped".into()), Value::Integer(dropped as i64));
+        out.insert(
+            Value::Keyword("cursor".into()),
+            Value::Integer(cursor as i64),
+        );
+        out.insert(
+            Value::Keyword("dropped".into()),
+            Value::Integer(dropped as i64),
+        );
         Ok(Value::Map(out))
     });
 }

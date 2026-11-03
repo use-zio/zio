@@ -1,10 +1,28 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::error::EvalError;
 use crate::value::Value;
 use im::Vector;
+
+thread_local! {
+    /// Weak registry of every tracked Env (R01 cycle-collection
+    /// prototype). Weak references never keep an env alive, so escapes
+    /// and lifetimes are unchanged; a site that does not track simply
+    /// stays uncollected, which is safe — only *missed roots* during a
+    /// sweep could corrupt data, and the sweep's root set is fixed in
+    /// `gc.rs`. Collection compacts the registry.
+    static ENV_REGISTRY: RefCell<Vec<Weak<Env>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn track_env(env: &Arc<Env>) {
+    ENV_REGISTRY.with(|registry| registry.borrow_mut().push(Arc::downgrade(env)));
+}
+
+pub(crate) fn with_env_registry<R>(f: impl FnOnce(&mut Vec<Weak<Env>>) -> R) -> R {
+    ENV_REGISTRY.with(|registry| f(&mut registry.borrow_mut()))
+}
 
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
@@ -26,6 +44,26 @@ impl std::fmt::Debug for Env {
 }
 
 impl Env {
+    /// Parent chain link (cycle-collection traversal).
+    pub(crate) fn outer_env(&self) -> Option<&Arc<Env>> {
+        self.outer.as_ref()
+    }
+
+    /// Visit every value bound in this scope (cycle-collection traversal).
+    pub(crate) fn for_each_value(&self, mut f: impl FnMut(&Value)) {
+        for value in self.data.borrow().values() {
+            f(value);
+        }
+    }
+
+    /// Drop every binding in this scope. Only ever called on envs a full
+    /// mark phase proved unreachable from the roots (R01 sweep): the
+    /// values may still be shared elsewhere, in which case their other
+    /// references keep them alive.
+    pub(crate) fn clear_bindings(&self) {
+        self.data.borrow_mut().clear();
+    }
+
     fn debug_chain(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -142,6 +180,7 @@ impl Env {
         for (p, a) in params.iter().zip(args.iter()) {
             env.set(p.clone(), a.clone());
         }
+        track_env(&env);
         Ok(env)
     }
 
@@ -158,6 +197,7 @@ impl Env {
             return Err(EvalError::wrong_arg_count_min(min_args, args.len()));
         }
         let env = Arc::new(Env::new(Some(outer.clone())));
+        track_env(&env);
         // Bind named params
         for (i, p) in params.iter().enumerate() {
             env.set(p.clone(), args[i].clone());

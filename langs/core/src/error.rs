@@ -651,7 +651,7 @@ impl EvalError {
 
 impl std::cmp::PartialEq<str> for EvalError {
     fn eq(&self, other: &str) -> bool {
-        self.to_string() == other
+        self.to_string().as_str() == other
     }
 }
 

@@ -1,0 +1,58 @@
+;; L01 corpus: error categories, cleanup and restart contracts (EKO-004 input).
+;; Observes CURRENT behavior only.
+;; Run: cargo run -p zio-cli -- examples/corpus/errors-cleanup.zio
+
+;; Legacy try/catch: MULTIPLE matching catches resolve to the LAST one
+;; in source order (AST contract), and handler sees *error*.
+(println "last catch wins: "
+  (try (/ 1 0)
+       (catch division-by-zero :first-handler)
+       (catch division-by-zero :last-handler)))
+
+;; There is no finally clause; (finally ...) is an ordinary expression.
+(println "no finally: "
+  (try 1 (catch any :c)))
+
+;; unwind-protect runs cleanup on normal return, errors and restarts;
+;; cleanup order is inside-out; body error precedes cleanup errors.
+(println "cleanup on error: "
+  (try
+    (unwind-protect
+      (error "body")
+      (println "  cleanup-1 ran")
+      (println "  cleanup-2 ran"))
+    (catch error *error*)))
+
+;; A failing cleanup does not hide the body error; both are reported.
+(println "cleanup error keeps body error: "
+  (try
+    (unwind-protect
+      (error "original")
+      (error "cleanup-failed"))
+    (catch any *error*)))
+
+;; Sync condition / handler / restart: handler runs BEFORE unwinding;
+;; invoke-restart transfers control out, cleanup still runs.
+(println "restart: "
+  (restart-case
+    (with-handlers
+      ((read-failure (fn [c] (invoke-restart 'use-value 42))))
+      (unwind-protect
+        (error! 'read-failure "unavailable")
+        (println "  cleanup ran")))
+    (use-value [value] value)))
+
+;; find-restart reports available entries; nil when none.
+(println "find-restart inside: "
+  (restart-case
+    (if (find-restart 'use-value) :available :none)
+    (use-value [v] v)))
+
+;; Uncaught condition keeps its payload; catch any sees the condition.
+(println "error! payload: "
+  (try (error! 'boom 7) (catch any *error*)))
+
+;; Error categories are named: a few representative refusals.
+(println "unbound: " (try missing-symbol (catch symbol-not-found *error*)))
+(println "not callable: " (try (1 2) (catch any *error*)))
+(println "arity: " (try ((fn [x] x)) (catch any *error*)))

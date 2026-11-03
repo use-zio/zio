@@ -1,0 +1,44 @@
+;; L01 corpus: module export/require/alias semantics (EKO-002 input).
+;; Observes CURRENT behavior only.
+;; Run: cargo run -p zio-cli -- --lib-dir examples/corpus examples/corpus/modules-alias.zio
+;; (requires the helper modules in the same directory; --lib-dir grants them)
+
+(module :corpus.helper :export [double]
+  (defn double [x] (* 2 x))
+  (defn triple [x] (* 3 x)))
+
+;; Without :refer, all EXPORTS are imported even when :as is present.
+;; Names not listed in :export stay private and are not imported.
+(require :corpus.helper :as h)
+(println "default-all double: " (double 4))
+(println "private triple not imported: "
+  (try (triple 4) (catch symbol-not-found :symbol-not-found)))
+
+(module :corpus.helper2 :export [double triple]
+  (defn double [x] (* 2 x))
+  (defn triple [x] (* 3 x)))
+
+;; :refer imports only the listed exports.
+(require :corpus.helper2 :refer [double])
+(println "refer double: " (double 5))
+(println "refer hides triple: "
+  (try (triple 5) (catch symbol-not-found :symbol-not-found)))
+
+;; :as builds a KEYWORD MAP, not a namespace: access goes through get.
+(require :corpus.helper2 :as h2 :refer [double])
+(println "alias map get: " ((get h2 :double) 6))
+(println "alias is a map: " (map? h2))
+
+;; module.name/name qualified access works for loaded modules.
+(println "qualified: " (corpus.helper2/double 7))
+
+;; Export isolation: unexported bindings stay module-private, and a
+;; :refer naming a private export is refused.
+(module :corpus.helper3 :export [public]
+  (def secret 41)
+  (defn public [] secret))
+(require :corpus.helper3 :refer [public])
+(println "public: " (public))
+(println "refer private refused: "
+  (try (require :corpus.helper3 :refer [secret])
+       (catch error :refused)))

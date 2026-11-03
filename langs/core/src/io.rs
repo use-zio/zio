@@ -35,6 +35,164 @@ pub trait IoHost: Send + Sync {
     }
 }
 
+/// Byte-level file endpoints (I02 protocol). A separate trait, not default
+/// methods on [`IoHost`]: hosts that cannot offer byte access simply don't
+/// implement it, so wrapper hosts can never silently inherit a refusing
+/// default where they meant to delegate. Semantics (spec 2026-11-03 §1):
+/// partial counts are returned as-is, `0` means the offset reached end of
+/// file, short writes report how much landed, and errors never pretend a
+/// full transfer succeeded.
+/// Port open modes (Port spec §1): read requires the file to exist,
+/// write creates-or-truncates, append positions the cursor at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortMode {
+    Read,
+    Write,
+    Append,
+}
+
+/// What a port reads and writes. Native ports hold the file handle;
+/// memory ports share the virtual table with [`BufferIoHost`], so a port
+/// and `read-bytes` observe the same bytes.
+#[derive(Debug)]
+pub enum PortSource {
+    File(std::fs::File),
+    Memory {
+        table: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        path: String,
+        mode: PortMode,
+    },
+}
+
+/// The state behind a [`Value::Port`](crate::value::Value::Port): cursor,
+/// closed flag, and the underlying source. Port operations are the only
+/// writers; `closed` makes double-close and stale-use observable.
+#[derive(Debug)]
+pub struct PortState {
+    pub closed: bool,
+    pub cursor: u64,
+    pub source: PortSource,
+}
+
+impl PortState {
+    /// Read up to `len` bytes at the cursor, advancing it by the count.
+    pub fn read(&mut self, len: usize) -> Result<Vec<u8>, EvalError> {
+        if self.closed {
+            return Err(EvalError::custom("port operation on closed port"));
+        }
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        match &mut self.source {
+            PortSource::File(file) => {
+                use std::io::{Read, Seek, SeekFrom};
+                file.seek(SeekFrom::Start(self.cursor))
+                    .map_err(|e| EvalError::custom(format!("port read: {e}")))?;
+                let mut buf = vec![0u8; len];
+                let mut total = 0;
+                while total < len {
+                    match file.read(&mut buf[total..]) {
+                        Ok(0) => break,
+                        Ok(n) => total += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(EvalError::custom(format!("port read: {e}"))),
+                    }
+                }
+                buf.truncate(total);
+                self.cursor += total as u64;
+                Ok(buf)
+            }
+            PortSource::Memory { table, path, .. } => {
+                let t = table.lock();
+                let data = t
+                    .get(path)
+                    .ok_or_else(|| EvalError::custom(format!("port read: {path}: no such file")))?;
+                let start = usize::try_from(self.cursor).unwrap_or(data.len());
+                if start >= data.len() {
+                    return Ok(Vec::new());
+                }
+                let end = (start + len).min(data.len());
+                let out = data[start..end].to_vec();
+                self.cursor += (end - start) as u64;
+                Ok(out)
+            }
+        }
+    }
+
+    /// Write all bytes at the cursor (append ports re-anchor to the end
+    /// first), advancing the cursor by the count.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<usize, EvalError> {
+        if self.closed {
+            return Err(EvalError::custom("port operation on closed port"));
+        }
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        match &mut self.source {
+            PortSource::File(file) => {
+                use std::io::{Seek, SeekFrom, Write};
+                file.seek(SeekFrom::Start(self.cursor))
+                    .map_err(|e| EvalError::custom(format!("port write: {e}")))?;
+                file.write_all(bytes)
+                    .map_err(|e| EvalError::custom(format!("port write: {e}")))?;
+                file.flush()
+                    .map_err(|e| EvalError::custom(format!("port write: {e}")))?;
+                self.cursor += bytes.len() as u64;
+                Ok(bytes.len())
+            }
+            PortSource::Memory { table, path, mode } => {
+                let mut t = table.lock();
+                if *mode == PortMode::Read {
+                    return Err(EvalError::custom(format!(
+                        "port write: {path} is open read-only"
+                    )));
+                }
+                let data = t.entry(path.clone()).or_default();
+                if *mode == PortMode::Append {
+                    self.cursor = data.len() as u64;
+                }
+                let start = usize::try_from(self.cursor).map_err(|_| {
+                    EvalError::custom(format!("port write: {path}: cursor beyond range"))
+                })?;
+                if start > data.len() {
+                    data.resize(start, 0);
+                }
+                let end = start + bytes.len();
+                if end > data.len() {
+                    data.resize(end, 0);
+                }
+                data[start..end].copy_from_slice(bytes);
+                self.cursor = end as u64;
+                Ok(bytes.len())
+            }
+        }
+    }
+
+    /// Close idempotently; `true` on the first close, `false` when
+    /// already closed (observable, never a repeated release).
+    pub fn close(&mut self) -> bool {
+        if self.closed {
+            return false;
+        }
+        self.closed = true;
+        true
+    }
+}
+
+pub trait ByteFileHost: IoHost {
+    /// Read at most `buf.len()` bytes starting at `offset`; returns the
+    /// number actually read (0 once at or past end of file).
+    fn read_bytes(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, EvalError>;
+    /// Write `bytes` starting at `offset`; returns the number actually
+    /// written. Overwrites in place; extending is backend-defined.
+    fn write_bytes(&self, path: &str, offset: u64, bytes: &[u8]) -> Result<usize, EvalError>;
+    /// Current byte length of the file.
+    fn file_length(&self, path: &str) -> Result<u64, EvalError>;
+    /// Open a cursor-typed port over the same storage the byte endpoints
+    /// address (Port spec §1).
+    fn open_port(&self, path: &str, mode: PortMode) -> Result<PortState, EvalError>;
+}
+
 /// Standard I/O host using std::io stdout/stdin and the real filesystem.
 #[derive(Debug, Default, Clone)]
 pub struct StdIoHost;
@@ -91,6 +249,96 @@ impl IoHost for StdIoHost {
         Ok(std::fs::metadata(path)
             .map_err(|e| EvalError::custom(format!("cannot inspect {path}: {e}")))?
             .is_dir())
+    }
+}
+
+impl ByteFileHost for StdIoHost {
+    fn read_bytes(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, EvalError> {
+        use std::io::{Read, Seek, SeekFrom};
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut file = std::fs::File::open(path)
+            .map_err(|e| EvalError::custom(format!("cannot read {path}: {e}")))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| EvalError::custom(format!("cannot seek {path}: {e}")))?;
+        let mut total = 0;
+        while total < buf.len() {
+            match file.read(&mut buf[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(EvalError::custom(format!("cannot read {path}: {e}"))),
+            }
+        }
+        Ok(total)
+    }
+
+    fn write_bytes(&self, path: &str, offset: u64, bytes: &[u8]) -> Result<usize, EvalError> {
+        use std::io::{Seek, SeekFrom, Write};
+        // Opening happens even for an empty write: a 0-byte write is the
+        // documented way to create (or truncate nothing of) a target.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| EvalError::custom(format!("cannot write {path}: {e}")))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| EvalError::custom(format!("cannot seek {path}: {e}")))?;
+        if bytes.is_empty() {
+            return file
+                .flush()
+                .map_err(|e| EvalError::custom(format!("cannot write {path}: {e}")))
+                .map(|_| 0);
+        }
+        let mut total = 0;
+        while total < bytes.len() {
+            match file.write(&bytes[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(EvalError::custom(format!("cannot write {path}: {e}"))),
+            }
+        }
+        file.flush()
+            .map_err(|e| EvalError::custom(format!("cannot write {path}: {e}")))?;
+        Ok(total)
+    }
+
+    fn file_length(&self, path: &str) -> Result<u64, EvalError> {
+        std::fs::metadata(path)
+            .map(|m| m.len())
+            .map_err(|e| EvalError::custom(format!("cannot read {path}: {e}")))
+    }
+
+    fn open_port(&self, path: &str, mode: PortMode) -> Result<PortState, EvalError> {
+        let file = match mode {
+            PortMode::Read => std::fs::File::open(path),
+            PortMode::Write => std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(path),
+            PortMode::Append => std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path),
+        };
+        let file =
+            file.map_err(|e| EvalError::custom(format!("port-open: cannot open {path}: {e}")))?;
+        let cursor = match mode {
+            PortMode::Append => file
+                .metadata()
+                .map(|m| m.len())
+                .map_err(|e| EvalError::custom(format!("port-open: cannot size {path}: {e}")))?,
+            _ => 0,
+        };
+        Ok(PortState {
+            closed: false,
+            cursor,
+            source: PortSource::File(file),
+        })
     }
 }
 
@@ -164,7 +412,10 @@ impl IoHost for CapturingIoHost {
 pub struct BufferIoHost {
     output: Arc<Mutex<String>>,
     input: Arc<Mutex<Vec<String>>>,
-    files: Arc<Mutex<HashMap<String, String>>>,
+    /// Virtual file table in raw bytes (I02). The text API is a UTF-8
+    /// view over this storage: reading a file that holds non-UTF-8 bytes
+    /// is a named error, never a silent replacement.
+    files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl BufferIoHost {
@@ -185,7 +436,12 @@ impl BufferIoHost {
         BufferIoHost {
             output: Arc::new(Mutex::new(String::new())),
             input: Arc::new(Mutex::new(Vec::new())),
-            files: Arc::new(Mutex::new(files.into_iter().collect())),
+            files: Arc::new(Mutex::new(
+                files
+                    .into_iter()
+                    .map(|(path, text)| (path, text.into_bytes()))
+                    .collect(),
+            )),
         }
     }
 
@@ -231,15 +487,21 @@ impl IoHost for BufferIoHost {
     }
 
     fn read_file(&self, path: &str) -> Result<String, EvalError> {
-        self.files
+        let bytes = self
+            .files
             .lock()
             .get(path)
             .cloned()
-            .ok_or_else(|| EvalError::custom(format!("cannot read {path}: no such file")))
+            .ok_or_else(|| EvalError::custom(format!("cannot read {path}: no such file")))?;
+        String::from_utf8(bytes).map_err(|_| {
+            EvalError::custom(format!("cannot read {path}: file holds non-UTF-8 bytes"))
+        })
     }
 
     fn write_file(&self, path: &str, data: &str) -> Result<(), EvalError> {
-        self.files.lock().insert(path.to_string(), data.to_string());
+        self.files
+            .lock()
+            .insert(path.to_string(), data.as_bytes().to_vec());
         Ok(())
     }
 
@@ -273,6 +535,163 @@ impl IoHost for BufferIoHost {
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         self.canonicalize_path(path)?;
         Ok(!self.files.lock().contains_key(path))
+    }
+}
+
+impl ByteFileHost for BufferIoHost {
+    fn read_bytes(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, EvalError> {
+        let files = self.files.lock();
+        let data = files
+            .get(path)
+            .ok_or_else(|| EvalError::custom(format!("cannot read {path}: no such file")))?;
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(0);
+        };
+        if start >= data.len() || buf.is_empty() {
+            return Ok(0);
+        }
+        let end = start.saturating_add(buf.len()).min(data.len());
+        buf[..end - start].copy_from_slice(&data[start..end]);
+        Ok(end - start)
+    }
+
+    fn write_bytes(&self, path: &str, offset: u64, bytes: &[u8]) -> Result<usize, EvalError> {
+        // An empty write still creates the entry, mirroring the Native
+        // open-and-report-0 semantics.
+        let mut files = self.files.lock();
+        let data = files.entry(path.to_string()).or_default();
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let Ok(start) = usize::try_from(offset) else {
+            return Err(EvalError::custom(format!(
+                "cannot write {path}: offset beyond addressable range"
+            )));
+        };
+        // Zero-fill any gap when writing past the current end (pwrite
+        // semantics); overwrite in place otherwise.
+        if start > data.len() {
+            data.resize(start, 0);
+        }
+        let end = start + bytes.len();
+        if end > data.len() {
+            data.resize(end, 0);
+        }
+        data[start..end].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn file_length(&self, path: &str) -> Result<u64, EvalError> {
+        let files = self.files.lock();
+        files
+            .get(path)
+            .map(|data| data.len() as u64)
+            .ok_or_else(|| EvalError::custom(format!("cannot read {path}: no such file")))
+    }
+
+    fn open_port(&self, path: &str, mode: PortMode) -> Result<PortState, EvalError> {
+        {
+            let mut files = self.files.lock();
+            match mode {
+                PortMode::Read => {
+                    if !files.contains_key(path) {
+                        return Err(EvalError::custom(format!(
+                            "port-open: cannot open {path}: no such file"
+                        )));
+                    }
+                }
+                // Write truncates an existing entry; the file is (re)created
+                // on first write, matching the File-based open semantics.
+                PortMode::Write => {
+                    if let Some(data) = files.get_mut(path) {
+                        data.clear();
+                    }
+                }
+                PortMode::Append => {
+                    if !files.contains_key(path) {
+                        return Err(EvalError::custom(format!(
+                            "port-open: cannot open {path}: no such file"
+                        )));
+                    }
+                }
+            }
+        }
+        let cursor = match mode {
+            PortMode::Append => self.file_length(path)?,
+            _ => 0,
+        };
+        Ok(PortState {
+            closed: false,
+            cursor,
+            source: PortSource::Memory {
+                table: Arc::clone(&self.files),
+                path: path.to_string(),
+                mode,
+            },
+        })
+    }
+}
+
+/// Incremental UTF-8 text adapter over byte chunks (I02 §1). A trailing
+/// partial multi-byte sequence stays buffered until its continuation
+/// arrives; a definite invalid sequence and an EOF-truncated tail are
+/// named errors, never replacement characters. After an error the
+/// accumulator's buffer state is unspecified — discard it.
+#[derive(Debug, Default)]
+pub struct Utf8Accumulator {
+    buf: Vec<u8>,
+    decoded: usize,
+}
+
+impl Utf8Accumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed raw bytes; returns the text of every byte that is part of a
+    /// complete UTF-8 sequence at this point. An incomplete tail is kept
+    /// for the next feed.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<String, EvalError> {
+        self.buf.extend_from_slice(bytes);
+        // One pass suffices: a validated prefix is decoded and drained,
+        // leaving either an empty buffer (everything complete) or a tail
+        // whose verdict error_len() already knows.
+        let mut text = String::new();
+        match std::str::from_utf8(&self.buf) {
+            Ok(all) => {
+                self.decoded += all.len();
+                text.push_str(all);
+                self.buf.clear();
+                Ok(text)
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let chunk = String::from_utf8(self.buf[..valid].to_vec())
+                    .expect("validated prefix is valid UTF-8");
+                self.decoded += valid;
+                text.push_str(&chunk);
+                self.buf.drain(..valid);
+                match error.error_len() {
+                    // Only an incomplete tail remains: wait for more.
+                    None => Ok(text),
+                    Some(_) => Err(EvalError::custom(format!(
+                        "invalid-input: invalid utf-8 byte sequence at decoded offset {}",
+                        self.decoded
+                    ))),
+                }
+            }
+        }
+    }
+
+    /// The stream ended: any buffered bytes were a truncated sequence.
+    pub fn finish(&self) -> Result<(), EvalError> {
+        if self.buf.is_empty() {
+            Ok(())
+        } else {
+            Err(EvalError::custom(
+                "invalid-input: stream ended inside a multi-byte utf-8 sequence",
+            ))
+        }
     }
 }
 

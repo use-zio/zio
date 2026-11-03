@@ -126,6 +126,7 @@ pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
         Value::Buffer(_) => "Buffer".into(),
         Value::Future(_) => "Future".into(),
         Value::Channel(_) => "Channel".into(),
+        Value::Port(_) => "Port".into(),
     };
     Ok(Value::Symbol(class_name))
 }

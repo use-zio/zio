@@ -351,10 +351,7 @@ impl Process {
     /// the same frame contract as every other child. Only paths on the
     /// policy's sidecar allowlist start; anything else is a refusal, not
     /// a weaker execution.
-    pub fn start_sidecar(
-        config: &ProcessConfig,
-        policy: &HostPolicy,
-    ) -> Result<Self, EvalError> {
+    pub fn start_sidecar(config: &ProcessConfig, policy: &HostPolicy) -> Result<Self, EvalError> {
         if !policy.process {
             return Err(EvalError::custom("capability-denied: process"));
         }
@@ -369,10 +366,11 @@ impl Process {
                 config.executable.display()
             ))
         })?;
-        let granted = policy
-            .sidecars
-            .iter()
-            .any(|path| path.canonicalize().map(|c| c == executable).unwrap_or(false));
+        let granted = policy.sidecars.iter().any(|path| {
+            path.canonicalize()
+                .map(|c| c == executable)
+                .unwrap_or(false)
+        });
         if !granted {
             return Err(EvalError::custom(format!(
                 "capability-denied: {} is not a granted sidecar",

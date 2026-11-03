@@ -376,19 +376,23 @@ impl Observation {
         self.depth_ceiling.load(Ordering::Relaxed)
     }
 
-    /// Enter one evaluation frame. `Err(())` means the ceiling is
-    /// exceeded and the caller must stop — the counter is already
-    /// restored, so a rejected entry leaves no residue.
-    pub fn enter_depth(&self) -> Result<DepthGuard<'_>, ()> {
+    /// Enter one evaluation frame. `Err` means the ceiling is exceeded
+    /// and the caller must stop — the counter is already restored, so a
+    /// rejected entry leaves no residue.
+    pub fn enter_depth(&self) -> Result<DepthGuard<'_>, DepthExceeded> {
         let depth = self.depth.fetch_add(1, Ordering::Relaxed) + 1;
         let ceiling = self.depth_ceiling.load(Ordering::Relaxed);
         if ceiling != 0 && depth > ceiling {
             self.depth.fetch_sub(1, Ordering::Relaxed);
-            return Err(());
+            return Err(DepthExceeded);
         }
         Ok(DepthGuard(&self.depth))
     }
 }
+
+/// The depth ceiling was reached; the caller must stop entering frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DepthExceeded;
 
 /// The port used by a runtime that carries no observer of its own.
 ///
@@ -529,9 +533,12 @@ pub fn teach_render(value: &Value, depth: usize, truncated: &mut bool) -> String
         }
         Value::Symbol(s) => s.clone(),
         Value::Keyword(k) => k.clone(),
-        Value::List(items) | Value::Vector(items) => {
-            render_sequence(&format!("{}-of", value.value_type()), items, depth, truncated)
-        }
+        Value::List(items) | Value::Vector(items) => render_sequence(
+            &format!("{}-of", value.value_type()),
+            items,
+            depth,
+            truncated,
+        ),
         Value::Map(map) => {
             let mut pairs: Vec<(String, String)> = Vec::new();
             for (key, item) in map.iter() {

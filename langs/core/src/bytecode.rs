@@ -806,7 +806,30 @@ pub enum BindingCell {
     },
 }
 
+/// What a binding cell can reach, for cycle-collection traversal (R01).
+pub(crate) enum CellReachability<'a> {
+    Bound(&'a Value),
+    Cell(&'a Rc<RefCell<BindingCell>>),
+    Global(&'a Arc<Env>),
+    Empty,
+}
+
 impl BindingCell {
+    pub(crate) fn reachability(&self) -> CellReachability<'_> {
+        match self {
+            BindingCell::Bound(value) => CellReachability::Bound(value),
+            BindingCell::Unbound {
+                fallback: Some(BindingFallback::Cell(cell)),
+                ..
+            } => CellReachability::Cell(cell),
+            BindingCell::Unbound {
+                fallback: Some(BindingFallback::Global(_, env)),
+                ..
+            } => CellReachability::Global(env),
+            BindingCell::Unbound { .. } => CellReachability::Empty,
+        }
+    }
+
     fn read(&self, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
         match self {
             Self::Bound(value) => Ok(value.clone()),
@@ -1340,10 +1363,8 @@ fn run_loop(
                             // under its caps, only once opted in.
                             {
                                 let observation = engine.observation();
-                                let callee_name = target
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| "#<function>".into());
+                                let callee_name =
+                                    target.name.clone().unwrap_or_else(|| "#<function>".into());
                                 if observation.is_active() {
                                     let kind = if tail {
                                         crate::observer::EventKind::TailCall
@@ -1361,8 +1382,8 @@ fn run_loop(
                                             crate::observer::teach_render(arg, 0, &mut truncated)
                                         })
                                         .collect();
-                                    let truncated = truncated
-                                        || args.len() > crate::observer::TEACH_MAX_ARGS;
+                                    let truncated =
+                                        truncated || args.len() > crate::observer::TEACH_MAX_ARGS;
                                     let (line, col) = record
                                         .debug
                                         .get(fault_pc)
@@ -1449,8 +1470,12 @@ fn run_loop(
                             observation.report(crate::observer::EventKind::Return, || kind, None);
                         }
                         if observation.teaching_active() {
-                            let (line, col) =
-                                record.debug.get(fault_pc).copied().flatten().unwrap_or((0, 0));
+                            let (line, col) = record
+                                .debug
+                                .get(fault_pc)
+                                .copied()
+                                .flatten()
+                                .unwrap_or((0, 0));
                             let module_name = module.name.clone();
                             let value_kind = value.value_type().to_string();
                             observation.report_teaching_return(
@@ -3205,6 +3230,8 @@ fn value_to_constant_map(map: &im::HashMap<Value, Value>) -> Result<Constant, Ev
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(bool_val("value")?),
         "integer" => Constant::Integer(int_val("value")?),
+        // The :value payload of a float constant is the raw f64 bit pattern
+        // as i64 — the same spelling the Zio compiler emits.
         "float" => Constant::FloatBits(int_val("value")? as u64),
         "string" => Constant::String(str_val("value")?),
         "symbol" => Constant::Symbol(str_val("value")?),
@@ -3474,7 +3501,9 @@ fn constant_to_value_marker(c: &Constant) -> Value {
         }
         Constant::FloatBits(b) => {
             map.insert(kind_kw("kind"), kind_kw("float"));
-            map.insert(kind_kw("bits"), Value::Integer(*b as i64));
+            // Canonical map spelling: :value holds the raw f64 bits as i64,
+            // matching the Zio compiler's constant emission.
+            map.insert(kind_kw("value"), Value::Integer(*b as i64));
         }
         Constant::String(s) => {
             map.insert(kind_kw("kind"), kind_kw("string"));

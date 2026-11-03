@@ -97,6 +97,27 @@ pub fn buffer_set_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     }
 }
 
+/// (buffer->string buf) → string — the UTF-8 view of the buffer's
+/// bytes. Invalid UTF-8 is a named error, never a replacement character
+/// (I02 §1 text-adapter policy).
+pub fn buffer_to_string_fn(
+    args: Vector<Value>,
+    _engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Buffer(b) => {
+            let data = b.lock();
+            String::from_utf8(data.clone())
+                .map(Value::String)
+                .map_err(|_| EvalError::custom("buffer->string: buffer holds invalid utf-8 bytes"))
+        }
+        other => Err(EvalError::type_error("buffer", other.value_type())),
+    }
+}
+
 pub fn register(env: &Arc<Env>) {
     env.set(
         "bytes".into(),
@@ -113,5 +134,9 @@ pub fn register(env: &Arc<Env>) {
     env.set(
         "buffer-set!".into(),
         Value::NativeFunction(NativeFn::new("buffer-set!", buffer_set_fn)),
+    );
+    env.set(
+        "buffer->string".into(),
+        Value::NativeFunction(NativeFn::new("buffer->string", buffer_to_string_fn)),
     );
 }

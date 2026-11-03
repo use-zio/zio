@@ -20,12 +20,13 @@ use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, eval_source, language_context, language_context_with_io};
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::error::EvalError;
-use zio_core::io::CapturingIoHost;
 use zio_core::im::Vector;
+use zio_core::io::CapturingIoHost;
 use zio_core::value::Value;
 
 mod bundle;
 mod commands;
+mod project;
 
 // ── Context setup ───────────────────────────────────────────────
 
@@ -50,7 +51,12 @@ fn language_roots(explicit: &[PathBuf]) -> Result<ModuleRoots, EvalError> {
 /// SourceMap: every parsed source (script, REPL input, required module,
 /// loaded file) registers there so spans resolve against one registry.
 fn make_ctx(roots: ModuleRoots) -> Result<EvalContext, EvalError> {
-    language_context(roots)
+    let mut ctx = language_context(roots)?;
+    // The plain CLI substrate is the real filesystem for both text and
+    // byte endpoints (I02): slurp/spit and read-bytes/write-bytes see the
+    // same paths under the same authority.
+    ctx.attach_byte_io(Arc::new(zio_core::io::StdIoHost));
+    Ok(ctx)
 }
 
 fn repl_ctx() -> Result<EvalContext, EvalError> {
@@ -80,6 +86,7 @@ fn run_script(
     path: &str,
     extra_roots: &[PathBuf],
     depth_limit: Option<u64>,
+    gc_cycle: bool,
 ) -> Result<Value, EvalError> {
     // USAGE documents `-` as stdin for the plain run; the bounded run
     // path has its own stdin handling and this is the shared case.
@@ -97,6 +104,21 @@ fn run_script(
         )
     };
     let ctx = script_ctx(path, extra_roots)?;
+    if gc_cycle {
+        // R01 prototype: the host explicitly opts this run into cycle
+        // collection; nothing sweeps in a run that did not ask for it.
+        // With the flag, top-level forms evaluate one at a time and the
+        // collector runs between forms, so a per-form cycle never
+        // accumulates.
+        ctx.enable_cycle_collection();
+        let forms = zio_core::bootstrap::parse_source(&ctx, path, &source)?;
+        let mut last = Value::Nil;
+        for form in forms {
+            last = zio_core::eval::eval_in_context(&form, &ctx)?;
+            zio_core::gc::collect(&ctx);
+        }
+        return Ok(last);
+    }
     // `Some(0)` never reaches here: the caller refuses it so both
     // surfaces share one rule about explicit zero.
     match depth_limit {
@@ -126,6 +148,14 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
         .filter(|p| !p.as_os_str().is_empty())
     {
         roots.push(parent.to_path_buf());
+    }
+    // A project manifest in the working directory contributes its locked
+    // dependency roots to the same search path (E01); require semantics
+    // are untouched, this is assembly only.
+    if let Some(project_roots) = project::project_roots(
+        &std::env::current_dir().map_err(|e| EvalError::custom(format!("cannot get cwd: {e}")))?,
+    )? {
+        roots.extend(project_roots);
     }
     let ctx = Rc::new(make_ctx(language_roots(&roots)?)?);
     zio_js::interop::register(Rc::clone(&ctx));
@@ -175,14 +205,6 @@ impl BoundedRun {
 
 /// A fresh context for the candidate: language, no application.
 ///
-/// `language_roots` is deliberately empty. The candidate can `require`
-/// only what its own directory holds, and there is no ambient CWD, no
-/// `ZIO_PATH`, and no host binding to reach. Anything it needs, the
-/// launcher stages next to it.
-fn candidate_ctx() -> Result<EvalContext, EvalError> {
-    make_ctx(ModuleRoots::empty())
-}
-
 /// Look up a top-level binding in the context's environment.
 fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
     ctx.env
@@ -665,6 +687,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
        zio self-build [--verify] [--out-dir DIR]\n\
+       zio project init [NAME] | resolve | verify\n\
        zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n\
        zio image inspect IMAGE\n\
        zio image run IMAGE [--eval EXPR] [--grant-dir DIR]...\n\
@@ -675,7 +698,8 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --step-limit N   stop after N evaluator steps (required with --entry)\n\
        --timeout-ms N   wall-clock ceiling for the run (default 30000)\n\
        --depth-limit N  max recursion depth (default 100000; 0 is refused)\n\
-       --emit-framed    print one NDJSON result envelope instead of the value\n\
+       --emit-framed    print one NDJSON result envelope instead of the value
+--gc-cycle       enable the R01 cycle-collection prototype for this run\n\
        --args ARG       pass ARG to the application entry (repeatable)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
        '-'              read the source from stdin\n";
@@ -777,6 +801,13 @@ fn main() {
         }
         return;
     }
+    if args.first().is_some_and(|arg| arg == "project") {
+        if let Err(error) = project::run_project(&args[1..]) {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().is_some_and(|arg| arg == "fmt") {
         if let Err(error) = commands::run_fmt(&args[1..]) {
             eprintln!("Error: {error}");
@@ -834,6 +865,9 @@ fn main() {
         source_name: "candidate.zio".to_string(),
     };
     let mut framed = false;
+    // R01 prototype: opt the plain script context into cycle collection
+    // so `(gc-collect!)` sweeps instead of reporting :disabled.
+    let mut gc_cycle = false;
     let mut launch = AppLaunch::default();
     let mut app_argv: Vec<String> = Vec::new();
 
@@ -866,7 +900,7 @@ fn main() {
             }
         };
         // Every flag here takes a value except `--emit-framed`.
-        let takes_value = flag.starts_with("--") && flag != "--emit-framed";
+        let takes_value = flag.starts_with("--") && flag != "--emit-framed" && flag != "--gc-cycle";
 
         match flag.as_str() {
             "--app" => launch.entry_path = Some(value()),
@@ -891,6 +925,7 @@ fn main() {
             "--timeout-ms" => bounded.timeout_ms = number("--timeout-ms").max(0) as u64,
             "--depth-limit" => bounded.depth_limit = Some(number("--depth-limit").max(0) as u64),
             "--emit-framed" => framed = true,
+            "--gc-cycle" => gc_cycle = true,
             other if other.starts_with("--") => {
                 eprintln!("unknown option: {other}\n{USAGE}");
                 std::process::exit(2);
@@ -971,7 +1006,7 @@ fn main() {
         eprintln!("Error: invalid-input: --depth-limit must be greater than zero");
         std::process::exit(2);
     }
-    let result = run_script(&path, &extra_roots, bounded.depth_limit);
+    let result = run_script(&path, &extra_roots, bounded.depth_limit, gc_cycle);
 
     match result {
         Ok(val) => {

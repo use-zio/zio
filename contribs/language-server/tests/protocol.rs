@@ -28,6 +28,9 @@ fn recv(r: &mut impl BufRead) -> Value {
 fn real_stdio_edits_shadowing_unicode_modules_and_no_effects() {
     let root = std::env::temp_dir().join(format!("zio-lsp-contract-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
+    // macOS resolves /var to /private/var and the server reports canonical
+    // paths, so every URI below must use the canonical spelling.
+    let root = root.canonicalize().unwrap();
     let canary = root.join("should-not-exist");
     std::fs::write(
         root.join("math.zio"),

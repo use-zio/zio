@@ -549,11 +549,11 @@ mod tests {
     fn test_deep_recursion() {
         let mut deep = String::new();
         for _ in 0..100 {
-            deep.push_str("(");
+            deep.push('(');
         }
-        deep.push_str("1");
+        deep.push('1');
         for _ in 0..100 {
-            deep.push_str(")");
+            deep.push(')');
         }
         assert!(parse_for_test(&deep).is_ok());
     }

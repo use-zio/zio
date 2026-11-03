@@ -60,6 +60,13 @@ pub trait EvalRuntime {
         &DEFAULT_STD_IO
     }
 
+    /// Byte-level file endpoints (I02 protocol). `None` means this runtime
+    /// carries no byte substrate: the language-level byte bindings then
+    /// refuse by name instead of silently degrading a text-only host.
+    fn byte_io(&self) -> Option<&dyn crate::io::ByteFileHost> {
+        None
+    }
+
     /// This runtime's execution observation port, so a special form can
     /// report the branch it took without knowing what kind of runtime it
     /// is running in. Inert when no observer is attached.
@@ -182,6 +189,9 @@ pub struct EvalContext {
     pub modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     pub loader: std::cell::RefCell<Option<Box<ModuleLoader>>>,
     pub io: Arc<dyn crate::io::IoHost>,
+    /// Byte-endpoint substrate (I02), gated by whoever assembled it.
+    /// Absent unless the host wired one — the byte bindings refuse then.
+    pub byte_io: Option<Arc<dyn crate::io::ByteFileHost>>,
     /// Registry of parsed sources; spans from eval errors resolve here.
     pub source_map: Arc<crate::span::SourceMap>,
     /// Directory a `load`ed path is resolved against, when the host
@@ -207,12 +217,16 @@ pub struct EvalContext {
     pub handler_frames: std::cell::RefCell<Vec<HandlerFrame>>,
     /// Dynamic restart frames for `restart-case` (contract §4).
     pub restart_frames: std::cell::RefCell<Vec<RestartFrame>>,
+    /// Cycle collection (R01 prototype) is opt-in per context: off by
+    /// default, so no existing consumer's sweep-root assumptions change.
+    pub cycle_collection: std::cell::Cell<bool>,
 }
 
 impl EvalContext {
     fn build(
         env: Arc<Env>,
         io: Arc<dyn crate::io::IoHost>,
+        byte_io: Option<Arc<dyn crate::io::ByteFileHost>>,
         source_map: Arc<crate::span::SourceMap>,
     ) -> Self {
         EvalContext {
@@ -220,12 +234,14 @@ impl EvalContext {
             modules: std::rc::Rc::new(std::cell::RefCell::new(ModuleTable::new())),
             loader: std::cell::RefCell::new(None),
             io,
+            byte_io,
             source_map,
             source_dir: std::cell::RefCell::new(None),
             module_exports: std::cell::RefCell::new(Vec::new()),
             observation: crate::observer::Observation::default(),
             handler_frames: std::cell::RefCell::new(Vec::new()),
             restart_frames: std::cell::RefCell::new(Vec::new()),
+            cycle_collection: std::cell::Cell::new(false),
         }
     }
 
@@ -233,8 +249,22 @@ impl EvalContext {
         Self::build(
             env,
             Arc::new(crate::io::StdIoHost),
+            None,
             Arc::new(crate::span::SourceMap::new()),
         )
+    }
+
+    /// Opt this context into cycle collection (R01 prototype): until
+    /// called, `(gc-collect!)` reports :disabled and touches nothing.
+    pub fn enable_cycle_collection(&self) {
+        self.cycle_collection.set(true);
+    }
+
+    /// Attach the byte-endpoint substrate (I02). Hosts call this at
+    /// assembly time, before any user code runs; there is no runtime
+    /// swap, so a binding cannot widen its authority mid-session.
+    pub fn attach_byte_io(&mut self, byte: Arc<dyn crate::io::ByteFileHost>) {
+        self.byte_io = Some(byte);
     }
 
     /// Attach an execution observer. See [`crate::observer`]: this is the
@@ -287,7 +317,21 @@ impl EvalContext {
     }
 
     pub fn with_io(env: Arc<Env>, io: Arc<dyn crate::io::IoHost>) -> Self {
-        Self::build(env, io, Arc::new(crate::span::SourceMap::new()))
+        Self::build(env, io, None, Arc::new(crate::span::SourceMap::new()))
+    }
+
+    /// Assembly with a byte substrate alongside the text host.
+    pub fn with_io_and_bytes(
+        env: Arc<Env>,
+        io: Arc<dyn crate::io::IoHost>,
+        byte_io: Arc<dyn crate::io::ByteFileHost>,
+    ) -> Self {
+        Self::build(
+            env,
+            io,
+            Some(byte_io),
+            Arc::new(crate::span::SourceMap::new()),
+        )
     }
 
     /// Full assembly: loader, I/O, and the SourceMap a nested module
@@ -301,7 +345,7 @@ impl EvalContext {
         io: Arc<dyn crate::io::IoHost>,
         source_map: Arc<crate::span::SourceMap>,
     ) -> Self {
-        let ctx = Self::build(env, io, source_map);
+        let ctx = Self::build(env, io, None, source_map);
         *ctx.loader.borrow_mut() = Some(loader);
         ctx
     }

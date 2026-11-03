@@ -6,7 +6,7 @@ use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::macros;
-use crate::observer::{TeachingCall, teach_render, TEACH_MAX_ARGS};
+use crate::observer::{DepthExceeded, TEACH_MAX_ARGS, TeachingCall, teach_render};
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_special_form};
 use crate::value::Value;
@@ -32,6 +32,10 @@ impl EvalRuntime for EvalContext {
 
     fn io(&self) -> &dyn crate::io::IoHost {
         &*self.io
+    }
+
+    fn byte_io(&self) -> Option<&dyn crate::io::ByteFileHost> {
+        self.byte_io.as_deref()
     }
 
     fn observation(&self) -> &crate::observer::Observation {
@@ -358,7 +362,7 @@ fn call_with_report(
                 ),
                 None => (0, 0, String::from("<unknown>")),
             };
-                observation.report_teaching_call(&mut TeachingCall {
+            observation.report_teaching_call(&mut TeachingCall {
                 sequence: 0,
                 name,
                 module,
@@ -503,7 +507,7 @@ pub fn apply(
             let observation = engine.observation();
             let _depth = match observation.enter_depth() {
                 Ok(guard) => guard,
-                Err(()) => {
+                Err(DepthExceeded) => {
                     return Err(EvalError::stack_depth_exhausted(
                         observation.depth_reached(),
                         observation.depth_ceiling(),
@@ -626,7 +630,7 @@ mod tests {
                     chars.next();
                 }
                 ';' => {
-                    while let Some(c) = chars.next() {
+                    for c in chars.by_ref() {
                         if c == '\n' {
                             break;
                         }
