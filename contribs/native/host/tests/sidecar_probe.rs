@@ -18,10 +18,16 @@ fn sidecar_policy(executable: &str) -> HostPolicy {
 #[test]
 fn sidecar_spawns_python_and_reads_a_frame() {
     let policy = sidecar_policy("/usr/bin/python3");
+    // Locate the mock relative to this crate, never an absolute checkout
+    // path: the test runs from wherever the repository is cloned.
+    let mock_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../apps/loom/tools/mock-agent-cli.py")
+        .canonicalize()
+        .expect("mock-agent-cli.py exists next to the checkout");
     let config = ProcessConfig::from_json(
         serde_json::json!({
             "executable": "/usr/bin/python3",
-            "argv": ["/Volumes/Data/Projects/zio/apps/loom/tools/mock-agent-cli.py", "--prompt", "hi"],
+            "argv": [mock_script, "--prompt", "hi"],
             "cwd": "/usr",
             "timeout-ms": 10000
         }),
@@ -39,8 +45,16 @@ fn sidecar_spawns_python_and_reads_a_frame() {
             ProcessRead::Eof => break,
         }
     }
-    process.kill().expect("kill");
-    assert!(seen.contains("mock agent"), "frames: {seen}");
+    // The exit carries the child's stderr: an empty frame stream with no
+    // diagnosis is undiscoverable, so name why the sidecar said nothing.
+    let exit = process.kill().expect("kill");
+    assert!(
+        seen.contains("mock agent"),
+        "frames: {seen} — code {:?} signal {:?} stderr: {}",
+        exit.code,
+        exit.signal,
+        String::from_utf8_lossy(&exit.stderr)
+    );
 }
 
 #[test]
