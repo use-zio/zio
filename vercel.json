@@ -1,8 +1,0 @@
-{
-  "version": 2,
-  "name": "zio-landing-site",
-  "cleanUrls": true,
-  "installCommand": "cd apps/site && bun install --frozen-lockfile",
-  "buildCommand": "cd apps/site && bun run build",
-  "outputDirectory": "apps/site/dist"
-}
