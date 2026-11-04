@@ -6,7 +6,9 @@
 ;; what this program hands it, plus the one callback registered below.
 
 (require :libs.interop.js
-         :refer [new-engine eval call invoke get put on eval-property])
+         :refer [new-engine eval call invoke on eval-property])
+;; `get`/`put` are reserved for the compiled frontend (ADR-021) and are
+;; reached through the module's namespace instead of being shadowed.
 
 (let [engine (new-engine)]
 
@@ -16,15 +18,15 @@
 
   ;; Objects cross as opaque handles and mutate through the engine.
   (let [point (eval engine "({ x: 1, y: 2 })")]
-    (put engine point "x" 10)
-    (println "mutated x:" (get engine point "x"))
+    (libs.interop.js/put engine point "x" 10)
+    (println "mutated x:" (libs.interop.js/get engine point "x"))
     (println "whole object x:"
              (eval-property engine "({ x: 7 })" "x")))
 
   ;; A method reaches `this` through its receiver.
   (let [counter (eval engine
                   "({ n: 0, bump() { this.n += 1; return this.n } })")
-        bump    (get engine counter "bump")]
+        bump    (libs.interop.js/get engine counter "bump")]
     (invoke engine counter bump)
     (println "after bump:" (invoke engine counter bump)))
 

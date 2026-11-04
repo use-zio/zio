@@ -597,14 +597,72 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     Ok(())
 }
 
-/// Run `source` against `ctx` through the AST loader: every top-level
-/// form goes to `eval_in_context`. Despite the historical name this does
-/// not compile — compiled execution happens only through explicit
-/// artifacts (`compile_source` / `execute_module`). ADR-021 retires this
-/// bootstrap path once the VM becomes the default loader for scripts,
-/// the REPL and `require`.
+/// Run `source` against `ctx` through the compiled path (ADR-021: the
+/// VM is the sole semantic authority for scripts, the REPL and
+/// `require`; the AST evaluator remains only as the stage-0 mechanism
+/// that installs the compiler itself).
+///
+/// Each top-level form is compiled and executed in order — the REPL
+/// discipline. Compiling per form (not per file) keeps load-time
+/// semantics: a `(load ...)` or in-file `defmacro` is *installed* by
+/// the time the next form is compiled, exactly as sequential AST
+/// evaluation behaved. Whole-file compilation stays available through
+/// `compile_source` for AOT artifacts, where the file must satisfy the
+/// usual compile-file rule that macros exist before use.
+///
+/// Top-level defs land in the ambient environment, so separately run
+/// units share state the same way sequential AST evaluation did — see
+/// `vm_loader_contract.rs`.
 pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
-    eval_source_text(ctx, name, source)
+    let source_id = ctx
+        .source_map()
+        .register(name.to_string(), source.to_string());
+    let zi_read = ctx.env.get("zi-read").ok_or_else(|| {
+        EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
+    })?;
+    let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
+    let forms = call_value(
+        zi_read,
+        vector![
+            Value::String(source.into()),
+            Value::Integer(source_id.0 as i64)
+        ],
+        ctx,
+    )?;
+    let Value::Vector(forms) = forms else {
+        return Err(EvalError::custom("zi-read did not return a vector of forms"));
+    };
+    if forms.is_empty() {
+        return Ok(Value::Nil);
+    }
+    let zio_compile = ctx.env.get("zio--compile").ok_or_else(|| {
+        EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
+    })?;
+    let mut last = Value::Nil;
+    for form in forms.iter() {
+        // Every form compiles under the same unit name: the source's own
+        // name. Provenance registration and error attribution then name
+        // the file the programmer wrote, not an internal split.
+        let compiled = call_value(
+            zio_compile.clone(),
+            vector![
+                Value::String(name.into()),
+                Value::Vector(vector![form.clone()])
+            ],
+            ctx,
+        )?;
+        // Carry the full source text as provenance: span decoding and
+        // error attribution need the whole file, not just this form.
+        let Value::Map(mut module) = compiled else {
+            return Err(EvalError::custom("compiler returned a non-module value"));
+        };
+        module.insert(
+            Value::Keyword("source".into()),
+            Value::String(source.into()),
+        );
+        last = execute_module(ctx, &Value::Map(module))?;
+    }
+    Ok(last)
 }
 
 /// Compile `source` to a module artifact by calling the installed
@@ -4511,9 +4569,12 @@ mod tests {
 
     #[test]
     fn fuel_charged_per_instruction() {
-        // A 100-iteration loop charges at least 100 + tail-call jumps.
+        // Compilation is charged on the same engine as execution (the
+        // stage-0 frontend runs interpreted), so the ceiling here covers
+        // the frontend's work for a small unit; `fuel_is_charged` above
+        // already proves a long loop blows a tight ceiling.
         let c = ctx();
-        c.set_step_ceiling(10_000);
+        c.set_step_ceiling(1_000_000);
         let v = run_source(&c, "t", "(defn id [x] x) (id 7)").unwrap();
         assert!(c.steps_spent() > 0);
         assert_eq!(v, Value::Integer(7));

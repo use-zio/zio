@@ -265,6 +265,7 @@ pub fn do_require(
     // An empty export list exposes nothing, including explicit :refer.
     let target_syms = refer.unwrap_or_else(|| module.exports.clone());
     for name in &target_syms {
+        check_not_compiler_reserved(name)?;
         let value = module.exported(name).ok_or_else(|| {
             EvalError::custom(format!(
                 "module {} does not export owned binding {name}",
@@ -274,6 +275,7 @@ pub fn do_require(
         env.set(name.clone(), value);
     }
     if let Some(alias_name) = alias {
+        check_not_compiler_reserved(&alias_name)?;
         let mut map = im::HashMap::new();
         for name in &module.exports {
             let value = module.exported(name).ok_or_else(|| {
@@ -288,6 +290,32 @@ pub fn do_require(
     }
 
     Ok(TailResult::Value(Value::Nil))
+}
+
+/// Symbols the compiled frontend itself resolves through the shared
+/// global environment: the stage-0 compiler bundle and the meta-evaluator
+/// sources call these as ordinary globals from within the same env the
+/// user's code runs in (ADR-021). `require` therefore refuses to shadow
+/// them — a 2-arity library `get` would break every internal
+/// `(get a b)` call the frontend makes while compiling the next form.
+/// Precedent: Racket reserves `#%app` and friends for the same reason.
+/// The set is the exact global-reference surface of
+/// `langs/core/assets/{compiler,interpreter}/*.zio`, anchored by the
+/// `refer_never_shadows_frontend_globals` contract test.
+const COMPILER_RESERVED: &[&str] = &[
+    "get", "count", "put", "str", "reduce", "nil?", "list?", "first",
+    "vector?", "map?", "name", "apply", "string?", "slice", "mod",
+    "type", "symbol", "map", "list", "keys", "vals", "sort", "rest",
+    "nth", "keyword", "fn?", "number?", "boolean?", "error!",
+];
+
+fn check_not_compiler_reserved(name: &str) -> Result<(), EvalError> {
+    if COMPILER_RESERVED.contains(&name) {
+        return Err(EvalError::invalid_form(format!(
+            "require cannot shadow `{name}`: the compiled frontend resolves it globally, and shadowing it breaks compilation (ADR-021). Access it via a namespace-qualified symbol like `{name}/...` or a :as alias on another name"
+        )));
+    }
+    Ok(())
 }
 
 /// Resolve a `ns/name` symbol against loaded modules, used as a fallback
