@@ -393,17 +393,46 @@ fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
             "nil" => Sexp::Nil,
             "true" => Sexp::Boolean(true),
             "false" => Sexp::Boolean(false),
-            _ => {
-                if let Ok(i) = token.parse::<i64>() {
-                    Sexp::Integer(i, span)
-                } else if let Ok(f) = token.parse::<f64>() {
-                    Sexp::Float(f, span)
-                } else {
-                    Sexp::Symbol(token.to_string(), span)
-                }
-            }
+            _ => parse_number_like(token, span)?,
         }
     })
+}
+
+/// Numeric literal policy (WP-01): a token with integer syntax
+/// (`[+-]?[0-9]+`) that does not fit `i64` is a hard reader error, never
+/// an approximate float — the value the program wrote must not silently
+/// change type and lose digits. Float syntax requires at least one digit
+/// plus a `.` or exponent, so the symbols `inf`, `nan` and `infinity`
+/// stay symbols even though Rust's `f64` parser would accept them.
+/// Anything else is a symbol, as before.
+fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
+    if is_integer_syntax(token) {
+        return token.parse::<i64>().map_or_else(
+            |_| Err(ReaderError::IntegerOutOfRange(token.to_string())),
+            |i| Ok(Sexp::Integer(i, span)),
+        );
+    }
+    if is_float_syntax(token) {
+        if let Ok(f) = token.parse::<f64>() {
+            return Ok(Sexp::Float(f, span));
+        }
+    }
+    Ok(Sexp::Symbol(token.to_string(), span))
+}
+
+/// `[+-]?[0-9]+` — pure integer syntax, no fraction or exponent.
+pub fn is_integer_syntax(token: &str) -> bool {
+    let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Float syntax: a digit somewhere, plus a `.` or an exponent marker.
+/// The digit requirement keeps `inf`/`nan`-style tokens symbols.
+pub fn is_float_syntax(token: &str) -> bool {
+    if !token.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    token.contains('.') || token.contains('e') || token.contains('E')
 }
 
 #[cfg(test)]

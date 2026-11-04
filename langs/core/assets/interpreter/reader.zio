@@ -105,11 +105,18 @@
       ((= text "true") (zi-r-node :boolean "true" [] nil))
       ((= text "false") (zi-r-node :boolean "false" [] nil))
       (else
+        ;; Literal policy matches the Rust reader (WP-01): integer syntax
+        ;; outside i64 is refused with a reader error, never approximated
+        ;; as a float; float syntax needs a digit plus `.` or exponent, so
+        ;; `inf`/`nan` stay symbols.
         (let [integer (interpreter/scalar :integer-text text)]
           (if (nil? integer)
-            (let [float (interpreter/scalar :float-text text)]
-              (if (nil? float) (zi-r-node :symbol text [] span)
-                (zi-r-node :float float [] span)))
+            (if (interpreter/scalar :integer-syntax text)
+              (interpreter/reader-error :number text span)
+              (let [float (interpreter/scalar :float-text text)]
+                (if (and (interpreter/scalar :float-syntax text) float)
+                  (zi-r-node :float float [] span)
+                  (zi-r-node :symbol text [] span))))
             (zi-r-node :integer integer [] span)))))))
 (defn zi-r-close? [text]
   (if (= text ")") true (if (= text "]") true (= text "}"))))

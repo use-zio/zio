@@ -424,6 +424,7 @@ fn mechanism(
                 "odd-map" => ReaderError::OddMapElements,
                 "quote" => ReaderError::MissingQuoteExpr,
                 "string" => ReaderError::MalformedString(string(&args[1])?.into()),
+                "number" => ReaderError::IntegerOutOfRange(string(&args[1])?.into()),
                 _ => {
                     return Err(EvalError::invalid_form(
                         "unknown interpreter reader error kind",
@@ -967,6 +968,11 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
         "float-text" => text
             .parse::<f64>()
             .map_or(Value::Nil, |value| Value::String(value.to_string())),
+        // Syntax classification for the Zio reader's literal policy: an
+        // integer-syntax token outside i64 must be refused there, not
+        // silently re-read as an approximate float.
+        "integer-syntax" => Value::Boolean(crate::reader::is_integer_syntax(text)),
+        "float-syntax" => Value::Boolean(crate::reader::is_float_syntax(text)),
         "string-debug" => Value::String(format!("{text:?}")),
         "symbol" if !text.is_empty() => Value::Symbol(text.into()),
         "keyword" => Value::Keyword(text.into()),

@@ -1115,7 +1115,11 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
         }
         Constant::FloatBits(b) => {
             map.insert(kind_kw("kind"), kind_kw("float"));
-            map.insert(kind_kw("bits"), Value::Integer(*b as i64));
+            // The compiler emits float constants as `{:kind :float
+            // :value <bits>}` and the decoder reads `:value` (WP-01
+            // wire round-trip); the bits-as-integer encoding survives
+            // high-signbit floats through two's-complement wraparound.
+            map.insert(kind_kw("value"), Value::Integer(*b as i64));
         }
         Constant::String(s) => {
             map.insert(kind_kw("kind"), kind_kw("string"));

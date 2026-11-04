@@ -89,6 +89,12 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
     Ok(match value {
         Json::Null => Value::Nil,
         Json::Bool(v) => Value::Boolean(v),
+        // JSON numeric profile (WP-01): an integer that fits i64 arrives
+        // exact; 2^63..2^64 was unambiguously written as digits, so it is
+        // refused rather than silently retyped as a float; anything wider
+        // serde has already reduced to an f64, which this profile treats
+        // as the JSON interchange type (matching every mainstream JSON
+        // consumer) — `json-stringify` round-trips those floats.
         Json::Number(v) => {
             if let Some(n) = v.as_i64() {
                 Value::Integer(n)

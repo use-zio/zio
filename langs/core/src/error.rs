@@ -16,6 +16,8 @@ pub enum ReaderError {
     MissingQuoteExpr,
     #[error("Malformed string: {0}")]
     MalformedString(String),
+    #[error("integer literal out of 64-bit range: {0}")]
+    IntegerOutOfRange(String),
     #[error("nesting deeper than {0} is refused")]
     NestingTooDeep(usize),
     #[error("{error} at line {}, col {}", .span.line, .span.col)]

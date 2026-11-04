@@ -352,3 +352,21 @@ grower and no default ceiling (browser abort surface unchanged); structural
 native recursion on extreme runtime data (e.g. equality over loop-built
 million-deep lists) is not covered by the evaluator budget; the self-hosting
 compiler's own form walk predates this slice and is tracked by its own test.
+
+## Numeric literal boundary acceptance (WP-01) — 2026-11-05
+
+ADR-028 phased decision applied: integer-syntax literals beyond the signed
+64-bit range are refused at read time (Rust and Zio readers) with the
+literal's span, never silently re-read as an approximate float; tokens
+without digits (`inf`, `nan`) stay symbols. Refusal is transitional until
+the handle-heap migration (ADR-022) frees the value representation for
+arbitrary-precision integers.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test numeric_boundary_contract` | 12 passed: i64 endpoints exact through read→compile→VM; out-of-range literals refused with the literal's line (`9223372036854775808`, `-9223372036854775809`, embedded in a form); `2^53±1` integral and exact; float syntax unchanged; `inf`/`NaN` read as symbols; checked overflow/div-zero/`i64::MIN ÷ -1` errors; mixed ordering at i64 edges; wire serialize→deserialize→execute round-trip keeps i64 digits and float bits; image encode→restore round-trip exact; printing exact; JSON boundary | New contract file; VM path per ADR-021 |
+| `cargo test --workspace --all-features` | All 26 suites passed, 416 executed tests, 0 failed (idle machine) | Baseline count 476 is the discovery total, not executions |
+| Wire float marker fix found while verifying | `constant_to_value_marker` emitted float constants as `{:kind :float :bits …}` while the compiler and decoder use `:value` — `deserialize_module`→`execute_module` failed for any module holding a float constant. Fixed to `:value`; covered by the wire round-trip test | Pre-existing defect, surfaced by WP-01 |
+| `harness_contract::max_duration_retains_output_and_truncation_event` | Passed standalone and in idle full runs; failed twice only when several `cargo test` pipelines ran concurrently — the 100 ms deadline can fire during per-form compile before the first `println` executes, retaining empty output | Pre-existing timing fragility under machine load, unchanged by this slice; not a WP-01 regression |
+| JSON profile | i64 integers exact both endpoints, stringify round-trip exact, 2^63..2^64 refused; wider numbers follow the declared JSON interchange boundary (f64), documented in `builtins/json.rs` | FFI value surfaces unchanged (no new types), existing zio-js contracts still pass |
+
