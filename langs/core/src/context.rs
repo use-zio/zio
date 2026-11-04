@@ -114,6 +114,13 @@ pub trait ModuleRegistry {
 /// ADR-005 split: embedders can implement `EvalRuntime` alone when modules
 /// are not needed; CLI and ZOS scenarios implement all three traits.
 pub trait EvalEngine: EvalRuntime + ModuleRegistry {
+    /// The private compiler environment (WP-02): where the self-hosted
+    /// frontend bundle and its helpers resolve. Engines that never install
+    /// the compiler return `None`, and callers fail closed on it.
+    fn compiler_env(&self) -> Option<Arc<Env>> {
+        None
+    }
+
     /// Allow an execution surface to retain its semantics when a native
     /// higher-order function invokes a reader, evaluator, or loader callback.
     /// Ordinary engines leave the native implementation unchanged.
@@ -179,6 +186,13 @@ pub type ModuleLoader = dyn Fn(&[String], &str, &Arc<Env>) -> Result<Module, Eva
 /// Evaluation context — holds all mutable state needed during eval.
 pub struct EvalContext {
     pub env: Arc<Env>,
+    /// Private compiler environment (WP-02): the self-hosted frontend
+    /// bundle installs here, as a sibling of `env` under the same base
+    /// environment (natives, stdlib). User definitions in `env` can
+    /// never shadow what the compiler resolves through `compiler_env`;
+    /// the compiler reaches user macros only through the engine's root
+    /// `env` during macro expansion.
+    pub compiler_env: Arc<Env>,
     pub modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     pub loader: std::cell::RefCell<Option<Box<ModuleLoader>>>,
     pub io: Arc<dyn crate::io::IoHost>,
@@ -215,7 +229,15 @@ impl EvalContext {
         io: Arc<dyn crate::io::IoHost>,
         source_map: Arc<crate::span::SourceMap>,
     ) -> Self {
+        // The compiler env shares the caller env's base (its parent chain
+        // holds natives and stdlib) so the frontend resolves mechanism
+        // names, while sitting outside the env user definitions land in.
+        // A parentless env is its own base.
+        let base = env
+            .parent()
+            .unwrap_or_else(|| env.clone());
         EvalContext {
+            compiler_env: Arc::new(Env::new(Some(base))),
             env,
             modules: std::rc::Rc::new(std::cell::RefCell::new(ModuleTable::new())),
             loader: std::cell::RefCell::new(None),
@@ -315,6 +337,24 @@ impl EvalContext {
     ) -> Self {
         let mut ctx = Self::with_loader_and_io(env, loader, io, source_map);
         ctx.modules = modules;
+        ctx
+    }
+
+    /// Module-load constructor: shares the installing context's compiler
+    /// env so the loaded module compiles through the same frontend (WP-02)
+    /// instead of assembling a private empty one.
+    pub fn with_shared_modules_and_compiler(
+        env: Arc<Env>,
+        loader: Box<ModuleLoader>,
+        io: Arc<dyn crate::io::IoHost>,
+        source_map: Arc<crate::span::SourceMap>,
+        modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
+        compiler_env: Option<Arc<Env>>,
+    ) -> Self {
+        let mut ctx = Self::with_shared_modules(env, loader, io, source_map, modules);
+        if let Some(compiler_env) = compiler_env {
+            ctx.compiler_env = compiler_env;
+        }
         ctx
     }
 }

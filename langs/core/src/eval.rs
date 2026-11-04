@@ -103,6 +103,10 @@ impl ModuleRegistry for EvalContext {
 // ── EvalEngine marker supertrait for backward compat ──────────────
 
 impl EvalEngine for EvalContext {
+    fn compiler_env(&self) -> Option<Arc<Env>> {
+        Some(self.compiler_env.clone())
+    }
+
     fn push_handler_frame(&self, frame: crate::context::HandlerFrame) {
         self.handler_frames.borrow_mut().push(frame);
     }
@@ -177,7 +181,18 @@ impl EvalEngine for EvalContext {
 /// Public API: evaluate an S-expression in the given context.
 /// Uses a trampoline loop for proper tail-call optimization.
 pub fn eval(expr: &Sexp, ctx: &dyn EvalEngine) -> Result<Value, EvalError> {
-    let mut result = eval_inner(expr, ctx.env(), false, ctx)?;
+    eval_in_env(expr, ctx, ctx.env())
+}
+
+/// Evaluate against an explicit environment instead of the engine's root
+/// env — how bootstrap installs the stdlib into the base env and the
+/// frontend bundle into the private compiler env (WP-02).
+pub fn eval_in_env(
+    expr: &Sexp,
+    ctx: &dyn EvalEngine,
+    env: &Arc<Env>,
+) -> Result<Value, EvalError> {
+    let mut result = eval_inner(expr, env, false, ctx)?;
     loop {
         match result {
             TailResult::Value(v) => return Ok(v),

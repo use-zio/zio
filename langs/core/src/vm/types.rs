@@ -203,7 +203,12 @@ impl SourceProvenance {
         id: crate::span::SourceId,
         engine: &dyn EvalEngine,
     ) -> Result<std::collections::BTreeMap<(usize, usize), crate::span::Span>, EvalError> {
-        let zi_read = engine.env().get("zi-read").ok_or_else(|| {
+        let compiler_env = engine.compiler_env().ok_or_else(|| {
+            EvalError::custom(
+                "module source provenance requires a context with a compiler environment",
+            )
+        })?;
+        let zi_read = compiler_env.get("zi-read").ok_or_else(|| {
             EvalError::custom(
                 "zi-read is not bound; module source provenance requires the installed Zio reader",
             )
@@ -318,7 +323,7 @@ thread_local! {
 pub(crate) fn record_compiler_bindings(ctx: &EvalContext, names: Vec<String>) {
     let protected = ["zi-read-one", "zi-e-step"]
         .iter()
-        .filter_map(|name| match ctx.env.get_owned(name) {
+        .filter_map(|name| match ctx.compiler_env.get_owned(name) {
             Some(Value::Function(function)) => Some(Arc::downgrade(&function)),
             _ => None,
         })

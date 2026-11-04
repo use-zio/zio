@@ -7,8 +7,9 @@
 
 (require :libs.interop.js
          :refer [new-engine eval call invoke on eval-property])
-;; `get`/`put` are reserved for the compiled frontend (ADR-021) and are
-;; reached through the module's namespace instead of being shadowed.
+;; `get`/`put` are reached through the module's namespace: plain
+;; :refer would shadow the natives this file also wants for its own
+;; bookkeeping, and qualified access keeps both readable.
 
 (let [engine (new-engine)]
 

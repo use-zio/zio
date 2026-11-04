@@ -8,7 +8,7 @@
 - `compile_source` 保留整文件制品编译合同，不能为优化启动把两者混同。Rust AST 仍承担 stage-0 安装编译器；元循环求值器有教学与自描述价值，但不是并列生产语义权威。
 - `langs/core/tests/vm_loader_contract.rs`、`toolchain_contract.rs`、`self_hosting.rs` 已有相关合同来源；“存在”不表示本轮跑过。旧矩阵中“三执行面一致”的描述属于其原始验收历史。
 - 已有逐指令 fuel 与 VM 深度预算修复的历史记录；不能外推为编译、内存、阻塞 native 调用全部可抢占。
-- **编译环境隔离仍有缺口**：编译器与用户共享可见环境，`special/module_forms.rs` 以 `COMPILER_RESERVED` 拒绝部分 `:refer` 遮蔽。这是现有保护，不是完整隔离合同。后续 WP-02 要使编译器依赖不被用户绑定破坏，并删除被替代的保留表，而不是不断扩大禁用名单。
+- **编译环境隔离已落地（WP-02，2026-11-05）**：环境分三层——共享 base（natives、syntax、stdlib、compiler/* 与 interpreter/* 机制原语）之下，用户根 `ctx.env` 与私有 `ctx.compiler_env` 为兄弟。前端束安装进 compiler_env，其闭包词法链 `compiler_env → base` 先于用户绑定解析机制名；用户宏经 `interpreter/env :lookup 0`（engine 根 env）进入编译器。`COMPILER_RESERVED` 保留名表与 `:refer` 拒绝已删除：用户 `:refer`/`def` 遮蔽 `get`/`map` 等名字全面放行，用户调用走用户绑定，后续编译不受影响（`vm_loader_contract` 四项隔离合同 + self-build --verify 固定点）。模块装载的子 context 继承装载方 compiler_env（`with_shared_modules_and_compiler`）；`register` 的幂等守卫改为查询 base，否则 meta 求值中的 require 会因新 State 的 fresh loader scope 退回 VM 分支。
 - **增量编译与启动性能仍待测量和优化**：逐 form 编译的成本不能用旧 AST 数字解释，也不能凭“VM”二字宣称更快。先完成 WP-03 再以 WP-04 优化。
 
 ## 2. 数值：字面量拒绝已落地，精确数值塔仍是目标

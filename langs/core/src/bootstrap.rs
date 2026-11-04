@@ -119,6 +119,11 @@ pub struct LoadProfile {
     modules: std::rc::Rc<std::cell::RefCell<crate::module::ModuleTable>>,
     evaluator: SourceEvaluator,
     meta_scope: std::rc::Rc<std::cell::Cell<usize>>,
+    /// The installing context's private compiler env (WP-02). Every
+    /// module load builds a child context; without this handle the child
+    /// would assemble its own empty compiler env and fail to find the
+    /// frontend, and a per-load frontend would break module semantics.
+    compiler_env: Option<Arc<Env>>,
 }
 
 pub type SourceEvaluator = fn(&EvalContext, &str, &str) -> Result<Value, EvalError>;
@@ -132,7 +137,15 @@ impl LoadProfile {
             modules: std::rc::Rc::new(std::cell::RefCell::new(crate::module::ModuleTable::new())),
             evaluator: crate::bytecode::run_source,
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
+            compiler_env: None,
         }
+    }
+
+    /// Share the installing context's compiler env with every module
+    /// load this profile performs.
+    pub fn with_compiler_env(mut self, compiler_env: Arc<Env>) -> Self {
+        self.compiler_env = Some(compiler_env);
+        self
     }
 
     pub fn source_map(&self) -> &Arc<SourceMap> {
@@ -168,12 +181,13 @@ impl LoadProfile {
                 let result = (|| {
                     let source = profile.io.read_file(&path.to_string_lossy())?;
                     let module_env = Arc::new(Env::new(Some(parent_env.clone())));
-                    let ctx = EvalContext::with_shared_modules(
+                    let ctx = EvalContext::with_shared_modules_and_compiler(
                         module_env.clone(),
                         profile.loader(),
                         Arc::clone(&profile.io),
                         Arc::clone(&profile.source_map),
                         profile.modules.clone(),
+                        profile.compiler_env.clone(),
                     );
                     ctx.push_module_exports();
                     let evaluation = if profile.meta_scope.get() != 0 {
@@ -203,23 +217,52 @@ impl LoadProfile {
     }
 }
 
+/// The shared base environment: natives, syntax helpers and stdlib —
+/// everything both user code and the compiler resolve mechanism names
+/// through. It sits below the user root (`ctx.env`) and the compiler
+/// env (`ctx.compiler_env`), so user definitions can never shadow what
+/// the compiler needs (WP-02).
+pub fn base_env(ctx: &EvalContext) -> Arc<Env> {
+    ctx.env
+        .parent()
+        .unwrap_or_else(|| ctx.env.clone())
+}
+
 /// Load the embedded core standard library into `ctx`.
 ///
 /// Errors are returned, never downgraded to warnings: a half-loaded
 /// stdlib makes every later symbol resolution a guess.
 pub fn bootstrap(ctx: &EvalContext) -> Result<(), EvalError> {
-    bootstrap_source(ctx, "core.zio", crate::stdlib_source())?;
-    crate::syntax::register(&ctx.env);
+    let base = base_env(ctx);
+    bootstrap_source_in(ctx, "core.zio", crate::stdlib_source(), &base)?;
+    crate::syntax::register(&base);
     crate::bytecode::register(ctx);
     crate::bytecode::bootstrap_compiler(ctx)?;
     crate::interpreter::register(ctx);
     Ok(())
 }
 
-/// Parse and evaluate every top-level form of `source`, registering it
-/// under `name` in the context's SourceMap.
+/// Parse and evaluate every top-level form of `source` into `env`,
+/// registering it under `name` in the context's SourceMap. The
+/// env-targeted form of [`bootstrap_source`] — the stdlib installs into
+/// the base env, not the user root.
+pub fn bootstrap_source_in(
+    ctx: &EvalContext,
+    name: &str,
+    source: &str,
+    env: &Arc<Env>,
+) -> Result<(), EvalError> {
+    let forms = parse_source(ctx, name, source)?;
+    for sexp in forms {
+        crate::eval::eval_in_env(&sexp, ctx, env)?;
+    }
+    Ok(())
+}
+
+/// [`bootstrap_source_in`] targeting the context's base env — the form
+/// embedders that assemble their own context use for the stdlib.
 pub fn bootstrap_source(ctx: &EvalContext, name: &str, source: &str) -> Result<(), EvalError> {
-    eval_source(ctx, name, source).map(|_| ())
+    bootstrap_source_in(ctx, name, source, &base_env(ctx))
 }
 
 /// A language context: builtins, a granted-roots `require` loader sharing
@@ -234,12 +277,18 @@ pub fn language_context_with_io(
     roots: ModuleRoots,
     io: Arc<dyn IoHost>,
 ) -> Result<EvalContext, EvalError> {
-    let env = Arc::new(Env::new(None));
-    builtins::setup_env(&env);
+    // Natives live in the shared base; the user root (`ctx.env`) is a
+    // child of it, and the compiler env (built by `EvalContext`) is a
+    // sibling — user definitions in the root never shadow what the
+    // compiler resolves (WP-02).
+    let base = Arc::new(Env::new(None));
+    builtins::setup_env(&base);
+    let env = Arc::new(Env::new(Some(base)));
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
     let profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
-        .with_evaluator(crate::bytecode::run_source);
+        .with_evaluator(crate::bytecode::run_source)
+        .with_compiler_env(Arc::clone(&ctx.compiler_env));
     *ctx.loader.borrow_mut() = Some(profile.loader());
     bootstrap(&ctx)?;
     crate::interpreter::register_with_scope(&ctx, profile.meta_scope.clone());

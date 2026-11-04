@@ -154,7 +154,8 @@ fn the_compiled_compiler_compiles_programs() {
     );
 
     // A copied function with trusted spans is not the registered callback.
-    let Value::Function(callback) = ctx.env.get("zi-e-step").unwrap() else {
+    // The frontend step lives in the private compiler env (WP-02).
+    let Value::Function(callback) = ctx.compiler_env.get("zi-e-step").unwrap() else {
         panic!("missing frontend step");
     };
     ctx.env.set(

@@ -729,7 +729,8 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
             })?)?;
         bytecode::install_compiled_compiler(&stage_ctx, &portable)?;
         for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
-            if !matches!(stage_ctx.env.get(name),
+            // The frontend installs into the private compiler env (WP-02).
+            if !matches!(stage_ctx.compiler_env.get(name),
                 Some(Value::Function(function)) if function.compiled.is_some())
             {
                 return Err(EvalError::custom(format!(

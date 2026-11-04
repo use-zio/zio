@@ -237,8 +237,15 @@ impl Drop for Entry<'_> {
 
 /// Register lazy public entries and storage/capability primitives in this context.
 pub fn register(ctx: &EvalContext) {
-    if matches!(&ctx.env.get_owned("zio-meta-eval"), Some(Value::NativeFunction(f)) if f.name() == "zio-meta-eval")
-    {
+    // The mechanism natives live in the shared base env (WP-02); the
+    // idempotence check must consult the same surface registration
+    // targets, or every call would stack a fresh State whose loader
+    // scope is a fresh counter, and `require` inside a meta evaluation
+    // would stop seeing the active meta scope.
+    if matches!(
+        &crate::bootstrap::base_env(ctx).get_owned("zio-meta-eval"),
+        Some(Value::NativeFunction(f)) if f.name() == "zio-meta-eval"
+    ) {
         return;
     }
     register_with_scope(ctx, Rc::new(Cell::new(0)));
@@ -309,12 +316,15 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
                 mechanism(&state, name, args, engine)
             }));
-        ctx.env.set(full_name.clone(), function.clone());
+        // Mechanism natives register in the shared base env (WP-02): the
+        // compiled frontend resolves them through its lexical chain, and
+        // user code still reaches them through the root env's parent.
+        crate::bootstrap::base_env(ctx).set(full_name.clone(), function.clone());
         state.implementation.set(full_name, function);
     }
     for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
         let state = state.clone();
-        ctx.env.set(
+        crate::bootstrap::base_env(ctx).set(
             name.into(),
             Value::NativeFunction(NativeFn::new(name, move |args, engine| {
                 arity(&args, 2)?;
@@ -356,8 +366,7 @@ fn public_entry(
     source: &str,
 ) -> Result<Value, EvalError> {
     register(ctx);
-    let function = ctx
-        .env
+    let function = crate::bootstrap::base_env(ctx)
         .get_owned(entry)
         .ok_or_else(|| EvalError::symbol_not_found(entry))?;
     finish(
@@ -1450,6 +1459,10 @@ delegate_modules!(RootEngine<'_>);
 delegate_modules!(MetaEngine<'_>);
 
 impl EvalEngine for RootEngine<'_> {
+    fn compiler_env(&self) -> Option<Arc<Env>> {
+        self.underlying.compiler_env()
+    }
+
     fn intercept_native(
         &self,
         function: &NativeFn,
@@ -1467,6 +1480,10 @@ impl EvalEngine for RootEngine<'_> {
 }
 
 impl EvalEngine for MetaEngine<'_> {
+    fn compiler_env(&self) -> Option<Arc<Env>> {
+        self.underlying.compiler_env()
+    }
+
     fn intercept_native(
         &self,
         function: &NativeFn,

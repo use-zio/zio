@@ -364,7 +364,7 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
             .filter(|entry| std::ptr::eq(entry.map.as_ptr(), Arc::as_ptr(ctx.source_map())))
         {
             for name in &previous.names {
-                ctx.env.delete_owned(name);
+                ctx.compiler_env.delete_owned(name);
             }
         }
     });
@@ -379,17 +379,20 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
                 _ => None,
             };
             if let Some(name) = declared {
-                ctx.env.delete_owned(name);
+                ctx.compiler_env.delete_owned(name);
                 names.push(name.clone());
             }
         }
     }
     // Execute declarations, installing helpers as well as the entry point.
     // Replacing only zio--compile silently kept Stage 2 on AST helper bodies.
-    run_artifact(ctx, &artifact)?;
+    // The bundle installs into the private compiler env (WP-02): its
+    // closures' lexical chain roots there, so user bindings in the root
+    // env never shadow what the frontend resolves.
+    run_artifact_in(ctx, &artifact, &ctx.compiler_env)?;
     record_compiler_bindings(ctx, names);
     for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
-        match ctx.env.get_owned(name) {
+        match ctx.compiler_env.get_owned(name) {
             Some(Value::Function(function)) if function.compiled.is_some() => {}
             _ => {
                 return Err(EvalError::custom(format!(
@@ -402,6 +405,17 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
 }
 
 pub(crate) fn run_artifact(ctx: &EvalContext, artifact: &ModuleArtifact) -> Result<Value, EvalError> {
+    run_artifact_in(ctx, artifact, &ctx.env)
+}
+
+/// Bind the artifact's entry against an explicit environment: user
+/// modules run against the root env, the compiler bundle against the
+/// private compiler env (WP-02).
+pub(crate) fn run_artifact_in(
+    ctx: &EvalContext,
+    artifact: &ModuleArtifact,
+    env: &Arc<Env>,
+) -> Result<Value, EvalError> {
     let module = Arc::new(artifact.clone());
     let entry = artifact.entry;
     let record = artifact
@@ -414,7 +428,7 @@ pub(crate) fn run_artifact(ctx: &EvalContext, artifact: &ModuleArtifact) -> Resu
         Vector::new(),
         record,
         Vector::new(),
-        &ctx.env,
+        env,
         ctx,
     )
 }

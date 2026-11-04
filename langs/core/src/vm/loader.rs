@@ -17,49 +17,55 @@ use super::*;
 /// from `langs/core/assets/compiler/compiler.zio`. Names are kept under the `compiler/`
 /// namespace to match the source.
 pub fn register(ctx: &EvalContext) {
-    // The install hooks need the context's environment so they can install
-    // macros and rules into it. The context itself is not cloneable (the
-    // RefCells inside it would alias), so we only capture `env: Arc<Env>` —
-    // it is the only thing the helpers actually use, and capturing it lets
-    // the NativeFn closures outlive the `register` frame as `static`.
+    // Mechanism natives live in the shared base env (WP-02): the compiled
+    // frontend resolves them through its lexical chain
+    // (compiler_env → base), so a user definition of the same name in the
+    // root env cannot shadow them. The install hooks still capture the
+    // root `env` — that is where user macros and rules must land so the
+    // frontend's macro expansion (`interpreter/env :lookup 0`) sees them.
+    // The context itself is not cloneable (the RefCells inside it would
+    // alias), so only the `Arc<Env>` handles are captured, letting the
+    // NativeFn closures outlive the `register` frame as `static`.
     let env = ctx.env.clone();
-    env.set(
+    let base = crate::bootstrap::base_env(ctx);
+    let register_into: &std::sync::Arc<crate::env::Env> = &base;
+    register_into.set(
         "compiler/name".into(),
         Value::NativeFunction(NativeFn::new("compiler/name", move |args, _| {
             Ok(Value::String(compiler_name(args)?))
         })),
     );
-    env.set(
+    register_into.set(
         "compiler/position".into(),
         Value::NativeFunction(NativeFn::new("compiler/position", move |args, _| {
             compiler_position(args)
         })),
     );
-    env.set(
+    register_into.set(
         "compiler/form".into(),
         Value::NativeFunction(NativeFn::new("compiler/form", |args, _| {
             compiler_form(compiler_argument(&args)?)
         })),
     );
-    env.set(
+    register_into.set(
         "compiler/datum".into(),
         Value::NativeFunction(NativeFn::new("compiler/datum", |args, _| {
             compiler_datum(compiler_argument(&args)?)
         })),
     );
-    env.set(
+    register_into.set(
         "compiler/order-keys".into(),
         Value::NativeFunction(NativeFn::new("compiler/order-keys", move |args, _| {
             compiler_order_keys(args)
         })),
     );
-    env.set(
+    register_into.set(
         "compiler/float-bits".into(),
         Value::NativeFunction(NativeFn::new("compiler/float-bits", move |args, _| {
             Ok(Value::Integer(compiler_float_bits(args)?))
         })),
     );
-    env.set(
+    register_into.set(
         "compiler/fail".into(),
         Value::NativeFunction(NativeFn::new("compiler/fail", move |args, engine| {
             Err(compiler_fail(args, engine)?)
@@ -69,7 +75,7 @@ pub fn register(ctx: &EvalContext) {
     // `move` takes the binding by value, so a second binding is made
     // before the first is moved into its closure.
     let rules_env = Arc::clone(&env);
-    env.set(
+    register_into.set(
         "compiler/install-rules".into(),
         Value::NativeFunction(NativeFn::new("compiler/install-rules", move |args, _| {
             install_rules(args, Arc::clone(&rules_env))?;
@@ -77,7 +83,7 @@ pub fn register(ctx: &EvalContext) {
         })),
     );
     let macro_env = Arc::clone(&env);
-    env.set(
+    register_into.set(
         "compiler/install-macro".into(),
         Value::NativeFunction(NativeFn::new(
             "compiler/install-macro",
@@ -116,7 +122,7 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
                     names.push(name.clone());
                 }
             }
-            crate::eval::eval_in_context(&form, ctx)?;
+            crate::eval::eval_in_env(&form, ctx, &ctx.compiler_env)?;
         }
     }
     record_compiler_bindings(ctx, names);
@@ -143,7 +149,9 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
     let source_id = ctx
         .source_map()
         .register(name.to_string(), source.to_string());
-    let zi_read = ctx.env.get("zi-read").ok_or_else(|| {
+    // The frontend lives in the private compiler env (WP-02): user
+    // definitions in the root env cannot reach it.
+    let zi_read = ctx.compiler_env.get("zi-read").ok_or_else(|| {
         EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
     })?;
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
@@ -161,7 +169,7 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
     if forms.is_empty() {
         return Ok(Value::Nil);
     }
-    let zio_compile = ctx.env.get("zio--compile").ok_or_else(|| {
+    let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
         EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
     })?;
     let mut last = Value::Nil;
@@ -211,7 +219,7 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
     let source_id = ctx
         .source_map()
         .register(name.to_string(), source.to_string());
-    let zi_read = ctx.env.get("zi-read").ok_or_else(|| {
+    let zi_read = ctx.compiler_env.get("zi-read").ok_or_else(|| {
         EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
     })?;
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
@@ -228,7 +236,7 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
             "zi-read did not return a vector of forms",
         ));
     }
-    let zio_compile = ctx.env.get("zio--compile").ok_or_else(|| {
+    let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
         EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
     })?;
     let compiled = call_value(zio_compile, vector![Value::String(name.into()), forms], ctx)?;
@@ -297,7 +305,7 @@ pub fn self_build(ctx: &EvalContext) -> Result<SelfBuild, EvalError> {
     let source = compiler_source();
     // Stage 0: ensure the interpreted frontend is installed (language
     // contexts already bootstrap it; other callers get it here).
-    if ctx.env.get("zio--compile").is_none() {
+    if ctx.compiler_env.get("zio--compile").is_none() {
         bootstrap_compiler(ctx)?;
     }
     // Stage 1: the interpreted frontend compiles the bundle.

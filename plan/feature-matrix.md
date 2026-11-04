@@ -370,3 +370,24 @@ arbitrary-precision integers.
 | `harness_contract::max_duration_retains_output_and_truncation_event` | Passed standalone and in idle full runs; failed twice only when several `cargo test` pipelines ran concurrently — the 100 ms deadline can fire during per-form compile before the first `println` executes, retaining empty output | Pre-existing timing fragility under machine load, unchanged by this slice; not a WP-01 regression |
 | JSON profile | i64 integers exact both endpoints, stringify round-trip exact, 2^63..2^64 refused; wider numbers follow the declared JSON interchange boundary (f64), documented in `builtins/json.rs` | FFI value surfaces unchanged (no new types), existing zio-js contracts still pass |
 
+
+## Compiler environment isolation acceptance (WP-02) — 2026-11-05
+
+The `COMPILER_RESERVED` refusal table is deleted, replaced by real
+environment isolation: natives, syntax helpers and stdlib live in a shared
+base; the user root (`ctx.env`) and the private compiler env
+(`ctx.compiler_env`) are siblings under it. The frontend bundle installs
+into the compiler env, so user `:refer` / `def` shadowing of `get`, `map`
+and every other frontend-resolved name is allowed — user calls use the
+user binding, later units still compile through the untouched frontend.
+The compiler reads user macros through the engine root env during macro
+expansion (`interpreter/env :lookup 0`).
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test vm_loader_contract` | 12 passed, including four new isolation contracts: `:refer [get]` shadowing accepted with user-binding resolution and correct later compilation; top-level `(def get …)` keeps subsequent units compiling; `zc-*` helpers unresolvable from user code while present in `compiler_env`; user macro expansion still finds user macros under shadowing | REPL/script/require path (run_source per-form semantics) |
+| `cargo test -p zio-core --test toolchain_contract` / `--test self_hosting` | 29 / 4 passed — VM semantics and self-hosting unchanged | — |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal; installed frontend verified compiled in `compiler_env`; known answer `sum=10 closure=15` | Fixed point holds under the new env layout |
+| `cargo test --workspace --all-features` | All 26 suites passed, 416 executed tests, 0 failed | Idle machine |
+| Loader inheritance fix found while verifying | Per-module child contexts previously re-derived an empty compiler env; `LoadProfile` now carries the installing context's `compiler_env` (`with_shared_modules_and_compiler`), and `register`'s idempotence guard consults the base env — otherwise a `require` inside a meta evaluation silently fell back to the VM path (caught by `native_callbacks_and_module_initializers_keep_the_meta_engine`) | Meta module loads stay on the meta engine |
+

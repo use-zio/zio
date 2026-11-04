@@ -494,7 +494,9 @@ fn run_candidate(
     // (defn, reduce, get-in, …); it does not define slurp / load /
     // spit / recv! / etc., which live in `builtins::io` and
     // `builtins::concurrency`.
-    if let Err(error) = bootstrap::bootstrap_source(&ctx, "core.zio", zio_core::stdlib_source()) {
+    if let Err(error) =
+        bootstrap::bootstrap_source_in(&ctx, "core.zio", zio_core::stdlib_source(), &zio_core::bootstrap::base_env(&ctx))
+    {
         cancelled.store(true, Ordering::Relaxed);
         return finish(
             Outcome::Failed {
