@@ -391,3 +391,22 @@ expansion (`interpreter/env :lookup 0`).
 | `cargo test --workspace --all-features` | All 26 suites passed, 416 executed tests, 0 failed | Idle machine |
 | Loader inheritance fix found while verifying | Per-module child contexts previously re-derived an empty compiler env; `LoadProfile` now carries the installing context's `compiler_env` (`with_shared_modules_and_compiler`), and `register`'s idempotence guard consults the base env — otherwise a `require` inside a meta evaluation silently fell back to the VM path (caught by `native_callbacks_and_module_initializers_keep_the_meta_engine`) | Meta module loads stay on the meta engine |
 
+
+## Per-form compile cost measurement and span-decode fix (WP-04) — 2026-11-05
+
+The planned "pre-compiled frontend artifact + lazy upgrade" direction was
+**refuted by its own measurement** and reverted; the measured finding is the
+deliverable, together with the one change that did pay.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| Phase split of one small form (release, arm64, compiled frontend installed) | `zi-read` ≈ 0.45 ms, `zio--compile` ≈ 1.5 ms, `execute_module` ≈ 7 µs — per-form cost lives in the compiler's own VM execution and the reader; the interpreted-vs-compiled frontend differs by only ~0.2 ms per form | Temporary probe, numbers recorded here and in the baseline |
+| 40-form unit, interpreted path vs lazy-upgrade path | 94 ms vs 145 ms (3 samples each): the ~68 ms install never pays back at realistic form counts — the upgrade was reverted | Debug numbers were 25.7 s self-compile / 10.9 s install; release 4.6 s / 68 ms |
+| Span decode via the Rust reader instead of a second Zio-reader pass | Bundle artifact install 1.64 s → 31 ms (53×); every per-form `execute_module` bind stops re-reading the source through the Zio reader | `self_hosting.rs` pins Rust-reader spans equal to VM-path spans; `self-build --verify` still passes with byte-equal stages |
+| `cargo test --workspace --all-features` | All suites passed, 0 failed | Idle machine |
+
+Remaining boundaries: the compile/execute spend accounting is still not
+separated (fuel stays armed across the compile window); the reader's
+per-character record model and the compiler's per-form fixed cost are the
+next measured levers, each needing its own slice.
+

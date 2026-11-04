@@ -268,6 +268,12 @@ impl Observation {
         self.fuel.store(0, Ordering::Relaxed);
     }
 
+    /// The armed fuel ceiling, `0` when unbounded. Hosts suspending the
+    /// budget for trusted machinery save this first.
+    pub fn fuel_ceiling(&self) -> u64 {
+        self.fuel_ceiling.load(Ordering::Relaxed)
+    }
+
     /// Impose a wall-clock deadline, counted from now. The fuel
     /// checkpoint refuses work once it expires, so a runaway program is
     /// stopped even when fuel is unbounded. Crate-private: `Session`

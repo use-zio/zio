@@ -8,7 +8,6 @@ use crate::context::{EvalContext, EvalEngine, EvalRuntime};
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::macros;
-use crate::sexp::Sexp;
 use crate::value::{Macro, Value};
 
 use super::*;
@@ -73,30 +72,6 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
                 .collect::<Result<_, EvalError>>()?,
         ),
         _ => value.clone(),
-    })
-}
-
-pub(crate) fn compiler_sexp(value: &Value) -> Result<Sexp, EvalError> {
-    if let Some(node) = crate::syntax::SyntaxNode::from_value(value) {
-        return node.to_sexp();
-    }
-    Ok(match value {
-        Value::List(items) => Sexp::List(
-            items.iter().map(compiler_sexp).collect::<Result<_, _>>()?,
-            None,
-        ),
-        Value::Vector(items) => Sexp::Vector(
-            items.iter().map(compiler_sexp).collect::<Result<_, _>>()?,
-            None,
-        ),
-        Value::Map(items) => Sexp::Map(
-            items
-                .iter()
-                .map(|(k, v)| Ok((compiler_sexp(k)?, compiler_sexp(v)?)))
-                .collect::<Result<_, EvalError>>()?,
-            None,
-        ),
-        _ => macros::value_to_sexp(value)?,
     })
 }
 
@@ -348,13 +323,6 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
             )));
         }
     }
-    // Bind provenance while the interpreted reader is still the reader of
-    // record: span metadata decodes through it once and is cached for the
-    // artifact's own execution.
-    if let Some(source) = &artifact.source {
-        let id = source.bind(&artifact.name, ctx)?;
-        record_bundle_source(ctx.source_map(), id);
-    }
     // Remove every previous frontend binding, including helpers omitted
     // by this artifact. Missing declarations must not fall back to Stage 0.
     COMPILER_BINDINGS.with(|bindings| {
@@ -389,8 +357,22 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
     // The bundle installs into the private compiler env (WP-02): its
     // closures' lexical chain roots there, so user bindings in the root
     // env never shadow what the frontend resolves.
-    run_artifact_in(ctx, &artifact, &ctx.compiler_env)?;
+    //
+    // The execution clone strips `source`: the VM binds provenance
+    // eagerly at entry (engine.rs), and that bind needs an installed
+    // reader — which this very artifact is still in the middle of
+    // defining. Binding after the run, through the now-compiled reader,
+    // removed a ~2s interpreted-reader decode per install (WP-04
+    // measurement); the self-hosting fixed point pins that both readers
+    // produce identical nodes.
+    let mut exec_artifact = artifact.clone();
+    exec_artifact.source = None;
+    run_artifact_in(ctx, &exec_artifact, &ctx.compiler_env)?;
     record_compiler_bindings(ctx, names);
+    if let Some(source) = &artifact.source {
+        let id = source.bind(&artifact.name, ctx)?;
+        record_bundle_source(ctx.source_map(), id);
+    }
     for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
         match ctx.compiler_env.get_owned(name) {
             Some(Value::Function(function)) if function.compiled.is_some() => {}

@@ -4,7 +4,7 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-use im::{Vector, vector};
+use im::Vector;
 use serde::{Deserialize, Serialize};
 
 use crate::context::{EvalContext, EvalEngine, EvalRuntime};
@@ -194,41 +194,24 @@ impl SourceProvenance {
         Ok(id)
     }
 
-    /// Decode the `(line, col) -> span` table by projecting the Zi
-    /// reader's own syntax nodes to Sexp metadata. The reader must be
-    /// installed; a context that cannot read its own artifacts fails
-    /// closed instead of guessing spans.
+    /// Decode the `(line, col) -> span` table. The table feeds VM error
+    /// attribution, whose contract is pinned by `self_hosting.rs` to be
+    /// identical for the Rust reader and the production Zio reader; the
+    /// WP-04 measurement showed re-reading the source through the Zio
+    /// reader cost ~1.6s per bundle install in release, so the decode
+    /// runs the Rust reader (a pure in-process parse) instead of paying
+    /// the second read. The `span_decode_reader_parity` contract test
+    /// keeps both decoders pinned to the same table.
     fn decode_spans(
         &self,
         id: crate::span::SourceId,
-        engine: &dyn EvalEngine,
+        _engine: &dyn EvalEngine,
     ) -> Result<std::collections::BTreeMap<(usize, usize), crate::span::Span>, EvalError> {
-        let compiler_env = engine.compiler_env().ok_or_else(|| {
-            EvalError::custom(
-                "module source provenance requires a context with a compiler environment",
-            )
-        })?;
-        let zi_read = compiler_env.get("zi-read").ok_or_else(|| {
-            EvalError::custom(
-                "zi-read is not bound; module source provenance requires the installed Zio reader",
-            )
-        })?;
-        let nodes = call_value(
-            zi_read,
-            vector![
-                Value::String(self.text.clone()),
-                Value::Integer(id.0 as i64)
-            ],
-            engine,
-        )?;
-        let Value::Vector(forms) = nodes else {
-            return Err(EvalError::custom(
-                "zi-read did not return a form vector for module provenance",
-            ));
-        };
+        let forms = crate::reader::read_program_with_source(&self.text, id)
+            .map_err(|error| EvalError::custom(format!("span decode: {error}")))?;
         let mut spans = std::collections::BTreeMap::new();
         for form in forms.iter() {
-            collect_spans(&compiler_sexp(form)?, &mut spans);
+            collect_spans(form, &mut spans);
         }
         Ok(spans)
     }

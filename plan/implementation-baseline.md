@@ -9,7 +9,7 @@
 - `langs/core/tests/vm_loader_contract.rs`、`toolchain_contract.rs`、`self_hosting.rs` 已有相关合同来源；“存在”不表示本轮跑过。旧矩阵中“三执行面一致”的描述属于其原始验收历史。
 - 已有逐指令 fuel 与 VM 深度预算修复的历史记录；不能外推为编译、内存、阻塞 native 调用全部可抢占。
 - **编译环境隔离已落地（WP-02，2026-11-05）**：环境分三层——共享 base（natives、syntax、stdlib、compiler/* 与 interpreter/* 机制原语）之下，用户根 `ctx.env` 与私有 `ctx.compiler_env` 为兄弟。前端束安装进 compiler_env，其闭包词法链 `compiler_env → base` 先于用户绑定解析机制名；用户宏经 `interpreter/env :lookup 0`（engine 根 env）进入编译器。`COMPILER_RESERVED` 保留名表与 `:refer` 拒绝已删除：用户 `:refer`/`def` 遮蔽 `get`/`map` 等名字全面放行，用户调用走用户绑定，后续编译不受影响（`vm_loader_contract` 四项隔离合同 + self-build --verify 固定点）。模块装载的子 context 继承装载方 compiler_env（`with_shared_modules_and_compiler`）；`register` 的幂等守卫改为查询 base，否则 meta 求值中的 require 会因新 State 的 fresh loader scope 退回 VM 分支。
-- **增量编译与启动性能仍待测量和优化**：逐 form 编译的成本不能用旧 AST 数字解释，也不能凭“VM”二字宣称更快。先完成 WP-03 再以 WP-04 优化。
+- **逐 form 编译成本已测量（WP-04，2026-11-05，release/arm64）**：单个小 form 的相位分解为 zi-read ≈ 0.45ms、`zio--compile` ≈ 1.5ms、execute ≈ 7µs——成本在**编译器自身的 VM 执行**与 reader，前端解释/编译只差 ~0.2ms。据此**否证**了"预编译前端工件 + 惰性升级"方向：实测 40-form 单元解释路径 94ms、升级路径 145ms（install 68ms 无从收回），已撤销该实现。已落地的实测改进：artifact 的 span 解码改走 Rust reader（self-hosting 合同钉住两种 reader 的 span 相等），bundle install 从 1.64s 降到 31ms，且每 form execute 的 bind 不再经 Zio reader 二次读源。**下一批杠杆**（均需各自测量）：reader 的 `interpreter/chars` 逐字符记录模型、`zio--compile` 每 form 的固定开销、compile/execute spend 分账（仍未做）。
 
 ## 2. 数值：字面量拒绝已落地，精确数值塔仍是目标
 
