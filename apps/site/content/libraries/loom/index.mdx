@@ -40,7 +40,7 @@ Loom 提供几块可以独立理解的能力：`agent` 根据执行反馈继续�
 
 `agent-run` 通过 `harness-complete` 获取源码，再通过 `harness-execute-zio` 执行。执行状态为 `completed` 时返回候选结果，否则带反馈继续，到轮数上限停止。**候选成功执行不等于已获准发布，也不是正确性证明。** 宿主应独立计量调用，并限制运行时间、进程和可达能力，不能只信任 Zio 循环里的计数。
 
-Loom 的模型／工具／会话／预算适配，与语言核心的执行 harness 是不同层：后者只有部分 eval／输出／fuel／deadline 能力，取消仅在运行边界检查，原生隔离与完整编译／镜像预算尚未完成。源码中的 `zio-mcp` 又是独立的 JSON-RPC 适配，不是标准 MCP（缺生命周期与 tools 包装）。三者的能力边界见[特性矩阵](/docs/feature-matrix/)。
+Loom 的模型／工具／会话／预算适配，与语言核心的执行 harness 是不同层：后者只有部分 eval／输出／fuel／deadline 能力，取消仅在运行边界检查，原生隔离与完整编译／镜像预算尚未完成。源码中的 `zio-mcp` 又是独立的 JSON-RPC 适配，不是标准 MCP（缺生命周期与 tools 包装）。三者的能力边界见[特性矩阵](/plan/feature-matrix/)。
 
 ## 加载与运行条件
 

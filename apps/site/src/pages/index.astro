@@ -16,7 +16,7 @@ const scenes = [
 const features = [
   { name: '表达式组成程序', href: '/syntax/', body: '统一的 S 表达式描述计算：调用、条件与绑定自然组合。' },
   { name: '函数与数据', href: '/syntax/', body: '函数可传递可返回；列表、向量、映射与集合组织数据流。' },
-  { name: '代码即数据', href: '/book/10-宏系统与代码生成/', body: '引用保留结构，宏在求值前变换表达式。' },
+  { name: '代码即数据', href: '/book/language-reference/#宏macroexpand-与-eval', body: '引用保留结构，宏在求值前变换表达式。' },
   { name: '对象与多分派', href: '/docs/zos-spec/', body: '类描述对象，通用函数按参数类型选择方法。' },
   { name: '原生与浏览器', href: '/playground/', body: '命令行跑脚本，浏览器里在线运行；宿主能力各有边界。' },
 ];
@@ -88,7 +88,7 @@ const steps = [
 
   <section class="section section-tight">
     <div class="container">
-      <p class="section-link">0.2.2 alpha 预览已发布：<a href="https://github.com/use-zio/zio/releases/tag/v0.2.2" target="_blank" rel="noopener">GitHub Release</a> · <code>npm install -g @lszio/zio@alpha</code>（Linux x86_64／aarch64；stable latest 不变）。库与工具链多为实验能力，边界以<a href={`${base}/docs/feature-matrix/`}>特性矩阵</a>为准。</p>
+      <p class="section-link">语言定义见<a href={`${base}/docs/language-map/`}>设计地图</a>，程序写法见<a href={`${base}/book/`}>语法手册</a>，实际发行与支持范围见<a href={`${base}/plan/release/`}>发行说明</a>。设计目标与实现进度分开阅读。</p>
     </div>
   </section>
   <script>

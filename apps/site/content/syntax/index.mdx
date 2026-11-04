@@ -8,7 +8,7 @@ order: 1
 
 按“表达式与数据 → 定义与函数 → 条件与顺序求值”的顺序，把代码逐段复制到 [Playground](/playground/)。每次只改一个值或一个表达式，比较输出。初次接触 Lisp 可以先读[语言介绍](/intro/)；找函数用法请看[库介绍](/libraries/)与[库参考](/reference/)。
 
-本页是入门摘要；当前作用域、求值次序和宿主边界以[语言参考](/docs/language-reference/)为准。代码注释表示预期结果，不表示每段示例本轮都已实跑。
+本页是入门摘要；作用域、求值次序和宿主边界见[语法详解](/book/language-reference/)。语言目标看[设计地图](/docs/language-map/)，实现范围与验收看[实施基线](/plan/implementation-baseline/)。
 
 ## 表达式与数据
 
@@ -59,16 +59,13 @@ nil
 
 ## 宏、对象与同步队列
 
-当前有 `syntax-rules` 卫生子集和 ZOS 类／通用函数／多分派子集，不宣称完整卫生性或 MOP。`future-call` 立即同步求值并包装结果；`chan` 是同步消息队列，空队列接收或满的有界队列发送可能阻塞当前线程，不能据此推断已有并发调度或取消能力。AST、显式 VM 与 Zio 元循环第三执行面通过行为合同核对；元循环显式入口是 `(zio-meta-eval source name)`，默认执行器不变。L02 首轮便携编译器自举已验收，Stage 1/2/3 制品字节相同；Rust 引导/VM 保留，不代表镜像或完整发行。
+宏、对象、错误恢复和任务各有独立的语义边界。先用[语法速查](/book/syntax-reference/)中的独立例子学习，再读[ZOS 设计](/docs/zos-spec/)与[交互设计](/docs/ai-language-interaction/)理解目标；具体运行配置的支持范围只在[实施计划](/plan/)维护，不从名称推断并发调度或完整 MOP。
 
 ## 下一步读什么
 
-- **查当前语义**：[语言参考](/docs/language-reference/)是当前程序写法与 AST／VM、宿主边界的权威入口；历史教程的冲突写法应按此核对。
+- **查语法**：[语法详解](/book/language-reference/)说明绑定、函数、控制、模块和错误恢复。
+- **做独立练习**：[语法速查](/book/syntax-reference/)提供可独立运行的例子；[库介绍](/libraries/)帮助选择模块。
+- **理解设计**：[语言地图](/docs/language-map/)、[ZOS](/docs/zos-spec/)和[设计阐述](/blog/)解释机制及取舍。
+- **参与实现**：[工作包](/plan/work-packages/)给出前置和验收，[贡献指南](/contribute/)提供构建入口。
 
-- **继续写程序**：[语言入门手册](/book/03-Lisp语言入门/)补充练习，[库介绍](/libraries/)帮助选择要使用的模块。
-- **理解求值**：[特殊形式详解](/book/08-特殊形式详解/)解释控制结构与求值规则。
-- **学习代码生成**：[宏与代码生成](/book/10-宏系统与代码生成/)展开宏的使用方式。
-- **学习对象模型**：[ZOS 规范](/docs/zos-spec/)描述类与通用函数，也包含尚未完整实现的设计目标。
-- **核对能力边界**：[当前能力说明](/docs/feature-matrix/)区分现有能力与目标；[贡献指南](/contribute/)提供实现手册与设计档案入口。
-
-完整[学习路线](/docs/)可随时返回；也可以直接打开 [Playground](/playground/)继续实验。
+返回[语法手册目录](/book/)，或打开 [Playground](/playground/)继续实验。

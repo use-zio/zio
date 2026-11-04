@@ -960,6 +960,7 @@ footer {
   color: var(--accent-primary);
   padding: 1px 6px;
   border-radius: var(--zt-radius-sm);
+  overflow-wrap: anywhere;
 }
 .prose a { color: var(--accent-primary); }
 
@@ -1010,6 +1011,7 @@ footer {
   border-radius: var(--zt-radius-md);
   padding: 14px 16px;
   font-family: var(--font-mono);
+  overflow-x: auto;
 }
 .astro-code span { color: var(--shiki-light) !important; }
 html[data-theme="dark"] .astro-code span { color: var(--shiki-dark) !important; }
@@ -1183,7 +1185,7 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 
 /* 上下篇 */
 .doc-pager {
-  display: flex; justify-content: space-between; gap: 16px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px;
   margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border-default);
 }
 .doc-pager a {

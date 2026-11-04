@@ -1,6 +1,6 @@
 # 读懂 Zio 的执行过程：编译器、VM、GC 各自解决什么问题
 
-日期：2026-10-15。面向没有编译原理背景的读者。文中的小程序和指令用于解释概念，本轮没有重新运行；Zio 当前能力以[语言参考](../docs/language-reference.md)和[特性矩阵](../docs/feature-matrix.md)为准。建议的 GC、暂停与 restart 仍是设计，不是已实现功能。
+日期：2026-10-15。面向没有编译原理背景的读者。文中的小程序和指令用于解释概念，本轮没有重新运行；Zio 当前能力以[语言参考](../book/language-reference.md)和[特性矩阵](../plan/feature-matrix.md)为准。建议的 GC、暂停与 restart 仍是设计，不是已实现功能。
 
 写语言时最容易混在一起的三个问题是：代码怎样变成能执行的动作、执行到哪里以及值什么时候可以释放。它们分别引出编译器、虚拟机和垃圾回收。它们互相协作，但其中一个完成，不会自动替另外两个解决问题。
 
@@ -119,4 +119,4 @@ GC 也不能代替文件和 socket 的及时关闭。资源释放需要明确的
 
 ## 9. 接下来读什么
 
-先看[语言设计决策](../docs/language-design-decisions.md)中的 D10/D11/D12，理解哪些是已存在机制、哪些是待决策方案；再看[生态路线图](../docs/ecosystem-roadmap.md)里的运行时门槛。要理解为什么 AI 的错误恢复不宜只靠重新生成代码，接着读[condition/restart、help、harness 与 MCP](06-restarts-help-harness-mcp.md)。
+先看[语言设计决策](../plan/history/language-design-decisions.md)中的 D10/D11/D12，理解哪些是已存在机制、哪些是待决策方案；再看[生态路线图](../plan/history/ecosystem-roadmap.md)里的运行时门槛。要理解为什么 AI 的错误恢复不宜只靠重新生成代码，接着读[condition/restart、help、harness 与 MCP](06-restarts-help-harness-mcp.md)。

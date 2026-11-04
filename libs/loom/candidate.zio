@@ -31,7 +31,7 @@
 ;; The Rust mirror of the extraction lives beside its consumer
 ;; (grove-app's agent host); the two case tables are kept identical —
 ;; that 对拍, not either implementation alone, is the contract's
-;; evidence. Design: docs/superpowers/specs/2026-10-31-loom-agent-framework.md.
+;; evidence. Design: plan/history/specs/2026-10-31-loom-agent-framework.md.
 ;;
 ;; Modules in this library stay self-contained: the two small helpers
 ;; below mirror libs/loom/session.zio rather than requiring it.

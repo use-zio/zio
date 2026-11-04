@@ -1,1213 +1,777 @@
-# Zio 架构决策记录（ADRs）
+# Zio 语言架构决策
 
-> 2026-10-07：以下 ADR 保留历史决策与证据；其中独立 Rust 库/旧目录目标由[当前架构](zio-architecture.md)及[批准目录计划](superpowers/plans/2026-10-07-language-first-layout.md)取代。库目标为 Zio；Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库。历史验收数字不代表本轮重新实跑。
+Zio 是语言完备、执行高效、机制可扩展的通用 Lisp。本文决定语言与工具链采用什么架构，不记录工程完成度。动态类型、词法作用域与闭包是语言基础，不因架构整理而重新成为未决选项。
 
-> 轻量级架构决策日志。每个 ADR 记录一个关键决策的背景、决策、理由、代价、备选方案。
->
-> ADR 的“已采纳”只表示设计决策成立，不表示其所有下游能力都已实现。
-> 当前实现状态以[特性矩阵](feature-matrix.md)为准。
+**决策状态**只有“已采纳”“提案”“已合并”“已替代／撤回”。“已采纳”表示方向成立，不是能力交付声明；提案不得被当成新的语法或兼容性承诺。每次改变决定，必须说明替代关系与语言影响，不能用工程现状倒推规范。
 
----
+七项目标共同约束本记录：模块化运行时；语言内探索与受控修改；ZOS／MOP；大部分模块以 Zio 实现并自举；现代包管理；JS／Rust／Zig 双向高层 FFI；跨平台。可扩展数值塔也是通用语言的目标，不由某个机器整数布局定义。
 
-## ADR-001: Sexp 与 Value 分离
+设计正文见[语言地图](language-map.md)、[架构](zio-architecture.md)、[执行管线](eval-pipeline.md)、[ZOS](zos-spec.md)与[语言交互](ai-language-interaction.md)。本文保留 ADR-001～024 的来源编号，合并条目不再重复建立规范。实现基线、顺序与验收进入 [plan](../plan/README.md)；旧编号逐项去向见[迁移记录](../plan/adr-migration.md)，重写前全文保存在[历史 ADR](../plan/history/design/adrs.md)。
 
-**状态**: ✅ 已实现（v0.1 → v0.2）
+<a id="adr-001"></a>
+
+## ADR-001：区分代码数据、语法与运行时值
+
+**状态：已采纳。**
 
 ### 背景
 
-Lisp 的同像性（homoiconicity）要求代码本身就是数据结构。宏接受代码（Sexp），变换代码（Sexp），返回代码（Sexp）。同时，eval 将代码求值为运行时的值。两个域需要的类型不同。
+同像性允许程序被当作数据读取、生成和转换，但未求值符号、带来源的表达式与求值后的对象承担不同职责。把它们混成一个求值域会让引用、展开与执行边界含混。
 
-### 决策
+### 决定
 
-```rust
-// 代码域（语法树）
-pub enum Sexp {
-    Nil, Boolean(bool), Integer(i64), Float(f64),
-    String(String), Symbol(String), Keyword(String),
-    List(Vector<Sexp>), Vector(Vector<Sexp>), Map(HashMap<Sexp, Sexp>),
-}
-
-// 运行时域（值）
-pub enum Value {
-    Nil, Boolean(bool), Integer(i64), Float(f64),
-    String(String), Symbol(String), Keyword(String),
-    List(Vector<Value>), Vector(Vector<Value>), Map(HashMap<Value, Value>),
-    Function(Arc<Function>), NativeFunction(NativeFn), Macro(Macro),
-    // ZOS Phase 1:
-    Object(Box<dyn ZosObject>),
-}
-```
-
-Sexp 和 Value 之间通过 `From<Sexp> for Value` / `value_to_sexp` 转换。
+区分 datum／S 表达式、带来源的语法表示与运行时值。Reader、展开器与编译器通过明确表示边界协作；引用把代码数据带入值域，不隐式执行它。可执行语法转换必须保留所需的来源与绑定信息。
 
 ### 理由
 
-- 宏需要操作未求值的代码（符号需要保持为符号，而不是去环境查找）
-- `quote` 需要将 Sexp 域直接映射到 Value 域
-- Rust 的类型系统保证在两个域之间不会混淆
+宏需要处理尚未求值的程序；编译器需要阶段与来源信息；普通值操作不应触发代码执行。同像性是可表达与可转换，不是所有阶段共用同一个物理类型。
 
 ### 代价
 
-- 两个类似的枚举
-- 宏展开后需要 `value_to_sexp` 转换（O(n) 克隆）
-- 偶尔需要手动 `into_value()` / `value_to_sexp()`
+转换、共享与序列化需要明确合同，不能依靠某个宿主枚举恰好长得相似。
 
-### 备选方案
+### 约束
 
-- **单一类型**：一个枚举包含所有可能性。代价：`quote` 需要特殊的「暂停求值」标记，宏实现变得更复杂
-- **使用 Rust trait 统一接口**：尝试用 trait 抽象。代价：向下转型的开销，失去 match 穷举检查
+不规定 Rust 枚举、转换函数名或复制策略。语法表示的具体扩展须遵循 ADR-010，不借本决定批准新宏语法。
 
----
+### 替代关系
 
-## ADR-002: EvalContext + EvalEngine trait
+保留旧 ADR-001 的域分离决定；其 Rust 类型布局与转换成本说明仅作历史来源。与 ADR-004、010、021 配合。
 
-**状态**: ✅ 已实现（v0.2 重构）
+<a id="adr-002"></a>
+
+## ADR-002：运行时实例拥有状态，能力按最小边界注入
+
+**状态：已采纳；合并 ADR-005。**
 
 ### 背景
 
-Zio 早期有 4 个 `thread_local!` 全局变量（MODULES、LOADING_STACK、REQUIRE_LOADER、隐式 GLOBAL_ENV）。这导致测试不可隔离、无法嵌入多个解释器实例、无法 mock。
+隐式进程全局状态会把不同会话的环境、模块和授权混在一起；一个包含所有操作的接口又会向嵌入方暴露不必要的能力。
 
-### 决策
+### 决定
 
-所有可变状态聚合到 `EvalContext` struct：
-
-```rust
-pub struct EvalContext {
-    pub env: Arc<Env>,
-    pub modules: RefCell<ModuleTable>,
-    pub loader: RefCell<Option<Box<ModuleLoader>>>,
-}
-```
-
-通过 `&dyn EvalEngine` trait 注入到特殊形式和 builtin 函数；当前
-`EvalEngine` 组合已拆出的 `EvalRuntime` 与 `ModuleRegistry`。
+每个运行时实例显式拥有其求值环境、模块状态与运行资源。执行、模块加载、I/O、对象协议和观察能力按职责提供，宿主只注入获准能力；完整执行环境由这些边界组合，不由隐式全局变量提供。
 
 ### 理由
 
-- 可测试性：mock engine 用于特殊形式测试
-- 可嵌入性：多个独立 EvalContext 实例
-- 安全性：0 thread_local 全局变量
-- 打破循环依赖：trait 放在独立模块，不依赖 special/macros
+独立实例是嵌入、隔离、可重现执行与多会话的共同基础。最小能力面使不加载模块或不访问外部世界的消费者不必获得相应权限。
 
 ### 代价
 
-- 每个 NativeFn 签名多一个 `engine: &dyn EvalEngine` 参数
-- `RefCell` 运行时借用检查（单线程下可忽略）
-- `!Send` 约束——多线程时需要改为 Mutex
+宿主必须负责实例生命周期与装配；跨边界操作需要显式上下文。
 
-### 备选方案
+### 约束
 
-- **Actor 模型**：将 EvalContext 封装在 actor 中，通过消息传递访问。代价：不适合同步 eval 调用
-- **Generator/Coroutine**：用生成器管理状态。代价：Rust 生态不成熟
+不把 `RefCell`、`Arc`、某组 Rust trait 或同步锁作为语言规范。状态显式归属不等于线程安全，线程间传递另受 ADR-014 约束。
 
----
+### 替代关系
 
-## ADR-003: Core 值的结构共享（im crate）
+吸收旧 ADR-002 的显式状态与旧 ADR-005 的能力拆分；历史接口签名由本边界决定取代。权威执行路径由 ADR-021 定义。
 
-**状态**: ✅ 已实现
+<a id="adr-003"></a>
 
-此 ADR 只覆盖 core 中 `im` 类型的结构共享。`libs/std/persistent.zio`
-的 library API 状态（Experimental，部分函数待核心 map 迭代支持）以
-[特性矩阵](feature-matrix.md)为准。
+## ADR-003：默认不可变集合，允许结构共享
+
+**状态：已采纳。**
 
 ### 背景
 
-Lisp 的默认数据结构应该是不可变的。函数式更新需要结构共享来避免 O(n) 克隆。
+函数式更新应保留旧值的含义，同时不迫使每次更新复制完整集合。
 
-### 决策
+### 决定
 
-使用 `im::Vector`（RRB 树）、`im::HashMap`（HAMT）作为 List、Vector、Map 的默认实现。
+通用集合以不可变值语义为默认，运行时可以使用持久化数据结构与结构共享。显式可变对象与缓冲区必须与不可变集合的合同区分。
 
 ### 理由
 
-- 结构共享使 cons/car/cdr 操作 O(log n)，对大多数集合可接受
-- 不可变性防止 eval 中的意外副作用
-- `im` crate 稳定、纯 Rust、无 unsafe
+不可变值便于组合、缓存、宏转换和跨版本引用；结构共享是实现该语义的一种有效机制。
 
 ### 代价
 
-- 比 `Vec` / `HashMap` 慢 2-5x（对小集合不明显）
-- `im::HashMap` 的迭代顺序不确定
-- `im::Vector` 索引访问 O(log n)，不是 O(1)
+持久化结构需要在访问、分配与局部性之间权衡；不能对所有集合统一承诺常数时间或最优布局。
 
-### 备选方案
+### 约束
 
-- **Rust std Vec/HashMap**：可变、O(1) 索引。代价：失去不可变性保证
-- **sled / btree**：更持久的存储。代价：不适合内存操作
-- **自制持久化数据结构**：不必要——im crate 已充分成熟
+共享不改变相等性与用户可观察的旧值；不固定 `im`、HAMT、RRB 或宿主容器，也不要求专用数值数组服从同一种物理表示。
 
----
+### 替代关系
 
-## ADR-004: Span 嵌入 Sexp
+保留旧 ADR-003 的语义与共享方向，撤去特定 crate 的永久地位。堆与追踪规则服从 ADR-022。
 
-**状态**: ✅ 已实现 — Sexp 各变体携带 `Option<Span>`，Reader 填充位置，
-`SourceMap` 在 CLI 中注册多文件源；错误消息含行列号。
+<a id="adr-004"></a>
+
+## ADR-004：来源信息贯穿语言工具链
+
+**状态：已采纳。**
 
 ### 背景
 
-Zio 当前只在顶层表达式中有源位置信息。错误消息形式：`"error: symbol not found: foo"` 没有文件/行/列。Reader 在 tokenize 时已有 Token 的位置信息，但未传播到 Sexp 树。
+只知道某个符号出错而不知道原始位置，无法支持有效诊断、宏调试、Trace 或程序修改。
 
-### 决策
+### 决定
 
-将 `span: Option<Span>` 嵌入每个 Sexp 变体：
-
-```rust
-pub struct Span {
-    pub start: BytePos,
-    pub end: BytePos,
-    pub line: usize,
-    pub col: usize,
-    pub source: SourceId,
-}
-
-pub enum Sexp {
-    Nil { span: Option<Span> },
-    Boolean(bool) { span: Option<Span> },
-    // ... 每个变体携带 span
-}
-```
-
-或者（代码更少的方式）将 Sexp 包装：
-
-```rust
-pub struct Spanned<T> {
-    pub span: Option<Span>,
-    pub inner: T,
-}
-
-pub type Sexp = Spanned<SexpKind>;
-
-pub enum SexpKind {
-    Nil,
-    Boolean(bool),
-    // ...
-}
-```
-
-Reader 在 parse 时填充 Span。Error 显示时格式化。
+Reader 建立来源标识与范围；展开、分析、编译与执行维护到原始来源的可追溯关系。生成代码应能区分调用来源与展开来源，诊断和观察通过同一来源模型关联程序版本。
 
 ### 理由
 
-- 没有源位置的错误消息对用户不可用
-- Reader 的 tokenizer 已经有位置信息——丢弃它是浪费信息
-- 错误消息从 `"error: symbol not found: foo"` 变为带行号的可用消息
+来源是语言可探索性的一部分，不只是错误消息的装饰；它连接人类阅读、编译产物和机器修改。
 
 ### 代价
 
-- 每个 Sexp 节点 +16-32 bytes（取决于 Span 内联还是 Option 包装）
-- Reader 需要传递位置信息（已有）
-- 所有 eval 错误需要携带 Span（已有错误类型）
+转换与制品需要维护来源映射，工具必须处理没有可用源码的对象。
 
-### 备选方案
+### 约束
 
-- **SpannedSexp 包装类型**（当前方式）：特殊形式的错误处理需要额外的 `if let` 解包
-- **单独的 SourceMap**：错误时从表查找。代价：查表开销
+来源未知时明确报告未知，不编造位置。来源元数据不参与普通值的结构相等判断；不强制每个运行时值内联一份 Span。
 
----
+### 替代关系
 
-## ADR-005: EvalEngine 拆分为子 trait
+提升旧 ADR-004 的位置传播决定，取代其“必须嵌入每个枚举变体”的表示约束；关联 ADR-001、025。
 
-**状态**: ✅ 已实现（当前 AST evaluator）
+<a id="adr-005"></a>
+
+## ADR-005：能力接口拆分（已合并）
+
+**状态：已合并至 ADR-002。** 旧决定的背景、理由与有效约束统一由 [ADR-002](#adr-002)表达。接口拆分是显式实例与最小授权边界的组成部分，不再作为某组 AST evaluator trait 的独立长期决定。旧文保留在历史档案。
+
+<a id="adr-006"></a>
+
+## ADR-006：ZOS 是开放的语言对象协议
+
+**状态：已采纳。**
 
 ### 背景
 
-早期 `EvalEngine` 把求值（`eval_expr`、`env`）和模块操作
-（`register_module`、`find_module` 等）放在同一个 trait 中。对于不加载模块的
-嵌入边界，这会暴露不需要的能力。
+类、实例、泛型函数、方法和元对象需要统一交互，而可扩展 MOP 不能依赖每增加一种对象就修改封闭的执行器类型表。
 
-### 决策
+### 决定
 
-当前实现拆分为两个能力 trait，并用 marker supertrait 组合完整 evaluator：
-
-```rust
-/// 最小编译/求值能力。不含模块和 ZOS。
-pub trait EvalRuntime {
-    fn eval_expr(&self, expr: &Sexp, env: &Arc<Env>, tail: bool)
-        -> Result<TailResult, EvalError>;
-    fn env(&self) -> &Arc<Env>;
-}
-
-/// 模块注册表。
-pub trait ModuleRegistry {
-    fn register_module(&self, m: Module);
-    fn find_module(&self, name: &[String]) -> Option<Module>;
-    fn is_module_loaded(&self, name: &[String]) -> bool;
-    fn call_loader(&self, ...) -> Option<Result<Module, EvalError>>;
-    fn begin_loading(&self, path: &Path) -> Result<(), EvalError>;
-    fn end_loading(&self, path: &Path);
-}
-
-pub trait EvalEngine: EvalRuntime + ModuleRegistry {}
-```
-
-`EvalContext` 持有 `Arc<Env>`、`RefCell<ModuleTable>` 和可选 loader，分别实现
-`EvalRuntime`、`ModuleRegistry` 与组合后的 `EvalEngine`。独立的
-`ZosRuntime` 或 VM 能力 trait 尚不是当前 `context.rs` API；需要时另行决策。
+ZOS 留在语言核心，提供对象身份、类与元对象的协议边界；多参数分派、方法组合与 AMOP 风格的 MOP 是语言方向。内建值可通过类与协议参与对象系统，但不要求所有值都装箱或经过对象慢路径。
 
 ### 理由
 
-- 嵌入场景只需要 `EvalRuntime`，不需要模块和 ZOS
-- 模块能力有独立的 `ModuleRegistry` 边界
-- CLI/完整 AST evaluator 通过 `EvalEngine` 同时要求两种能力
-- Future 可以添加 `IoHost`、ZOS 或 VM 能力 trait，而不污染核心求值接口
+对象系统的开放性来自协议和元对象，不来自对所有类型强制统一布局。核心最小指领域职责收敛，不是移除 ZOS。
 
 ### 代价
 
-- 需要求值与模块的调用点仍使用 `&dyn EvalEngine`
-- 只实现 `EvalRuntime` 的嵌入器不能直接传给要求完整 `EvalEngine` 的 API
+对象身份、反射、类演化和调用协议必须一致，元对象扩展也要遵守运行时与授权边界。
 
----
+### 约束
 
-## ADR-006: Value::Object 作为 ZOS 入口
+不规定 `Value::Object`、trait object 或特定 header 布局；具体 MOP 操作以 [ZOS 设计](zos-spec.md)为合同，不把“AMOP 风格”解释成无差别兼容全部 Common Lisp 行为。
 
-**状态**: ✅ 已实现 — `Value::Object(Box<dyn ZosObject>)` 已落地，
-承载 ZOS Experimental 子集（Instance / GF 对象）；可调用性经
-[ADR-013](#adr-013-zos-可调用协议zosapply)的 `zos::apply` 协议进入 eval。
+### 替代关系
+
+保留旧 ADR-006 的开放对象入口，取代其宿主对象布局；ADR-013 定义调用归属，ADR-019 重申应用边界。
+
+<a id="adr-007"></a>
+
+## ADR-007：Condition／restart 是语言恢复协议
+
+**状态：已采纳方向；具体控制形式的扩展须单独评审。**
 
 ### 背景
 
-当前 `Value` 是 Rust 的封闭枚举。ZOS 需要支持 Heap Object（Instance、Class、GF、Method、Package），这些类型在编译期无法全部预知（MOP 扩展允许创建新的 Object 类型）。
+异常退栈会丢失可恢复现场；语言内探索与外部工具需要区分“发生了什么”和“允许怎样恢复”。
 
-### 决策
+### 决定
 
-新增 `Value::Object(Box<dyn ZosObject>)` 变体：
-
-```rust
-pub trait ZosObject: std::fmt::Debug + Send + Sync {
-    fn header(&self) -> &ObjectHeader;
-    fn as_any(&self) -> &dyn std::any::Any;
-}
-
-pub struct ObjectHeader {
-    pub class: ClassRef,
-    pub flags: ObjectFlags,
-    pub identity: Option<u64>,
-}
-
-pub enum Value {
-    // 现有 Immediate 类型保持不变
-    Nil, Boolean(bool), Integer(i64), Float(f64),
-    String(String), Symbol(String), Keyword(String),
-    List(Vector<Value>), Vector(Vector<Value>), Map(HashMap<Value, Value>),
-    // 现有可调用类型（逐步迁移到 ZOS Object）
-    Function(Arc<Function>), NativeFunction(NativeFn), Macro(Macro),
-    // ZOS 入口
-    Object(Box<dyn ZosObject>),
-}
-```
+以 Common Lisp 风格的 condition／restart 作为核心恢复方向：condition 描述情况，handler 决定处理政策，restart 表达现场提供的恢复选择。设计须区分通知、处理、恢复与退栈清理，不把它们都简化为字符串异常。
 
 ### 理由
 
-- Immediate 类型保持内联（性能不损失）
-- Heap Object 通过 trait object 获得开放扩展能力
-
-- `as_any()` 允许向下转型到具体类型
+产生错误的代码最了解可用恢复动作，调用方最了解处理政策。两者分离支持交互式修复和可组合的库。
 
 ### 代价
 
-- `Object` 变体的堆分配和虚函数调用开销
-- `apply()` 需要 `downcast_ref` 来区分 GF 和其他可调用对象
-- Debug/Display 需要 vtable
+动态范围、restart 有效期、恢复后的控制流、清理以及与续体的交互需要共同定义。
 
-### 备选方案
+### 约束
 
-- **Value = 统一 GcHandle**：所有值通过 GC 指针访问。代价：Integer 也要装箱
-- **Value = enum + 大量预定义变体**：每个新 Object 类型加一个变体。代价：MOP 无法扩展
+同步 handler 不自动获得跨进程暂停、持久恢复或副作用回滚能力。新增表面语法、远程恢复协议与细节仍须形成明确提案，不因本方向自动采纳。
 
----
+### 替代关系
 
-## ADR-007: Condition System 分阶段实现
+保留旧 ADR-007 的 condition／restart 目标，撤去“局部简化版是永久语义”的阶段安排；其排期留在历史记录。用户确认的恢复核心方向覆盖旧文把完整恢复视为可有可无的表述；与 ADR-023、025 配合。
 
-**状态**: 📋 待实现（ZOS Phase 1 简化版，Phase 2+ 完整版）
+<a id="adr-008"></a>
+
+## ADR-008：分派缓存（已合并）
+
+**状态：已合并至 ADR-013。** 缓存是 ZOS 分派的透明优化，而不是“只看前四个参数”的语言规则。完整决定见 [ADR-013](#adr-013)；旧固定键宽、性能数字和具体失效策略保留在历史档案。
+
+<a id="adr-009"></a>
+
+## ADR-009：语言核心、通用库、宿主与应用分层
+
+**状态：已采纳。**
 
 ### 背景
 
-Common Lisp 的 Condition System 依赖非局部控制流（`invoke-restart` 可以穿越多个栈帧）。在 Rust 的线性控制流（`Result` 传播）中完全实现这个模型需要复杂的基础设施（panic/unwind 或显式 continuation）。
+数据库、学习系统、Agent、CLI 和计算库均可使用语言，但把它们的业务规则变成核心特殊形式会锁死语言的通用性。
 
-### 决策
+### 决定
 
-分两阶段实现：
-
-**Phase 1**: 简化版，基于 Result 传播 + 局部 restart
-
-```rust
-pub enum TailResult {
-    Value(Value),
-    Recur(Arc<Env>),
-    Restart(Symbol, Vec<Value>),  // 栈传播的 restart
-}
-```
-
-支持 `(try body (catch Type handler))` 和 `(with-restart (name fn) body)`。Restart 不跨越函数调用栈——仅在同一个函数内或通过 `Result` 传播。
-
-**Phase 2+**: 完整版，基于 handler_stack + 跨栈 invoke_restart
-
-```rust
-handler_stack: RefCell<Vec<HandlerEntry>>,
-
-struct HandlerEntry {
-    condition_type: TypeSpec,
-    handler: Box<dyn Fn(&Condition, &dyn ZosRuntime) -> HandlerResult>,
-    restarts: Vec<Restart>,
-}
-```
+核心拥有值、绑定、控制、编译执行、ZOS／MOP 与必要基础协议；通用组合进入标准库或可选库；外部资源与传输进入宿主适配；产品的数据、评价、发布和 UI 属于应用。依赖从应用指向公共能力，语言核心不反向依赖具体应用。
 
 ### 理由
 
-- Phase 1 满足 80% 的需求（try/catch + 本地 restart），不需要复杂基础设施
-- Phase 2 只在验证了确实需要完整 CL 风格条件系统后才实现
-- 可以实际使用 Phase 1 来积累经验，指导 Phase 2 设计
+可选库可独立迭代、替换与版本化；嵌入者不必携带不需要的业务系统。多数高层能力以 Zio 表达，与 ADR-026 的自举方向一致。
 
 ### 代价
 
-- Phase 1 的 restart 不穿透函数调用栈——某些 CL 习惯用法的移植不直接
-- Phase 1 → Phase 2 可能有 API break（如果 Phase 1 设计不当）
+库间兼容、包管理与宿主装配必须清楚；发现真实复用点后才抽取公共协议。
 
----
+### 约束
 
-## ADR-008: 4-参数 Dispatch Cache
+不因“核心最小”删除完整续体、ZOS、数值塔等已确认语言目标。某个库名或仓库组织不是语言规范；领域框架不能自行扩大宿主授权。
 
-**状态**: ✅ 已实现（与原设计的差异：缓存键是任意参数数量的类名哈希
-`Vec<u64>`，而非固定 4 元组；`add_method` 时整体失效。类重定义的缓存
-失效当前未处理——`defclass` 不支持重定义场景。）
+### 替代关系
+
+保留旧 ADR-009 的分层原则，取代其独立 Rust 库名称清单；应用边界整合到 ADR-019。
+
+<a id="adr-010"></a>
+
+## ADR-010：宏扩展区分数据变换与卫生绑定
+
+**状态：已采纳方向；高级宏机制为提案。**
 
 ### 背景
 
-Generic Function 的多分派在 AST 解释器中已经是性能敏感路径。每次 GF 调用都需要参数类型收集、方法扫描、CPL 排序。对于常见情况（1-4 个参数），缓存可以大幅提升性能。
+低层 datum 宏适合直接变换程序数据，但按符号文本替换会意外捕获绑定；模式宏与任意展开计算也不是同一种能力。
 
-### 决策
+### 决定
 
-使用前 4 个参数的类型 ID 元组作为哈希键：
-
-```rust
-pub struct DispatchCache {
-    cache: HashMap<(u64, u64, u64, u64), MethodList>,
-}
-```
-
-- 键：`(type_id_of_arg1, type_id_of_arg2, type_id_of_arg3, type_id_of_arg4)`
-- 未命中时：完整扫描 → 按 CPL 排序 → 缓存
-- 失效：`defmethod`、`defclass` 重定义时清除整个缓存
+保留低层数据宏的表达空间，以卫生宏支持避免非预期捕获的结构化扩展。`syntax-rules` 是模式式宏方向；宏机制必须明确引入绑定、引用和展开阶段的区别，不以一次字符串重命名宣称完整卫生性。
 
 ### 理由
 
-- 4 参数覆盖了绝大多数 GF 调用（`draw rect` 1 参数, `collide car wall` 2 参数, `render mesh camera light` 3 参数）
-- 哈希键是 4 个 u64——在栈上分配，堆无分配
-- 缓存命中时 O(1)，不命中时 O(m·n) 但一次
+同像性使语言扩展自然，但绑定身份决定扩展是否可组合。低层能力与安全抽象需要各自清楚的边界。
 
 ### 代价
 
-- 6+ 参数的分派缓存不命中（罕见情况）
-- 缓存清除开销：`defmethod` 时全清除
+来源、绑定与阶段信息需要协同维护；低层宏使用者承担显式捕获的责任。
 
-### 备选方案
+### 约束
 
-- **无缓存**：每次 GF 调用都完整扫描。代价：性能差 10-100x
-- **单参数缓存**：只缓存第一个参数。代价：多分派场景不工作
-- **Trie 缓存**：按参数类型逐层索引。代价：实现复杂度高
+不在本次记录中批准新的 syntax object API、Explicit Renaming 或 Syntactic Closures；定义处自由标识符、跨模块引用等细节须由专门合同表达。编译期外部能力仍受 ADR-011、025 约束。
 
----
+### 替代关系
 
-## ADR-009: 核心最小，其余是库
+保留旧 ADR-010 的卫生宏方向，移除按阶段宣告语义完整的安排；旧实现描述不是未来宏设计的限制。
 
-**状态**: ✅ 已采纳（v0.3 规范阶段）
+<a id="adr-011"></a>
+
+## ADR-011：外部效果经宿主能力边界发生
+
+**状态：已采纳。**
 
 ### 背景
 
-Zio 的路线图中规划了 Datalog 数据库、自学习模型框架、Agent 框架、
-Clojure 风格集合等特性。如果全部进入 core，核心将膨胀到不可维护。
+语言程序若直接获得进程文件系统、环境和 I/O，嵌入与受限执行就无法共享一致的权限模型。
 
-### 决策
+### 决定
 
-明确划定核心与库的边界：
-
-**Zio 核心包含**：
-- Sexp/Value/Eval eval 循环
-- ZOS（Class/GF/Method/MOP/Package/Condition）
-- 最小编程原语（`+` `-` `cons` `car` `cdr` `map` `filter` `reduce` 等）
-
-**Zio 核心不包含**（全部作为扩展库）：
-- Datalog 查询（→ `zio-datalog`）
-- Agent 编排（→ `zio-agent`）
-- 自学习模型（→ `loom`）
-- Clojure 风格集合（→ `zio-persistent`）
-- Entity/Protocol（→ `zio-entity` / `zio-protocol`）
-- Actor 并发（→ `zio-actor`）
-- LLM API（→ `zio-llm`）
-
-以上库名表达架构边界，不是交付声明；相关能力当前均为
-[Planned](feature-matrix.md)。
+文件、终端、环境、网络、子进程等外部效果通过宿主授予的能力发生。宿主负责把目标平台资源映射为语言可用操作，并可拒绝、替换或记录这些效果。
 
 ### 理由
 
-- 核心稳定性取决于它不做多少事
-- 库可以独立迭代、版本、替换
-- 用户按需加载——嵌入场景不需要 Agent 框架
-- 社区可以通过库贡献新功能而不需要修改核心
+同一程序可在原生、浏览器、测试环境或嵌入系统中使用同一语言合同，而不假装每个平台都有相同资源。
 
 ### 代价
 
-- 用户需要额外安装和加载库（包管理器成为必需的基础设施）
-- 库之间的版本兼容性需要保证
-- 某些库可能需要核心的 API 扩展（通过 MOP）
+宿主适配需要显式错误、资源范围与生命周期；效果可能降低程序的可复现性。
 
+### 约束
 
----
+未授予的能力不可由库或候选代码自行获取。I/O 注入不是完整沙箱，不能替代执行预算、取消与必要的进程隔离；阻塞 native 调用也不会因此自动可抢占。
 
-## ADR-010: 卫生宏分阶段实现
+### 替代关系
 
-**状态**: ✅ 已实现（Phase 1：`syntax-rules` 模式匹配 + 自动重命名，见 `langs/core/src/macros.rs`；Explicit Renaming 等高级机制仍为规划）
+保留旧 ADR-011 的 IoHost 边界，取代具体 trait 方法表与宿主实现名。FFI 服从 ADR-020。
+
+<a id="adr-012"></a>
+
+## ADR-012：同步并发占位（撤回为语言决定）
+
+**状态：撤回；并发方向由 ADR-014 承接。** 旧文纠正同步执行冒充并发的报告口径，属于工程整改而非语言应采用的语义。Future／Channel 的名字或数据形状不能证明存在并发；同步占位不是长期 API 合同。历史诊断和行为安排完整留档，不在规范中保留占位承诺。
+
+<a id="adr-013"></a>
+
+## ADR-013：ZOS 拥有调用、分派与缓存一致性
+
+**状态：已采纳；合并 ADR-008。**
 
 ### 背景
 
-Zio 当前的 `defmacro` 是不卫生的——宏可以意外捕获调用者环境中的变量。卫生宏需要在宏展开时进行变量重命名，避免捕获冲突。
+执行器如果识别具体泛型函数类型并自行构建方法组合，MOP 的每次演化都会变成执行器修改；缓存还可能把旧分派结果泄漏为错误语义。
 
-### 决策
+### 决定
 
-分两阶段实现：
-
-**Phase 2（当前）**：`syntax-rules` 模式匹配宏
-
-```lisp
-(defmacro swap! [a b]
-  (syntax-rules ()
-    ((swap! a b)
-     (let [tmp a]
-       (set! a b)
-       (set! b tmp)))))
-```
-
-- 基于模式匹配（类似 Scheme R5RS）
-- 卫生语义：只有模板**引入的绑定**（`let`/`loop` 绑定对、`fn` 参数、`def`/`defn` 名）及其引用被重命名；自由引用（内建函数、定义处辅助函数）原样保留，在调用方环境解析
-- 支持 `...` 变参模式、零参宏与重复模式变量的相等约束
-- 功能有限——无法在宏展开时执行任意计算
-
-**Phase 3+**：Explicit Renaming / Syntactic Closures
-
-```lisp
-(defmacro my-macro [form]
-  (call-with-implicit-renaming
-    (fn [form rename compare?]
-      ...)))
-```
-
-显式重命名，功能完整，可以实现最复杂的宏模式。
+执行器通过明确调用协议进入 ZOS，由 ZOS 负责泛型分派、适用方法与方法组合。缓存必须与无缓存分派语义等价；所有影响适用方法的参数、类与方法变化都要进入有效性判断。
 
 ### 理由
 
-- `syntax-rules` 的正确性容易验证（模式匹配 + 自动重命名）
-- 覆盖 80% 的卫生宏需求（简单的 DSL、控制结构）
-- Explicit Renaming 只在需要高级宏时才使用
-- 从简单到复杂的渐进路线跟 Racket/Scheme 社区的经验吻合
+对象协议由对象系统拥有，可避免多个调用入口维护竞争规则。缓存可以改变计算成本，不能改变选择的方法。
 
 ### 代价
 
-- Phase 2 的 `syntax-rules` 不支持宏内计算
-- 从 `syntax-rules` 到 Explicit Renaming 的迁移可能需要宏库更新
+需要协议边界与缓存失效／版本策略；开放的类和方法演化增加一致性责任。
 
----
+### 约束
 
-## ADR-011: IoHost 抽象
+不规定固定参数数目、缓存键布局、downcast 点或缓存容器；忽略第五个及后续相关参数不能被当作合法优化。语言扩展应扩展协议，不向执行循环渗透领域类型。
 
-**状态**: ✅ 已实现（含文件 I/O 收口）— IoHost 覆盖 stdout/stdin 与
-`current_dir` / `read_file` / `write_file` / `file_exists`；
-`slurp` / `spit` / `load` / `file-exists?` 全部经 IoHost 路由。
-`StdIoHost` 使用真实文件系统；`BufferIoHost` 提供内存虚拟文件系统
-（测试与沙盒）。`EvalContext` 持有唯一的 `SourceMap`，`load` 保留
-span，加载文件内报错带真实行列号。WASM 侧 `WasmIoHost` 仍为后续项。
+### 替代关系
+
+保留旧 ADR-013 的调用归属，吸收旧 ADR-008 的透明缓存动机；特定源码模块与重构流水不再是决定。
+
+<a id="adr-014"></a>
+
+## ADR-014：独立 VM 与消息传递是并发方向
+
+**状态：已采纳方向。**
 
 ### 背景
 
-Zio 当前的 builtin I/O（`println`、`read-line`）直接调用 Rust 的 `std::io`。这使测试无法捕获输出，WASM 嵌入需要重写 I/O，沙盒模式无法实现。
+共享可变求值状态会把语言对象、宿主回调与内存管理的安全要求耦合在一起。把宿主指针直接送到另一线程并不构成可用的并发模型。
 
-### 决策
+### 决定
 
-新增 `IoHost` trait：
-
-```rust
-pub trait IoHost {
-    fn read_file(&self, path: &str) -> Result<String, EvalError>;
-    fn write_file(&self, path: &str, data: &str) -> Result<(), EvalError>;
-    fn stdout(&self, msg: &str);
-    fn stderr(&self, msg: &str);
-    fn env_var(&self, name: &str) -> Option<String>;
-    fn current_dir(&self) -> Result<String, EvalError>;
-}
-```
-
-实现：
-- `StdIoHost`（默认，打印到真实 stdout/stderr）
-- `TestIoHost`（测试用，捕获到 Vec<String>）
-- `WasmIoHost`（WASM 嵌入用，桥接到 JS 控制台）
+并发以独立 VM 实例与 Channel／消息传递为基本方向，不共享可变求值状态。线程是可选执行后端，异步 I/O、协作调度与多核并行须分别描述。
 
 ### 理由
 
-- 测试：捕获 stdout 用于断言
-- WASM：替换 I/O 实现而不重写 builtin
-- 沙盒：限制 `IoHost` 调用来实现安全模式
+实例边界便于独立授权、资源预算与生命周期管理；并发编排可在库与宿主层组合，而不把调度产品放进核心。
 
 ### 代价
 
-- 每个 I/O 操作多一次虚函数调用
-- Builtin 的 `&dyn EvalEngine` 需要扩展为包含 `IoHost`（通过 supertrait 或单独注入）
+跨实例消息、取消、背压与失败传播都需要明确合同；不是什么值都天然可转移。
 
----
+### 约束
 
-## ADR-012: 并发原语为同步占位，真并发延后决策
+GC、`Arc`、独立值栈或补上 `Send + Sync` 均不能单独证明跨线程安全。闭包、可变对象与 FFI 句柄的传递必须明确所有权与表示；具体可传递子集、编码和调度 API 仍属设计细化，不在此默认为“任意 Value”。
 
-**状态**: ✅ 已采纳（诚实化决定）
+### 替代关系
+
+保留旧 ADR-014 的独立 VM／CSP 方向，承接 ADR-012 的真实并发要求；取代绑定特定 AST 阶段的排期与宿主类型修改建议。
+
+<a id="adr-015"></a>
+
+## ADR-015：引用环泄漏接受（已替代）
+
+**状态：已替代，由 ADR-022 承接。** 引用环泄漏是历史风险记录，不是允许闭包失效或长期泄漏的语言决定。闭包保持其语义可达环境，不可达环可回收；改为弱引用并让仍可调用的闭包失效，不是等价修复。原诊断与旧的阶段取舍完整留档。
+
+<a id="adr-016"></a>
+
+## ADR-016：程序可作为学习候选，执行事实不由提议器裁决
+
+**状态：已采纳边界。**
 
 ### 背景
 
-core 的 `Value` 含 `Future` 与 `Channel` 变体，`future-call` / `chan` /
-`send!` / `recv!` 等 binding 已注册。但 `EvalContext` 因 `Env` 使用
-`RefCell` 而是 `!Send`（ADR-002 已记录此约束），仓库中没有任何
-`thread::spawn`：`future-call` 在当前线程同步求值后将结果包进 Future，
-`deref` 的阻塞路径在实践中不可达。这构成 API 语义谎言——用户以为获得了
-并发，实际为零；且与 README 的 agent 愿景（eval loop = agent loop，
-需要真实异步 I/O）矛盾。
+同像性允许搜索器、模型或人生成程序候选，但生成结果、预测分数和真实执行结果是不同事实。
 
-### 决策
+### 决定
 
-1. 如实标注：并发原语的当前语义是**同步占位**（同步求值 + 值包装），
-   在 [特性矩阵](feature-matrix.md) 与代码文档中显式声明。
-2. `deref` 对未 `deliver` 的 promise 直接报错（同步运行时无人能唤醒
-   阻塞等待，阻塞即死锁）；对 `future-call` 结果（已交付）行为不变。
-3. **不再向 core 添加新的并发原语**；`Value::Future` / `Value::Channel`
-   保留为数据形状（宿主嵌入方可用其驱动另一端）。
-4. 真实并发的引入是独立决策，必须先回答 Env 的线程模型
-   （Mutex 化 / 无共享 Actor / 绿色线程），形成新 ADR 后才动工；
-   倾向将并发编排放在 `zio-actor` 库层而非 core。
+语言提供程序数据、编译、受约束执行与可关联的结果；提议、评分政策、经验库、训练和候选选择属于库或应用。生成器输出不因来源可信而跳过解析、能力检查与任务评价；学习记忆可用语言数据和程序表达。
 
 ### 理由
 
-- 诚实优先：一个假装并发的 API 比"未实现"更糟。
-- 同步占位已满足当前测试与演示需求；真并发是 VM/agent 阶段的前置决策，
-  不是当下阻塞项。
-- 在 AST 解释器上投资线程安全 Env 会在 VM 替换 Env 时被丢弃。
+不同提议技术可复用同一语言机制，核心无需认识任务损失、教师或模型后端。实际执行与独立评价比生成者的自述更可靠。
 
 ### 代价
 
-- 短期内 `future-call` 无性能价值，仅保持 API 形状。
-- agent 库的真实编排（LLM 调用、工具执行）被显式推迟。
+应用必须明确自己的任务、评价与外部效果；重复执行不保证外部世界自动确定。
 
----
+### 约束
 
-## ADR-013: ZOS 可调用协议（zos::apply）
+不把某个循环、经验库索引、RL 状态或宿主 crate 固定成语言机制。语言执行是程序行为事实，不自动等于任务正确性证明或模型质量裁判。
 
-**状态**: ✅ 已实现
+### 替代关系
+
+保留旧 ADR-016 的程序化记忆、提议／执行分离与核心边界；具体学习协议及宿主实现仅存历史，应用归属由 ADR-019 统一。
+
+<a id="adr-017"></a>
+
+## ADR-017：应用宿主与反馈政策（已合并）
+
+**状态：已合并至 ADR-019。** 保留语言不承载应用存储、反馈与权限业务的边界。内容寻址、数据库提交、教师角色及反馈优先级是应用合同，不能成为 Zio core 的规范；原决定的所有细节保留于历史档案。
+
+<a id="adr-018"></a>
+
+## ADR-018：应用组合、路由与部署（已合并）
+
+**状态：已合并至 ADR-019。** 保留应用不得借语言组合扩大权限、不得把模型输出声明当作语言事实的边界。模型空间、参数冻结、专家投票与预测所有权属于应用设计，不定义核心对象语义；原决定完整留档。
+
+<a id="adr-019"></a>
+
+## ADR-019：独立应用消费语言与通用库
+
+**状态：已采纳；整合 ADR-017、018。**
 
 ### 背景
 
-`eval.rs` 的 `apply()` 直接 downcast 到 `GFObject` 并在 eval 层构建
-method combination（`:before`/`:primary`/`:after`/`:around` 链）。这使
-Runtime 层硬编码知晓 ZOS 的具体类型与分派语义，违反定理 5（协议比实现
+学习产品和 Agent 应用使用语言的演化能力，但其数据模型、训练方式和发布治理不是通用 Lisp 的组成部分。
 
-重要）：MOP 的任何演化（分派缓存、combination 变体）都要修改 eval.rs。
+### 决定
 
-### 决策
-
-- `GFObject` 移入 `zos/gf.rs`（ZOS 层拥有自己的运行时对象形式）。
-- 新增 `zos/apply.rs` 作为**唯一的** downcast 点：
-  - `try_apply(obj, args, engine) -> Option<Result<TailResult, EvalError>>`
-    —— eval 循环对不可调用对象返回 `None`，由 eval 自行报错；
-  - `gf_shared(obj)` —— 反射 builtin 获取 GF cell 的受支持路径。
-- method combination 构建逻辑整体迁入 `zos/apply.rs`；eval.rs 不再引用
-  任何 ZOS 具体类型。
+Groiz 等应用独立拥有任务、反馈、训练、检查点、版本采用、发布与界面；Zio 提供通用语言和受控执行。计算 Numa、CLI Rill、harness／ACP Loom 是可选公共能力边界，不是核心内置业务。应用通过公共宿主与库协议消费它们，核心不依赖应用。
 
 ### 理由
 
-- 分派语义回到 ZOS 层，MOP 演化不再触碰 eval 循环。
-- 依赖方向单一化：`special/zos_forms → zos`（构造 GF）、`eval → zos::apply`
-  （协议调用），无反向穿透。
+应用可验证自身价值而不把全部产品逻辑沉入语言；公共库可服务其他消费者。可执行程序与来源便于审查，但不自动证明正确或解释所有模型内部机制。
 
 ### 代价
 
-- GF 调用多一层间接（可忽略）。
-- 未来若 MOP 需要更多 eval 钩子，应扩展 `zos::apply` 协议而非在 eval.rs
-  加 downcast——这条边界由评审纪律与新 ADR 维护。
+产品需要独立的持久化、授权、评价、状态兼容与发布政策；语言合同不能代替这些治理。
 
-### 关联重构
+### 约束
 
-- `builtins.rs` 单体（84 个绑定、1526 行）拆分为 `builtins/` 按域模块
-  （numeric / predicates / collections / strings / zos_access / io /
-  buffer / concurrency / json / macroexpand），`setup_env` 聚合注册；
-  对外仅承诺 `setup_env`。拆分保持行为不变：`spit` 在拆分前即未注册，
-  维持未注册并注释说明。
+应用候选不能自行扩展授权或修改可信评价边界。自动采用、人工批准、教师角色和协作政策由应用明确决定，不在语言整理中改变。独立应用的业务 API、仓库布局或产品里程碑不进入 core 规范。
 
----
+### 替代关系
 
-## ADR-014: 并发模型 —— 线程化与 VM 绑定，AST 解释器保持单线程
+保留旧 ADR-019 的独立应用与库边界，吸收 ADR-017、018 的归属约束；旧应用算法、制品事务与发布流程均留档。旧 ADR-019 的自举方向独立提升为 ADR-026。
 
-**状态**: ✅ 已采纳（技术验证完成，实现绑定 VM 阶段）
+<a id="adr-020"></a>
 
-### 背景（已验证的事实）
+## ADR-020：双向高层 FFI，外部值不是调试字符串
 
-ADR-012 将并发原语诚实化为同步占位，并把"真并发"推迟为独立决策。本 ADR
-通过编译实验验证了当前类型系统的实际约束：
+**状态：已采纳方向；具体语言适配细节按提案评审。**
 
-1. `Value` 同时 **!Send 与 !Sync**。第一个阻塞点是 `NativeFn.func:
-   Arc<dyn Fn(...)>` 缺少 `Send + Sync` 约束。
-2. 即使补上该约束，`Value::Function → Arc<Env>` 仍因 `Env` 的
-   `RefCell<HashMap>` 保持 !Send（ADR-002 记录的约束）。
-3. `Value::Object` 的 `Box<dyn ZosObject>` 同样阻塞——`ZosObject` trait
-   未声明 `Send + Sync` 超trait（ADR-006 草案原本包含，落地时缺失）。
+### 背景
 
-即：跨线程传递 `Value` 需要三处类型系统改动，缺一不可。
+只提供字符串 eval 或裸指针接口不能形成可靠互操作；原生嵌入、浏览器和外部引擎又有不同的所有权、回调与错误模型。
 
-### 决策
+### 决定
 
-1. **AST 解释器阶段不做线程化**。并发只在 VM（Phase 6+）落地，理由：
-   VM 的调用帧是值栈 + 槽位，不共享 `Env` 链，天然规避 `Env` 线程
-   安全问题；现在为 AST 解释器把 `Env` 改成 `Mutex` 是对注定被替换的
-   结构做投资。
-2. 并发形态采用**每线程独立 VM 实例 + Channel 消息传递**（CSP）：
-   线程间只传 `Value`，不共享可变求值状态。`Value::Channel` 已是正确
-   的桥接形状。
-3. 在 VM 动工前，**允许**提前完成纯编译期的前置改动（无运行时成本）：
-   - `NativeFn.func` 加 `Send + Sync` 约束（需确认现有闭包无违例）；
-   - `ZosObject` 补 `Send + Sync` 超trait（与 ADR-006 草案对齐）；
-   - `Env` 的内部可变性**留到 VM 一并解决**（唯一有运行时成本的项）。
+JS／Rust／Zig 双向高层 FFI 是语言目标：Zio 能调用外部程序能力，也能被外部程序嵌入与调用。外部值按明确规则成为语言数据或带身份的不透明对象，不能靠 Debug 字符串冒充对象。接口须覆盖值与对象、函数与回调、错误、生命周期、释放、授权和目标 ABI。
 
-### 否决的备选
+显式命名操作与普通函数组合是基本调用面；`->`／`->>` 线程宏组合值流，不另造方法链运行时。外部引擎是宿主适配，不是另一套 Zio 求值语义；Rust／Zig 互操作边界不能依赖不稳定的宿主内部布局。
 
-- **Mutex 化 Env**：单线程解释器也要付锁成本，且 VM 阶段作废。
-- **绿色线程 / async 运行时**：需要重写 eval 循环为状态机，成本最高；
-  待真实 agent 负载证明需要后再评估。
+### 理由
+
+一等值使后续操作、身份与资源管理成为可能；双向接口支持真正嵌入，而非仅把语言作为命令行子进程使用。
 
 ### 代价
 
-- agent 库的真实编排（LLM 调用、工具执行）继续等待——阻塞项被显式记录。
-- "eval loop = agent loop" 的叙事在 VM 交付前对并发场景不成立，文档
-  已如实标注。
+数值精度、异步回调、异常、重入与线程归属需要逐目标定义；不同外部 GC 之间需要显式根与释放协议。
 
----
+### 约束
 
-## ADR-015: 内存模型 —— Arc 环泄漏已知，方案绑定 VM 阶段
+平台、语言适配器与引擎 profile 分开声明。JS 点分路径不自动推广为所有 FFI 的语言语法；JSON 深转换不是无损通用对象映射。回调不得重新授予能力，句柄不能未经约定跨 VM 或存入镜像；边界精度损失必须显式而不是静默降级。具体 C ABI 形状、回调调度与新适配语法不由本方向预先批准。
 
-**状态**: ✅ 已采纳（问题已复现并有测试锚定）
+### 替代关系
+
+保留旧 ADR-020 的一等外部值、显式操作和线程宏原则；其 JS 专有映射留作历史适配合同，不冒充跨语言统一规则。以用户确认的 JS／Rust／Zig 方向补齐双向目标；与 ADR-022、028、029 配合。
+
+<a id="adr-021"></a>
+
+## ADR-021：VM 是唯一权威执行面
+
+**状态：已采纳。**
 
 ### 背景
 
-闭包捕获 `Arc<Env>`，环境又持有 `Value`。自引用定义（如
-`(def f (fn [] f))`）构成 `env → f → Function → env` 的引用环，Arc
-引用计数无法回收。测试
-`eval::tests::arc_cycle_in_self_referential_closure_is_leaked` 用弱引用
-句柄复现并锚定了该行为：context 释放后环境仍然存活。
+多个引擎各自解释新语义会扩大漂移与维护成本；自举产物若只用于展示，就不能约束日常执行。
 
-### 决策
+### 决定
 
-1. 泄漏为**已知且被测试锚定**的现状；仓库内所有长期运行场景（REPL
-   会话、嵌入宿主）应知晓：自引用闭包的内存不回收。
-2. 修复方案与 VM 一并决策（同 ADR-014 的绑定）：候选为 arena/池 GC
-   （VM 帧天然分区）或弱 env 引用（`Function` 持 `Weak<Env>` + 提升
-   失败即闭包失效——需要定义失效语义）。在 VM 之前不投入。
-3. 若未来修复落地，翻转锚定测试的断言作为验收。
+字节码 VM 是唯一权威执行面。REPL、脚本、模块加载与受约束执行使用 compile → VM 管线，交互执行支持在明确环境中增量编译。Rust AST 求值器仅承担 stage-0 引导，不作为跟进新特性的平行语言面；元循环用于教学、观察或自举部件，不成为第二个权威。
+
+Reader、展开、分析和编译保留明确的数据转换边界，供语言实现与工具复用。
+
+### 理由
+
+语言行为只在一个执行面定义并持续使用自举产物；参考工具可以解释机制，但不制造另一套语言合同。
 
 ### 代价
 
-- 长会话中的环泄漏会累积；对嵌入式长时运行是真实风险，文档需如实
-  提示（已在本 ADR 与特性矩阵记录）。
+交互环境、编译输入、缓存失效与引导依赖必须定义清楚；最小 stage-0 的能力集合需要受控。
 
----
+### 约束
 
-## ADR-016: 程序合成模块 —— 学习型提议、语言化记忆、eval 裁判
+编译器内部状态不得污染用户绑定；编译期效果与运行期效果必须区分。引导固定点与语言行为正确性是不同命题，不能互相替代。执行预算与宿主授权适用于权威路径，不通过隐藏回退规避。
 
-**状态**: ✅ 已采纳(规划见 [synthesis-plan](synthesis-plan.md);L1-L3 已实现为 Experimental,见[特性矩阵](feature-matrix.md);L4 经验闭环为 Planned)
+### 替代关系
+
+保留旧 ADR-021 的权威决定，取代历史三引擎平权叙事及旧阶段安排；不由此预定值布局、JIT 或 GC 算法。
+
+<a id="adr-022"></a>
+
+## ADR-022：运行时拥有堆，collector 在实例边界选择
+
+**状态：已采纳。**
 
 ### 背景
 
-同象性学习器 MVP(`libs/learning/learn.zio`,枚举 + eval 评分)验证了"数据 →
-搜索 → 程序"的闭环,但枚举提议器受组合爆炸约束(深度 2 即需秒级,
-深度 3 不可行)。程序合成的瓶颈在提议而非评分;学习机器(LLM、遗传
-算子、RL 策略、神经网络)是提议能力的不同来源;zio 的 eval 是共享的
-确定性裁判。
+闭包、对象与持续会话会产生共享图和循环；语言有效性不能取决于宿主引用计数能否回收某类环境。模块化运行时需要明确管理语言对象的可达性。
 
-### 决策
+### 决定
 
-1. **一个循环,N 种提议器(SICP 4.3 amb 的确定性工程化)**:提议器
-   协议 `(proposer task history) → 候选文本列表` 可插拔——枚举(默认)、
-   LLM、遗传算子、混合同协议;解析、闭世界白名单、规范化去重、评分、
-   选择、预算(`:max-generations` / `:max-evals`)全部在循环内,
-   对所有提议器一致生效。提议器只产文本,不解析、不评分、不执行。
-2. **唯一裁判教义**:eval 是唯一 ground truth;任何学习型组件(损失
-   预测器、先验模型)只能重排/剪枝候选以节省 eval 预算,不得替代
-   eval 判定成功。embedding 只做可选的语义桥(自然语言任务),不做
-   候选去重(候选去重用 AST 规范化 + 结构哈希)。
-3. **宿主协议外部 attach**:trait `LlmHost` / `EmbedHost` / `ModelHost`
-   进 crate `loom`(H00 已交付,`contribs/native/loom/` 整体迁移;承载 "LLM API / 自学习"
-   的宿主能力面;crate 内不含学习算法)。`ModelHost::respond` 是唯一
-   provider 端口,窄口 `LlmHost` 经同一个桥接实现它——不保留并行
-   text-only transport。
-   `loom::install(ctx, …)` 以 NativeFn 闭包注册 `llm-complete` /
-   `embed`,core 零改动;无宿主返回 `capability-denied:` 前缀的稳定
-   错误(合同锚定)。**不采用** IoHost 式 `EvalContext` 字段方案——
-   trait 进 core 违反 ADR-009;协议独立成 crate 的前提是注入点外置。
-4. **RL 环境视角**:循环天然是 RL 环境——state = (task, history)、
-   action = 候选批、reward = −损失;经验库记录的 (任务, 程序, 得分)
-   即轨迹数据。RL 学习器与 bandit 元调度只是该数据流的消费者,
-   无需改循环。
-5. **确定性回放合同**:核心循环对同样提议永远产出同样结果;随机性
-   (GP 的 `:seed`、LLM temperature 的 Mock 冻结)隔离在提议边界;
-   Mock record/replay 使学习过程精确复现,replay miss 即 fail-fast。
-6. **记忆的语言化(经验即数据)**:`libs/learning/memory.zio` 三索引经验库
-   ——结构索引(规范化 AST)、行为指纹(规范输入电池上的输出向量,
-   解释器即 embedder)、可选向量索引(`libs/numa/vector.zio`,自然语言
+运行时实例拥有语言管理堆及其根集，collector 与对象访问、分配和必要屏障通过清楚边界协作。允许在构建或 VM／会话创建时选择 collector；**不要求在活动堆上热切换 GC**。
 
-   任务的语义桥);宏蒸馏升级为**反统一蒸馏**(Plotkin LGG →
-   defmacro)+ **环境吸收**(宏定义进经验模块,后续学习 require 之,
-   `:ops` 词汇表与白名单扩充;经验文件本身是可 load 的 zio 源码);
-   学习指标含 DSL 收缩(求解程序描述长度随经验递减)。蒸馏候选须过
-   既有合同测试。
-7. **与 ADR-014 的关系**:阻塞式 LLM 调用如实标注为同步;真实 agent
-   并发绑定 VM 阶段;WASM 侧(同步栈无法等待 fetch,Asyncify/worker
-   未决)不在 L1-L4 承诺内,演示仅 Mock 回放。
+可达的闭包、对象与续体保持有效，不可达循环可回收。VM 栈、环境、模块、续体与宿主保留的值都必须进入根管理合同；FFI 的保留与释放显式参与生命周期。
 
 ### 理由
 
-- 学习器的瓶颈在提议而非评分;提议抽象化后,枚举只是其中最笨的实现,
-  新学习机器零改动接入,循环只有一份;
-- 同像性使 LLM 等输出天然是可直接 eval 的数据——解析即校验是其他
-  宿主语言需要额外基础设施才能获得的结构优势;
-- 外部 attach 是"协议独立 crate + core 最小"唯一自洽的注入方式;
-- RL 环境视角使泛化(ML/RL/NN)不产生新架构——只是同一数据流的
-  新消费者与同一协议的新实现;
-- 行为指纹使"解释器即 embedder"——数值/符号任务的记忆完全不依赖
-  外部模型,向量只在对外的自然语言边界出现。
+把对象生命周期归还运行时，才能独立选择内存管理策略，并避免把引用环泄漏或闭包失效固化为语言行为。
 
 ### 代价
 
-- LLM 调用成本与延迟;缓解:全量记账、Mock 主导开发、候选缓存;
-- 随机性引入可复现性风险;缓解:回放合同为强制合同测试;
-- 新增一个 workspace crate;status 脚本 crate 计数需同步;
-- `capability-denied` 以错误前缀约定而非类型化变体(避免 core 改动);
-  如需真类型,另立 core 提案。
+根集、外部资源、共享图与镜像编码需要统一生命周期模型；移动 collector 还需处理引用更新和外部稳定身份。
 
-### 交付与衡量
+### 约束
 
-分 L1-L4 四阶段,含论文(工作坊 → 完整)与汇报(内部里程碑 → 外部
-分享)节点,详见 [synthesis-plan](synthesis-plan.md) 第 3/5/6/7 节。
+**不强制所有值成为 u32 句柄，不强制小整数装箱。** 直接指针、稳定句柄、tagged value、移动与非移动堆是表示选择，不由本方向裁决。具体首个 collector、写屏障 API 与持久化容器实现属于设计细化；不为热切换引入无需求的迁移协议。GC 不自动提供线程安全或资源确定释放。
 
----
+### 替代关系
 
-## ADR-017: Groiz 宿主边界与反馈政策 —— Zio 持策略，Rust 持合同
+替代 ADR-015 的泄漏接受策略，并修订旧 ADR-022 对 u32 slot、首个算法与特定重写路径的强制推论。保留 runtime-owned 堆与 collector 可选择方向，非目标明确排除 GC 热切换。
 
-**状态**: 🟢 已实现 W00–W17（P1–P4 全部交付并实测）；P2–P4 的边界仍是本决策的约束
+<a id="adr-023"></a>
 
-> 历史 W00–W17 组件与 demo 交付记录，不表示开放任务或新的 agent 产品主线完成。Groiz 的独立应用定位由 ADR-019 更新；本决策的制品、授权和反馈边界继续有效，实际依赖以 workspace manifest 为准。宿主 crate 与其工作包记录现属独立项目 Groiz，不在本仓库。
+## ADR-023：完整、多次调用的一等续体进入核心
+
+**状态：已采纳。**
 
 ### 背景
 
-ADR-016 把学习能力放在 Zio（策略/表示）与 `loom`（宿主协议）里，且
-core 不引入任何领域字段。Groiz 要在此之上加入持久化、权限、预算与
-真实张量训练，直接扩 ADR-016 会让它同时承担"库策略"和"产品宿主"
-两种职责，违反它自己的"核心最小"代价条目。
+一次性逃逸只能表达部分非局部控制；用户选择了完整 `call/cc`，而不是仅异常或仅受限续体。
 
-### 决策
+### 决定
 
-1. **新增可信宿主 crate（历史名 `grove`，现属独立项目 Groiz，不在本仓库）**，依赖方向单向：
-   `core` ← `loom` ← `grove` ← `grove-app`。core 仍不认识
-   学习概念；`grove::install` 以外部 attach 注册 native binding，未装配
-   能力返回 `capability-denied:`（沿用 ADR-016 的前缀约定）。
-2. **不可变内容先于引用提交**。制品按内容摘要寻址，写入顺序是
-   临时文件 → fsync → 硬链接到摘要名 → 数据库事务提交清单。被杀进程
-   只会留下无引用对象，不会产生指向不存在字节的已提交记录。
-3. **反馈是纯 Zio 政策，宿主只做授权与事务**。字段作用域、人工优先于
-   教师、冲突隔离（后写不获胜）、abstain 一等、冻结数据视图不变更，
-   全部是 `libs/learning/learn/feedback.zio` 的纯函数；`grove` 不复制这套
-   判断，只做角色门控、幂等回执和生命周期状态。
-4. **教师是独立角色，不是 completion 的别名**。教师必须声明模态、
-   输出类型、软输出词表和数据许可；未声明的能力按缺失报告，不以
-   one-hot 伪造 logits。教师返回的程序是 `ProposedProgram`（提议），
-   仍需过 reader 与白名单。
-5. **记录 schema 版本并在不匹配时拒绝执行**，不静默迁移；错误分类
-   固定为 invalid-input / capability-denied / conflict /
-   incompatible-state / budget-exhausted / artifact-unavailable /
-   timeout / cancelled / backend-failed。
+核心提供完整 first-class `call/cc`：捕获当前续体为可保存的一等值，支持多次调用；动态进入与离开遵循 Scheme 风格的 `dynamic-wind` 语义。动态绑定以及 condition／handler／restart 的有效范围须与续体转移一致定义。
 
 ### 理由
 
-- 策略与合同分离后，P2 的双学习、检查点与群体调度都能复用 P1 的存储
-  与政策，而不必把 SQL 或权限判断塞进 Zio；
-- 内容寻址让"同一模型"成为可验证的身份，跨协议重评与模块组合才有
-  稳定基线；
-- 冲突隔离与 abstain 契约在第一片就落地，避免 P2 训练循环建在
-  "最后写入者获胜"的地基上。
+完整续体为回溯、生成器与协程等控制抽象提供表达基础；该语义选择不能因实现方便退化为 escape-only 或一次性调用。
 
 ### 代价
 
-- workspace 从 3 个 crate 增至 4 个，并引入 `rusqlite`（bundled
-  SQLite）；status 脚本的 crate 计数改为从 manifest 推导；
-- 策略逻辑分裂在 Zio 与 Rust 两侧，边界靠合同测试而非类型强制；
-- 存储层当前只做提交与授权，不提供训练恢复；恢复能力属于 W06，
-  在此之前 Checkpoint 的 `resume_level` 只是声明，不作恢复承诺。
+多次捕获与重入需要保存控制状态并处理动态清理；可变位置、共享对象与外部效果不能因恢复控制点而被误认为自动恢复过去状态。
 
-### 交付与衡量
+### 约束
 
-P1 证据：`cargo test -p grove`（store 22 + feedback 12）、
-`cargo test -p loom --features http --test teacher_contract`（16），
-以及本地教师真实训练并经 Rust 宿主查询。宿主侧制品与 W00–W17 全部记录
-随宿主 crate 迁往独立项目 Groiz，不在本仓库；语言仓库保留的对应能力见
-[特性矩阵](feature-matrix.md)。
+**不推出所有调用帧必须始终堆分配。** 复制栈、分段栈、按需提升或其他方案只要满足完整多次调用语义均可评审；续体不等于整个可变堆的快照。重入实际执行继续消耗 fuel，deadline 与取消仍由运行约束控制，不因恢复旧控制状态回拨预算。native／FFI 边界必须明确可捕获范围与重入限制，不静默缩减语言核心语义。
 
----
+### 替代关系
 
-## ADR-018: 组合、路由与部署 —— 语义身份，不是权重算术
+保留旧 ADR-023 的完整 `call/cc` 与动态范围方向，删除“全部帧堆分配”和“必须先完成某个特定堆布局”的实现推论。与 ADR-007、021、022 协作；不在本条批准额外 prompt／delimited 语法。
 
-**状态**: 🟢 已实现（W13、W16，并约束 W11 的推理路径）
+<a id="adr-024"></a>
 
-> 以上为历史交付范围。2026-10-05 审核发现 frozen 声明尚未被 worker 优化器与联合参数提交强制执行；本文定义的冻结约束仍是目标不变量，不以组合校验或 demo 分数证明该保护已实现。
+## ADR-024：符号 Package、模块、发行包与 workspace 分层
+
+**状态：已采纳。**
 
 ### 背景
 
-W13 要求模块可组合，W16 要求多专家可集成。两者都面对同一个陷阱：
-**等维不等于等义**。两个宽度相同的张量、一个形状相同的专家输出集合，
-都可以被朴素实现直接拼接或平均，而结果在多数数据划分上看起来合理，
-直到某一次划分把它拆穿。ADR-017 的"内容寻址即身份"只解决了"这是哪
-份字节"，没有解决"这份字节说的是什么"。
+符号身份、代码可见性、依赖分发和仓库组织是四个不同问题；把它们统称为 package 会让 reader、加载器与包管理器互相承担错误职责。
 
-第二个陷阱是引用与使用的混淆：ADR-017 的跨 actor 制品所有权检查保护
-的是**引用**（一次运行不得建立在他人权重之上），而产品记录"用户看到
-了模型的什么输出"是**使用**。若两者共用同一条检查，发布后的模型将无法
-被任何产品记录预测——而预测正是纠正唯一能指向的对象。
+### 决定
 
-### 决策
-
-1. **模块声明语义空间，组合按空间校验而非按宽度**。`ModuleSpec` 携带
-   `input_space` / `output_space`；`require_compatible` 在不等时返回
-   `protocol-violation` 并点明"同宽不同义"。该校验集中在
-   `validate_modules`，UI、张量图编译与 `compose` 三方共用同一函数，
-   避免"某个调用方忘了看"。
-2. **共享参数组是一个演化单元**，同组内冻结状态不得混用；组合的权限
-   闭包取**最大值**——组合可以要求比其部件更多，绝不能更少。
-3. **组合产生新身份与多父谱系**，父快照逐字节不变；局部替换亦是新快照。
-   联合微调的计划强制 `evaluate_whole`，子模块的局部分数不能晋升整体。
-4. **专家绑定进快照身份**：路由、各专家的确切快照版本、输出空间、组合
-   规则与每调用预算共同构成 `EnsembleSpec`。异构输出空间在绑定时拒绝，
-   运行期不做平均；无可用专家即 abstain，投票平局无胜者，`all-agree`
-   缺一专家即 abstain（无法确立一致）。单次调用按**全部被调专家**计费。
-5. **群体一致只是带一致度的蒸馏目标**，不是已验证标签；一致度与异议者
-   一并返回，最终仍须走任务本身的验收。
-6. **`put_prediction` 不要求所有权**（但要求快照已提交）。所有权规则继续
-   保护引用路径；预测记录的是"已部署模型被谁使用过"，它必须对任何读者
-   开放，否则产品无法记录纠正所指向的对象。
+- **符号 Package** 管理符号 interning、身份与 use／export 关系，是可查询、可传递的一等语言对象；当前 Package 的动态上下文通过明确接口参与读取和符号构造。
+- **Module** 管理代码单元的加载、依赖、绑定与导出可见性；它使用明确的符号解析上下文，不等同于符号表。
+- **Distribution（发行包）** 管理可版本化分发的源码／预编译制品与依赖元数据，可以包含多个 module。
+- **Workspace** 组织同一开发仓库中的多个发行包、共同构建与锁定策略，不因目录相邻获得语言层符号可见性。
 
 ### 理由
 
-- 语义空间的显式声明让"能拼"与"该拼"成为两条可分别测试的判断；
-- 闭包取最大值使组合无法成为提权路径，而共享组约束避免了同一参数
-  被恢复成两个冲突版本；
-- 把路由与预算绑进身份，使"这次回答来自哪个模型组合、花了多少步"成为
-  记录事实而非运行时约定；
-- 区分引用与使用，使发布真正可用，同时不放松对训练路径的所有权保护。
+保留 Lisp 的符号语义深度，同时允许现代发行与多包仓库；四种身份可以建立显式映射，但不必一一对应。
 
 ### 代价
 
+Reader／intern 接口、模块解析与发行依赖的关系必须清楚；工具应在诊断中说明是哪一种身份发生冲突。
 
-- `ModelSnapshot` 新增 `modules` / `ensemble` / `graph` 三个字段；旧
-  记录以 `#[serde(default)]` 继续可读，但结构化快照的构造点显著增多；
-- 语义空间目前是自由字符串，没有全局词表强制，因此校验依赖声明的
-  一致性而非类型系统；
-- 非分类器模块（只发射表征）没有准确率，报告为 `n/a` 并由合成体的任务
-  评价裁决——这比给出一个无意义的 0.0 更难消费，但不会伪造分数。
+### 约束
 
-### 交付与衡量
+不把一等 Package 等同于专用 `Value` 枚举分支或强制句柄布局。Package export 与 module export 的职责不同，不能混用。具体限定名语法、alias、导入 live binding 与循环政策仍需专门合同，不借层次决定批准新语法。
 
-以下为独立项目 Groiz 的历史实测（宿主侧合同 composition 9、ensemble 12、
-`grove-app` 的 `ui_contract` 5 与 `learning_e2e` 6、torch 侧 72，以及
-`grove demo --case modular` 的真实演化与组合；均在宿主 crate 迁出本仓库前运行，
-未在本仓库复现）：
+### 替代关系
 
-`cargo test --workspace --all-features` 364 通过；
-`demo --case modular` 真实演化并组合两个模块、拒绝异构空间、
-联合训练至 1.000 并以整体分数发布。
+保留旧 ADR-024 的一等 Package 与 intern 决定，修正 module 仅等同文件／打包单位的简化，并新增发行包与 workspace 的明确边界。ADR-027 定义包管理方向。
 
----
+<a id="adr-025"></a>
 
-## ADR-019: Groiz 独立应用与同像性逻辑演化
+## ADR-025：语言自描述与受控修改共用语义面
 
-**状态**: ✅ 已采纳（2026-10-05）；新产品主线为 Planned，不代表运行时已实现
-
-**执行入口**：该产品主线的实施计划与工作包随独立项目 Groiz 迁出本仓库。
-T/C/I/H/G 是新的工作包，不重命名历史 L/W；实施前完成符号影响分析，
-提交前检查变更范围。计划与文档同步不代表对应运行时能力已交付。
-
-**命名与官方库边界补充（已采纳）**：Numa（4 字符）为计算库，Rill（4 字符）
-为 CLI 库，Loom（4 字符）为 harness/ACP 库；Groiz（5 字符）为消费它们的应用。
-三库独立版本、按需引入和安装，不是语言内置组成；Zio/ZOS 与自举工具链仍是
-语言，核心不反向依赖库或产品。当前 `loom`/`zio-cli` 及历史命令不在文档
-修订中重命名；H00/I00/C01 负责迁移/抽取/创建和全部调用者切换。
-目标目录 `contribs/native/loom/`、`rill/`、`numa/` 与模块词根独立；实际注册表包 ID 尚未核验，
-实施前锁定。此补充更新当前定位，不改写 ADR-009/016 等历史发生时的名称。
+**状态：已采纳方向。**
 
 ### 背景
 
-此前将 Groiz 描述为“学习库 + 可选产品壳”，容易把产品价值等同于算法集合，
-或把模型/教师/执行器全部实现当作应用交付前提。用户明确 Groiz 的第一身份
-是独立应用：它组织模块、自学习过程与版本治理，公共能力按实际需要下沉。
-首条主线是可编码 agent 逻辑、LLM 生成并执行 Zio 代码、站点审查与智能升级。
+人与 Agent 都需要发现可用符号、文档、例子、来源与授权能力；另建 AI 专用语义或仅提供文本摘要会与真实程序脱节。
 
-### 决策
+### 决定
 
-1. **ZOS 保留在语言核心**。核心收敛是职责与语义入口收敛，不移除对象、
-   类、泛型函数、方法或 MOP 方向；计算、CLI、学习和 agent 会话不进入
-   领域特殊形式。ZOS 内部负责分派规则，执行器通过明确入口调用。
-2. **工具链自举与应用演化分开验收**。目标为 Zio 编写完整展开、分析与
-   编译器，Rust 保留最小运行时、宿主与必要性能原语。由初始执行器运行
-   编译器，再编译自身并重复构建；对照程序行为与规范化产物。首轮语义
-   集合明确包含所需 ZOS 能力，不以完整未实现 MOP 为启动前提。
-3. **Groiz 是独立应用，不是通用学习库优先**。应用拥有模块组织、运行、
-   反馈、实验、检查点、谱系、审查、发布与站点。内部可以有库结构；
-   官方计算 Numa、CLI Rill、harness/供应商/ACP Loom 独立提供公开合同，
-   应用消费这些库；受约束执行通过公开宿主接口接入。按实际需求实现接口，
-   不预设微服务、插件平台或独立仓库，不重复语言/数值引擎，不让库依赖 Groiz。
-4. **Zio 解释器模块同时支持代码工具与 agent 逻辑**。LLM 候选经解析、
-   展开、能力检查与隔离执行，结果/错误/证据作为数据供修订；版本化 Zio
-   程序真实驱动任务分解、上下文选择、路由、校验、修订与停止。复用现有
-   执行器，不以展示 DSL、echo 或提示词摘要替代行为。
-5. **同像性不自动等于解释性或正确性**。程序与依赖版本、实际执行路径、
-   评价与变更证据相互关联。站点展示真实逻辑、调用、差异、回归与批准，
-   敏感内容按许可保存或脱敏；LLM 自述不能替代事实记录，不承诺神经网络
-   全部内部机制透明，也不要求未公开内部推理作为审计事实。
-6. **自动实验，人工正式发布**。批准的预算、触发规则和可修改区域内可
-   自动训练、提出候选与保存检查点；学习策略/教师配置/预算变更单独审批。
-   ZOS、可信编译器、权限、独立评价、检查点验证和发布门槛不向普通任务
-   开放。执行器与宿主提交同时验证冻结区；候选不能修改其自身评分规则。
-   批准绑定候选与评价，发布仍检查硬门槛和预期旧版本；在途调用固定旧版，
-   状态显式迁移或重置，失败不覆盖已发布版本。
-7. **模块可追加，能力如实声明**。源码、向量、神经网络和 LLM 模块分别
-   声明执行、更新、评价与检查点兼容能力。恢复区分权重初始化、学习续接
-   和受控回放；未知兼容或缺少状态拒绝，不偷偷降级。反馈入库、纳入数据、
-   训练消费、候选生成和正式发布是不同事实。
-8. **ACP 先客户端后服务端**。Agent Client Protocol 为双向目标；
-   Loom 客户端连接外部 agent，Groiz 教师适配器将回答/示范/程序提议转为
-   有来源、许可的信号；之后由 Groiz（独立项目）装配 Loom 服务端，服务端入口
-   归其自身仓库，不默认内置到语言 CLI。两方向分别验收，共享会话/权限，
-   教师不持发布权限，ACP 不进入语言核心。
-
-### 理由与代价
-
-- 独立应用主线验证用户价值；官方库独立演进、按需消费，接口由真实复用驱动，不先建空框架。
-- 可执行逻辑与事实记录支持审查及候选对照，比只调整提示词或展示训练分数更明确。
-- 记录、隔离、状态兼容与独立评价是实际成本；同像性不会消除这些成本。
-- 保留 ZOS 增加首轮自举语义范围，但不要求先完成全部未来对象系统功能。
-
-### 备选方案
-
-- 学习库优先、产品仅装配：不符合独立应用定位。
-- 仅把 Zio 当生成代码工具：缺少真实 agent 内部逻辑的审查与演化。
-- 同时完成所有模型后端或允许候选自动改写评价器：扩大交付面或破坏可信边界。
-
-### 验收与当前差距
-
-验收基线为新产品主线的 G1–G3：真实 Zio agent → 真实模型生成与执行 → 站点证据与候选差异 →
-独立评价 → 人工批准升级。现有 CPU demo、检查点与存储合同继续复用。
-Web train/resume 尚未接执行队列，冻结约束尚未贯穿优化器/提交，反馈消费证明、
-持久进度及同像性逻辑审查待实现。历史 W00–W17 不为这些新能力提供完成证明。
-
-## ADR-020: FFI 调用约定 —— 值即对象，链式即线程宏
-
-**状态**: ✅ 已采纳（2026-10-10）；`->`/`->>` 已交付，JS 一等值已交付（wasm），Rust 宿主对象合同为方向性约定
-
-### 背景
-
-FFI 表面此前有两种不一致的形态：wasm 侧 `js/eval` 把 JS 结果 Debug 成字符串
-返回，无法对返回对象做第二次操作；Rust 宿主（loom `install`、host bindings）
-以平铺 native 函数暴露能力。ZOS 对象只有 `(gf obj args)` 调用约定，没有链式
-语法。用户提出 FFI 的调用与实现方式需要充分考虑，并明确问及对象链式调用。
-
-### 决策
-
-1. **链式调用不进运行时**。不引入方法链 sugar、不改动 eval/apply。链式由
-   bootstrap 线程宏 `->`（首参插入）与 `->>`（尾参插入）承担，适配一切值：
-   ZOS 对象（`(-> obj (gf a) (gf b))`）、map、JS 句柄、普通函数。宏在
-   `langs/core/assets/std/core.zio`，展开期构造，零运行时新语义。
-2. **FFI 值是一等对象，不是字符串**。wasm 侧 JS 结果映射规则：null/undefined
-   → nil，boolean/number/string → 对应原始值（整值浮点归 Integer），其余
-   一律包装为不透明 `#<js-object>` ZOS 对象（原子分配 identity）。句柄可用
-   `js/prop`（读）、`js/set`（写）、`js/call`（方法调用，参数按映射规则传入）
-   操作，`js/eval` 返回映射后的真值而非 Debug 字符串。
-3. **点分全局路径（wasm）**。`js/<global.path>` 符号在 env 查找失败时按
-   JS globalThis 解析：`(js/console.log "x")`、`(js/Math.max 1 2)`、
-   `(-> 3.7 (js/Math.floor))`。路径末端是函数则包装为捕获父对象为 `this`
-   的 native 函数（`console.log` 真经由 `console` 调用）；是数据则按映射
-   规则返回。已注册 builtin（`js/eval` 等）优先于该解析。解释器路径专用；
-   字节码编译体不经过此钩子。接收者为原始值时按 `Object(x)` 语义装箱
-   （`"abc"` 的 `length`/字符串方法可用）；Zio 复合数据（map/vector/list）
-   经 JSON 规则深转换为纯 JS 数据传入，与句柄（不透明引用）明确区分，
-   ZOS 对象仍在边界拒绝。
-4. **Rust 宿主遵循同一合同**：宿主把 native 句柄包装为 `ZosObject` 实现
-   （`header`/`as_any`/`clone_box`），操作以命名 native 函数暴露，返回宿主
-   对象即可被 `->` 链式消费。不引入新的 Value 变体、不做每对象的调用协议
-   （无 `__call__` 魔法方法），调用面始终是显式命名函数。点分解析是 `js`
-   命名空间的 wasm 特例；Rust 宿主不获得隐式点分解析，仍以注册函数为准。
-5. **边界拒绝静默损坏**。不支持把 ZOS 对象字符串化后传入 JS 或宿主；类型
-   不符在边界报错并命名实际类型。复合数据的深转换是显式规则（经 JSON
-   语义），不是静默降级——句柄与纯数据的区分因此保持。
-
-### 后果与边界
-
-- 链式表达力随宏与命名函数增长，不依赖运行时协议；代价是宿主不能给对象
-  重载调用语法（Lisp 传统即 `(gf obj args)`，非缺陷）。
-- `js/*` 仅存在于 wasm feature；native CLI 不暴露，`site_presets.rs` 契约
-  只覆盖原生程序。JS 数组/函数到 Zio 复合值的深映射尚未实现（句柄保持
-  不透明），需要时按本 ADR 增补映射规则并配契约。
-- `->`/`->>` 是普通宏：展开结果中的裸符号会被求值，线程宏不引入引用语义。
-
----
-
-## ADR-021: VM 唯一权威执行面
-
-**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，实施序见 [roadmap](roadmap.md)
-
-### 背景
-
-当前语言语义存在三份权威实现：Rust AST 求值器（`eval.rs`）、Zio 元循环
-（`interpreter.rs` + `assets/interpreter/`）、字节码 VM（`bytecode.rs`），
-由三引擎一致性契约（`toolchain_contract.rs`，AST/VM/Meta 三面同跑）钉在一起。
-每个语言特性需实现三遍。自举编译器（L02）已验收，但日常执行默认不走它：
-REPL、脚本、`--app`、bounded runner、require 全部落在 AST 求值器
-（`bytecode.rs` 的 `run_source` 实为 `eval_source_text` 转发，与自身文档
-"Parse, compile, and run" 矛盾）；只有 `compile`/`image`/`self-build`
-显式工件真正执行字节码。自举由此有退化为仪式的风险。
-
-### 决策
-
-1. **字节码 VM 是唯一语义权威执行面**。REPL、脚本运行、`require` 模块加载
-   默认走 compile→VM；REPL 需要增量编译支持（按 form 编译进既有模块环境）。
-2. **Rust AST 求值器降级为 stage-0 引导器**。只要求它能安装并运行 Zio 编译器
-   源码（reader/expand/analyze/compiler），不再跟进新语言特性；它是脚手架，
-   不是语义面。
-3. **元循环定位为教学/观察工具与自举阶段部件**，退出三引擎一致性契约；
-   teaching/observer 端口保持。
-4. **契约测试收敛为两层**：① stage-0 AST 引导能装出编译器并产出与
-   `self-build` 定点一致的工件；② VM 语义契约（吸收现 toolchain/runtime
-   契约中对 VM 的断言）。
-5. reader/expand/analyze/compiler 保持 datum→datum 纯函数管道形态，
-   作为未来多语言模式（`#lang` 式 reader 组合）的扩展点。
+语言提供可组合的探索与观察能力，关联符号／模块身份、来源、程序版本与执行事实；允许在宿主授权、资源预算与版本约束下提出并执行代码修改。MCP 是这些能力的外部适配层，共用编译与执行管线，不拥有第二个求值器。
 
 ### 理由
 
-特性单点实现，成本降为 1/3；自举产物成为日常路径，自举持续被真实使用
-（而非仅验收日实跑一次）；文档与实现的矛盾从根上消除；三份语义实现长期
-漂移的风险（每加一个特性就要对齐三处）不再存在。
+结构化自描述能同时服务 REPL、文档、编辑器和外部 Agent；受控修改把同像性的表达能力与实际执行边界连接起来。
 
-### 代价与备选
+### 代价
 
-- 代价：REPL 增量编译是新增工程；`bytecode.rs`（4,500+ 行单文件）需拆分；
-  AST 面冻结期间新特性在引导路径不可用。
-- 备选：维持三引擎（接受三倍成本换取最大语义对照）；渐进收敛
-  （双权威过渡期长，漂移窗口反而更大）。评审后选择一步到位。
+元数据、来源、Trace 和修改对象需要一致身份；观察本身也有信息披露与资源成本。
 
-## ADR-022: VM 拥有堆与可插拔 GC
+### 约束
 
-**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，与 ADR-021 同批迁移
+查询不应隐式执行被查询代码来制造答案；未知信息明确为未知。候选不得扩大授权；版本检查不能被原地替换绕过。自描述不等于自证正确，持续运行不等于自动批准发布；远程暂停和持久恢复须另有合同。
 
-### 背景
+### 替代关系
 
-当前内存模型是 Arc/Rc 引用计数 + im 持久化结构。自引用闭包的环境环
-无法回收，且该泄漏被测试固化为预期行为
-（`arc_cycle_in_self_referential_closure_is_leaked`）。互递归闭包等环境环
-在 Lisp 中是常态而非边角。引用计数无法演进为 tracing GC；"多种 GC 方式可
-插拔"的目标要求运行时拥有堆。
+承接用户确认的语言内探索、受控修改与 MCP 方向，关联 ADR-004、007、011、021。旧 D19～D30 中具体工具名、任务账本、自治采用与群体协议不是本条自动采纳的内容。
 
-### 决策
+<a id="adr-026"></a>
 
-1. **Value 迁为句柄/索引表示**（u32 slot），堆由 VM 拥有；Rust 侧 API 以
-   句柄操作值，根集由 VM 维护。
-2. **GC 插拔点定义在堆层**：`Collector` trait；首个实现 mark-sweep，
-   预留分代/增量实现的接口；分配路径与写屏障是 trait 的一部分。
-3. im 持久化结构的取舍在迁移中重新评估：结构共享的收益与句柄堆的
-   对象模型统一后决定去留，不预设。
-4. 现有"泄漏即预期"测试改为 GC 正确性契约（环结构可回收）。
-5. FFI/宿主边界（js 句柄、`ZosObject`、`host/*` 不透明值）以显式根注册
-   约定接入，不依赖 Rc 计数保活。
+## ADR-026：Zio 自举与模块化可信内核
 
-### 理由
-
-与 ADR-021 同向：反正收敛到 VM 为权威，Value 表示改造与执行面收敛一次
-完成，避免"先补环收集器、再迁句柄堆"的两次重构。性能上限（分配局部性、
-GC 与 VM 缓存友好）也只在句柄堆下可期。
-
-### 代价与备选
-
-- 代价：`value.rs` 与全部 builtins 重写，是本决策链中最大单项工程；
-  image 序列化格式需适配句柄堆；wasm 边界全部过一遍。
-- 备选：维持 Arc + 试探式环收集器（工程量小，但"多种 GC"实质放弃、
-  性能上限封死）；暂缓（环泄漏继续累积，数值正确性修复不依赖此项，
-  可先行）。评审后选择句柄堆路线，暂缓项中的正确性修复不阻塞在此。
-
-## ADR-023: 完整 call/cc 进入语言核心
-
-**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，依赖 ADR-021/022
+**状态：已采纳方向。**
 
 ### 背景
 
-当前语言无任何续体原语（无 call/cc、无 delimited continuations）；
-控制转移仅有 condition/restart 与 unwind-protect 的逃逸语义。架构评审中
-在"不进完整 call/cc（Clojure 路线）/ 完整 call/cc / delimited"三选项中，
-用户明确选择完整 call/cc。
+语言若不能表达自身工具链，会把高层语义长期绑定到宿主；但把一切重写为 Zio 或把每条热路径变成可反射对象也不是自举的必要条件。
 
-### 决策
+### 决定
 
-1. 语言核心提供**完整 first-class `call/cc`**，语义对齐 Scheme（R7RS）：
-   续体是一等值，可存储、可多次调用、可跨 dynamic-wind 重入。
-2. 实现位置在 VM 层：调用帧显式堆分配后，续体 = 帧链快照（复制式语义）；
-   这要求 ADR-021 的 VM 权威化与 ADR-022 的堆改造先行。
-3. 与 condition/restart 的交互需要定义：restart 调用点跨续体重入时
-   handler/restart 帧随快照恢复。
-4. 与动态绑定（dynamic chain）的交互遵循 R7RS `dynamic-wind` 语义。
-5. **预算语义**：续体重入重放执行段时重新计费 fuel——续体不得成为绕过
-   执行预算的手段；wall-clock/cancel 语义在契约测试中钉死。
+大部分编译前端、库与高层策略以 Zio 表达，并由引导链产生可再次构建自身的工具链。保留最小可信运行时、宿主桥接和必要性能原语。GC、数值、I/O、Trace 等机制在明确合同下组合或选择实现。
 
 ### 理由
 
-Lisp 家族语义完整性；生成器、回溯、协程等控制结构的最强表达力基础；
-用户明确拍板。
+语言承担自己的高层语义，用户与工具链共享表达能力；可信边界保持可理解，机制替换不必扩散为全语言重写。
 
-### 代价与备选
+### 代价
 
-- 代价：VM 执行栈必须全堆分配（逃逸分析可后置优化，语义先行）；
-  快照复制成本；fuel/取消模型需在续体语义下重新审计。
-- 备选：escape-only（表达力不足，condition/restart 已覆盖该子集）；
-  delimited continuations（工程更小、性能更好，但用户明确要完整语义；
-  未来如需 delimited 可在其上加 prompt 层，反向不可行）。
+引导依赖与阶段边界需要长期维护；模块化要为热路径选择合适的静态或实例级装配，而非无条件间接调用。
 
----
+### 约束
 
-## ADR-024: Package 模型做实 —— 一等 Package 与符号 intern
+自举不是 Rust 行数归零；固定点不等于所有程序正确。模块化不要求运行中任意替换机制，尤其不要求活动堆 GC 热切换；不凭目标指定 JIT、对象布局或分配策略。
 
-**状态**: ✅ 已采纳（2026-11-03 架构评审）；**未实施**，排在 ADR-021/022 之后
+### 替代关系
+
+将旧 ADR-019 的自举与用户确认的模块化运行时方向独立成语言决定。权威执行归 ADR-021，堆选择归 ADR-022，应用演化仍归 ADR-019。
+
+<a id="adr-027"></a>
+
+## ADR-027：现代包管理服务可复现消费
+
+**状态：已采纳目标；格式与解析政策为提案。**
 
 ### 背景
 
-当前 `do_defpackage` 是原型：构造 `Package` 后即丢弃，仅向 env 写
-`*packages*` 等 keyword 指示（`zos_forms.rs` 自述 "can't easily store
-Package as Value"）。与此同时 `module`/`require`/`export` 是另一套独立的
-命名空间机制。两套概念并存且互不接通，是命名空间语义的最大混乱源。
+模块加载只回答如何使用代码，不回答代码的版本、来源、完整性、依赖和离线取得方式。
 
-### 决策
+### 决定
 
-1. **Package 成为一等 Value 变体**：持有符号 intern 表与 use/export 关系，
-   可作为值传递、比较、存储。
-2. **defpackage 做实**：创建/修改 Package；`*package*` 动态绑定当前
-   package；reader 按当前 package intern 符号（intern 接口暴露给 zio 层，
-   与 ADR-021 的 datum 管道形态兼容）。
-3. **module 保持文件级加载与打包单位**：`module`/`require`/`export` 负责
-   加载、隔离与导出面；module 环境的符号解析落到 package。两者正交：
-   package 管"符号叫什么"，module 管"代码从哪来、可见什么"。
-4. 实现位置与 ADR-021/022 对齐：package 逻辑主要在 VM 侧；Value 变体
-   随 ADR-022 的句柄堆迁移同步引入，避免两次改 Value。
+现代包管理覆盖包索引、多包 workspace、依赖锁定、离线复现，以及源码和预编译制品消费。依赖身份须能连接版本、来源与内容；构建和消费须表达语言／运行时／目标约束及展开期依赖，不把仅下载成功视为可运行。
 
 ### 理由
 
-Common Lisp 传统中 package（reader 级符号 interning）与 module/package
-系统（打包加载）正交互补；评审在"砍掉 defpackage 只留 module（Racket 式）"
-与"做实"之间选择了做实，保留 Lisp 家族的符号语义深度。
+可复现依赖是库生态、宏、自举和嵌入发布的共同基础；源码与预编译消费都应有清楚兼容边界。
 
-### 代价与备选
+### 代价
 
-- 代价：reader 与 package 耦合需要 intern 接口；迁移期 defpackage 语义
-  变更——经核查 groiz 与 stdlib 均未使用 defpackage/`*packages*`，
-  无现实破坏面。
-- 备选：砍掉只留 module（更简，但放弃 CL 式符号管理）；评审后选择做实。
+索引、缓存、锁定、目标制品与兼容性需要协作；共享 workspace 不能掩盖发行包之间真实依赖。
+
+### 约束
+
+manifest／lockfile 格式、版本求解、多版本共存、签名和 registry 部署政策仍属提案，不借目标先行批准。索引服务与文件格式不是语言语法；符号 Package 不负责下载依赖。
+
+### 替代关系
+
+以用户确认的现代包目标承接旧 ADR-009 的生态要求，并补足 ADR-024 的发行层。旧 D15 的 path／git 优先等建议保留为历史提案，不自动变成规范。
+
+<a id="adr-028"></a>
+
+## ADR-028：完整、可扩展的数值塔
+
+**状态：已采纳目标；数值细则为提案。**
+
+### 背景
+
+机器整数和浮点是有用表示，但不能定义通用 Lisp 的全部数值能力；精确值静默转成近似值会损坏程序含义。
+
+### 决定
+
+语言以完整、可扩展的精确／非精确数值模型为目标，涵盖高效小整数、任意精度整数以及有理数、复数等数值塔能力；不同数值表示与专用计算库通过明确合同协作。表示可优化，数值含义不能由宿主溢出或转换偶然决定。
+
+### 理由
+
+数值正确性是语言基础；小整数性能、一般精确计算与外部数值互操作不应成为互斥目标。
+
+### 代价
+
+提升／降级、跨类别运算、相等与 hash、打印／读取和 FFI 转换都需一致规则；不同表示有不同性能成本。
+
+### 约束
+
+本条不批准 `/` 改为有理数除法，也不批准任意精度自动提升规则、decimal 纳入次序、NaN／±0 等价或新的字面量。上述细则必须以提案说明兼容性后决定。精度损失不可通过文档假称为精确值；不把某个机器位宽写成永久数值上限。
+
+### 替代关系
+
+记录用户确认的数值塔方向，取代把旧 ADR 中 i64／f64 布局读成语言边界的做法。旧 D07 的阶段建议不是本条的批准依据；与 ADR-003、020、026 配合。
+
+<a id="adr-029"></a>
+
+## ADR-029：跨平台以显式目标合同表达
+
+**状态：已采纳方向。**
+
+### 背景
+
+“可编译”不足以说明在某个平台如何执行、使用何种 ABI、获得哪些宿主能力以及承受多少资源消耗。
+
+### 决定
+
+目标覆盖 Windows、macOS、Linux，ARM、x86_64 与嵌入式；每种支持声明具体 OS、CPU、ABI 和宿主 profile。嵌入式还明确板型、内存与运行资源边界。语言语义尽量共享，平台能力差异通过显式合同表达。
+
+### 理由
+
+原生、浏览器、WASI 和板级嵌入具有不同环境，不能用一个目标的经验替代所有目标的保证。
+
+### 代价
+
+目标矩阵、制品兼容、宿主适配与平台验证是持续责任；部分能力需要按目标拒绝而不是提供假实现。
+
+### 约束
+
+不把七项目标解释为每个 profile 都必须有完整文件系统、线程和 FFI。平台目标不是支持状态声明，具体证据留在 plan；镜像是静态对象图与重新授权合同，不是活动调用栈或原始外部句柄快照。
+
+### 替代关系
+
+独立记录用户确认的多平台方向，承接 ADR-011、020、026 的目标边界；不从旧单平台运行记录推导全面支持。
+
+<a id="adr-030"></a>
+
+## ADR-030：设计、阐述、语法与实施记录分工
+
+**状态：已采纳。**
+
+### 背景
+
+把愿景、语法、历史工程证据和工作安排写进同一文档，会使目标被误读为交付、短期限制被误读为永久语言规则。
+
+### 决定
+
+- **docs** 定义语言是什么、架构边界与设计决定；ADR 是正式决定入口，提案明确标记。
+- **blog** 阐述关键设计的动机、取舍与推理，不另建竞争规范或进度表。
+- **book** 详解语法、值和可观察语义，以教学顺序与例子组织。
+- **plan** 独立保存实现基线、进度、依赖、工作包、验收与历史；后续实现工作从这里取得依据。
+
+### 理由
+
+读者可分别回答“语言要是什么”“为什么这样设计”“程序怎么写”和“下一步做什么”；证据与方向不再互相冒充。
+
+### 代价
+
+跨层内容需要有明确链接；修改决定时须同步相关设计与教学内容，不能只刷新状态表。
+
+### 约束
+
+docs 不列源码位置、测试数量、完成百分比或实施标签；书中不以目标例子伪装有效语法。旧文完整保留在历史层，不以归档名义抹掉原决定和替代依据。README 与 AGENTS 作为入口和规则，不能再复制一份进度账本。
+
+### 替代关系
+
+采用用户本次明确的四层文档职责，覆盖旧文把实施状态嵌入设计的惯例。旧 D18 等治理草案仅保留历史来源；本决定不自动采纳其中兼容窗口或版本政策。

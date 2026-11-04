@@ -1,230 +1,108 @@
 # Zio 系统架构
 
-> 更新：2026-10-20 · 0.2.2 alpha 历史基线、当前源码与已采纳演进方向分列。
->
-> 本页区分语言职责、已交付的实验性工具链与规划目标；当前写法见[语言参考](language-reference.md)，发布范围与实跑证据见[发布说明](release.md)和[特性矩阵](feature-matrix.md)。
-> 权威目标见[语言与工具链规格](superpowers/specs/2026-10-11-zio-language-toolchain-design.md)，
-> 实施依赖见[主计划](superpowers/plans/2026-10-11-zio-language-toolchain.md)。
-> 历史实跑与数量分别见[特性矩阵](feature-matrix.md)和[项目状态](status.md)；
-> 旧目录/业务迁移计划保留历史证据，不替代当前目标和验收。
+Zio 是语义独立的通用 Lisp。架构应当让语言语义、可替换执行机制、Zio 库和宿主适配各守边界，而不是把特定实现语言、目录布局或应用需求当作语言定义。
 
-## 1 语言优先的职责边界
+总体能力见[语言地图](language-map.md)，关键取舍见 [ADR](adrs.md)。本文只定义目标结构与约束；实现规划与证据见[计划](../plan/README.md)。
 
-Zio 是语义独立的通用 Lisp。ZOS 仍属于语言核心；库和应用不是语言内置组成。
-Rust 是引导与机制层，承载 Reader、值/内存、执行后端、可信宿主及必要原语；
-语言语义的权威合同不永久绑定 Rust trait。reader、求值器、展开器、分析器与
-编译器目标由 Zio 表达；当前 Rust Reader 是引导基础。领域组合、策略与库也
-优先用 Zio；首阶段便携编译器已完成三代固定点验证，但 Rust 引导与 VM 仍然保留。
-
-| 层 | 当前物理位置 | 职责与状态 |
-|---|---|---|
-| 语言 | `langs/core/`、`langs/cli/`、`langs/core/assets/compiler/` | Reader、AST evaluator、宏、Experimental ZOS、字节码运行时、Zio 编译器与普通 CLI；直接平铺，不设 `langs/zio` |
-| 标准库 | `langs/core/assets/std/core.zio`、`libs/std/` | 内嵌启动库与 persistent、entity、protocol、pipeline、datalog 等 Zio 模块；成熟度分别见特性矩阵 |
-| 领域库 | `libs/numa/`、`libs/rill/`、`libs/loom/`、`libs/learning/` | 数值、CLI 解析、模型会话、学习与记忆组合；不是已独立发行的 Rust 业务库 |
-| 宿主与模型适配 | `contribs/native/{host,js,loom}/` | 平台能力、原生 QuickJS 与模型/工具/预算/传输适配；`loom` crate 与 Zio `libs/loom/` 分属不同层 |
-| 语言执行入口 | `langs/core/src/harness.rs`、`langs/mcp/` | 执行预算/结果封装、检查点取消与标准 stdio MCP 生命周期；当前为独立 `zio-mcp`，不是已统一的 `zio mcp`；不承诺完整隔离或长会话可靠性 |
-| 语言工具适配 | `contribs/language-server/`、`contribs/tree-sitter-zio/`、`contribs/editors/` | 已有 LSP、grammar/queries/parser 与编辑器资源；存在事实不代表完整协议/发行验收 |
-| 语言站点 | `apps/site/` | 语言介绍、文档与 WASM playground |
+## 职责分层
 
 ```mermaid
 flowchart TD
-    libs["libs/<br/>Zio 领域组合"]
-    langs["langs/<br/>语言语义"]
-    contribs["contribs/<br/>可信宿主 · 通用 native/transport adapters"]
-    site["apps/site/<br/>语言介绍 · 文档 · playground"]
-    libs --> langs
-    libs -.-> contribs
-    site -.-> langs
+    Entry[REPL、CLI、编辑器、嵌入与MCP] --> Service[查询与执行服务]
+    Service --> Frontend[Zio编译前端]
+    Frontend --> VM[权威VM]
+    Libraries[Zio标准库与领域库] --> Frontend
+    VM --> ZOS[对象、泛型函数与MOP]
+    VM --> Heap[堆、根集与GC]
+    VM --> Numeric[数值与集合原语]
+    VM --> Observe[来源与Trace]
+    VM --> Host[宿主能力与FFI]
+    Host --> Platform[操作系统、外部引擎与设备]
 ```
 
-> 应用业务用 Zio 表达，`libs/` 组合领域能力，`langs/` 定义语言语义；
-> 可信宿主与传输适配器留在 `contribs/`；站点内嵌由 `langs/core` 构建的 WASM 引擎，
-> 独立承载语言文档与 playground。
+图中的模块是合同边界，不要求每个模块对应一个独立包，也不指定物理目录。
 
-语言核心不依赖应用业务或模型供应商；其中的执行 harness 只编排语言运行，
-不等于 Loom 的模型/工具会话 harness。普通 CLI 不提供 `--llm-replay`；
-模型调用与 replay 由 `contribs/native/loom/` 及明确装配它的宿主管理。
+| 层 | 应承担的职责 | 不应承担的职责 |
+| --- | --- | --- |
+| 语言语义 | 值、绑定、宏阶段、调用、控制、数值、ZOS、符号身份和错误恢复 | 模型供应商、业务实体、学习评价、发布治理 |
+| 编译前端 | 读取、展开、来源维护、绑定及尾位置分析、生成兼容制品 | 借用用户可修改环境作为可信编译器；隐式扩大编译期权限 |
+| VM 与机制 | 兑现唯一执行合同；调用帧、堆、根集、分派、预算、安全点与观测 | 让后端便利改变语言可观察语义 |
+| Zio 库与工具 | 集合算法、高层数值、资源组合、MOP 策略、文档查询组织、包解析和项目工具 | 自行取得文件、网络、进程或设备授权 |
+| 宿主与适配 | 外部资源、时钟、线程、ABI、外部引擎、授权授予与隔离 | 注入宿主特有的隐式语言语义 |
+| 应用 | 领域工作流、Agent 策略、训练、独立评价和采用／发布规则 | 把自己的业务定义变成语言核心的反向依赖 |
 
-## 2 结构切换与历史验收
+ZOS 属于语言核心，但其高层策略可以由 Zio 实现；属于核心不等于每次调用都必须经过昂贵的通用反射。模型／工具会话库和语言执行服务可以组合，却不是同一个 harness。语言不要求内置 LLM。
 
-2026-10-07 首轮切换移动了源树、库文件与消费路径，取消旧根目录入口，
-没有兼容别名、symlink 或空占位目录。它不改变下面的能力验收口径：
+## 模块化运行时
 
-- Rust 引导实现仍在 `langs/core/`；当前已有 bytecode 运行时和 `langs/core/assets/compiler/compiler.zio`，
-  `langs/core/assets/interpreter/` 提供 Zio reader／元循环 evaluator／expand；首阶段自举、运行时镜像和应用导出已实验性交付，优化 ZIR/JIT 仍属规划。
-- `.zio` 库已归入 `libs/`；Datalog 已有合取查询子集，规则、聚合等完整能力仍按特性矩阵区分，不能用目录迁移替代功能验收。
-- `contribs/native/loom/` 保留可复用 native transport/host adapter，
-  不把其整个 Rust 实现当成未来 Zio Loom 库的目标本体。
-- `contribs/language-server/` 与 `contribs/tree-sitter-zio/` 已有实现，不能再称为不存在。
-  当前工具源码与目录迁移都不证明完整开发发行或工具链自托管已完成。
+模块化指**在明确生命周期与协议下选择机制**，不是允许任意时刻替换活动对象的物理表示。
 
-下表是历史 Linux x64 实跑证据，本轮没有重跑，也不泛化为当前分支或其他平台验收。
-目录迁移只证明结构归属；字节码、自举和工具链的现有源码见 §3.3。
-结构切换命令、警告与验收记录见[首轮计划](superpowers/plans/2026-10-07-language-first-layout.md#verified-integration-results-2026-10-07)。
+| 模块 | 必须稳定的合同 | 可替换的机制 |
+| --- | --- | --- |
+| 堆与 GC | 对象身份、根注册、宿主句柄、屏障、安全点、释放及内存上限 | 收集算法、对象布局、分代或非分代策略 |
+| 数值 | 精确性、范围、转换、相等／hash、错误与跨边界表达 | 小整数布局、大数后端、专用数组与加速库 |
+| I/O | 显式授权、资源生命周期、错误、取消与计费 | 文件／网络／设备宿主、同步或异步适配 |
+| 调用与分派 | 参数与返回、尾位置、方法组合、动态环境及版本可见性 | 调用帧布局、适用方法缓存、专门化和内联 |
+| Trace | 真实事件、来源与修订身份、隐私、顺序和有界输出 | 事件接收器、过滤、存储与展示 |
+| 外部互操作 | 值与对象映射、所有权、回调、异常和线程规则 | JS／Rust／Zig 的具体引擎及 ABI 适配 |
 
-| 表面 | 已观察到的证据 |
-|---|---|
-| Rust workspace | `cargo test --workspace --all-features`：491 passed，48 suites，0 failures |
-| 普通语言 CLI | 首轮：basics、ZOS、learn 示例实际运行；后续：混合数值排序实跑。CLI 的直接依赖为 `im` 与 `zio-core`，不再含 Loom |
-| 构建与站点 | 首轮：WASM、Astro、Docker 镜像与 nginx 46 页通过；后续：重建 WASM/Astro，47 页构建通过，未重新构建 Docker 镜像 |
-| 浏览器 | 首轮：多行编辑、持久定义、reader 错误恢复与 390/768/1024 宽度验证；后续：六个真实 WASM 预设、混合数值排序和 Ctrl+Enter 实跑，390px playground 无观察到的横向溢出，桌面与移动端截图已检查 |
-| 状态与限制 | `tools/project-status.sh --check` 通过；默认 feature 的测试清单为 476，不等同于全 feature 实跑数量。自举编译器及其他平台验证未完成 |
+选择可以发生在构建、VM 创建或会话创建等兼容边界。**不要求活动堆热切换 GC**。跨 VM 传值必须使用声明的共享、复制或序列化协议，不能直接搬运另一堆的句柄。
 
-## 3 当前组成与演进方向
+语义上的对象统一不等于全部堆分配：立即值、寄存器值和专门化连续数组都可以保留。GC 管理存活与回收，不自动赋予线程安全、跨线程共享或宿主句柄可迁移性。任务模型必须独立规定所有权、消息传递、共享与同步。
 
-### 3.1 原生 workspace 与 Zio 库
+## Zio 实现与可信内核
 
-```text
-langs/core/ (Reader、AST eval/apply、bytecode、ZOS、WASM、执行 harness)
-langs/cli/ (zio-cli：REPL、脚本、编译、镜像、导出、格式化与 LSP 入口)
-langs/{wasi,mcp}/ (WASI 应用运行时、标准 stdio MCP 服务适配)
-langs/core/assets/{compiler,interpreter}/ (Zio 前端与元循环实现)
-contribs/{language-server,tree-sitter-zio,editors}/ (语言工具与编辑器适配)
-contribs/native/{host,js,loom}/ (可信宿主、QuickJS、模型/会话适配)
-libs/{std,numa,rill,loom,learning}/ (Zio 模块，不是 Rust workspace crate)
-```
+目标是大部分模块由 Zio 表达并自举，不以原生代码行数归零为标准。
 
-具体 Cargo feature 与依赖以实际 manifest 为准，不在文档复制固定 crate/测试数量。
-`libs/loom/agent.zio` 提供通用 agent 循环 `agent-run`(行为表参数化,spec L1),`libs/loom/ui.zio` 是 agent 渲染合同(hiccup 数据 + render_ui 工具),`libs/loom/proposer.zio` 是提议器。
-`libs/learning/` 持学习与记忆组合，`libs/numa/vector.zio` 持向量计算，
-学习/评价/发布治理不进入通用计算或传输适配器。
+| 模块 | 适合由 Zio 表达的部分 | 必须依托的可信机制 |
+| --- | --- | --- |
+| Reader、宏与编译器 | 语法转换、展开、分析、优化策略、代码生成及工具 | 最小引导环境、可信装载、制品校验、阶段权限及预算 |
+| ZOS／MOP | 类和方法组织、适用方法计算、方法组合及可定制策略 | 分配、身份、槽访问、调用、版本与缓存失效原语 |
+| 数值与集合 | 通用协议、算法、转换及高层算子 | 机器数快路径、底层大数操作、定型存储及必要加速接口 |
+| I/O 与任务 | 资源作用域、组合器、高层并发模式及恢复策略 | 设备、时钟、阻塞解除、调度、线程和授权 |
+| Trace、文档与包工具 | 查询、渲染、事件消费、依赖解析及索引客户端 | 事件真实性、源码修订、摘要校验及文件／网络授权 |
+| FFI | 高层对象包装、协议适配与错误转换 | ABI、根注册、借用／固定内存、回调跳板及宿主异常边界 |
+| GC | 在受控堆访问和可信执行 profile 下表达收集策略 | 分配、根遍历、屏障、安全点及收集器自身存储的自洽性 |
 
-### 3.2 目标库与应用
+GC 策略即使用 Zio 编写，也不能依赖正在被自己回收的普通分配路径。Zio 库即使表达了授权检查，也不能自行授予授权。可信编译器的名称解析和依赖由其自身环境控制，不被候选程序的同名绑定替换。
 
-Numa（计算）、Rill（CLI 组合）、Loom（harness）是 Zio 领域库方向，
-不再以独立 Rust 业务库为目标。`libs/rill/cli.zio` 已有参数、子命令和帮助解析组件；
-正式短名不保证注册表包 ID 或已发布版本。只在真实消费需要时补齐公开合同。
-Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库；
-语言仓库不承载其业务与落地页。应用侧的可信授权、事务、隔离和原生后端
-仍按明确合同保留必要宿主边界。
+自举要求编译器编译自身，其产物继续承担编译及运行工作；规范化固定点和行为一致性共同约束自举。引导求值器只负责建立这条链，教学元循环不构成另一套权威语义。阶段合同详见[求值与编译管线](eval-pipeline.md)。
 
-### 3.3 工具链：当前来源与规划验收
+## 名称、依赖与制品
 
-| 能力 | 可检查来源 | 本轮状态与边界 |
-|---|---|---|
-| AST 求值与语言引导 | `langs/core/`、`langs/cli/` | 默认执行器保持不变；L00–L02 原生/便携 VM/WASM 合同实跑，不新增性能或其他平台结论 |
-| 字节码执行与模块制品 | `langs/core/src/bytecode.rs` | 有 opcode、闭包、模块与序列化机制；模块制品不等于运行时镜像 |
-| Zio 编译器 | `langs/core/assets/compiler/{analyze,compiler}.zio` | Zio 表达绑定/捕获/global 选择、尾位置、展开与代码生成；Rust 保留 VM/wire/值与投影机制 |
-| 自举对照测试与 CLI | `langs/core/tests/self_hosting.rs`、`tools/smoke-self-build.sh` | L02：fresh context 安装整个前端，Stage 1/2/3 文件字节相同，编译执行 sum=10、closure=15；缺失 helper 不回退 Stage0 |
-| LSP 与语法资源 | `contribs/language-server/`、`contribs/tree-sitter-zio/`、`contribs/editors/` | Linux 发行树携带同版本 LSP 与语法资源；真实 LSP 会话已验收，不等于完整编辑器协议覆盖 |
-| 元循环求值器 | `langs/core/assets/interpreter/`、`langs/core/src/interpreter.rs` | 显式第三执行面：Zio reader/eval/apply/expand；同一实现纳入 L02 编译前端，Rust 引导与宿主机制保留 |
-| 运行时镜像 | `langs/core/src/image/`、CLI `image save/inspect/run` | 已有图格式、共享/循环/闭包保存恢复与重新授权；不是活动执行栈暂停/恢复 |
-| 应用导出 | CLI `build --target native\|browser\|wasm-wasi` | 实验性 runtime + source/bytecode/image payload；不是机器码 AOT，各宿主能力分别声明 |
-| 开发发行 | `tools/install.sh`、发布工作流 | 0.2.2 alpha 提供 Linux 双架构归档、同版本工具/库/文档；浏览器 WASM 单独发布，完整一站式与全目标验收仍未完成 |
-| 本地 condition/restart | `langs/core/tests/condition_restart_contract.rs`、`meta_condition_contract.rs`、`vm_condition_contract.rs` | AST、源码定义元循环与显式 VM 已有同步 handler/restart/cleanup 对照回归。VM 由 Zio 编译器 lowering 到控制指令，动态帧记录所属调用层，handler 在退栈前选择，cleanup 复用词法绑定；`.zioc` 原生应用已实跑，不回退 AST。预算/取消条件与远程暂停恢复未完成 |
+三层组织必须正交：
 
-第一条主线以现有 AST、bytecode、Zio 编译器为引导基础，固定语言语义与
-源码位置合同，补齐 Zio 元循环求值器和编译前端，验收编译器产物运行并编译自身、
-规范化产物固定点及各执行路径行为一致。应用业务迁为 Zio、LSP 自托管或站点
-运行 WASM 都不等于这项自举验收。完整 MOP 与优化 ZIR/JIT 分别演进，不是
-首轮镜像/发行的隐含前提。
+- **符号 Package**：intern、符号身份、可见性、导入、导出与冲突处理。
+- **模块**：代码装载、依赖、初始化、绑定和导出；与编译阶段关联。
+- **发行包**：可发布、解析、锁定及校验的版本单元；一个多包仓库可以产生多个发行包。
 
-### 3.4 镜像、应用产物与发行
+现代包管理应支持索引、工作区、多包仓库、内容锁定、离线复现以及源码和预编译消费。依赖闭包包括展开期和运行期，不依赖开发机未声明的 checkout 状态。锁定应关联内容、编译器／运行时兼容性与宿主需求，而不只记录一个浮动版本名。
 
-第二条主线建立版本化运行时对象图格式，保存/恢复已建立的环境与代码绑定。
-对象身份、共享引用、循环与闭包捕获必须保持；不能用独立 JSON 树复制值来冒充镜像。
-外部文件/连接/线程/引擎句柄只允许显式重建，无法重建就拒绝；
-恢复时重新授予宿主能力，不继承源进程权限。不是任意 OS 进程快照，
-也不承诺任意引擎状态恢复。同 runtime/格式版本的 portable 子集要求跨
-native/browser/WASI 恢复；平台资源仅在匹配 profile 与恢复器下恢复，否则拒绝。
+源码、便携编译模块、静态镜像、应用和开发工具发行是不同制品。编译模块携带兼容性及来源信息；静态镜像保存对象图、共享、循环、闭包和必要身份，**不是活动栈或操作系统进程快照**。外部文件、连接、线程及引擎句柄必须显式重建并重新授权，无法重建则拒绝恢复。应用可以只包含运行所需依赖，不必携带编译器、编辑器服务和文档工具。
 
-以源码为输入，产物包括 `.zioc` 便携编译模块、`.zio-image` 静态运行时镜像、
-native/browser/WASI 应用，以及规划中的嵌入库、firmware 和 JS/Python 宿主模块；
-完整开发发行是包含工具/资源的另一类交付。native bin 封装
-source/bytecode/初始镜像 + runtime，不是机器码 AOT；浏览器 WASM 与 WASI
-已有不同入口，权限、资源闭包和实际验收分别声明。
+## 双向 FFI 与嵌入
 
-已采纳[少包发行与多目标合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)：
-一个公共 Rust 集成/引导包（名称待核验，不用依赖未发布私有 path crates 的 facade），
-两个 npm 包 `@zio-lang/zio-cli` / `@zio-lang/zio-core`，GitHub 完整开发发行 + WASM
-子集，均同版本。内部 crates 无须强制合并。当前 0.2.2 仍为六个公共 crates、
-旧 `@lszio` 包名；公共 WASM 目标 `zio_core.wasm` 尚未替换当前
-`zio_core_bg.wasm`。本轮不实施发布/改名。
+JS、Rust、Zig 的两个方向都属于目标：从 Zio 使用外部能力，以及外部程序直接创建 Zio 上下文、编译、装载和调用值。直接嵌入不必经过 CLI 或 MCP。
 
-完整开发发行目标统一解释器、编译器、LSP、语法/编辑器资源、WASM 与文档，
-以 `zio compile/build/image/self-build/fmt/lsp/mcp` 组织入口；其中 `zio mcp` 尚未
-实现。最小应用只带实际运行依赖，可裁剪开发工具。独立应用（如 Groiz）不进入必要组成。
-自举继续复用 Rust VM/引导机制，不等于 Rust-free，也不要求 MCU 自编译。
+每个适配 profile 都要规定：
 
-### 3.5 外部引擎库与 inline
+- 精确整数、浮点及非有限数、字符串、集合和对象的映射；不能经通用 JSON Number 静默丢失精度。
+- 所有权、借用、根注册、移动／pinning、显式释放及释放后使用的拒绝。
+- 回调可重入性、线程归属、异常／panic 边界、同步／异步及取消。
+- 上下文隔离、句柄代际、来源、结构化错误、能力和资源上限。
 
-解释型和编译型外部语言都通过引擎库接入；Zio 核心不吸收各外语语义。
-`inline` 是外语源码入口，不是所有引擎必须提供 `eval`：执行、编译模块或
-生成制品由引擎合同决定，值转换、错误、资源生命周期与授权必须显式。
-通用适配器合同见[外部语言引擎适配](superpowers/specs/2026-10-19-zio-foreign-engine-adapter.md)：
-一个引擎库 + 一个协议，语言差异下沉到适配器，bootstrap Rust 与自举 Zio
-共用同一值矩阵和调用路径。外部源码用 `#tag[=[...]=]` 读取宏进入，不经过
-Zio 字符串转义；普通字符串不能隐式当源码。变量/上下文共享只走显式绑定、引擎
-上下文/句柄、回调或 broker，不把 Zio 词法环境暴露给外语。这些通用 API 是规划，
-不在本轮宣称实现。
+外语源码入口、编译外语模块和调用现有对象是不同操作；具体表面语法和通用适配 API 由相应决策规定，不在架构图中推定。包装一个 Zio runtime 的宿主模块不等于把 Zio 转译成不依赖 runtime 的外语程序。
 
-原生 CLI 已装配 QuickJS，以显式 `js/*` 操作访问独立引擎；浏览器 bridge
-通过页面对象解析 `js/…` 点号名称，仍限解释执行。两者不是同一个 JS 宿主，
-也不意味着已实现跨执行面一致性或通用 `inline`；Node/TypeScript、Python/Go
-与 Rust 适配器仍为规划。
-JS 不绑定 QuickJS：QuickJS、browser、Node 是同一 JS 适配器的 profile，
-TypeScript 经固定转译器后交给选定 profile；三者共享 ECMAScript 值子集，
-DOM、Node 内建模块与 npm 按 profile 声明，不跨 profile 假装兼容。
+## 资源、观测与平台
 
-另一个方向是**入站嵌入**：Rust/JS 宿主直接装配 Zio，复用已有
-`language_context` / `eval_source` 与 WASM `ZioSession`，不经 CLI/MCP 子进程。
-上下文持久/隔离、parse/compile/load/eval/call、结构化值/错误/span、owner/线程、
-句柄释放/回调、预算/取消与显式能力矩阵的统一公共合同仍待 ZIO-030。
-这与上面的出站 FFI 不同。ZIO-031 的 JS/Python 可 import 模块先包装 Zio runtime
-与编译制品；真正转译是独立规划后端，必须声明语义子集、动态 eval/宏/condition
-及拒绝边界，不能把包装模块宣传为不依赖 Zio runtime 的纯 JS/Python。
+fuel、期限／取消、递归深度、内存与输出上限分别约束不同资源；进程隔离则保护宿主免受不能协作中断的外部调用影响。不能以“有 fuel”替代及时取消，也不能以“在 Worker 里运行”替代网络和设备授权。
 
-## 4 规划性能目标
+Trace 关闭时不构造事件载荷；开启时记录实际执行、源码修订、能力调用和必要版本，并限制数量、深度和敏感字段。文档查询与示例运行必须分开，受控修改详见[语言交互](ai-language-interaction.md)。
 
-当前可复现的 AST 测量见[AST evaluator baseline](../benchmarks/README.md)。
-字节码运行时已有源码，不代表本轮验证加速；优化 ZIR/JIT 为规划。
+跨平台目标覆盖 Windows、macOS、Linux、ARM、x86_64 与嵌入式。支持合同以 **OS + CPU + ABI／工具链 + runtime profile + 板型（适用时）**为单位；语言运行、开发工具及隔离能力分别声明。浏览器与 WASI 是不同宿主 profile，ARM Linux 不等于裸机。
 
-本页不复制某台机器上的当前耗时。已批准设计中的 VM/JIT 性能数字仅是未来
-验收目标；比较必须使用 AST baseline 文档规定的相同 workload、engine、
-release build 与 machine metadata。
+嵌入式合同还应限定 Flash、RAM、栈、堆、句柄、时间和功耗相关预算，以及看门狗、超限安全态、更新校验与恢复。开发机交叉构建和设备运行是合理边界，不要求设备自行编译编译器；硬实时中断与驱动保留在能满足实时合同的原生层。
 
-## 5 跨平台目标
+## 设计问题的归属
 
-支持声明绑定 OS + CPU + ABI/toolchain + runtime profile + board（设备适用时）；
-语言运行、完整开发工具与安全隔离分别验收。详细矩阵与 MCU 资源合同见
-[已采纳规格](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md)。
-
-| OS/环境 | CPU | ABI/profile/board | 状态 |
-|------|------|------|------|
-| Linux | x86_64 | GNU / native development + runtime | 0.2.2 alpha 已发行 |
-| Linux | aarch64 | GNU / native development + runtime；边缘板另验 | 0.2.2 alpha 已发行，不代表所有 ARM 设备 |
-| Windows | x86_64、ARM64 | MSVC 等具体 ABI 按目标核验 | 规划，不声明已支持 |
-| macOS | x86_64、ARM64 | Apple Darwin / native | 规划，不声明已支持 |
-| ARM Linux/edge | ARM32 | ISA、ABI、SDK 与 board 按需求确定 | 规划，独立于 aarch64 |
-| 浏览器 | wasm32 | wasm-bindgen / page 或 Worker | 已有引擎；profile 能力分别声明 |
-| WASI | wasm32 | WASI ABI/runtime 按产物声明 | 已有实验性导出，不由浏览器验证代替 |
-| ESP32/MCU | Xtensa 或 RISC-V | 精确芯片/SDK/board；std/no_std 可行性未证明 | 规划，不是 ARM；Cortex-M 等另行验收 |
-
-MCU 先在开发机交叉构建 runtime + 预编译逻辑，实板闭环后再测动态解释。
-Flash/RAM/堆栈/执行时间/句柄预算、看门狗、超限安全态和更新校验/恢复必须有证据；
-硬实时 ISR 与驱动留原生层，不宣称硬实时或设备自举。当前 alpha 不等待全部未来目标。
-
-站点[路线图](/roadmap/)提供特性探索；文档执行使用真实 WASM module Worker，
-可编辑、显示输出/错误，停止/超时销毁 Worker 和会话。它无直接页面 DOM、原生文件/
-进程/设备/模型宿主，但现有 `js/eval` 可访问 Worker API（含网络）：只运行可信代码，
-不是安全沙箱。完整 Playground 是另一 DOM-capable 页面；规划功能不自动执行。
-
----
-
-## 6 相关文档
-
-| 文档 | 内容 |
-|------|------|
-| [zio-philosophy.md](zio-philosophy.md) | 语言哲学、设计定理、设计原则 |
-| [feature-matrix.md](feature-matrix.md) | 权威能力状态与证据 |
-| [status.md](status.md) | 自动生成的仓库事实 |
-| [eval-pipeline.md](eval-pipeline.md) | Eval 循环、TCO、宏系统、编译器管线 |
-| [zos-spec.md](zos-spec.md) | ZOS 完整规范（Class/GF/Method/MOP/Condition） |
-| [roadmap.md](roadmap.md) | Phase 路线图、交付标准、依赖分析、应用蓝图 |
-| [adrs.md](adrs.md) | 架构决策记录（ADR-001 ~ ADR-019） |
-| [glossary.md](glossary.md) | 术语参考 |
-| [superpowers/plans/2026-10-07-language-first-layout.md](superpowers/plans/2026-10-07-language-first-layout.md) | 当前目录切换合同；旧 T/C/I/H/G 与 W 计划保留历史证据 |
-| [语言与工具链规格](superpowers/specs/2026-10-11-zio-language-toolchain-design.md) | 当前语义独立、元循环/自举、镜像与发行目标 |
-| [外部语言引擎适配](superpowers/specs/2026-10-19-zio-foreign-engine-adapter.md) | 通用引擎库、适配器协议、JS profile/TypeScript、Python/Go sidecar 边界 |
-| [发行、产物、嵌入与平台合同](superpowers/specs/2026-10-20-zio-distribution-targets-embedding.md) | 少包/同版本发行、多产物、入站嵌入/出站 FFI/转译、OS/CPU/ABI/profile/board 与 ESP32 边界 |
-| [主计划](superpowers/plans/2026-10-11-zio-language-toolchain.md) | 当前工作包、依赖与验收顺序 |
+数值塔的完整类型集合与 `/`、并发所有权模型、具体 FFI API、制品 ABI 和各平台 profile 需要独立合同。它们不得反过来改变已经确定的动态类型、词法作用域、VM 权威或七项目标。正式决定记录于 [ADR](adrs.md)，相关对象合同见 [ZOS](zos-spec.md)，术语见[术语表](glossary.md)。

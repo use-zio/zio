@@ -30,6 +30,9 @@ const book = defineCollection({
 const blog = defineCollection({
   loader: glob({ pattern: '**/*.md', base: fileURLToPath(new URL('../../../blog/', import.meta.url)), generateId: ({ entry }) => entry.replace(/\.md$/, '') }),
 });
+const plan = defineCollection({
+  loader: glob({ pattern: '**/*.md', base: fileURLToPath(new URL('../../../plan/', import.meta.url)), generateId: ({ entry }) => entry.replace(/\.md$/, '') }),
+});
 
 // Library reference extracted from `;; doc:` comment blocks in the repo's
 // Zio sources (libs/). One entry per file; the source comment is the only
@@ -51,4 +54,4 @@ const api = defineCollection({
   }),
 });
 
-export const collections = { pages, docs, book, blog, api };
+export const collections = { pages, docs, book, blog, plan, api };

@@ -16,13 +16,14 @@ const { title, description } = Astro.props;
 // subpath, so every join below writes `${base}/…` explicitly rather than
 // relying on which shape it got.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-// 导航按任务划分(P4 IA):文档 / Playground / 库 / 路线图;intro 并入文档
-// 体系(页面保留,侧栏可达),导航减一项。Journal 尚无真实内容页,不加假入口。
+// Four document responsibilities remain separate in navigation as in the repository.
 const links = [
-  { href: `${base}/docs/`, label: '文档' },
+  { href: `${base}/docs/`, label: '语言设计' },
+  { href: `${base}/book/`, label: '语法手册' },
+  { href: `${base}/blog/`, label: '设计阐述' },
+  { href: `${base}/plan/`, label: '实施计划' },
   { href: `${base}/playground/`, label: '在线运行' },
   { href: `${base}/libraries/`, label: '库' },
-  { href: `${base}/roadmap/`, label: '路线图与特性' },
 ];
 const footerLinks = [
   { href: `${base}/syntax/`, label: '语法' },
@@ -31,13 +32,14 @@ const footerLinks = [
   { href: 'https://github.com/use-zio/zio', label: '源码' },
 ];
 const current = Astro.url.pathname;
-// 寻路(P4 迭代):深层页(/book/03、/syntax、/reference…)按所属区域点亮顶部
-// 导航——之前前缀只匹配四个区首页,深层导航全灰,用户不知道自己在哪。
+// Deep pages highlight their owning section, including archived implementation records.
 const AREA_PREFIXES: Record<string, string[]> = {
-  [`${base}/docs/`]: ['/docs', '/book', '/intro', '/syntax', '/contribute'],
+  [`${base}/docs/`]: ['/docs'],
+  [`${base}/book/`]: ['/book', '/intro', '/syntax'],
+  [`${base}/blog/`]: ['/blog'],
+  [`${base}/plan/`]: ['/plan', '/roadmap', '/contribute'],
   [`${base}/playground/`]: ['/playground'],
   [`${base}/libraries/`]: ['/libraries', '/reference'],
-  [`${base}/roadmap/`]: ['/roadmap'],
 };
 const stripBase = (p: string) => (base === '' ? p : p.startsWith(base) ? p.slice(base.length) : p);
 const path = stripBase(current).replace(/\/$/, '') || '/';

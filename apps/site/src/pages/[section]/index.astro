@@ -3,77 +3,56 @@ import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
 
 export async function getStaticPaths() {
-  return [{ params: { section: 'docs' } }, { params: { section: 'book' } }, { params: { section: 'blog' } }];
+  return ['docs', 'book', 'blog', 'plan'].map((section) => ({ params: { section } }));
 }
 
-const section = Astro.params.section as 'docs' | 'book' | 'blog';
-const titles = { docs: 'Zio 学习路线', book: 'Zio 语言与实现手册', blog: 'Zio 开发札记' };
-const entries = (await getCollection(section)).sort((a, b) => a.id.localeCompare(b.id));
+const section = Astro.params.section as 'docs' | 'book' | 'blog' | 'plan';
+const sections = {
+  docs: { title: 'Zio 语言设计', description: '定义语言是什么：语言地图、架构、语义合同与架构决策。', entry: 'README' },
+  book: { title: 'Zio 语法手册', description: '学习怎样写程序：语法速查、详细语义与独立示例。', entry: 'README' },
+  blog: { title: 'Zio 设计阐述', description: '解释关键设计为什么这样选择，以及其中的取舍。文章不是语言规范或实施台账。', entry: 'INDEX' },
+  plan: { title: 'Zio 实施计划', description: '记录实现基线、工作包、依赖、性能指标与验收证据。设计目标不等于已实现。', entry: 'README' },
+};
+const current = sections[section];
+const entries = (await getCollection(section)).filter((entry) => !entry.id.startsWith('history/')).sort((a, b) => a.id.localeCompare(b.id));
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
-<Base title={`${titles[section]} — Zio`} description={section === 'docs' ? '从表达式和函数开始，逐步学习宏、对象与库。' : '面向贡献者的语言实现手册与开发记录。'}>
+<Base title={`${current.title} — Zio`} description={current.description}>
   <section class="hero hero-page-head">
     <div class="container">
-      <h1>{titles[section]}</h1>
-      <p>{section === 'docs' ? '先写一个表达式，再把函数、数据与库组合成程序。按下面的顺序学习，也可以随时进入在线运行环境实验。' : '这里保留语言实现的深入讲解与开发记录。历史设计和计划有自己的上下文，不代表当前能力承诺。'}</p>
+      <h1>{current.title}</h1>
+      <p>{current.description}</p>
       <div class="hero-cta">
-        <a href={`${base}/intro/`} class="btn btn-primary">语言介绍</a>
-        <a href={`${base}/syntax/`} class="btn btn-secondary">语法入门</a>
-        <a href={`${base}/libraries/`} class="btn btn-secondary">库介绍</a>
-        <a href={`${base}/roadmap/`} class="btn btn-secondary">特性与路线图</a>
-        <a href={`${base}/playground/`} class="btn btn-secondary">在线运行</a>
+        <a href={`${base}/${section}/${current.entry}/`} class="btn btn-primary">阅读本栏目导引</a>
+        <a href={`${base}/docs/language-map/`} class="btn btn-secondary">语言地图</a>
+        <a href={`${base}/book/syntax-reference/`} class="btn btn-secondary">语法速查</a>
+        <a href={`${base}/plan/roadmap/`} class="btn btn-secondary">实施路线</a>
       </div>
     </div>
   </section>
   <article class="section prose container">
-    {section === 'docs' ? (
-      <>
-        <div id="hub-search" class="doc-search" style="max-width:520px;margin-bottom:28px;"></div>
-        <h2>从这里开始</h2>
-        <ol>
-          <li><a href={`${base}/intro/`}>认识 Zio</a>：了解 Lisp 的表达式、函数、数据与宏。</li>
-          <li><a href={`${base}/syntax/`}>语法入门</a>：逐步练习绑定、调用、条件与顺序求值。</li>
-          <li><a href={`${base}/playground/`}>在线运行</a>：修改示例，观察结果和错误。</li>
-          <li><a href={`${base}/libraries/`}>选择库</a>：按问题找到模块与使用场景。</li>
-          <li><a href={`${base}/reference/`}>查阅库参考</a>：阅读签名、参数、语义与源码示例。</li>
-        </ol>
-        <h2>深入语言</h2>
-        <ul>
-          <li><a href={`${base}/book/03-Lisp语言入门/`}>Lisp 语言入门</a>：更多基础练习。</li>
-          <li><a href={`${base}/book/08-特殊形式详解/`}>特殊形式</a>：理解求值与控制结构。</li>
-          <li><a href={`${base}/book/10-宏系统与代码生成/`}>宏与代码生成</a>：从代码即数据走向语法扩展。</li>
-          <li><a href={`${base}/docs/zos-spec/`}>ZOS 对象系统规范</a>：类、通用函数与多分派；包含设计目标。</li>
-          <li><a href={`${base}/book/12-模块系统与包管理/`}>模块系统</a>：深入阅读模块组织与实现背景。</li>
-          <li><a href={`${base}/docs/zio-philosophy/`}>语言哲学</a>与<a href={`${base}/docs/glossary/`}>术语参考</a>：理解设计词汇。</li>
-          <li><a href={`${base}/docs/feature-matrix/`}>当前能力说明</a>：核对实验能力与尚未实现的目标。</li>
-        </ul>
-        <h2>参与开发与查找档案</h2>
-        <p>搭建本地环境、修改实现或库文档，请进入<a href={`${base}/contribute/`}>贡献指南</a>。完整<a href={`${base}/book/`}>实现手册</a>、<a href={`${base}/blog/`}>开发札记</a>、架构与计划集中在贡献入口，不作为使用语言的必修内容。</p>
-      </>
-    ) : (
-      <>
-        <p><a href={`${base}/contribute/`}>贡献指南与设计档案</a> · <a href={`${base}/docs/`}>返回语言学习路线</a></p>
-        <ul>{entries.map((entry) => <li><a href={`${base}/${section}/${entry.id}/`}>{entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id}</a></li>)}</ul>
-      </>
-    )}
+    <div id="hub-search" class="doc-search" style="max-width:520px;margin-bottom:28px;"></div>
+    <h2>文档职责</h2>
+    <ul>{Object.entries(sections).map(([key, value]) => <li><a href={`${base}/${key}/`}>{value.title}</a>：{value.description}</li>)}</ul>
+    <h2>本栏目内容</h2>
+    <ul>{entries.map((entry) => <li><a href={`${base}/${section}/${entry.id}/`}>{entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id}</a></li>)}</ul>
   </article>
   <script is:inline>
-    // 文档中心搜索(Pagefind 构建期产物;dev 下静默跳过)。
     (function () {
       var mount = document.getElementById('hub-search');
       if (!mount) return;
       function boot() {
         if (!window.PagefindUI) return false;
         new window.PagefindUI({ element: '#hub-search', showSubResults: true, translations: {
-          placeholder: '搜索文档、教程与参考…', search: '搜索', clear: '清除' } });
+          placeholder: '搜索设计、手册、阐述与计划…', search: '搜索', clear: '清除' } });
         return true;
       }
       if (boot()) return;
-      var s = document.createElement('script');
+      var script = document.createElement('script');
       var base = document.querySelector('meta[name="zt-base"]');
-      s.src = (base ? base.content : '/') + 'pagefind/pagefind-ui.js';
-      s.onload = boot;
-      document.head.appendChild(s);
+      script.src = (base ? base.content : '/') + 'pagefind/pagefind-ui.js';
+      script.onload = boot;
+      document.head.appendChild(script);
     })();
   </script>
 </Base>

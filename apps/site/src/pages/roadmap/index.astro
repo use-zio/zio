@@ -16,7 +16,7 @@ const featureTitles: Record<string, string> = Object.fromEntries(roadmapFeatures
         <p class="roadmap-lead">Zio 先是一门语义独立的通用语言。自举让语言描述自身，可靠的运行机制让它能被嵌入，明确的产物与宿主边界再把它带到更多平台。</p>
         <div class="roadmap-actions">
           <a href="#feature-explorer-title" class="btn btn-primary">探索语言能力 ↓</a>
-          <a href={`${base}/docs/roadmap/`} class="btn btn-secondary">阅读路线文档 →</a>
+          <a href={`${base}/plan/roadmap/`} class="btn btn-secondary">阅读实施路线 →</a>
         </div>
       </div>
       <aside class="current-baseline" aria-labelledby="baseline-title">
@@ -29,7 +29,7 @@ const featureTitles: Record<string, string> = Object.fromEntries(roadmapFeatures
           <div><dt>当前浏览器入口</dt><dd>WASM · 独立 Playground</dd></div>
           <div><dt>推进依据</dt><dd>合同、依赖与真实验收</dd></div>
         </dl>
-        <a href={`${base}/docs/release/`}>查看实际发行范围 →</a>
+        <a href={`${base}/plan/release/`}>查看实际发行范围 →</a>
       </aside>
     </section>
 
@@ -39,7 +39,7 @@ const featureTitles: Record<string, string> = Object.fromEntries(roadmapFeatures
           <p class="roadmap-kicker">DIRECTION, NOT A DEADLINE</p>
           <h2 id="progression-title">沿着依赖推进，不按百分比猜进度</h2>
         </div>
-        <p>下列顺序表示合同依赖，不是串行施工表或交付日期。任务状态与排期以 paca 为准，能力证据以特性矩阵为准。</p>
+        <p>下列顺序表示合同依赖，不是交付日期。仓库内工作从 plan 的路线与工作包开始；能力证据集中到特性矩阵，外部任务系统可用时关联原任务。</p>
       </div>
       <ol class="stage-list">
         {roadmapStages.map((stage, index) => (

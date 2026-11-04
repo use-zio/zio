@@ -1,6 +1,6 @@
 # 11: ZOS — 统一运行时对象模型
 
-> 2026-10-07 目录更新：本文教学代码与旧阶段/验收描述保留历史语境；源码链接和运行路径已映射到当前位置。现行目标是 `libs/` 的官方 Zio 库；通用 Rust transport/host adapter 在 `contribs/native/loom/`。当前归属见[架构](../docs/zio-architecture.md)与[批准目录计划](../docs/superpowers/plans/2026-10-07-language-first-layout.md)。
+> 2026-10-07 目录更新：本文教学代码与旧阶段/验收描述保留历史语境；源码链接和运行路径已映射到当前位置。现行目标是 `libs/` 的官方 Zio 库；通用 Rust transport/host adapter 在 `contribs/native/loom/`。当前归属见[架构](../docs/zio-architecture.md)与[批准目录计划](../plan/history/plans/2026-10-07-language-first-layout.md)。
 
 > 从 `defclass` 到 MOP——历史 ZOS 设计稿，不是完整 AMOP 已交付声明。
 
@@ -18,7 +18,7 @@
 > 当前 Rust `loom` adapter 位于 `contribs/native/loom/`，`zio-cli` 是未来消费 Rill 的可执行宿主；
 > 下文历史包名、代码与阶段记录不改名。正式短名不指定注册包 ID，
 > 未来目录/逻辑命名空间见[术语表](../docs/glossary.md)，边界见
-> [ADR-019](../docs/adrs.md#adr-019-groiz-独立应用与同像性逻辑演化)。
+> [ADR-019](../docs/adrs.md#adr-019)。
 
 
 ## 问题

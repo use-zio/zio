@@ -69,25 +69,11 @@ Zio 属于 Lisp 家族，是一门语义独立的通用编程语言；Rust 提�
 
 ## 从语言到完整工具链
 
-两条目标主线是：用 Zio 编写元循环求值器与自举编译器；保存、恢复运行时镜像并导出应用 bin/WASM。已交付与规划分开看待：
+自举编译与运行时镜像分别服务语言自托管和程序交付；两者共用语言语义，但不是同一个目标或产物。
 
-**已交付（实验面，命令可直接试用）**
+Zio 的设计包括自举编译、运行时镜像、独立应用、双向外语互操作和多平台运行。语言语义不依附 Rust；宿主负责可信机制，Zio 逐步承担前端、库和高层策略。
 
-- **自举编译器**：完整 Zio 前端在全新上下文编译自身，Stage 1/2/3 制品逐字节相同，Rust 引导与 VM 保留。`zio self-build --verify` 可复现。
-- **运行时镜像**：保存／检查静态对象图，在新进程恢复环境与闭包，恢复后权限重新授予；不是暂停中的执行栈。入口为 `zio image save/inspect/run`。
-- **独立应用导出**：`zio build INPUT --target native|browser|wasm-wasi -o APP` 支持三个目标；原生产物带 runtime 与 payload，浏览器 HTML 仍需同版本 JS/WASM 资源，不是离线自包含页面。
-- **原生内嵌 JS**：`zio-js` 绑定 QuickJS，CLI 会话内以 `js/*` 提供。
-- 其他已发行命令：`zio compile`、`zio fmt`、`zio lsp`。
-
-**保留目标（规划）**
-
-- `inline`／raw 块、Rust 引擎与 JIT。
-- 跨宿主编译执行面一致性：浏览器端 `js/…` 点号解析仍仅支持解释执行；编译路径、数值／错误与权限合同仍需逐项对照。
-- 单一安装、一次配齐解释器／编译器／LSP／语法资源／WASM／文档的完整开发发行包；当前原生包与浏览器引擎分开构建，浏览器 WASM 与 WASI 分别验收。
-
-镜像须保留共享对象、循环与闭包，外部资源需显式重建否则拒绝保存；应用 bin 首轮是 bytecode + runtime 而非机器码 AOT，且不携带 LSP。外部解释型与编译型语言计划通过引擎库接入；`inline` 是外语代码入口，不等于必然 `eval`，也不是任意 Rust 源码直接求值。原生发行仅覆盖 Linux x86_64 与 aarch64。
-
-以上是现状与目标边界，不代表所有规划均已落地；现有能力以[特性矩阵](/docs/feature-matrix/)为准，详见[语言与工具链设计](/docs/superpowers/specs/2026-10-11-zio-language-toolchain-design/)与[执行计划](/docs/superpowers/plans/2026-10-11-zio-language-toolchain/)。
+这些目标的完整关系见[语言地图](/docs/language-map/)与[架构决策](/docs/adrs/)。具体实现、平台支持及验收只在[实施基线](/plan/implementation-baseline/)与[特性矩阵](/plan/feature-matrix/)维护；学习程序写法请读[语法手册](/book/)。
 
 ## 安装 0.2.2 alpha 预览
 

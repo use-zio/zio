@@ -12,7 +12,7 @@ export default {
     const [, target, suffix = ''] = node.url.match(/^([^?#]*)(.*)$/);
     const path = relative(repositoryRoot, resolve(dirname(fileURLToPath(ctx.fileURL)), decodeURI(target))).split(sep).join('/');
     if (path.startsWith('../')) return;
-    const url = /^(docs|book|blog)\/.+\.md$/.test(path)
+    const url = /^(docs|book|blog|plan)\/.+\.md$/.test(path)
       ? `/${path.replace(/\.md$/, '')}/${suffix}`
       : `https://github.com/use-zio/zio/blob/main/${path}${suffix}`;
     ctx.setProperty(node, 'url', url);

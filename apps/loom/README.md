@@ -1,7 +1,7 @@
 # Loom CLI
 
 Loom agent 框架自己的前端入口:同一个 `libs/loom` 库,三条命令,无应用层。
-设计合同见 [docs/superpowers/specs/2026-10-31-loom-agent-framework.md](../../docs/superpowers/specs/2026-10-31-loom-agent-framework.md)。
+设计合同见 [plan/history/specs/2026-10-31-loom-agent-framework.md](../../plan/history/specs/2026-10-31-loom-agent-framework.md)。
 
 ## 运行
 
@@ -30,7 +30,7 @@ apps/loom/loom serve --provider-config /tmp/loom/provider.json   # http://127.0.
 - **UI 渲染** — 会话携带 `libs/loom/ui` 的 `render_ui` 工具声明;模型可用 hiccup
   数据(`[:tag {"class" "…"} …]`)请求 UI 块,`POST /api/chat` 回复带 `ui` 字段,
   web 控制台渲染(白名单 + 全量转义)。离线验收:`tools/smoke-ui.sh`;
-  设计合同见 [docs/superpowers/specs/2026-10-31-agent-ui-rendering.md](../../docs/superpowers/specs/2026-10-31-agent-ui-rendering.md),
+  设计合同见 [plan/history/specs/2026-10-31-agent-ui-rendering.md](../../plan/history/specs/2026-10-31-agent-ui-rendering.md),
   TUI 参考前端在 `tui/`。
 - **serve** — 本地 HTTP 面(仅回环地址):`GET /` 是 web 控制台,`POST /api/chat`
   走同一个预算会话,`GET /api/health` 探活。容器部署在反代后面需要绑

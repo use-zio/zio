@@ -28,4 +28,4 @@ sst/opentui 发布为准。实装时的待办:
 3. 会话续接(当前每回合独立 POST;loom 侧 relay/acp 式续话合同定稿后接入);
 4. 把 `smoke-ui.sh` 扩展出 TUI 分支(bun 环境下跑一帧截图断言)。
 
-设计合同:[zio/docs/superpowers/specs/2026-10-31-agent-ui-rendering.md](../../docs/superpowers/specs/2026-10-31-agent-ui-rendering.md)
+设计合同:[zio/plan/history/specs/2026-10-31-agent-ui-rendering.md](../../../plan/history/specs/2026-10-31-agent-ui-rendering.md)

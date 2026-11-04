@@ -173,7 +173,7 @@ fi
 
 # Documentation and examples travel with the tree: a language release
 # whose reference lives only in a git remote is not self-contained.
-for dir in docs examples; do
+for dir in docs book blog plan examples; do
   if [ -d "$ROOT/$dir" ]; then
     mkdir -p "$TARGET/share/zio/$(dirname "$dir")"
     cp -R "$ROOT/$dir" "$TARGET/share/zio/$(dirname "$dir")/"

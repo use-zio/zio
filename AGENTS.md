@@ -1,74 +1,54 @@
-<!-- codebase-memory-mcp:start -->
-# Codebase Memory — Code Intelligence
+# Zio 仓库工作约定
 
-This project is indexed by **codebase-memory-mcp**. Project name (the `project` arg for every tool, confirm with `list_projects`): `home-lszio-Projects-zio`. Not indexed yet? Run `index_repository({repo_path: "/home/lszio/Projects/zio"})` once, then `index_status` to confirm readiness.
+## 先读什么
 
-> Index stale? Run `index_status({project: "home-lszio-Projects-zio"})`; re-index with `index_repository` when it reports stale — always re-index before trusting `detect_changes`.
+1. `docs/README.md`、`docs/language-map.md`：语言定义与设计边界。
+2. `docs/adrs.md`：已采纳、提议及被替代的决定；决策状态不是实现状态。
+3. `plan/README.md`、`plan/implementation-baseline.md`、`plan/work-packages.md`：实现基线、前置、下一步与验收。
+4. 修改语法时同时读 `book/syntax-reference.md` 与 `book/language-reference.md`。
 
-## Always Do
+## 文档职责（必须遵守）
 
-- **MUST run impact before editing.** `trace_path({function_name: "<symbol>", project: "home-lszio-Projects-zio", direction: "inbound", mode: "calls", risk_labels: true})` lists callers with per-hop risk; symbol not found → `search_graph({query: "<symbol>", project})` first to get its exact `qualified_name`. Never substitute grep for graph analysis.
-- **MUST analyze graph changes before committing.** `detect_changes({project: "home-lszio-Projects-zio"})`; for regression review `detect_changes({project, since: "main"})` (any ref/date works: `HEAD~5`, `v0.5.0`, `2026-01-01`). Zero `changed_files` on a dirty tree means the index didn't see the edits — re-index and re-run. A zero on a stale index is unseen, not unaffected.
-- MUST warn on CRITICAL/HIGH risk from `trace_path` pre-edit; never waive a CRITICAL/HIGH finding without evidence.
-- **MUST treat an unresolvable symbol as unresolved, not as safe.** A symbol missing from `search_graph` can mean the index missed it (macro expansion, dynamic dispatch, generated code). Confirm with `search_code({pattern: "<symbol>", project})` before treating it as unused or safe to change/delete.
-- **MUST use the graph first for read-only questions** — callers, callees, dependencies, imports, flows: `search_graph` for symbols/concepts, `get_code_snippet` for symbol source, `trace_path` for paths, `get_architecture` for structure. Text search only when the graph comes up empty.
-- Security review: `trace_path({mode: "data_flow"})` for value propagation, `mode: "cross_service"` for route/async reachability.
+| 目录 | 内容 | 不放什么 |
+| --- | --- | --- |
+| `docs/` | 语言设计、架构、协议、术语与 ADR | 完成率、已实现/未实施清单、测试数量、发布与实跑记录、实施计划 |
+| `blog/` | 关键设计阐述、动机、取舍与有日期的历史叙事 | 第二份规范、实时进度台账 |
+| `book/` | 语法详解、用法、学习路径与示例 | Rust 实现教程、内部项目进度与历史验收日志 |
+| `plan/` | 实现基线、路线图、工作包、benchmark、发布、部署与验收 | 未采纳却假称生效的语言语义 |
+| `plan/history/` | 原文保留的旧规格、旧计划与历史记录 | 当前工作或规范的默认入口 |
 
-## Never Do
+- 语言先定义应当是什么，不按实现缺口删目标；完备、高性能、可扩展并重。不要求 GC 活动堆热切换。
+- 不凭文档改写宣称实现完成，不以源码存在或旧测试记录冒充本轮验证。
+- 正式决定集中到 `docs/adrs.md`；新决定注明提议/已采纳/被替代与理由，不保留竞争的决策台账。
+- 实现证据只在 `plan/` 更新，区分源码存在、合同、当轮实跑与发行验证。机器统计由 `tools/project-status.sh` 生成至 `plan/status.md`，不能当完成指标。
+- 移动文档要迁移全部相对链接、锚点、站点路由、生成与发行工具；不保留兼容页、别名或 symlink。历史正文不抹掉，链接可随布局迁移。
+- 新计划放 `plan/`，不要重新创建 `docs/superpowers/plans/` 或在 `docs/` 写进度。
 
-- NEVER edit a function, class, or method before graph impact analysis.
-- NEVER ignore CRITICAL or HIGH risk labels from `trace_path`.
-- NEVER rename symbols with find-and-replace — enumerate every reference with `search_graph` + `trace_path` first.
-- NEVER commit before `detect_changes` on a fresh index.
+## 工作入口与状态
 
-## Skills
+仓库内工作以 `plan/` 的基线、路线及工作包为入口。选切片前确认输入设计、真实依赖、行为验收与不做事项；没有设计结论的语义问题先作决定，不让代码偶然定案。
 
-| Task | Read this skill file |
-| --- | --- |
-| Understand architecture / "How does X work?" | `.claude/skills/codebase-memory-mcp-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/codebase-memory-mcp-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/codebase-memory-mcp-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/codebase-memory-mcp-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/codebase-memory-mcp-guide/SKILL.md` |
-| Index, status, projects, cleanup | `.claude/skills/codebase-memory-mcp-cli/SKILL.md` |
+已有 paca 项目 `84831034-2dfc-4d7b-8983-a2e2027d6530`（ZIO）可用时关联原任务、更新状态与证据，避免重复建项。paca 不可用时在 `plan/` 明确记录未同步，不伪造其状态，也不以访问失败阻止可执行的仓库内设计或文档工作。
 
-<!-- codebase-memory-mcp:end -->
+## 代码与权限边界
 
-<!-- paca:start -->
-# Zio 开发流程 — paca 任务驱动
+- `langs/` 持语言语义；`libs/` 持组合；`contribs/` 持可信宿主/引擎/传输；`apps/` 持应用。学习评价、发布治理、PLC 数据和 UI 不进入 core。
+- 授权由启动器/宿主给定，候选代码、库、宏和 MOP 不得自行扩大文件根、可执行文件、环境变量或其他 grants。
+- fuel、deadline/取消、递归深度、进程隔离分别记账和验证，不能相互替代；不可抢占的 native 调用必须如实记录限制。
+- 静止镜像与活动续体、堆回收与外部资源清理、GC 与线程安全分别设计，不互相冒充。
+- `libs/loom/` 与 `contribs/native/loom/` 分属语言库和可信适配层，不因同名合并。
 
-任务清单、状态与排期以 **paca zio 项目**为唯一入口（Epic：P0/P1/P2；任务：ZIO-001～029，含前置任务与验收条件；规划全文见 `docs/zio-task-list.md`，与 paca `Planning/Zio 任务清单` 互为镜像）。
+## 研究与改动影响
 
-- 开始工作前：从 paca 取任务（先 `xd://mcp__paca_list_tasks` / `search_tasks`），确认前置已满足、验收可验证；查不到的任务先 `create_task`（挂对应 Epic + 里程碑 tag）再动手。
-- 进行中：`update_task` 置 In Progress；切片与证据记入 paca 子任务/评论（文件范围、commit、实测命令与结果、环境版本），不建本地并行清单。
-- 完成：对照验收条件实跑，满足后置 Done 并附验收证据；无法实跑的目标保持待验收。
-- 新需求：直接 `create_task` 入 paca，编号顺延 ZIO-0NN。
-- 项目 ID：`84831034-2dfc-4d7b-8983-a2e2027d6530`（任务前缀 ZIO）。
-<!-- paca:end -->
+使用 codebase-memory 时先列项目并核对 **root_path 是当前 checkout**，不硬编码其他机器的 `/home/...` 或旧索引名。代码符号用图查询，导出符号变更前查所有调用；LSP 可用时使用其引用与重命名。索引缺失或陈旧先修复，空结果不证明安全；Markdown 不在图索引时另查文档引用。
 
-# Zio 项目规则
+提交前基于当前索引执行 `detect_changes`，高风险调用需核对；不得把脏树零变更当作无影响。不要覆盖用户的无关修改，不擅自提交或推送。
 
-## 构建与验证
+## 验证与交付
 
-- 构建 CLI：`cargo build -p zio-cli`（`--release` 用于性能/长递归实验）；全量检查：`cargo test --workspace --all-features`。
-- 单能力验收优先跑特性矩阵里该工作包列出的命令（`cargo test -p zio-core --test <name>`、`tools/smoke-*.sh`），不要用整套测试代替。
-- 报告数字时必须同时写明构建 profile、是否 release、机器与命令；不得把历史记录当成重跑结果。
-
-## 边界（改代码前必读）
-
-- **语义归属**：语义在 `langs/`，组合在 `libs/`，宿主与传输适配在 `contribs/`。不要把学习评价、发布治理、任务数据集、PLC 语义或 UI 逻辑推进 core 或通用库。
-- **能力方向**：宿主授权只由启动器/宿主给定（`--app-*`、grants、`FrozenModules`）；候选代码、`libs/` 库里都不许自行扩大读根、可执行文件或环境变量。
-- **受限执行四本账分开记账**：fuel、deadline/取消、递归深度（`DEFAULT_RUN_DEPTH`）、进程级隔离。任何一项缺失都要在文档与验收里写成缺口，不得用另一项替代。不可抢占的 native 调用需要进程组隔离，目前未完成。
-- **镜像语义**：`.zio-image` 是静态对象图 + 重新授权，不是活动调用栈快照；恢复时必须重建外部句柄并重新授权，无法重建就拒绝。
-- **两个 loom**：`libs/loom/`（Zio 库）与 `contribs/native/loom/`（Rust crate）是不同层，改一处不要顺手"统一"另一处。
-
-## 文档同步
-
-- 能力状态只在 `docs/feature-matrix.md` 更新，按"源码存在 / 合同测试 / 当前实跑 / 发行验证"四项分别记录；架构叙述改 `docs/zio-architecture.md`。
-- 不把目标写成已交付：`Planned`、`Not implemented`、`Acceptance outstanding` 这些标签要保留原样。
-
-## 交付纪律
-
-- 改动导出符号前用 codebase-memory 的 `search_graph` + `trace_path` 列出全部引用，不用全局替换重命名。
-- 结构迁移不保留兼容别名、symlink 或空占位目录；调用方一次迁完。
-- 提交前跑一次 `detect_changes`（索引过期先 re-index）；零变更但工作区脏 = 索引没见过，不是没影响。
+- CLI：`cargo build -p zio-cli`；性能测量用 release，不用 debug 耗时下结论。
+- 定向合同与 smoke 先按工作包选择；全量 Rust 验证为 `cargo test --workspace --all-features`。
+- 文档路径迁移后运行链接检查、`tools/project-status.sh --check` 和站点构建；语法示例逐块使用 fresh CLI 验 stdout/错误。
+- 站点改动构建后在真实浏览器打开对应入口并检查导航与渲染；本地验证不等于线上部署。
+- 有平台/权限/工具链前置未满足则记录准确缺口，不以另一 profile 的成功替代。
+- 报告只写实际运行的命令与结果；旧数字、源码推断、设计目标分别标明。

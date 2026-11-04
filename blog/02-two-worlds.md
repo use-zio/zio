@@ -1,6 +1,6 @@
 # 02: 两个世界：Sexp 与 Value
 
-> 2026-10-07 目录更新：本文教学代码与旧阶段/验收描述保留历史语境；源码链接和运行路径已映射到当前位置。现行目标是 `libs/` 的官方 Zio 库；通用 Rust transport/host adapter 在 `contribs/native/loom/`。当前归属见[架构](../docs/zio-architecture.md)与[批准目录计划](../docs/superpowers/plans/2026-10-07-language-first-layout.md)。
+> 2026-10-07 目录更新：本文教学代码与旧阶段/验收描述保留历史语境；源码链接和运行路径已映射到当前位置。现行目标是 `libs/` 的官方 Zio 库；通用 Rust transport/host adapter 在 `contribs/native/loom/`。当前归属见[架构](../docs/zio-architecture.md)与[批准目录计划](../plan/history/plans/2026-10-07-language-first-layout.md)。
 
 > 一个表示"代码"，一个表示"运行时的值"。它们是两个枚举，但长得非常像。为什么分开？
 
@@ -176,7 +176,7 @@ ADR-001: Sexp 与 Value 分离
 代价:    两个类似的枚举，偶尔需要转换函数
 ```
 
-打开 [`docs/adrs.md`](../docs/adrs.md#adr-001-sexp-与-value-分离) 查看 ADR-001 完整记录。
+打开 [`docs/adrs.md`](../docs/adrs.md#adr-001) 查看 ADR-001 完整记录。
 
 ## 在代码中
 - 对比 [`langs/core/src/sexp.rs`](../langs/core/src/sexp.rs) 和 [`langs/core/src/value.rs`](../langs/core/src/value.rs) 的枚举定义

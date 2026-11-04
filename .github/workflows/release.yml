@@ -113,7 +113,7 @@ jobs:
           # process execution (the jail) refuses with capability-denied
           # because it needs Linux namespaces — an implementation gap the
           # error names, not a stub that pretends to succeed. Windows
-          # stays named here and in docs/release.md rather than papered
+          # stays named here and in plan/release.md rather than papered
           # over with a target that fails.
     steps:
       - uses: actions/checkout@v4
@@ -172,7 +172,7 @@ jobs:
     # Whole job is skipped on a dry run, unlike package-building jobs:
     # `cargo publish` resolves each crate from the registry as it goes,
     # so a local packaging dry-run cannot exercise the real dependency
-    # order and would be misleading. docs/release.md describes the
+    # order and would be misleading. plan/release.md describes the
     # exception.
     if: needs.plan.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
