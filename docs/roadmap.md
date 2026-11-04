@@ -15,9 +15,25 @@ ZIO-001～034。新方向不要求当前 alpha 等待全部平台，也不表示
 三引擎契约收敛为两层）、[ADR-022](adrs.md#adr-022-vm-拥有堆与可插拔-gc)（Value 迁为
 句柄表示、VM 拥有堆、GC 以 Collector trait 插拔，mark-sweep 起步）、
 [ADR-023](adrs.md#adr-023-完整-callcc-进入语言核心)（完整 call/cc 进入语言核心，
-依赖 021/022）。三项均已决策、未实施；实施序：ADR-021 执行面收敛 → ADR-022 堆与
-GC → ADR-023 call/cc，数值正确性修复（checked 整数运算、eq?/eqv?/equal? 层级）
-不依赖以上，可先行。
+依赖 021/022）。实施进展（2026-11-04，ADR-021 主体已完成）：
+① 装载翻转——`run_source` 逐 form compile→VM，REPL/脚本/require/bundle/
+harness/bounded runner 全部生产路径收敛；`compile_source` 整文件编译保留给
+AOT 产物（compile-file 规则）；REPL 即 compile→VM。
+② 契约收敛——toolchain 契约收为 VM 单面（29 测试走生产装载器），AST 引导由
+self_hosting 验证（层①），meta 退出一致性（保留自身专属契约）；
+`vm_loader_contract`（8 语义）钉住跨单元 def/宏/函数可见性与错误 span。
+③ 潜在 bug 修复——VM 逐指令 fuel 计费从未生效（EvalRuntime::spend trait
+默认 no-op，EvalContext 未覆盖；无限自尾调用绕过任何 ceiling）已修；
+VM 深度 ceiling 未接线已修（CallFrame 持 DepthGuard + 编译阶段挂起
+depth——可信前端递归不消耗用户预算，fuel 全程武装）。
+④ 结构准备——bytecode.rs（4584 行）按职责拆为 vm/{types,loader,engine,
+convert,wire,frontend,tests}，bytecode.rs 为外观，历史路径不变。
+⑤ `require` 拒绝遮蔽编译前端全局依赖符号（COMPILER_RESERVED，29 个；
+正解"编译器 env 隔离"待做，见下）。
+数值正确性修复（checked 整数运算、eq?/eqv?/equal? 层级）已于 2026-11-03
+先行完成。待办：编译器 env 隔离（替代符号保留表）、增量编译优化
+（逐 form 编译的启动成本）、ADR-022 堆与 GC → ADR-023 call/cc →
+ADR-024 package。
 
 > 2026-10-16 聚焦 Zio 的后续工作见[任务清单](zio-task-list.md)：优先打通查询、编译执行与 restart，补齐长会话可靠性，再推进工具、库与发行。该清单汇总优先级和验收；已采纳工具链工作包继续维护实现细项及历史证据。
 
