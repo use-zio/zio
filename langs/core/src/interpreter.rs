@@ -1329,6 +1329,7 @@ struct RootEngine<'a> {
     root: &'a Arc<Env>,
 }
 impl EvalRuntime for RootEngine<'_> {
+
     fn eval_expr(
         &self,
         expression: &Sexp,
@@ -1363,6 +1364,7 @@ struct MetaEngine<'a> {
     root: Arc<Env>,
 }
 impl EvalRuntime for MetaEngine<'_> {
+
     fn eval_expr(
         &self,
         expression: &Sexp,

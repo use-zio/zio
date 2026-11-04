@@ -643,6 +643,15 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
         // Every form compiles under the same unit name: the source's own
         // name. Provenance registration and error attribution then name
         // the file the programmer wrote, not an internal split.
+        //
+        // The depth ceiling is suspended for the compile call itself: the
+        // frontend is trusted machinery whose own recursion must not eat
+        // the host's budget for *user* nesting (the AST era armed budgets
+        // only after bootstrap, for the same reason). Fuel stays armed —
+        // it bounds user macro bodies expanding here, and is the hook the
+        // complete compile-budget contract will tighten.
+        let user_depth = ctx.observation().depth_ceiling();
+        ctx.observation().set_depth_ceiling(0);
         let compiled = call_value(
             zio_compile.clone(),
             vector![
@@ -650,7 +659,9 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
                 Value::Vector(vector![form.clone()])
             ],
             ctx,
-        )?;
+        );
+        ctx.observation().set_depth_ceiling(user_depth);
+        let compiled = compiled?;
         // Carry the full source text as provenance: span decoding and
         // error attribution need the whole file, not just this form.
         let Value::Map(mut module) = compiled else {
@@ -1011,7 +1022,7 @@ fn bind_locals(
 }
 
 /// Suspended compiled calls live here, not on the Rust call stack.
-struct CallFrame {
+struct CallFrame<'a> {
     module: Arc<ModuleArtifact>,
     fn_index: usize,
     locals: Vec<LocalSlot>,
@@ -1022,6 +1033,11 @@ struct CallFrame {
     source_id: Option<crate::span::SourceId>,
     pc: usize,
     call_pc: usize,
+    /// Depth charge held for as long as this frame is on the VM frame
+    /// stack; dropping the frame releases it. The AST evaluator arms the
+    /// same guard per application, so a ceiling means the same thing on
+    /// both execution faces (bounded_execution contract).
+    _depth: crate::observer::DepthGuard<'a>,
 }
 
 /// One dynamic condition/restart/cleanup frame (condition contract §3–§5).
@@ -1179,6 +1195,19 @@ fn run_loop(
     lexical_env: &Arc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
+    // The entry frame holds a depth charge for the whole activation, the
+    // same contract the AST evaluator arms per application: the VM's own
+    // nesting is heap-allocated (frames live in `calls`), so without this
+    // the depth ceiling would never bind on the compiled path.
+    let entry_depth = match engine.observation().enter_depth() {
+        Ok(guard) => guard,
+        Err(()) => {
+            return Err(EvalError::stack_depth_exhausted(
+                engine.observation().depth_reached(),
+                engine.observation().depth_ceiling(),
+            ));
+        }
+    };
     // The dynamic chain is shared across nested `run_loop` invocations of
     // the SAME executor (compiled closures and native HOF callbacks keep
     // their caller's dynamic extent), but two independent evaluations on
@@ -1466,6 +1495,16 @@ fn run_loop(
                                     args,
                                     &mut next_locals,
                                 )?;
+                                let depth_guard =
+                                    match engine.observation().enter_depth() {
+                                        Ok(guard) => guard,
+                                        Err(()) => {
+                                            return Err(EvalError::stack_depth_exhausted(
+                                                engine.observation().depth_reached(),
+                                                engine.observation().depth_ceiling(),
+                                            ));
+                                        }
+                                    };
                                 calls.push(CallFrame {
                                     module: std::mem::replace(&mut module, next_module),
                                     fn_index,
@@ -1477,6 +1516,7 @@ fn run_loop(
                                     source_id,
                                     pc,
                                     call_pc: fault_pc,
+                                    _depth: depth_guard,
                                 });
                             }
                             source_id = next_source;
@@ -2393,44 +2433,6 @@ fn set_global(
 }
 
 // ─── Source / compile path ──────────────────────────────────────────────
-
-/// Parse `source` and register it in the context's SourceMap, so a form
-/// that falls through to the interpreter reports an error against the
-/// file it came from.
-///
-/// The compiling path does not need this — the VM reports its own
-/// failures — but a form the compiler declines falls back to `eval_expr`,
-/// and that path reads spans. Without the registration an error inside a
-/// required module names no file at all, which is exactly the case the
-/// module loader exists to make diagnosable.
-fn parse_source_registered(
-    ctx: &EvalContext,
-    name: &str,
-    source: &str,
-) -> Result<Vec<Sexp>, EvalError> {
-    let source_id = ctx
-        .source_map()
-        .register(name.to_string(), source.to_string());
-    crate::reader::reader::read_program_with_source(source, source_id)
-        .map_err(|e| e.into_eval(name))
-}
-
-/// Run every top-level form in `source` through the AST evaluator.
-/// This is the language's natural source loader — the bootstrap path for
-/// the bundle and ordinary interpreted runs; compiled execution happens
-/// only through explicit artifacts (`compile_source` / `execute_module`).
-pub(crate) fn eval_source_text(
-    ctx: &EvalContext,
-    name: &str,
-    source: &str,
-) -> Result<Value, EvalError> {
-    let forms = parse_source_registered(ctx, name, source)?;
-    let mut last = Value::Nil;
-    for sexp in forms {
-        last = crate::eval::eval_in_context(&sexp, ctx)?;
-    }
-    Ok(last)
-}
 
 // ─── Module value <-> artifact ──────────────────────────────────────────
 

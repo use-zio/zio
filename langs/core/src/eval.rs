@@ -14,6 +14,17 @@ use crate::value::Value;
 // ── EvalRuntime implementation for EvalContext ───────────────────
 
 impl EvalRuntime for EvalContext {
+    fn spend(&self, units: u64) -> Result<(), EvalError> {
+        // Delegate to the inherent, ceiling-checked charge. Before
+        // ADR-021 this override was missing: the trait default no-op
+        // applied through `&dyn EvalEngine`, so the VM's per-instruction
+        // charge never hit any ceiling — masked while VM execution only
+        // happened behind explicit artifacts whose ceilings fired during
+        // interpreted compilation. Surfaced the moment the VM became the
+        // default loader.
+        EvalContext::spend(self, units)
+    }
+
     fn source_dir(&self) -> Option<std::path::PathBuf> {
         self.source_dir.borrow().clone()
     }

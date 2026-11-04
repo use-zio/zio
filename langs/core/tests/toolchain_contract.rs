@@ -12,14 +12,18 @@ use zio_core::io::BufferIoHost;
 use zio_core::span::Span;
 use zio_core::value::Value;
 
+/// ADR-021 contract convergence: this file is now the VM semantic
+/// contract (layer ② of two). The AST evaluator holds no semantic
+/// authority — it is the stage-0 mechanism that installs the compiler,
+/// verified by `self_hosting.rs` (layer ①) — and the meta-interpreter
+/// left cross-engine parity when it became a teaching/observation tool
+/// (its own behavior stays covered by `meta_interpreter_contract.rs`).
 #[derive(Clone, Copy, Debug)]
 enum Engine {
-    Ast,
     Vm,
-    Meta,
 }
 
-const ENGINES: [Engine; 3] = [Engine::Ast, Engine::Vm, Engine::Meta];
+const ENGINES: [Engine; 1] = [Engine::Vm];
 const SOURCE: &str = "toolchain-contract.zio";
 
 fn context(files: &[(&str, &str)]) -> (EvalContext, Arc<BufferIoHost>) {
@@ -38,12 +42,7 @@ fn context(files: &[(&str, &str)]) -> (EvalContext, Arc<BufferIoHost>) {
 
 fn execute(engine: Engine, ctx: &EvalContext, source: &str) -> Result<Value, EvalError> {
     match engine {
-        Engine::Ast => bootstrap::eval_source(ctx, SOURCE, source),
-        Engine::Vm => {
-            let module = bytecode::compile_source(ctx, SOURCE, source)?;
-            bytecode::execute_module(ctx, &module)
-        }
-        Engine::Meta => zio_core::interpreter::eval_source(ctx, SOURCE, source),
+        Engine::Vm => bytecode::run_source(ctx, SOURCE, source),
     }
 }
 
@@ -546,17 +545,12 @@ fn nested_handlers_preserve_outer_error_binding() {
 
 #[test]
 fn macro_effects_obey_entry_phase() {
+    // VM-only per ADR-021: expansion effects land at compile time, the
+    // expansion *results* at run time. (The AST and meta faces this test
+    // used to compare against are no longer semantic authorities.)
     let source = "(println \"before\")\n\
                   (defmacro marker [] (println \"expand\") 7)\n\
                   (println (marker))";
-    let (ast, ast_io) = context(&[]);
-    assert_eq!(execute(Engine::Ast, &ast, source).unwrap(), Value::Nil);
-    assert_eq!(ast_io.get_output(), "before\nexpand\n7\n");
-
-    let (meta, meta_io) = context(&[]);
-    assert_eq!(execute(Engine::Meta, &meta, source).unwrap(), Value::Nil);
-    assert_eq!(meta_io.get_output(), "before\nexpand\n7\n");
-
     let (vm, vm_io) = context(&[]);
     let module = bytecode::compile_source(&vm, SOURCE, source).unwrap();
     assert_eq!(vm_io.get_output(), "expand\n", "compile-time effects");

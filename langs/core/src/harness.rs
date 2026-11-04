@@ -315,7 +315,7 @@ impl Session {
             ctx.observation.set_deadline(limit);
         }
 
-        let result = crate::bootstrap::eval_source(&ctx, name, source);
+        let result = crate::bytecode::run_source(&ctx, name, source);
         let fuel_spent = ctx.steps_spent();
         let elapsed = start.elapsed();
 
@@ -433,7 +433,7 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| "root-0".into());
         let result =
-            crate::bootstrap::eval_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
+            crate::bytecode::run_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
         let fuel_spent = ctx.steps_spent();
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
             return RunResult::err(run_id, EvalError::cancelled(fuel_spent));

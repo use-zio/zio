@@ -130,7 +130,7 @@ impl LoadProfile {
             source_map,
             io,
             modules: std::rc::Rc::new(std::cell::RefCell::new(crate::module::ModuleTable::new())),
-            evaluator: eval_source,
+            evaluator: crate::bytecode::run_source,
             meta_scope: std::rc::Rc::new(std::cell::Cell::new(0)),
         }
     }

@@ -173,8 +173,12 @@ fn output_truncation_at_max_output_bytes_marks_event() {
 
 #[test]
 fn fuel_exhaustion_does_not_poison_session() {
+    // Fuel charges compile work too since ADR-021 (the stage-0 frontend
+    // runs on the same engine), so the budget must fit a trivial unit's
+    // compilation. The point stands unchanged: an infinite loop burns
+    // any finite budget, and exhaustion must not poison the session.
     let defaults = SessionDefaults::with_budgets(Budgets {
-        fuel: Some(8),
+        fuel: Some(50_000),
         max_duration: None,
         max_output_bytes: None,
         depth: None,

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, eval_source, language_context, language_context_with_io};
+use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::error::EvalError;
 use zio_core::io::CapturingIoHost;
@@ -227,7 +227,7 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         let ctx = language_context_with_io(ModuleRoots::empty(), io)?;
         ctx.set_step_ceiling(limit);
         ctx.set_depth_ceiling(depth_limit);
-        eval_source(&ctx, &run.source_name, source)?;
+        zio_core::bytecode::run_source(&ctx, &run.source_name, source)?;
         let value = match &run.entry {
             Some(entry) => call_entry(&ctx, entry, None)?,
             None => Value::Nil,
@@ -634,24 +634,24 @@ fn run_repl() {
 
         expr_counter += 1;
         let name = format!("repl:{}", expr_counter);
-        let source_id = sm.register(name.clone(), input.to_string());
 
-        match zio_core::reader::read_with_source(input, source_id) {
-            Ok(sexp) => match zio_core::eval::eval_in_context(&sexp, &ctx) {
-                Ok(val) => {
-                    // Pretty-print compound values for readability
-                    match &val {
-                        Value::List(_) | Value::Vector(_) | Value::Map(_) => {
-                            let mut output = String::new();
-                            let _ = val.pretty_print(&mut output, 0);
-                            println!("{output}");
-                        }
-                        _ => println!("{val}"),
+        // ADR-021: the REPL loads through the same compiled path as
+        // scripts — per-form compile→VM — so what you build here is what
+        // your program runs. Parse errors surface from the reader inside
+        // run_source; defs land in the ambient env across inputs.
+        match zio_core::bytecode::run_source(&ctx, &name, input) {
+            Ok(val) => {
+                // Pretty-print compound values for readability
+                match &val {
+                    Value::List(_) | Value::Vector(_) | Value::Map(_) => {
+                        let mut output = String::new();
+                        let _ = val.pretty_print(&mut output, 0);
+                        println!("{output}");
                     }
+                    _ => println!("{val}"),
                 }
-                Err(e) => eprintln!("Error: {e}"),
-            },
-            Err(e) => eprintln!("Parse error: {e}"),
+            }
+            Err(e) => eprintln!("Error: {e}"),
         }
     }
 }
