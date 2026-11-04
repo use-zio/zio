@@ -1,0 +1,421 @@
+//! Native `compiler/*` hooks and compiled-frontend installation.
+
+use std::sync::Arc;
+
+use im::{HashMap as ImHashMap, Vector, vector};
+
+use crate::context::{EvalContext, EvalEngine, EvalRuntime};
+use crate::env::Env;
+use crate::error::EvalError;
+use crate::macros;
+use crate::sexp::Sexp;
+use crate::value::{Macro, Value};
+
+use super::*;
+
+// ─── Native compiler/* host functions ───────────────────────────────────
+
+pub(crate) fn compiler_name(args: Vector<Value>) -> Result<String, EvalError> {
+    let one = args
+        .front()
+        .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
+    Ok(match one {
+        Value::Keyword(k) | Value::Symbol(k) => k.clone(),
+        other => format!("{other}"),
+    })
+}
+
+pub(crate) fn compiler_argument(args: &Vector<Value>) -> Result<&Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    Ok(&args[0])
+}
+
+pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
+    use crate::syntax::{NodeKind, SyntaxNode};
+    let Some(node) = SyntaxNode::from_value(value) else {
+        return Ok(value.clone());
+    };
+    Ok(match node.kind {
+        NodeKind::List => Value::List(node.children.iter().map(SyntaxNode::to_value).collect()),
+        NodeKind::Vector => Value::Vector(node.children.iter().map(SyntaxNode::to_value).collect()),
+        NodeKind::Map => {
+            let mut map = ImHashMap::new();
+            let mut children = node.children.iter();
+            while let Some(key) = children.next() {
+                map.insert(
+                    key.to_value(),
+                    children.next().expect("validated syntax map").to_value(),
+                );
+            }
+            Value::Map(map)
+        }
+        _ => Value::from(node.to_sexp()?),
+    })
+}
+
+pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
+    if let Some(node) = crate::syntax::SyntaxNode::from_value(value) {
+        return Ok(Value::from(node.to_sexp()?));
+    }
+    Ok(match value {
+        Value::List(items) => {
+            Value::List(items.iter().map(compiler_datum).collect::<Result<_, _>>()?)
+        }
+        Value::Vector(items) => {
+            Value::Vector(items.iter().map(compiler_datum).collect::<Result<_, _>>()?)
+        }
+        Value::Map(items) => Value::Map(
+            items
+                .iter()
+                .map(|(k, v)| Ok((compiler_datum(k)?, compiler_datum(v)?)))
+                .collect::<Result<_, EvalError>>()?,
+        ),
+        _ => value.clone(),
+    })
+}
+
+pub(crate) fn compiler_sexp(value: &Value) -> Result<Sexp, EvalError> {
+    if let Some(node) = crate::syntax::SyntaxNode::from_value(value) {
+        return node.to_sexp();
+    }
+    Ok(match value {
+        Value::List(items) => Sexp::List(
+            items.iter().map(compiler_sexp).collect::<Result<_, _>>()?,
+            None,
+        ),
+        Value::Vector(items) => Sexp::Vector(
+            items.iter().map(compiler_sexp).collect::<Result<_, _>>()?,
+            None,
+        ),
+        Value::Map(items) => Sexp::Map(
+            items
+                .iter()
+                .map(|(k, v)| Ok((compiler_sexp(k)?, compiler_sexp(v)?)))
+                .collect::<Result<_, EvalError>>()?,
+            None,
+        ),
+        _ => macros::value_to_sexp(value)?,
+    })
+}
+
+pub(crate) fn compiler_position(args: Vector<Value>) -> Result<Value, EvalError> {
+    let span =
+        crate::syntax::SyntaxNode::from_value(compiler_argument(&args)?).and_then(|node| node.span);
+    Ok(span.map_or(Value::Nil, |span| {
+        Value::Vector(vector![
+            Value::Integer(span.line as i64),
+            Value::Integer(span.col as i64),
+        ])
+    }))
+}
+
+pub(crate) fn compiler_order_keys(args: Vector<Value>) -> Result<Value, EvalError> {
+    let one = args
+        .front()
+        .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
+    let Value::Map(m) = one else {
+        return Err(EvalError::type_error("map", one.value_type()));
+    };
+    // Syntax keys carry unordered metadata maps. Order their datum instead,
+    // with explicit type tags and recursively canonical map entries.
+    let mut keys = m
+        .keys()
+        .map(|key| {
+            let node = crate::syntax::SyntaxNode::from_value(key);
+            let position = node
+                .as_ref()
+                .and_then(|node| node.span)
+                .map(|span| (span.start, span.end, span.line, span.col));
+            let datum = match node {
+                Some(node) => Value::from(node.to_sexp()?),
+                None => compiler_datum(key)?,
+            };
+            Ok(((canonical_key(&datum)?, position), key.clone()))
+        })
+        .collect::<Result<Vec<_>, EvalError>>()?;
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Vector(
+        keys.into_iter().map(|(_, key)| key).collect(),
+    ))
+}
+
+pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
+    let payload = match value {
+        Value::List(items) | Value::Vector(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(canonical_key)
+                .map(|key| key.map(serde_json::Value::String))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Map(items) => {
+            let mut pairs = items
+                .iter()
+                .map(|(key, value)| Ok((canonical_key(key)?, canonical_key(value)?)))
+                .collect::<Result<Vec<_>, EvalError>>()?;
+            pairs.sort();
+            serde_json::to_value(pairs).map_err(|error| EvalError::custom(error.to_string()))?
+        }
+        Value::Float(number) => serde_json::Value::from(number.to_bits()),
+        Value::Nil
+        | Value::Boolean(_)
+        | Value::Integer(_)
+        | Value::String(_)
+        | Value::Symbol(_)
+        | Value::Keyword(_)
+        | Value::Char(_) => serde_json::Value::String(value.to_string()),
+        other => {
+            return Err(EvalError::type_error(
+                "portable map key",
+                other.value_type(),
+            ));
+        }
+    };
+    serde_json::to_string(&(value.value_type(), payload))
+        .map_err(|error| EvalError::custom(error.to_string()))
+}
+
+pub(crate) fn compiler_float_bits(args: Vector<Value>) -> Result<i64, EvalError> {
+    let one = args
+        .front()
+        .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
+    let bits = match one {
+        Value::Float(f) => f.to_bits() as i64,
+        Value::Integer(i) => (*i as f64).to_bits() as i64,
+        other => return Err(EvalError::type_error("number", other.value_type())),
+    };
+    Ok(bits)
+}
+
+pub(crate) fn compiler_fail(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<EvalError, EvalError> {
+    if args.len() != 4 {
+        return Err(EvalError::wrong_arg_count(4, args.len()));
+    }
+    let Value::String(name) = &args[0] else {
+        return Err(EvalError::type_error("string", args[0].value_type()));
+    };
+    let Value::Keyword(kind) = &args[2] else {
+        return Err(EvalError::type_error("keyword", args[2].value_type()));
+    };
+    let Value::String(message) = &args[3] else {
+        return Err(EvalError::type_error("string", args[3].value_type()));
+    };
+    let error = match kind.as_str() {
+        "recur-not-tail" => EvalError::recur_not_tail(),
+        "recur-without-loop" => EvalError::recur_without_loop(),
+        "invalid-form" => EvalError::invalid_form(message),
+        _ => return Err(EvalError::invalid_form("unknown compiler error kind")),
+    };
+    let span = match &args[1] {
+        Value::Vector(position) if position.len() == 2 => match (&position[0], &position[1]) {
+            (Value::Integer(line), Value::Integer(col)) if *line > 0 && *col > 0 => {
+                if let Some(source) = compilation_provenance(name, engine) {
+                    let source_id = source.bind(name, engine)?;
+                    source
+                        .spans
+                        .get()
+                        .and_then(|spans| spans.get(&(*line as usize, *col as usize)))
+                        .copied()
+                        .map(|mut span| {
+                            span.source_id = source_id;
+                            span
+                        })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok(error.with_opt_span(span))
+}
+
+pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, EvalError> {
+    let value = crate::builtins::json::from_json(value.clone())?;
+    let Value::Vector(mut parts) = value else {
+        return Err(EvalError::invalid_form("capture descriptor must be vector"));
+    };
+    if parts.len() != 2 {
+        return Err(EvalError::invalid_form("invalid capture descriptor"));
+    }
+    let kind = match &parts[0] {
+        Value::String(kind) | Value::Keyword(kind) if kind == "local" || kind == "capture" => {
+            kind.clone()
+        }
+        _ => return Err(EvalError::invalid_form("invalid capture kind")),
+    };
+    if !matches!(parts.get(1), Some(Value::Integer(index)) if *index >= 0) {
+        return Err(EvalError::invalid_form("invalid capture index"));
+    }
+    parts[0] = Value::Keyword(kind);
+    Ok(Value::Vector(parts))
+}
+
+pub(crate) fn install_rules(args: Vector<Value>, env: Arc<Env>) -> Result<(), EvalError> {
+    let mut iter = args.iter();
+    let name_val = iter
+        .next()
+        .ok_or_else(|| EvalError::wrong_arg_count(2, 0))?;
+    let body_val = iter
+        .next()
+        .ok_or_else(|| EvalError::wrong_arg_count(2, 1))?;
+    let Value::Symbol(name) = name_val else {
+        return Err(EvalError::type_error("symbol", name_val.value_type()));
+    };
+    let body_sexp = macros::value_to_sexp(body_val)?;
+    let macro_val = Value::Macro(Arc::new(Macro {
+        name: name.clone(),
+        params: vector![],
+        rest_param: None,
+        body: body_sexp,
+        env: env.clone(),
+        compiled: None,
+    }));
+    env.set(name.clone(), macro_val);
+    Ok(())
+}
+
+pub(crate) fn install_macro(
+    args: Vector<Value>,
+    env: Arc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<(), EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let Value::Symbol(name) = &args[0] else {
+        return Err(EvalError::type_error("symbol", args[0].value_type()));
+    };
+    let mut artifact = value_to_artifact(&args[1])?;
+    if artifact.source.is_none() {
+        artifact.source = compilation_provenance(&artifact.name, engine);
+    }
+    let module = Arc::new(artifact);
+    let entry = module.entry;
+    let record = module
+        .functions
+        .get(entry)
+        .ok_or_else(|| EvalError::custom("entry function missing"))?;
+    let function = bind_call(
+        module.clone(),
+        entry,
+        Vector::new(),
+        record,
+        Vector::new(),
+        &env,
+        engine,
+    )?;
+    install_macro_function(name.clone(), function, &env)?;
+    Ok(())
+}
+
+/// Install a compiled frontend bundle from `module` into `ctx`.
+///
+/// Ordering is load-bearing. First the artifact's provenance is bound
+/// with the *bootstrap* (interpreted) Zi reader — the compiled reader's
+/// own bodies cannot exist before their declarations execute — and the
+/// resulting registration is recorded as a trusted implementation
+/// source. Then every name the artifact declares is removed from the
+/// context's root scope, so a stale interpreted helper cannot mask a
+/// missing compiled definition. Only then does the artifact's entry
+/// execute, defining the compiled frontend. Finally the four contract
+/// entries (`zi-read`, `zi-expand`, `zi-apply`, `zio--compile`) are
+/// verified to be compiled functions; anything less fails closed.
+pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<(), EvalError> {
+    let artifact = value_to_artifact(module)?;
+    let named = |name: &str| {
+        artifact
+            .functions
+            .iter()
+            .any(|record| record.name.as_deref() == Some(name))
+    };
+    if !artifact.functions.iter().any(|record| {
+        record.name.as_deref() == Some("zio--compile")
+            && record.params.len() == 2
+            && record.rest.is_none()
+    }) {
+        return Err(EvalError::custom(
+            "compiled compiler module has no named two-argument zio--compile function",
+        ));
+    }
+    for required in ["zi-read", "zi-expand", "zi-apply"] {
+        if !named(required) {
+            return Err(EvalError::custom(format!(
+                "compiled compiler module has no named {required} function"
+            )));
+        }
+    }
+    // Bind provenance while the interpreted reader is still the reader of
+    // record: span metadata decodes through it once and is cached for the
+    // artifact's own execution.
+    if let Some(source) = &artifact.source {
+        let id = source.bind(&artifact.name, ctx)?;
+        record_bundle_source(ctx.source_map(), id);
+    }
+    // Remove every previous frontend binding, including helpers omitted
+    // by this artifact. Missing declarations must not fall back to Stage 0.
+    COMPILER_BINDINGS.with(|bindings| {
+        for previous in bindings
+            .borrow()
+            .iter()
+            .filter(|entry| std::ptr::eq(entry.map.as_ptr(), Arc::as_ptr(ctx.source_map())))
+        {
+            for name in &previous.names {
+                ctx.env.delete_owned(name);
+            }
+        }
+    });
+    let mut names = Vec::new();
+    for record in artifact.functions.iter() {
+        for instruction in record.code.iter() {
+            let declared = match instruction {
+                Instruction::Define(name)
+                | Instruction::SetGlobal(name)
+                | Instruction::Macro(name)
+                | Instruction::MacroRules(name) => Some(name),
+                _ => None,
+            };
+            if let Some(name) = declared {
+                ctx.env.delete_owned(name);
+                names.push(name.clone());
+            }
+        }
+    }
+    // Execute declarations, installing helpers as well as the entry point.
+    // Replacing only zio--compile silently kept Stage 2 on AST helper bodies.
+    run_artifact(ctx, &artifact)?;
+    record_compiler_bindings(ctx, names);
+    for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
+        match ctx.env.get_owned(name) {
+            Some(Value::Function(function)) if function.compiled.is_some() => {}
+            _ => {
+                return Err(EvalError::custom(format!(
+                    "compiler artifact did not install a compiled {name}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_artifact(ctx: &EvalContext, artifact: &ModuleArtifact) -> Result<Value, EvalError> {
+    let module = Arc::new(artifact.clone());
+    let entry = artifact.entry;
+    let record = artifact
+        .functions
+        .get(entry)
+        .ok_or_else(|| EvalError::custom("entry function missing"))?;
+    bind_call(
+        module,
+        entry,
+        Vector::new(),
+        record,
+        Vector::new(),
+        &ctx.env,
+        ctx,
+    )
+}
+
