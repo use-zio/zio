@@ -4,12 +4,13 @@
 
 ## 现有工具与必须先修的误差
 
-| 工具 | 可复用资产 | 修正要求 |
-| --- | --- | --- |
-| `tools/bench.sh` | Rust、Python、Node、SBCL 和 Zio 的 sum／call／map／fib workload | Zio 进程外计时与其他语言内部计时不等价；`timeout ... || true` 吞错误；结果不校验；必须先统一时间窗和成功条件 |
-| `langs/core/benches/zio_bench.rs` | Criterion 与算术、调用、集合、宏、GF 等用例 | 当前直接 AST 求值且包含解析，不能当生产 VM 热执行；分开 source、compile 和预编译执行 |
-| `tools/record-ast-baseline.sh` | 版本／机器元数据与三项固定 workload | 调用默认 CLI 却硬编码 engine=ast；应按真实入口改名并迁完调用，保留旧 JSON 为历史，不改标签假装新测量 |
-| `benchmarks/ast-baseline.json` | 带 revision 的旧快照 | 不是 VM 基线，不与不同机器、输入或 profile 直接比倍率 |
+| 工具 | 当前状态（WP-03 已实施的修正） |
+| --- | --- |
+| `tools/bench.sh` | 全语言统一冷进程外部时间窗；每个 workload 先校验打印结果再采信计时；failed/timed-out/invalid/skipped 显式分类（缺工具 skipped，其余失败使退出码非零）；`--measure-one` 合同钩子供受控分类回放；`--output` 落 JSONL（language/engine/status/双时间窗/result） |
+| `langs/core/benches/zio_bench.rs` | Criterion 组按执行面前缀：`stage0_ast/`（AST 求值含 reader）、`vm_compile/`、`vm_execute_precompiled/`（热 VM）、`production_run_source/`（生产入口），冷热不混 |
+| `tools/record-vm-baseline.sh` | 默认 CLI 基线 recorder，engine=vm；先验证结果再计时；3 样本加中位数；失败不留工件；旧 `record-ast-baseline.sh` 已删除，调用全部迁移 |
+| `benchmarks/ast-baseline.json` | 历史快照，保持 engine=ast 原文，不与 VM 数字比较 |
+| `benchmarks/vm-baseline.json`、`benchmarks/control-run-*.jsonl` | WP-03 起的新证据位；控制组数据附环境记录 |
 
 不运行未支持的 workload 后再用溢出、舍入、短路返回或 timeout 耗时竞争排名。缺失 runtime／库／能力记为 skipped/unsupported；错误结果记为 invalid；非零退出和超时分别记为 failed/timed-out，均不进入成功样本。
 
