@@ -6,7 +6,7 @@
 //! * **A candidate runs in a fresh `EvalContext`.** Nothing from the
 //!   caller's environment is reachable: no host/app/native function
 //!   handle, no storage/transport/tensor binding, no `secret` symbol
-//!   defined by the embedder, no closure over a parent's `Arc<Env>`.
+//!   defined by the embedder, no closure over a parent's `Gc<Env>`.
 //!   A candidate that asks for a name the parent had but the fresh
 //!   context does not gets `symbol not found: <name>` back — not the
 //!   value.
@@ -43,6 +43,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use zio_core::gc::Gc;
 use zio_core::bootstrap;
 use zio_core::context::{EvalContext, EvalEngine, EvalRuntime, ModuleLoader, ModuleRegistry};
 use zio_core::env::Env;
@@ -482,7 +483,7 @@ fn run_candidate(
     // Build the candidate's context. Fresh env, no parent. Install
     // only the safe surface.
     let io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &modules));
-    let env = Arc::new(Env::new(None));
+    let env = Gc::new(Env::new(None));
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
     install_isolated_bindings(&ctx);
     zio_core::syntax::register(&ctx.env);
@@ -808,7 +809,7 @@ impl FrozenLoader {
         let state = Arc::clone(&self.state);
         let max_steps = self.max_steps;
         Box::new(
-            move |mod_name: &[String], _source: &str, parent_env: &Arc<Env>| {
+            move |mod_name: &[String], _source: &str, parent_env: &Gc<Env>| {
                 let name_str = mod_name.join(".");
 
                 // Already-loaded module wins (require is idempotent).
@@ -882,13 +883,13 @@ fn load_module_body(
     mod_name: &[String],
     pseudo_path: &Path,
     source_text: &str,
-    parent_env: &Arc<Env>,
+    parent_env: &Gc<Env>,
     frozen: Arc<FrozenModules>,
     shared_modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     state: Arc<IsolatedState>,
     max_steps: u64,
 ) -> Result<Module, EvalError> {
-    let module_env = Arc::new(Env::new(Some(parent_env.clone())));
+    let module_env = Gc::new(Env::new(Some(parent_env.clone())));
     let module_io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &frozen));
 
     // Recursive loader — same frozen map, same shared module table.

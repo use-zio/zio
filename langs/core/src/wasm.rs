@@ -9,6 +9,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 #[cfg(feature = "wasm")]
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
 #[cfg(feature = "wasm")]
@@ -85,14 +86,13 @@ static NEXT_JS_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 #[cfg(feature = "wasm")]
 thread_local! {
-    static JS_OBJECT_CLASS: std::sync::Arc<crate::zos::object::Class> = std::sync::Arc::new(
-        crate::zos::object::Class {
+    static JS_OBJECT_CLASS: crate::gc::Gc<crate::zos::object::Class> =
+        crate::gc::Gc::new(crate::zos::object::Class {
             name: "js-object".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["js-object".into()],
-        },
-    );
+        });
 }
 
 #[cfg(feature = "wasm")]
@@ -133,6 +133,7 @@ impl crate::zos::object::ZosObject for ForeignJs {
     fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
         Box::new(ForeignJs::new(self.value.clone()))
     }
+    fn trace(&self, _visit: &mut dyn FnMut(usize)) {}
 }
 
 /// Map a JS result into a Zio value: primitives become primitives,
@@ -152,7 +153,7 @@ fn js_to_value(value: JsValue) -> Value {
     } else if let Some(s) = value.as_string() {
         Value::String(s)
     } else {
-        Value::Object(Box::new(ForeignJs::new(value)))
+        Value::object(Box::new(ForeignJs::new(value)))
     }
 }
 
@@ -320,7 +321,7 @@ pub fn parse_zio(source: &str, name: &str) -> Result<String, JsValue> {
 }
 
 #[cfg(feature = "wasm")]
-fn register_js_builtins(env: &std::sync::Arc<Env>) {
+fn register_js_builtins(env: &Gc<Env>) {
     // (js/eval code_str) — result maps to Zio values; JS objects stay
     // first-class handles so -> can chain into them.
     env.set(

@@ -7,15 +7,24 @@
 //! Channels work for same-thread buffering and for hosts (JS, native
 //! embedders) that drive the other end. Real concurrency is a deliberate
 //! future decision — see docs/adrs.md ADR-012.
-
-use std::sync::Arc;
+//!
+//! Heap note (WP-05, ADR-031): futures and channels are heap cells so the
+//! collector can trace the values they hold — a queued value can reference
+//! an object that references the channel, and that cycle must be visible.
+//! The channel queue is a `VecDeque` (traceable in place) instead of an
+//! opaque `mpsc` queue. Two observable differences from the `mpsc` shape,
+//! both converting a same-thread hang into a structured error: `send!` on a
+//! full bounded channel errors instead of blocking forever, and `recv!` on
+//! an empty channel returns `nil` instead of blocking forever.
 
 use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
+use crate::value::{FutureCell, NativeFn, Value};
+use std::collections::VecDeque;
 
 /// (future-call f) → future — SYNCHRONOUS PLACEHOLDER (ADR-012).
 /// Evaluates f immediately on the calling thread and wraps the result in a
@@ -29,22 +38,17 @@ pub fn future_call_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
         other => return Err(EvalError::type_error("function", other.value_type())),
     };
 
-    let pair = Arc::new((parking_lot::Mutex::new(None), parking_lot::Condvar::new()));
+    let pair = Gc::new(FutureCell::new());
     let env = Env::bind(&func.env, &func.params, &im::vector![])?;
     // Synchronous placeholder (ADR-012): f runs on this thread right now, so
     // an eval error IS this call's error — swallow-to-nil would hide it.
     let val = engine.eval_expr(&func.body, &env, false)?.into_value();
-    {
-        let (lock, cvar) = &*pair;
-        let mut guard = lock.lock();
-        *guard = Some(val);
-        cvar.notify_all();
-    }
+    pair.deliver(val);
     Ok(Value::Future(pair))
 }
 
 pub fn promise_fn(_args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    let pair = Arc::new((parking_lot::Mutex::new(None), parking_lot::Condvar::new()));
+    let pair = Gc::new(FutureCell::new());
     Ok(Value::Future(pair))
 }
 
@@ -62,14 +66,7 @@ pub fn deliver_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
         }
     };
     let val = args[1].clone();
-    let (lock, cvar) = &*pair;
-    {
-        let mut guard = lock.lock();
-        if guard.is_none() {
-            *guard = Some(val);
-            cvar.notify_all();
-        }
-    }
+    pair.deliver(val);
     Ok(Value::Future(pair))
 }
 
@@ -79,14 +76,12 @@ pub fn deref_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
     }
     match &args[0] {
         Value::Future(pair) => {
-            let (lock, _cvar) = &**pair;
-            let guard = lock.lock();
             // The runtime is single-threaded (ADR-012): nothing can deliver
             // this promise while we wait, so blocking would deadlock forever.
             // Fail fast instead; delivered futures (future-call results)
             // return immediately as before.
-            match guard.as_ref() {
-                Some(v) => Ok(v.clone()),
+            match pair.value() {
+                Some(v) => Ok(v),
                 None => Err(EvalError::custom(
                     "deref: promise not delivered (sync runtime cannot block)",
                 )),
@@ -100,27 +95,21 @@ pub fn deref_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 pub fn chan_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    let (tx, rx) = if args.len() == 1 {
-        let cap = match &args[0] {
-            Value::Integer(n) => (*n).max(1) as usize,
+    let capacity = if args.len() == 1 {
+        match &args[0] {
+            Value::Integer(n) if *n >= 1 => Some(*n as usize),
             other => {
                 return Err(EvalError::type_error(
                     "integer capacity",
                     other.value_type(),
                 ));
             }
-        };
-        let (tx, rx) = std::sync::mpsc::sync_channel(cap);
-        (crate::value::ChannelTx::Sync(tx), rx)
+        }
     } else {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (crate::value::ChannelTx::Async(tx), rx)
+        None
     };
-    let pair = crate::value::ChannelPair {
-        tx: parking_lot::Mutex::new(tx),
-        rx: parking_lot::Mutex::new(rx),
-    };
-    Ok(Value::Channel(Arc::new(pair)))
+    let pair = Gc::new(crate::value::ChannelPair::new(capacity));
+    Ok(Value::Channel(pair))
 }
 
 pub fn send_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -132,8 +121,7 @@ pub fn send_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
         other => return Err(EvalError::type_error("channel", other.value_type())),
     };
     let val = args[1].clone();
-    let tx = chan.tx.lock();
-    tx.send(val)
+    chan.send(val)
         .map_err(|e| EvalError::custom(format!("send! error: {e}")))?;
     Ok(Value::Nil)
 }
@@ -146,14 +134,10 @@ pub fn recv_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
         Value::Channel(c) => c,
         other => return Err(EvalError::type_error("channel", other.value_type())),
     };
-    let rx = chan.rx.lock();
-    match rx.recv() {
-        Ok(v) => Ok(v),
-        Err(_) => Ok(Value::Nil),
-    }
+    Ok(chan.recv())
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "future-call".into(),
         Value::NativeFunction(NativeFn::new("future-call", future_call_fn)),

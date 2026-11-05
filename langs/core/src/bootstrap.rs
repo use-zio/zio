@@ -19,6 +19,7 @@ use crate::module::Module;
 use crate::sexp::Sexp;
 use crate::span::SourceMap;
 use crate::value::Value;
+use crate::gc::Gc;
 
 /// Directories a runtime may load modules from. Nothing outside these
 /// roots is reachable, and the ambient CWD / `ZIO_PATH` are never
@@ -123,7 +124,7 @@ pub struct LoadProfile {
     /// module load builds a child context; without this handle the child
     /// would assemble its own empty compiler env and fail to find the
     /// frontend, and a per-load frontend would break module semantics.
-    compiler_env: Option<Arc<Env>>,
+    compiler_env: Option<Gc<Env>>,
 }
 
 pub type SourceEvaluator = fn(&EvalContext, &str, &str) -> Result<Value, EvalError>;
@@ -143,7 +144,7 @@ impl LoadProfile {
 
     /// Share the installing context's compiler env with every module
     /// load this profile performs.
-    pub fn with_compiler_env(mut self, compiler_env: Arc<Env>) -> Self {
+    pub fn with_compiler_env(mut self, compiler_env: Gc<Env>) -> Self {
         self.compiler_env = Some(compiler_env);
         self
     }
@@ -169,7 +170,7 @@ impl LoadProfile {
     pub fn loader(&self) -> Box<ModuleLoader> {
         let profile = self.clone();
         Box::new(
-            move |mod_name: &[String], _source: &str, parent_env: &Arc<Env>| {
+            move |mod_name: &[String], _source: &str, parent_env: &Gc<Env>| {
                 let name_str = mod_name.join(".");
                 if let Some(module) = profile.modules.borrow().find(mod_name).cloned() {
                     return Ok(module);
@@ -180,7 +181,7 @@ impl LoadProfile {
                 profile.modules.borrow_mut().begin_loading(&path)?;
                 let result = (|| {
                     let source = profile.io.read_file(&path.to_string_lossy())?;
-                    let module_env = Arc::new(Env::new(Some(parent_env.clone())));
+                    let module_env = Gc::new(Env::new(Some(parent_env.clone())));
                     let ctx = EvalContext::with_shared_modules_and_compiler(
                         module_env.clone(),
                         profile.loader(),
@@ -222,7 +223,7 @@ impl LoadProfile {
 /// through. It sits below the user root (`ctx.env`) and the compiler
 /// env (`ctx.compiler_env`), so user definitions can never shadow what
 /// the compiler needs (WP-02).
-pub fn base_env(ctx: &EvalContext) -> Arc<Env> {
+pub fn base_env(ctx: &EvalContext) -> Gc<Env> {
     ctx.env
         .parent()
         .unwrap_or_else(|| ctx.env.clone())
@@ -250,7 +251,7 @@ pub fn bootstrap_source_in(
     ctx: &EvalContext,
     name: &str,
     source: &str,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
 ) -> Result<(), EvalError> {
     let forms = parse_source(ctx, name, source)?;
     for sexp in forms {
@@ -281,14 +282,14 @@ pub fn language_context_with_io(
     // child of it, and the compiler env (built by `EvalContext`) is a
     // sibling — user definitions in the root never shadow what the
     // compiler resolves (WP-02).
-    let base = Arc::new(Env::new(None));
+    let base = Gc::new(Env::new(None));
     builtins::setup_env(&base);
-    let env = Arc::new(Env::new(Some(base)));
+    let env = Gc::new(Env::new(Some(base)));
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
     let profile = LoadProfile::new(roots, Arc::clone(ctx.source_map()), io)
         .with_modules(ctx.modules.clone())
         .with_evaluator(crate::bytecode::run_source)
-        .with_compiler_env(Arc::clone(&ctx.compiler_env));
+        .with_compiler_env(ctx.compiler_env.clone());
     *ctx.loader.borrow_mut() = Some(profile.loader());
     bootstrap(&ctx)?;
     crate::interpreter::register_with_scope(&ctx, profile.meta_scope.clone());

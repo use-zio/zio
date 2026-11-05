@@ -15,6 +15,7 @@ use crate::special::TailResult;
 use crate::value::{NativeFn, Value};
 use crate::zos::gf::{DispatchResult, GFObject, Method};
 use crate::zos::object::{Class, ClassRef, ZosObject};
+use crate::gc::Gc;
 
 /// Apply a ZOS heap object to already-evaluated arguments.
 /// Returns `None` when the object is not callable; the eval loop then
@@ -35,7 +36,7 @@ fn apply_generic_function(
 ) -> Result<TailResult, EvalError> {
     let arg_classes: Vec<ClassRef> = args.iter().map(value_class_ref).collect();
     let (dispatch, gf_name) = {
-        let mut gf = gf_obj.gf.borrow_mut();
+        let gf = &*gf_obj.gf;
         (gf.dispatch(&arg_classes), gf.name.clone())
     };
 
@@ -108,7 +109,7 @@ fn build_primary_combination(
 /// Wrap the primary combination in :around methods (outermost first).
 /// Each :around method can call (call-next-method) to invoke the next in chain.
 fn build_around_wrappers(
-    around_methods: &[Arc<Method>],
+    around_methods: &[Gc<Method>],
     args: &Vector<Value>,
     inner: NativeFn,
 ) -> Result<NativeFn, EvalError> {
@@ -118,19 +119,19 @@ fn build_around_wrappers(
     for m in around_methods.iter().rev() {
         let prev_chain = chain.clone();
         let args = args.clone();
-        let method = Arc::clone(m);
+        let method = m.clone();
 
         chain = NativeFn::new(
             "__around_method__",
             move |_: Vector<Value>, engine: &dyn EvalEngine| -> Result<Value, EvalError> {
-                let env = Arc::new(Env::new(Some(method.body.env.clone())));
+                let env = Gc::new(Env::new(Some(method.body.env.clone())));
                 env.set(
                     "*next-method*".into(),
                     Value::NativeFunction(prev_chain.clone()),
                 );
                 let mut body = (*method.body).clone();
                 body.env = env;
-                crate::bytecode::call_value(Value::Function(Arc::new(body)), args.clone(), engine)
+                crate::bytecode::call_value(Value::Function(Gc::new(body)), args.clone(), engine)
             },
         );
     }
@@ -145,10 +146,10 @@ fn build_around_wrappers(
 /// see the real hierarchy instead of a name-only placeholder.
 pub fn value_class_ref(v: &Value) -> ClassRef {
     if let Value::Object(o) = v {
-        return Arc::clone(&o.header().class);
+        return o.header().class.clone();
     }
     let name = value_class_name(v);
-    Arc::new(Class {
+    Gc::new(Class {
         name: name.clone(),
         superclasses: Vec::new(),
         slots: Vec::new(),

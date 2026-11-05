@@ -4,6 +4,7 @@ use crate::span::SourceId;
 use crate::value::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::gc::Gc;
 
 /// A loaded or declared module.
 ///
@@ -17,7 +18,7 @@ pub struct Module {
     /// Hierarchical module name, e.g. ["zio", "math"]
     pub name: Vec<String>,
     /// The module's own environment (child of parent env)
-    pub env: Arc<Env>,
+    pub env: Gc<Env>,
     /// Symbols explicitly exported
     pub exports: Vec<String>,
     /// Source file, if loaded from disk
@@ -26,10 +27,10 @@ pub struct Module {
 
 impl Module {
     /// Create a new empty module with the given name.
-    pub fn new(name: Vec<String>, parent: &Arc<Env>) -> Self {
+    pub fn new(name: Vec<String>, parent: &Gc<Env>) -> Self {
         Module {
             name,
-            env: Arc::new(Env::new(Some(parent.clone()))),
+            env: Gc::new(Env::new(Some(parent.clone()))),
             exports: Vec::new(),
             source: None,
         }
@@ -186,7 +187,7 @@ mod tests {
     #[test]
     fn test_module_registry() {
         let mut reg = ModuleTable::new();
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         let m = Module::new(vec!["test".into()], &env);
         reg.register(m);
         assert!(reg.is_loaded(&["test".into()]));

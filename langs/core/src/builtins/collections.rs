@@ -10,6 +10,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::special::TailResult;
 use crate::value::{NativeFn, NativeMetadata, Value, is_truthy};
+use crate::gc::Gc;
 
 // ── Registration metadata (query service, ZIO-004) ─────────────────
 // Static metadata is bound to the NativeFn identity at its registration
@@ -533,7 +534,7 @@ pub fn sort_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Ev
     Ok(Value::Vector(items.into_iter().collect()))
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     // Cons / List
     env.set(
         "cons".into(),

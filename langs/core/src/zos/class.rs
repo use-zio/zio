@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::value::Value;
 use crate::zos::object::{Class, ClassRef};
 
@@ -72,7 +73,7 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
     let mut classes = Vec::new();
 
     // Top class (TObject)
-    let top = Arc::new(Class {
+    let top = Gc::new(Class {
         name: "TObject".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
@@ -101,7 +102,7 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
         "Channel",
     ] {
         let cpl = vec![name.to_string(), "TObject".into()];
-        let c = Arc::new(Class {
+        let c = Gc::new(Class {
             name: name.to_string(),
             superclasses: vec![top.clone()],
             slots: Vec::new(),
@@ -115,11 +116,17 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
 
 /// Check if a class is a subclass of (or equal to) another, by name.
 pub fn is_subclass_of(c: &ClassRef, target: &ClassRef) -> bool {
-    if c.name == target.name {
+    is_subclass_of_name(c, &target.name)
+}
+
+/// Subclass check against a specializer name, without materializing a
+/// throwaway class per dispatch check.
+pub fn is_subclass_of_name(c: &ClassRef, name: &str) -> bool {
+    if c.name == name {
         return true;
     }
     for sc in &c.superclasses {
-        if is_subclass_of(sc, target) {
+        if is_subclass_of_name(sc, name) {
             return true;
         }
     }
@@ -205,21 +212,21 @@ mod tests {
     #[test]
     fn test_c3_linearization_diamond() {
         // Class O (TObject)
-        let o = Arc::new(Class {
+        let o = Gc::new(Class {
             name: "O".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["O".into()],
         });
         // Class A extends O
-        let a = Arc::new(Class {
+        let a = Gc::new(Class {
             name: "A".into(),
             superclasses: vec![o.clone()],
             slots: vec![],
             cpl: vec!["A".into(), "O".into()],
         });
         // Class B extends O
-        let b = Arc::new(Class {
+        let b = Gc::new(Class {
             name: "B".into(),
             superclasses: vec![o.clone()],
             slots: vec![],

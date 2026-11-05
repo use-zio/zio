@@ -18,6 +18,7 @@ use crate::span::{BytePos, SourceId, SourceMap, Span};
 use crate::special::TailResult;
 use crate::syntax::SyntaxNode;
 use crate::value::{Condition, Function, Macro, NativeFn, Value};
+use crate::gc::Gc;
 
 const SOURCES: [(&str, &str); 3] = [
     (
@@ -35,36 +36,46 @@ const SOURCES: [(&str, &str); 3] = [
 ];
 
 struct State {
-    implementation: Arc<Env>,
+    implementation: Gc<Env>,
     installed: Cell<bool>,
     installing: Cell<bool>,
     raw_reader: Cell<bool>,
     source_ids: RefCell<HashSet<SourceId>>,
-    // ponytail: handles grow with created scopes; use traced handles if persistent-session memory becomes limiting.
-    environments: RefCell<Vec<Weak<Env>>>,
+    // Environment handle table (ADR-031): entries are strong heap handles —
+    // an interpreter environment is an addressable language object for the
+    // life of the session, and cycles it participates in are the
+    // collector's job, not weak references'.
+    environments: RefCell<Vec<Gc<Env>>>,
     environment_ids: RefCell<std::collections::HashMap<usize, usize>>,
     intrinsic_ids: HashSet<usize>,
-    held_environments: RefCell<Vec<Arc<Env>>>,
     errors: RefCell<Vec<Option<EvalError>>>,
     active: Cell<usize>,
     loader_scope: Rc<Cell<usize>>,
 }
 
 impl State {
-    fn retain_env(&self, env: &Arc<Env>) -> Value {
-        let identity = Arc::as_ptr(env) as usize;
+    fn retain_env(&self, env: &Gc<Env>) -> Value {
+        let identity = env.cell_id();
         if let Some(index) = self.environment_ids.borrow().get(&identity) {
-            return Value::Integer(*index as i64);
+            // Cell addresses can be reused after a cell is freed; confirm
+            // the recorded slot still names this env before reusing it.
+            if self
+                .environments
+                .borrow()
+                .get(index - 1)
+                .is_some_and(|known| known.cell_id() == identity)
+            {
+                return Value::Integer(*index as i64);
+            }
         }
         let mut environments = self.environments.borrow_mut();
-        environments.push(Arc::downgrade(env));
+        environments.push(env.clone());
         let index = environments.len();
         self.environment_ids.borrow_mut().insert(identity, index);
-        self.held_environments.borrow_mut().push(env.clone());
         Value::Integer(index as i64)
     }
 
-    fn env(&self, handle: &Value, engine: &dyn EvalEngine) -> Result<Arc<Env>, EvalError> {
+    fn env(&self, handle: &Value, engine: &dyn EvalEngine) -> Result<Gc<Env>, EvalError> {
         let handle = integer(handle)?;
         if handle == 0 {
             return Ok(engine.env().clone());
@@ -72,7 +83,7 @@ impl State {
         self.environments
             .borrow()
             .get(handle - 1)
-            .and_then(Weak::upgrade)
+            .cloned()
             .ok_or_else(|| EvalError::invalid_form("invalid interpreter environment handle"))
     }
 
@@ -227,7 +238,7 @@ impl Drop for Entry<'_> {
         self.0.loader_scope.set(self.0.loader_scope.get() - 1);
         self.0.active.set(self.0.active.get() - 1);
         if self.0.active.get() == 0 {
-            self.0.held_environments.borrow_mut().clear();
+            self.0.environments.borrow_mut().clear();
             for error in self.0.errors.borrow_mut().iter_mut() {
                 *error = None;
             }
@@ -253,7 +264,7 @@ pub fn register(ctx: &EvalContext) {
 
 pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize>>) {
     let state = Rc::new(State {
-        implementation: Arc::new(Env::new(None)),
+        implementation: Gc::new(Env::new(None)),
         installed: Cell::new(false),
         installing: Cell::new(false),
         raw_reader: Cell::new(false),
@@ -280,7 +291,6 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
             _ => None,
         })
         .collect(),
-        held_environments: RefCell::new(Vec::new()),
         errors: RefCell::new(Vec::new()),
         active: Cell::new(0),
         loader_scope,
@@ -504,7 +514,7 @@ fn mechanism(
             let body = stored_body(&args[offset + 2], engine)?;
             let env = state.env(&args[offset + 3], engine)?;
             if offset == 0 {
-                Ok(Value::Function(Arc::new(Function {
+                Ok(Value::Function(Gc::new(Function {
                     params,
                     rest_param,
                     body,
@@ -512,7 +522,7 @@ fn mechanism(
                     compiled: None,
                 })))
             } else {
-                Ok(Value::Macro(Arc::new(Macro {
+                Ok(Value::Macro(Gc::new(Macro {
                     name: string(&args[0])?.into(),
                     params,
                     rest_param,
@@ -544,11 +554,8 @@ fn mechanism(
             let fallback = span(&args[2], engine)?;
             let function = match &args[0] {
                 Value::Function(function)
-                    if Arc::ptr_eq(&function.env, &state.implementation)
-                        || crate::bytecode::is_compiler_bundle_function(
-                            function,
-                            engine.source_map(),
-                        ) =>
+                    if crate::gc::ptr_eq(&function.env, &state.implementation)
+                        || engine.is_compiler_bundle_function(function) =>
                 {
                     args[0].clone()
                 }
@@ -634,7 +641,7 @@ fn environment(
         } else {
             Some(state.env(&args[1], engine)?)
         };
-        return Ok(state.retain_env(&Arc::new(Env::new(outer))));
+        return Ok(state.retain_env(&Gc::new(Env::new(outer))));
     }
     let env = state.env(&args[1], engine)?;
     match op {
@@ -692,7 +699,7 @@ fn condition(
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let payload = vector_value(&args[2])?.clone();
-            Ok(Value::Condition(Arc::new(Condition::new(
+            Ok(Value::Condition(Gc::new(Condition::new(
                 name,
                 payload,
                 span(&args[3], engine)?,
@@ -778,7 +785,7 @@ fn callable_info(
 ) -> Result<Value, EvalError> {
     if let Value::Macro(mac) = value {
         if let Some(compiled) = &mac.compiled {
-            let callable = Value::Function(Arc::new(Function {
+            let callable = Value::Function(Gc::new(Function {
                 params: mac.params.clone(),
                 rest_param: mac.rest_param.clone(),
                 body: mac.body.clone(),
@@ -1185,7 +1192,7 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                     Some(Value::Object(object)) if object.header().class.name == parent => {
                         object.header().class.clone()
                     }
-                    _ => Arc::new(Class {
+                    _ => Gc::new(Class {
                         name: parent.clone(),
                         superclasses: Vec::new(),
                         slots: Vec::new(),
@@ -1217,7 +1224,7 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                 });
             }
             let cpl = crate::zos::class::c3_linearize(&name, &parents);
-            let class = Arc::new(Class {
+            let class = Gc::new(Class {
                 name: name.clone(),
                 superclasses: parents,
                 slots,
@@ -1228,15 +1235,15 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
             instance
                 .slots
                 .insert("__class_name__".into(), Value::Symbol(name.clone()));
-            env.set(name, Value::Object(Box::new(instance)));
-            Ok(Value::Object(Box::new(crate::value::ZosInstance::new(
+            env.set(name, Value::object(Box::new(instance)));
+            Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
             ))))
         }
         "generic" => {
             arity(args, 4)?;
             let name = string(&args[2])?.to_string();
-            let generic = Value::Object(Box::new(GFObject::new(GenericFunction::new(
+            let generic = Value::object(Box::new(GFObject::new(GenericFunction::new(
                 name.clone(),
                 strings(&args[3])?.into_iter().collect(),
             ))));
@@ -1267,10 +1274,10 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                     "method specializer/parameter count mismatch",
                 ));
             }
-            let method = Arc::new(Method {
+            let method = Gc::new(Method {
                 specializers,
                 qualifier,
-                body: Arc::new(Function {
+                body: Gc::new(Function {
                     params,
                     rest_param: None,
                     body: stored_body(&args[6], engine)?,
@@ -1282,8 +1289,8 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                 .get(name)
                 .ok_or_else(|| EvalError::custom(format!("generic function not found: {name}")))?;
             if let Value::Object(object) = &generic {
-                if let Some(generic) = crate::zos::gf::gf_shared(object.as_ref()) {
-                    generic.borrow_mut().add_method(method);
+                if let Some(generic) = crate::zos::gf::gf_shared(object.inner()) {
+                    generic.add_method(method);
                     return Ok(Value::Nil);
                 }
                 return Err(EvalError::type_error("GenericFunction", "non-GF object"));
@@ -1341,19 +1348,19 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
 
 struct RootEngine<'a> {
     underlying: &'a dyn EvalEngine,
-    root: &'a Arc<Env>,
+    root: &'a Gc<Env>,
 }
 impl EvalRuntime for RootEngine<'_> {
 
     fn eval_expr(
         &self,
         expression: &Sexp,
-        env: &Arc<Env>,
+        env: &Gc<Env>,
         tail: bool,
     ) -> Result<TailResult, EvalError> {
         self.underlying.eval_expr(expression, env, tail)
     }
-    fn env(&self) -> &Arc<Env> {
+    fn env(&self) -> &Gc<Env> {
         self.root
     }
     fn source_map(&self) -> &Arc<SourceMap> {
@@ -1376,14 +1383,14 @@ impl EvalRuntime for RootEngine<'_> {
 struct MetaEngine<'a> {
     underlying: &'a dyn EvalEngine,
     state: &'a State,
-    root: Arc<Env>,
+    root: Gc<Env>,
 }
 impl EvalRuntime for MetaEngine<'_> {
 
     fn eval_expr(
         &self,
         expression: &Sexp,
-        env: &Arc<Env>,
+        env: &Gc<Env>,
         _tail: bool,
     ) -> Result<TailResult, EvalError> {
         let syntax = SyntaxNode::from_sexp(expression);
@@ -1397,7 +1404,7 @@ impl EvalRuntime for MetaEngine<'_> {
             )
             .map(TailResult::Value)
     }
-    fn env(&self) -> &Arc<Env> {
+    fn env(&self) -> &Gc<Env> {
         &self.root
     }
     fn source_map(&self) -> &Arc<SourceMap> {
@@ -1433,7 +1440,7 @@ macro_rules! delegate_modules {
                 &self,
                 name: &[String],
                 source: &str,
-                parent: &Arc<Env>,
+                parent: &Gc<Env>,
             ) -> Option<Result<Module, EvalError>> {
                 self.underlying.call_loader(name, source, parent)
             }
@@ -1459,7 +1466,7 @@ delegate_modules!(RootEngine<'_>);
 delegate_modules!(MetaEngine<'_>);
 
 impl EvalEngine for RootEngine<'_> {
-    fn compiler_env(&self) -> Option<Arc<Env>> {
+    fn compiler_env(&self) -> Option<Gc<Env>> {
         self.underlying.compiler_env()
     }
 
@@ -1472,7 +1479,7 @@ impl EvalEngine for RootEngine<'_> {
     }
     fn intercept_macro(
         &self,
-        mac: &Arc<Macro>,
+        mac: &Gc<Macro>,
         args: &Vector<Value>,
     ) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_macro(mac, args)
@@ -1480,7 +1487,7 @@ impl EvalEngine for RootEngine<'_> {
 }
 
 impl EvalEngine for MetaEngine<'_> {
-    fn compiler_env(&self) -> Option<Arc<Env>> {
+    fn compiler_env(&self) -> Option<Gc<Env>> {
         self.underlying.compiler_env()
     }
 
@@ -1509,7 +1516,7 @@ impl EvalEngine for MetaEngine<'_> {
     }
     fn intercept_macro(
         &self,
-        mac: &Arc<Macro>,
+        mac: &Gc<Macro>,
         args: &Vector<Value>,
     ) -> Option<Result<Value, EvalError>> {
         Some((|| {

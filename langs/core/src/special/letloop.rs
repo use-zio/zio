@@ -8,12 +8,13 @@ use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body, parse_bindings};
 use crate::value::Value;
+use crate::gc::Gc;
 
 // ── let / let* ────────────────────────────────────────────────────
 
 pub fn do_let(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -27,7 +28,7 @@ pub fn do_let(
 
 pub fn do_let_star(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -36,7 +37,7 @@ pub fn do_let_star(
 
 fn do_let_inner(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     sequential: bool,
     engine: &dyn EvalEngine,
@@ -52,7 +53,7 @@ fn do_let_inner(
 
     if sequential {
         // let*: each binding sees previous bindings
-        let inner_env = Arc::new(Env::new(Some(env.clone())));
+        let inner_env = Gc::new(Env::new(Some(env.clone())));
         for (i, name) in names.into_iter().enumerate() {
             let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
             inner_env.set(name, val);
@@ -64,7 +65,7 @@ fn do_let_inner(
         for init in &inits {
             init_vals.push(engine.eval_expr(init, env, false)?.into_value());
         }
-        let inner_env = Arc::new(Env::new(Some(env.clone())));
+        let inner_env = Gc::new(Env::new(Some(env.clone())));
         for (name, val) in names.into_iter().zip(init_vals) {
             inner_env.set(name, val);
         }
@@ -76,7 +77,7 @@ fn do_let_inner(
 
 pub fn do_loop(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -104,7 +105,7 @@ pub fn do_loop(
 
     let num_bindings = names.len();
     loop {
-        let loop_env = Arc::new(Env::new(Some(env.clone())));
+        let loop_env = Gc::new(Env::new(Some(env.clone())));
         for (i, name) in names.iter().enumerate() {
             loop_env.set(name.clone(), values[i].clone());
         }
@@ -125,7 +126,7 @@ pub fn do_loop(
 
 pub fn do_recur(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -152,7 +153,7 @@ mod tests {
     use crate::sexp::Sexp;
 
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }

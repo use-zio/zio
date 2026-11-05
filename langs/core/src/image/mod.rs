@@ -16,6 +16,7 @@ use crate::bytecode::{BindingCell, Closure};
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{Macro, NativeFn, Value};
+use crate::gc::Gc;
 
 pub use wire::{Header, Image, ModuleRecord, Node, ResourceRequirement};
 
@@ -91,12 +92,14 @@ pub fn savability(value: &Value) -> Savability {
 /// equal contents stay distinct nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum GraphKey {
-    Env(*const Env),
-    Function(*const crate::value::Function),
-    Macro(*const Macro),
+    /// Heap cell identity: the cell address is stable for the object's
+    /// lifetime, which is exactly the sharing window an image encodes.
+    Env(usize),
+    Function(usize),
+    Macro(usize),
     Buffer(*const u8),
-    Cell(*const u8),
-    Class(*const crate::zos::object::Class),
+    Cell(usize),
+    Class(usize),
     Module(*const u8),
     /// ZOS instance with an explicit identity number.
     Object(u64),
@@ -259,7 +262,7 @@ impl Encoder {
                 self.interned.insert(key, id);
                 Ok(Encoded::Ref(id))
             }
-            Value::Object(object) => self.object(object.as_ref(), path).map(Encoded::Ref),
+            Value::Object(object) => self.object(object.inner(), path).map(Encoded::Ref),
             Value::Condition(_) => Err(EvalError::invalid_form(format!(
                 "condition cannot be encoded at {path}"
             ))),
@@ -299,8 +302,8 @@ impl Encoder {
         }
     }
 
-    fn env(&mut self, env: &Arc<Env>, path: &str) -> Result<usize, EvalError> {
-        let key = GraphKey::Env(Arc::as_ptr(env));
+    fn env(&mut self, env: &Gc<Env>, path: &str) -> Result<usize, EvalError> {
+        let key = GraphKey::Env(env.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -330,10 +333,10 @@ impl Encoder {
 
     fn function(
         &mut self,
-        function: &Arc<crate::value::Function>,
+        function: &Gc<crate::value::Function>,
         path: &str,
     ) -> Result<usize, EvalError> {
-        let key = GraphKey::Function(Arc::as_ptr(function));
+        let key = GraphKey::Function(function.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -363,8 +366,8 @@ impl Encoder {
         Ok(reserved)
     }
 
-    fn macro_(&mut self, macro_: &Arc<Macro>, path: &str) -> Result<usize, EvalError> {
-        let key = GraphKey::Macro(Arc::as_ptr(macro_));
+    fn macro_(&mut self, macro_: &Gc<Macro>, path: &str) -> Result<usize, EvalError> {
+        let key = GraphKey::Macro(macro_.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -439,10 +442,10 @@ impl Encoder {
 
     fn cell(
         &mut self,
-        cell: &std::rc::Rc<std::cell::RefCell<BindingCell>>,
+        cell: &Gc<std::cell::RefCell<BindingCell>>,
         path: &str,
     ) -> Result<usize, EvalError> {
-        let key = GraphKey::Cell(std::rc::Rc::as_ptr(cell) as *const u8);
+        let key = GraphKey::Cell(cell.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -496,10 +499,10 @@ impl Encoder {
 
     fn class(
         &mut self,
-        class: &Arc<crate::zos::object::Class>,
+        class: &Gc<crate::zos::object::Class>,
         path: &str,
     ) -> Result<usize, EvalError> {
-        let key = GraphKey::Class(Arc::as_ptr(class));
+        let key = GraphKey::Class(class.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -577,9 +580,9 @@ impl Encoder {
     ) -> Result<usize, EvalError> {
         self.node_limit(path)?;
         let class_id = self.class(&gf.header.class, &format!("{path}.class"))?;
-        let gf = gf.gf.borrow();
-        let mut methods = Vec::with_capacity(gf.methods.len());
-        for (index, method) in gf.methods.iter().enumerate() {
+        let gf = &*gf.gf;
+        let mut methods = Vec::with_capacity(gf.methods().len());
+        for (index, method) in gf.methods().iter().enumerate() {
             let body_id = self.function(&method.body, &format!("{path}.methods[{index}]"))?;
             let specializers: Vec<String> = method
                 .specializers

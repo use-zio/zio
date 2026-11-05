@@ -9,6 +9,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 /// How `print` and `println` render one argument.
 ///
@@ -200,7 +201,7 @@ pub fn spit(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalE
     }
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "print".into(),
         Value::NativeFunction(NativeFn::new("print", print_fn)),

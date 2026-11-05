@@ -8,6 +8,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 /// A numeric argument, kept in whichever type it was written as. The
 /// fold below holds one of these, so an all-integer call never allocates a
@@ -304,7 +305,7 @@ pub fn ge(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalEr
     cmp(&args, |o| o != Order::Less)
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     // Arithmetic
     env.set("+".into(), Value::NativeFunction(NativeFn::new("+", add)));
     env.set("-".into(), Value::NativeFunction(NativeFn::new("-", sub)));

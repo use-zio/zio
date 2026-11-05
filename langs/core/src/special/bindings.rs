@@ -6,12 +6,13 @@ use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
+use crate::gc::Gc;
 
 // ── def ────────────────────────────────────────────────────────────
 
 pub fn do_def(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 2 {
@@ -35,7 +36,7 @@ pub fn do_def(
 
 pub fn do_defn(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
@@ -65,7 +66,7 @@ pub fn do_defn(
         Sexp::List(do_form, None)
     };
 
-    let fn_val = Value::Function(Arc::new(Function {
+    let fn_val = Value::Function(Gc::new(Function {
         params,
         rest_param,
         body,
@@ -78,7 +79,7 @@ pub fn do_defn(
 
 // ── fn ────────────────────────────────────────────────────────────
 
-pub fn do_fn(args: &[Sexp], env: &Arc<Env>) -> Result<TailResult, EvalError> {
+pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("fn requires at least params"));
     }
@@ -96,7 +97,7 @@ pub fn do_fn(args: &[Sexp], env: &Arc<Env>) -> Result<TailResult, EvalError> {
         do_form.extend(args[1..].iter().cloned());
         Sexp::List(do_form, None)
     };
-    Ok(TailResult::Value(Value::Function(Arc::new(Function {
+    Ok(TailResult::Value(Value::Function(Gc::new(Function {
         params,
         rest_param,
         body,
@@ -109,7 +110,7 @@ pub fn do_fn(args: &[Sexp], env: &Arc<Env>) -> Result<TailResult, EvalError> {
 
 pub fn do_defmacro(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 2 {
@@ -156,7 +157,7 @@ pub fn do_defmacro(
         (params, rest_param, body)
     };
 
-    let macro_val = Value::Macro(Arc::new(Macro {
+    let macro_val = Value::Macro(Gc::new(Macro {
         name: name.clone(),
         params,
         rest_param,

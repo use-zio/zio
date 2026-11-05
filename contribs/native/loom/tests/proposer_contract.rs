@@ -8,6 +8,7 @@ use std::sync::Arc;
 use loom::install;
 use loom::mock::test_support::parse_answer_lines;
 use loom::mock::{RecordingLlmHost, ScriptedLlmHost};
+use zio_core::gc::Gc;
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
@@ -45,7 +46,7 @@ fn load_source(ctx: &EvalContext, name: &str, source: &str) {
 }
 
 fn bare_ctx() -> EvalContext {
-    let env = Arc::new(Env::new(None));
+    let env = Gc::new(Env::new(None));
     zio_core::builtins::setup_env(&env);
     let ctx = EvalContext::new(env);
     load_source(&ctx, "core.zio", zio_core::stdlib_source());

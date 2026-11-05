@@ -10,6 +10,7 @@ use crate::sexp::Sexp;
 use crate::value::{NativeFn, Value};
 
 use super::*;
+use crate::gc::Gc;
 
 // ─── Bootstrap entry points ─────────────────────────────────────────────
 
@@ -24,11 +25,11 @@ pub fn register(ctx: &EvalContext) {
     // root `env` — that is where user macros and rules must land so the
     // frontend's macro expansion (`interpreter/env :lookup 0`) sees them.
     // The context itself is not cloneable (the RefCells inside it would
-    // alias), so only the `Arc<Env>` handles are captured, letting the
+    // alias), so only the `Gc<Env>` handles are captured, letting the
     // NativeFn closures outlive the `register` frame as `static`.
     let env = ctx.env.clone();
     let base = crate::bootstrap::base_env(ctx);
-    let register_into: &std::sync::Arc<crate::env::Env> = &base;
+    let register_into: &Gc<crate::env::Env> = &base;
     register_into.set(
         "compiler/name".into(),
         Value::NativeFunction(NativeFn::new("compiler/name", move |args, _| {
@@ -71,24 +72,25 @@ pub fn register(ctx: &EvalContext) {
             Err(compiler_fail(args, engine)?)
         })),
     );
-    // Each closure needs its own handle to the one live environment.
-    // `move` takes the binding by value, so a second binding is made
-    // before the first is moved into its closure.
-    let rules_env = Arc::clone(&env);
+    // The install hooks resolve the target env from the calling engine at
+    // call time (`engine.env()`): capturing the root env here would make
+    // an opaque native closure an outside root for the context's whole
+    // environment graph, and the collector could never see it die
+    // (WP-05, ADR-031). Both hooks run with the installing engine, whose
+    // root env is exactly the env the capture used to name.
     register_into.set(
         "compiler/install-rules".into(),
-        Value::NativeFunction(NativeFn::new("compiler/install-rules", move |args, _| {
-            install_rules(args, Arc::clone(&rules_env))?;
+        Value::NativeFunction(NativeFn::new("compiler/install-rules", |args, engine| {
+            install_rules(args, engine.env().clone())?;
             Ok(Value::Nil)
         })),
     );
-    let macro_env = Arc::clone(&env);
     register_into.set(
         "compiler/install-macro".into(),
         Value::NativeFunction(NativeFn::new(
             "compiler/install-macro",
-            move |args, engine| {
-                install_macro(args, Arc::clone(&macro_env), engine)?;
+            |args, engine| {
+                install_macro(args, engine.env().clone(), engine)?;
                 Ok(Value::Nil)
             },
         )),
@@ -125,7 +127,7 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
             crate::eval::eval_in_env(&form, ctx, &ctx.compiler_env)?;
         }
     }
-    record_compiler_bindings(ctx, names);
+    *ctx.installed_bundle_names.borrow_mut() = names;
     Ok(())
 }
 

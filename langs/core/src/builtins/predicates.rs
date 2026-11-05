@@ -8,6 +8,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 fn unary_pred<P>(args: &Vector<Value>, pred: P) -> Result<Value, EvalError>
 where
@@ -245,13 +246,13 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         (Value::Char(x), Value::Char(y)) => x == y,
         (Value::Symbol(x), Value::Symbol(y)) => x == y,
         (Value::Keyword(x), Value::Keyword(y)) => x == y,
-        (Value::Function(x), Value::Function(y)) => Arc::ptr_eq(x, y),
-        (Value::Macro(x), Value::Macro(y)) => Arc::ptr_eq(x, y),
+        (Value::Function(x), Value::Function(y)) => crate::gc::ptr_eq(x, y),
+        (Value::Macro(x), Value::Macro(y)) => crate::gc::ptr_eq(x, y),
         (Value::NativeFunction(x), Value::NativeFunction(y)) => x == y,
-        (Value::Condition(x), Value::Condition(y)) => Arc::ptr_eq(x, y),
+        (Value::Condition(x), Value::Condition(y)) => crate::gc::ptr_eq(x, y),
         (Value::Buffer(x), Value::Buffer(y)) => Arc::ptr_eq(x, y),
-        (Value::Future(x), Value::Future(y)) => Arc::ptr_eq(x, y),
-        (Value::Channel(x), Value::Channel(y)) => Arc::ptr_eq(x, y),
+        (Value::Future(x), Value::Future(y)) => crate::gc::ptr_eq(x, y),
+        (Value::Channel(x), Value::Channel(y)) => crate::gc::ptr_eq(x, y),
         _ => false,
     }
 }
@@ -295,7 +296,7 @@ pub fn equal(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eva
     Ok(Value::Boolean(true))
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     // Type predicates
     env.set(
         "nil?".into(),

@@ -19,11 +19,19 @@ WP-01（2026-11-05）已实施 ADR-028 的分阶段取舍：Rust reader 与 Zio 
 
 大整数及精确数值能力属于语言目标；完整数值塔的类型集合、字面量和混合运算规则须以 ADR 中被采纳的合同为准，不因本次写计划自动采纳新语法或有理数 API。精确大整数的实现推迟到 ADR-022 句柄堆迁移之后，避免在将被替换的值表示上迁移两遍。
 
-## 3. 堆、控制与 ZOS package
+## 3. 堆：首个 collector 已落地（WP-05，2026-11-06）
+
+ADR-031 的首个堆已实施：环成型类型（环境、绑定单元、ZOS 对象、泛型函数、类、条件、Future、Channel）全部迁入每线程实例注册表的 `Gc` 单元；立即值与 `im` 持久化集合保持原表示，Buffer 仍为 `Arc`（内容为纯字节）。收集器是非移动标记清扫的环回收器：强引用计数保持旧语义（克隆 O(1) 共享、末句柄丢弃即时释放、值可逃逸上下文），收集器把每单元强计数分账为同堆引用与堆外引用，回收不可达环。语言可观察行为不变——匿名 ZOS 实例深拷贝克隆、镜像/wire 往返、harness 值出口合同未改动。
+
+实施中发现并修正的两处所有权事实：编译器 install 钩子原先捕获根 env（不透明 native 闭包成为永久外部根，上下文图永不可收——由 heap_lifecycle 合同发现，改为调用时经 `engine.env()` 解析）；`COMPILER_BINDINGS` 线程级注册表改为上下文内 `installed_bundle_names` + 按需授权（`EvalEngine::is_compiler_bundle_function`），线程不再滞留束函数。语言侧新增 `(gc-collect)` 显式收集入口（返回关键字统计表）；`send!` 满信道与 `recv!` 空信道由死锁改为结构化结果（mpsc 队列对收集器不可见，已换为可追踪 VecDeque——行为变化记录于矩阵）。
+
+验收：`gc::` 单元测试 9 项、`heap_lifecycle_contract` 9 项、全量 434/0、self-build --verify 固定点（见矩阵 WP-05 节）。未声明：分代/增量/移动收集、每上下文堆选择、finalizer、长会话 RSS 仪表。精确大整数现在可以在已落定的表示上启动设计（基线第 2 节的推迟事由已解除）。
+
+## 4. 堆、控制与 ZOS package
 
 | 议题 | 已有起点 | 实际缺口 |
 | --- | --- | --- |
-| 堆与 GC | 现有值／环境使用引用计数与内部可变性；闭包能形成引用环；静态镜像已有对象图机制 | ADR-022 的 VM 拥有堆、句柄、roots 与回收尚未实施；需要覆盖栈、闭包、模块、宏、native callback、镜像和暂停状态；不要求在活动堆热切换 GC |
+| 堆与 GC | **已实施（WP-05，见第 3 节）**：Gc 单元注册表 + 非移动标记清扫环回收；roots 涵盖栈、环境、模块、宏、native callback（显式外部根）、镜像 | 每上下文堆选择、移动收集器、分代策略未做（ADR-031 明确非目标）；continuation 暂停状态的 roots 接 WP-06 |
 | 线程与 async | `Value` 为 `!Send`；`builtins/concurrency.rs` 明确 `future-call` 在调用线程同步求值，channel 是缓冲／宿主驱动机制 | 真正调度、异步等待、取消传播、跨 VM 传值和线程隔离没有完整合同与实现；GC 不自动赋予 Send/Sync，不以同步 future 名称冒充并发 |
 | 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同、历史编译制品验收 | 完整 `call/cc`（ADR-023）、活动状态暂停／远程 resume、取消／预算条件与资源重新进入规则尚待实现；静态 image 不是活动调用栈 |
 | ZOS／MOP | `zos/{class,gf,object,apply}.rs` 及 Zio 库已有对象与泛型分派子集 | 完整 MOP、类／方法重定义与缓存失效需要明确合同和行为验收，不以目录存在宣称完备 |
@@ -31,13 +39,13 @@ WP-01（2026-11-05）已实施 ADR-028 的分阶段取舍：Rust reader 与 Zio 
 
 ADR-022／023／024 是设计与实施分开的三项，均不能因为 ADR 文件存在而记作交付。heap roots 是完整 continuation 与长期 FFI callback 的真实前置，但不是文档、数值正确性、基准修复或包解析设计的前置。
 
-## 4. I/O、预算与受限执行
+## 5. I/O、预算与受限执行
 
 `src/io.rs` 的 `IoHost` 提供输出、行输入、整文件字符串读写、路径与存在性接口；已有 `StdIoHost`、捕获输出和内存缓冲宿主。它不等于统一端口／流：资源 owner、close、二进制／文本、部分读写、EOF、背压、异步与取消仍需合同和端到端实现。历史[可组合 I/O 评审](history/specs/2026-11-02-composable-io-review.md)是输入，不是已交付 API。
 
 harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点取消的源码和历史验收。剩余边界必须分账：编译／宏预算、内存／句柄预算、非协作 native 调用、进程组隔离、关闭后资源回收、远程恢复。浏览器 Worker 销毁能止住该 Worker，不证明任意 native 调用可取消；JS interop 可触及网络等 Worker API，文档执行器不是安全沙箱。
 
-## 5. FFI、包与平台消费
+## 6. FFI、包与平台消费
 
 - **FFI**：native QuickJS 及 browser JS bridge 已有实现，身份、BigInt、错误和部分限额有历史合同。通用引擎协议、稳定 Rust／Zig 双向高层边界、sidecar 生命周期、通用 callback owner／释放、跨 profile 一致性未齐备。Rust/JS 直接嵌入已有装配入口，但统一公共 API 未完成。出站 FFI、入站嵌入、宿主可 import 模块、真正源码转译分开验收；旧 Python/Go 扩展需求保留在历史任务，不替代七项目标中的 Zig。
 - **现代包管理**：授权根内 `require`／模块导出已有，不等于已有清单、版本解析、锁文件、内容校验、离线缓存、依赖图与供应链政策。库目录存在也不等于可独立安装和升级。包身份／版本可以先设计和实现解析，不等整个 GC 或 call/cc 完成；需新运行时 package 语义的装载部分再按真实依赖接入。
@@ -45,6 +53,6 @@ harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点
 - **发行与平台**：历史矩阵记录 Linux 双架构发行与 macOS aarch64 源码／安装实测；本轮没有复验 registry、归档、macOS 发布或 CI。Windows、其他 ABI/架构及嵌入式各需独立证据；Linux 专属隔离不能用空实现迁到其他平台。ARM Linux 网关不是 MCU，ESP32 也不是 ARM。
 - **公共包收敛**：少量公共 Rust/npm 包、统一版本及公共 WASM 名称是既有方向，不能凭文档宣布 registry 改名已完成。完整干净安装、资源闭包、browser DOM、固定 wasmtime 版本与长期会话仍分别验收。
 
-## 6. 下一步选择
+## 7. 下一步选择
 
-优先完成 WP-00 对本次目标／决策与文档职责的集成验收。随后 WP-01 数值正确性、WP-02 编译环境隔离、WP-03 测量工具修复可以并行；它们均不等 GC。堆与 roots 的 WP-05 接上长期生命周期与控制，package、FFI、平台按[路线图](roadmap.md)的真实前置推进。每次新证据追加到[矩阵](feature-matrix.md)，不更改这里引用的历史数字以伪装重跑。
+阶段 B（WP-01～04）与阶段 C 的 WP-05 堆已交付（各节见上）。后续按[路线图](roadmap.md)的真实前置推进：WP-06 完整 continuation 现在有了稳定 roots 可接；package（WP-07）、FFI（WP-09）、平台（WP-11）的堆相关前置已满足；精确大整数可在已落定的值表示上设计。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。每次新证据追加到[矩阵](feature-matrix.md)，不更改这里引用的历史数字以伪装重跑。

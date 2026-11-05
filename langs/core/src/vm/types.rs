@@ -13,6 +13,7 @@ use crate::sexp::Sexp;
 use crate::value::{Function, Value};
 
 use super::*;
+use crate::gc::Gc;
 
 // ─── Public wire-level types ────────────────────────────────────────────
 
@@ -24,7 +25,7 @@ pub const MODULE_VERSION: u32 = 1;
 pub struct Closure {
     pub module: Arc<ModuleArtifact>,
     pub fn_index: usize,
-    pub captures: Vector<Rc<RefCell<BindingCell>>>,
+    pub captures: Vector<Gc<RefCell<BindingCell>>>,
 }
 
 /// A compiled module: the wire-level payload the compiler emits, the runtime
@@ -290,53 +291,6 @@ pub(crate) fn is_compiler_bundle_source(
             .borrow()
             .iter()
             .any(|(live, known)| std::ptr::eq(live.as_ptr(), map) && *known == id)
-    })
-}
-
-pub(crate) struct CompilerBindings {
-    pub(crate) map: Weak<crate::span::SourceMap>,
-    pub(crate) names: Vec<String>,
-    pub(crate) protected: Vec<Weak<Function>>,
-}
-
-thread_local! {
-    pub(crate) static COMPILER_BINDINGS: RefCell<Vec<CompilerBindings>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn record_compiler_bindings(ctx: &EvalContext, names: Vec<String>) {
-    let protected = ["zi-read-one", "zi-e-step"]
-        .iter()
-        .filter_map(|name| match ctx.compiler_env.get_owned(name) {
-            Some(Value::Function(function)) => Some(Arc::downgrade(&function)),
-            _ => None,
-        })
-        .collect();
-    COMPILER_BINDINGS.with(|bindings| {
-        let mut bindings = bindings.borrow_mut();
-        bindings.retain(|entry| {
-            entry.map.strong_count() > 0 && entry.map.as_ptr() != Arc::as_ptr(ctx.source_map())
-        });
-        bindings.push(CompilerBindings {
-            map: Arc::downgrade(ctx.source_map()),
-            names,
-            protected,
-        });
-    });
-}
-
-/// Authorize the registered callback itself; syntax spans are forgeable data.
-pub(crate) fn is_compiler_bundle_function(
-    function: &Arc<Function>,
-    map: &crate::span::SourceMap,
-) -> bool {
-    COMPILER_BINDINGS.with(|bindings| {
-        bindings.borrow().iter().any(|entry| {
-            std::ptr::eq(entry.map.as_ptr(), map)
-                && entry
-                    .protected
-                    .iter()
-                    .any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(function)))
-        })
     })
 }
 

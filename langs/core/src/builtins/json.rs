@@ -5,6 +5,7 @@ use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use im::Vector;
 use std::sync::Arc;
+use crate::gc::Gc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
     use serde_json::Value as Json;
@@ -160,7 +161,7 @@ pub fn json_parse_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     from_json(json)
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "json-stringify".into(),
         Value::NativeFunction(NativeFn::new("json-stringify", json_stringify_fn)),

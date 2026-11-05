@@ -15,6 +15,7 @@ use im::HashMap;
 use crate::sexp::Sexp;
 use crate::span::Span;
 use crate::value::Value;
+use crate::gc::Gc;
 
 /// Where a node came from. Constant quoting, macro-generated code, and a
 /// macro call site are three different facts and stay three different
@@ -460,7 +461,7 @@ pub fn inspect_source(
         .map(|forms| forms.iter().map(SyntaxNode::from_sexp).collect())
 }
 
-pub fn register(env: &std::sync::Arc<crate::env::Env>) {
+pub fn register(env: &Gc<crate::env::Env>) {
     use crate::value::NativeFn;
     env.set(
         "read-syntax".into(),

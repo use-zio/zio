@@ -160,7 +160,7 @@ fn the_compiled_compiler_compiles_programs() {
     };
     ctx.env.set(
         "forged-frontend".into(),
-        Value::Function(Arc::new((*callback).clone())),
+        Value::Function(zio_core::gc::Gc::new((*callback).clone())),
     );
     let rejected = bootstrap::eval_source(
         &ctx,

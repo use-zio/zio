@@ -10,13 +10,14 @@ use crate::value::Function;
 use crate::value::Value;
 use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
 use crate::zos::object::{Class, ClassRef, ObjectFlags, SlotDefinition};
+use crate::gc::Gc;
 
 /// (defclass name superclass slots)
 /// superclass: a symbol or nil (for root classes)
 /// slots: ((slot-name :initarg :key :accessor fn-name) ...)
 pub fn do_defclass(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
@@ -84,7 +85,7 @@ pub fn do_defclass(
         }
         // If not found, create a placeholder ClassRef with the name
         if !resolved_supers.iter().any(|c| c.name == *s_name) {
-            resolved_supers.push(Arc::new(Class {
+            resolved_supers.push(Gc::new(Class {
                 name: s_name.clone(),
                 superclasses: Vec::new(),
                 slots: Vec::new(),
@@ -178,7 +179,7 @@ pub fn do_defclass(
     }
 
     // Create the class with CPL
-    let class = Arc::new(Class {
+    let class = Gc::new(Class {
         name: class_name.clone(),
         superclasses: resolved_supers,
         slots,
@@ -192,9 +193,9 @@ pub fn do_defclass(
         .slots
         .insert("__class_name__".into(), Value::Symbol(class_name.clone()));
 
-    env.set(class_name, Value::Object(Box::new(instance)));
+    env.set(class_name, Value::object(Box::new(instance)));
 
-    Ok(TailResult::Value(Value::Object(Box::new(
+    Ok(TailResult::Value(Value::object(Box::new(
         crate::value::ZosInstance::new(class),
     ))))
 }
@@ -202,7 +203,7 @@ pub fn do_defclass(
 /// Declare a generic function.
 pub fn do_defgeneric(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 2 {
@@ -237,7 +238,7 @@ pub fn do_defgeneric(
     };
 
     let gf = GenericFunction::new(name.clone(), lambda_list);
-    env.set(name, Value::Object(Box::new(GFObject::new(gf))));
+    env.set(name, Value::object(Box::new(GFObject::new(gf))));
     Ok(TailResult::Value(Value::Nil))
 }
 
@@ -246,7 +247,7 @@ pub fn do_defgeneric(
 /// Add a method to a generic function.
 pub fn do_defmethod(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
@@ -329,7 +330,7 @@ pub fn do_defmethod(
     };
 
     // Create a function value for the method body
-    let function = Arc::new(Function {
+    let function = Gc::new(Function {
         params: param_names.into_iter().collect(),
         rest_param: None,
         body,
@@ -337,7 +338,7 @@ pub fn do_defmethod(
         compiled: None,
     });
 
-    let method = Arc::new(Method {
+    let method = Gc::new(Method {
         specializers,
         qualifier,
         body: function,
@@ -350,8 +351,8 @@ pub fn do_defmethod(
 
     match &gf_val {
         Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.as_ref()) {
-                gf.borrow_mut().add_method(method);
+            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
+                gf.add_method(method);
                 Ok(TailResult::Value(Value::Nil))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
@@ -368,7 +369,7 @@ pub fn do_defmethod(
 /// Must be called from within a method body bound to a GF dispatch.
 pub fn do_call_next_method(
     _args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     match env.get("*next-method*") {
@@ -386,7 +387,7 @@ pub fn do_call_next_method(
 /// Declare a package with optional :use and :export clauses.
 pub fn do_defpackage(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -484,7 +485,7 @@ pub fn do_defpackage(
 /// Simple condition handling: evaluate body, catch type signals.
 pub fn do_try(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -534,7 +535,7 @@ pub fn do_try(
             let error_type = extract_error_type(&e);
             for (catch_type, handler) in &catch_clauses {
                 if catch_type == "any" || catch_type == error_type {
-                    let catch_env = Arc::new(Env::new(Some(env.clone())));
+                    let catch_env = Gc::new(Env::new(Some(env.clone())));
                     catch_env.set("*error*".into(), Value::String(e.to_string()));
                     // The handler runs in the CALLER's tail position, not in
                     // one of its own. Hardcoding `true` made a handler whose

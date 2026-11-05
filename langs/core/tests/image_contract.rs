@@ -68,18 +68,14 @@ fn native_bindings_record_registration_never_counter_ids() {
 
 #[test]
 fn active_futures_and_channels_are_rejected_by_name() {
-    let future = Value::Future(Arc::default());
+    let future = Value::Future(zio_core::gc::Gc::new(
+        zio_core::value::FutureCell::new(),
+    ));
     let error = image::encode_graph(&[future], &ImageLimits::default()).unwrap_err();
     assert!(error.to_string().contains("future"), "{error}");
-    let (_, rx) = std::sync::mpsc::channel::<Value>();
-    let channel = zio_core::value::ChannelPair {
-        tx: parking_lot::Mutex::new(zio_core::value::ChannelTx::Async(
-            std::sync::mpsc::channel().0,
-        )),
-        rx: parking_lot::Mutex::new(rx),
-    };
+    let channel = zio_core::value::ChannelPair::new(None);
     let error = image::encode_graph(
-        &[Value::Channel(Arc::new(channel))],
+        &[Value::Channel(zio_core::gc::Gc::new(channel))],
         &ImageLimits::default(),
     )
     .unwrap_err();
@@ -103,7 +99,7 @@ fn one_environment_referenced_twice_is_one_node() {
     let image = encode(&[
         Value::Function(inner.clone()),
         Value::Function(inner),
-        Value::Function(Arc::new(zio_core::value::Function {
+        Value::Function(zio_core::gc::Gc::new(zio_core::value::Function {
             params: zio_core::im::Vector::new(),
             rest_param: None,
             body: zio_core::sexp::Sexp::Nil,
@@ -172,7 +168,7 @@ fn cyclic_environment_terminates_with_mutual_refs() {
 
 #[test]
 fn zos_identity_shares_but_anonymous_instances_clone() {
-    let class = Arc::new(zio_core::zos::object::Class {
+    let class = zio_core::gc::Gc::new(zio_core::zos::object::Class {
         name: "Box".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
@@ -184,10 +180,10 @@ fn zos_identity_shares_but_anonymous_instances_clone() {
     twin.header.identity = Some(7);
     let anonymous = zio_core::value::ZosInstance::new(class);
     let image = encode(&[
-        Value::Object(Box::new(shared)),
-        Value::Object(Box::new(twin)),
-        Value::Object(Box::new(anonymous.clone())),
-        Value::Object(Box::new(anonymous)),
+        Value::object(Box::new(shared)),
+        Value::object(Box::new(twin)),
+        Value::object(Box::new(anonymous.clone())),
+        Value::object(Box::new(anonymous)),
     ]);
     let objects: Vec<_> = image
         .nodes

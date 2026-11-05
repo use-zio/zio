@@ -1,6 +1,6 @@
 use std::any::Any;
-use std::sync::Arc;
 
+use crate::gc::{Gc, Trace};
 use crate::value::Value;
 
 /// Flags for ObjectHeader.
@@ -33,7 +33,7 @@ pub struct ObjectHeader {
 }
 
 /// A reference to a ZOS Class (thread-safe, shared).
-pub type ClassRef = Arc<Class>;
+pub type ClassRef = Gc<Class>;
 
 /// Trait for all heap-allocated ZOS objects.
 pub trait ZosObject: std::fmt::Debug {
@@ -41,6 +41,15 @@ pub trait ZosObject: std::fmt::Debug {
     fn as_any(&self) -> &dyn Any;
     /// Clone into a new Box. Required because `dyn ZosObject` is not Clone.
     fn clone_box(&self) -> Box<dyn ZosObject>;
+    /// Enumerate the `Gc` cells directly reachable from this object's
+    /// contents (the `gc::Trace` contract routed through the trait object).
+    fn trace(&self, visit: &mut dyn FnMut(usize));
+}
+
+/// ZOS object equality: same registered identity and class name. Shared by
+/// the `Box<dyn ZosObject>` impl and the `ObjectCell` wrapper.
+pub fn zos_object_eq(a: &dyn ZosObject, b: &dyn ZosObject) -> bool {
+    a.header().identity == b.header().identity && a.header().class.name == b.header().class.name
 }
 
 /// Helper to clone a Box<dyn ZosObject>.
@@ -52,8 +61,7 @@ impl Clone for Box<dyn ZosObject> {
 
 impl PartialEq for Box<dyn ZosObject> {
     fn eq(&self, other: &Self) -> bool {
-        self.header().identity == other.header().identity
-            && self.header().class.name == other.header().class.name
+        zos_object_eq(&**self, &**other)
     }
 }
 
@@ -77,6 +85,17 @@ pub struct Class {
     pub cpl: Vec<String>,
 }
 
+unsafe impl Trace for Class {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        for superclass in &self.superclasses {
+            superclass.trace(visit);
+        }
+        for slot in &self.slots {
+            slot.initform.trace(visit);
+        }
+    }
+}
+
 /// A slot (instance variable) definition.
 #[derive(Debug, Clone)]
 pub struct SlotDefinition {
@@ -96,5 +115,30 @@ pub fn value_short(v: &Value) -> String {
         Value::String(s) => format!("\"{s}\""),
         Value::Object(o) => format!("#<{}>", o.header().class.name),
         _ => format!("{v}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_superclass_chain_traces() {
+        // Sanity: Trace for Class compiles and runs over a small chain.
+        let base = Gc::new(Class {
+            name: "base".into(),
+            superclasses: vec![],
+            slots: vec![],
+            cpl: vec!["base".into()],
+        });
+        let sub = Gc::new(Class {
+            name: "sub".into(),
+            superclasses: vec![base.clone()],
+            slots: vec![],
+            cpl: vec!["sub".into(), "base".into()],
+        });
+        let mut seen = 0usize;
+        sub.trace(&mut |_| seen += 1);
+        assert!(seen >= 1, "superclass link traced");
     }
 }

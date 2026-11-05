@@ -39,10 +39,18 @@
 
 use std::alloc::{dealloc, Layout};
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// Set while tracing encounters a `RefCell`/`Mutex` it cannot read: the
+/// collection runs at an allocation inside that borrow, so the collection
+/// is deferred (see `collect`). Cleared at every collection start.
+thread_local! {
+    static TRACE_CONTENDED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Global collection epoch. Any collection marks with a fresh epoch, so a
 /// cell marked while collecting heap A never looks marked to heap B's later
@@ -61,6 +69,8 @@ struct CellHeader {
     /// to a dead cell cannot exist (that is what "unreachable" means), so
     /// the flag only guards handle drops during sweeping.
     dead: Cell<bool>,
+    /// Value type name, for heap composition diagnostics only.
+    type_name: &'static str,
 }
 
 /// Type-erased cell stored in the registry. The `Box` owns the header and
@@ -174,12 +184,26 @@ impl Heap {
         self.auto_collect.set(on);
     }
 
+    /// Live cell counts by value type name. A diagnostics view for
+    /// lifecycle contracts and host dashboards; not a language surface.
+    pub fn live_cell_types(&self) -> Vec<(&'static str, usize)> {
+        let mut counts: std::collections::HashMap<&'static str, usize> =
+            std::collections::HashMap::new();
+        for cell in self.cells.borrow().values() {
+            *counts.entry(cell.header().type_name).or_insert(0) += 1;
+        }
+        let mut counts: Vec<(&'static str, usize)> = counts.into_iter().collect();
+        counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        counts
+    }
+
     /// Run a collection now, regardless of thresholds.
     pub fn collect(&self) {
         if self.collecting.replace(true) {
             return;
         }
         let epoch = COLLECT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        TRACE_CONTENDED.with(|c| c.set(false));
         // 1. Reference accounting: for every cell, count references arriving
         //    from other cells of this heap. `strong - incoming` is the
         //    outside-reference count (Rust storage, foreign heaps).
@@ -194,6 +218,14 @@ impl Heap {
                     target.header().incoming.set(incoming + 1);
                 }
             });
+        }
+        if TRACE_CONTENDED.with(Cell::get) {
+            // A cell was borrowed at this safe point; its children could
+            // not be seen, so no sweep decision this round is sound. The
+            // epoch is spent (the next collection takes a fresh one) and
+            // nothing was freed.
+            self.collecting.set(false);
+            return;
         }
         // 2. Mark from outside-rooted cells. Everything reachable from Rust
         //    storage or another heap stays alive; the rest are cycle members.
@@ -217,6 +249,10 @@ impl Heap {
             });
         }
         drop(cells);
+        if TRACE_CONTENDED.with(Cell::get) {
+            self.collecting.set(false);
+            return;
+        }
         // 3. Sweep: unmarked cells with no outside references are garbage.
         //    Unmarked cells that *do* have outside references are kept —
         //    their holders are not visible to this heap's accounting (Rust
@@ -265,8 +301,12 @@ impl Heap {
     }
 
     fn erase(&self, addr: usize) {
-        // The Box owns header and value; removal drops and frees it.
-        self.cells.borrow_mut().remove(&addr);
+        // Take the box out under the borrow, then release the borrow
+        // BEFORE dropping it: dropping the box drops the value, whose
+        // handles may free further cells — a recursive `erase` must not
+        // find this map's borrow still held.
+        let removed = self.cells.borrow_mut().remove(&addr);
+        drop(removed);
     }
 
     fn maybe_collect(&self) {
@@ -299,6 +339,11 @@ pub fn force_collect() {
 /// Statistics for this thread's runtime instance heap.
 pub fn thread_heap_stats() -> HeapStats {
     with_thread_heap(|heap| heap.stats())
+}
+
+/// Live cell type composition on this thread's heap.
+pub fn thread_heap_cell_types() -> Vec<(&'static str, usize)> {
+    with_thread_heap(|heap| heap.live_cell_types())
 }
 
 /// A traced heap handle. Cloning increments the strong count (the clone is
@@ -343,6 +388,7 @@ impl<T: Trace + 'static> Gc<T> {
             epoch: Cell::new(0),
             incoming: Cell::new(0),
             dead: Cell::new(false),
+            type_name: std::any::type_name::<T>(),
         };
         let boxed: Box<GcCell<T>> = Box::new(GcCell { header, value });
         let cell = NonNull::from(Box::leak(boxed));
@@ -412,6 +458,26 @@ unsafe impl<T: ?Sized + Trace + 'static> Trace for Gc<T> {
     }
 }
 
+impl<T: ?Sized + Trace + 'static> PartialEq for Gc<T>
+where
+    T: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        crate::gc::ptr_eq(self, other) || **self == **other
+    }
+}
+
+impl<T: ?Sized + Trace + 'static> Eq for Gc<T> where T: Eq {}
+
+impl<T: ?Sized + Trace + 'static> Hash for Gc<T>
+where
+    T: Hash,
+{
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state)
+    }
+}
+
 /// Identity comparison: two handles are the same object iff they point at
 /// the same cell. This replaces `Arc::ptr_eq` at call sites.
 pub fn ptr_eq<T: ?Sized + Trace + 'static, U: ?Sized + Trace + 'static>(
@@ -467,13 +533,19 @@ unsafe impl<T: Trace> Trace for Box<T> {
 
 unsafe impl<T: Trace> Trace for std::cell::RefCell<T> {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        self.borrow().trace(visit);
+        match self.try_borrow() {
+            Ok(inner) => inner.trace(visit),
+            Err(_) => TRACE_CONTENDED.with(|c| c.set(true)),
+        }
     }
 }
 
 unsafe impl<T: Trace> Trace for parking_lot::Mutex<T> {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        self.lock().trace(visit);
+        match self.try_lock() {
+            Some(guard) => guard.trace(visit),
+            None => TRACE_CONTENDED.with(|c| c.set(true)),
+        }
     }
 }
 
@@ -498,6 +570,14 @@ unsafe impl<K: Trace + Clone + Eq + std::hash::Hash, V: Trace> Trace for im::Has
         for (k, v) in self.iter() {
             k.trace(visit);
             v.trace(visit);
+        }
+    }
+}
+
+unsafe impl<T: Trace> Trace for std::collections::VecDeque<T> {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        for item in self {
+            item.trace(visit);
         }
     }
 }

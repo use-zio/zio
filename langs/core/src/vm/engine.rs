@@ -15,6 +15,7 @@ use crate::special::TailResult;
 use crate::value::{Condition, Function, Macro, NativeFn, Value};
 
 use super::*;
+use crate::gc::Gc;
 
 // ─── VM entry from the eval layer ────────────────────────────────────────
 
@@ -69,7 +70,7 @@ pub fn call_value(
 pub(crate) struct HandlerFrame {
     table: Vec<(String, usize)>,
     stack_len: usize,
-    env: Arc<Env>,
+    env: Gc<Env>,
     error_depth: usize,
     /// Dynamic-chain length when this legacy try/catch table was pushed.
     /// Unwinding compares it with the top dynamic frame's index so an
@@ -80,8 +81,8 @@ pub(crate) struct HandlerFrame {
 
 #[derive(Debug)]
 pub enum BindingFallback {
-    Cell(Rc<RefCell<BindingCell>>),
-    Global(String, Arc<Env>),
+    Cell(Gc<RefCell<BindingCell>>),
+    Global(String, Gc<Env>),
 }
 
 /// Runtime-only binding state; unbound reservations are never language values.
@@ -92,6 +93,15 @@ pub enum BindingCell {
         name: String,
         fallback: Option<BindingFallback>,
     },
+}
+
+unsafe impl crate::gc::Trace for BindingCell {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        match self {
+            BindingCell::Bound(value) => value.trace(visit),
+            BindingCell::Unbound { .. } => {}
+        }
+    }
 }
 
 impl BindingCell {
@@ -126,7 +136,7 @@ impl BindingCell {
 #[derive(Debug)]
 pub(crate) enum LocalSlot {
     Inline(BindingCell),
-    Shared(Rc<RefCell<BindingCell>>),
+    Shared(Gc<RefCell<BindingCell>>),
 }
 
 impl LocalSlot {
@@ -151,15 +161,15 @@ impl LocalSlot {
         }
     }
 
-    fn capture(&mut self) -> Rc<RefCell<BindingCell>> {
+    fn capture(&mut self) -> Gc<RefCell<BindingCell>> {
         if let Self::Inline(binding) = self {
-            *self = Self::Shared(Rc::new(RefCell::new(std::mem::replace(
+            *self = Self::Shared(Gc::new(RefCell::new(std::mem::replace(
                 binding,
                 BindingCell::Bound(Value::Nil),
             ))));
         }
         match self {
-            Self::Shared(cell) => Rc::clone(cell),
+            Self::Shared(cell) => cell.clone(),
             Self::Inline(_) => unreachable!(),
         }
     }
@@ -168,7 +178,7 @@ impl LocalSlot {
 pub(crate) fn invoke_closure(
     closure: &Closure,
     args: Vector<Value>,
-    lexical_env: &Arc<Env>,
+    lexical_env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     let module = Arc::clone(&closure.module);
@@ -190,10 +200,10 @@ pub(crate) fn invoke_closure(
 pub(crate) fn bind_call(
     module: Arc<ModuleArtifact>,
     fn_index: usize,
-    captures: Vector<Rc<RefCell<BindingCell>>>,
+    captures: Vector<Gc<RefCell<BindingCell>>>,
     record: &FunctionRecord,
     args: Vector<Value>,
-    lexical_env: &Arc<Env>,
+    lexical_env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     let mut locals = Vec::new();
@@ -203,7 +213,7 @@ pub(crate) fn bind_call(
 
 pub(crate) fn bind_locals(
     record: &FunctionRecord,
-    captures: Vector<Rc<RefCell<BindingCell>>>,
+    captures: Vector<Gc<RefCell<BindingCell>>>,
     args: Vector<Value>,
     locals: &mut Vec<LocalSlot>,
 ) -> Result<(), EvalError> {
@@ -241,10 +251,10 @@ pub(crate) struct CallFrame<'a> {
     module: Arc<ModuleArtifact>,
     fn_index: usize,
     locals: Vec<LocalSlot>,
-    env: Arc<Env>,
+    env: Gc<Env>,
     stack: Vec<Value>,
     handlers: Vec<HandlerFrame>,
-    error_envs: Vec<Arc<Env>>,
+    error_envs: Vec<Gc<Env>>,
     source_id: Option<crate::span::SourceId>,
     pc: usize,
     call_pc: usize,
@@ -280,7 +290,7 @@ pub(crate) enum DynFrame {
         clauses: Vec<(String, usize, usize)>,
         stack_len: usize,
         owner: usize,
-        env: Arc<Env>,
+        env: Gc<Env>,
         error_depth: usize,
         handler_depth: usize,
     },
@@ -306,8 +316,10 @@ impl DynFrame {
 pub(crate) struct VmDynamicState {
     frames: RefCell<Vec<DynFrame>>,
     // A condition crossing nested VM calls is dispatched once, not at every
-    // caller's unwind boundary. Weak identity does not retain old conditions.
-    dispatched: RefCell<Option<Weak<Condition>>>,
+    // caller's unwind boundary. Identity is the condition's heap cell
+    // address; the entry is cleared when the dynamic frames drain, so no
+    // condition is retained across runs.
+    dispatched: RefCell<Option<usize>>,
 }
 
 impl VmDynamicState {
@@ -315,21 +327,15 @@ impl VmDynamicState {
         'signal: loop {
             let condition = match &error {
                 EvalError::Condition { condition, .. } => match condition.as_ref() {
-                    Value::Condition(condition) => Arc::clone(condition),
+                    Value::Condition(condition) => condition.clone(),
                     _ => return error,
                 },
                 _ => return error,
             };
-            if self
-                .dispatched
-                .borrow()
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|previous| Arc::ptr_eq(&previous, &condition))
-            {
+            if self.dispatched.borrow().is_some_and(|previous| previous == condition.cell_id()) {
                 return error;
             }
-            *self.dispatched.borrow_mut() = Some(Arc::downgrade(&condition));
+            *self.dispatched.borrow_mut() = Some(condition.cell_id());
             let mut handlers = Vec::new();
             for (frame, entry) in self.frames.borrow().iter().enumerate().rev() {
                 if let DynFrame::WithHandlers { clauses, .. } = entry {
@@ -348,7 +354,7 @@ impl VmDynamicState {
                 }
                 let result = call_value(
                     handler,
-                    Vector::unit(Value::Condition(Arc::clone(&condition))),
+                    Vector::unit(Value::Condition(condition.clone())),
                     engine,
                 );
                 if let Some(DynFrame::WithHandlers { clauses, .. }) =
@@ -358,7 +364,7 @@ impl VmDynamicState {
                 }
                 match result {
                     Ok(_) => {
-                        *self.dispatched.borrow_mut() = Some(Arc::downgrade(&condition));
+                        *self.dispatched.borrow_mut() = Some(condition.cell_id());
                     }
                     Err(next) => {
                         error = next;
@@ -397,7 +403,7 @@ pub(crate) enum DynStep {
         target: usize,
         args: Vector<Value>,
         stack_len: usize,
-        env: Arc<Env>,
+        env: Gc<Env>,
         error_depth: usize,
         handler_depth: usize,
     },
@@ -407,7 +413,7 @@ pub(crate) fn run_loop(
     mut module: Arc<ModuleArtifact>,
     mut fn_index: usize,
     mut locals: Vec<LocalSlot>,
-    lexical_env: &Arc<Env>,
+    lexical_env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     // The entry frame holds a depth charge for the whole activation, the
@@ -472,7 +478,7 @@ pub(crate) fn run_loop(
     let mut env = lexical_env.clone();
     let mut stack = Vec::new();
     let mut handlers: Vec<HandlerFrame> = Vec::new();
-    let mut error_envs: Vec<Arc<Env>> = Vec::new();
+    let mut error_envs: Vec<Gc<Env>> = Vec::new();
     let mut source_id = module
         .source
         .as_ref()
@@ -599,7 +605,7 @@ pub(crate) fn run_loop(
                         .get(index)
                         .ok_or_else(|| EvalError::custom("closure references missing function"))?;
                     let captures = snapshot_captures(&target.captures, &mut locals)?;
-                    stack.push(Value::Function(Arc::new(Function {
+                    stack.push(Value::Function(Gc::new(Function {
                         params: target.params.clone(),
                         rest_param: target.rest.clone(),
                         body: Sexp::Nil,
@@ -989,7 +995,7 @@ pub(crate) fn run_loop(
                         }
                     };
                     let span = span_at(&module, fn_index, pc - 1, source_id);
-                    let condition = Value::Condition(Arc::new(Condition::new(name, payload, span)));
+                    let condition = Value::Condition(Gc::new(Condition::new(name, payload, span)));
                     return Err(EvalError::condition(condition));
                 }
                 Instruction::InvokeRestart(n) => {
@@ -1327,7 +1333,7 @@ pub(crate) fn run_loop(
                             stack.truncate(handler.stack_len);
                             error_envs.truncate(handler.error_depth);
                             error_envs.push(handler.env.clone());
-                            env = Arc::new(Env::new(Some(handler.env)));
+                            env = Gc::new(Env::new(Some(handler.env)));
                             env.set("*error*".into(), Value::String(error.to_string()));
                             pc = target;
                             caught = true;
@@ -1359,14 +1365,14 @@ pub(crate) fn make_function_value(
     module: &Arc<ModuleArtifact>,
     fn_index: usize,
     locals: &mut [LocalSlot],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
 ) -> Result<Value, EvalError> {
     let target = module
         .functions
         .get(fn_index)
         .ok_or_else(|| EvalError::custom("function index out of range"))?;
     let captures = snapshot_captures(&target.captures, locals)?;
-    Ok(Value::Function(Arc::new(Function {
+    Ok(Value::Function(Gc::new(Function {
         params: target.params.clone(),
         rest_param: target.rest.clone(),
         body: Sexp::Nil,
@@ -1404,7 +1410,7 @@ pub(crate) fn metadata_forms(payload: Value) -> Result<Vec<Sexp>, EvalError> {
 
 pub(crate) fn handle_metadata(
     engine: &dyn EvalEngine,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     op: &str,
     payload: Value,
 ) -> Result<Value, EvalError> {
@@ -1422,7 +1428,7 @@ pub(crate) fn handle_metadata(
 pub(crate) fn snapshot_capture(
     name: &Value,
     locals: &mut [LocalSlot],
-) -> Result<Rc<RefCell<BindingCell>>, EvalError> {
+) -> Result<Gc<RefCell<BindingCell>>, EvalError> {
     let Value::Vector(parts) = name else {
         return Err(EvalError::invalid_form("capture descriptor must be vector"));
     };
@@ -1445,18 +1451,18 @@ pub(crate) fn snapshot_capture(
 pub(crate) fn snapshot_captures(
     names: &Vector<Value>,
     locals: &mut [LocalSlot],
-) -> Result<Vector<Rc<RefCell<BindingCell>>>, EvalError> {
+) -> Result<Vector<Gc<RefCell<BindingCell>>>, EvalError> {
     names
         .iter()
         .map(|name| snapshot_capture(name, locals))
         .collect()
 }
 
-pub(crate) fn install_macro_function(name: String, value: Value, env: &Arc<Env>) -> Result<Value, EvalError> {
+pub(crate) fn install_macro_function(name: String, value: Value, env: &Gc<Env>) -> Result<Value, EvalError> {
     let Value::Function(function) = value else {
         return Err(EvalError::type_error("function", value.value_type()));
     };
-    let value = Value::Macro(Arc::new(Macro {
+    let value = Value::Macro(Gc::new(Macro {
         name: name.clone(),
         params: function.params.clone(),
         rest_param: function.rest_param.clone(),
@@ -1472,7 +1478,7 @@ pub(crate) fn install_module(
     name: Value,
     exports: Value,
     body: Value,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     let name = crate::module::parse_module_name(&name)?;
@@ -1496,11 +1502,11 @@ pub(crate) fn install_module(
     let Value::Function(function) = body else {
         return Err(EvalError::type_error("function", body.value_type()));
     };
-    let module_env = Arc::new(Env::new(Some(env.clone())));
+    let module_env = Gc::new(Env::new(Some(env.clone())));
     let mut function = (*function).clone();
     function.env = module_env.clone();
     engine.push_module_exports();
-    let result = call_value(Value::Function(Arc::new(function)), Vector::new(), engine);
+    let result = call_value(Value::Function(Gc::new(function)), Vector::new(), engine);
     let declared = engine.take_module_exports();
     let result = result?;
     for name in declared {
@@ -1519,7 +1525,7 @@ pub(crate) fn install_module(
     Ok(result)
 }
 
-pub(crate) fn install_method(metadata: Value, body: Value, env: &Arc<Env>) -> Result<Value, EvalError> {
+pub(crate) fn install_method(metadata: Value, body: Value, env: &Gc<Env>) -> Result<Value, EvalError> {
     use crate::zos::gf::{Method, MethodQualifier, Specializer};
     let forms = metadata_forms(metadata)?;
     let Some(Sexp::Symbol(name, _)) = forms.first() else {
@@ -1559,9 +1565,9 @@ pub(crate) fn install_method(metadata: Value, body: Value, env: &Arc<Env>) -> Re
     let Value::Object(object) = &gf else {
         return Err(EvalError::type_error("GenericFunction", gf.value_type()));
     };
-    let gf = crate::zos::gf::gf_shared(object.as_ref())
+    let gf = crate::zos::gf::gf_shared(object.inner())
         .ok_or_else(|| EvalError::type_error("GenericFunction", "non-GF object"))?;
-    gf.borrow_mut().add_method(Arc::new(Method {
+    gf.add_method(Gc::new(Method {
         specializers,
         qualifier,
         body,
@@ -1616,7 +1622,7 @@ pub(crate) fn attach_instruction_span(
 pub(crate) fn lookup_global(
     engine: &dyn EvalEngine,
     name: &str,
-    lexical_env: &Arc<Env>,
+    lexical_env: &Gc<Env>,
 ) -> Result<Value, EvalError> {
     if let Some(v) = lexical_env.get(name) {
         return Ok(v);
@@ -1634,7 +1640,7 @@ pub(crate) fn set_global(
     engine: &dyn EvalEngine,
     name: &str,
     value: Value,
-    lexical_env: &Arc<Env>,
+    lexical_env: &Gc<Env>,
 ) -> Result<(), EvalError> {
     if lexical_env.set_global(name, value.clone()) {
         return Ok(());

@@ -12,6 +12,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 // ── ZOS Object Operations ─────────────────────────────────────────
 
@@ -96,7 +97,7 @@ pub fn make_instance_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<
         }
     }
 
-    Ok(Value::Object(Box::new(instance)))
+    Ok(Value::object(Box::new(instance)))
 }
 
 // ── ZOS Reflection API ─────────────────────────────────────────
@@ -193,8 +194,7 @@ pub fn gf_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
     }
     match &args[0] {
         Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.as_ref()) {
-                let gf = gf.borrow();
+            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
                 Ok(Value::Symbol(gf.name.clone()))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
@@ -211,10 +211,9 @@ pub fn gf_methods_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     }
     match &args[0] {
         Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.as_ref()) {
-                let gf = gf.borrow();
+            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
                 let mut methods: im::Vector<Value> = im::Vector::new();
-                for m in &gf.methods {
+                for m in &gf.methods() {
                     let specializers: im::Vector<Value> = m
                         .specializers
                         .iter()
@@ -251,7 +250,7 @@ fn value_to_class_ref(v: &Value) -> Result<crate::zos::object::ClassRef, EvalErr
     }
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "slot-value".into(),
         Value::NativeFunction(NativeFn::new("slot-value", slot_value_fn)),

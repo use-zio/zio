@@ -8,7 +8,8 @@ use crate::error::EvalError;
 use crate::module::{Module, ModuleTable};
 use crate::sexp::Sexp;
 use crate::special::TailResult;
-use crate::value::Value;
+use crate::gc::Gc;
+use crate::value::{Function, Value};
 
 /// One `(with-handlers)` clause: a condition name and its handler
 /// function. Lives on the engine's dynamic handler chain, not in the
@@ -29,17 +30,17 @@ pub struct RestartFrame {
     pub name: String,
     pub params: Vector<String>,
     pub body: Vec<Sexp>,
-    pub env: Arc<Env>,
+    pub env: Gc<Env>,
 }
 
 /// Minimal evaluation capability — eval and environment access.
 /// Embedding scenarios that don't need modules or ZOS only need this trait.
 pub trait EvalRuntime {
     /// Evaluate an S-expression in a given environment, with tail-position tracking.
-    fn eval_expr(&self, expr: &Sexp, env: &Arc<Env>, tail: bool) -> Result<TailResult, EvalError>;
+    fn eval_expr(&self, expr: &Sexp, env: &Gc<Env>, tail: bool) -> Result<TailResult, EvalError>;
 
     /// Get the current (root/top-level) environment for this execution context.
-    fn env(&self) -> &Arc<Env>;
+    fn env(&self) -> &Gc<Env>;
 
     /// The source map this context registers parsed sources into, so that
     /// spans from every loaded file resolve against one registry.
@@ -93,7 +94,7 @@ pub trait ModuleRegistry {
         &self,
         name: &[String],
         source: &str,
-        parent_env: &Arc<Env>,
+        parent_env: &Gc<Env>,
     ) -> Option<Result<Module, EvalError>>;
     fn begin_loading(&self, path: &Path) -> Result<(), EvalError>;
     fn end_loading(&self, path: &Path);
@@ -117,8 +118,16 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     /// The private compiler environment (WP-02): where the self-hosted
     /// frontend bundle and its helpers resolve. Engines that never install
     /// the compiler return `None`, and callers fail closed on it.
-    fn compiler_env(&self) -> Option<Arc<Env>> {
+    fn compiler_env(&self) -> Option<Gc<Env>> {
         None
+    }
+
+    /// Whether this function cell is one of the compiler bundle's protected
+    /// entry functions installed in this engine's own compiler env. The
+    /// authorization is derived on demand from the env — no registry may
+    /// retain the functions beyond the engine's life (WP-05, ADR-031).
+    fn is_compiler_bundle_function(&self, _function: &Gc<Function>) -> bool {
+        false
     }
 
     /// Allow an execution surface to retain its semantics when a native
@@ -136,7 +145,7 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     /// a macro value rather than invoking it as an ordinary function.
     fn intercept_macro(
         &self,
-        _mac: &Arc<crate::value::Macro>,
+        _mac: &Gc<crate::value::Macro>,
         _args: &im::Vector<Value>,
     ) -> Option<Result<Value, EvalError>> {
         None
@@ -161,7 +170,7 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     /// failure. The default engine has no dynamic handlers: the condition
     /// is uncaught.
     fn signal_condition(&self, condition: crate::value::Condition) -> Result<(), EvalError> {
-        Err(EvalError::condition(Value::Condition(Arc::new(condition))))
+        Err(EvalError::condition(Value::Condition(Gc::new(condition))))
     }
 
     /// Raise the control transfer for `invoke-restart`: finds the nearest
@@ -181,18 +190,18 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
 }
 
 /// Type for the injectable module loader function.
-pub type ModuleLoader = dyn Fn(&[String], &str, &Arc<Env>) -> Result<Module, EvalError>;
+pub type ModuleLoader = dyn Fn(&[String], &str, &Gc<Env>) -> Result<Module, EvalError>;
 
 /// Evaluation context — holds all mutable state needed during eval.
 pub struct EvalContext {
-    pub env: Arc<Env>,
+    pub env: Gc<Env>,
     /// Private compiler environment (WP-02): the self-hosted frontend
     /// bundle installs here, as a sibling of `env` under the same base
     /// environment (natives, stdlib). User definitions in `env` can
     /// never shadow what the compiler resolves through `compiler_env`;
     /// the compiler reaches user macros only through the engine's root
     /// `env` during macro expansion.
-    pub compiler_env: Arc<Env>,
+    pub compiler_env: Gc<Env>,
     pub modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     pub loader: std::cell::RefCell<Option<Box<ModuleLoader>>>,
     pub io: Arc<dyn crate::io::IoHost>,
@@ -221,11 +230,16 @@ pub struct EvalContext {
     pub handler_frames: std::cell::RefCell<Vec<HandlerFrame>>,
     /// Dynamic restart frames for `restart-case` (contract §4).
     pub restart_frames: std::cell::RefCell<Vec<RestartFrame>>,
+    /// Binding names installed by the compiler bundle into `compiler_env`,
+    /// so a reinstall can remove helpers the new artifact omits. Lives on
+    /// the context — the thread-local registry it replaces retained the
+    /// bundle's function values after the context died (WP-05).
+    pub installed_bundle_names: std::cell::RefCell<Vec<String>>,
 }
 
 impl EvalContext {
     fn build(
-        env: Arc<Env>,
+        env: Gc<Env>,
         io: Arc<dyn crate::io::IoHost>,
         source_map: Arc<crate::span::SourceMap>,
     ) -> Self {
@@ -237,7 +251,7 @@ impl EvalContext {
             .parent()
             .unwrap_or_else(|| env.clone());
         EvalContext {
-            compiler_env: Arc::new(Env::new(Some(base))),
+            compiler_env: Gc::new(Env::new(Some(base))),
             env,
             modules: std::rc::Rc::new(std::cell::RefCell::new(ModuleTable::new())),
             loader: std::cell::RefCell::new(None),
@@ -248,10 +262,11 @@ impl EvalContext {
             observation: crate::observer::Observation::default(),
             handler_frames: std::cell::RefCell::new(Vec::new()),
             restart_frames: std::cell::RefCell::new(Vec::new()),
+            installed_bundle_names: std::cell::RefCell::new(Vec::new()),
         }
     }
 
-    pub fn new(env: Arc<Env>) -> Self {
+    pub fn new(env: Gc<Env>) -> Self {
         Self::build(
             env,
             Arc::new(crate::io::StdIoHost),
@@ -308,7 +323,7 @@ impl EvalContext {
         }
     }
 
-    pub fn with_io(env: Arc<Env>, io: Arc<dyn crate::io::IoHost>) -> Self {
+    pub fn with_io(env: Gc<Env>, io: Arc<dyn crate::io::IoHost>) -> Self {
         Self::build(env, io, Arc::new(crate::span::SourceMap::new()))
     }
 
@@ -318,7 +333,7 @@ impl EvalContext {
     /// only ever happens with an explicit SourceMap and IoHost, so this is
     /// the single way to build a loading context.
     pub fn with_loader_and_io(
-        env: Arc<Env>,
+        env: Gc<Env>,
         loader: Box<ModuleLoader>,
         io: Arc<dyn crate::io::IoHost>,
         source_map: Arc<crate::span::SourceMap>,
@@ -329,7 +344,7 @@ impl EvalContext {
     }
 
     pub fn with_shared_modules(
-        env: Arc<Env>,
+        env: Gc<Env>,
         loader: Box<ModuleLoader>,
         io: Arc<dyn crate::io::IoHost>,
         source_map: Arc<crate::span::SourceMap>,
@@ -344,12 +359,12 @@ impl EvalContext {
     /// env so the loaded module compiles through the same frontend (WP-02)
     /// instead of assembling a private empty one.
     pub fn with_shared_modules_and_compiler(
-        env: Arc<Env>,
+        env: Gc<Env>,
         loader: Box<ModuleLoader>,
         io: Arc<dyn crate::io::IoHost>,
         source_map: Arc<crate::span::SourceMap>,
         modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
-        compiler_env: Option<Arc<Env>>,
+        compiler_env: Option<Gc<Env>>,
     ) -> Self {
         let mut ctx = Self::with_shared_modules(env, loader, io, source_map, modules);
         if let Some(compiler_env) = compiler_env {

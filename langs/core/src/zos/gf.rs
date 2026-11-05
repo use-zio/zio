@@ -1,6 +1,5 @@
-use std::sync::Arc;
-
-use crate::zos::class::is_subclass_of;
+use crate::gc::{Gc, Trace};
+use crate::zos::class::is_subclass_of_name;
 use crate::zos::object::ClassRef;
 
 /// The qualifier of a method in a generic function.
@@ -18,7 +17,13 @@ pub struct Method {
     pub specializers: Vec<Specializer>,
     pub qualifier: MethodQualifier,
     /// The function body as a Value::Function (captured at defmethod time).
-    pub body: Arc<crate::value::Function>,
+    pub body: Gc<crate::value::Function>,
+}
+
+unsafe impl Trace for Method {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.body.trace(visit);
+    }
 }
 
 /// Type specializer — specifies which argument types match.
@@ -31,38 +36,53 @@ pub enum Specializer {
 }
 
 /// A generic function — dispatches to methods based on argument types.
+/// Lives in a heap cell (a `GFObject` under `Value::Object`), so its
+/// mutable parts are interior: a method body's environment can reach back
+/// into this cell, and the collector must see through it (ADR-031).
 #[derive(Debug, Clone)]
 pub struct GenericFunction {
     pub name: String,
-    pub methods: Vec<Arc<Method>>,
+    methods: std::cell::RefCell<Vec<Gc<Method>>>,
     pub lambda_list: Vec<String>,
     // Dispatch cache: sequence of hashed argument class names → methods list
-    pub dispatch_cache: std::collections::HashMap<Vec<u64>, Vec<Arc<Method>>>,
+    dispatch_cache: std::cell::RefCell<std::collections::HashMap<Vec<u64>, Vec<Gc<Method>>>>,
+}
+
+unsafe impl Trace for GenericFunction {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.methods.trace(visit);
+        self.dispatch_cache.trace(visit);
+    }
 }
 
 impl GenericFunction {
     pub fn new(name: String, lambda_list: Vec<String>) -> Self {
         GenericFunction {
             name,
-            methods: Vec::new(),
+            methods: std::cell::RefCell::new(Vec::new()),
             lambda_list,
-            dispatch_cache: std::collections::HashMap::new(),
+            dispatch_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
     /// Add a method to this GF and invalidate the cache.
-    pub fn add_method(&mut self, method: Arc<Method>) {
-        self.methods.push(method);
-        self.dispatch_cache.clear();
+    pub fn add_method(&self, method: Gc<Method>) {
+        self.methods.borrow_mut().push(method);
+        self.dispatch_cache.borrow_mut().clear();
+    }
+
+    /// Snapshot of the registered methods, in definition order.
+    pub fn methods(&self) -> Vec<Gc<Method>> {
+        self.methods.borrow().clone()
     }
 
     /// Find applicable methods for the given argument types (class refs).
     /// Returns methods sorted by CPL precedence (most specific first).
-    pub fn find_applicable_methods(&self, arg_classes: &[ClassRef]) -> Vec<Arc<Method>> {
-        let mut applicable: Vec<Arc<Method>> = Vec::new();
-        for method in &self.methods {
+    pub fn find_applicable_methods(&self, arg_classes: &[ClassRef]) -> Vec<Gc<Method>> {
+        let mut applicable: Vec<Gc<Method>> = Vec::new();
+        for method in self.methods.borrow().iter() {
             if self.method_applies(method, arg_classes) {
-                applicable.push(Arc::clone(method));
+                applicable.push(method.clone());
             }
         }
         self.sort_by_cpl(&mut applicable, arg_classes);
@@ -70,7 +90,7 @@ impl GenericFunction {
     }
 
     /// Check if a method applies to the given argument classes.
-    fn method_applies(&self, method: &Arc<Method>, arg_classes: &[ClassRef]) -> bool {
+    fn method_applies(&self, method: &Gc<Method>, arg_classes: &[ClassRef]) -> bool {
         if method.specializers.len() > arg_classes.len() {
             return false;
         }
@@ -78,15 +98,7 @@ impl GenericFunction {
             match specializer {
                 Specializer::T => continue,
                 Specializer::Exact(name) => {
-                    if !is_subclass_of(
-                        arg_class,
-                        &Arc::new(crate::zos::object::Class {
-                            name: name.clone(),
-                            superclasses: Vec::new(),
-                            slots: Vec::new(),
-                            cpl: vec![name.clone()],
-                        }),
-                    ) {
+                    if !is_subclass_of_name(arg_class, name) {
                         return false;
                     }
                 }
@@ -100,8 +112,8 @@ impl GenericFunction {
     /// in the argument's CPL. Lower position = more specific.
     fn cpl_compare(
         &self,
-        a: &Arc<Method>,
-        b: &Arc<Method>,
+        a: &Gc<Method>,
+        b: &Gc<Method>,
         arg_classes: &[ClassRef],
     ) -> std::cmp::Ordering {
         let max_args = a
@@ -138,7 +150,7 @@ impl GenericFunction {
         }
     }
 
-    fn sort_by_cpl(&self, methods: &mut [Arc<Method>], arg_classes: &[ClassRef]) {
+    fn sort_by_cpl(&self, methods: &mut [Gc<Method>], arg_classes: &[ClassRef]) {
         methods.sort_by(|a, b| self.cpl_compare(a, b, arg_classes));
     }
 
@@ -147,16 +159,16 @@ impl GenericFunction {
         arg_classes.iter().map(|c| simple_hash(&c.name)).collect()
     }
     /// Dispatch: find and sort applicable methods, return by qualifier.
-    pub fn dispatch(&mut self, arg_classes: &[ClassRef]) -> DispatchResult {
+    pub fn dispatch(&self, arg_classes: &[ClassRef]) -> DispatchResult {
         let key = self.cache_key(arg_classes);
 
         // Check cache first (separate lookup from insert to avoid borrow conflict)
-        if !self.dispatch_cache.contains_key(&key) {
+        if !self.dispatch_cache.borrow().contains_key(&key) {
             let methods = self.find_applicable_methods(arg_classes);
-            self.dispatch_cache.insert(key.clone(), methods);
+            self.dispatch_cache.borrow_mut().insert(key.clone(), methods);
         }
 
-        let methods = self.dispatch_cache.get(&key).unwrap();
+        let methods = self.dispatch_cache.borrow().get(&key).unwrap().clone();
 
         let mut around = Vec::new();
         let mut before = Vec::new();
@@ -165,10 +177,10 @@ impl GenericFunction {
 
         for m in methods.iter() {
             match m.qualifier {
-                MethodQualifier::Around => around.push(Arc::clone(m)),
-                MethodQualifier::Before => before.push(Arc::clone(m)),
-                MethodQualifier::Primary => primary.push(Arc::clone(m)),
-                MethodQualifier::After => after.push(Arc::clone(m)),
+                MethodQualifier::Around => around.push(m.clone()),
+                MethodQualifier::Before => before.push(m.clone()),
+                MethodQualifier::Primary => primary.push(m.clone()),
+                MethodQualifier::After => after.push(m.clone()),
             }
         }
 
@@ -184,10 +196,10 @@ impl GenericFunction {
 /// The result of dispatching a generic function.
 #[derive(Debug, Clone)]
 pub struct DispatchResult {
-    pub around: Vec<Arc<Method>>,
-    pub before: Vec<Arc<Method>>,
-    pub primary: Vec<Arc<Method>>,
-    pub after: Vec<Arc<Method>>,
+    pub around: Vec<Gc<Method>>,
+    pub before: Vec<Gc<Method>>,
+    pub primary: Vec<Gc<Method>>,
+    pub after: Vec<Gc<Method>>,
 }
 
 /// Simple hash function for cache keys.
@@ -205,40 +217,40 @@ mod tests {
 
     #[test]
     fn test_multi_dispatch_3_args() {
-        let t_obj = Arc::new(Class {
+        let t_obj = Gc::new(Class {
             name: "TObject".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["TObject".into()],
         });
-        let int_cls = Arc::new(Class {
+        let int_cls = Gc::new(Class {
             name: "Integer".into(),
             superclasses: vec![t_obj.clone()],
             slots: vec![],
             cpl: vec!["Integer".into(), "TObject".into()],
         });
-        let str_cls = Arc::new(Class {
+        let str_cls = Gc::new(Class {
             name: "String".into(),
             superclasses: vec![t_obj.clone()],
             slots: vec![],
             cpl: vec!["String".into(), "TObject".into()],
         });
 
-        let mut gf =
+        let gf =
             GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
 
-        let m1 = Arc::new(Method {
+        let m1 = Gc::new(Method {
             specializers: vec![
                 Specializer::Exact("Integer".into()),
                 Specializer::Exact("Integer".into()),
                 Specializer::Exact("Integer".into()),
             ],
             qualifier: MethodQualifier::Primary,
-            body: Arc::new(crate::value::Function {
+            body: Gc::new(crate::value::Function {
                 params: im::vector!["x".into(), "y".into(), "z".into()],
                 rest_param: None,
                 body: crate::sexp::Sexp::Nil,
-                env: Arc::new(crate::env::Env::new(None)),
+                env: Gc::new(crate::env::Env::new(None)),
                 compiled: None,
             }),
         });
@@ -262,14 +274,14 @@ mod tests {
 #[derive(Debug, Clone)]
 pub struct GFObject {
     pub header: crate::zos::object::ObjectHeader,
-    pub gf: Arc<std::cell::RefCell<GenericFunction>>,
+    pub gf: Gc<GenericFunction>,
 }
 
 impl GFObject {
     pub fn new(gf: GenericFunction) -> Self {
         GFObject {
             header: crate::zos::object::ObjectHeader {
-                class: Arc::new(crate::zos::object::Class {
+                class: Gc::new(crate::zos::object::Class {
                     name: "GenericFunction".into(),
                     superclasses: Vec::new(),
                     slots: Vec::new(),
@@ -278,7 +290,7 @@ impl GFObject {
                 flags: crate::zos::object::ObjectFlags::MUTABLE,
                 identity: None,
             },
-            gf: Arc::new(std::cell::RefCell::new(gf)),
+            gf: Gc::new(gf),
         }
     }
 }
@@ -293,14 +305,15 @@ impl crate::zos::object::ZosObject for GFObject {
     fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
         Box::new(self.clone())
     }
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.gf.trace(visit);
+    }
 }
 
 /// Shared handle to the generic-function cell, if `obj` is a GF.
 /// The one remaining downcast site is the `apply` protocol in `zos::apply`;
 /// this helper is the supported access path for reflection builtins.
-pub fn gf_shared(
-    obj: &dyn crate::zos::object::ZosObject,
-) -> Option<Arc<std::cell::RefCell<GenericFunction>>> {
+pub fn gf_shared(obj: &dyn crate::zos::object::ZosObject) -> Option<Gc<GenericFunction>> {
     obj.as_any()
         .downcast_ref::<GFObject>()
         .map(|g| g.gf.clone())

@@ -9,7 +9,8 @@ use crate::macros;
 use crate::observer::{TeachingCall, teach_render, TEACH_MAX_ARGS};
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_special_form};
-use crate::value::Value;
+use crate::value::{Function, Value};
+use crate::gc::Gc;
 
 // ── EvalRuntime implementation for EvalContext ───────────────────
 
@@ -29,11 +30,11 @@ impl EvalRuntime for EvalContext {
         self.source_dir.borrow().clone()
     }
 
-    fn eval_expr(&self, expr: &Sexp, env: &Arc<Env>, tail: bool) -> Result<TailResult, EvalError> {
+    fn eval_expr(&self, expr: &Sexp, env: &Gc<Env>, tail: bool) -> Result<TailResult, EvalError> {
         eval_inner(expr, env, tail, self)
     }
 
-    fn env(&self) -> &Arc<Env> {
+    fn env(&self) -> &Gc<Env> {
         &self.env
     }
 
@@ -69,7 +70,7 @@ impl ModuleRegistry for EvalContext {
         &self,
         name: &[String],
         source: &str,
-        parent_env: &Arc<Env>,
+        parent_env: &Gc<Env>,
     ) -> Option<Result<crate::module::Module, EvalError>> {
         let guard = self.loader.borrow();
         guard
@@ -103,8 +104,18 @@ impl ModuleRegistry for EvalContext {
 // ── EvalEngine marker supertrait for backward compat ──────────────
 
 impl EvalEngine for EvalContext {
-    fn compiler_env(&self) -> Option<Arc<Env>> {
+    fn compiler_env(&self) -> Option<Gc<Env>> {
         Some(self.compiler_env.clone())
+    }
+
+    fn is_compiler_bundle_function(&self, function: &Gc<Function>) -> bool {
+        // Derived on demand: the bundle's protected entries are exactly the
+        // current cells bound under their names in this engine's private
+        // compiler env. No registry holds them between runs (WP-05).
+        ["zi-read-one", "zi-e-step"].iter().any(|name| {
+            matches!(self.compiler_env.get_owned(name), Some(Value::Function(candidate))
+                if candidate.cell_id() == function.cell_id())
+        })
     }
 
     fn push_handler_frame(&self, frame: crate::context::HandlerFrame) {
@@ -131,7 +142,7 @@ impl EvalEngine for EvalContext {
             if frame.name != condition.name {
                 continue;
             }
-            let cond = Value::Condition(Arc::new(condition.clone()));
+            let cond = Value::Condition(Gc::new(condition.clone()));
             let mut result = apply(frame.handler.clone(), Vector::unit(cond), self)?;
             // A handler that returns (or whose tail call returns) declines:
             // continue the walk outward. A TailCall is executed because it is
@@ -144,7 +155,7 @@ impl EvalEngine for EvalContext {
                 }
             }
         }
-        Err(EvalError::condition(Value::Condition(Arc::new(condition))))
+        Err(EvalError::condition(Value::Condition(Gc::new(condition))))
     }
 
     fn invoke_restart(&self, name: &str, args: Vector<Value>) -> Result<(), EvalError> {
@@ -190,7 +201,7 @@ pub fn eval(expr: &Sexp, ctx: &dyn EvalEngine) -> Result<Value, EvalError> {
 pub fn eval_in_env(
     expr: &Sexp,
     ctx: &dyn EvalEngine,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
 ) -> Result<Value, EvalError> {
     let mut result = eval_inner(expr, env, false, ctx)?;
     loop {
@@ -209,7 +220,7 @@ pub fn eval_in_context(expr: &Sexp, ctx: &EvalContext) -> Result<Value, EvalErro
 
 /// Backward-compatible convenience: evaluate with a bare env (no context).
 /// Creates a throwaway EvalContext internally.
-pub fn eval_bare(expr: &Sexp, env: &Arc<Env>) -> Result<Value, EvalError> {
+pub fn eval_bare(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
     let ctx = EvalContext::new(env.clone());
     eval(expr, &ctx)
 }
@@ -221,7 +232,7 @@ pub fn eval_bare(expr: &Sexp, env: &Arc<Env>) -> Result<Value, EvalError> {
 /// form can forget to report.
 fn eval_inner(
     expr: &Sexp,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -255,7 +266,7 @@ const EVAL_STACK_SEGMENT: usize = 32 * 1024 * 1024;
 
 fn eval_inner_observed(
     expr: &Sexp,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -302,7 +313,7 @@ fn eval_inner_observed(
 // Scalar evaluation must not reserve the larger call branch's stack frame.
 fn eval_list(
     list: &Vector<Sexp>,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -402,7 +413,7 @@ fn call_with_report(
 
 fn eval_vector(
     items: &Vector<Sexp>,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let mut values = Vector::new();
@@ -414,7 +425,7 @@ fn eval_vector(
 
 fn eval_map(
     items: &im::HashMap<Sexp, Sexp>,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let mut values = im::HashMap::new();
@@ -428,7 +439,7 @@ fn eval_map(
 
 fn eval_arguments(
     items: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Vector<Value>, EvalError> {
     let mut values = Vector::new();
@@ -442,7 +453,7 @@ fn eval_macro(
     mac: &crate::value::Macro,
     first: &Sexp,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -562,7 +573,7 @@ pub fn apply(
         // ZOS heap objects delegate callability to the ZOS layer's apply
         // protocol — the eval loop stays ignorant of GF dispatch semantics.
         Value::Object(ref o) => {
-            return match crate::zos::apply::try_apply(o.as_ref(), args, engine) {
+            return match crate::zos::apply::try_apply(o.inner(), args, engine) {
                 Some(result) => result,
                 None => Err(EvalError::not_a_function(other_display(&func))),
             };
@@ -802,7 +813,7 @@ mod tests {
     }
 
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }
@@ -1537,7 +1548,7 @@ mod tests {
         use crate::io::BufferIoHost;
         use std::sync::Arc;
 
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         let io = Arc::new(BufferIoHost::with_input(vec!["test-input-line\n".into()]));
         let ctx = EvalContext::with_io(env.clone(), io.clone());
@@ -1846,21 +1857,21 @@ mod tests {
     }
 
     #[test]
-    fn arc_cycle_in_self_referential_closure_is_leaked() {
-        // Memory-model audit (ADR-015): closures capture Arc<Env>; a def
-        // that references itself creates the cycle env -> f -> Function -> env.
-        // Arc refcounts cannot collect it — the env stays alive after the
-        // context is dropped. Confirmed here via a weak handle. If the
-        // runtime ever gains GC or weak env references, flip this
-        // assertion.
+    fn self_referential_closure_cycle_is_collected() {
+        // Memory-model audit (WP-05, ADR-031): a def that references itself
+        // creates the cycle env -> f -> Function -> env. Under the traced
+        // heap the cycle is unreachable once the context is dropped, and
+        // the collector reclaims it — the assertion flipped from the
+        // ADR-015 leak audit exactly as that audit anticipated.
         let ctx = make_ctx();
-        let weak = Arc::downgrade(&ctx.env);
         let s = test_read("(def f (fn [] f))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         drop(ctx);
+        crate::gc::force_collect();
+        let stats = crate::gc::thread_heap_stats();
         assert!(
-            weak.upgrade().is_some(),
-            "expected the Arc<Env> cycle to keep the environment alive"
+            stats.total_collected >= 1,
+            "expected the closure cycle to be collected"
         );
     }
 

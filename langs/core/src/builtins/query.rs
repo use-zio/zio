@@ -17,6 +17,7 @@ use crate::special::module_forms::resolve_qualified;
 use crate::value::{NativeFn, NativeMetadata, Value};
 
 use super::query_metadata::describe_value;
+use crate::gc::Gc;
 
 fn keyword(name: &str) -> Value {
     Value::Keyword(name.into())
@@ -599,7 +600,7 @@ static LANGUAGE_CAPABILITIES_META: NativeMetadata = NativeMetadata {
 
 /// Install the query service bindings into the root environment.
 /// Additive only: existing registrations and signatures are untouched.
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "describe-symbol".into(),
         Value::NativeFunction(

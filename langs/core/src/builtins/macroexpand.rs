@@ -10,6 +10,7 @@ use crate::error::EvalError;
 use crate::macros;
 use crate::sexp::Sexp;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 /// (eval form) — evaluate code-as-data at runtime.
 ///
@@ -79,7 +80,7 @@ pub fn macroexpand_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
     Ok(Value::from(current))
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "eval".into(),
         Value::NativeFunction(NativeFn::new("eval", eval_fn)),

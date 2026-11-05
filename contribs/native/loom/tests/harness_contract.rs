@@ -542,7 +542,8 @@ fn a_response_carrying_a_tool_call_must_say_so() {
 fn the_zio_binding_maps_onto_the_same_session() {
     // `llm-complete` stays the text-shaped extension binding, but it
     // goes through the same session, not a second transport.
-    use zio_core::context::EvalContext;
+    use zio_core::gc::Gc;
+use zio_core::context::EvalContext;
     use zio_core::env::Env;
 
     struct CountingHost {
@@ -573,7 +574,7 @@ fn the_zio_binding_maps_onto_the_same_session() {
         }
     }
 
-    let env = Arc::new(Env::new(None));
+    let env = Gc::new(Env::new(None));
     zio_core::builtins::setup_env(&env);
     let ctx = EvalContext::new(env);
     loom::install(

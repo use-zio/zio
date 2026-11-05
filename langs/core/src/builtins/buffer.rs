@@ -8,6 +8,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 pub fn bytes_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -97,7 +98,7 @@ pub fn buffer_set_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     }
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "bytes".into(),
         Value::NativeFunction(NativeFn::new("bytes", bytes_fn)),

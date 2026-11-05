@@ -20,11 +20,12 @@ use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::env::Env;
 use zio_core::eval;
+use zio_core::gc::Gc;
 use zio_core::reader;
 use zio_core::value::Value;
 
 fn make_ctx() -> EvalContext {
-    let env = Arc::new(Env::new(None));
+    let env = Gc::new(Env::new(None));
     builtins::setup_env(&env);
     EvalContext::new(env)
 }

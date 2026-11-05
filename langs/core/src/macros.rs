@@ -7,13 +7,14 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::value::{Macro, Value};
+use crate::gc::Gc;
 
 /// Apply a macro: bind args (as Sexp data) to params, eval body, return expanded Sexp.
 /// If the body is a `syntax-rules` form, use pattern matching instead of eval.
 pub fn apply_macro(
     m: &Macro,
     args: &[Sexp],
-    _env: &Arc<Env>,
+    _env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Sexp, EvalError> {
     // Check if the macro body is a syntax-rules form
@@ -57,7 +58,7 @@ pub fn apply_macro(
 pub fn try_expand_by_name(
     name: &str,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Option<Sexp>, EvalError> {
     if let Some(Value::Macro(m)) = env.get(name) {
@@ -72,7 +73,7 @@ pub fn try_expand_by_name(
 pub fn apply_macro_for_value(
     m: &Macro,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Sexp, EvalError> {
     apply_macro(m, args, env, engine)
@@ -656,7 +657,7 @@ mod tests {
     use crate::env::Env;
 
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }
@@ -684,11 +685,11 @@ mod tests {
 
     #[test]
     fn test_value_to_sexp_function_error() {
-        let f = Value::Function(Arc::new(crate::value::Function {
+        let f = Value::Function(Gc::new(crate::value::Function {
             params: im::vector![],
             rest_param: None,
             body: Sexp::Nil,
-            env: Arc::new(Env::new(None)),
+            env: Gc::new(Env::new(None)),
             compiled: None,
         }));
         assert!(value_to_sexp(&f).is_err());
@@ -696,12 +697,12 @@ mod tests {
 
     #[test]
     fn test_apply_macro() {
-        let m = Arc::new(Macro {
+        let m = Gc::new(Macro {
             name: "test-macro".into(),
             params: im::vector!["x".into()],
             rest_param: None,
             body: Sexp::Symbol("x".into(), None),
-            env: Arc::new(Env::new(None)),
+            env: Gc::new(Env::new(None)),
             compiled: None,
         });
 

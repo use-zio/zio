@@ -21,8 +21,37 @@ use std::sync::Arc;
 
 use crate::env::Env;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
-pub fn setup_env(env: &Arc<Env>) {
+/// `(gc-collect)` → stats map. The explicit collection entry (WP-05,
+/// ADR-031): a host or program can force a sweep at a chosen point and
+/// observe the reclamation counters. The map keys are keywords; the
+/// values are the same numbers `gc::HeapStats` exposes to hosts.
+fn register_gc(env: &Gc<Env>) {
+    use crate::value::NativeFn;
+    env.set(
+        "gc-collect".into(),
+        Value::NativeFunction(NativeFn::new("gc-collect", |args, _engine| {
+            if !args.is_empty() {
+                return Err(crate::error::EvalError::wrong_arg_count(0, args.len()));
+            }
+            crate::gc::force_collect();
+            let stats = crate::gc::thread_heap_stats();
+            let map: im::HashMap<Value, Value> = [
+                (Value::Keyword("live-cells".into()), Value::Integer(stats.live_cells as i64)),
+                (Value::Keyword("total-allocated".into()), Value::Integer(stats.total_allocated as i64)),
+                (Value::Keyword("total-collected".into()), Value::Integer(stats.total_collected as i64)),
+                (Value::Keyword("collections".into()), Value::Integer(stats.collections as i64)),
+            ]
+            .into_iter()
+            .collect();
+            Ok(Value::Map(map))
+        })),
+    );
+}
+
+pub fn setup_env(env: &Gc<Env>) {
+    register_gc(env);
     numeric::register(env);
     predicates::register(env);
     collections::register(env);

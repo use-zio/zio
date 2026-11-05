@@ -25,6 +25,7 @@ use crate::module::Module;
 use crate::value::{Function, Macro, Value};
 use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
 use crate::zos::object::{Class, ObjectFlags, SlotDefinition};
+use crate::gc::Gc;
 
 /// Validate and rebuild `image` inside `ctx`, returning the root values
 /// in root order. Modules register last, after every root has built.
@@ -118,10 +119,10 @@ pub fn restore_image(
 struct Builder<'a> {
     image: &'a wire::Image,
     values: HashMap<usize, Value>,
-    envs: HashMap<usize, Arc<Env>>,
-    cells: HashMap<usize, Rc<RefCell<BindingCell>>>,
+    envs: HashMap<usize, Gc<Env>>,
+    cells: HashMap<usize, Gc<RefCell<BindingCell>>>,
     modules: HashMap<usize, Arc<ModuleArtifact>>,
-    classes: HashMap<usize, Arc<Class>>,
+    classes: HashMap<usize, Gc<Class>>,
     /// Function/macro nodes currently being built — a direct value cycle
     /// through them is unrepresentable and named here instead of hanging.
     building: HashSet<usize>,
@@ -350,7 +351,7 @@ impl Builder<'_> {
     /// Build an environment node: parent chains are acyclic, so the chain
     /// resolves now; bindings link in the final phase. Reservation before
     /// return is what closes env ↔ closure cycles on the same Arc.
-    fn env(&mut self, id: usize) -> Result<Arc<Env>, EvalError> {
+    fn env(&mut self, id: usize) -> Result<Gc<Env>, EvalError> {
         if let Some(built) = self.envs.get(&id) {
             return Ok(built.clone());
         }
@@ -369,7 +370,7 @@ impl Builder<'_> {
             }
             None => None,
         };
-        let env = Arc::new(Env::new(parent));
+        let env = Gc::new(Env::new(parent));
         self.envs.insert(id, env.clone());
         self.pending_envs.push(id);
         Ok(env)
@@ -424,7 +425,7 @@ impl Builder<'_> {
                 params: params_of(&node),
                 rest_param: rest_of(&node),
                 body: crate::sexp::Sexp::Nil,
-                env: Arc::new(Env::new(None)),
+                env: Gc::new(Env::new(None)),
                 compiled: Some(Arc::new(Closure {
                     module,
                     fn_index: index,
@@ -445,7 +446,7 @@ impl Builder<'_> {
                 compiled: None,
             }
         };
-        Ok(Value::Function(Arc::new(function)))
+        Ok(Value::Function(Gc::new(function)))
     }
 
     fn macro_(&mut self, id: usize, path: &str) -> Result<Value, EvalError> {
@@ -455,7 +456,7 @@ impl Builder<'_> {
             node.payload.get("body").unwrap_or(&serde_json::Value::Null),
             &format!("{path}.body"),
         )?;
-        Ok(Value::Macro(Arc::new(Macro {
+        Ok(Value::Macro(Gc::new(Macro {
             name: node.payload["name"].as_str().unwrap_or_default().into(),
             params: params_of(&node),
             rest_param: rest_of(&node),
@@ -465,11 +466,11 @@ impl Builder<'_> {
         })))
     }
 
-    fn cell(&mut self, id: usize, _path: &str) -> Result<Rc<RefCell<BindingCell>>, EvalError> {
+    fn cell(&mut self, id: usize, _path: &str) -> Result<Gc<RefCell<BindingCell>>, EvalError> {
         if let Some(built) = self.cells.get(&id) {
             return Ok(built.clone());
         }
-        let reserved = Rc::new(RefCell::new(BindingCell::Bound(Value::Nil)));
+        let reserved = Gc::new(RefCell::new(BindingCell::Bound(Value::Nil)));
         self.cells.insert(id, reserved.clone());
         self.pending_cells.push(id);
         Ok(reserved)
@@ -503,7 +504,7 @@ impl Builder<'_> {
         Ok(artifact)
     }
 
-    fn class(&mut self, id: usize) -> Result<Arc<Class>, EvalError> {
+    fn class(&mut self, id: usize) -> Result<Gc<Class>, EvalError> {
         if let Some(built) = self.classes.get(&id) {
             return Ok(built.clone());
         }
@@ -541,7 +542,7 @@ impl Builder<'_> {
                 });
             }
         }
-        let class = Arc::new(Class {
+        let class = Gc::new(Class {
             name: node.payload["name"].as_str().unwrap_or_default().into(),
             superclasses,
             slots,
@@ -572,7 +573,7 @@ impl Builder<'_> {
                 instance.slots.insert(name.clone(), value);
             }
         }
-        Ok(Value::Object(Box::new(instance)))
+        Ok(Value::object(Box::new(instance)))
     }
 
     fn generic_function(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
@@ -621,20 +622,20 @@ impl Builder<'_> {
                     Some("around") => MethodQualifier::Around,
                     _ => MethodQualifier::Primary,
                 };
-                gf.add_method(Arc::new(Method {
+                gf.add_method(Gc::new(Method {
                     specializers,
                     qualifier,
                     body,
                 }));
             }
         }
-        Ok(Value::Object(Box::new(GFObject {
+        Ok(Value::object(Box::new(GFObject {
             header: crate::zos::object::ObjectHeader {
                 class,
                 flags: ObjectFlags::NONE,
                 identity: None,
             },
-            gf: Arc::new(RefCell::new(gf)),
+            gf: Gc::new(gf),
         })))
     }
 }

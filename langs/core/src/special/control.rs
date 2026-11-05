@@ -6,12 +6,13 @@ use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::{Value, is_truthy};
+use crate::gc::Gc;
 
 // ── if ────────────────────────────────────────────────────────────
 
 pub fn do_if(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -51,7 +52,7 @@ pub fn do_if(
 
 pub fn do_do(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -62,7 +63,7 @@ pub fn do_do(
 
 pub fn do_and(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -87,7 +88,7 @@ pub fn do_and(
 
 pub fn do_or(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -112,7 +113,7 @@ pub fn do_or(
 
 pub fn do_cond(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -155,7 +156,7 @@ mod tests {
     use crate::sexp::Sexp;
 
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }

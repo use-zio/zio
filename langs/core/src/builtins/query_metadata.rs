@@ -87,7 +87,7 @@ pub(super) fn describe_value(value: &Value, engine: &dyn EvalEngine) -> HashMap<
             map
         }
         Value::NativeFunction(native) => native_metadata(native),
-        Value::Object(object) => object_metadata(object.as_ref()),
+        Value::Object(object) => object_metadata(object.inner()),
         // Plain values are not callable: the shape stays explicitly
         // unknown and the value itself never enters the description.
         _ => unknown_shape(),

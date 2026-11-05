@@ -5,6 +5,7 @@ use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::Value;
 use std::sync::Arc;
+use crate::gc::Gc;
 
 // ── module ────────────────────────────────────────────────────────
 
@@ -13,7 +14,7 @@ use std::sync::Arc;
 /// (module :zio.math (:export :pi :sin :cos) body...)
 pub fn do_module(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -72,7 +73,7 @@ pub fn do_module(
         }
     }
 
-    let module_env = Arc::new(Env::new(Some(env.clone())));
+    let module_env = Gc::new(Env::new(Some(env.clone())));
 
     // Body forms may call (export a b ...) — collect those names too.
     engine.push_module_exports();
@@ -109,7 +110,7 @@ pub fn do_module(
 /// (an inline `module` form, or a file being loaded by a module loader).
 pub fn do_export(
     args: &[Sexp],
-    _env: &Arc<Env>,
+    _env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     // (export [a b]) / (export (a b)) — list or vector of names as sugar
@@ -158,7 +159,7 @@ pub fn do_export(
 /// :refer selectively imports named symbols into the current env.
 pub fn do_require(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {

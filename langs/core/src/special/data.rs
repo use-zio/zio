@@ -6,6 +6,7 @@ use crate::special::TailResult;
 use crate::value::Value;
 
 use std::sync::Arc;
+use crate::gc::Gc;
 
 // ── quote ──────────────────────────────────────────────────────────
 
@@ -24,7 +25,7 @@ pub fn do_quote(args: &[Sexp]) -> Result<TailResult, EvalError> {
 /// matching depth evaluates, deeper ones are rebuilt literally.
 pub fn do_quasiquote(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 1 {
@@ -54,7 +55,7 @@ fn wrapping_form(s: &Sexp) -> Option<(&str, &Sexp)> {
 fn quasi(
     expr: &Sexp,
     depth: u32,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if let Some((name, inner)) = wrapping_form(expr) {
@@ -140,7 +141,7 @@ fn quasi(
 /// exists.
 pub fn do_set(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 2 {

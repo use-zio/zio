@@ -7,6 +7,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::value::Value;
+use crate::gc::Gc;
 
 mod bindings;
 mod condition;
@@ -41,7 +42,7 @@ impl TailResult {
 pub fn eval_special_form(
     name: &str,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<Option<TailResult>, EvalError> {
@@ -58,7 +59,7 @@ pub fn eval_special_form(
 /// collecting argument forms for" predicate cannot drift from the
 /// dispatcher that would have handled it.
 type SpecialHandler =
-    fn(&[Sexp], &Arc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
+    fn(&[Sexp], &Gc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
 
 pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // Select before calling: one return slot, not one per handler in debug
@@ -110,7 +111,7 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
 /// stays true for them.
 fn unquote_outside_quasiquote(
     _: &[Sexp],
-    _: &Arc<Env>,
+    _: &Gc<Env>,
     _: bool,
     _: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -121,7 +122,7 @@ fn unquote_outside_quasiquote(
 
 fn unquote_splicing_outside(
     _: &[Sexp],
-    _: &Arc<Env>,
+    _: &Gc<Env>,
     _: bool,
     _: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -214,7 +215,7 @@ pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>
 /// Evaluate a sequence of body expressions, returning the last value.
 pub fn eval_last_body(
     exprs: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -290,7 +291,7 @@ mod tests {
         use crate::context::EvalContext;
         use crate::env::Env;
 
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         let ctx = EvalContext::new(env.clone());
         let body = [Sexp::Integer(1, None), Sexp::Integer(2, None)];
         let result = eval_last_body(&body, &env, false, &ctx)

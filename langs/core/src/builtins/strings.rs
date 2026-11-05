@@ -8,6 +8,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
 
 /// (str-join separator strings...) — join strings with separator.
 pub fn str_join(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -108,7 +109,7 @@ pub fn str_ends_with(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     Ok(Value::Boolean(s.ends_with(&suffix)))
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "str-join".into(),
         Value::NativeFunction(NativeFn::new("str-join", str_join)),

@@ -11,6 +11,7 @@ use crate::macros;
 use crate::value::{Macro, Value};
 
 use super::*;
+use crate::gc::Gc;
 
 // ─── Native compiler/* host functions ───────────────────────────────────
 
@@ -229,7 +230,7 @@ pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, Eval
     Ok(Value::Vector(parts))
 }
 
-pub(crate) fn install_rules(args: Vector<Value>, env: Arc<Env>) -> Result<(), EvalError> {
+pub(crate) fn install_rules(args: Vector<Value>, env: Gc<Env>) -> Result<(), EvalError> {
     let mut iter = args.iter();
     let name_val = iter
         .next()
@@ -241,7 +242,7 @@ pub(crate) fn install_rules(args: Vector<Value>, env: Arc<Env>) -> Result<(), Ev
         return Err(EvalError::type_error("symbol", name_val.value_type()));
     };
     let body_sexp = macros::value_to_sexp(body_val)?;
-    let macro_val = Value::Macro(Arc::new(Macro {
+    let macro_val = Value::Macro(Gc::new(Macro {
         name: name.clone(),
         params: vector![],
         rest_param: None,
@@ -255,7 +256,7 @@ pub(crate) fn install_rules(args: Vector<Value>, env: Arc<Env>) -> Result<(), Ev
 
 pub(crate) fn install_macro(
     args: Vector<Value>,
-    env: Arc<Env>,
+    env: Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<(), EvalError> {
     if args.len() != 2 {
@@ -325,17 +326,10 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
     }
     // Remove every previous frontend binding, including helpers omitted
     // by this artifact. Missing declarations must not fall back to Stage 0.
-    COMPILER_BINDINGS.with(|bindings| {
-        for previous in bindings
-            .borrow()
-            .iter()
-            .filter(|entry| std::ptr::eq(entry.map.as_ptr(), Arc::as_ptr(ctx.source_map())))
-        {
-            for name in &previous.names {
-                ctx.compiler_env.delete_owned(name);
-            }
-        }
-    });
+    for name in ctx.installed_bundle_names.borrow().iter() {
+        ctx.compiler_env.delete_owned(name);
+    }
+    ctx.installed_bundle_names.borrow_mut().clear();
     let mut names = Vec::new();
     for record in artifact.functions.iter() {
         for instruction in record.code.iter() {
@@ -368,7 +362,7 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
     let mut exec_artifact = artifact.clone();
     exec_artifact.source = None;
     run_artifact_in(ctx, &exec_artifact, &ctx.compiler_env)?;
-    record_compiler_bindings(ctx, names);
+    *ctx.installed_bundle_names.borrow_mut() = names;
     if let Some(source) = &artifact.source {
         let id = source.bind(&artifact.name, ctx)?;
         record_bundle_source(ctx.source_map(), id);
@@ -396,7 +390,7 @@ pub(crate) fn run_artifact(ctx: &EvalContext, artifact: &ModuleArtifact) -> Resu
 pub(crate) fn run_artifact_in(
     ctx: &EvalContext,
     artifact: &ModuleArtifact,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
 ) -> Result<Value, EvalError> {
     let module = Arc::new(artifact.clone());
     let entry = artifact.entry;

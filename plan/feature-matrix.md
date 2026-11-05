@@ -410,3 +410,33 @@ separated (fuel stays armed across the compile window); the reader's
 per-character record model and the compiler's per-form fixed cost are the
 next measured levers, each needing its own slice.
 
+
+
+## Heap lifecycle acceptance (WP-05, first collector) — 2026-11-06
+
+ADR-031's first heap is in place: every cycle-capable structure (environments,
+binding cells, ZOS objects, generic functions, classes, conditions, futures,
+channels) moved from `Arc`/`Rc` onto `Gc` cells in a per-thread instance
+registry with a non-moving mark-sweep cycle collector. Strong references keep
+the old semantics (O(1) clone, last-drop frees immediately, values escape the
+context that made them); the collector adds what refcounting could not do —
+unreachable cycles are reclaimed and the reclamation is observable.
+Value/language-visible behavior is unchanged: the anonymous ZOS instance
+deep-copy clone contract, image/wire round trips, harness value exits and the
+self-hosting fixed point all hold without edits to their contracts.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --lib gc::` | 9 passed: immediate refcount free; self-cycle and two-node cycles swept; shared cells and outside-referenced cells kept across collections; cycle reachable from a rooted cell kept, released when the root goes; threshold-triggered automatic collection; stats counters | Substrate unit tests, `-- --test-threads` independent |
+| `cargo test -p zio-core --test heap_lifecycle_contract` | 9 passed: recursive-closure cycle collected after the run's context drops; rooted cycle survives repeated forced collections and goes when the root goes; shared handles keep their cell while any root holds it; fuel-starved/failed/restore-failed runs leave live cells at the pre-run level (≤ +8 tolerance); 12-iteration long session reaches a stable live-cell plateau; restored image roots survive a mid-run `(gc-collect)` and remain callable; `(gc-collect)` returns keyword-keyed stats | New contract file per WP-05; per-eval contexts are isolated, so roots are asserted within a run |
+| `cargo test --workspace --all-features` | All suites passed, 434 executed tests, 0 failed | Baseline was 416/0 before this slice; the delta is the gc unit tests and the new lifecycle contract |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal | Fixed point holds on the new heap |
+| Cycle-capable storage audit | Environments, binding cells, ZOS objects (instance/GF/class), futures, channels are heap cells; Buffer stays `Arc` (bytes only); `NativeFn` closures, registries and context fields are documented outside roots | Compiler install hooks no longer capture the root env — they resolve `engine.env()` at call time; a native-capture root would have made the context graph permanently uncollectable (found by the lifecycle contract, fixed in this slice) |
+| Channel shape | `send!` on a full bounded channel and `recv!` on an empty channel now error/return nil instead of blocking forever (single-threaded runtime; the opaque `mpsc` queue also hid queued values from the collector) | Behavior change from a hang to a structured outcome, recorded here and in the ADR |
+
+Boundaries not claimed: no generational or incremental collection, no moving
+collector, no per-context heap selection (one registry per thread, matching
+the single-thread `Value` discipline), no finalizer semantics, and reclamation
+is conservative — cells held only by untraceable native closures or another
+heap stay until their holders drop. RSS and pause-time dashboards for
+long sessions are host-side observables and are not claimed here.

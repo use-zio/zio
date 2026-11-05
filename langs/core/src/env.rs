@@ -1,14 +1,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::error::EvalError;
+use crate::gc::{Gc, Trace};
 use crate::value::Value;
 use im::Vector;
 
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
-    outer: Option<Arc<Env>>,
+    outer: Option<Gc<Env>>,
 }
 
 /// Bounded `Debug`: an environment cycle (a `fn` closes over the scope
@@ -31,9 +31,9 @@ impl Env {
         f: &mut std::fmt::Formatter<'_>,
         seen: &std::cell::RefCell<std::collections::HashSet<usize>>,
     ) -> std::fmt::Result {
-        // Identity is the allocation address: Arcs in one chain are
-        // alive while the chain is formatted, so addresses distinguish
-        // distinct scopes and catch the cycle.
+        // Identity is the cell address: handles in one chain are alive
+        // while the chain is formatted, so cell ids distinguish distinct
+        // scopes and catch the cycle.
         if !seen.borrow_mut().insert(std::ptr::from_ref(self) as usize) {
             return f.write_str("#<Env cycle>");
         }
@@ -52,7 +52,7 @@ impl Env {
 
 /// Binds a parent scope to the seen-set of the chain being formatted.
 struct EnvDebug<'a> {
-    env: &'a Arc<Env>,
+    env: &'a Gc<Env>,
     seen: &'a std::cell::RefCell<std::collections::HashSet<usize>>,
 }
 
@@ -62,8 +62,15 @@ impl std::fmt::Debug for EnvDebug<'_> {
     }
 }
 
+unsafe impl Trace for Env {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.data.trace(visit);
+        self.outer.trace(visit);
+    }
+}
+
 impl Env {
-    pub fn new(outer: Option<Arc<Env>>) -> Self {
+    pub fn new(outer: Option<Gc<Env>>) -> Self {
         Self {
             data: RefCell::new(HashMap::new()),
             outer,
@@ -114,7 +121,7 @@ impl Env {
     }
 
     /// The enclosing scope, when this is not the root.
-    pub(crate) fn parent(&self) -> Option<Arc<Env>> {
+    pub(crate) fn parent(&self) -> Option<Gc<Env>> {
         self.outer.clone()
     }
 
@@ -128,17 +135,17 @@ impl Env {
 
     /// Bind parameters to arguments in a new child environment.
     pub fn bind(
-        outer: &Arc<Env>,
+        outer: &Gc<Env>,
         params: &Vector<String>,
         args: &Vector<Value>,
-    ) -> Result<Arc<Env>, EvalError> {
+    ) -> Result<Gc<Env>, EvalError> {
         if params.len() != args.len() {
             if std::env::var_os("ZIO_PROBE_ARITY").is_some() {
                 eprintln!("[bind] params={params:?} args={args:?}");
             }
             return Err(EvalError::wrong_arg_count(params.len(), args.len()));
         }
-        let env = Arc::new(Env::new(Some(outer.clone())));
+        let env = Gc::new(Env::new(Some(outer.clone())));
         for (p, a) in params.iter().zip(args.iter()) {
             env.set(p.clone(), a.clone());
         }
@@ -148,16 +155,16 @@ impl Env {
     /// Bind parameters with a rest parameter (variadic).
     /// Extra arguments are collected into a list and bound to `rest_param`.
     pub fn bind_variadic(
-        outer: &Arc<Env>,
+        outer: &Gc<Env>,
         params: &Vector<String>,
         rest_param: &Option<String>,
         args: &Vector<Value>,
-    ) -> Result<Arc<Env>, EvalError> {
+    ) -> Result<Gc<Env>, EvalError> {
         let min_args = params.len();
         if args.len() < min_args {
             return Err(EvalError::wrong_arg_count_min(min_args, args.len()));
         }
-        let env = Arc::new(Env::new(Some(outer.clone())));
+        let env = Gc::new(Env::new(Some(outer.clone())));
         // Bind named params
         for (i, p) in params.iter().enumerate() {
             env.set(p.clone(), args[i].clone());
@@ -178,18 +185,18 @@ mod tests {
 
     #[test]
     fn test_env_set_get() {
-        let env = Env::new(None);
+        let env = Gc::new(Env::new(None));
         env.set("x".to_string(), Value::Integer(10));
         assert_eq!(env.get("x"), Some(Value::Integer(10)));
     }
 
     #[test]
     fn test_env_lexical_scoping() {
-        let outer = Arc::new(Env::new(None));
+        let outer = Gc::new(Env::new(None));
         outer.set("x".to_string(), Value::Integer(10));
         outer.set("y".to_string(), Value::Integer(20));
 
-        let inner = Env::new(Some(outer.clone()));
+        let inner = Gc::new(Env::new(Some(outer.clone())));
         inner.set("x".to_string(), Value::Integer(30));
 
         assert_eq!(inner.get("x"), Some(Value::Integer(30)));
@@ -199,7 +206,7 @@ mod tests {
 
     #[test]
     fn test_bind() {
-        let outer = Arc::new(Env::new(None));
+        let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
         let args = vector![Value::Integer(1), Value::Integer(2)];
         let env = Env::bind(&outer, &params, &args).unwrap();
@@ -209,7 +216,7 @@ mod tests {
 
     #[test]
     fn test_bind_arity_error() {
-        let outer = Arc::new(Env::new(None));
+        let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
         let args = vector![Value::Integer(1)];
         let result = Env::bind(&outer, &params, &args);
@@ -218,10 +225,11 @@ mod tests {
 
     #[test]
     fn test_bind_variadic() {
-        let outer = Arc::new(Env::new(None));
+        let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string()];
         let args = vector![Value::Integer(1), Value::Integer(2), Value::Integer(3)];
-        let env = Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args).unwrap();
+        let env =
+            Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args).unwrap();
         assert_eq!(env.get("a"), Some(Value::Integer(1)));
         assert_eq!(
             env.get("rest"),
@@ -231,7 +239,7 @@ mod tests {
 
     #[test]
     fn test_bind_variadic_no_rest() {
-        let outer = Arc::new(Env::new(None));
+        let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
         let args = vector![Value::Integer(1), Value::Integer(2)];
         let env = Env::bind_variadic(&outer, &params, &None, &args).unwrap();
@@ -241,7 +249,7 @@ mod tests {
 
     #[test]
     fn test_bind_variadic_too_few() {
-        let outer = Arc::new(Env::new(None));
+        let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
         let args = vector![Value::Integer(1)];
         let result = Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args);
