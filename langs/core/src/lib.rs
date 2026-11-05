@@ -14,6 +14,7 @@ pub mod env;
 pub mod error;
 pub mod eval;
 pub mod fmt;
+pub mod gc;
 pub mod harness;
 pub mod image;
 pub mod interpreter;
