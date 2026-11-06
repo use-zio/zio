@@ -134,6 +134,7 @@ pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
         Value::Boolean(_) => "boolean",
         Value::Integer(_) => "integer",
         Value::Float(_) => "float",
+        Value::Continuation(_) => "continuation",
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",
         Value::Keyword(_) => "keyword",

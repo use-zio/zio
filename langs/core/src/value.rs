@@ -327,6 +327,10 @@ pub enum Value {
     Future(Gc<FutureCell>),
     /// CSP Channel for concurrent message passing.
     Channel(Gc<ChannelPair>),
+    /// A first-class continuation captured by `call-cc` (WP-06, ADR-023).
+    /// Invocable only within the run that captured it; see
+    /// `vm::engine::Continuation` for the captured state.
+    Continuation(Gc<crate::vm::engine::Continuation>),
 }
 
 // `Value::Object` must deep-copy on clone (anonymous instances clone,
@@ -359,6 +363,7 @@ impl Clone for Value {
                 Value::Buffer(b) => Value::Buffer(b.clone()),
                 Value::Future(f) => Value::Future(f.clone()),
                 Value::Channel(c) => Value::Channel(c.clone()),
+                Value::Continuation(c) => Value::Continuation(c.clone()),
                 Value::Object(_) => unreachable!("handled above"),
             },
         }
@@ -436,6 +441,7 @@ impl PartialEq for Value {
             (Value::Buffer(a), Value::Buffer(b)) => Arc::ptr_eq(a, b),
             (Value::Future(a), Value::Future(b)) => crate::gc::ptr_eq(a, b),
             (Value::Channel(a), Value::Channel(b)) => crate::gc::ptr_eq(a, b),
+            (Value::Continuation(a), Value::Continuation(b)) => crate::gc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -466,6 +472,7 @@ impl Hash for Value {
             Value::Buffer(b) => Arc::as_ptr(b).hash(state),
             Value::Future(f) => f.cell_id().hash(state),
             Value::Channel(c) => c.cell_id().hash(state),
+            Value::Continuation(c) => c.cell_id().hash(state),
         }
     }
 }
@@ -492,6 +499,7 @@ unsafe impl Trace for Value {
             Value::Object(o) => o.trace(visit),
             Value::Future(f) => f.trace(visit),
             Value::Channel(c) => c.trace(visit),
+            Value::Continuation(c) => c.trace(visit),
         }
     }
 }
@@ -564,6 +572,7 @@ impl Value {
             Value::Buffer(_) => "buffer",
             Value::Future(_) => "future",
             Value::Channel(_) => "channel",
+            Value::Continuation(_) => "continuation",
         }
     }
 }
@@ -661,6 +670,7 @@ impl std::fmt::Display for Value {
             }
             Value::Future(_) => write!(f, "#<future>"),
             Value::Channel(_) => write!(f, "#<channel>"),
+            Value::Continuation(_) => write!(f, "#<continuation>"),
         }
     }
 }

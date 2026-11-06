@@ -122,6 +122,7 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Buffer(_) => Err(EvalError::macro_error("macro returned a buffer value")),
         Value::Future(_) => Err(EvalError::macro_error("macro returned a future value")),
         Value::Channel(_) => Err(EvalError::macro_error("macro returned a channel value")),
+        Value::Continuation(_) => Err(EvalError::macro_error("macro returned a continuation value")),
     }
 }
 

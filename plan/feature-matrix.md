@@ -440,3 +440,35 @@ the single-thread `Value` discipline), no finalizer semantics, and reclamation
 is conservative — cells held only by untraceable native closures or another
 heap stay until their holders drop. RSS and pause-time dashboards for
 long sessions are host-side observables and are not claimed here.
+
+
+## First-class continuation acceptance (WP-06, slice 1: local call-cc) — 2026-11-06
+
+ADR-023's complete, multi-shot first-class continuation is live on the
+authoritative VM. `(call-cc f)` captures the current continuation as a heap
+value and applies `f` to it; `(k v)` is a control transfer that unwinds past
+handlers and legacy catch tables (running the abandoned extents' cleanups),
+and the chain-owning loop reinstates the snapshot. The capture is the rest of
+the capturing *top-level form* (the per-form loading contract's program
+structure): a cross-form invoke runs that rest at the invoke site, its value
+is the invoking form's value, and later forms continue normally. Multi-shot
+holds — the snapshot is cloned per resume, environments are shared handles
+(`set!` persists), and pre-capture effects neither rewind nor re-run. Re-entry
+is ordinary execution: fuel keeps charging, and exhaustion stops the resumed
+path like any other.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test --workspace --all-features` | All suites passed, 444 executed tests, 0 failed | Prior baseline 434/0; the delta is the continuation contract |
+| `cargo test -p zio-core --test continuation_contract` | 10 passed: escape-and-resume through stored continuations; multi-shot delivery with pre-capture effects not re-run; first-class storage/return; deterministic cleanup trail (abandoned extent's cleanup at escape, again at the resumed extent's exit); rooted continuation survives a forced `(gc-collect)` and still invokes; re-entry charges fuel and a runaway resumed path exhausts the ceiling; cross-run invocation rejected with bindings isolated; continuation arity enforced; AST/meta surface rejects call-cc with a typed error | New contract file per WP-06; dynamic-wind and MCP remote resume are later slices |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal after the compiler gained the `call-cc` lowering | Fixed point holds; the compiler lowering is now part of the bundle |
+| VM semantics unchanged | `vm_condition_contract`, `harness_contract`, `heap_lifecycle_contract`, `self_hosting` all pass unchanged | Handlers/restarts/cleanups behave exactly as before the capture path existed |
+| Unbounded-fuel accounting fix found while testing | `Observation::spend_fuel_by` returned early at `ceiling == 0` without accumulating — unbounded runs reported zero fuel. Fixed to accumulate always; ceiling logic unchanged | Pre-existing observability gap, surfaced by the continuation fuel contract |
+| Owner binding | The run token is minted per dynamic chain (per run); a later session's invoke is a typed rejection ("continuation invoked outside its owning run") | Per-form loops of one engine share the chain, so interactive lines and per-form execution stay invocable |
+
+Boundaries not claimed in this slice: `dynamic-wind` before/after thunks (the
+form is reserved with a typed AST rejection; its VM implementation and contract
+are the next slice), MCP remote pause/resume (needs the run-id/version/expiry
+protocol design per WP-06), capture across a native Rust frame (invoke across
+abandoned native frames discards their partial work — documented rule), and
+serializing continuations (refused by the image format).

@@ -392,6 +392,7 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         LoadError(_, span) => (ErrorPayload::Custom, span),
         Condition { span, .. } => (ErrorPayload::Custom, span),
         RestartRequested { span, .. } => (ErrorPayload::Custom, span),
+        ContinuationTransfer { span, .. } => (ErrorPayload::Custom, span),
         WithCleanupError { span, .. } => (ErrorPayload::Custom, span),
         Custom(_, span) => (ErrorPayload::Custom, span),
     };

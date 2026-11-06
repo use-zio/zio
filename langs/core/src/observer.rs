@@ -325,6 +325,9 @@ impl Observation {
         }
         let ceiling = self.fuel_ceiling.load(Ordering::Relaxed);
         if ceiling == 0 {
+            // Unbounded is not unmeasured: the counter still accumulates
+            // so hosts can report real work done (WP-05 observability).
+            self.fuel.fetch_add(units, Ordering::Relaxed);
             return true;
         }
         // A saturating add: a ceiling is a bound, and an overflow would

@@ -11,7 +11,7 @@
 //! `crate::bytecode::*` path resolves here through its re-exports.
 
 mod convert;
-mod engine;
+pub(crate) mod engine;
 mod frontend;
 mod loader;
 #[cfg(test)]

@@ -102,6 +102,15 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "condition?" => condition::do_condition_q,
         "signal-condition!" => condition::do_signal_condition,
         "error!" => condition::do_error_bang,
+        // call-cc / dynamic-wind are VM-only control forms (WP-06,
+        // ADR-021): the AST evaluator is stage-0 mechanism and rejects
+        // them with a typed error instead of a second semantic surface.
+        "call-cc" => |_, _, _, _| Err(EvalError::invalid_form(
+            "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+        )),
+        "dynamic-wind" => |_, _, _, _| Err(EvalError::invalid_form(
+            "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+        )),
         _ => return None,
     })
 }

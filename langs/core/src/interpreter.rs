@@ -1570,7 +1570,8 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         EvalError::SymbolNotFound(_, context)
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)
-        | EvalError::Custom(_, context) => context,
+        | EvalError::Custom(_, context)
+        | EvalError::ContinuationTransfer { span: context, .. } => context,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }

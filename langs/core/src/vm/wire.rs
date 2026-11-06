@@ -82,6 +82,8 @@ pub(crate) enum WireInstruction {
     TailCall(usize),
     #[serde(rename = "return")]
     Return,
+    #[serde(rename = "call-cc")]
+    CallCC(usize),
     #[serde(rename = "vector")]
     VectorN(usize),
     #[serde(rename = "map")]
@@ -332,6 +334,7 @@ pub(crate) fn instruction_to_wire(i: &Instruction) -> WireInstruction {
         Instruction::Call(n) => WireInstruction::Call(*n),
         Instruction::TailCall(n) => WireInstruction::TailCall(*n),
         Instruction::Return => WireInstruction::Return,
+        Instruction::CallCC(resume) => WireInstruction::CallCC(*resume),
         Instruction::VectorN(n) => WireInstruction::VectorN(*n),
         Instruction::MapN(n) => WireInstruction::MapN(*n),
         Instruction::QuasiConj(splice) => WireInstruction::QuasiConj(*splice),
@@ -384,6 +387,7 @@ pub(crate) fn wire_to_instruction(w: &WireInstruction) -> Result<Instruction, Ev
         WireInstruction::Call(n) => Instruction::Call(*n),
         WireInstruction::TailCall(n) => Instruction::TailCall(*n),
         WireInstruction::Return => Instruction::Return,
+        WireInstruction::CallCC(resume) => Instruction::CallCC(*resume),
         WireInstruction::VectorN(n) => Instruction::VectorN(*n),
         WireInstruction::MapN(n) => Instruction::MapN(*n),
         WireInstruction::QuasiConj(splice) => Instruction::QuasiConj(*splice),

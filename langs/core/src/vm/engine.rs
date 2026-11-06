@@ -1,6 +1,6 @@
 //! The VM: frames, binding cells, the instruction loop, entry points.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -43,6 +43,16 @@ pub fn call_value(
     let mut func = func;
     let mut args = args;
     loop {
+        if let Value::Continuation(cont) = &func {
+            // `(k v)` through a native/HOF callback is still a control
+            // transfer: the unwind runs abandoned cleanups and the owning
+            // loop resumes (WP-06).
+            if args.len() > 1 {
+                return Err(EvalError::wrong_arg_count(1, args.len()));
+            }
+            let delivered = args.front().cloned().unwrap_or(Value::Nil);
+            return Err(EvalError::continuation_transfer((**cont).clone(), delivered));
+        }
         if let Value::Macro(m) = &func {
             if let Some(result) = engine.intercept_macro(m, &args) {
                 return result;
@@ -67,6 +77,7 @@ pub fn call_value(
 // ─── VM core ────────────────────────────────────────────────────────────
 
 /// A protected operand-stack region and its lexical environment.
+#[derive(Debug, Clone)]
 pub(crate) struct HandlerFrame {
     table: Vec<(String, usize)>,
     stack_len: usize,
@@ -79,20 +90,35 @@ pub(crate) struct HandlerFrame {
     dyn_boundary: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum BindingFallback {
     Cell(Gc<RefCell<BindingCell>>),
     Global(String, Gc<Env>),
 }
 
 /// Runtime-only binding state; unbound reservations are never language values.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum BindingCell {
     Bound(Value),
     Unbound {
         name: String,
         fallback: Option<BindingFallback>,
     },
+}
+
+unsafe impl crate::gc::Trace for LocalSlot {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        match self {
+            LocalSlot::Inline(cell) => cell.trace(visit),
+            LocalSlot::Shared(cell) => cell.trace(visit),
+        }
+    }
+}
+
+unsafe impl crate::gc::Trace for HandlerFrame {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.env.trace(visit);
+    }
 }
 
 unsafe impl crate::gc::Trace for BindingCell {
@@ -133,7 +159,7 @@ impl BindingCell {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum LocalSlot {
     Inline(BindingCell),
     Shared(Gc<RefCell<BindingCell>>),
@@ -302,6 +328,20 @@ pub(crate) enum DynFrame {
     },
 }
 
+unsafe impl crate::gc::Trace for DynFrame {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        match self {
+            DynFrame::WithHandlers { clauses, .. } => {
+                for (_, handler, _) in clauses {
+                    handler.trace(visit);
+                }
+            }
+            DynFrame::RestartCase { env, .. } => env.trace(visit),
+            DynFrame::UnwindProtect { .. } => {}
+        }
+    }
+}
+
 impl DynFrame {
     fn owner_depth(&self) -> usize {
         match self {
@@ -312,6 +352,90 @@ impl DynFrame {
     }
 }
 
+/// A captured continuation (WP-06, ADR-023): a snapshot of the whole VM
+/// frame chain and dynamic extent at the `call-cc` capture point. Frames
+/// are cloned, so invoking is multi-shot; environments are shared handles,
+/// so `set!` effects persist across invocations; budget keeps charging on
+/// re-entry (fuel lives on the engine, never on a frame).
+///
+/// Owner binding: the snapshot records the run token of the dynamic chain
+/// that captured it. Only the chain-owning `run_loop` accepts a transfer;
+/// anything else — a later run, a finished session — rejects it.
+#[derive(Debug, Clone)]
+pub struct Continuation {
+    run_token: u64,
+    /// The engine identity that captured this continuation.
+    engine_id: usize,
+    /// Outer suspended frames, bottom-first. Guards are not carried: the
+    /// resuming loop re-arms depth for the whole chain (conservatively
+    /// held until the run's loop exits).
+    frames: Vec<CapturedFrame>,
+    /// The capturing frame's exact resumable state (pc = after the call of
+    /// the captured function).
+    current: CapturedFrame,
+    /// The dynamic chain at capture (handlers, restarts, cleanups, winds).
+    dyn_frames: Vec<DynFrame>,
+}
+
+/// Cloneable projection of a `CallFrame` without its depth guard.
+#[derive(Debug, Clone)]
+struct CapturedFrame {
+    module: Arc<ModuleArtifact>,
+    fn_index: usize,
+    locals: Vec<LocalSlot>,
+    env: Gc<Env>,
+    stack: Vec<Value>,
+    handlers: Vec<HandlerFrame>,
+    error_envs: Vec<Gc<Env>>,
+    source_id: Option<crate::span::SourceId>,
+    pc: usize,
+    call_pc: usize,
+}
+
+impl CapturedFrame {
+    fn of(frame: &CallFrame<'_>) -> Self {
+        CapturedFrame {
+            module: frame.module.clone(),
+            fn_index: frame.fn_index,
+            locals: frame.locals.clone(),
+            env: frame.env.clone(),
+            stack: frame.stack.clone(),
+            handlers: frame.handlers.clone(),
+            error_envs: frame.error_envs.clone(),
+            source_id: frame.source_id,
+            pc: frame.pc,
+            call_pc: frame.call_pc,
+        }
+    }
+}
+
+impl PartialEq for Continuation {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+impl Eq for Continuation {}
+
+unsafe impl crate::gc::Trace for Continuation {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        for frame in &self.frames {
+            frame.locals.trace(visit);
+            frame.env.trace(visit);
+            frame.stack.trace(visit);
+            frame.error_envs.trace(visit);
+            frame.handlers.trace(visit);
+        }
+        self.current.locals.trace(visit);
+        self.current.env.trace(visit);
+        self.current.stack.trace(visit);
+        self.current.error_envs.trace(visit);
+        self.current.handlers.trace(visit);
+        self.dyn_frames.trace(visit);
+    }
+}
+
+static RUN_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 #[derive(Default)]
 pub(crate) struct VmDynamicState {
     frames: RefCell<Vec<DynFrame>>,
@@ -320,6 +444,19 @@ pub(crate) struct VmDynamicState {
     // address; the entry is cleared when the dynamic frames drain, so no
     // condition is retained across runs.
     dispatched: RefCell<Option<usize>>,
+    /// Identity of the run that created this chain. Shared by every nested
+    /// loop of the same run; a continuation captured under this token can
+    /// only be resumed by the chain-owning loop (WP-06).
+    run_token: Cell<u64>,
+}
+
+impl VmDynamicState {
+    fn new_token() -> Self {
+        VmDynamicState {
+            run_token: Cell::new(RUN_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            ..Default::default()
+        }
+    }
 }
 
 impl VmDynamicState {
@@ -435,18 +572,19 @@ pub(crate) fn run_loop(
     // one thread must not see each other's frames. The chain is tagged
     // with the executor's identity at creation; a loop whose executor
     // differs runs on a fresh chain and restores the previous one on exit.
+    let engine_identity = engine as *const dyn EvalEngine as *const u8 as usize;
     let (dyn_frames, dyn_chain) = VM_DYN_FRAMES.with(|slot| {
-        let identity = engine as *const dyn EvalEngine as *const u8 as usize;
+        let identity = engine_identity;
         let existing = { slot.borrow().clone() };
         match existing {
             Some((tag, shared)) if tag == identity => (shared, DynChainClaim::Shared),
             Some(previous @ (_, _)) => {
-                let shared = Rc::new(VmDynamicState::default());
+                let shared = Rc::new(VmDynamicState::new_token());
                 *slot.borrow_mut() = Some((identity, Rc::clone(&shared)));
                 (shared, DynChainClaim::Borrowed(Some(previous)))
             }
             None => {
-                let shared = Rc::new(VmDynamicState::default());
+                let shared = Rc::new(VmDynamicState::new_token());
                 *slot.borrow_mut() = Some((identity, Rc::clone(&shared)));
                 (shared, DynChainClaim::Owner)
             }
@@ -465,7 +603,14 @@ pub(crate) fn run_loop(
         fn drop(&mut self) {
             VM_DYN_FRAMES.with(|slot| {
                 match std::mem::replace(&mut self.0, DynChainClaim::Shared) {
-                    DynChainClaim::Owner => *slot.borrow_mut() = None,
+                    // The chain outlives its creating loop when the executor
+                    // stays: run_source executes one top-level form per
+                    // run_loop, and a continuation captured in one form must
+                    // stay invocable in the next (same engine = same run).
+                    // The chain is empty here (all frames drained), so
+                    // leaving the slot in place retains nothing. A different
+                    // executor's next entry takes the Borrowed path below.
+                    DynChainClaim::Owner => {}
                     DynChainClaim::Shared => {}
                     DynChainClaim::Borrowed(previous) => *slot.borrow_mut() = previous,
                 }
@@ -485,6 +630,9 @@ pub(crate) fn run_loop(
         .map(|source| source.bind(&module.name, engine))
         .transpose()?;
     let mut calls: Vec<CallFrame> = Vec::new();
+    // Depth charge for the resumed frame after a continuation invoke; the
+    // restored chain frames each carry their own charge again.
+    let mut resume_depth: Vec<crate::observer::DepthGuard<'_>> = Vec::new();
     loop {
         let fault_pc = pc;
         let result = (|| -> Result<Option<Value>, EvalError> {
@@ -747,10 +895,49 @@ pub(crate) fn run_loop(
                             return Ok(None);
                         }
                     }
+                    if let Value::Continuation(cont) = &func {
+                        // Multi-shot invoke is a control transfer, not a
+                        // call: unwind to the owning loop and resume the
+                        // snapshot with the delivered value. Arity: zero or
+                        // one delivered value; more is a structured error.
+                        if args.len() > 1 {
+                            return Err(EvalError::wrong_arg_count(1, args.len()));
+                        }
+                        let delivered = args.front().cloned().unwrap_or(Value::Nil);
+                        return Err(EvalError::continuation_transfer(
+                            (**cont).clone(),
+                            delivered,
+                        ));
+                    }
                     if tail {
                         return call_value(func, args, engine).map(Some);
                     }
                     stack.push(call_value(func, args, engine)?);
+                }
+                Instruction::CallCC(resume_pc) => {
+                    // Capture the whole resumable state. The compiler emits
+                    // `[:call-cc target][:call 1]`; the resume point is the
+                    // instruction after the call, where the delivered value
+                    // becomes the value of the `call-cc` expression.
+                    let continuation = Continuation {
+                        run_token: dyn_frames.run_token.get(),
+                        engine_id: engine_identity,
+                        frames: calls.iter().map(CapturedFrame::of).collect(),
+                        current: CapturedFrame {
+                            module: module.clone(),
+                            fn_index,
+                            locals: locals.clone(),
+                            env: env.clone(),
+                            stack: stack.clone(),
+                            handlers: handlers.clone(),
+                            error_envs: error_envs.clone(),
+                            source_id,
+                            pc: resume_pc,
+                            call_pc: fault_pc,
+                        },
+                        dyn_frames: dyn_frames.frames.borrow().clone(),
+                    };
+                    stack.push(Value::Continuation(Gc::new(continuation)));
                 }
                 Instruction::Return => {
                     let frames = dyn_frames.frames.borrow();
@@ -1304,6 +1491,48 @@ pub(crate) fn run_loop(
                             // No boundaries left inside this activation:
                             // unwind to the caller and walk its frames.
                             let Some(frame) = calls.pop() else {
+                                // Nothing left to unwind. A continuation
+                                // transfer addressed to THIS run resumes
+                                // here (WP-06); anything else escapes — a
+                                // chain-owning loop translates a foreign
+                                // transfer into the typed rejection.
+                                if let EvalError::ContinuationTransfer {
+                                    continuation, value, ..
+                                } = &error
+                                {
+                                    // Token equality is the whole test: the
+                                    // token is minted once per dynamic chain,
+                                    // so a matching token means the same run
+                                    // is executing right now, whatever claim
+                                    // this particular form's loop holds.
+                                    let owned =
+                                        continuation.run_token == dyn_frames.run_token.get();
+                                    if owned {
+                                        // Multi-shot: the snapshot is cloned,
+                                        // never consumed. The current frame's
+                                        // depth charge is held until the run
+                                        // ends (resume_depth).
+                                        let (restored, current, guard) = resume_continuation(
+                                            continuation, value, engine, &dyn_frames,
+                                        )?;
+                                        resume_depth.push(guard);
+                                        calls = restored;
+                                        module = current.module.clone();
+                                        fn_index = current.fn_index;
+                                        locals = current.locals.clone();
+                                        env = current.env.clone();
+                                        stack = current.stack.clone();
+                                        handlers = current.handlers.clone();
+                                        error_envs = current.error_envs.clone();
+                                        source_id = current.source_id;
+                                        pc = current.pc;
+                                        caught = true;
+                                        break;
+                                    }
+                                    return Err(EvalError::custom(
+                                        "continuation invoked outside its owning run (that run has ended)",
+                                    ));
+                                }
                                 return Err(error);
                             };
                             module = frame.module;
@@ -1318,7 +1547,11 @@ pub(crate) fn run_loop(
                             error_pc = frame.call_pc;
                             break;
                         };
-                        if matches!(error, EvalError::RestartRequested { .. }) {
+                        if matches!(
+                            error,
+                            EvalError::RestartRequested { .. }
+                                | EvalError::ContinuationTransfer { .. }
+                        ) {
                             handlers.pop();
                             continue;
                         }
@@ -1349,6 +1582,52 @@ pub(crate) fn run_loop(
             }
         }
     }
+}
+
+/// Install a continuation snapshot for resumption: clone the captured
+/// frames (each re-armed with a fresh depth charge), restore the captured
+/// dynamic chain, and project the current frame with the delivered value
+/// pushed and the pc at the resume point. The snapshot itself is left
+/// intact for further invocations.
+fn resume_continuation<'a>(
+    continuation: &Continuation,
+    value: &Value,
+    engine: &'a dyn EvalEngine,
+    dyn_frames: &VmDynamicState,
+) -> Result<(Vec<CallFrame<'a>>, CapturedFrame, crate::observer::DepthGuard<'a>), EvalError> {
+    *dyn_frames.frames.borrow_mut() = continuation.dyn_frames.clone();
+    *dyn_frames.dispatched.borrow_mut() = None;
+    let mut restored: Vec<CallFrame<'a>> = Vec::with_capacity(continuation.frames.len());
+    for captured in continuation.frames.iter().rev() {
+        let guard = engine.observation().enter_depth().map_err(|()| {
+            EvalError::stack_depth_exhausted(
+                engine.observation().depth_reached(),
+                engine.observation().depth_ceiling(),
+            )
+        })?;
+        restored.push(CallFrame {
+            module: captured.module.clone(),
+            fn_index: captured.fn_index,
+            locals: captured.locals.clone(),
+            env: captured.env.clone(),
+            stack: captured.stack.clone(),
+            handlers: captured.handlers.clone(),
+            error_envs: captured.error_envs.clone(),
+            source_id: captured.source_id,
+            pc: captured.pc,
+            call_pc: captured.call_pc,
+            _depth: guard,
+        });
+    }
+    let mut current = continuation.current.clone();
+    current.stack.push(value.clone());
+    let guard = engine.observation().enter_depth().map_err(|()| {
+        EvalError::stack_depth_exhausted(
+            engine.observation().depth_reached(),
+            engine.observation().depth_ceiling(),
+        )
+    })?;
+    Ok((restored, current, guard))
 }
 
 pub(crate) fn pop_stack(stack: &mut Vec<Value>) -> Result<Value, EvalError> {
@@ -1602,7 +1881,8 @@ pub(crate) fn attach_instruction_span(
         | EvalError::LoadError(_, span)
         | EvalError::Condition { span, .. }
         | EvalError::RestartRequested { span, .. }
-        | EvalError::WithCleanupError { span, .. } => span,
+        | EvalError::WithCleanupError { span, .. }
+        | EvalError::ContinuationTransfer { span, .. } => span,
     };
     if context.span.is_some() {
         return error;

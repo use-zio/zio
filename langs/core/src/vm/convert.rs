@@ -546,6 +546,7 @@ pub(crate) fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> 
         "call" => Instruction::Call(int_arg(1)?),
         "tail-call" => Instruction::TailCall(int_arg(1)?),
         "return" => Instruction::Return,
+        "call-cc" => Instruction::CallCC(int_arg(1)?),
         "vector" => Instruction::VectorN(int_arg(1)?),
         "map" => Instruction::MapN(int_arg(1)?),
         "quasi-conj" => match (items.len(), arg(1)?) {
@@ -1031,6 +1032,7 @@ pub(crate) fn instruction_to_value(i: &Instruction) -> Value {
             Value::Integer(*n as i64),
         ),
         Instruction::Return => v(Value::Keyword("return".into())),
+        Instruction::CallCC(resume) => vv(Value::Keyword("call-cc".into()), Value::Integer(*resume as i64)),
         Instruction::VectorN(n) => vv(Value::Keyword("vector".into()), Value::Integer(*n as i64)),
         Instruction::MapN(n) => vv(Value::Keyword("map".into()), Value::Integer(*n as i64)),
         Instruction::QuasiConj(splice) => {

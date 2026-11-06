@@ -27,13 +27,21 @@ ADR-031 的首个堆已实施：环成型类型（环境、绑定单元、ZOS �
 
 验收：`gc::` 单元测试 9 项、`heap_lifecycle_contract` 9 项、全量 434/0、self-build --verify 固定点（见矩阵 WP-05 节）。未声明：分代/增量/移动收集、每上下文堆选择、finalizer、长会话 RSS 仪表。精确大整数现在可以在已落定的表示上启动设计（基线第 2 节的推迟事由已解除）。
 
+## 4. 控制：本地 call-cc 已落地（WP-06 切片 1，2026-11-06）
+
+ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 经编译器 lowering（`[:call-cc resume-pc]` + `[:call 1]`，回填 resume pc）在 run_loop 内快照整条帧链与动态链为堆值；`(k v)` 是控制转移错误（`EvalError::ContinuationTransfer`），沿错误路径只跑被弃 extent 的 cleanup，不触发 handler/legacy catch，由链持有 run_loop（run token 相等判定）恢复快照并推送交付值。快照按次克隆保证 multi-shot；env 为共享句柄；fuel 挂 engine 不回拨。跨 form 调用遵循逐 form 装载语义：被捕获 form 的剩余部分在调用方内完成，其值为调用方 form 的值——这是合同钉住的语义（continuation_contract 10 项）。book/language-reference 已承诺该语法；AST/元循环面类型化拒绝（ADR-021 权威唯一）。
+
+实施中发现并修复：无上限运行不累计 fuel（`ceiling == 0` 早退，越界运行报告 0 步）——现始终累计。VM_DYN_FRAMES 链槽位在 Owner 退出后保留（同 engine 的逐 form loop 共享同链同 token，栈帧已排干无滞留）；跨 engine 进入仍走 Borrowed 隔离。
+
+未声明（后续切片）：`dynamic-wind` 钩子（形式已保留、AST 面类型化拒绝）；MCP 远程暂停/恢复（需运行标识/版本/有效期协议设计）；跨 native Rust 帧捕获的调用语义（跨越被弃 native 帧的 invoke 丢弃其部分产物——已记录规则）；续体序列化（镜像格式拒绝）。
+
 ## 4. 堆、控制与 ZOS package
 
 | 议题 | 已有起点 | 实际缺口 |
 | --- | --- | --- |
 | 堆与 GC | **已实施（WP-05，见第 3 节）**：Gc 单元注册表 + 非移动标记清扫环回收；roots 涵盖栈、环境、模块、宏、native callback（显式外部根）、镜像 | 每上下文堆选择、移动收集器、分代策略未做（ADR-031 明确非目标）；continuation 暂停状态的 roots 接 WP-06 |
 | 线程与 async | `Value` 为 `!Send`；`builtins/concurrency.rs` 明确 `future-call` 在调用线程同步求值，channel 是缓冲／宿主驱动机制 | 真正调度、异步等待、取消传播、跨 VM 传值和线程隔离没有完整合同与实现；GC 不自动赋予 Send/Sync，不以同步 future 名称冒充并发 |
-| 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同、历史编译制品验收 | 完整 `call/cc`（ADR-023）、活动状态暂停／远程 resume、取消／预算条件与资源重新进入规则尚待实现；静态 image 不是活动调用栈 |
+| 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同；**本地 `call-cc` 已实施（WP-06 切片 1，见第 4 节）**，multi-shot 与跨 form 语义由 continuation_contract 钉住 | `dynamic-wind` 钩子、活动状态暂停／远程 resume、跨 owner 调用的完整合同待后续切片；静态 image 不是活动调用栈 |
 | ZOS／MOP | `zos/{class,gf,object,apply}.rs` 及 Zio 库已有对象与泛型分派子集 | 完整 MOP、类／方法重定义与缓存失效需要明确合同和行为验收，不以目录存在宣称完备 |
 | ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现 | ADR-024 的语言 package 语义尚未完成；符号身份、导入／导出冲突、reader/编译期绑定与迁移需要贯通；ZOS package 不等于依赖包管理 |
 

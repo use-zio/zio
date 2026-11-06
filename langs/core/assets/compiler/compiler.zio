@@ -329,6 +329,24 @@
          closed (zc-emit body-state [:end-with-handlers])]
     (zc-dyn-close closed)))
 
+;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
+;; with it; the delivered value of a later (k v) becomes the value of this
+;; call-cc expression. The compiler emits callee-first, so f's closure is
+;; materialized before the capture: evaluating `(fn ...)` is pure, and the
+;; capture must sit immediately before the call so the continuation is
+;; exactly the rest of the program after `(call-cc f)`. The resume pc is
+;; backfilled to the instruction after [:call 1]; f is deliberately called
+;; non-tail because the capturing frame stays live below it. No dynamic
+;; frame is opened: capture and invoke ride the caller's chain.
+(defn zc-call-cc [s args tail]
+  (zc-check s (= (count args) 1) "call-cc requires one function argument")
+  (let* [fn-state (zc-expr s (get args 0) false)
+         index (count (get fn-state :code))
+         opened (zc-emit fn-state [:call-cc 0])
+         called (zc-emit opened [:call 1])
+         resume (count (get called :code))]
+    (zc-patch called index [:call-cc resume])))
+
 (defn zc-unwind-protect [s args tail]
   (zc-check s (> (count args) 0) "unwind-protect requires a body")
   (let* [prepared (zc-reserve-forms s args)
@@ -342,6 +360,24 @@
          body-state (zc-expr opened (get args 0) tail)
          closed (zc-emit body-state [:end-unwind-protect])]
     (zc-dyn-close closed)))
+
+;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
+;; with it; the delivered value of a later (k v) becomes the value of this
+;; call-cc expression. The compiler emits callee-first, so f's closure is
+;; materialized before the capture: evaluating `(fn ...)` is pure, and the
+;; capture must sit immediately before the call so the continuation is
+;; exactly the rest of the program after `(call-cc f)`. The resume pc is
+;; backfilled to the instruction after [:call 1]; f is deliberately called
+;; non-tail because the capturing frame stays live below it. No dynamic
+;; frame is opened: capture and invoke ride the caller's chain.
+(defn zc-call-cc [s args tail]
+  (zc-check s (= (count args) 1) "call-cc requires one function argument")
+  (let* [fn-state (zc-expr s (get args 0) false)
+         index (count (get fn-state :code))
+         opened (zc-emit fn-state [:call-cc 0])
+         called (zc-emit opened [:call 1])
+         resume (count (get called :code))]
+    (zc-patch called index [:call-cc resume])))
 
 (defn zc-restart-case [s args tail]
   (zc-check s (> (count args) 0) "restart-case requires a body")
@@ -530,6 +566,7 @@
               ((= op 'invoke-restart) (zc-invoke-restart located args))
               ((= op 'find-restart) (zc-find-restart located args))
               ((= op 'condition?) (zc-condition-q located args))
+              ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'signal-condition!) (zc-signal located args))
               ((= op 'error!) (zc-signal located args))
               ((= op 'module) (zc-module located args))

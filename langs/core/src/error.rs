@@ -184,6 +184,17 @@ pub enum EvalError {
         args: Box<Vector<Value>>,
         span: SpanContext,
     },
+    /// Internal control transfer (WP-06, ADR-023): `(k v)` invoked a
+    /// continuation. The unwinding walks past handlers and legacy catch
+    /// tables, runs the abandoned extents' cleanups, and the chain-owning
+    /// `run_loop` resumes the snapshot. Escaping that loop (a finished
+    /// run) is translated to a typed error at the owner boundary. Never
+    /// surfaces as a session error when the owner is alive.
+    ContinuationTransfer {
+        continuation: Box<crate::vm::engine::Continuation>,
+        value: Box<Value>,
+        span: SpanContext,
+    },
     /// A cleanup form failed while unwinding for an existing exit cause
     /// (condition contract §5). Both are reported, original first.
     WithCleanupError {
@@ -309,6 +320,9 @@ impl std::fmt::Display for EvalError {
                 name, span: ctx, ..
             } => {
                 write!(f, "restart: {name}{}", ctx.location())
+            }
+            EvalError::ContinuationTransfer { span: ctx, .. } => {
+                write!(f, "continuation transfer{}", ctx.location())
             }
             EvalError::WithCleanupError { cause, cleanup, .. } => {
                 write!(f, "{cause}; during cleanup: {cleanup}")
@@ -479,6 +493,18 @@ impl EvalError {
         }
     }
 
+    /// Internal control transfer for a continuation invoke (WP-06).
+    pub(crate) fn continuation_transfer(
+        continuation: crate::vm::engine::Continuation,
+        value: Value,
+    ) -> Self {
+        EvalError::ContinuationTransfer {
+            continuation: Box::new(continuation),
+            value: Box::new(value),
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// Internal control transfer for a restart invocation (contract §4).
     pub fn restart_requested(name: impl Into<String>, args: Vector<Value>) -> Self {
         EvalError::RestartRequested {
@@ -513,7 +539,8 @@ impl EvalError {
             | TimedOut { span, .. }
             | Condition { span, .. }
             | RestartRequested { span, .. }
-            | WithCleanupError { span, .. } => span,
+            | WithCleanupError { span, .. }
+            | ContinuationTransfer { span, .. } => span,
         }
     }
 
@@ -592,6 +619,15 @@ impl EvalError {
                 args,
                 span: ctx,
             },
+            Self::ContinuationTransfer {
+                continuation,
+                value,
+                ..
+            } => Self::ContinuationTransfer {
+                continuation,
+                value,
+                span: ctx,
+            },
             Self::WithCleanupError { cause, cleanup, .. } => Self::WithCleanupError {
                 cause,
                 cleanup,
@@ -641,7 +677,8 @@ impl EvalError {
             | Self::LoadError(_, span)
             | Self::Condition { span, .. }
             | Self::RestartRequested { span, .. }
-            | Self::WithCleanupError { span, .. } => span,
+            | Self::WithCleanupError { span, .. }
+            | Self::ContinuationTransfer { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

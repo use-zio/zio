@@ -570,6 +570,12 @@ pub fn apply(
             let result = nf.call(args, engine)?;
             Ok(TailResult::Value(result))
         }
+        // Continuations only resume on the instruction VM (WP-06): the AST
+        // evaluator has no frame chain to reinstate, so it rejects with a
+        // typed error instead of faking a second semantic surface.
+        Value::Continuation(_) => Err(EvalError::invalid_form(
+            "continuation invoked outside the instruction VM that captured it (ADR-021)",
+        )),
         // ZOS heap objects delegate callability to the ZOS layer's apply
         // protocol — the eval loop stays ignorant of GF dispatch semantics.
         Value::Object(ref o) => {
