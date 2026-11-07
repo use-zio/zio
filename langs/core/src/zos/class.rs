@@ -40,7 +40,9 @@ impl ClassRegistry {
         match val {
             Value::Nil => self.find_by_name("Nil").unwrap_or_else(|| top.clone()),
             Value::Boolean(_) => self.find_by_name("Boolean").unwrap_or_else(|| top.clone()),
-            Value::Integer(_) => self.find_by_name("Integer").unwrap_or_else(|| top.clone()),
+            Value::Integer(_) | Value::BigInt(_) => {
+                self.find_by_name("Integer").unwrap_or_else(|| top.clone())
+            }
             Value::Float(_) => self.find_by_name("Float").unwrap_or_else(|| top.clone()),
             Value::String(_) => self.find_by_name("String").unwrap_or_else(|| top.clone()),
             Value::Symbol(_) => self.find_by_name("Symbol").unwrap_or_else(|| top.clone()),

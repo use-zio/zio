@@ -743,6 +743,9 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(int_arg(1)? != 0),
         "integer" => Constant::Integer(int_arg(1)?),
+        "bigint" => Constant::BigInt(str_arg(1)?.parse().map_err(|e| {
+            EvalError::custom(format!("malformed bigint constant: {e}"))
+        })?),
         "float" => Constant::FloatBits(int_arg(1)? as u64),
         "string" => Constant::String(str_arg(1)?),
         "symbol" => Constant::Symbol(str_arg(1)?),
@@ -849,6 +852,9 @@ pub(crate) fn value_to_constant_map(map: &im::HashMap<Value, Value>) -> Result<C
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(bool_val("value")?),
         "integer" => Constant::Integer(int_val("value")?),
+        "bigint" => Constant::BigInt(str_val("value")?.parse().map_err(|e| {
+            EvalError::custom(format!("malformed bigint constant: {e}"))
+        })?),
         "float" => Constant::FloatBits(int_val("value")? as u64),
         "string" => Constant::String(str_val("value")?),
         "symbol" => Constant::Symbol(str_val("value")?),
@@ -873,6 +879,7 @@ pub(crate) fn constant_to_value(_all: &Vector<Constant>, c: &Constant) -> Result
         Constant::Nil => Value::Nil,
         Constant::Boolean(b) => Value::Boolean(*b),
         Constant::Integer(i) => Value::Integer(*i),
+        Constant::BigInt(b) => Value::BigInt(std::sync::Arc::new(b.clone())),
         Constant::FloatBits(b) => Value::Float(f64::from_bits(*b)),
         Constant::String(s) => Value::String(s.clone()),
         Constant::Symbol(s) => Value::Symbol(s.clone()),
@@ -1118,6 +1125,10 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
         Constant::Integer(i) => {
             map.insert(kind_kw("kind"), kind_kw("integer"));
             map.insert(kind_kw("value"), Value::Integer(*i));
+        }
+        Constant::BigInt(b) => {
+            map.insert(kind_kw("kind"), kind_kw("bigint"));
+            map.insert(kind_kw("value"), Value::String(b.to_string()));
         }
         Constant::FloatBits(b) => {
             map.insert(kind_kw("kind"), kind_kw("float"));

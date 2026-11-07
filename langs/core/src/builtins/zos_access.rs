@@ -109,7 +109,7 @@ pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
     let class_name = match &args[0] {
         Value::Object(o) => o.header().class.name.clone(),
         Value::Nil => "Nil".into(),
-        Value::Integer(_) => "Integer".into(),
+        Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
         Value::Float(_) => "Float".into(),
         Value::Boolean(_) => "Boolean".into(),
         Value::String(_) => "String".into(),

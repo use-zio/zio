@@ -71,21 +71,28 @@ fn i64_endpoints_read_back_exactly() {
 }
 
 #[test]
-fn integer_syntax_beyond_i64_is_refused_not_approximated() {
-    // Each case previously became an approximate f64; now the reader
-    // refuses at the token, with its span.
-    for (literal, line) in [
-        ("9223372036854775808", 1),  // i64::MAX + 1
-        ("-9223372036854775809", 1), // i64::MIN - 1
-        ("99999999999999999999", 1),
+fn integer_syntax_beyond_i64_is_exact_not_approximated() {
+    // ADR-028 细则 (2026-11-07) flips this contract's transition policy:
+    // the reader used to refuse (WP-01) so the literal could never become
+    // an approximate f64; the adopted rule is the exact value itself.
+    // Still never an approximation — now with every digit kept.
+    for (literal, expected) in [
+        ("9223372036854775808", "9223372036854775808"),   // i64::MAX + 1
+        ("-9223372036854775809", "-9223372036854775809"), // i64::MIN - 1
+        ("99999999999999999999", "99999999999999999999"),
     ] {
-        refused_on_line(literal, "out of 64-bit range", line);
+        contract(&format!("(bigint? {literal})"), Value::Boolean(true));
+        let printed = run(literal).unwrap_or_else(|error| panic!("{literal}\n{error:?}"));
+        assert_eq!(
+            printed.to_string(),
+            expected,
+            "{literal} must keep every digit exactly"
+        );
     }
-    // The refusal points into the form the literal was written in.
-    refused_on_line(
-        "(defn later []\n  (+ 1 9223372036854775808))",
-        "out of 64-bit range",
-        2,
+    // The exact value flows through a compiled form unchanged.
+    contract(
+        "(defn later []\n  (+ 1 9223372036854775808))\n(later)",
+        Value::BigInt(Arc::new("9223372036854775809".parse().unwrap())),
     );
 }
 

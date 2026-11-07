@@ -540,3 +540,25 @@ serialized — the image format refuses it), no hook runs on pause or resume,
 no claim about non-reentrant native calls beyond deferral, fuel is not
 refunded by a pause. With this slice WP-06 is complete: local call-cc
 (slice 1), dynamic-wind (slice 2), and session pause/resume (slice 3).
+
+## Exact big-integer acceptance (ADR-028 细则: arbitrary precision enters the value representation) — 2026-11-07
+
+The gate ADR-031 named — "exact big integers enter the value representation
+after the heap migration settles" — is open, and this round delivers the
+细则 amendment ADR-028 asked for. A literal with integer syntax beyond the
+machine range now produces the exact value the program wrote (the WP-01
+rejection was the transition policy); two readers agree. Arithmetic is
+contagious (any bigint operand → bigint result), two machine integers keep
+their checked contract with no silent widening, division/remainder truncate
+toward zero like the machine contract, ordering and `=`/`eqv?`/`equal?`
+compare exact integers numerically across widths, and the exact/inexact
+boundary is a typed refusal in both arithmetic and ordering. The JSON
+profile stays symmetric with `json-parse` (exact within i64, typed refusal
+beyond), and wire/image carry decimal text so round trips keep every digit.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test bigint_contract` | 9 passed: literal precision (2^100, negatives) with in-range staying machine; exact contagious arithmetic + pure-i64 overflow still typed + bigint×float refused; truncated division/remainder + division by zero; cross-width exact comparison/equality; eqv?/equal? numeric on exact integers; wire roundtrip; image roundtrip as a root; JSON profile symmetry; the AST surface reads the same exact literal via `interpreter::eval_source` | `num-bigint` 0.4 + `num-traits` added as dependencies; no new literal syntax, no rationals, no machine-int auto-promotion (ADR-028 unadopted list unchanged) |
+| Full-chain smoke via the CLI | `(def big 99999999999999999999999999)` … arithmetic/mod/comparison all exact through the compiled VM path | Same values through read → compile → constant table → wire → VM |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 572 executed tests, 0 failed (563 from the slice-3 baseline + 9 bigint contract) | The WP-01 transition contract flipped per the 细则: `integer_syntax_beyond_i64_is_refused_not_approximated` → `..._is_exact_not_approximated`, asserting the exact digits it used to refuse |
+| Pre-existing defect found and recorded, not fixed | `(require '[zio.interpreter :as zi])` — the quoted-vector sugar never worked (`do_require` receives the quote list); two AST-rejection contracts passed on "any error counts". Both contracts (and the bigint one) now reach the interpreter via `interpreter::eval_source` directly | The require sugar is WP-07 (module/package surface) territory; recorded in the baseline |

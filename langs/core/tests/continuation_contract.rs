@@ -264,19 +264,18 @@ fn continuation_arity_is_enforced() {
 }
 
 /// The AST evaluator is stage-0 mechanism only (ADR-021): call-cc there is
-/// a typed rejection, not a silent second semantic surface.
+/// a typed rejection, not a silent second semantic surface. Reached the
+/// way vm_condition_contract reaches the interpreter: its own eval_source.
 #[test]
 fn ast_surface_rejects_callcc_with_a_typed_error() {
-    let s = session();
-    // The interpreter's own AST path (meta evaluation) rejects call-cc
-    // explicitly; the production path is the VM.
-    let r = s.eval(
-        "ast",
-        r#"(require '[zio.interpreter :as zi])
-           (zi/eval '(call-cc (fn [c] c)))"#,
-    );
+    let ctx = zio_core::bootstrap::language_context(
+        zio_core::bootstrap::ModuleRoots::empty(),
+    )
+    .expect("bootstrap");
+    let r = zio_core::interpreter::eval_source(&ctx, "ast.zio", "(call-cc (fn [c] c))");
     assert!(
-        r.error.is_some(),
-        "the meta-circular/AST surface must reject call-cc instead of faking it"
+        r.is_err(),
+        "the meta-circular/AST surface must reject call-cc instead of faking it: {:?}",
+        r.ok()
     );
 }

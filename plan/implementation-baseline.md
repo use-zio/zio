@@ -11,13 +11,15 @@
 - **编译环境隔离已落地（WP-02，2026-11-05）**：环境分三层——共享 base（natives、syntax、stdlib、compiler/* 与 interpreter/* 机制原语）之下，用户根 `ctx.env` 与私有 `ctx.compiler_env` 为兄弟。前端束安装进 compiler_env，其闭包词法链 `compiler_env → base` 先于用户绑定解析机制名；用户宏经 `interpreter/env :lookup 0`（engine 根 env）进入编译器。`COMPILER_RESERVED` 保留名表与 `:refer` 拒绝已删除：用户 `:refer`/`def` 遮蔽 `get`/`map` 等名字全面放行，用户调用走用户绑定，后续编译不受影响（`vm_loader_contract` 四项隔离合同 + self-build --verify 固定点）。模块装载的子 context 继承装载方 compiler_env（`with_shared_modules_and_compiler`）；`register` 的幂等守卫改为查询 base，否则 meta 求值中的 require 会因新 State 的 fresh loader scope 退回 VM 分支。
 - **逐 form 编译成本已测量（WP-04，2026-11-05，release/arm64）**：单个小 form 的相位分解为 zi-read ≈ 0.45ms、`zio--compile` ≈ 1.5ms、execute ≈ 7µs——成本在**编译器自身的 VM 执行**与 reader，前端解释/编译只差 ~0.2ms。据此**否证**了"预编译前端工件 + 惰性升级"方向：实测 40-form 单元解释路径 94ms、升级路径 145ms（install 68ms 无从收回），已撤销该实现。已落地的实测改进：artifact 的 span 解码改走 Rust reader（self-hosting 合同钉住两种 reader 的 span 相等），bundle install 从 1.64s 降到 31ms，且每 form execute 的 bind 不再经 Zio reader 二次读源。**下一批杠杆**（均需各自测量）：reader 的 `interpreter/chars` 逐字符记录模型、`zio--compile` 每 form 的固定开销、compile/execute spend 分账（仍未做）。
 
-## 2. 数值：字面量拒绝已落地，精确数值塔仍是目标
+## 2. 数值：任意精度整数已落地，数值塔其余部分待提案
 
 当前值表示的基础是 `i64` 整数与 `f64` 浮点。`builtins/numeric.rs` 中整数加、减、乘、取负与除法使用 checked 操作；整数除法仍按现有合同截断。历史记录还包括整数／浮点比较和 `eq?`／`eqv?`／`equal?` 分层修复，不在本轮重新声称通过。
 
 WP-01（2026-11-05）已实施 ADR-028 的分阶段取舍：Rust reader 与 Zio interpreter reader 对**整数语法**超 i64 的字面量显式拒绝（`IntegerOutOfRange`，带 span），不再回退近似浮点；`inf`／`nan` 等无数字 token 不再被 f64 解析器吞成浮点字面量，保持符号。`json-parse` 保持既有边界：i64 精确保留、u64 范围显式拒绝、更宽的数按 JSON 交换惯例落 f64（已在代码注释与合同中声明）。链路验证在 `langs/core/tests/numeric_boundary_contract.rs`：读→编译→wire→VM→image 对 i64 端点、`2^53±1`、checked 溢出、除零、`i64::MIN / -1`、混合比较两种顺序保值或拒绝；wire 浮点常量的 Value 标记编码已修复为 `:value`（原 `:bits` 使 `deserialize_module`→`execute_module` 对任何含浮点常量的模块失败，属 WP-01 范围内发现并修复的预存在往返缺陷）。
 
-大整数及精确数值能力属于语言目标；完整数值塔的类型集合、字面量和混合运算规则须以 ADR 中被采纳的合同为准，不因本次写计划自动采纳新语法或有理数 API。精确大整数的实现推迟到 ADR-022 句柄堆迁移之后，避免在将被替换的值表示上迁移两遍。
+大整数及精确数值能力属于语言目标；完整数值塔的类型集合、字面量和混合运算规则须以 ADR 中被采纳的合同为准，不因本次写计划自动采纳新语法或有理数 API。
+
+**任意精度整数（2026-11-07，ADR-028 细则修订）**：WP-05 堆迁移落定后按期进入值表示——`Value::BigInt`（不可变精确整数，`num-bigint`，共享句柄不参与环回收）；超 i64 整数语法的字面量从过渡期「显式拒绝」改为精确值（双 reader 一致）；任一操作数为 bigint 时结果传染为 bigint，双机器整数保持 checked 语义不静默加宽；除法/取余向零截断；跨宽度比较与 `=`/`eqv?`/`equal?` 数值精确；bigint×浮点算术与排序类型化拒绝；JSON profile 与既有边界对称（i64 内精确、超界拒绝）；wire/镜像以十进制字符串编码，往返保真。全链验证在 `langs/core/tests/bigint_contract.rs`（9 项）。顺带发现并修复：三个合同经 `(require '[zio.interpreter :as zi])`（引号向量糖衣）到达 AST 面——该糖衣本就不工作（`do_require` 收到 quote 列表），测试靠「任何错误都算拒绝」通过；已改为经 `interpreter::eval_source` 直入。**require 引号向量糖衣是 WP-07 范畴的预存在缺陷，已记录未修。**
 
 ## 3. 堆：首个 collector 已落地（WP-05，2026-11-06）
 

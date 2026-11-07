@@ -7,11 +7,23 @@ use im::Vector;
 use crate::gc::Gc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
+    use num_traits::ToPrimitive;
     use serde_json::Value as Json;
     Ok(match value {
         Value::Nil => Json::Null,
         Value::Boolean(v) => Json::Bool(*v),
         Value::Integer(v) => Json::Number((*v).into()),
+        // Symmetric with json-parse's documented boundary: exact within
+        // i64, typed refusal beyond — never an approximate float
+        // (ADR-028 细则).
+        Value::BigInt(v) => match v.to_i64() {
+            Some(narrow) => Json::Number(narrow.into()),
+            None => {
+                return Err(EvalError::custom(
+                    "json-serialize: bigint beyond the 64-bit JSON profile; exchange it as a string",
+                ))
+            }
+        },
         Value::Float(v) => Json::Number(
             serde_json::Number::from_f64(*v)
                 .ok_or_else(|| EvalError::custom("JSON requires finite numbers"))?,

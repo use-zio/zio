@@ -2,6 +2,8 @@
 
 
 use im::Vector;
+use num_traits::Zero;
+use num_traits::ToPrimitive;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -12,10 +14,12 @@ use crate::gc::Gc;
 /// A numeric argument, kept in whichever type it was written as. The
 /// fold below holds one of these, so an all-integer call never allocates a
 /// float and a mixed call widens once instead of per operand.
-#[derive(Clone, Copy)]
 enum Num {
     Int(i64),
     Float(f64),
+    /// An exact integer beyond the machine range (ADR-028 细则). Not
+    /// `Copy`: the digits live in their shared handle.
+    Big(num_bigint::BigInt),
 }
 
 impl Num {
@@ -23,6 +27,7 @@ impl Num {
         match v {
             Value::Integer(i) => Ok(Num::Int(*i)),
             Value::Float(f) => Ok(Num::Float(*f)),
+            Value::BigInt(b) => Ok(Num::Big((**b).clone())),
             other => Err(EvalError::type_error("number", other.value_type())),
         }
     }
@@ -44,6 +49,7 @@ where
     Ok(match acc {
         Num::Int(i) => Value::Integer(i),
         Num::Float(f) => Value::Float(f),
+        Num::Big(b) => Value::BigInt(std::sync::Arc::new(b)),
     })
 }
 
@@ -52,14 +58,18 @@ impl Num {
         match self {
             Num::Int(i) => i as f64,
             Num::Float(f) => f,
+            // Unreachable through the guarded paths; a bigint that
+            // slipped through widens best-effort rather than panicking.
+            Num::Big(b) => b.to_f64().unwrap_or(f64::INFINITY),
         }
     }
 }
 
-/// Integer overflow is a hard error, not silent wraparound: `+`/`-`/`*`
-/// (and `/` on `i64::MIN / -1`) report it. Exact bignum promotion is the
-/// numeric-tower follow-up; until then the error keeps programs from
-/// silently computing wrong answers.
+/// Integer overflow between two machine integers is a hard error, not
+/// silent wraparound or silent widening (ADR-028 细则): a bigint enters
+/// only through an out-of-range literal or a bigint operand — the checked
+/// error keeps pure-i64 programs' behavior unchanged. Exactness rules:
+/// bigint × float mixes are type errors; bigint results stay bigint.
 fn int_overflow(op: &str, a: i64, b: i64) -> EvalError {
     EvalError::custom(format!(
         "integer overflow: ({op} {a} {b}) is outside the 64-bit integer range"
@@ -72,6 +82,16 @@ pub fn add(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
             .checked_add(y)
             .map(Num::Int)
             .ok_or_else(|| int_overflow("+", x, y)),
+        (Num::Big(x), Num::Big(y)) => Ok(Num::Big(x + y)),
+        (Num::Big(x), Num::Int(y)) => Ok(Num::Big(x + y)),
+        (Num::Int(x), Num::Big(y)) => Ok(Num::Big(x + y)),
+        // Exact/inexact boundary: never crossed silently (ADR-028 细则).
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
+            Err(EvalError::type_error(
+                "exact integer; bigint arithmetic does not mix with floats",
+                "float",
+            ))
+        }
         (x, y) => Ok(Num::Float(x.as_f64() + y.as_f64())),
     })
 }
@@ -82,6 +102,15 @@ pub fn mul(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
             .checked_mul(y)
             .map(Num::Int)
             .ok_or_else(|| int_overflow("*", x, y)),
+        (Num::Big(x), Num::Big(y)) => Ok(Num::Big(x * y)),
+        (Num::Big(x), Num::Int(y)) => Ok(Num::Big(x * y)),
+        (Num::Int(x), Num::Big(y)) => Ok(Num::Big(x * y)),
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
+            Err(EvalError::type_error(
+                "exact integer; bigint arithmetic does not mix with floats",
+                "float",
+            ))
+        }
         (x, y) => Ok(Num::Float(x.as_f64() * y.as_f64())),
     })
 }
@@ -96,6 +125,7 @@ pub fn sub(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
                 ))
             }),
             Num::Float(f) => Ok(Value::Float(-f)),
+            Num::Big(b) => Ok(Value::BigInt(std::sync::Arc::new(-b))),
         };
     }
     fold(&args, |a, b| match (a, b) {
@@ -103,6 +133,15 @@ pub fn sub(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
             .checked_sub(y)
             .map(Num::Int)
             .ok_or_else(|| int_overflow("-", x, y)),
+        (Num::Big(x), Num::Big(y)) => Ok(Num::Big(x - y)),
+        (Num::Big(x), Num::Int(y)) => Ok(Num::Big(x - y)),
+        (Num::Int(x), Num::Big(y)) => Ok(Num::Big(x - y)),
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
+            Err(EvalError::type_error(
+                "exact integer; bigint arithmetic does not mix with floats",
+                "float",
+            ))
+        }
         (x, y) => Ok(Num::Float(x.as_f64() - y.as_f64())),
     })
 }
@@ -113,7 +152,18 @@ pub fn div(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
         if let Num::Int(0) = operand {
             return Err(EvalError::division_by_zero());
         }
-        // Unary division always widens: (/ 1) is 1.0.
+        // Unary division always widens: (/ 1) is 1.0. A bigint
+        // reciprocal is a float by the same contract — refused when the
+        // conversion is not finite, so no silent infinity (ADR-028 细则).
+        if let Num::Big(b) = &operand {
+            let f = b.to_f64().unwrap_or(f64::INFINITY);
+            if !f.is_finite() || f == 0.0 {
+                return Err(EvalError::custom(
+                    "(/ bigint) exceeds float range; use an exact division instead",
+                ));
+            }
+            return Ok(Value::Float(1.0 / f));
+        }
         return Ok(Value::Float(1.0 / operand.as_f64()));
     }
     fold(&args, |a, b| match (a, b) {
@@ -124,6 +174,33 @@ pub fn div(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
             .checked_div(y)
             .map(Num::Int)
             .ok_or_else(|| int_overflow("/", x, y)),
+        (Num::Big(_), Num::Int(0)) => Err(EvalError::division_by_zero()),
+        // Bigint division truncates toward zero, matching the machine
+        // integer contract (num-bigint's `/` is truncated division).
+        (Num::Big(x), Num::Big(y)) => {
+            if y.is_zero() {
+                return Err(EvalError::division_by_zero());
+            }
+            Ok(Num::Big(x / y))
+        }
+        (Num::Big(x), Num::Int(y)) => {
+            if y == 0 {
+                return Err(EvalError::division_by_zero());
+            }
+            Ok(Num::Big(x / y))
+        }
+        (Num::Int(x), Num::Big(y)) => {
+            if y.is_zero() {
+                return Err(EvalError::division_by_zero());
+            }
+            Ok(Num::Big(x / y))
+        }
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
+            Err(EvalError::type_error(
+                "exact integer; bigint arithmetic does not mix with floats",
+                "float",
+            ))
+        }
         (Num::Float(_), Num::Float(0.0)) => Err(EvalError::division_by_zero()),
         (x, y) => {
             let rhs = y.as_f64();
@@ -144,6 +221,7 @@ pub fn sqrt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eval
     let input = match &args[0] {
         Value::Integer(i) => *i as f64,
         Value::Float(f) => *f,
+        Value::BigInt(b) => b.to_f64().unwrap_or(f64::INFINITY),
         other => return Err(EvalError::type_error("number", other.value_type())),
     };
     if !input.is_finite() {
@@ -160,20 +238,41 @@ pub fn mod_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    let a = match &args[0] {
-        Value::Integer(i) => *i,
-        other => return Err(EvalError::type_error("integer", other.value_type())),
-    };
-    let b = match &args[1] {
-        Value::Integer(i) => *i,
-        other => return Err(EvalError::type_error("integer", other.value_type())),
-    };
-    if b == 0 {
-        return Err(EvalError::custom("division by zero in mod"));
+    let a = Num::of(&args[0])?;
+    let b = Num::of(&args[1])?;
+    // Truncated remainders, matching the machine contract; a bigint
+    // operand keeps the result exact (ADR-028 细则). wrapping_rem turns
+    // the one case `%` would panic on (i64::MIN % -1) into its true
+    // value, 0.
+    match (a, b) {
+        (Num::Int(a), Num::Int(b)) => {
+            if b == 0 {
+                return Err(EvalError::custom("division by zero in mod"));
+            }
+            Ok(Value::Integer(a.wrapping_rem(b)))
+        }
+        (Num::Int(a), Num::Big(b)) => {
+            if b.is_zero() {
+                return Err(EvalError::custom("division by zero in mod"));
+            }
+            Ok(Value::BigInt(std::sync::Arc::new(
+                num_bigint::BigInt::from(a) % b,
+            )))
+        }
+        (Num::Big(a), Num::Int(b)) => {
+            if b == 0 {
+                return Err(EvalError::custom("division by zero in mod"));
+            }
+            Ok(Value::BigInt(std::sync::Arc::new(a % b)))
+        }
+        (Num::Big(a), Num::Big(b)) => {
+            if b.is_zero() {
+                return Err(EvalError::custom("division by zero in mod"));
+            }
+            Ok(Value::BigInt(std::sync::Arc::new(a % b)))
+        }
+        _ => Err(EvalError::type_error("integer", "float")),
     }
-    // wrapping_rem is exact for every case `%` accepts and turns the one
-    // case `%` would panic on (i64::MIN % -1) into its true value, 0.
-    Ok(Value::Integer(a.wrapping_rem(b)))
 }
 
 // ── Comparison ─────────────────────────────────────────────────────
@@ -184,7 +283,20 @@ pub fn eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalEr
     }
     let first = &args[0];
     for other in args.iter().skip(1) {
-        if first != other {
+        // Two exact integers compare numerically across widths (ADR-028
+        // 细则): the machine range is a representation detail, not a
+        // value distinction. Everything else keeps the structural
+        // equality the contract pins.
+        let numeric = match (first, other) {
+            (Value::Integer(_) | Value::BigInt(_), Value::Integer(_) | Value::BigInt(_)) => true,
+            _ => false,
+        };
+        let differs = if numeric {
+            compare(first, other)? != Order::Equal
+        } else {
+            first != other
+        };
+        if differs {
             return Ok(Value::Boolean(false));
         }
     }
@@ -266,6 +378,40 @@ fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
                 ));
             }
             Ok(Order::from_cmp(*x, *y))
+        }
+        // Exact integers order numerically across widths (ADR-028 细则).
+        (Value::Integer(x), Value::BigInt(y)) => {
+            let order = num_bigint::BigInt::from(*x).cmp(y);
+            Ok(match order {
+                std::cmp::Ordering::Less => Order::Less,
+                std::cmp::Ordering::Equal => Order::Equal,
+                std::cmp::Ordering::Greater => Order::Greater,
+            })
+        }
+        (Value::BigInt(x), Value::Integer(y)) => {
+            let order = (**x).cmp(&num_bigint::BigInt::from(*y));
+            Ok(match order {
+                std::cmp::Ordering::Less => Order::Less,
+                std::cmp::Ordering::Equal => Order::Equal,
+                std::cmp::Ordering::Greater => Order::Greater,
+            })
+        }
+        (Value::BigInt(x), Value::BigInt(y)) => {
+            let order = (**x).cmp(y);
+            Ok(match order {
+                std::cmp::Ordering::Less => Order::Less,
+                std::cmp::Ordering::Equal => Order::Equal,
+                std::cmp::Ordering::Greater => Order::Greater,
+            })
+        }
+        // Exact/inexact boundary: refusing, exactly like the arithmetic —
+        // a widened f64 could silently misorder values below its
+        // resolution (ADR-028 细则).
+        (Value::BigInt(_), Value::Float(_)) | (Value::Float(_), Value::BigInt(_)) => {
+            Err(EvalError::type_error(
+                "exact integer; bigint ordering does not mix with floats",
+                "float",
+            ))
         }
         (other, _) => Err(EvalError::type_error("number", other.value_type())),
     }

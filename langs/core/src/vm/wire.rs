@@ -145,6 +145,8 @@ pub(crate) enum WireConstant {
     Boolean { value: bool },
     #[serde(rename = "integer")]
     Integer { value: i64 },
+    #[serde(rename = "bigint")]
+    BigInt { text: String },
     #[serde(rename = "float")]
     Float { bits: u64 },
     #[serde(rename = "string")]
@@ -439,6 +441,9 @@ pub(crate) fn constant_to_wire(c: &Constant) -> WireConstant {
         Constant::Nil => WireConstant::Nil,
         Constant::Boolean(b) => WireConstant::Boolean { value: *b },
         Constant::Integer(i) => WireConstant::Integer { value: *i },
+        Constant::BigInt(b) => WireConstant::BigInt {
+            text: b.to_string(),
+        },
         Constant::FloatBits(b) => WireConstant::Float { bits: *b },
         Constant::String(s) => WireConstant::String { value: s.clone() },
         Constant::Symbol(s) => WireConstant::Symbol { value: s.clone() },
@@ -463,6 +468,10 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
         WireConstant::Nil => Constant::Nil,
         WireConstant::Boolean { value } => Constant::Boolean(*value),
         WireConstant::Integer { value } => Constant::Integer(*value),
+        WireConstant::BigInt { text } => Constant::BigInt(
+            text.parse()
+                .map_err(|e| EvalError::custom(format!("malformed bigint on wire: {e}")))?,
+        ),
         WireConstant::Float { bits } => Constant::FloatBits(*bits),
         WireConstant::String { value } => Constant::String(value.clone()),
         WireConstant::Symbol { value } => Constant::Symbol(value.clone()),

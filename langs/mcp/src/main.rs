@@ -849,6 +849,9 @@ fn run_envelope(result: &RunResult) -> Json {
 fn value_json(value: &Value) -> Json {
     match value {
         Value::Integer(i) => json!({ "kind": "integer", "value": i.to_string() }),
+        // Bigints travel as decimal strings: the wire must not route
+        // them through a float parser (contract §6's bigint note).
+        Value::BigInt(b) => json!({ "kind": "bigint", "value": b.to_string() }),
         Value::String(s) => json!({ "kind": "string", "value": s }),
         Value::Nil => json!({ "kind": "nil", "value": Json::Null }),
         Value::Boolean(b) => json!({ "kind": "boolean", "value": b }),

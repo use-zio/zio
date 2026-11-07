@@ -313,18 +313,23 @@ fn before_hook_error_opens_no_extent() {
 }
 
 /// The AST evaluator is stage-0 mechanism only (ADR-021): dynamic-wind
-/// there is a typed rejection, not a second semantic surface.
+/// there is a typed rejection, not a second semantic surface. Reached the
+/// way vm_condition_contract reaches the interpreter: its own eval_source.
 #[test]
 fn ast_surface_rejects_dynamic_wind_with_a_typed_error() {
-    let s = session();
-    let r = s.eval(
-        "ast",
-        r#"(require '[zio.interpreter :as zi])
-           (zi/eval '(dynamic-wind (fn [] nil) (fn [] :b) (fn [] nil)))"#,
+    let ctx = zio_core::bootstrap::language_context(
+        zio_core::bootstrap::ModuleRoots::empty(),
+    )
+    .expect("bootstrap");
+    let r = zio_core::interpreter::eval_source(
+        &ctx,
+        "ast.zio",
+        "(dynamic-wind (fn [] nil) (fn [] :b) (fn [] nil))",
     );
     assert!(
-        r.error.is_some(),
-        "the meta-circular/AST surface must reject dynamic-wind instead of faking it"
+        r.is_err(),
+        "the meta-circular/AST surface must reject dynamic-wind instead of faking it: {:?}",
+        r.ok()
     );
 }
 

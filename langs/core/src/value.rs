@@ -327,6 +327,11 @@ pub enum Value {
     Future(Gc<FutureCell>),
     /// CSP Channel for concurrent message passing.
     Channel(Gc<ChannelPair>),
+    /// An exact arbitrary-precision integer (ADR-028 细则, 2026-11-07).
+    /// Immutable, digit-only contents: no language values inside, so the
+    /// collector never traces through it and sharing stays a plain `Arc`
+    /// clone — the same rule that keeps strings and keywords inline.
+    BigInt(Arc<num_bigint::BigInt>),
     /// A first-class continuation captured by `call-cc` (WP-06, ADR-023).
     /// Invocable only within the run that captured it; see
     /// `vm::engine::Continuation` for the captured state.
@@ -363,6 +368,7 @@ impl Clone for Value {
                 Value::Buffer(b) => Value::Buffer(b.clone()),
                 Value::Future(f) => Value::Future(f.clone()),
                 Value::Channel(c) => Value::Channel(c.clone()),
+                Value::BigInt(b) => Value::BigInt(b.clone()),
                 Value::Continuation(c) => Value::Continuation(c.clone()),
                 Value::Object(_) => unreachable!("handled above"),
             },
@@ -425,6 +431,7 @@ impl PartialEq for Value {
             (Value::Nil, Value::Nil) => true,
             (Value::Boolean(a), Value::Boolean(b)) => a == b,
             (Value::Integer(a), Value::Integer(b)) => a == b,
+            (Value::BigInt(a), Value::BigInt(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
@@ -456,6 +463,7 @@ impl Hash for Value {
             Value::Nil => {}
             Value::Boolean(b) => b.hash(state),
             Value::Integer(i) => i.hash(state),
+            Value::BigInt(b) => b.hash(state),
             Value::Float(f) => f.to_bits().hash(state),
             Value::String(s) => s.hash(state),
             Value::Symbol(s) => s.hash(state),
@@ -489,7 +497,8 @@ unsafe impl Trace for Value {
             | Value::Keyword(_)
             | Value::Char(_)
             | Value::NativeFunction(_)
-            | Value::Buffer(_) => {}
+            | Value::Buffer(_)
+            | Value::BigInt(_) => {}
             Value::List(l) => l.trace(visit),
             Value::Vector(v) => v.trace(visit),
             Value::Map(m) => m.trace(visit),
@@ -556,7 +565,7 @@ impl Value {
         match self {
             Value::Nil => "nil",
             Value::Boolean(_) => "boolean",
-            Value::Integer(_) | Value::Float(_) => "number",
+            Value::Integer(_) | Value::Float(_) | Value::BigInt(_) => "number",
             Value::String(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::Keyword(_) => "keyword",
@@ -582,6 +591,7 @@ impl From<Sexp> for Value {
             Sexp::Nil => Value::Nil,
             Sexp::Boolean(b) => Value::Boolean(b),
             Sexp::Integer(i, _) => Value::Integer(i),
+            Sexp::BigInt(b, _) => Value::BigInt(Arc::new(b)),
             Sexp::Float(f, _) => Value::Float(f),
             Sexp::String(s, _) => Value::String(s),
             Sexp::Symbol(s, _) => Value::Symbol(s),
@@ -604,6 +614,7 @@ impl std::fmt::Display for Value {
             Value::Nil => write!(f, "nil"),
             Value::Boolean(b) => write!(f, "{b}"),
             Value::Integer(i) => write!(f, "{i}"),
+            Value::BigInt(b) => write!(f, "{b}"),
             Value::Float(fl) => write!(f, "{fl}"),
             Value::String(s) => write!(f, "{s:?}"),
             Value::Symbol(s) => write!(f, "{s}"),

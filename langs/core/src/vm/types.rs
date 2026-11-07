@@ -405,6 +405,9 @@ pub enum Constant {
     Nil,
     Boolean(bool),
     Integer(i64),
+    /// An exact integer beyond the machine range (ADR-028 细则); the
+    /// wire carries its decimal text.
+    BigInt(num_bigint::BigInt),
     FloatBits(u64),
     String(String),
     Symbol(String),

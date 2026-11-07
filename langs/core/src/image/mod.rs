@@ -69,6 +69,7 @@ pub fn savability(value: &Value) -> Savability {
         Value::Nil
         | Value::Boolean(_)
         | Value::Integer(_)
+        | Value::BigInt(_)
         | Value::Float(_)
         | Value::String(_)
         | Value::Symbol(_)
@@ -206,6 +207,13 @@ impl Encoder {
             Value::Nil => Ok(Encoded::Inline(serde_json::json!({ "value": null }))),
             Value::Boolean(inner) => Ok(Encoded::Inline(serde_json::json!({ "value": inner }))),
             Value::Integer(inner) => Ok(Encoded::Inline(serde_json::json!({ "value": inner }))),
+            // Exact digits as a string: JSON numbers would route through
+            // the receiver's float parser and lose them. The `kind` tag
+            // rides the existing inline-coercion channel (ADR-028 细则).
+            Value::BigInt(inner) => Ok(Encoded::Inline(serde_json::json!({
+                "value": inner.to_string(),
+                "kind": "bigint",
+            }))),
             Value::Float(inner) => {
                 if inner.is_finite() {
                     Ok(Encoded::Inline(serde_json::json!({ "value": inner })))
@@ -616,6 +624,10 @@ fn root_kind(value: &Value) -> &'static str {
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
         Value::Integer(_) => "integer",
+        // A bigint root rides the integer node kind: its payload is the
+        // exact decimal text, which the integer restore arm parses at
+        // both widths (ADR-028 细则).
+        Value::BigInt(_) => "integer",
         Value::Float(_) => "float",
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",

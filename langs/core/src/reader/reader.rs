@@ -39,6 +39,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
             Sexp::Nil => Sexp::Nil,
             Sexp::Boolean(b) => Sexp::Boolean(b),
             Sexp::Integer(i, _) => Sexp::Integer(i, None),
+            Sexp::BigInt(b, _) => Sexp::BigInt(b, None),
             Sexp::Float(f, _) => Sexp::Float(f, None),
             Sexp::String(s, _) => Sexp::String(s, None),
             Sexp::Symbol(sym, _) => Sexp::Symbol(sym, None),
@@ -398,19 +399,24 @@ fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
     })
 }
 
-/// Numeric literal policy (WP-01): a token with integer syntax
-/// (`[+-]?[0-9]+`) that does not fit `i64` is a hard reader error, never
-/// an approximate float — the value the program wrote must not silently
-/// change type and lose digits. Float syntax requires at least one digit
+/// Numeric literal policy (WP-01, amended by the ADR-028 细则): a token
+/// with integer syntax (`[+-]?[0-9]+`) that does not fit `i64` is an
+/// exact bigint literal, never an approximate float — the value the
+/// program wrote keeps every digit. Float syntax requires at least one digit
 /// plus a `.` or exponent, so the symbols `inf`, `nan` and `infinity`
 /// stay symbols even though Rust's `f64` parser would accept them.
 /// Anything else is a symbol, as before.
 fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
     if is_integer_syntax(token) {
-        return token.parse::<i64>().map_or_else(
-            |_| Err(ReaderError::IntegerOutOfRange(token.to_string())),
-            |i| Ok(Sexp::Integer(i, span)),
-        );
+        return match token.parse::<i64>() {
+            Ok(i) => Ok(Sexp::Integer(i, span)),
+            // ADR-028 细则 (2026-11-07): out-of-range integer syntax is
+            // now an exact bigint literal — the value the program wrote.
+            Err(_) => token.parse::<num_bigint::BigInt>().map_or_else(
+                |_| Err(ReaderError::IntegerOutOfRange(token.to_string())),
+                |b| Ok(Sexp::BigInt(b, span)),
+            ),
+        };
     }
     if is_float_syntax(token) {
         if let Ok(f) = token.parse::<f64>() {

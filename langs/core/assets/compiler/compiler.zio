@@ -68,6 +68,10 @@
   (cond
     ((nil? x) {:kind :nil})
     ((boolean? x) {:kind :boolean :value x})
+    ;; Order matters: `integer?` accepts both widths, so the narrower
+    ;; bigint? test must run first (ADR-028 细则) — the decimal text is
+    ;; the wire form, parsed back by the loader.
+    ((bigint? x) {:kind :bigint :value (str x)})
     ((integer? x) {:kind :integer :value x})
     ((float? x) {:kind :float :value (compiler/float-bits x)})
     ((string? x) {:kind :string :value x})

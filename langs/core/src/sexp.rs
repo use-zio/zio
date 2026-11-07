@@ -12,6 +12,10 @@ pub enum Sexp {
     Nil,
     Boolean(bool),
     Integer(i64, Option<Span>),
+    /// An exact integer literal that exceeds the machine range (ADR-028
+    /// 细则): the reader produces it, the compiler interns it as a
+    /// constant, and it is self-evaluating like `Integer`.
+    BigInt(num_bigint::BigInt, Option<Span>),
     Float(f64, Option<Span>),
     String(String, Option<Span>),
     Symbol(String, Option<Span>),
@@ -32,6 +36,7 @@ impl Hash for Sexp {
             Sexp::Nil => {}
             Sexp::Boolean(b) => b.hash(state),
             Sexp::Integer(i, _) => i.hash(state),
+            Sexp::BigInt(b, _) => b.hash(state),
             Sexp::Float(f, _) => f.to_bits().hash(state),
             Sexp::String(s, _) => s.hash(state),
             Sexp::Symbol(s, _) => s.hash(state),
@@ -50,6 +55,7 @@ impl std::fmt::Display for Sexp {
             Sexp::Nil => write!(f, "nil"),
             Sexp::Boolean(b) => write!(f, "{b}"),
             Sexp::Integer(i, _) => write!(f, "{i}"),
+            Sexp::BigInt(b, _) => write!(f, "{b}"),
             Sexp::Float(fl, _) => write!(f, "{fl}"),
             Sexp::String(s, _) => write!(f, "{s:?}"),
             Sexp::Symbol(s, _) => write!(f, "{s}"),
@@ -95,7 +101,7 @@ impl Sexp {
         match self {
             Sexp::Nil => "nil",
             Sexp::Boolean(_) => "boolean",
-            Sexp::Integer(_, _) | Sexp::Float(_, _) => "number",
+            Sexp::Integer(_, _) | Sexp::BigInt(_, _) | Sexp::Float(_, _) => "number",
             Sexp::String(_, _) => "string",
             Sexp::Symbol(_, _) => "symbol",
             Sexp::Keyword(_, _) => "keyword",
@@ -111,6 +117,7 @@ impl Sexp {
         match self {
             Sexp::Nil | Sexp::Boolean(_) => None,
             Sexp::Integer(_, s)
+            | Sexp::BigInt(_, s)
             | Sexp::Float(_, s)
             | Sexp::String(_, s)
             | Sexp::Symbol(_, s)
@@ -128,6 +135,7 @@ impl Sexp {
             Sexp::Nil => Sexp::Nil,
             Sexp::Boolean(b) => Sexp::Boolean(b),
             Sexp::Integer(i, _) => Sexp::Integer(i, span),
+            Sexp::BigInt(b, _) => Sexp::BigInt(b, span),
             Sexp::Float(f, _) => Sexp::Float(f, span),
             Sexp::String(s, _) => Sexp::String(s, span),
             Sexp::Symbol(s, _) => Sexp::Symbol(s, span),

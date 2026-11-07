@@ -200,6 +200,13 @@ impl Builder<'_> {
                             Value::String(name) => Value::Char(name.chars().next().unwrap_or('\0')),
                             other => other,
                         },
+                        Some("bigint") => match &inner {
+                            Value::String(text) => text
+                                .parse::<num_bigint::BigInt>()
+                                .map(|b| Value::BigInt(std::sync::Arc::new(b)))
+                                .unwrap_or(inner),
+                            _ => inner,
+                        },
                         _ => inner,
                     };
                     return Ok(coerced);
@@ -264,7 +271,18 @@ impl Builder<'_> {
         let built = match node.kind.as_str() {
             "nil" => Value::Nil,
             "boolean" => Value::Boolean(node.payload["value"].as_bool().unwrap_or(false)),
-            "integer" => Value::Integer(node.payload["value"].as_i64().unwrap_or_default()),
+            "integer" => match node.payload["value"].as_i64() {
+                Some(int) => Value::Integer(int),
+                // Wider integer texts restore exactly (ADR-028 细则);
+                // `unwrap_or_default` would silently zero them.
+                None => match node.payload["value"]
+                    .as_str()
+                    .and_then(|t| t.parse::<num_bigint::BigInt>().ok())
+                {
+                    Some(b) => Value::BigInt(std::sync::Arc::new(b)),
+                    None => Value::Integer(node.payload["value"].as_i64().unwrap_or_default()),
+                },
+            },
             "float" => Value::Float(node.payload["value"].as_f64().unwrap_or_default()),
             "string" => Value::String(node.payload["value"].as_str().unwrap_or_default().into()),
             "symbol" => Value::Symbol(node.payload["value"].as_str().unwrap_or_default().into()),

@@ -279,6 +279,9 @@ fn eval_inner_observed(
         Sexp::Nil => Ok(TailResult::Value(Value::Nil)),
         Sexp::Boolean(b) => Ok(TailResult::Value(Value::Boolean(*b))),
         Sexp::Integer(i, _) => Ok(TailResult::Value(Value::Integer(*i))),
+        Sexp::BigInt(b, _) => {
+            Ok(TailResult::Value(Value::BigInt(std::sync::Arc::new(b.clone()))))
+        }
         Sexp::Float(f, _) => Ok(TailResult::Value(Value::Float(*f))),
         Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
         Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),

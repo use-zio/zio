@@ -85,6 +85,7 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Nil => Ok(Sexp::Nil),
         Value::Boolean(b) => Ok(Sexp::Boolean(*b)),
         Value::Integer(i) => Ok(Sexp::Integer(*i, None)),
+        Value::BigInt(b) => Ok(Sexp::BigInt((**b).clone(), None)),
         Value::Float(f) => Ok(Sexp::Float(*f, None)),
         Value::String(s) => Ok(Sexp::String(s.clone(), None)),
         Value::Symbol(s) => Ok(Sexp::Symbol(s.clone(), None)),

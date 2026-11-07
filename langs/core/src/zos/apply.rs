@@ -161,7 +161,7 @@ fn value_class_name(v: &Value) -> String {
     match v {
         Value::Nil => "Nil".into(),
         Value::Boolean(_) => "Boolean".into(),
-        Value::Integer(_) => "Integer".into(),
+        Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
         Value::Float(_) => "Float".into(),
         Value::String(_) => "String".into(),
         Value::Symbol(_) => "Symbol".into(),

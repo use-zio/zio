@@ -976,7 +976,20 @@ fn validate_span(span: Span, engine: &dyn EvalEngine) -> Result<(), EvalError> {
 
 fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
     Ok(match kind {
-        "integer" => text.parse::<i64>().map_or(Value::Nil, Value::Integer),
+        "integer" => match text.parse::<i64>() {
+            Ok(v) => Value::Integer(v),
+            // ADR-028 细则: integer syntax beyond the machine range is an
+            // exact bigint value; anything else is not an integer node.
+            Err(_) => {
+                if crate::reader::is_integer_syntax(text) {
+                    text.parse::<num_bigint::BigInt>()
+                        .map(|b| Value::BigInt(std::sync::Arc::new(b)))
+                        .unwrap_or(Value::Nil)
+                } else {
+                    Value::Nil
+                }
+            }
+        },
         "float" => text.parse::<f64>().map_or(Value::Nil, Value::Float),
         "integer-text" => text
             .parse::<i64>()

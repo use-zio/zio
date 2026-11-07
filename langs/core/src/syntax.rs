@@ -236,6 +236,10 @@ impl SyntaxNode {
             Sexp::Nil => (NodeKind::Nil, None, Vec::new()),
             Sexp::Boolean(b) => (NodeKind::Boolean, Some(b.to_string()), Vec::new()),
             Sexp::Integer(i, _) => (NodeKind::Integer, Some(i.to_string()), Vec::new()),
+            // A bigint literal stores its exact decimal text in the
+            // integer node; validation accepts both machine-range and
+            // wider texts (ADR-028 细则).
+            Sexp::BigInt(b, _) => (NodeKind::Integer, Some(b.to_string()), Vec::new()),
             Sexp::Float(f, _) => (NodeKind::Float, Some(f.to_string()), Vec::new()),
             Sexp::String(s, _) => (NodeKind::String, Some(s.clone()), Vec::new()),
             Sexp::Symbol(s, _) => (NodeKind::Symbol, Some(s.clone()), Vec::new()),
@@ -286,7 +290,15 @@ impl SyntaxNode {
         Ok(match &self.kind {
             NodeKind::Nil => Sexp::Nil,
             NodeKind::Boolean => Sexp::Boolean(text() == "true"),
-            NodeKind::Integer => Sexp::Integer(text().parse().expect("validated integer"), span),
+            NodeKind::Integer => match text().parse::<i64>() {
+                Ok(i) => Sexp::Integer(i, span),
+                // Validated above to be an exact integer literal; the
+                // machine range is not the syntax's range (ADR-028 细则).
+                Err(_) => Sexp::BigInt(
+                    text().parse().expect("validated bigint literal"),
+                    span,
+                ),
+            },
             NodeKind::Float => Sexp::Float(text().parse().expect("validated float"), span),
             NodeKind::String => Sexp::String(text().into(), span),
             NodeKind::Symbol => Sexp::Symbol(text().into(), span),
@@ -429,7 +441,9 @@ impl SyntaxNode {
             let text = self.value.as_deref().ok_or_else(invalid)?;
             let valid = match self.kind {
                 NodeKind::Boolean => matches!(text, "true" | "false"),
-                NodeKind::Integer => text.parse::<i64>().is_ok(),
+                NodeKind::Integer => {
+                    text.parse::<i64>().is_ok() || text.parse::<num_bigint::BigInt>().is_ok()
+                }
                 NodeKind::Float => text.parse::<f64>().is_ok(),
                 NodeKind::Char => text.chars().count() == 1,
                 NodeKind::Symbol => !text.is_empty(),

@@ -29,7 +29,9 @@ pub fn is_boolean(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
 }
 
 pub fn is_number(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    unary_pred(&args, |v| matches!(v, Value::Integer(_) | Value::Float(_)))
+    unary_pred(&args, |v| {
+        matches!(v, Value::Integer(_) | Value::BigInt(_) | Value::Float(_))
+    })
 }
 
 pub fn is_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -42,12 +44,18 @@ pub fn is_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value,
 /// constant pool that tagged `1.0` as an integer would round-trip it
 /// through `i64` and silently change the program's arithmetic.
 pub fn is_integer(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    unary_pred(&args, |v| matches!(v, Value::Integer(_)))
+    unary_pred(&args, |v| matches!(v, Value::Integer(_) | Value::BigInt(_)))
 }
 
 /// `(float? x)` — real numbers only, not exact integers.
 pub fn is_float(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Float(_)))
+}
+
+/// `(bigint? x)` — only the arbitrary-precision representation, unlike
+/// `integer?` which accepts both exact widths.
+pub fn is_bigint(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    unary_pred(&args, |v| matches!(v, Value::BigInt(_)))
 }
 
 pub fn is_symbol(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -132,7 +140,7 @@ pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
     let kw = match &args[0] {
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
-        Value::Integer(_) => "integer",
+        Value::Integer(_) | Value::BigInt(_) => "integer",
         Value::Float(_) => "float",
         Value::Continuation(_) => "continuation",
         Value::String(_) => "string",
@@ -243,6 +251,11 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         (Value::Nil, Value::Nil) => true,
         (Value::Boolean(x), Value::Boolean(y)) => x == y,
         (Value::Integer(x), Value::Integer(y)) => x == y,
+        // Exact integers compare numerically across widths (ADR-028
+        // 细则): the machine range is a representation detail.
+        (Value::Integer(x), Value::BigInt(y)) => num_bigint::BigInt::from(*x) == **y,
+        (Value::BigInt(x), Value::Integer(y)) => **x == num_bigint::BigInt::from(*y),
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
         (Value::Char(x), Value::Char(y)) => x == y,
         (Value::Symbol(x), Value::Symbol(y)) => x == y,
@@ -318,6 +331,10 @@ pub fn register(env: &Gc<Env>) {
     env.set(
         "float?".into(),
         Value::NativeFunction(NativeFn::new("float?", is_float)),
+    );
+    env.set(
+        "bigint?".into(),
+        Value::NativeFunction(NativeFn::new("bigint?", is_bigint)),
     );
     env.set(
         "string?".into(),
