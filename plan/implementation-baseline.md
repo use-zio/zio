@@ -41,7 +41,13 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 
 未声明（后续切片）：跨 native Rust 帧捕获的调用语义（跨越被弃 native 帧的 invoke 丢弃其部分产物——已记录规则）；续体/暂停快照序列化（镜像格式拒绝，跨进程重启后令牌为未知令牌）；跨进程活动栈迁移（明确非目标）。
 
-## 5. 堆、控制与 ZOS package
+## 5. 名称与导入：ADR-024 细则第一层已落地（WP-07 切片 1，2026-11-07）
+
+语言 package 与符号身份（WP-07）按设计先行启动：先采纳 ADR-024 的名称解析与导入细则，再按细则实施。已落地：限定名语法（`pkg/path/name` 单个符号，包部分点分层，`/` 恰好一次）；解析次序（词法 → 全局 → 限定回退，仅已加载模块的显式 export）；限定访问是活的（每次求值重新经模块表解析，重注册立即可见），`:refer` 导入的是值快照；导入冲突类型化（命中本作用域 owned 绑定即报 `import conflict` 并报出两侧来源；同模块 re-require 幂等刷新；导入之后的 `def` 取代导入，且其后的 re-require 跳过本地定义——不对称规则及其理由记录在细则）；require 规格糖衣（`(require '[mod :as a :refer [x]])` 与不包裹向量等价，修复了矩阵记录的引号向量糖衣预存在缺陷）；定义中循环政策（`(module :m ... (require :m))` 报「仍在定义中」的类型化错误，不再误报「无 loader」）；导入台账随镜像编码与恢复保留（env 节点新增可选 `imports` 溯源，恢复时非法条目类型化拒绝）。继承名（内建）不在冲突检查内——导入遮蔽继承名是正常词法遮蔽，既有 `require_refer_may_shadow_frontend_globals` 合同保持绿。
+
+切片 1 边界：一等 Package 对象、intern 符号身份、同拼写不同 package 的符号对象、宏阶段名称解析迁移是后续切片；`defpackage` 维持过渡桩（细则明确本切片不升级它）；`Session::eval` 每次构建独立上下文（与「每个代码块独立程序」一致）——跨 eval 的模块状态通过文件装载或镜像，不靠会话隐式保留。验收：`package_contract` 12 项（见矩阵）。
+
+## 6. 堆、控制与 ZOS package
 
 | 议题 | 已有起点 | 实际缺口 |
 | --- | --- | --- |
@@ -49,17 +55,17 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 | 线程与 async | `Value` 为 `!Send`；`builtins/concurrency.rs` 明确 `future-call` 在调用线程同步求值，channel 是缓冲／宿主驱动机制 | 真正调度、异步等待、取消传播、跨 VM 传值和线程隔离没有完整合同与实现；GC 不自动赋予 Send/Sync，不以同步 future 名称冒充并发 |
 | 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同；**本地 `call-cc`（切片 1）、`dynamic-wind`（切片 2）与会话暂停/恢复（切片 3，ADR-032 令牌协议）已实施，见第 4 节**，语义由 continuation_contract、dynamic_wind_contract、pause_resume_contract 与 MCP stdio 往返钉住 | 跨 owner 调用的完整合同、跨进程活动栈迁移待后续（后者为明确非目标）；静态 image 不是活动调用栈 |
 | ZOS／MOP | `zos/{class,gf,object,apply}.rs` 及 Zio 库已有对象与泛型分派子集 | 完整 MOP、类／方法重定义与缓存失效需要明确合同和行为验收，不以目录存在宣称完备 |
-| ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现 | ADR-024 的语言 package 语义尚未完成；符号身份、导入／导出冲突、reader/编译期绑定与迁移需要贯通；ZOS package 不等于依赖包管理 |
+| ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现；**WP-07 切片 1（2026-11-07）：ADR-024 名称解析与导入细则已采纳并落地**——限定名语法、导入冲突类型化、幂等刷新、定义遮蔽、规格糖衣、定义中循环、镜像台账（见第 5 节） | 一等 Package 对象、intern 符号身份、宏阶段名称解析、消费者迁移是后续切片；ZOS package 不等于依赖包管理 |
 
 ADR-022／023／024 是设计与实施分开的三项，均不能因为 ADR 文件存在而记作交付。heap roots 是完整 continuation 与长期 FFI callback 的真实前置，但不是文档、数值正确性、基准修复或包解析设计的前置。
 
-## 6. I/O、预算与受限执行
+## 7. I/O、预算与受限执行
 
 `src/io.rs` 的 `IoHost` 提供输出、行输入、整文件字符串读写、路径与存在性接口；已有 `StdIoHost`、捕获输出和内存缓冲宿主。它不等于统一端口／流：资源 owner、close、二进制／文本、部分读写、EOF、背压、异步与取消仍需合同和端到端实现。历史[可组合 I/O 评审](history/specs/2026-11-02-composable-io-review.md)是输入，不是已交付 API。
 
 harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点取消的源码和历史验收。剩余边界必须分账：编译／宏预算、内存／句柄预算、非协作 native 调用、进程组隔离、关闭后资源回收、远程恢复。浏览器 Worker 销毁能止住该 Worker，不证明任意 native 调用可取消；JS interop 可触及网络等 Worker API，文档执行器不是安全沙箱。
 
-## 7. FFI、包与平台消费
+## 8. FFI、包与平台消费
 
 - **FFI**：native QuickJS 及 browser JS bridge 已有实现，身份、BigInt、错误和部分限额有历史合同。通用引擎协议、稳定 Rust／Zig 双向高层边界、sidecar 生命周期、通用 callback owner／释放、跨 profile 一致性未齐备。Rust/JS 直接嵌入已有装配入口，但统一公共 API 未完成。出站 FFI、入站嵌入、宿主可 import 模块、真正源码转译分开验收；旧 Python/Go 扩展需求保留在历史任务，不替代七项目标中的 Zig。
 - **现代包管理**：授权根内 `require`／模块导出已有，不等于已有清单、版本解析、锁文件、内容校验、离线缓存、依赖图与供应链政策。库目录存在也不等于可独立安装和升级。包身份／版本可以先设计和实现解析，不等整个 GC 或 call/cc 完成；需新运行时 package 语义的装载部分再按真实依赖接入。
@@ -67,6 +73,6 @@ harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点
 - **发行与平台**：历史矩阵记录 Linux 双架构发行与 macOS aarch64 源码／安装实测；本轮没有复验 registry、归档、macOS 发布或 CI。Windows、其他 ABI/架构及嵌入式各需独立证据；Linux 专属隔离不能用空实现迁到其他平台。ARM Linux 网关不是 MCU，ESP32 也不是 ARM。
 - **公共包收敛**：少量公共 Rust/npm 包、统一版本及公共 WASM 名称是既有方向，不能凭文档宣布 registry 改名已完成。完整干净安装、资源闭包、browser DOM、固定 wasmtime 版本与长期会话仍分别验收。
 
-## 8. 下一步选择
+## 9. 下一步选择
 
-阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 全部本地切片（call-cc、dynamic-wind、会话暂停/恢复）已交付（各节见上）。WP-06 至此完整交付。后续按[路线图](roadmap.md)的真实前置推进：package（WP-07）、FFI（WP-09）、平台（WP-11）可并行，堆相关前置已满足；精确大整数可在已落定的值表示上设计。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。每次新证据追加到[矩阵](feature-matrix.md)，不更改这里引用的历史数字以伪装重跑。
+阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 全部本地切片（call-cc、dynamic-wind、会话暂停/恢复）、精确大整数（ADR-028 细则）与 WP-07 切片 1（名称与导入细则，见第 5 节）已交付（各节见上）。后续按[路线图](roadmap.md)的真实前置推进：WP-07 后续切片（一等 Package 身份、宏阶段名称解析、消费者迁移）、FFI（WP-09）、平台（WP-11）可并行。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。

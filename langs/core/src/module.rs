@@ -67,6 +67,11 @@ pub struct ModuleTable {
     pub modules: Vec<Module>,
     /// Stack of file paths being loaded (circular require detection).
     pub loading_stack: Vec<PathBuf>,
+    /// Modules whose bodies are currently being evaluated (ADR-024 细则
+    /// 循环政策): a `require` of a still-defining module — including a
+    /// module requiring itself — is a typed error instead of a misleading
+    /// loader-miss.
+    pub defining: Vec<Vec<String>>,
 }
 
 impl ModuleTable {
@@ -74,7 +79,23 @@ impl ModuleTable {
         ModuleTable {
             modules: Vec::new(),
             loading_stack: Vec::new(),
+            defining: Vec::new(),
         }
+    }
+
+    /// Mark a module body as being evaluated (module form entered).
+    pub fn begin_defining(&mut self, name: &[String]) {
+        self.defining.push(name.to_vec());
+    }
+
+    /// Mark the module body finished (registered or failed).
+    pub fn end_defining(&mut self, name: &[String]) {
+        self.defining.retain(|n| n != name);
+    }
+
+    /// Whether a module with this name is mid-definition.
+    pub fn is_defining(&self, name: &[String]) -> bool {
+        self.defining.iter().any(|n| n == name)
     }
 
     /// Register a module.

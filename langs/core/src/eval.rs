@@ -103,6 +103,18 @@ impl ModuleRegistry for EvalContext {
     fn take_module_exports(&self) -> Vec<String> {
         self.module_exports.borrow_mut().pop().unwrap_or_default()
     }
+
+    fn begin_module_definition(&self, name: &[String]) {
+        self.modules.borrow_mut().begin_defining(name);
+    }
+
+    fn end_module_definition(&self, name: &[String]) {
+        self.modules.borrow_mut().end_defining(name);
+    }
+
+    fn is_module_defining(&self, name: &[String]) -> bool {
+        self.modules.borrow().is_defining(name)
+    }
 }
 
 // ── EvalEngine marker supertrait for backward compat ──────────────

@@ -161,9 +161,11 @@ positive
 | 写法 | 当前含义 |
 | --- | --- |
 | `(require :demo.math :refer [double])` | 导入指定的公开绑定 |
+| `(require '[demo.math :as math])` | 列表／向量规格糖衣（引号包裹或不包裹均可），与平铺写法等价 |
 | `(require :demo.math :as math)` | **仍默认 refer 全部 exports**，并额外建立 alias map |
 | `((get math :double) 3)` | alias 是关键字到值的映射，不是 `math/double` 命名空间 |
-| `(demo.math/double 3)` | 从已加载模块解析公开名，不隐式加载文件 |
+| `(demo.math/double 3)` | 从已加载模块解析公开名（**活的**，重注册立即可见），不隐式加载文件 |
+| `(require :a)` 后 `(require :b)`（都导出 `x`） | 类型化 `import conflict`，不静默遮蔽；重 require 同一模块是幂等刷新 |
 
 **示例 5：完全内存中的模块，无文件读取。**
 

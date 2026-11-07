@@ -2085,9 +2085,13 @@ pub(crate) fn install_module(
     let module_env = Gc::new(Env::new(Some(env.clone())));
     let mut function = (*function).clone();
     function.env = module_env.clone();
+    // The body runs with the module marked as defining: a require of this
+    // name during the body is a typed circular error (ADR-024 细则).
+    engine.begin_module_definition(&name);
     engine.push_module_exports();
     let result = call_value(Value::Function(Gc::new(function)), Vector::new(), engine);
     let declared = engine.take_module_exports();
+    engine.end_module_definition(&name);
     let result = result?;
     for name in declared {
         if !names.contains(&name) {

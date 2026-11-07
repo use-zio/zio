@@ -329,6 +329,16 @@ impl Encoder {
             bindings.insert(name, encoded);
         }
         let mut payload = serde_json::json!({ "bindings": bindings });
+        // Import ledger (WP-07 slice 1, ADR-024 细则): provenance of
+        // required bindings, so a restored env keeps its conflict rules.
+        let imports = env.import_ledger();
+        if !imports.is_empty() {
+            let mut ledger = serde_json::Map::new();
+            for (name, source) in imports {
+                ledger.insert(name, serde_json::Value::String(source));
+            }
+            payload["imports"] = serde_json::Value::Object(ledger);
+        }
         if self.encode_parents {
             if let Some(parent) = env.parent() {
                 let parent_id = self.env(&parent, &format!("{path}.parent"))?;

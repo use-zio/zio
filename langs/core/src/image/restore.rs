@@ -405,6 +405,21 @@ impl Builder<'_> {
             let value = self.payload_value(&encoded, &format!("{path}.{name}"))?;
             env.set(name, value);
         }
+        // Import ledger: provenance recorded without conflict checks —
+        // the imports were validated when the original require ran
+        // (WP-07 slice 1, ADR-024 细则). A provenance mark implies the
+        // module completed a require here, so the required-set follows.
+        if let Some(ledger) = node.payload["imports"].as_object() {
+            for (name, source) in ledger {
+                let Some(source) = source.as_str() else {
+                    return Err(EvalError::invalid_form(format!(
+                        "env {path} import ledger entry for {name} must be a module name string"
+                    )));
+                };
+                env.mark_import(name, source);
+                env.note_required(source);
+            }
+        }
         Ok(())
     }
 

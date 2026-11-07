@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
@@ -8,6 +8,17 @@ use im::Vector;
 
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
+    /// Import ledger (WP-07 slice 1, ADR-024 细则): binding name → source
+    /// module display name for bindings installed by `require`. Plain data,
+    /// never language values, so the `Trace` impl ignores it. A local
+    /// definition removes the mark; the ledger only drives import-conflict
+    /// detection, not lookup.
+    imports: RefCell<HashMap<String, String>>,
+    /// Modules whose require has completed into this env. Distinguishes a
+    /// first-time install (collision = typed error) from an idempotent
+    /// re-require (a local definition on a formerly imported name is
+    /// skipped, not overwritten — ADR-024 细则 定义遮蔽导入).
+    required: RefCell<HashSet<String>>,
     outer: Option<Gc<Env>>,
 }
 
@@ -73,11 +84,89 @@ impl Env {
     pub fn new(outer: Option<Gc<Env>>) -> Self {
         Self {
             data: RefCell::new(HashMap::new()),
+            imports: RefCell::new(HashMap::new()),
+            required: RefCell::new(HashSet::new()),
             outer,
         }
     }
     pub fn set(&self, key: String, value: Value) {
-        self.data.borrow_mut().insert(key, value);
+        self.data.borrow_mut().insert(key.clone(), value);
+        // A definition replaces whatever the name was — an import re-bound
+        // by `def` stops being an import (ADR-024 细则: 定义遮蔽导入).
+        self.imports.borrow_mut().remove(&key);
+    }
+
+    /// Install a binding produced by `require`: an export of `source`, or
+    /// the alias map for `source`. A collision with an existing owned
+    /// binding is a typed error, with two exceptions (ADR-024 细则): an
+    /// import from the same module refreshes idempotently, and — when
+    /// `re_import` says this module was required here before — a name
+    /// carried by a local definition is skipped (`Ok(false)`), never
+    /// overwritten (定义遮蔽导入).
+    pub fn set_imported(
+        &self,
+        key: String,
+        value: Value,
+        source: &str,
+        re_import: bool,
+    ) -> Result<bool, EvalError> {
+        let existing_source = self.imports.borrow().get(&key).cloned();
+        match existing_source {
+            Some(from) if from == source => {
+                self.data.borrow_mut().insert(key, value);
+                Ok(true)
+            }
+            Some(from) => Err(EvalError::custom(format!(
+                "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
+            ))),
+            None if self.data.borrow().contains_key(&key) => {
+                if re_import {
+                    Ok(false)
+                } else {
+                    Err(EvalError::custom(format!(
+                        "import conflict: requiring {source} would install {key}, but {key} is already defined in this scope; use :as or a narrower :refer"
+                    )))
+                }
+            }
+            None => {
+                self.data.borrow_mut().insert(key.clone(), value);
+                self.imports.borrow_mut().insert(key, source.to_string());
+                Ok(true)
+            }
+        }
+    }
+
+    /// Record that `source` completed a require into this env.
+    pub fn note_required(&self, source: &str) {
+        self.required.borrow_mut().insert(source.to_string());
+    }
+
+    /// Whether `source` was required into this env before.
+    pub fn is_required(&self, source: &str) -> bool {
+        self.required.borrow().contains(source)
+    }
+
+    /// Record import provenance without conflict checks — image restore
+    /// re-establishes a ledger that was validated when the import ran.
+    pub fn mark_import(&self, key: &str, source: &str) {
+        self.imports
+            .borrow_mut()
+            .insert(key.to_string(), source.to_string());
+    }
+
+    /// The source module a binding was imported from, if it still is an
+    /// import (a local definition clears the mark).
+    pub fn import_source(&self, key: &str) -> Option<String> {
+        self.imports.borrow().get(key).cloned()
+    }
+
+    /// The ledger snapshot, for image encoding.
+    pub(crate) fn import_ledger(&self) -> Vec<(String, String)> {
+        self.imports
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     /// Walk the scope chain and update the binding for `key` to `value`.
@@ -130,6 +219,7 @@ impl Env {
     /// stale same-scope binding can be cleared without touching outer
     /// capabilities.
     pub fn delete_owned(&self, key: &str) -> Option<Value> {
+        self.imports.borrow_mut().remove(key);
         self.data.borrow_mut().remove(key)
     }
 

@@ -114,6 +114,16 @@ pub trait ModuleRegistry {
     fn push_module_exports(&self);
     fn add_module_export(&self, name: String);
     fn take_module_exports(&self) -> Vec<String>;
+
+    /// Mark a module body as mid-definition (ADR-024 细则循环政策):
+    /// requires of a defining module — including self-reference — are
+    /// typed errors. Engines without the tracking simply never report a
+    /// defining module.
+    fn begin_module_definition(&self, _name: &[String]) {}
+    fn end_module_definition(&self, _name: &[String]) {}
+    fn is_module_defining(&self, _name: &[String]) -> bool {
+        false
+    }
 }
 
 /// The evaluation engine — abstract interface for the recursive eval loop.

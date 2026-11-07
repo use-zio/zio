@@ -562,3 +562,36 @@ beyond), and wire/image carry decimal text so round trips keep every digit.
 | Full-chain smoke via the CLI | `(def big 99999999999999999999999999)` … arithmetic/mod/comparison all exact through the compiled VM path | Same values through read → compile → constant table → wire → VM |
 | `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 572 executed tests, 0 failed (563 from the slice-3 baseline + 9 bigint contract) | The WP-01 transition contract flipped per the 细则: `integer_syntax_beyond_i64_is_refused_not_approximated` → `..._is_exact_not_approximated`, asserting the exact digits it used to refuse |
 | Pre-existing defect found and recorded, not fixed | `(require '[zio.interpreter :as zi])` — the quoted-vector sugar never worked (`do_require` receives the quote list); two AST-rejection contracts passed on "any error counts". Both contracts (and the bigint one) now reach the interpreter via `interpreter::eval_source` directly | The require sugar is WP-07 (module/package surface) territory; recorded in the baseline |
+
+## Names and imports acceptance (WP-07, slice 1: ADR-024 细则 first layer) — 2026-11-07
+
+WP-07 opens design-first: the ADR-024 细则 (names and imports) is adopted
+in `docs/adrs.md` and then implemented to match. Qualified names
+(`pkg/path/name`, one `/`, dotted package part) resolve lexically-first
+against loaded modules' explicit exports only; the qualified channel is
+live (re-resolved per evaluation, re-registration visible immediately)
+while `:refer` installs value snapshots. Import collisions are typed:
+installing a name over an owned binding errors naming both sources, a
+re-require of the same module refreshes idempotently, and a local `def`
+after an import replaces the referral — subsequent re-requires then skip
+it instead of overwriting (the asymmetry and its rationale are recorded in
+the 细则). The `(require '[mod :as a :refer [x]])` spec sugar — the
+pre-existing defect recorded in the big-integer slice — is fixed. A
+require of a still-defining module (including self-reference) is a typed
+circular error instead of a loader miss. The per-env import ledger rides
+through image encode/restore as an optional `imports` map on env nodes.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test package_contract` | 12 passed: same spelling in different modules resolves distinctly; unexported invisible to both channels; cross-module import conflict typed (names both sources); import-over-local-def typed; re-require idempotent; def-after-import shadows and re-require respects it (qualified sees the module's value); alias map + alias conflicts (import and local); spec sugar (quoted list, bare vector) + quoted bare symbol rejected; live qualified vs snapshot refer across re-registration; definition-time circular typed; inherited-builtin shadowing carve-out; import ledger image round trip + corrupt ledger typed rejection | Contract source is the 细则 text itself; each test pins one observable |
+| Existing consumers stayed green | `vm_loader_contract` (incl. `require_refer_may_shadow_frontend_globals` — builtins live in the base env, so inherited names are not owned and the carve-out preserves the pinned behavior), `runtime_contract`, CLI `modules` all pass unchanged | The conflict rule is scoped to owned bindings by design |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 584 executed tests, 0 failed (572 from the big-integer baseline + 12 package contract) | CI-parity env as in prior slices |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal | `require` lowering to `:metadata` unchanged; the sugar is parsed by the shared `do_require` at runtime |
+| Session semantics noted while testing | `Session::eval` builds a fresh context per call (each block an independent program, as the book states) — module registrations do not persist across evals; cross-eval state flows through file loading or images, not implicit session state | Recorded in the baseline slice section |
+
+Boundaries not claimed in this slice: no first-class Package object, no
+interned symbol identity (symbol identity remains spelling-based,
+`a/x`/`b/x` distinct by resolution), no macro-phase name-resolution
+migration, `defpackage` stays a transition stub (the 细则 explicitly does
+not upgrade it this slice), and the `required`-set half of the ledger is
+not persisted separately (restore re-derives it from provenance marks).
