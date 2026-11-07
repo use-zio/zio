@@ -51,6 +51,7 @@ impl ClassRegistry {
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
             Value::Map(_) => self.find_by_name("Map").unwrap_or_else(|| top.clone()),
             Value::Function(_) => self.find_by_name("Function").unwrap_or_else(|| top.clone()),
+            Value::Package(_) => self.find_by_name("Package").unwrap_or_else(|| top.clone()),
             Value::NativeFunction(_) => self
                 .find_by_name("NativeFunction")
                 .unwrap_or_else(|| top.clone()),

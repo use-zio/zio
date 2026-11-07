@@ -595,3 +595,34 @@ interned symbol identity (symbol identity remains spelling-based,
 migration, `defpackage` stays a transition stub (the 细则 explicitly does
 not upgrade it this slice), and the `required`-set half of the ledger is
 not persisted separately (restore re-derives it from provenance marks).
+
+## First-class package acceptance (WP-07, slice 2: ADR-024 细则 2) — 2026-11-07
+
+The slice-1 boundary said the first-class Package object is a later
+slice; this round delivers it with the same design-first discipline.
+细则 2 in `docs/adrs.md` adopts: packages as Gc heap identities
+(`Value::Package`, cycles through the use list are collectable, equality
+by cell), packages hold symbol-visibility identity only (no binding
+values), `defpackage` upgraded from the transition stub to a real
+declaration (zio keyword clauses; the old CL list-clause stub is not
+kept), re-declaration mints a NEW identity carrying the interned set
+over (module re-registration discipline), `package-lookup` visibility
+(own shadows inherited, multi-source inheritance is a typed ambiguity),
+and image identity nodes (one node per package, use cycles close,
+restored packages register under their names).
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test package_contract` | 21 passed (12 slice-1 + 9 new): first-class identity + sorted exports + find miss; intern idempotent with the three statuses; export-requires-ownership typed; use/inherited with own shadowing (programmatic `package-use`); ambiguity typed naming both sources; dangling `:use` typed; redeclaration replaces sets, carries interns, mints a new identity (old object eqv?-itself, not the new registration); identities not structure + surface type errors; image round trip with a use cycle closing on single nodes, sets preserved, restored registration returning the restored cell | One test per 细则 2 observable; contract source is the adopted text |
+| `defpackage` transition stub removed | The old `*packages*`/`*package-uses-N*` marker bindings are gone; the form returns the package value | Nothing consumed the stub (surveyed examples, libs, tests, assets — only the meta-circular evaluator has its own dormant copy, stage-0 surface) |
+| End-to-end smoke via the CLI | `defpackage`/`find-package`/`intern`/`package-lookup`/`package-use` and the ambiguity/shadowing/identity observables through the compiled VM path | Same surface via `handle_metadata` for the self-hosted compiler's `:package` metadata |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 593 executed tests, 0 failed (584 from slice 1 + 9 new package tests) | Honest rerun without pipe masking (the grep-pipeline exit-code trap again avoided) |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal | Package values cannot appear in compile-time constants; no compiler-bundle change |
+
+Boundaries not claimed in this slice: no current-package dynamic context
+(reader still reads unqualified symbols by spelling, no `in-package`), no
+macro-phase name-resolution integration, no package↔module resolution
+linkage, no rename/delete-package management surface, packages do not
+hold bindings and do not download dependencies (ADR-024). The
+meta-circular evaluator's defpackage stub is dormant stage-0 mechanism,
+not a second semantic surface.

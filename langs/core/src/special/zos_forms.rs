@@ -382,12 +382,15 @@ pub fn do_call_next_method(
         )),
     }
 }
-/// (defpackage name (:use :pkg1 :pkg2) (:export :sym1 :sym2))
-/// Declare a package with optional :use and :export clauses.
+/// (defpackage :name :use [:pkg1 :pkg2] :export [sym1 sym2])
+/// Declare a first-class symbol package (WP-07 slice 2, ADR-024 细则 2):
+/// create or update by name in the context package table and return the
+/// package value. Keyword-option surface; the old CL-style list-clause
+/// stub is not kept.
 pub fn do_defpackage(
     args: &[Sexp],
-    env: &Gc<Env>,
-    _engine: &dyn EvalEngine,
+    _env: &Gc<Env>,
+    engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("defpackage requires a name"));
@@ -398,86 +401,108 @@ pub fn do_defpackage(
         other => return Err(EvalError::type_error("keyword or symbol", other.kind())),
     };
 
-    let mut uses = Vec::new();
-    let mut exports = Vec::new();
+    let mut uses: Vec<String> = Vec::new();
+    let mut exports: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
-        let clause = match &args[i] {
-            Sexp::List(l, _) | Sexp::Vector(l, _) => l,
+        let option = match &args[i] {
+            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "use" || k == ":use" => "use",
+            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "export" || k == ":export" => {
+                "export"
+            }
             other => {
                 return Err(EvalError::invalid_form(format!(
-                    "defpackage clause must be a list, got {}",
+                    "defpackage: unexpected argument {}, expected :use or :export",
                     other.kind()
                 )));
             }
         };
-        if clause.is_empty() {
-            i += 1;
-            continue;
+        i += 1;
+        if i >= args.len() {
+            return Err(EvalError::invalid_form(
+                "defpackage :use/:export expects a list or vector of names",
+            ));
         }
-        let clause_name = match &clause[0] {
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) => k.clone(),
-            _ => {
-                i += 1;
-                continue;
+        let names = match &args[i] {
+            Sexp::List(list, _) | Sexp::Vector(list, _) => list,
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "defpackage :{option} expects a list or vector, got {}",
+                    other.kind()
+                )));
             }
         };
-
-        if clause_name == "use" || clause_name == ":use" {
-            for item in clause.iter().skip(1) {
-                if let Sexp::Keyword(s, _) | Sexp::Symbol(s, _) = item {
-                    uses.push(s.clone());
+        for name in names {
+            match name {
+                Sexp::Symbol(s, _) => {
+                    if option == "use" {
+                        uses.push(s.clone())
+                    } else {
+                        exports.push(s.clone())
+                    }
                 }
-            }
-        } else if clause_name == "export" || clause_name == ":export" {
-            for item in clause.iter().skip(1) {
-                if let Sexp::Keyword(s, _) | Sexp::Symbol(s, _) = item {
-                    exports.push(s.clone());
+                Sexp::Keyword(k, _) => {
+                    if option == "use" {
+                        uses.push(k.clone())
+                    } else {
+                        exports.push(k.clone())
+                    }
+                }
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "defpackage :{option} names must be symbols or keywords, got {}",
+                        other.kind()
+                    )));
                 }
             }
         }
         i += 1;
     }
 
-    // Build package
-    let mut pkg = crate::zos::package::Package::new(pkg_name.clone());
-    for sym_name in &exports {
-        pkg.exports.insert(sym_name.clone());
-    }
-    for use_name in &uses {
-        pkg.uses.push(use_name.clone());
-    }
-
-    // Store package in env as a special value
-    // For simplicity, store as a map under *packages*
-    let packages_val = env
-        .get("*packages*")
-        .unwrap_or(Value::Map(im::HashMap::new()));
-    let mut packages_map = match &packages_val {
-        Value::Map(m) => m.clone(),
-        _ => im::HashMap::new(),
+    // Real first-class package (WP-07 slice 2, ADR-024 细则 2): create or
+    // update by name in the context package table. Re-declaration
+    // replaces the use/export sets and keeps the interned symbols.
+    // Re-declaration mints a NEW identity carrying the old interned set
+    // over (ADR-024 细则 2): the previous object survives as a value but
+    // is no longer the registered name — same discipline as module
+    // re-registration.
+    let pkg = match engine.find_package(&pkg_name) {
+        Some(existing) => {
+            let carried = existing.interned();
+            let fresh = Gc::new(crate::zos::package::Package::new(pkg_name.clone()));
+            for name in carried {
+                fresh.intern(&name);
+            }
+            fresh
+        }
+        None => Gc::new(crate::zos::package::Package::new(pkg_name.clone())),
     };
-    // We can't easily store Package as Value, so store the package name as marker
-    // The actual package data is managed separately
-    // For now, just store a keyword indicator
-    packages_map.insert(
-        Value::Keyword(pkg_name.clone()),
-        Value::Keyword("package".into()),
-    );
-    env.set("*packages*".into(), Value::Map(packages_map));
 
-    // Also store :use info for resolution
-    env.set(
-        format!("*package-uses-{pkg_name}*").into(),
-        Value::List(uses.iter().map(|u| Value::Keyword(u.clone())).collect()),
-    );
-    env.set(
-        format!("*package-exports-{pkg_name}*").into(),
-        Value::List(exports.iter().map(|e| Value::Keyword(e.clone())).collect()),
-    );
+    // :use targets must already be registered — a typed error, not a
+    // dangling reference.
+    let mut used = Vec::with_capacity(uses.len());
+    for use_name in &uses {
+        let target = engine.find_package(use_name).ok_or_else(|| {
+            EvalError::custom(format!(
+                "defpackage :{pkg_name} uses :{use_name}, but no package with that name is registered"
+            ))
+        })?;
+        used.push(target);
+    }
+    for target in &used {
+        crate::zos::package::Package::add_use(&pkg, target)
+            .map_err(EvalError::custom)?;
+    }
 
-    Ok(TailResult::Value(Value::Keyword(pkg_name)))
+    // Exported names are interned here first (declare-then-export).
+    for sym_name in &exports {
+        pkg.intern(sym_name);
+        pkg.export(sym_name).map_err(EvalError::custom)?;
+    }
+
+    engine.register_package(pkg.clone());
+    Ok(TailResult::Value(Value::Package(pkg)))
 }
 
 /// (try body (catch type handler-body))

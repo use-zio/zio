@@ -29,6 +29,13 @@ fn eval_err(s: &Session, name: &str, src: &str) -> String {
         .to_string()
 }
 
+fn items(out: &Value) -> im::Vector<Value> {
+    match out {
+        Value::Vector(v) => v.clone(),
+        other => panic!("expected vector, got {other}"),
+    }
+}
+
 /// Same spelling, different modules: `a/x` and `b/x` are different names
 /// and resolve to each module's own export.
 #[test]
@@ -334,4 +341,239 @@ fn import_ledger_round_trips_through_the_image() {
         err.to_string().contains("module name string"),
         "ledger corruption must be typed: {err}"
     );
+}
+
+// ── Slice 2: first-class packages (ADR-024 细则 2) ───────────────────
+
+/// defpackage declares a real first-class identity: registered by name,
+/// found again as the same object, queryable.
+#[test]
+fn defpackage_creates_a_first_class_identity() {
+    let s = session();
+    let out = eval(
+        &s,
+        "pkg",
+        r#"(defpackage :geo :export [point line])
+           [(package? (find-package :geo))
+            (eqv? (find-package :geo) (defpackage :geo :export [point line]))
+            (package-name (find-package :geo))
+            (package-exports (find-package :geo))]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Boolean(true));
+    assert_eq!(
+        v[1],
+        Value::Boolean(false),
+        "re-declaration mints a new identity (细则 2)"
+    );
+    assert_eq!(v[2], Value::Keyword("geo".into()));
+    assert_eq!(
+        v[3],
+        Value::Vector(zio_core::im::vector![
+            Value::Symbol("line".into()),
+            Value::Symbol("point".into())
+        ]),
+        "exports are sorted symbols"
+    );
+    assert_eq!(eval(&s, "miss", "(find-package :nowhere)"), Value::Nil);
+}
+
+/// intern is idempotent; lookup reports the three visibilities and nil.
+#[test]
+fn intern_is_idempotent_and_lookup_reports_status() {
+    let s = session();
+    let out = eval(
+        &s,
+        "intern",
+        r#"(defpackage :p :export [pub])
+           (def pkg (find-package :p))
+           (intern pkg 'hidden)
+           (intern pkg 'hidden)
+           [(package-lookup pkg 'pub)
+            (package-lookup pkg 'hidden)
+            (package-lookup pkg 'absent)]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Keyword("external".into()));
+    assert_eq!(v[1], Value::Keyword("internal".into()));
+    assert_eq!(v[2], Value::Nil);
+}
+
+/// Exporting a name that is not interned here is a typed error; after
+/// interning it the export succeeds and the status is external.
+#[test]
+fn package_export_requires_ownership() {
+    let s = session();
+    let err = eval_err(
+        &s,
+        "export-unowned",
+        "(defpackage :p)\n(package-export (find-package :p) 'x)",
+    );
+    assert!(
+        err.contains("cannot export x") && err.contains("not interned"),
+        "typed ownership error: {err}"
+    );
+    let out = eval(
+        &s,
+        "export-owned",
+        "(defpackage :p)\n(intern (find-package :p) 'x)\n\
+         (package-export (find-package :p) 'x)\n\
+         (package-lookup (find-package :p) 'x)",
+    );
+    assert_eq!(out, Value::Keyword("external".into()));
+}
+
+/// Use makes the used package's exports inherited; an own symbol shadows
+/// the inherited one; package-use composes programmatically.
+#[test]
+fn use_makes_exports_inherited_and_own_shadows() {
+    let s = session();
+    let out = eval(
+        &s,
+        "use",
+        r#"(defpackage :p1 :export [x])
+           (defpackage :p2)
+           (package-use (find-package :p2) (find-package :p1))
+           [(package-lookup (find-package :p2) 'x)
+            (package-uses (find-package :p2))
+            (do (intern (find-package :p2) 'x) (package-lookup (find-package :p2) 'x))]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Keyword("inherited".into()));
+    let used = match &v[1] {
+        Value::Vector(v) => v.clone(),
+        other => panic!("expected vector, got {other}"),
+    };
+    assert_eq!(used.len(), 1, "one used package: {v1}", v1 = v[1]);
+    assert_eq!(v[2], Value::Keyword("internal".into()), "own shadows inherited");
+}
+
+/// An inherited name reachable through two used packages is a typed
+/// ambiguity naming both sources.
+#[test]
+fn ambiguous_inheritance_is_a_typed_error() {
+    let s = session();
+    let err = eval_err(
+        &s,
+        "ambiguous",
+        r#"(defpackage :p1 :export [x])
+           (defpackage :p3 :export [x])
+           (defpackage :p2 :use [:p1 :p3])
+           (package-lookup (find-package :p2) 'x)"#,
+    );
+    assert!(
+        err.contains("ambiguous symbol x") && err.contains("p1") && err.contains("p3"),
+        "ambiguity must name the sources: {err}"
+    );
+}
+
+/// :use targets must already be registered — a dangling use is a typed
+/// error, not a silent placeholder.
+#[test]
+fn defpackage_use_targets_must_exist() {
+    let s = session();
+    let err = eval_err(&s, "dangling-use", "(defpackage :q :use [:nowhere])");
+    assert!(
+        err.contains("no package with that name is registered"),
+        "{err}"
+    );
+}
+
+/// Re-declaration replaces the use/export sets, keeps interned symbols,
+/// and mints a NEW identity — the old object survives as a value but is
+/// no longer the registered name.
+#[test]
+fn redeclaration_replaces_and_keeps_interned() {
+    let s = session();
+    let out = eval(
+        &s,
+        "redeclare",
+        r#"(defpackage :p1 :export [x])
+           (def old (find-package :p1))
+           (intern old 'kept)
+           (defpackage :p1 :export [y])
+           (def fresh (find-package :p1))
+           [(package-lookup old 'kept)
+            (package-lookup fresh 'kept)
+            (package-exports fresh)
+            (eqv? old old)
+            (eqv? old fresh)]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Keyword("internal".into()), "old keeps its interns");
+    assert_eq!(v[1], Value::Keyword("internal".into()), "interned set carries over");
+    assert_eq!(
+        v[2],
+        Value::Vector(zio_core::im::vector![Value::Symbol("y".into())]),
+        "export set was replaced"
+    );
+    assert_eq!(v[3], Value::Boolean(true), "an object is itself");
+    assert_eq!(v[4], Value::Boolean(false), "re-declaration mints a new identity");
+}
+
+/// Packages are identities: equal content across distinct objects stays
+/// distinct; `package?` and type errors pin the surface.
+#[test]
+fn packages_are_identities_and_the_surface_is_typed() {
+    let s = session();
+    let out = eval(
+        &s,
+        "identity",
+        r#"(defpackage :a :export [x])
+           (defpackage :b :export [x])
+           [(eqv? (find-package :a) (find-package :b))
+            (eqv? (find-package :a) (find-package :a))]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Boolean(false));
+    assert_eq!(v[1], Value::Boolean(true));
+
+    let err = eval_err(&s, "wrong-type", "(package-name 42)");
+    assert!(err.contains("type error") || err.contains("expected"), "{err}");
+}
+
+/// Package identity survives the image: a use cycle closes on single
+/// nodes, intern/export sets round trip, and restored packages register
+/// under their names in the target context.
+#[test]
+fn package_identity_round_trips_through_the_image() {
+    let ctx1 = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let root = bootstrap::eval_source(
+        &ctx1,
+        "pkg-image.zio",
+        r#"(defpackage :pa :export [fa])
+           (defpackage :pb :use [:pa] :export [fb])
+           (package-use (find-package :pa) (find-package :pb))
+           (find-package :pb)"#,
+    )
+    .expect("package program");
+    let image = save::save_image(&ctx1, &[root], &ImageLimits::default()).expect("save");
+    let pkg_nodes: Vec<_> = image
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "package")
+        .collect();
+    assert_eq!(pkg_nodes.len(), 2, "two packages, cycle closed: {}", pkg_nodes.len());
+
+    let ctx2 = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default())
+        .expect("restore packages");
+    let Value::Package(pb) = &restored[0] else {
+        panic!("expected the package root");
+    };
+    assert_eq!(pb.name, "pb");
+    assert_eq!(pb.exports(), vec!["fb".to_string()]);
+    // The use cycle survived: pa ⇄ pb, and pa's export is inherited.
+    let uses = pb.uses();
+    assert_eq!(uses.len(), 1, "one used package");
+    let pa = &uses[0];
+    assert_eq!(pa.name, "pa");
+    assert_eq!(
+        zio_core::gc::ptr_eq(&pb.uses()[0].uses()[0], pb),
+        true,
+        "pa uses pb back: the cycle is the same cells"
+    );
+    // Registered under its name in the target context, same identity.
+    let found = ctx2.modules.borrow().find_package("pb").expect("registered");
+    assert!(zio_core::gc::ptr_eq(&found, pb), "registration returns the restored cell");
 }

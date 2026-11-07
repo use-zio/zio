@@ -124,6 +124,14 @@ pub trait ModuleRegistry {
     fn is_module_defining(&self, _name: &[String]) -> bool {
         false
     }
+
+    /// First-class symbol packages (WP-07 slice 2, ADR-024 细则 2).
+    /// Registering a same-name package replaces it; engines without
+    /// package support find nothing.
+    fn register_package(&self, _pkg: Gc<crate::zos::package::Package>) {}
+    fn find_package(&self, _name: &str) -> Option<Gc<crate::zos::package::Package>> {
+        None
+    }
 }
 
 /// The evaluation engine — abstract interface for the recursive eval loop.

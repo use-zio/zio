@@ -418,16 +418,22 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
             "(defmacro choose (syntax-rules () ((_ [x y]) (+ x y)))) (choose [20 22])",
             Value::Integer(42),
         ),
+        // WP-07 slice 2 (ADR-024 细则 2): defpackage declares a real
+        // first-class package registered by name — the same semantics on
+        // the meta and bootstrap paths.
         (
-            "(defpackage :sample (:use :core) (:export :answer))",
+            "(defpackage :sample :export [answer])
+             (package-name (find-package :sample))",
             Value::Keyword("sample".into()),
         ),
         (
-            "(defpackage :sample (::use :core) (::export :answer))
-             [(first *package-uses-sample*) (first *package-exports-sample*)]",
+            "(defpackage :p1 :export [answer])
+             (defpackage :sample :use [:p1] :export [other])
+             [(package-lookup (find-package :sample) 'answer)
+              (package-lookup (find-package :sample) 'other)]",
             Value::Vector(im::vector![
-                Value::Keyword("core".into()),
-                Value::Keyword("answer".into())
+                Value::Keyword("inherited".into()),
+                Value::Keyword("external".into())
             ]),
         ),
         (

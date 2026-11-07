@@ -318,6 +318,9 @@ pub enum Value {
     Char(char),
     /// A condition value (contract §2): named, carries payload + span.
     Condition(Gc<Condition>),
+    /// A first-class symbol Package (WP-07 slice 2, ADR-024 细则 2):
+    /// intern/export/use relationships over symbol names, no bindings.
+    Package(Gc<crate::zos::package::Package>),
     /// ZOS heap object — entry point for the runtime object system.
     Object(Gc<ObjectCell>),
     /// Mutable byte vector (Buffer). Contents are pure bytes — no language
@@ -365,6 +368,7 @@ impl Clone for Value {
                 Value::Macro(m) => Value::Macro(m.clone()),
                 Value::Char(c) => Value::Char(*c),
                 Value::Condition(c) => Value::Condition(c.clone()),
+                Value::Package(p) => Value::Package(p.clone()),
                 Value::Buffer(b) => Value::Buffer(b.clone()),
                 Value::Future(f) => Value::Future(f.clone()),
                 Value::Channel(c) => Value::Channel(c.clone()),
@@ -443,6 +447,7 @@ impl PartialEq for Value {
             (Value::Macro(a), Value::Macro(b)) => crate::gc::ptr_eq(a, b),
             (Value::Char(a), Value::Char(b)) => a == b,
             (Value::Condition(a), Value::Condition(b)) => *a == *b,
+            (Value::Package(a), Value::Package(b)) => crate::gc::ptr_eq(a, b),
             (Value::NativeFunction(a), Value::NativeFunction(b)) => a.eq(b),
             (Value::Object(a), Value::Object(b)) => *a == *b,
             (Value::Buffer(a), Value::Buffer(b)) => Arc::ptr_eq(a, b),
@@ -476,6 +481,7 @@ impl Hash for Value {
             Value::NativeFunction(nf) => nf.hash(state),
             Value::Char(c) => c.hash(state),
             Value::Condition(c) => c.hash(state),
+            Value::Package(p) => p.cell_id().hash(state),
             Value::Object(o) => o.hash(state),
             Value::Buffer(b) => Arc::as_ptr(b).hash(state),
             Value::Future(f) => f.cell_id().hash(state),
@@ -505,6 +511,7 @@ unsafe impl Trace for Value {
             Value::Function(f) => f.trace(visit),
             Value::Macro(m) => m.trace(visit),
             Value::Condition(c) => c.trace(visit),
+            Value::Package(p) => p.trace(visit),
             Value::Object(o) => o.trace(visit),
             Value::Future(f) => f.trace(visit),
             Value::Channel(c) => c.trace(visit),
@@ -577,6 +584,7 @@ impl Value {
             Value::Macro(_) => "macro",
             Value::Char(_) => "character",
             Value::Condition(_) => "condition",
+            Value::Package(_) => "package",
             Value::Object(_) => "object",
             Value::Buffer(_) => "buffer",
             Value::Future(_) => "future",
@@ -674,6 +682,7 @@ impl std::fmt::Display for Value {
             }
             Value::Char(c) => write!(f, "#\\{c}"),
             Value::Condition(c) => write!(f, "#<condition {}>", c.name),
+            Value::Package(p) => write!(f, "#<package :{}>", p.name),
             Value::Object(o) => write!(f, "#<{}>", o.header().class.name),
             Value::Buffer(b) => {
                 let len = b.lock().len();

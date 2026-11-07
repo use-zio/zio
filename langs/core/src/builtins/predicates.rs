@@ -154,6 +154,7 @@ pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
         Value::Macro(_) => "macro",
         Value::Char(_) => "character",
         Value::Condition(_) => "condition",
+        Value::Package(_) => "package",
         Value::Object(_) => "object",
         Value::Buffer(_) => "buffer",
         Value::Future(_) => "future",
@@ -264,6 +265,9 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         (Value::Macro(x), Value::Macro(y)) => crate::gc::ptr_eq(x, y),
         (Value::NativeFunction(x), Value::NativeFunction(y)) => x == y,
         (Value::Condition(x), Value::Condition(y)) => crate::gc::ptr_eq(x, y),
+        // Packages are identities: the heap cell, never structure
+        // (WP-07 slice 2, ADR-024 细则 2).
+        (Value::Package(x), Value::Package(y)) => crate::gc::ptr_eq(x, y),
         (Value::Buffer(x), Value::Buffer(y)) => Arc::ptr_eq(x, y),
         (Value::Future(x), Value::Future(y)) => crate::gc::ptr_eq(x, y),
         (Value::Channel(x), Value::Channel(y)) => crate::gc::ptr_eq(x, y),

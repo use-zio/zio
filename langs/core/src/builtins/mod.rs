@@ -11,6 +11,7 @@ pub mod io;
 pub mod json;
 pub mod macroexpand;
 pub mod numeric;
+pub mod package;
 pub mod predicates;
 pub mod query;
 mod query_metadata;
@@ -55,6 +56,7 @@ pub fn setup_env(env: &Gc<Env>) {
     predicates::register(env);
     collections::register(env);
     strings::register(env);
+    package::register(env);
     zos_access::register(env);
     macroexpand::register(env);
     io::register(env);

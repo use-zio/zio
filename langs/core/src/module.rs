@@ -72,6 +72,9 @@ pub struct ModuleTable {
     /// module requiring itself — is a typed error instead of a misleading
     /// loader-miss.
     pub defining: Vec<Vec<String>>,
+    /// First-class symbol packages (WP-07 slice 2, ADR-024 细则 2),
+    /// keyed by name; registering a same-name package replaces it.
+    pub packages: Vec<Gc<crate::zos::package::Package>>,
 }
 
 impl ModuleTable {
@@ -80,7 +83,19 @@ impl ModuleTable {
             modules: Vec::new(),
             loading_stack: Vec::new(),
             defining: Vec::new(),
+            packages: Vec::new(),
         }
+    }
+
+    /// Register a package by name, replacing any same-name entry.
+    pub fn register_package(&mut self, pkg: Gc<crate::zos::package::Package>) {
+        self.packages.retain(|p| p.name != pkg.name);
+        self.packages.push(pkg);
+    }
+
+    /// Find a registered package by name.
+    pub fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
+        self.packages.iter().find(|p| p.name == name).cloned()
     }
 
     /// Mark a module body as being evaluated (module form entered).

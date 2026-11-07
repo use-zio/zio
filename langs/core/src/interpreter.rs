@@ -1333,25 +1333,40 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
             )
         }
         "package" => {
+            // Real first-class package through the underlying engine
+            // (WP-07 slice 2, ADR-024 细则 2): the same semantics as the
+            // compiled surface's defpackage, so both paths share one
+            // name system instead of a second stub.
             arity(args, 5)?;
             let name = string(&args[2])?.to_string();
             let uses = strings(&args[3])?;
             let exports = strings(&args[4])?;
-            let mut packages = match env.get("*packages*") {
-                Some(Value::Map(packages)) => packages,
-                _ => HashMap::new(),
+            let pkg = match engine.find_package(&name) {
+                Some(existing) => {
+                    let carried = existing.interned();
+                    let fresh = Gc::new(crate::zos::package::Package::new(name.clone()));
+                    for interned in carried {
+                        fresh.intern(&interned);
+                    }
+                    fresh
+                }
+                None => Gc::new(crate::zos::package::Package::new(name.clone())),
             };
-            packages.insert(keyword(&name), keyword("package"));
-            env.set("*packages*".into(), Value::Map(packages));
-            env.set(
-                format!("*package-uses-{name}*"),
-                Value::List(uses.into_iter().map(|name| keyword(&name)).collect()),
-            );
-            env.set(
-                format!("*package-exports-{name}*"),
-                Value::List(exports.into_iter().map(|name| keyword(&name)).collect()),
-            );
-            Ok(keyword(&name))
+            for use_name in &uses {
+                let target = engine.find_package(use_name).ok_or_else(|| {
+                    EvalError::custom(format!(
+                        "defpackage :{name} uses :{use_name}, but no package with that name is registered"
+                    ))
+                })?;
+                crate::zos::package::Package::add_use(&pkg, &target)
+                    .map_err(EvalError::custom)?;
+            }
+            for sym in &exports {
+                pkg.intern(sym);
+                pkg.export(sym).map_err(EvalError::custom)?;
+            }
+            engine.register_package(pkg.clone());
+            Ok(Value::Package(pkg))
         }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter object operation",
@@ -1471,6 +1486,21 @@ macro_rules! delegate_modules {
             }
             fn take_module_exports(&self) -> Vec<String> {
                 self.underlying.take_module_exports()
+            }
+            fn begin_module_definition(&self, name: &[String]) {
+                self.underlying.begin_module_definition(name);
+            }
+            fn end_module_definition(&self, name: &[String]) {
+                self.underlying.end_module_definition(name);
+            }
+            fn is_module_defining(&self, name: &[String]) -> bool {
+                self.underlying.is_module_defining(name)
+            }
+            fn register_package(&self, pkg: Gc<crate::zos::package::Package>) {
+                self.underlying.register_package(pkg);
+            }
+            fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
+                self.underlying.find_package(name)
             }
         }
     };

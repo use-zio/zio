@@ -163,6 +163,25 @@ require 接受点分隔模块名（符号或关键字），已加载模块复用
 
 文件模块只在宿主授予的 roots 下解析；标准共享装配拒绝未授权文件模块、越界路径及循环加载，失败不能污染成功缓存。导入 Zio 库不会授予任意文件、原生引擎或浏览器能力。文件 I/O 与模块 roots 是分别由宿主配置的边界，不能把模块授权等同于所有 I/O 沙箱。
 
+### 符号 Package
+
+```zio
+(defpackage :geo :export [point line])
+(def pkg (find-package :geo))
+(intern pkg 'origin)
+(package-lookup pkg 'point)   ; :external
+(package-lookup pkg 'origin)  ; :internal
+(package-lookup pkg 'absent)  ; nil
+```
+
+Package 是一等身份值（WP-07 切片 2，ADR-024 细则 2）：内容 = 名字 + intern（owned）符号集 + export 集 + use 列表（引用其他包对象）。**包不持有绑定值**——值属于环境；包管理的是符号可见性身份，与 module 的代码单元公开名职责不同，不互替。
+
+`defpackage` 按名创建或重声明：`:use` 的每个目标必须已注册（类型化错误），`:export` 名自动 intern；重声明铸出**新的**包身份——旧对象作为值存活但不再是注册名，intern 集携行，use/export 集替换。`find-package` 查询注册名，未命中 nil。操作面：`intern`（幂等加 owned）、`package-export`（要求已 own，否则类型化错误）、`package-use`（幂等，自 use 类型化错误）、`package-name`／`package-exports`／`package-uses`／`package-lookup`／`package?`。
+
+可见性规则：own 且导出 = `:external`，own 未导出 = `:internal`，use 的包导出 = `:inherited`，未命中 = nil；own 遮蔽继承；多个 use 包导出同名且未被遮蔽 → 类型化歧义错误（报出全部来源）。包是身份值——相等按同一堆单元（`eqv?`），不结构比较；use 列表可成环（包对象在 Gc 堆上），镜像往返保身份（同包单节点、use 环闭合）并按名注册入目标上下文。
+
+当前包不参与未限定符号的读取与构造（无 `in-package` 式切换）；符号身份仍按拼写（本节细则 1 的边界）。包不下载依赖、不替代模块加载；读取与宏阶段的集成、包↔模块解析的贯通是后续合同。
+
 ## ZOS 对象与多分派
 
 这一节讲类、实例、槽、通用函数与多参数分派的写法；更完整的对象与元对象语义见 [ZOS 设计](../docs/zos-spec.md)，不能把设计目标当作这里的可执行 API。
@@ -174,7 +193,7 @@ require 接受点分隔模块名（符号或关键字），已加载模块复用
 (describe (make-instance Counter :value 7))
 ```
 
-父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表，`:initarg`／`:accessor` 是元数据，不自动安装 accessor 函数；实例构造按传入关键字存槽，示例使用同名 `:value`，不能据此推断任意 initarg 映射。用 `slot-value` 读槽。方法参数可为无约束符号或 `(name ClassName)`，支持 primary、`:before`、`:after`、`:around` 方法及方法中的 `call-next-method`。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 `do`，不要套用 fn 的多 body 形式。`defpackage` 记录 package／use／export 信息，不替代 module 的加载与授权。
+父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表，`:initarg`／`:accessor` 是元数据，不自动安装 accessor 函数；实例构造按传入关键字存槽，示例使用同名 `:value`，不能据此推断任意 initarg 映射。用 `slot-value` 读槽。方法参数可为无约束符号或 `(name ClassName)`，支持 primary、`:before`、`:after`、`:around` 方法及方法中的 `call-next-method`。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 `do`，不要套用 fn 的多 body 形式。`defpackage` 声明一等符号 Package（见[符号 Package](#符号-package)），不替代 module 的加载与授权，也不管理依赖版本。
 
 ## 错误、try／catch 与 finally 边界
 

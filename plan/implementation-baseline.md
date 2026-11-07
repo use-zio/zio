@@ -47,6 +47,8 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 
 切片 1 边界：一等 Package 对象、intern 符号身份、同拼写不同 package 的符号对象、宏阶段名称解析迁移是后续切片；`defpackage` 维持过渡桩（细则明确本切片不升级它）；`Session::eval` 每次构建独立上下文（与「每个代码块独立程序」一致）——跨 eval 的模块状态通过文件装载或镜像，不靠会话隐式保留。验收：`package_contract` 12 项（见矩阵）。
 
+**切片 2（2026-11-07）：一等符号 Package 对象（ADR-024 细则 2）。** `Package` 从 53 行数据桩变为 Gc 堆身份对象（use 环成型、有界 Debug、`Value::Package` 成员；相等按堆单元）。「过渡桩」边界按期兑现：`defpackage` 升级为真声明（zio 关键字风格 `:use [...]`／`:export [...]`，旧 CL 列表桩不留）——按名创建或重声明，`:use` 目标必须已注册、`:export` 自动 intern；重声明**铸出新身份**携行 intern 集（与模块重注册同纪律），use/export 集替换。可见性核心 `package-lookup`：own 遮蔽继承、多源继承歧义类型化报错、use 链按 cell 去重。操作面九个 natives（find-package／package-name/exports/uses/lookup／intern／package-export／package-use／package?）。镜像：`package` 身份节点（同包单节点、use 环闭合、wire 白名单与 name 类型校验登记），恢复按名注册入目标上下文。包不持绑定值、不参与未限定符号读取——包↔reader/宏阶段集成是切片 3。验收：`package_contract` 21 项（+9，见矩阵）。
+
 ## 6. 堆、控制与 ZOS package
 
 | 议题 | 已有起点 | 实际缺口 |
@@ -55,7 +57,7 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 | 线程与 async | `Value` 为 `!Send`；`builtins/concurrency.rs` 明确 `future-call` 在调用线程同步求值，channel 是缓冲／宿主驱动机制 | 真正调度、异步等待、取消传播、跨 VM 传值和线程隔离没有完整合同与实现；GC 不自动赋予 Send/Sync，不以同步 future 名称冒充并发 |
 | 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同；**本地 `call-cc`（切片 1）、`dynamic-wind`（切片 2）与会话暂停/恢复（切片 3，ADR-032 令牌协议）已实施，见第 4 节**，语义由 continuation_contract、dynamic_wind_contract、pause_resume_contract 与 MCP stdio 往返钉住 | 跨 owner 调用的完整合同、跨进程活动栈迁移待后续（后者为明确非目标）；静态 image 不是活动调用栈 |
 | ZOS／MOP | `zos/{class,gf,object,apply}.rs` 及 Zio 库已有对象与泛型分派子集 | 完整 MOP、类／方法重定义与缓存失效需要明确合同和行为验收，不以目录存在宣称完备 |
-| ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现；**WP-07 切片 1（2026-11-07）：ADR-024 名称解析与导入细则已采纳并落地**——限定名语法、导入冲突类型化、幂等刷新、定义遮蔽、规格糖衣、定义中循环、镜像台账（见第 5 节） | 一等 Package 对象、intern 符号身份、宏阶段名称解析、消费者迁移是后续切片；ZOS package 不等于依赖包管理 |
+| ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现；**WP-07 切片 1（2026-11-07）：ADR-024 名称解析与导入细则已采纳并落地**——限定名语法、导入冲突类型化、幂等刷新、定义遮蔽、规格糖衣、定义中循环、镜像台账；**切片 2：一等符号 Package 对象落地**——`Value::Package` 堆身份、`defpackage` 真声明（重声明铸新身份）、`package-lookup` 可见性（own 遮蔽继承、歧义类型化）、九个操作 natives、镜像身份节点（见第 5 节） | 宏阶段名称解析、reader/current-package 集成、包↔模块解析贯通、消费者迁移是后续切片；ZOS package 不等于依赖包管理 |
 
 ADR-022／023／024 是设计与实施分开的三项，均不能因为 ADR 文件存在而记作交付。heap roots 是完整 continuation 与长期 FFI callback 的真实前置，但不是文档、数值正确性、基准修复或包解析设计的前置。
 

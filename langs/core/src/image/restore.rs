@@ -69,9 +69,11 @@ pub fn restore_image(
         cells: HashMap::new(),
         modules: HashMap::new(),
         classes: HashMap::new(),
+        packages: HashMap::new(),
         building: HashSet::new(),
         pending_envs: Vec::new(),
         pending_cells: Vec::new(),
+        pending_packages: Vec::new(),
         depth: 0,
         limits,
         ctx,
@@ -102,6 +104,10 @@ pub fn restore_image(
         builder.pending_cells.remove(0);
         builder.fill_cell(id)?;
     }
+    while let Some(id) = builder.pending_packages.first().copied() {
+        builder.pending_packages.remove(0);
+        builder.fill_package(id)?;
+    }
 
     // Commit point: everything above built without touching `ctx`.
     for (record, env) in image.modules.iter().zip(module_envs) {
@@ -111,6 +117,15 @@ pub fn restore_image(
             exports: record.exports.clone(),
             source: None,
         });
+    }
+    // Restored packages register under their names (WP-07 slice 2):
+    // same-name entries in the target context are replaced, matching
+    // `defpackage` re-declaration.
+    for node in &image.nodes {
+        if node.kind == "package" {
+            let pkg = builder.package(node.id)?;
+            crate::context::ModuleRegistry::register_package(ctx, pkg);
+        }
     }
     Ok(roots)
 }
@@ -122,6 +137,8 @@ struct Builder<'a> {
     cells: HashMap<usize, Gc<RefCell<BindingCell>>>,
     modules: HashMap<usize, Arc<ModuleArtifact>>,
     classes: HashMap<usize, Gc<Class>>,
+    packages: HashMap<usize, Gc<crate::zos::package::Package>>,
+    pending_packages: Vec<usize>,
     /// Function/macro nodes currently being built — a direct value cycle
     /// through them is unrepresentable and named here instead of hanging.
     building: HashSet<usize>,
@@ -327,6 +344,10 @@ impl Builder<'_> {
                 Value::Map(entries)
             }
             "function" => self.function(id, &path)?,
+            "package" => {
+                let pkg = self.package(id)?;
+                Value::Package(pkg)
+            }
             "macro" => self.macro_(id, &path)?,
             "native" => {
                 let name = node.payload["name"].as_str().unwrap_or_default();
@@ -519,6 +540,67 @@ impl Builder<'_> {
             &format!("{path}.value"),
         )?;
         *cell.borrow_mut() = BindingCell::Bound(value);
+        Ok(())
+    }
+
+    /// Build a package node: reserved before its uses resolve so use
+    /// cycles close on the same Gc cell, filled in the link phase
+    /// (WP-07 slice 2, ADR-024 细则 2).
+    fn package(&mut self, id: usize) -> Result<Gc<crate::zos::package::Package>, EvalError> {
+        if let Some(built) = self.packages.get(&id) {
+            return Ok(built.clone());
+        }
+        let node = self.node(id)?.clone();
+        if node.kind != "package" {
+            return Err(EvalError::invalid_form(format!(
+                "node {id} is {}, expected a package",
+                node.kind
+            )));
+        }
+        let pkg = Gc::new(crate::zos::package::Package::new(
+            node.payload["name"].as_str().unwrap_or_default().to_string(),
+        ));
+        self.packages.insert(id, pkg.clone());
+        self.pending_packages.push(id);
+        Ok(pkg)
+    }
+
+    fn fill_package(&mut self, id: usize) -> Result<(), EvalError> {
+        let node = self.node(id)?.clone();
+        let path = format!("nodes[{id}]");
+        let pkg = self.packages[&id].clone();
+        if let Some(items) = node.payload["symbols"].as_array() {
+            for name in items {
+                let Some(name) = name.as_str() else {
+                    return Err(EvalError::invalid_form(format!(
+                        "package {path} symbols must be strings"
+                    )));
+                };
+                pkg.intern(name);
+            }
+        }
+        if let Some(items) = node.payload["exports"].as_array() {
+            for name in items {
+                let Some(name) = name.as_str() else {
+                    return Err(EvalError::invalid_form(format!(
+                        "package {path} exports must be strings"
+                    )));
+                };
+                pkg.intern(name);
+                pkg.export(name).map_err(|e| {
+                    EvalError::invalid_form(format!("package {path}: {e}"))
+                })?;
+            }
+        }
+        if let Some(used) = node.payload["uses"].as_array() {
+            for (index, item) in used.iter().enumerate() {
+                let id = Self::ref_id(item, &format!("{path}.uses[{index}]"))?;
+                let target = self.package(id)?;
+                crate::zos::package::Package::add_use(&pkg, &target).map_err(|e| {
+                    EvalError::invalid_form(format!("package {path}: {e}"))
+                })?;
+            }
+        }
         Ok(())
     }
 

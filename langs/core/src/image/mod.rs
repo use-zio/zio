@@ -81,6 +81,9 @@ pub fn savability(value: &Value) -> Savability {
         Value::Function(_) | Value::Macro(_) | Value::Buffer(_) | Value::Object(_) => {
             Savability::Identity
         }
+        // A package is an identity carrier: intern/export/use sets ride
+        // as plain strings on a package node (WP-07 slice 2).
+        Value::Package(_) => Savability::Identity,
         Value::NativeFunction(_) => Savability::Registered,
         // In-flight conditions are explicitly out of slice scope (contract
         // §14, ZIO-012); a stored condition value is refused until then.
@@ -102,6 +105,8 @@ enum GraphKey {
     Cell(usize),
     Class(usize),
     Module(*const u8),
+    /// First-class symbol package (WP-07 slice 2).
+    Package(usize),
     /// ZOS instance with an explicit identity number.
     Object(u64),
 }
@@ -255,6 +260,7 @@ impl Encoder {
                 })))
             }
             Value::Function(inner) => self.function(inner, path).map(Encoded::Ref),
+            Value::Package(inner) => self.package(inner, path).map(Encoded::Ref),
             Value::Macro(inner) => self.macro_(inner, path).map(Encoded::Ref),
             Value::NativeFunction(inner) => self.native(inner, path).map(Encoded::Ref),
             Value::Buffer(bytes) => {
@@ -496,6 +502,39 @@ impl Encoder {
             path: path.to_string(),
         });
         Ok(self.push_node("native", serde_json::json!({ "name": native.name() })))
+    }
+
+    /// Encode a first-class package as an identity node (WP-07 slice 2):
+    /// name, sorted intern/export sets, and `$ref` links to used
+    /// packages. Reserving the id before encoding uses closes cycles.
+    fn package(
+        &mut self,
+        pkg: &Gc<crate::zos::package::Package>,
+        path: &str,
+    ) -> Result<usize, EvalError> {
+        let key = GraphKey::Package(pkg.cell_id());
+        if let Some(id) = self.interned.get(&key) {
+            return Ok(*id);
+        }
+        self.node_limit(path)?;
+        let reserved = self.push_node(
+            "package",
+            serde_json::json!({ "name": pkg.name, "symbols": [], "exports": [], "uses": [] }),
+        );
+        self.interned.insert(key, reserved);
+        let mut uses = Vec::with_capacity(pkg.uses().len());
+        for (index, used) in pkg.uses().iter().enumerate() {
+            let id = self.package(used, &format!("{path}.uses[{index}]"))?;
+            uses.push(serde_json::json!({ "$ref": id }));
+        }
+        let payload = serde_json::json!({
+            "name": pkg.name,
+            "symbols": pkg.interned(),
+            "exports": pkg.exports(),
+            "uses": uses,
+        });
+        self.nodes[reserved].payload = payload;
+        Ok(reserved)
     }
 
     fn object(

@@ -200,6 +200,7 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "instance" => "class",
         "class" => "name",
         "generic-function" => "name",
+        "package" => "name",
         "module" => "json",
         other => {
             return Err(EvalError::invalid_form(format!(
@@ -226,7 +227,7 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "float" => value.is_number(),
         "string" | "symbol" | "keyword" => value.is_string(),
         "char" => value.is_string(),
-        "native" | "class" | "generic-function" | "module" => value.is_string(),
+        "native" | "class" | "generic-function" | "package" | "module" => value.is_string(),
         "buffer" => value.is_array(),
         "list" | "vector" | "map" | "env" | "function" | "macro" | "cell" | "instance" => true,
         _ => false,

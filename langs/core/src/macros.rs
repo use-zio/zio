@@ -118,6 +118,7 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Macro(_) => Err(EvalError::macro_error("macro returned a macro value")),
         Value::Char(c) => Ok(Sexp::Char(*c, None)),
         Value::Condition(_) => Err(EvalError::macro_error("macro returned a condition value")),
+        Value::Package(_) => Err(EvalError::macro_error("macro returned a package value")),
         Value::Object(_) => Err(EvalError::macro_error("macro returned an object value")),
         Value::Buffer(_) => Err(EvalError::macro_error("macro returned a buffer value")),
         Value::Future(_) => Err(EvalError::macro_error("macro returned a future value")),

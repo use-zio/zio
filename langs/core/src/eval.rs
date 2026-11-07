@@ -115,6 +115,14 @@ impl ModuleRegistry for EvalContext {
     fn is_module_defining(&self, name: &[String]) -> bool {
         self.modules.borrow().is_defining(name)
     }
+
+    fn register_package(&self, pkg: Gc<crate::zos::package::Package>) {
+        self.modules.borrow_mut().register_package(pkg);
+    }
+
+    fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
+        self.modules.borrow().find_package(name)
+    }
 }
 
 // ── EvalEngine marker supertrait for backward compat ──────────────
@@ -1450,14 +1458,24 @@ mod tests {
     fn test_defpackage() {
         let ctx = make_ctx();
 
-        let s = test_read("(defpackage :my-pkg (:use :core) (:export :my-fn))").unwrap();
+        // The adopted surface (WP-07 slice 2, ADR-024 细则 2): keyword
+        // clauses, a first-class package value, registered by name.
+        let s = test_read("(defpackage :my-pkg :export [my-fn])").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert_eq!(result, Value::Keyword("my-pkg".into()));
+        match &result {
+            Value::Package(pkg) => assert_eq!(pkg.name, "my-pkg"),
+            other => panic!("defpackage returns the package value, got {other}"),
+        }
 
-        // Check that package metadata was stored
-        let s = test_read("(get *packages* :my-pkg)").unwrap();
-        let result = eval_in_context(&s, &ctx).unwrap();
-        assert_eq!(result, Value::Keyword("package".into()));
+        // Registered: find-package returns the registered name.
+        let s = test_read("(package-name (find-package :my-pkg))").unwrap();
+        let found = eval_in_context(&s, &ctx).unwrap();
+        assert_eq!(found, Value::Keyword("my-pkg".into()));
+
+        // The exported name is interned and external.
+        let s = test_read("(package-lookup (find-package :my-pkg) 'my-fn)").unwrap();
+        let status = eval_in_context(&s, &ctx).unwrap();
+        assert_eq!(status, Value::Keyword("external".into()));
     }
 
     #[test]

@@ -649,6 +649,8 @@
             (zi-e-value s nil))))
       ((= op "call-next-method") (zi-e-value s (interpreter/zos :next env)))
       ((= op "defpackage")
+        ;; Keyword-option surface (WP-07 slice 2, ADR-024 细则 2):
+        ;; (defpackage :name :use [...] :export [...])
         (zi-e-check s (> (count args) 0) "defpackage requires a name")
         (let [name (get args 0)]
           (if (or (= (get name :kind) :keyword) (= (get name :kind) :symbol)) true
@@ -656,18 +658,20 @@
           (let [parsed
             (loop [i 1 uses [] exports []]
               (if (= i (count args)) [uses exports]
-                (let [clause (get args i)]
-                  (zi-e-check s (zi-e-sequential clause)
-                    (str "defpackage clause must be a list, got " (zi-e-kind clause)))
-                  (let [xs (get clause :children) head (get xs 0 nil)
-                        label (if (or (= (zi-e-get head :kind) :keyword) (= (zi-e-get head :kind) :symbol))
-                                (get head :value) nil)
-                        names (reduce (fn [out n]
-                          (if (or (= (get n :kind) :keyword) (= (get n :kind) :symbol))
-                            (vector-conj out (get n :value)) out)) [] (zi-e-tail xs 1))]
-                    (recur (+ i 1) (if (or (= label "use") (= label ":use")) (reduce vector-conj uses names) uses)
-                      (if (or (= label "export") (= label ":export")) (reduce vector-conj exports names) exports))))))]
-            (zi-e-value s (interpreter/zos :package env (get name :value) (get parsed 0) (get parsed 1))))))
+                (let [label-node (get args i)
+                      raw (get label-node :value)
+                      label (if (= raw ":use") "use" (if (= raw ":export") "export" raw))
+                      names-node (get args (+ i 1))
+                      names (reduce (fn [out n]
+                                (if (or (= (get n :kind) :keyword) (= (get n :kind) :symbol))
+                                  (vector-conj out (get n :value)) out))
+                              [] (get names-node :children))]
+                  (zi-e-check s (or (= label "use") (= label "export"))
+                    (str "defpackage: unexpected option " raw ", expected :use or :export"))
+                  (recur (+ i 2)
+                    (if (= label "use") names uses)
+                    (if (= label "export") names exports)))))]
+          (zi-e-value s (interpreter/zos :package env (get name :value) (get parsed 0) (get parsed 1))))))
       (else (zi-e-fail s :invalid-form "invalid ZOS dispatch")))))
 (defn zi-e-synthetic-list [children]
   {:kind :list :value nil :children children :span nil

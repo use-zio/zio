@@ -123,6 +123,7 @@ pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
         Value::Macro(_) => "Macro".into(),
         Value::Char(_) => "Character".into(),
         Value::Condition(_) => "Condition".into(),
+        Value::Package(_) => "Package".into(),
         Value::Buffer(_) => "Buffer".into(),
         Value::Future(_) => "Future".into(),
         Value::Continuation(_) => "Continuation".into(),

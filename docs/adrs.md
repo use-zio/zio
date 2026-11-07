@@ -604,6 +604,17 @@ Reader／intern 接口、模块解析与发行依赖的关系必须清楚；工�
 - **require 规格糖衣**：`(require '[mod :as a :refer [x]])`——引号包裹或不包裹的列表／向量规格——与平铺写法 `(require mod :as a :refer [x])` 等价；一个 require 携带一个规格，多模块用多个 require。
 - **符号身份的 v1 边界**：符号的身份由其拼写决定（含限定路径）；`a/x` 与 `b/x` 是不同的名字，各自解析到对应模块的导出。未限定符号属于当前求值环境，不携带包身份。一等 Package 对象、intern 身份与镜像中的符号身份迁移到后续切片；`defpackage` 的现有登记行为保持过渡桩，本细则不升级它。
 
+**细则 2（2026-11-07，已采纳）：一等符号 Package 对象。** WP-07 切片 2。范围：Package 的一等表示、可见性关系、声明生命周期、镜像身份。读取与符号构造的 current-package 动态上下文、宏阶段解析、包↔模块解析集成是后续切片。
+
+- **一等表示**：Package 是堆身份对象（`Gc` 单元，环成型：use 关系可成环），作为一等值可绑定、传递、查询。表示选择沿用既有堆身份先例（Condition／Channel／Future 的枚举成员方式）；ADR-024 的约束继续读作「不强制句柄布局、不以枚举成员代替语义」，不是禁止任何一种表示。
+- **内容与职责**：包 = 名字 + intern（owned）符号集 + export 集 + use 列表（引用其他包对象）。**包不持有绑定值**——值属于环境；包管理的是符号可见性身份。Package export 与 module export 职责不同（符号可见性 vs 代码单元公开名），不互替。
+- **身份相等**：包是身份值——相等按同一堆单元判定（`eqv?`/`=`），不做结构比较；同名重新声明产生**新的**包身份替换注册表条目，旧对象作为值继续存活但不再是注册名。
+- **声明生命周期**：`(defpackage :name :use [...] :export [...])`（zio 关键字风格）创建或按名更新真实包并入上下文包表：`:use` 每个目标必须已注册（类型化错误），`:export` 名自动 intern；重复 defpackage 替换 use/export 集、保留既有 intern 集。旧 CL 列表桩（`(:use ...)`）不保留。`find-package` 查询注册名，未命中 nil。
+- **可见性规则**（`package-lookup`）：own 且导出 = `:external`；own 未导出 = `:internal`；use 的包导出 = `:inherited`；未命中 = nil。own 遮蔽继承；多个 use 包导出同名且未被 own 遮蔽 → 类型化歧义错误（报出来源）。use 链可成环，按访问集去重。
+- **操作面**：`intern`（幂等，加 owned）、`package-export`（要求已 own，否则类型化错误）、`package-use`（幂等，自 use 类型化错误）、`package-name`／`package-exports`／`package-uses`（查询）、`package?`。
+- **镜像**：包对象可编码恢复为身份节点（同一包多次引用 = 单节点，use 环保真）；恢复按名注册入目标上下文包表。owned/export 集合往返保真。
+- **仍不批准**：包内绑定值（包不是环境）、未限定符号的包限定改写（reader 仍按细则 1 的拼写身份）、包下载依赖（ADR-024：符号 Package 不负责下载）、rename/delete 等管理面——后续以新提案决定。
+
 <a id="adr-025"></a>
 
 ## ADR-025：语言自描述与受控修改共用语义面

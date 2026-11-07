@@ -190,7 +190,7 @@ positive
 
 详见[ZOS 对象与多分派](language-reference.md#zos-对象与多分派)。写法包括 `defclass`、`make-instance`、`slot-value`、`defgeneric`、`defmethod`；方法参数可写符号或 `(name Class)`，分派可约束多个参数。类使用 C3 继承线性化；支持 primary、`:before`、`:after`、`:around` 与 `call-next-method`。方法多步 body 使用单个 `do`，不由此推导完整 MOP 的 API。
 
-组合概念为 around 包裹主链，before 在 primary 前，after 在 primary 后；具体继承优先级和 next-method 边界仍以对象合同为准。槽 `:accessor` 元数据**不自动安装访问函数**，任意 `:initarg` 到槽名映射也不能据此推断；示例使用同名槽关键字。`defpackage` 只记录 package/use/export 信息，不替代模块加载。
+组合概念为 around 包裹主链，before 在 primary 前，after 在 primary 后；具体继承优先级和 next-method 边界仍以对象合同为准。槽 `:accessor` 元数据**不自动安装访问函数**，任意 `:initarg` 到槽名映射也不能据此推断；示例使用同名槽关键字。`defpackage` 声明一等符号 Package（`:use [...]`／`:export [...]` 关键字子句；详见[语言参考](language-reference.md#符号-package)），不替代模块加载，不管理依赖版本。
 
 **示例 6：双参数约束和 around。**
 
