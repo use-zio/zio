@@ -503,3 +503,40 @@ serializing continuations (refused by the image format) — unchanged from
 slice 1. Wind hooks are first-class heap values traced by the collector, but
 no claim is made about hooks that themselves capture continuations beyond
 what the re-entry contract pins.
+
+## Session pause/resume acceptance (WP-06, slice 3: ADR-032 protocol) — 2026-11-07
+
+WP-06's final slice: host-driven session pause/resume under ADR-032. A pause
+is a freeze, not an unwind — the outermost loop's execution checkpoint
+captures the whole frame chain and dynamic chain into a snapshot (the same
+shape as a call-cc capture), drains the live chain into it, and returns
+without running any handler, cleanup, or wind hook. The token protocol is
+`(run_id, version, expires_at)`: single use, versioned per re-park, default
+five-minute TTL (`SessionDefaults::pause_ttl`, disableable). Resume runs on
+the session's own thread against the parked context — the same SourceMap,
+the same budget (fuel continues; no refund), with the deadline window and
+cancel token re-armed — finishes the captured form's rest, then continues
+the source's remaining forms under the usual per-form semantics. Capture
+only happens in the execution phase (the per-form loader closes the gate
+around compilation) and only in the outermost loop; a request landing
+inside a nested native call defers to the next outer checkpoint, and a
+request landing before the run armed (during bootstrap) is consumed as
+stale. MCP gains `pause` (addressed `SessionId + RunId`, cancel's
+discipline) and `resume` (queued to the session worker); rejections are
+typed at the run boundary.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test pause_resume_contract` | 10 passed: mid-run pause + resume completes; effects/output/budget continuity across the boundary (no output duplication, fuel monotone); re-pause versions the token and kills the old one; stale pre-arming request consumed; closed execution gate blocks capture (unit); expired token typed rejection and state drop; resume without a park typed; cancel during a parked run consumes the park; other runs work while parked; no-expiry configuration | Timing tests size the loop to ~18 s in the debug build against a 1 s pause request; the bootstrap window (~250 ms) is why the request sleeps past arming |
+| `cargo test -p zio-mcp --test mcp_contract` | 8 passed, including the real stdio round trip: pause the in-flight eval, receive the paused handle (token/version/ttl) in its envelope, resume with the token, completed envelope back on the same session; plus typed rejections (no parked run, delivered run id) | Six tools became eight; resume rejections are run-boundary envelope errors, not protocol errors |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal | The engine/loader changes do not touch the compiler bundle |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 563 executed tests, 0 failed — 551 from slice 2's baseline + 10 pause/resume contract + 2 MCP wire tests | CI-parity env as in slice 2 |
+| Engine wiring found while testing | `EvalContext` did not override the `EvalRuntime::observation` trait method — the VM's capture checkpoint initially read the inert shared port and never saw the armed request. Fixed with a trait-level `pause_request` (default `None`), overridden to read the runtime's own port; cancel was unaffected because it flows through `spend` | The trait split (EvalRuntime/EvalEngine) is why the field and the port diverge |
+| `toolchain_contract` error classification | E0004 for the new `EvalError::Paused` — arm added mirroring `ContinuationTransfer` | Same pattern as slice 1's variant addition |
+
+Boundaries not claimed in this slice: no cross-process pause migration
+(tokens are unknown after a server restart; the snapshot is never
+serialized — the image format refuses it), no hook runs on pause or resume,
+no claim about non-reentrant native calls beyond deferral, fuel is not
+refunded by a pause. With this slice WP-06 is complete: local call-cc
+(slice 1), dynamic-wind (slice 2), and session pause/resume (slice 3).

@@ -234,7 +234,7 @@ pub(crate) fn bind_call(
 ) -> Result<Value, EvalError> {
     let mut locals = Vec::new();
     bind_locals(record, captures, args, &mut locals)?;
-    run_loop(module, fn_index, locals, lexical_env, engine)
+    run_loop(module, fn_index, locals, lexical_env, engine, None)
 }
 
 pub(crate) fn bind_locals(
@@ -402,6 +402,19 @@ impl Continuation {
     }
 }
 
+/// The full resumable state of a paused run (WP-06 slice 3, ADR-032):
+/// the VM snapshot of the capturing top-level form's rest, plus the
+/// per-form program bookmark — the source and the form index the run
+/// continues from once the captured form completes. Held by the session
+/// that owns the paused run (same thread, ADR-014); never serialized.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PausedRunState {
+    pub(crate) continuation: Continuation,
+    pub(crate) source_name: String,
+    pub(crate) source_text: String,
+    pub(crate) next_form: usize,
+}
+
 /// Cloneable projection of a `CallFrame` without its depth guard.
 #[derive(Debug, Clone)]
 struct CapturedFrame {
@@ -470,6 +483,23 @@ static WIND_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 fn next_wind_id() -> u64 {
     WIND_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+// Nesting depth of run_loops on this thread. A pause capture (WP-06
+// slice 3) is only valid in the outermost loop: an inner loop's frames
+// are part of a native callback whose caller state lives in Rust stack
+// frames no snapshot can reach. Depth 1 = the loop whose `calls` vec is
+// the whole VM-visible chain.
+thread_local! {
+    static RUN_LOOP_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct LoopDepthGuard;
+
+impl Drop for LoopDepthGuard {
+    fn drop(&mut self) {
+        RUN_LOOP_DEPTH.with(|d| d.set(d.get() - 1));
+    }
 }
 
 #[derive(Default)]
@@ -591,6 +621,7 @@ pub(crate) fn run_loop(
     mut locals: Vec<LocalSlot>,
     lexical_env: &Gc<Env>,
     engine: &dyn EvalEngine,
+    resume_from: Option<&Continuation>,
 ) -> Result<Value, EvalError> {
     // The entry frame holds a depth charge for the whole activation, the
     // same contract the AST evaluator arms per application: the VM's own
@@ -657,25 +688,118 @@ pub(crate) fn run_loop(
         }
     }
     let _dyn_chain = DynChainGuard(dyn_chain);
+    RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
+    let _loop_depth = LoopDepthGuard;
     let dyn_base = dyn_frames.frames.borrow().len();
     let mut pc = 0;
     let mut env = lexical_env.clone();
     let mut stack = Vec::new();
     let mut handlers: Vec<HandlerFrame> = Vec::new();
     let mut error_envs: Vec<Gc<Env>> = Vec::new();
-    let mut source_id = module
-        .source
-        .as_ref()
-        .map(|source| source.bind(&module.name, engine))
-        .transpose()?;
+    let mut source_id = if resume_from.is_some() {
+        // The snapshot carries the capturing frame's registered source id;
+        // binding the module again would mint a second id for the same
+        // source and misattribute every resumed span.
+        None
+    } else {
+        module
+            .source
+            .as_ref()
+            .map(|source| source.bind(&module.name, engine))
+            .transpose()?
+    };
     let mut calls: Vec<CallFrame> = Vec::new();
     // Depth charge for the resumed frame after a continuation invoke; the
     // restored chain frames each carry their own charge again.
     let mut resume_depth: Vec<crate::observer::DepthGuard<'_>> = Vec::new();
+    if let Some(snapshot) = resume_from {
+        // Resume a paused run (WP-06 slice 3, ADR-032): the chain and the
+        // frames go back exactly as captured — a pause is a freeze, so no
+        // hook runs and nothing unwinds.
+        *dyn_frames.frames.borrow_mut() = Vec::new();
+        for frame in snapshot.dyn_frames.iter() {
+            dyn_frames.frames.borrow_mut().push(frame.clone());
+        }
+        for captured in snapshot.frames.iter().rev() {
+            let guard = engine.observation().enter_depth().map_err(|()| {
+                EvalError::stack_depth_exhausted(
+                    engine.observation().depth_reached(),
+                    engine.observation().depth_ceiling(),
+                )
+            })?;
+            calls.push(CallFrame {
+                module: captured.module.clone(),
+                fn_index: captured.fn_index,
+                locals: captured.locals.clone(),
+                env: captured.env.clone(),
+                stack: captured.stack.clone(),
+                handlers: captured.handlers.clone(),
+                error_envs: captured.error_envs.clone(),
+                source_id: captured.source_id,
+                pc: captured.pc,
+                call_pc: captured.call_pc,
+                _depth: guard,
+            });
+        }
+        let current = &snapshot.current;
+        let guard = engine.observation().enter_depth().map_err(|()| {
+            EvalError::stack_depth_exhausted(
+                engine.observation().depth_reached(),
+                engine.observation().depth_ceiling(),
+            )
+        })?;
+        resume_depth.push(guard);
+        module = current.module.clone();
+        fn_index = current.fn_index;
+        locals = current.locals.clone();
+        env = current.env.clone();
+        stack = current.stack.clone();
+        handlers = current.handlers.clone();
+        error_envs = current.error_envs.clone();
+        source_id = current.source_id;
+        pc = current.pc;
+    }
     loop {
         let fault_pc = pc;
         let result = (|| -> Result<Option<Value>, EvalError> {
             engine.spend(1)?;
+            // Pause safe point (WP-06 slice 3, ADR-032): only the
+            // outermost loop captures — an inner loop's caller state lives
+            // in Rust frames no snapshot can reach — and only in the
+            // execution phase (the per-form loader closes the gate around
+            // compilation). The capture is a freeze: the live chain drains
+            // into the snapshot, nothing unwinds, nothing runs.
+            if let Some(request) = engine.pause_request() {
+                if request.capture_ready() && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
+                    let continuation = Continuation {
+                        run_token: dyn_frames.run_token.get(),
+                        frames: calls.iter().map(CapturedFrame::of).collect(),
+                        current: CapturedFrame {
+                            module: module.clone(),
+                            fn_index,
+                            locals: locals.clone(),
+                            env: env.clone(),
+                            stack: stack.clone(),
+                            handlers: handlers.clone(),
+                            error_envs: error_envs.clone(),
+                            source_id,
+                            pc: fault_pc,
+                            call_pc: fault_pc,
+                        },
+                        dyn_frames: dyn_frames.frames.borrow().clone(),
+                    };
+                    dyn_frames.frames.borrow_mut().clear();
+                    return Err(EvalError::paused(PausedRunState {
+                        continuation,
+                        // The per-form loader stamps the program bookmark
+                        // (source name, text, next form) when it catches
+                        // this on the way out.
+                        source_name: String::new(),
+                        source_text: String::new(),
+                        next_form: 0,
+                    }));
+                }
+            }
             let record = module
                 .functions
                 .get(fn_index)
@@ -1406,6 +1530,10 @@ pub(crate) fn run_loop(
                 stack.push(value);
             }
             Ok(None) => {}
+            // A pause is a freeze, not an unwind (ADR-032): the extents
+            // left in the snapshot, so no handler dispatch, no cleanup,
+            // and no span decoration may run on the way out.
+            Err(err @ EvalError::Paused { .. }) => return Err(err),
             Err(mut error) => {
                 let mut error_pc = fault_pc;
                 loop {
@@ -1784,6 +1912,25 @@ fn resume_continuation<'a>(
     Ok((restored, current, guard))
 }
 
+/// Resume a paused run (WP-06 slice 3, ADR-032): reinstall the snapshot's
+/// frames and dynamic chain exactly as captured — no hook runs, nothing
+/// unwinds — and continue the dispatch loop. The same-thread discipline is
+/// the caller's: the session owns the pause and its worker thread, and the
+/// heap is a thread instance (ADR-031).
+pub(crate) fn run_loop_resumed(
+    engine: &dyn EvalEngine,
+    snapshot: &Continuation,
+) -> Result<Value, EvalError> {
+    run_loop(
+        snapshot.current.module.clone(),
+        snapshot.current.fn_index,
+        snapshot.current.locals.clone(),
+        &snapshot.current.env,
+        engine,
+        Some(snapshot),
+    )
+}
+
 pub(crate) fn pop_stack(stack: &mut Vec<Value>) -> Result<Value, EvalError> {
     stack
         .pop()
@@ -2036,7 +2183,8 @@ pub(crate) fn attach_instruction_span(
         | EvalError::Condition { span, .. }
         | EvalError::RestartRequested { span, .. }
         | EvalError::WithCleanupError { span, .. }
-        | EvalError::ContinuationTransfer { span, .. } => span,
+        | EvalError::ContinuationTransfer { span, .. }
+        | EvalError::Paused { span, .. } => span,
     };
     if context.span.is_some() {
         return error;

@@ -15,6 +15,10 @@ use crate::gc::Gc;
 // ── EvalRuntime implementation for EvalContext ───────────────────
 
 impl EvalRuntime for EvalContext {
+    fn pause_request(&self) -> Option<std::sync::Arc<crate::observer::PauseRequest>> {
+        self.observation.pause_request()
+    }
+
     fn spend(&self, units: u64) -> Result<(), EvalError> {
         // Delegate to the inherent, ceiling-checked charge. Before
         // ADR-021 this override was missing: the trait default no-op

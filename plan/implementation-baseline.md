@@ -27,7 +27,7 @@ ADR-031 的首个堆已实施：环成型类型（环境、绑定单元、ZOS �
 
 验收：`gc::` 单元测试 9 项、`heap_lifecycle_contract` 9 项、全量 434/0、self-build --verify 固定点（见矩阵 WP-05 节）。未声明：分代/增量/移动收集、每上下文堆选择、finalizer、长会话 RSS 仪表。精确大整数现在可以在已落定的表示上启动设计（基线第 2 节的推迟事由已解除）。
 
-## 4. 控制：本地 call-cc 与 dynamic-wind 已落地（WP-06 切片 1/2，2026-11）
+## 4. 控制：本地 call-cc、dynamic-wind 与会话暂停/恢复已落地（WP-06 切片 1/2/3，2026-11）
 
 ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 经编译器 lowering（`[:call-cc resume-pc]` + `[:call 1]`，回填 resume pc）在 run_loop 内快照整条帧链与动态链为堆值；`(k v)` 是控制转移错误（`EvalError::ContinuationTransfer`），沿错误路径只跑被弃 extent 的 cleanup，不触发 handler/legacy catch，由链持有 run_loop（run token 相等判定）恢复快照并推送交付值。快照按次克隆保证 multi-shot；env 为共享句柄；fuel 挂 engine 不回拨。跨 form 调用遵循逐 form 装载语义：被捕获 form 的剩余部分在调用方内完成，其值为调用方 form 的值——这是合同钉住的语义（continuation_contract 10 项）。book/language-reference 已承诺该语法；AST/元循环面类型化拒绝（ADR-021 权威唯一）。
 
@@ -35,7 +35,9 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 
 切片 2（2026-11-07）：`(dynamic-wind before thunk after)` 落地——`Instruction::DynamicWind/EndDynamicWind` + `DynFrame::Wind`（激活身份 id + before/after 一等函数值，堆可见）；错误与续体逃逸对被弃范围跑 `after`（内→外），续体重入对重建范围跑 `before`（外→外→内安装、逐帧装钩），公共前缀判定（调用点仍活跃且在捕获链中的范围）两个钩子都不重跑——同一形式两次激活是不同范围。合同 12 项（dynamic_wind_contract）钉住全部可观察语义，含 wire 往返与 GC 存活。
 
-未声明（后续切片）：MCP 远程暂停/恢复（需运行标识/版本/有效期协议设计）；跨 native Rust 帧捕获的调用语义（跨越被弃 native 帧的 invoke 丢弃其部分产物——已记录规则）；续体序列化（镜像格式拒绝）。
+切片 3（2026-11-07）：会话内暂停/恢复按 ADR-032 落地——暂停是宿主驱动的冻结（外层循环执行检查点捕获整条帧链与动态链为快照，**不走清理**，与续体调用的弃置语义本质不同）；令牌 = `(run_id, version, expires_at)`（默认 5 分钟 TTL，单次使用，版本随恢复递增）；恢复在同线程同上下文延续（fuel 不重置、deadline/cancel 重新武装），先完成被捕获 form 再续源中剩余 form（逐 form 语义）。捕获只在最外层 run_loop 且执行阶段（run_source 在编译期关闸）；嵌套 native 调用中的请求顺延。合同 10 项（pause_resume_contract）+ MCP stdio 真实往返 2 项（pause/resume 工具、typed 拒绝）。
+
+未声明（后续切片）：跨 native Rust 帧捕获的调用语义（跨越被弃 native 帧的 invoke 丢弃其部分产物——已记录规则）；续体/暂停快照序列化（镜像格式拒绝，跨进程重启后令牌为未知令牌）；跨进程活动栈迁移（明确非目标）。
 
 ## 5. 堆、控制与 ZOS package
 
@@ -43,7 +45,7 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 | --- | --- | --- |
 | 堆与 GC | **已实施（WP-05，见第 3 节）**：Gc 单元注册表 + 非移动标记清扫环回收；roots 涵盖栈、环境、模块、宏、native callback（显式外部根）、镜像 | 每上下文堆选择、移动收集器、分代策略未做（ADR-031 明确非目标）；continuation 暂停状态的 roots 接 WP-06 |
 | 线程与 async | `Value` 为 `!Send`；`builtins/concurrency.rs` 明确 `future-call` 在调用线程同步求值，channel 是缓冲／宿主驱动机制 | 真正调度、异步等待、取消传播、跨 VM 传值和线程隔离没有完整合同与实现；GC 不自动赋予 Send/Sync，不以同步 future 名称冒充并发 |
-| 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同；**本地 `call-cc`（切片 1）与 `dynamic-wind`（切片 2，含激活身份的公共前缀重入）已实施，见第 4 节**，语义由 continuation_contract 与 dynamic_wind_contract 钉住 | 活动状态暂停／远程 resume、跨 owner 调用的完整合同待后续切片；静态 image 不是活动调用栈 |
+| 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同；**本地 `call-cc`（切片 1）、`dynamic-wind`（切片 2）与会话暂停/恢复（切片 3，ADR-032 令牌协议）已实施，见第 4 节**，语义由 continuation_contract、dynamic_wind_contract、pause_resume_contract 与 MCP stdio 往返钉住 | 跨 owner 调用的完整合同、跨进程活动栈迁移待后续（后者为明确非目标）；静态 image 不是活动调用栈 |
 | ZOS／MOP | `zos/{class,gf,object,apply}.rs` 及 Zio 库已有对象与泛型分派子集 | 完整 MOP、类／方法重定义与缓存失效需要明确合同和行为验收，不以目录存在宣称完备 |
 | ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现 | ADR-024 的语言 package 语义尚未完成；符号身份、导入／导出冲突、reader/编译期绑定与迁移需要贯通；ZOS package 不等于依赖包管理 |
 
@@ -65,4 +67,4 @@ harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点
 
 ## 8. 下一步选择
 
-阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 本地 continuation/dynamic-wind 已交付（各节见上）。后续按[路线图](roadmap.md)的真实前置推进：WP-06 剩余的远程暂停/恢复协议设计与 package（WP-07）、FFI（WP-09）、平台（WP-11）并行；这些工作包的堆相关前置已满足；精确大整数可在已落定的值表示上设计。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。每次新证据追加到[矩阵](feature-matrix.md)，不更改这里引用的历史数字以伪装重跑。
+阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 全部本地切片（call-cc、dynamic-wind、会话暂停/恢复）已交付（各节见上）。WP-06 至此完整交付。后续按[路线图](roadmap.md)的真实前置推进：package（WP-07）、FFI（WP-09）、平台（WP-11）可并行，堆相关前置已满足；精确大整数可在已落定的值表示上设计。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。每次新证据追加到[矩阵](feature-matrix.md)，不更改这里引用的历史数字以伪装重跑。

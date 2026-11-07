@@ -107,6 +107,34 @@ pub trait Observer: Send + Sync {
 
 /// The state the evaluator carries: a sequence counter, the observer,
 /// and an optional wall-clock deadline — the first two absent when
+/// A host-initiated pause request (WP-06 slice 3, ADR-032). `requested`
+/// is the cross-thread arm; `exec_gate` is single-threaded bookkeeping the
+/// per-form loader toggles so a capture never happens inside compilation —
+/// a paused compile state has no meaningful "rest of the program" for the
+/// resume protocol.
+#[derive(Debug)]
+pub struct PauseRequest {
+    /// The session's shared pause flag — the same handle a concurrent
+    /// host sets, so arming per run needs no second bool.
+    pub requested: Arc<AtomicBool>,
+    pub exec_gate: AtomicBool,
+}
+
+impl PauseRequest {
+    pub fn new(requested: Arc<AtomicBool>) -> Self {
+        Self {
+            requested,
+            exec_gate: AtomicBool::new(true),
+        }
+    }
+
+    /// Whether a capture may happen right now: requested and in the
+    /// execution phase.
+    pub fn capture_ready(&self) -> bool {
+        self.requested.load(Ordering::Relaxed) && self.exec_gate.load(Ordering::Relaxed)
+    }
+}
+
 /// nobody is watching, the deadline when nothing budgets time.
 ///
 /// Attached through `&self` because a context is shared by every form
@@ -150,6 +178,11 @@ pub struct Observation {
     /// another thread; the fuel checkpoint refuses further work. `None`
     /// = no cancellation requested, so the hot path pays one branch.
     cancel: Option<Arc<AtomicBool>>,
+    /// Host-initiated pause (WP-06 slice 3, ADR-032). The request flag is
+    /// set from the owning host thread; the capture itself happens only at
+    /// the outermost VM loop's dispatch checkpoint while the execution
+    /// gate is open. `None` = no pause support armed, one branch fewer.
+    pause: Option<Arc<PauseRequest>>,
 }
 
 impl Clone for Observation {
@@ -167,6 +200,7 @@ impl Clone for Observation {
             depth_ceiling: Arc::clone(&self.depth_ceiling),
             deadline: self.deadline,
             cancel: self.cancel.clone(),
+            pause: self.pause.clone(),
         }
     }
 }
@@ -287,6 +321,19 @@ impl Observation {
     /// the next fuel checkpoint refuses work (contract §9).
     pub(crate) fn set_cancel_token(&mut self, token: Arc<AtomicBool>) {
         self.cancel = Some(token);
+    }
+
+    /// Arm pause support (ADR-032). The request lives here so the capture
+    /// site reaches it without new plumbing through the evaluator; the
+    /// run boundary re-arms a fresh request per run.
+    pub(crate) fn set_pause_request(&mut self, request: Arc<PauseRequest>) {
+        self.pause = Some(request);
+    }
+
+    /// The armed pause request, if any. Read at the VM's dispatch
+    /// checkpoint only — one `Option` branch when unarmed.
+    pub(crate) fn pause_request(&self) -> Option<Arc<PauseRequest>> {
+        self.pause.clone()
     }
 
     /// Steps spent so far.

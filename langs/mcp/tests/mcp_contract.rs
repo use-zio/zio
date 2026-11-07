@@ -162,6 +162,8 @@ fn stdio_lifecycle_and_run_id_round_trip() {
             "eval",
             "run",
             "cancel",
+            "pause",
+            "resume",
             "close_session"
         ]
     );
@@ -433,4 +435,136 @@ fn close_session_releases() {
         "message: {}",
         payload["message"]
     );
+}
+
+/// WP-06 slice 3 (ADR-032): a real stdio round trip — pause the in-flight
+/// eval, receive the paused handle in its envelope, resume with the
+/// token, and get the completed envelope back on the same session.
+#[test]
+fn pause_and_resume_round_trip_over_the_wire() {
+    use std::time::{Duration, Instant};
+
+    let mut server = ServerProcess::start();
+    let created = server.call_tool("create_session", json!({}));
+    let session_id = created["session_id"].as_u64().expect("session_id");
+
+    let probe = server.call_tool("eval", json!({ "session_id": session_id, "source": "1" }));
+    let probe_run_id = probe["run_id"].as_u64().expect("probe run_id");
+    let burn_run_id = probe_run_id + 1;
+
+    // A bounded long loop; it finishes only if never paused.
+    server.send(
+        10,
+        "tools/call",
+        json!({
+            "name": "eval",
+            "arguments": {
+                "session_id": session_id,
+                "name": "burn",
+                "source": "(def i (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n))) i",
+            },
+        }),
+    );
+    // Sleep past the worker's context bootstrap: a pause armed earlier is
+    // consumed as stale (the request targets the run).
+    std::thread::sleep(Duration::from_millis(1000));
+    let started = Instant::now();
+    server.send(
+        11,
+        "tools/call",
+        json!({
+            "name": "pause",
+            "arguments": { "session_id": session_id, "run_id": burn_run_id },
+        }),
+    );
+
+    let mut eval_response = None;
+    let mut pause_response = None;
+    while eval_response.is_none() || pause_response.is_none() {
+        let response = server.response("pause-round-trip");
+        match response["id"].as_u64() {
+            Some(10) => eval_response = Some(response),
+            Some(11) => pause_response = Some(response),
+            other => panic!("unexpected response id: {other:?}"),
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "pause must freeze the run promptly, took {:?}",
+        started.elapsed()
+    );
+
+    let pause_payload = tool_payload(&pause_response.unwrap()["result"]);
+    assert_eq!(pause_payload["ok"], true);
+    assert_eq!(pause_payload["run_id"], json!(burn_run_id));
+
+    let eval_payload = tool_payload(&eval_response.unwrap()["result"]);
+    assert!(
+        eval_payload["error"].is_null(),
+        "a pause is not an error: {eval_payload}"
+    );
+    assert!(eval_payload["value"].is_null());
+    let paused = eval_payload["paused"]
+        .as_object()
+        .expect("the envelope carries the paused handle");
+    let token = paused["token"].as_str().expect("opaque token").to_string();
+    assert_eq!(paused["run_id"], json!(burn_run_id));
+    assert!(paused["version"].as_u64().is_some());
+    assert!(!token.is_empty());
+
+    // Resume with the token: the rest of the form completes and the
+    // remaining value surfaces.
+    let resumed = server.call_tool(
+        "resume",
+        json!({ "session_id": session_id, "token": token }),
+    );
+    assert!(
+        resumed["error"].is_null(),
+        "resume transported: {resumed}"
+    );
+    assert_eq!(resumed["value"]["kind"], "integer");
+    assert_eq!(resumed["value"]["value"], "5000000");
+    assert!(resumed["paused"].is_null(), "the resumed run completed");
+    // The token is single use: the successful resume consumed the park,
+    // so any later resume — right token or not — is a typed rejection at
+    // the run boundary (an envelope error, like any eval failure).
+    let again = server.call_tool(
+        "resume",
+        json!({ "session_id": session_id, "token": "definitely/not/a/token" }),
+    );
+    let message = again["error"]["message"].as_str().expect("error message");
+    assert!(
+        message.contains("no paused run"),
+        "the consumed park is gone: {message}"
+    );
+}
+
+/// Typed rejections over the wire: resuming without a parked run, and
+/// pausing a run that is not in flight.
+#[test]
+fn pause_resume_typed_rejections_over_the_wire() {
+    let mut server = ServerProcess::start();
+    let created = server.call_tool("create_session", json!({}));
+    let session_id = created["session_id"].as_u64().expect("session_id");
+
+    // Resume without a parked run is a run-boundary rejection: a normal
+    // envelope whose error names the state (the park lives in the
+    // session, so the typed answer comes from it, not the protocol).
+    let no_park = server.call_tool(
+        "resume",
+        json!({ "session_id": session_id, "token": "1/v1" }),
+    );
+    let message = no_park["error"]["message"].as_str().expect("error message");
+    assert!(message.contains("no paused run"), "{message}");
+
+    let probe = server.call_tool("eval", json!({ "session_id": session_id, "source": "1" }));
+    let delivered = probe["run_id"].as_u64().expect("probe run_id");
+    // Pause with an already-delivered run_id: typed run-not-found.
+    let wrong = server.call_tool_raw(
+        "pause",
+        json!({ "session_id": session_id, "run_id": delivered }),
+    );
+    assert_eq!(wrong["isError"], true, "delivered run id: {wrong}");
+    let text = wrong["content"][0]["text"].as_str().expect("error text");
+    assert!(text.contains("not in flight"), "{text}");
 }

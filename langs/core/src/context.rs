@@ -68,6 +68,15 @@ pub trait EvalRuntime {
         crate::observer::inert()
     }
 
+    /// The armed pause request, if the runtime supports host pauses
+    /// (WP-06 slice 3, ADR-032). Default: none — the VM's capture
+    /// checkpoint is one branch when unarmed. This is trait-level, not
+    /// `observation()`, because the default observation port is the inert
+    /// shared instance while budget-arming runtimes hold their own.
+    fn pause_request(&self) -> Option<std::sync::Arc<crate::observer::PauseRequest>> {
+        None
+    }
+
     /// Charge `units` of execution against this runtime's ceiling.
     ///
     /// Every path that does work charges here: the tree-walking

@@ -195,6 +195,14 @@ pub enum EvalError {
         value: Box<Value>,
         span: SpanContext,
     },
+    /// Host-initiated pause reached its capture checkpoint (WP-06 slice 3,
+    /// ADR-032). Not an error surface: the run boundary converts it into
+    /// the paused outcome before any envelope reports it. Freezes the
+    /// extents — no handler dispatch, no cleanup runs on the way out.
+    Paused {
+        state: Box<crate::vm::engine::PausedRunState>,
+        span: SpanContext,
+    },
     /// A cleanup form failed while unwinding for an existing exit cause
     /// (condition contract §5). Both are reported, original first.
     WithCleanupError {
@@ -323,6 +331,9 @@ impl std::fmt::Display for EvalError {
             }
             EvalError::ContinuationTransfer { span: ctx, .. } => {
                 write!(f, "continuation transfer{}", ctx.location())
+            }
+            EvalError::Paused { span: ctx, .. } => {
+                write!(f, "run paused{}", ctx.location())
             }
             EvalError::WithCleanupError { cause, cleanup, .. } => {
                 write!(f, "{cause}; during cleanup: {cleanup}")
@@ -505,6 +516,14 @@ impl EvalError {
         }
     }
 
+    /// Internal control transfer for a host pause (WP-06 slice 3).
+    pub(crate) fn paused(state: crate::vm::engine::PausedRunState) -> Self {
+        EvalError::Paused {
+            state: Box::new(state),
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// Internal control transfer for a restart invocation (contract §4).
     pub fn restart_requested(name: impl Into<String>, args: Vector<Value>) -> Self {
         EvalError::RestartRequested {
@@ -540,7 +559,8 @@ impl EvalError {
             | Condition { span, .. }
             | RestartRequested { span, .. }
             | WithCleanupError { span, .. }
-            | ContinuationTransfer { span, .. } => span,
+            | ContinuationTransfer { span, .. }
+            | Paused { span, .. } => span,
         }
     }
 
@@ -628,6 +648,7 @@ impl EvalError {
                 value,
                 span: ctx,
             },
+            Self::Paused { state, .. } => Self::Paused { state, span: ctx },
             Self::WithCleanupError { cause, cleanup, .. } => Self::WithCleanupError {
                 cause,
                 cleanup,
@@ -678,7 +699,8 @@ impl EvalError {
             | Self::Condition { span, .. }
             | Self::RestartRequested { span, .. }
             | Self::WithCleanupError { span, .. }
-            | Self::ContinuationTransfer { span, .. } => span,
+            | Self::ContinuationTransfer { span, .. }
+            | Self::Paused { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

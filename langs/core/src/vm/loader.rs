@@ -1,6 +1,7 @@
 //! Source loading entry points (ADR-021): the compiled default path.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use im::vector;
 
@@ -171,11 +172,58 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
     if forms.is_empty() {
         return Ok(Value::Nil);
     }
+    run_forms(ctx, name, source, &forms, 0, None)
+}
+
+/// Stamp a bare engine pause (WP-06 slice 3, ADR-032) with the program
+/// bookmark: which source it belongs to and which form the run continues
+/// from once the captured form's rest completes.
+fn stamp_pause(
+    state: &mut crate::vm::engine::PausedRunState,
+    name: &str,
+    source: &str,
+    next_form: usize,
+) -> EvalError {
+    state.source_name = name.to_string();
+    state.source_text = source.to_string();
+    state.next_form = next_form;
+    EvalError::Paused {
+        state: Box::new(state.clone()),
+        span: crate::error::SpanContext::DUMMY,
+    }
+}
+
+/// The per-form execution loop shared by `run_source` and `resume_source`.
+/// `start_form` is where the remaining-forms iteration begins; `resume`
+/// carries the captured rest of an interrupted form, executed first. The
+/// execution gate opens only around `execute_module`, so a pause requested
+/// during compilation defers to the next execution checkpoint instead of
+/// freezing the compiler mid-expansion (ADR-032).
+fn run_forms(
+    ctx: &EvalContext,
+    name: &str,
+    source: &str,
+    forms: &im::Vector<Value>,
+    start_form: usize,
+    resume: Option<crate::vm::engine::Continuation>,
+) -> Result<Value, EvalError> {
     let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
         EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
     })?;
+    let pause_request = ctx.observation().pause_request();
     let mut last = Value::Nil;
-    for form in forms.iter() {
+    if let Some(continuation) = resume {
+        last = match crate::vm::engine::run_loop_resumed(ctx, &continuation) {
+            Ok(value) => value,
+            Err(EvalError::Paused { state, .. }) => {
+                let mut state = *state;
+                let next = state.next_form;
+                return Err(stamp_pause(&mut state, name, source, next));
+            }
+            Err(e) => return Err(e),
+        };
+    }
+    for (index, form) in forms.iter().enumerate().skip(start_form) {
         // Every form compiles under the same unit name: the source's own
         // name. Provenance registration and error attribution then name
         // the file the programmer wrote, not an internal split.
@@ -188,6 +236,9 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
         // complete compile-budget contract will tighten.
         let user_depth = ctx.observation().depth_ceiling();
         ctx.observation().set_depth_ceiling(0);
+        if let Some(request) = &pause_request {
+            request.exec_gate.store(false, Ordering::Relaxed);
+        }
         let compiled = call_value(
             zio_compile.clone(),
             vector![
@@ -196,6 +247,9 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
             ],
             ctx,
         );
+        if let Some(request) = &pause_request {
+            request.exec_gate.store(true, Ordering::Relaxed);
+        }
         ctx.observation().set_depth_ceiling(user_depth);
         let compiled = compiled?;
         // Carry the full source text as provenance: span decoding and
@@ -207,9 +261,63 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
             Value::Keyword("source".into()),
             Value::String(source.into()),
         );
-        last = execute_module(ctx, &Value::Map(module))?;
+        last = match execute_module(ctx, &Value::Map(module)) {
+            Ok(value) => value,
+            Err(EvalError::Paused { state, .. }) => {
+                let mut state = *state;
+                let next = index + 1;
+                return Err(stamp_pause(&mut state, name, source, next));
+            }
+            Err(e) => return Err(e),
+        };
     }
     Ok(last)
+}
+
+/// Resume a paused run (WP-06 slice 3, ADR-032): finish the captured
+/// form's rest, then continue the source's remaining forms under the
+/// usual per-form loading semantics. Same context, same thread, same
+/// budgets — the caller (the session) enforces the state machine.
+pub fn resume_source(
+    ctx: &EvalContext,
+    paused: crate::vm::engine::PausedRunState,
+) -> Result<Value, EvalError> {
+    let crate::vm::engine::PausedRunState {
+        continuation,
+        source_name,
+        source_text,
+        next_form,
+    } = paused;
+    let zi_read = ctx.compiler_env.get("zi-read").ok_or_else(|| {
+        EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
+    })?;
+    // Register the source text again: register always mints a fresh id,
+    // so the remaining forms' spans attribute to a live entry rather than
+    // guessing the paused run's id. The captured continuation keeps its
+    // own (still-registered) id for its frames.
+    let source_id = ctx
+        .source_map()
+        .register(source_name.clone(), source_text.clone());
+    let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
+    let forms = call_value(
+        zi_read,
+        vector![
+            Value::String(source_text.clone().into()),
+            Value::Integer(source_id.0 as i64)
+        ],
+        ctx,
+    )?;
+    let Value::Vector(forms) = forms else {
+        return Err(EvalError::custom("zi-read did not return a vector of forms"));
+    };
+    run_forms(
+        ctx,
+        &source_name,
+        &source_text,
+        &forms,
+        next_form,
+        Some(continuation),
+    )
 }
 
 /// Compile `source` to a module artifact by calling the installed
