@@ -1,7 +1,6 @@
 //! Printing, reading, and file I/O builtins (through the injectable IoHost
 //! where applicable; file operations use the host filesystem directly).
 
-use std::sync::Arc;
 
 use im::Vector;
 

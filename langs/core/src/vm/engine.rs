@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use im::{HashMap as ImHashMap, Vector, vector};
 
@@ -326,6 +326,17 @@ pub(crate) enum DynFrame {
         cleanup_fns: Vec<usize>,
         owner: usize,
     },
+    /// `(dynamic-wind before thunk after)` — the extent's entry and exit
+    /// hooks as evaluated function values (WP-06 slice 2). `id` identifies
+    /// this activation: escape unwinding runs `after` for abandoned
+    /// extents; continuation re-entry runs `before` for extents in the
+    /// captured chain that were not live at the invoke site.
+    Wind {
+        id: u64,
+        before: Value,
+        after: Value,
+        owner: usize,
+    },
 }
 
 unsafe impl crate::gc::Trace for DynFrame {
@@ -338,6 +349,10 @@ unsafe impl crate::gc::Trace for DynFrame {
             }
             DynFrame::RestartCase { env, .. } => env.trace(visit),
             DynFrame::UnwindProtect { .. } => {}
+            DynFrame::Wind { before, after, .. } => {
+                before.trace(visit);
+                after.trace(visit);
+            }
         }
     }
 }
@@ -347,7 +362,8 @@ impl DynFrame {
         match self {
             Self::WithHandlers { owner, .. }
             | Self::RestartCase { owner, .. }
-            | Self::UnwindProtect { owner, .. } => *owner,
+            | Self::UnwindProtect { owner, .. }
+            | Self::Wind { owner, .. } => *owner,
         }
     }
 }
@@ -364,8 +380,6 @@ impl DynFrame {
 #[derive(Debug, Clone)]
 pub struct Continuation {
     run_token: u64,
-    /// The engine identity that captured this continuation.
-    engine_id: usize,
     /// Outer suspended frames, bottom-first. Guards are not carried: the
     /// resuming loop re-arms depth for the whole chain (conservatively
     /// held until the run's loop exits).
@@ -375,6 +389,17 @@ pub struct Continuation {
     current: CapturedFrame,
     /// The dynamic chain at capture (handlers, restarts, cleanups, winds).
     dyn_frames: Vec<DynFrame>,
+}
+
+impl Continuation {
+    /// Whether this continuation's captured dynamic chain still holds the
+    /// wind extent with `id` — the common-prefix test for transfers (WP-06
+    /// slice 2).
+    pub(crate) fn has_wind(&self, id: u64) -> bool {
+        self.dyn_frames
+            .iter()
+            .any(|f| matches!(f, DynFrame::Wind { id: w, .. } if *w == id))
+    }
 }
 
 /// Cloneable projection of a `CallFrame` without its depth guard.
@@ -435,6 +460,17 @@ unsafe impl crate::gc::Trace for Continuation {
 }
 
 static RUN_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Identity of `dynamic-wind` extents. Each activation of
+/// `(dynamic-wind ...)` mints a fresh id, so the common-prefix test for
+/// continuation re-entry compares extents, not syntactic positions: two
+/// activations of the same source form are different extents (WP-06
+/// slice 2).
+static WIND_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_wind_id() -> u64 {
+    WIND_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 #[derive(Default)]
 pub(crate) struct VmDynamicState {
@@ -534,6 +570,9 @@ pub(crate) enum DynStep {
     /// Run these cleanup function records, then combine failures with the
     /// error being unwound.
     RunCleanup(Vec<usize>),
+    /// Run a `dynamic-wind` exit hook (`after`) on the way out; a failure
+    /// combines with the error being unwound exactly like a cleanup.
+    RunThunk(Value),
     /// Restart transfer: truncate the operand stack, push the invoke
     /// args, and resume normal execution at the clause target.
     Transfer {
@@ -921,7 +960,6 @@ pub(crate) fn run_loop(
                     // becomes the value of the `call-cc` expression.
                     let continuation = Continuation {
                         run_token: dyn_frames.run_token.get(),
-                        engine_id: engine_identity,
                         frames: calls.iter().map(CapturedFrame::of).collect(),
                         current: CapturedFrame {
                             module: module.clone(),
@@ -1165,6 +1203,50 @@ pub(crate) fn run_loop(
                         return Err(e);
                     }
                 }
+                Instruction::DynamicWind => {
+                    // Stack: [before, thunk, after] — `after` on top, the
+                    // last-compiled argument (WP-06 slice 2).
+                    if stack.len() < 3 {
+                        return Err(EvalError::custom("dynamic-wind stack underflow"));
+                    }
+                    let after = stack.pop().unwrap();
+                    let thunk = stack.pop().unwrap();
+                    let before = stack.pop().unwrap();
+                    // `before` runs while no wind exists yet: its errors
+                    // are ordinary errors of the enclosing extent, not
+                    // exit hooks.
+                    call_value(before.clone(), Vector::new(), engine)?;
+                    dyn_frames.frames.borrow_mut().push(DynFrame::Wind {
+                        id: next_wind_id(),
+                        before,
+                        after,
+                        owner: calls.len(),
+                    });
+                    stack.push(thunk);
+                }
+                Instruction::EndDynamicWind => {
+                    let mut frames = dyn_frames.frames.borrow_mut();
+                    if frames.len() <= dyn_base
+                        || !matches!(frames.last(), Some(DynFrame::Wind { owner, .. }) if *owner == calls.len())
+                    {
+                        return Err(EvalError::invalid_form(
+                            "end-dynamic-wind outside its scope",
+                        ));
+                    }
+                    let after = match frames.pop() {
+                        Some(DynFrame::Wind { after, .. }) => after,
+                        other => {
+                            return Err(EvalError::custom(format!(
+                                "unbalanced end-dynamic-wind (found {other:?})"
+                            )));
+                        }
+                    };
+                    drop(frames);
+                    // The thunk's value is already on the operand stack;
+                    // `after` runs outside the extent, so its errors are
+                    // ordinary errors too.
+                    call_value(after, Vector::new(), engine)?;
+                }
                 Instruction::Signal(n) => {
                     if stack.len() < n + 1 {
                         return Err(EvalError::custom("signal stack underflow"));
@@ -1339,6 +1421,13 @@ pub(crate) fn run_loop(
                     // innermost-first, and a restart transfer resumes with
                     // the owner activation's exact module/locals/stack.
                     let mut caught = false;
+                    // Wind extents popped during this unwind round (WP-06
+                    // slice 2): every popped wind is recorded, whether its
+                    // `after` ran or the pop was a common-prefix skip. At
+                    // the resume point the set distinguishes extents that
+                    // left the captured trail from those that never were
+                    // live at the invoke site.
+                    let mut winds_popped: Vec<u64> = Vec::new();
                     loop {
                         loop {
                             let step: Option<DynStep> = {
@@ -1369,6 +1458,29 @@ pub(crate) fn run_loop(
                                                 }
                                                 DynFrame::UnwindProtect { cleanup_fns, .. } => {
                                                     Some(DynStep::RunCleanup(cleanup_fns))
+                                                }
+                                                DynFrame::Wind { id, after, .. } => {
+                                                    // An extent live at the
+                                                    // invoke site AND in the
+                                                    // captured chain is a
+                                                    // common-prefix extent: it
+                                                    // is neither abandoned (no
+                                                    // `after`) nor re-entered
+                                                    // (no `before` at resume).
+                                                    let common = match &error {
+                                                        EvalError::ContinuationTransfer {
+                                                            continuation,
+                                                            ..
+                                                        } => continuation.has_wind(id),
+                                                        _ => false,
+                                                    };
+                                                    if common {
+                                                        winds_popped.push(id);
+                                                        Some(DynStep::Continue)
+                                                    } else {
+                                                        winds_popped.push(id);
+                                                        Some(DynStep::RunThunk(after.clone()))
+                                                    }
                                                 }
                                                 DynFrame::RestartCase {
                                                     clauses,
@@ -1461,6 +1573,21 @@ pub(crate) fn run_loop(
                                         }
                                     };
                                 }
+                                DynStep::RunThunk(after) => {
+                                    let cleanup_failure =
+                                        call_value(after, Vector::new(), engine).err();
+                                    error = match (error, cleanup_failure) {
+                                        (cause, None) => cause,
+                                        (cause, Some(cleanup)) => {
+                                            let span = cause.span_context().clone();
+                                            EvalError::WithCleanupError {
+                                                cause: Box::new(cause),
+                                                cleanup: Box::new(cleanup),
+                                                span,
+                                            }
+                                        }
+                                    };
+                                }
                                 DynStep::Transfer {
                                     target,
                                     args,
@@ -1512,9 +1639,23 @@ pub(crate) fn run_loop(
                                         // never consumed. The current frame's
                                         // depth charge is held until the run
                                         // ends (resume_depth).
+                                        // Re-entry hooks: extents in the
+                                        // captured chain that were neither
+                                        // live here nor popped by this unwind
+                                        // were left at the capture — their
+                                        // `before` runs outermost-first as
+                                        // the chain is reinstalled.
+                                        let mut skip_before = winds_popped.clone();
+                                        for frame in dyn_frames.frames.borrow().iter() {
+                                            if let DynFrame::Wind { id, .. } = frame {
+                                                skip_before.push(*id);
+                                            }
+                                        }
                                         let (restored, current, guard) = resume_continuation(
                                             continuation, value, engine, &dyn_frames,
+                                            &skip_before,
                                         )?;
+                                        winds_popped.clear();
                                         resume_depth.push(guard);
                                         calls = restored;
                                         module = current.module.clone();
@@ -1594,8 +1735,21 @@ fn resume_continuation<'a>(
     value: &Value,
     engine: &'a dyn EvalEngine,
     dyn_frames: &VmDynamicState,
+    skip_before: &[u64],
 ) -> Result<(Vec<CallFrame<'a>>, CapturedFrame, crate::observer::DepthGuard<'a>), EvalError> {
-    *dyn_frames.frames.borrow_mut() = continuation.dyn_frames.clone();
+    // The chain is reinstalled progressively so a re-entered extent's
+    // `before` hook runs with everything below it already live (WP-06
+    // slice 2): outermost-first, and only for extents that were not live
+    // at the invoke site (`skip_before`).
+    *dyn_frames.frames.borrow_mut() = Vec::new();
+    for frame in continuation.dyn_frames.iter() {
+        if let DynFrame::Wind { id, before, .. } = frame {
+            if !skip_before.contains(id) {
+                call_value(before.clone(), Vector::new(), engine)?;
+            }
+        }
+        dyn_frames.frames.borrow_mut().push(frame.clone());
+    }
     *dyn_frames.dispatched.borrow_mut() = None;
     let mut restored: Vec<CallFrame<'a>> = Vec::with_capacity(continuation.frames.len());
     for captured in continuation.frames.iter().rev() {

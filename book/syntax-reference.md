@@ -221,6 +221,7 @@ positive
 | `(invoke-restart 'name args...)` | 非普通错误；`catch any` 不截获 restart 转移 |
 | `(find-restart 'name)` | 查找当前动态入口，找不到 nil；不能恢复已经退出的计算 |
 | `(unwind-protect body cleanup...)` | 正常、错误、restart 转移和受保护 recur 都清理，保留 body 结果 |
+| `(dynamic-wind before thunk after)` | 进入／退出钩子；逃逸先跑被弃范围 `after`（内→外），续体重入跑 `before`（外→内），范围按激活识别 |
 
 清理由内向外；清理失败仍继续其余清理，原错误与清理错误按合同组合。**没有 finally 特殊子句**；不能拿 `(finally ...)` 充当资源保障。当前能力不是远程 restart、活动栈快照或取消恢复政策。
 

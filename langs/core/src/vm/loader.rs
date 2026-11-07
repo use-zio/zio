@@ -27,7 +27,7 @@ pub fn register(ctx: &EvalContext) {
     // The context itself is not cloneable (the RefCells inside it would
     // alias), so only the `Gc<Env>` handles are captured, letting the
     // NativeFn closures outlive the `register` frame as `static`.
-    let env = ctx.env.clone();
+    let _env = ctx.env.clone();
     let base = crate::bootstrap::base_env(ctx);
     let register_into: &Gc<crate::env::Env> = &base;
     register_into.set(

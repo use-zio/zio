@@ -1,4 +1,3 @@
-use std::sync::Arc;
 
 use crate::context::EvalEngine;
 use crate::env::Env;

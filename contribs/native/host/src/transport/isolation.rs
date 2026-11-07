@@ -17,23 +17,24 @@ pub(crate) fn absolute(path: &Path) -> bool {
             .components()
             .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
 }
+#[cfg(target_os = "linux")]
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
+#[cfg(target_os = "linux")]
 fn quoted(path: &Path) -> Result<String, EvalError> {
     path.to_str()
         .map(quote)
         .ok_or_else(|| EvalError::custom("invalid-input: mount path must be UTF-8"))
 }
 
+/// Linux-only: the jail is built with `unshare` user namespaces and shell
+/// mounts; other platforms get a typed denial instead of dead code.
+#[cfg(target_os = "linux")]
 pub(crate) fn command(
     config: &ProcessConfig,
     policy: &HostPolicy,
 ) -> Result<(Command, PathBuf), EvalError> {
-    #[cfg(not(target_os = "linux"))]
-    return Err(EvalError::custom(
-        "capability-denied: process isolation requires Linux namespaces",
-    ));
     let scratch = config.scratch.as_ref().ok_or_else(|| {
         EvalError::custom("capability-denied: isolated process requires explicit scratch")
     })?;
@@ -193,4 +194,14 @@ pub(crate) fn command(
         ])
         .arg(script);
     Ok((command, stage))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn command(
+    _config: &ProcessConfig,
+    _policy: &HostPolicy,
+) -> Result<(Command, PathBuf), EvalError> {
+    Err(EvalError::custom(
+        "capability-denied: process isolation requires Linux namespaces",
+    ))
 }

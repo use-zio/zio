@@ -110,6 +110,10 @@ pub(crate) enum WireInstruction {
     UnwindProtect(Vec<usize>),
     #[serde(rename = "end-unwind-protect")]
     EndUnwindProtect,
+    #[serde(rename = "dynamic-wind")]
+    DynamicWind,
+    #[serde(rename = "end-dynamic-wind")]
+    EndDynamicWind,
     #[serde(rename = "signal")]
     Signal(usize),
     #[serde(rename = "invoke-restart")]
@@ -350,6 +354,8 @@ pub(crate) fn instruction_to_wire(i: &Instruction) -> WireInstruction {
         Instruction::EndRestartCase => WireInstruction::EndRestartCase,
         Instruction::UnwindProtect(fns) => WireInstruction::UnwindProtect(fns.clone()),
         Instruction::EndUnwindProtect => WireInstruction::EndUnwindProtect,
+        Instruction::DynamicWind => WireInstruction::DynamicWind,
+        Instruction::EndDynamicWind => WireInstruction::EndDynamicWind,
         Instruction::Signal(n) => WireInstruction::Signal(*n),
         Instruction::InvokeRestart(n) => WireInstruction::InvokeRestart(*n),
         Instruction::FindRestart => WireInstruction::FindRestart,
@@ -413,6 +419,8 @@ pub(crate) fn wire_to_instruction(w: &WireInstruction) -> Result<Instruction, Ev
         WireInstruction::EndRestartCase => Instruction::EndRestartCase,
         WireInstruction::UnwindProtect(fns) => Instruction::UnwindProtect(fns.clone()),
         WireInstruction::EndUnwindProtect => Instruction::EndUnwindProtect,
+        WireInstruction::DynamicWind => Instruction::DynamicWind,
+        WireInstruction::EndDynamicWind => Instruction::EndDynamicWind,
         WireInstruction::Signal(n) => Instruction::Signal(*n),
         WireInstruction::InvokeRestart(n) => Instruction::InvokeRestart(*n),
         WireInstruction::FindRestart => Instruction::FindRestart,

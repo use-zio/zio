@@ -1,7 +1,6 @@
 //! Artifact model: modules, functions, constants, opcodes; provenance.
 
 use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use im::Vector;
@@ -10,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::context::{EvalContext, EvalEngine, EvalRuntime};
 use crate::error::EvalError;
 use crate::sexp::Sexp;
-use crate::value::{Function, Value};
+use crate::value::Value;
 
 use super::*;
 use crate::gc::Gc;
@@ -367,6 +366,16 @@ pub enum Instruction {
     /// never suppresses the original exit cause.
     UnwindProtect(Vec<usize>),
     EndUnwindProtect,
+    /// `(dynamic-wind before thunk after)` — dynamic extent hooks (WP-06
+    /// slice 2, ADR-023). Pops `after`, `thunk`, `before` (`after` on top,
+    /// the last-compiled argument), calls `before`, opens a `DynFrame::Wind`
+    /// carrying both thunks, and re-pushes `thunk` for the following
+    /// `:call 1`. `EndDynamicWind` closes the wind and runs `after`.
+    /// Escape unwinding runs `after` innermost-first; continuation
+    /// re-entry runs `before` outermost-first for extents that were not
+    /// live at the invoke site.
+    DynamicWind,
+    EndDynamicWind,
     /// `(error! / signal-condition! name payload...)` — raise a typed
     /// condition (contract §2): pops `n` payload values then the name
     /// symbol (name evaluated first, payloads left-to-right) and raises

@@ -4,7 +4,6 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use im::Vector;
-use std::sync::Arc;
 use crate::gc::Gc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {

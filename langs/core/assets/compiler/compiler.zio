@@ -329,24 +329,6 @@
          closed (zc-emit body-state [:end-with-handlers])]
     (zc-dyn-close closed)))
 
-;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
-;; with it; the delivered value of a later (k v) becomes the value of this
-;; call-cc expression. The compiler emits callee-first, so f's closure is
-;; materialized before the capture: evaluating `(fn ...)` is pure, and the
-;; capture must sit immediately before the call so the continuation is
-;; exactly the rest of the program after `(call-cc f)`. The resume pc is
-;; backfilled to the instruction after [:call 1]; f is deliberately called
-;; non-tail because the capturing frame stays live below it. No dynamic
-;; frame is opened: capture and invoke ride the caller's chain.
-(defn zc-call-cc [s args tail]
-  (zc-check s (= (count args) 1) "call-cc requires one function argument")
-  (let* [fn-state (zc-expr s (get args 0) false)
-         index (count (get fn-state :code))
-         opened (zc-emit fn-state [:call-cc 0])
-         called (zc-emit opened [:call 1])
-         resume (count (get called :code))]
-    (zc-patch called index [:call-cc resume])))
-
 (defn zc-unwind-protect [s args tail]
   (zc-check s (> (count args) 0) "unwind-protect requires a body")
   (let* [prepared (zc-reserve-forms s args)
@@ -360,6 +342,26 @@
          body-state (zc-expr opened (get args 0) tail)
          closed (zc-emit body-state [:end-unwind-protect])]
     (zc-dyn-close closed)))
+
+;; (dynamic-wind before thunk after) — WP-06 slice 2 (ADR-023): run
+;; before, open the wind extent, call thunk inline, then close the extent
+;; and run after; the form's value is the thunk's. The three arguments are
+;; evaluated left-to-right, so the stack holds [before, thunk, after] with
+;; after on top when [:dynamic-wind] runs. The thunk call is deliberately
+;; non-tail (a literal [:call 1], never :tail-call): the End must follow
+;; it, and a tail jump would leak the wind frame past this function's
+;; return. No :dyn scope is opened — the Begin/End window contains exactly
+;; one instruction, so no recur can jump out of it, and an enclosing loop's
+;; tail decisions are unaffected.
+(defn zc-dynamic-wind [s args tail]
+  (zc-check s (= (count args) 3) "dynamic-wind requires before, thunk, and after")
+  (let* [b (zc-expr s (get args 0) false)
+         t (zc-expr b (get args 1) false)
+         a (zc-expr t (get args 2) false)
+         opened (zc-emit a [:dynamic-wind])
+         called (zc-emit opened [:call 0])
+         closed (zc-emit called [:end-dynamic-wind])]
+    closed))
 
 ;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
 ;; with it; the delivered value of a later (k v) becomes the value of this
@@ -567,6 +569,7 @@
               ((= op 'find-restart) (zc-find-restart located args))
               ((= op 'condition?) (zc-condition-q located args))
               ((= op 'call-cc) (zc-call-cc located args tail))
+              ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
               ((= op 'signal-condition!) (zc-signal located args))
               ((= op 'error!) (zc-signal located args))
               ((= op 'module) (zc-module located args))

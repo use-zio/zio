@@ -6,7 +6,6 @@
 //! invoking getters/printers, or running examples. Metadata never proves
 //! authorization; host grants are never asserted here.
 
-use std::sync::Arc;
 
 use crate::context::EvalEngine;
 use crate::env::Env;

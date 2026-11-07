@@ -3,7 +3,6 @@
 //! These go through the `zos` layer's public helpers; the only GF
 //! downcast lives in `zos::apply`.
 
-use std::sync::Arc;
 
 use im::Vector;
 use im::vector;

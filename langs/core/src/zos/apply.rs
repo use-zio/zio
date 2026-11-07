@@ -4,7 +4,6 @@
 //! object callable, and what does calling it mean?" is delegated here, so
 //! GF dispatch and method-combination semantics stay inside the ZOS layer.
 
-use std::sync::Arc;
 
 use im::Vector;
 

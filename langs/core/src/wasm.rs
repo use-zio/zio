@@ -6,10 +6,11 @@ use crate::context::EvalContext;
 #[cfg(feature = "wasm")]
 use crate::env::Env;
 #[cfg(feature = "wasm")]
+use crate::gc::Gc;
+#[cfg(feature = "wasm")]
 use crate::error::EvalError;
 #[cfg(feature = "wasm")]
 use crate::value::{NativeFn, Value};
-use crate::gc::Gc;
 
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
 #[cfg(feature = "wasm")]

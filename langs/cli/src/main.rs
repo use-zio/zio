@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
-use zio_core::context::{EvalContext, EvalRuntime};
+use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::io::CapturingIoHost;
 use zio_core::im::Vector;
@@ -175,14 +175,6 @@ impl BoundedRun {
 
 /// A fresh context for the candidate: language, no application.
 ///
-/// `language_roots` is deliberately empty. The candidate can `require`
-/// only what its own directory holds, and there is no ambient CWD, no
-/// `ZIO_PATH`, and no host binding to reach. Anything it needs, the
-/// launcher stages next to it.
-fn candidate_ctx() -> Result<EvalContext, EvalError> {
-    make_ctx(ModuleRoots::empty())
-}
-
 /// Look up a top-level binding in the context's environment.
 fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
     ctx.env
@@ -604,7 +596,6 @@ fn run_repl() {
             std::process::exit(1);
         }
     };
-    let sm = Arc::clone(ctx.source_map());
 
     println!("Zio REPL");
     println!("Press Ctrl+D or type (exit) to quit");

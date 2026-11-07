@@ -11,7 +11,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use super::ImageLimits;
@@ -579,7 +578,7 @@ impl Builder<'_> {
     fn generic_function(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
         let class_id = Self::ref_id(&node.payload["class"], &format!("{path}.class"))?;
         let class = self.class(class_id)?;
-        let mut gf = GenericFunction::new(
+        let gf = GenericFunction::new(
             node.payload["name"].as_str().unwrap_or_default().into(),
             node.payload["lambda_list"]
                 .as_array()

@@ -1,18 +1,10 @@
 //! `crate::vm` behavioral tests (moved verbatim from the former
 //! monolithic `bytecode.rs`).
 
-use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
 
-use im::{HashMap as ImHashMap, Vector, vector};
-use serde::{Deserialize, Serialize};
 
-use crate::context::{EvalContext, EvalEngine, EvalRuntime};
-use crate::env::Env;
-use crate::error::EvalError;
-use crate::sexp::Sexp;
-use crate::value::{Function, Value};
+use crate::context::EvalContext;
+use crate::value::Value;
 
 use super::*;
 

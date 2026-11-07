@@ -1,4 +1,5 @@
 # file|status|expected_stdout_marker
+# macros.zio 的 marker 是它 def-logger 演示打印的日志行，不是错误（见该文件末段）。
 basics.zio|runnable|=== Higher-order ===
 macros.zio|runnable|[ERROR] disk full
 zos-concept.zio|runnable|ZOS capability probe completed.

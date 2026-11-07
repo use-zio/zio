@@ -199,7 +199,17 @@ try 顺序执行 body；成功返回最后结果，失败转入匹配的尾部 c
 (if (= r 1) (saved 41) r)   ; resume delivers 41 into r
 ```
 
-`dynamic-wind`（进入／退出钩子的动态范围）按 ADR-023 属于同一控制模型，其 VM 落地与完整合同随后续切片交付。
+`(dynamic-wind before thunk after)` 建立带进入／退出钩子的动态范围（WP-06 切片 2，ADR-023）：`before` 求值后运行，随后执行 `thunk`，其返回值即该形式的值；`after` 在范围退出时运行。任何逃逸——错误、restart 转移、续体调用——对被放弃的范围先运行 `after`（由内向外）；经续体从范围之外重入时，对重新建立的范围运行 `before`（由外向内）。范围按激活识别：同一形式的两次激活是不同范围；在范围仍然活跃的调用点上调用续体（公共前缀）既不重跑 `before` 也不重跑 `after`。钩子是普通的一等函数值，被捕获的续体连同钩子一起在堆上存活；`before` 钩子的错误属于外围范围（此时范围尚未建立），`after` 钩子的错误同样按普通错误传播。
+
+```zio
+(def trace nil)
+(def note (fn [x] (set! trace (conj trace x)) nil))
+(def r (dynamic-wind
+         (fn [] (note :before))
+         (fn [] (call-cc (fn [c] (c :delivered))))
+         (fn [] (note :after))))
+trace   ; [:before :after] —— 同范围调用点不重跑钩子
+```
 
 ### 同步 condition、handler、restart 与 cleanup
 

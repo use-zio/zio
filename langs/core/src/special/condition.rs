@@ -8,7 +8,6 @@
 //! dynamic extent — the `RestartRequested` transfer then unwinds to the
 //! binding restart-case, running `unwind-protect` cleanups on the way.
 
-use std::sync::Arc;
 
 use im::Vector;
 

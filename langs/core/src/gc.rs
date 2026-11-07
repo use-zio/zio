@@ -45,9 +45,9 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Set while tracing encounters a `RefCell`/`Mutex` it cannot read: the
-/// collection runs at an allocation inside that borrow, so the collection
-/// is deferred (see `collect`). Cleared at every collection start.
+// Set while tracing encounters a `RefCell`/`Mutex` it cannot read: the
+// collection runs at an allocation inside that borrow, so the collection
+// is deferred (see `collect`). Cleared at every collection start.
 thread_local! {
     static TRACE_CONTENDED: Cell<bool> = const { Cell::new(false) };
 }

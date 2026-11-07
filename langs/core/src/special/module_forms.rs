@@ -4,7 +4,6 @@ use crate::error::EvalError;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::Value;
-use std::sync::Arc;
 use crate::gc::Gc;
 
 // ── module ────────────────────────────────────────────────────────

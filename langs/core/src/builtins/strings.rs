@@ -1,6 +1,5 @@
 //! String operation builtins.
 
-use std::sync::Arc;
 
 use im::Vector;
 

@@ -5,7 +5,6 @@ use crate::sexp::Sexp;
 use crate::special::TailResult;
 use crate::value::Value;
 
-use std::sync::Arc;
 use crate::gc::Gc;
 
 // ── quote ──────────────────────────────────────────────────────────

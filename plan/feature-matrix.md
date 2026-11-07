@@ -472,3 +472,34 @@ are the next slice), MCP remote pause/resume (needs the run-id/version/expiry
 protocol design per WP-06), capture across a native Rust frame (invoke across
 abandoned native frames discards their partial work — documented rule), and
 serializing continuations (refused by the image format).
+
+## Dynamic extent acceptance (WP-06, slice 2: dynamic-wind) — 2026-11-07
+
+`(dynamic-wind before thunk after)` is live on the authoritative VM with
+activation-identity extents: the VM opens a `DynFrame::Wind` (unique id plus
+the two hook values as traced heap cells) after running `before`, and closes
+it at `EndDynamicWind` around an inline, deliberately non-tail thunk call.
+Every escape — error, restart transfer, continuation invocation — runs the
+abandoned extents' `after` hooks innermost-first; continuation re-entry
+reinstalls the captured chain progressively, running `before` outermost-first
+for extents that were neither live at the invoke site nor popped by the
+unwind. The common-prefix rule is exact: a transfer invoked inside a still-
+live extent re-runs neither hook (same-form re-activation is a different
+extent, by id, not by source position).
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test dynamic_wind_contract` | 12 passed: hook order and body value on the normal path; error escape runs exit hooks innermost-first with restart recovery observing the value; continuation escape + cross-form re-entry; nested re-entry outermost-first; common-prefix (same-extent invoke) re-runs neither hook; multi-shot re-establishes the extent per invocation; unwind-protect re-establishes in dynamic order; rooted extent survives a forced `(gc-collect)` and still re-enters; a `before` hook's error opens no extent; AST/meta surface rejects dynamic-wind with a typed error; arity enforced; wire roundtrip preserves winds | New contract file per WP-06 slice 2 |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal after the compiler gained `zc-dynamic-wind` (`[:dynamic-wind][:call 0][:end-dynamic-wind]`) and a duplicated `zc-call-cc` definition left from slice 1 was removed | Fixed point holds; the lowering is part of the bundle |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 551 executed tests, 0 failed, 39 test binaries | CI-parity env (ci.yml sets the same RUST_MIN_STACK); all-features adds the feature-gated suites on top of the 419 default-feature tests. Without the env the self_hosting suite overflows the 2 MiB cargo test-thread stack under `--all-features` — a pre-existing tension with that file's "ordinary harness stack" header, recorded here rather than relitigated |
+| `cargo test -p zio-core` | 419 passed, 0 failed (default features) | Slice-1 baseline plus the 12 dynamic-wind tests |
+| `cargo build -p zio-core --all-features` (found broken, fixed) | E0425 in `src/wasm.rs` (`Gc` unimported) — WP-05's `Env`→`Gc<Env>` migration missed the feature-gated module because the default build never compiles it. Import added; `--all-features` now compiles | Pre-existing gap surfaced by this round's all-features gate; slice-1's recorded all-features count predates a runnable `--all-features` build |
+| Dead-code cleanup alongside the slice | 33 compiler warnings removed (`cargo fix` unused imports, dead `Analysis::target`, dead `candidate_ctx`, unreachable non-Linux body in `isolation.rs` split by cfg); workspace builds warning-free | None of it changes behavior; `isolation.rs` keeps its typed non-Linux denial |
+| `examples/manifest.tsv` marker audit | `[ERROR] disk full` is macros.zio's own `def-logger` demo output (`log-error "disk full"`), not a stale error — a comment was added to the manifest to stop the false alarm | Suspected-stale marker from the disk-full episode verified genuine |
+
+Boundaries not claimed in this slice: MCP remote pause/resume (run-id/version/
+expiry protocol design per WP-06), capture across a native Rust frame, and
+serializing continuations (refused by the image format) — unchanged from
+slice 1. Wind hooks are first-class heap values traced by the collector, but
+no claim is made about hooks that themselves capture continuations beyond
+what the re-entry contract pins.

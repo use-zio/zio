@@ -17,7 +17,6 @@ mod query_metadata;
 pub mod strings;
 pub mod zos_access;
 
-use std::sync::Arc;
 
 use crate::env::Env;
 use crate::value::{NativeFn, Value};

@@ -570,6 +570,8 @@ pub(crate) fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> 
         "end-restart-case" if items.len() == 1 => Instruction::EndRestartCase,
         "unwind-protect" => Instruction::UnwindProtect(ints_arg(1)?),
         "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
+        "dynamic-wind" if items.len() == 1 => Instruction::DynamicWind,
+        "end-dynamic-wind" if items.len() == 1 => Instruction::EndDynamicWind,
         "signal" => match (items.len(), arg(1)?) {
             (2, Value::Integer(n)) if n >= 0 => Instruction::Signal(n as usize),
             _ => {
@@ -1081,6 +1083,8 @@ pub(crate) fn instruction_to_value(i: &Instruction) -> Value {
             Value::Vector(fns.iter().map(|i| Value::Integer(*i as i64)).collect()),
         ),
         Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
+        Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
+        Instruction::EndDynamicWind => v(Value::Keyword("end-dynamic-wind".into())),
         Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),
         Instruction::InvokeRestart(n) => vv(
             Value::Keyword("invoke-restart".into()),

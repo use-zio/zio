@@ -24,7 +24,6 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{FutureCell, NativeFn, Value};
-use std::collections::VecDeque;
 
 /// (future-call f) → future — SYNCHRONOUS PLACEHOLDER (ADR-012).
 /// Evaluates f immediately on the calling thread and wraps the result in a

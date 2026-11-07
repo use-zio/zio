@@ -1,6 +1,5 @@
 //! List, vector, and map collection builtins.
 
-use std::sync::Arc;
 
 use im::Vector;
 use im::vector;

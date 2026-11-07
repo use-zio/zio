@@ -1,6 +1,5 @@
 //! Macroexpand and eval builtins — bridge runtime Values back to Sexp code.
 
-use std::sync::Arc;
 
 use im::Vector;
 

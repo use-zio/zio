@@ -111,7 +111,7 @@ fn shared_value_is_kept_while_any_root_holds_it() {
 /// and a failing run leave the heap no larger than a clean run.
 #[test]
 fn failed_and_cancelled_runs_leave_no_residual() {
-    let s = session();
+    let _s = session();
     let mut defaults = SessionDefaults::default();
     defaults.fuel = Some(50);
     let bounded = Session::new(CapabilitySet::empty(), defaults);
