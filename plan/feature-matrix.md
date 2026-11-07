@@ -626,3 +626,36 @@ linkage, no rename/delete-package management surface, packages do not
 hold bindings and do not download dependencies (ADR-024). The
 meta-circular evaluator's defpackage stub is dormant stage-0 mechanism,
 not a second semantic surface.
+
+## Current-package context and macro-phase acceptance (WP-07, slice 3: ADR-024 细则 3 — WP-07 closeout) — 2026-11-08
+
+The last named behaviors of WP-07's acceptance list land as 细则 3: the
+current-package dynamic context (`in-package` / `current-package`, with
+one-argument `intern` defaulting to it; explicit package arguments always
+win; no current package is a typed error naming the remedy) and the
+macro-phase name-resolution contract. The context does NOT participate in
+reading or value resolution — the 细则 1 spelling-identity boundary
+stands, and symbols-carrying-packages is explicitly recorded as a future
+full-chain change requiring a new 细则. The macro-phase behavior (a
+module-defined macro's body resolves free names in the defining
+environment — module-internal names visible even unexported; a consumer's
+same-named binding does not leak into the macro body) was verified by
+experiment to already hold; this slice pins it in the contract suite.
+The delegation macro gained the defining/package/current-package method
+groups (third instance of the trait-default-port trap).
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test package_contract` | 26 passed (+5): current-package switch/query/one-arg intern; typed errors (no current package names the remedy, unregistered in-package); explicit package argument beats the context; module macro body resolves in the defining env (mod:x against a consumer's user:x); module-defined macros expand for consumers end to end | Each test pins one 细则 3 observable; the macro-phase tests pin pre-existing behavior that had no contract |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features` | exit 0, 598 executed tests, 0 failed (593 from slice 2 + 5 new) | Honest rerun; 54 test binaries |
+| `cargo run -p zio-cli -- self-build --verify` | Stage 1/2/3 canonical wire bytes equal | `in-package`/`current-package` are ordinary natives — no compiler-bundle change; evaluator.zio's keyword-clause defpackage parse landed in slice 2 |
+| Consumer migration check | No consumer depended on the removed stub (`*packages*` markers, CL-list clauses): assets, examples, libs, and CLI module tests all green in the same regression | The meta surface shares the real package system since slice 2's evaluator.zio fix |
+
+WP-07 is complete by the work package's own exit criterion — a language
+name system, not just a Rust struct: package identity and visibility,
+module loading and exports, qualified names, import
+conflict/idempotence/shadowing, alias, spec sugar, circularity policy,
+image identity, current-package context, and macro-phase resolution each
+have a contract test. Not done, and requiring a new 细则 first: symbols
+carrying package identity through reader/wire/image (the reading side of
+ADR-024's "参与读取").

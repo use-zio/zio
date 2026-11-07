@@ -49,6 +49,8 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 
 **切片 2（2026-11-07）：一等符号 Package 对象（ADR-024 细则 2）。** `Package` 从 53 行数据桩变为 Gc 堆身份对象（use 环成型、有界 Debug、`Value::Package` 成员；相等按堆单元）。「过渡桩」边界按期兑现：`defpackage` 升级为真声明（zio 关键字风格 `:use [...]`／`:export [...]`，旧 CL 列表桩不留）——按名创建或重声明，`:use` 目标必须已注册、`:export` 自动 intern；重声明**铸出新身份**携行 intern 集（与模块重注册同纪律），use/export 集替换。可见性核心 `package-lookup`：own 遮蔽继承、多源继承歧义类型化报错、use 链按 cell 去重。操作面九个 natives（find-package／package-name/exports/uses/lookup／intern／package-export／package-use／package?）。镜像：`package` 身份节点（同包单节点、use 环闭合、wire 白名单与 name 类型校验登记），恢复按名注册入目标上下文。包不持绑定值、不参与未限定符号读取——包↔reader/宏阶段集成是切片 3。验收：`package_contract` 21 项（+9，见矩阵）。
 
+**切片 3（2026-11-08）：当前包动态上下文与宏阶段名称解析（细则 3）——WP-07 关账。** `(in-package :name)`/`(current-package)` 落地（上下文级动态状态，默认无）；单参 `(intern 'sym)` 以当前包为默认目标（显式包参数优先；无当前包类型化错误）；当前包**不参与读取与值解析**——细则 1 的拼写身份边界保留，读取期符号携带包身份明确为需新细则的全链变更。宏阶段名称解析按实验钉进合同：模块内定义宏的宏体自由名解析在定义处 env（未导出的模块内部名可见），消费者同名绑定不泄漏进宏体——此前无合同，本片补上。委托宏补齐 defining/package/current-package 三组方法（trait 默认端口陷阱第三例）。消费者迁移核清：无消费者依赖被移除的旧桩。WP-07 至此按「语言名称系统」口径完整交付：package 身份与可见性、module 装载与导出、限定名、导入冲突/幂等/遮蔽、别名、糖衣、循环、镜像身份、当前包上下文、宏阶段解析各有合同钉住；未做且需新细则的是符号对象携带包身份（reader/wire/镜像全链）。验收：`package_contract` 26 项（+5，见矩阵）。
+
 ## 6. 堆、控制与 ZOS package
 
 | 议题 | 已有起点 | 实际缺口 |
@@ -57,7 +59,7 @@ ADR-023 的完整多次调用一等续体已在权威 VM 实施：`(call-cc f)` 
 | 线程与 async | `Value` 为 `!Send`；`builtins/concurrency.rs` 明确 `future-call` 在调用线程同步求值，channel 是缓冲／宿主驱动机制 | 真正调度、异步等待、取消传播、跨 VM 传值和线程隔离没有完整合同与实现；GC 不自动赋予 Send/Sync，不以同步 future 名称冒充并发 |
 | 本地 condition/restart | 已有同步 handler/restart/cleanup 与 VM 恢复合同；**本地 `call-cc`（切片 1）、`dynamic-wind`（切片 2）与会话暂停/恢复（切片 3，ADR-032 令牌协议）已实施，见第 4 节**，语义由 continuation_contract、dynamic_wind_contract、pause_resume_contract 与 MCP stdio 往返钉住 | 跨 owner 调用的完整合同、跨进程活动栈迁移待后续（后者为明确非目标）；静态 image 不是活动调用栈 |
 | ZOS／MOP | `zos/{class,gf,object,apply}.rs` 及 Zio 库已有对象与泛型分派子集 | 完整 MOP、类／方法重定义与缓存失效需要明确合同和行为验收，不以目录存在宣称完备 |
-| ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现；**WP-07 切片 1（2026-11-07）：ADR-024 名称解析与导入细则已采纳并落地**——限定名语法、导入冲突类型化、幂等刷新、定义遮蔽、规格糖衣、定义中循环、镜像台账；**切片 2：一等符号 Package 对象落地**——`Value::Package` 堆身份、`defpackage` 真声明（重声明铸新身份）、`package-lookup` 可见性（own 遮蔽继承、歧义类型化）、九个操作 natives、镜像身份节点（见第 5 节） | 宏阶段名称解析、reader/current-package 集成、包↔模块解析贯通、消费者迁移是后续切片；ZOS package 不等于依赖包管理 |
+| ZOS package | `zos/package.rs` 有 `Package` 数据结构和基本查找；现有 `module/export/require` 有独立实现；**WP-07 切片 1（2026-11-07）：ADR-024 名称解析与导入细则已采纳并落地**——限定名语法、导入冲突类型化、幂等刷新、定义遮蔽、规格糖衣、定义中循环、镜像台账；**切片 2：一等符号 Package 对象落地**——`Value::Package` 堆身份、`defpackage` 真声明（重声明铸新身份）、`package-lookup` 可见性（own 遮蔽继承、歧义类型化）、九个操作 natives、镜像身份节点；**切片 3（2026-11-08）：当前包上下文（in-package/current-package/intern 单参）+ 宏阶段名称解析合同——WP-07 关账**（见第 5 节） | 符号对象携带包身份（reader/wire/镜像全链）需新细则；ZOS package 不等于依赖包管理 |
 
 ADR-022／023／024 是设计与实施分开的三项，均不能因为 ADR 文件存在而记作交付。heap roots 是完整 continuation 与长期 FFI callback 的真实前置，但不是文档、数值正确性、基准修复或包解析设计的前置。
 
@@ -77,4 +79,4 @@ harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点
 
 ## 9. 下一步选择
 
-阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 全部本地切片（call-cc、dynamic-wind、会话暂停/恢复）、精确大整数（ADR-028 细则）与 WP-07 切片 1（名称与导入细则，见第 5 节）已交付（各节见上）。后续按[路线图](roadmap.md)的真实前置推进：WP-07 后续切片（一等 Package 身份、宏阶段名称解析、消费者迁移）、FFI（WP-09）、平台（WP-11）可并行。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。
+阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 全部本地切片（call-cc、dynamic-wind、会话暂停/恢复）、精确大整数（ADR-028 细则）与 WP-07 全部切片（名称与导入、一等 Package、当前包上下文与宏阶段——见第 5 节）已交付（各节见上）。WP-07 至此完整交付。后续按[路线图](roadmap.md)的真实前置推进：FFI（WP-09）、平台（WP-11）、依赖包管理（WP-08，装载对接 WP-07 的名称规则）可并行。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。

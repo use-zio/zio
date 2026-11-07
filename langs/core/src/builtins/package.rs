@@ -92,15 +92,28 @@ fn package_lookup_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 }
 
 /// (intern pkg 'sym) — intern as owned, idempotently; returns the
-/// symbol.
-fn intern_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
+/// symbol. (intern 'sym) — one-argument form: intern into the current
+/// package (细则 3); without one, a typed error points at `in-package`.
+fn intern_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    match args.len() {
+        2 => {
+            let pkg = expect_package("package", &args[0])?;
+            let name = expect_symbol_name(&args[1])?;
+            pkg.intern(&name);
+            Ok(Value::Symbol(name))
+        }
+        1 => {
+            let name = expect_symbol_name(&args[0])?;
+            let pkg = engine.current_package().ok_or_else(|| {
+                EvalError::custom(
+                    "intern: no current package; use (in-package :name) or pass the package explicitly",
+                )
+            })?;
+            pkg.intern(&name);
+            Ok(Value::Symbol(name))
+        }
+        n => Err(EvalError::wrong_arg_count_min(1, n)),
     }
-    let pkg = expect_package("package", &args[0])?;
-    let name = expect_symbol_name(&args[1])?;
-    pkg.intern(&name);
-    Ok(Value::Symbol(name))
 }
 
 /// (package-export pkg 'sym) — export an owned symbol; exporting a name
@@ -127,6 +140,33 @@ fn package_use_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
     Ok(Value::Nil)
 }
 
+/// (in-package :name) — switch the current-package dynamic context to a
+/// registered package; returns the package value (细则 3).
+fn in_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let name = expect_symbol_name(&args[0])?;
+    let pkg = engine.find_package(&name).ok_or_else(|| {
+        EvalError::custom(format!(
+            "in-package: no package named {name} is registered"
+        ))
+    })?;
+    engine.set_current_package(Some(pkg.clone()));
+    Ok(Value::Package(pkg))
+}
+
+/// (current-package) — the current package or nil (细则 3).
+fn current_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if !args.is_empty() {
+        return Err(EvalError::wrong_arg_count(0, args.len()));
+    }
+    Ok(match engine.current_package() {
+        Some(pkg) => Value::Package(pkg),
+        None => Value::Nil,
+    })
+}
+
 /// (package? v) — whether v is a package object.
 fn package_p_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -148,6 +188,8 @@ pub fn register(env: &Gc<Env>) {
     bind("intern", intern_fn);
     bind("package-export", package_export_fn);
     bind("package-use", package_use_fn);
+    bind("in-package", in_package_fn);
+    bind("current-package", current_package_fn);
     bind("package?", package_p_fn);
 }
 

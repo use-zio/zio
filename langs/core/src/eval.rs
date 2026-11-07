@@ -123,6 +123,14 @@ impl ModuleRegistry for EvalContext {
     fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
         self.modules.borrow().find_package(name)
     }
+
+    fn current_package(&self) -> Option<Gc<crate::zos::package::Package>> {
+        self.current_package.borrow().clone()
+    }
+
+    fn set_current_package(&self, pkg: Option<Gc<crate::zos::package::Package>>) {
+        *self.current_package.borrow_mut() = pkg;
+    }
 }
 
 // ── EvalEngine marker supertrait for backward compat ──────────────

@@ -132,6 +132,14 @@ pub trait ModuleRegistry {
     fn find_package(&self, _name: &str) -> Option<Gc<crate::zos::package::Package>> {
         None
     }
+
+    /// The current-package dynamic context (WP-07 slice 3, ADR-024
+    /// 细则 3): the default target of one-argument `intern`. Engines
+    /// without package support have none.
+    fn current_package(&self) -> Option<Gc<crate::zos::package::Package>> {
+        None
+    }
+    fn set_current_package(&self, _pkg: Option<Gc<crate::zos::package::Package>>) {}
 }
 
 /// The evaluation engine — abstract interface for the recursive eval loop.
@@ -262,6 +270,12 @@ pub struct EvalContext {
     /// the context — the thread-local registry it replaces retained the
     /// bundle's function values after the context died (WP-05).
     pub installed_bundle_names: std::cell::RefCell<Vec<String>>,
+    /// The current package for package-contextual operations (WP-07
+    /// slice 3, ADR-024 细则 3): the default target of one-argument
+    /// `intern`. Not a name-resolution input — reading and value lookup
+    /// stay spelling-based (细则 1 boundary). Absent until `in-package`.
+    pub current_package:
+        std::cell::RefCell<Option<Gc<crate::zos::package::Package>>>,
 }
 
 impl EvalContext {
@@ -290,6 +304,7 @@ impl EvalContext {
             handler_frames: std::cell::RefCell::new(Vec::new()),
             restart_frames: std::cell::RefCell::new(Vec::new()),
             installed_bundle_names: std::cell::RefCell::new(Vec::new()),
+            current_package: std::cell::RefCell::new(None),
         }
     }
 

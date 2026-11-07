@@ -1502,6 +1502,12 @@ macro_rules! delegate_modules {
             fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
                 self.underlying.find_package(name)
             }
+            fn current_package(&self) -> Option<Gc<crate::zos::package::Package>> {
+                self.underlying.current_package()
+            }
+            fn set_current_package(&self, pkg: Option<Gc<crate::zos::package::Package>>) {
+                self.underlying.set_current_package(pkg);
+            }
         }
     };
 }

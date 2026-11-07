@@ -577,3 +577,118 @@ fn package_identity_round_trips_through_the_image() {
     let found = ctx2.modules.borrow().find_package("pb").expect("registered");
     assert!(zio_core::gc::ptr_eq(&found, pb), "registration returns the restored cell");
 }
+
+// ── Slice 3: current-package context + macro-phase name resolution ──
+// (ADR-024 细则 3)
+
+/// The current-package context: `in-package` switches, `current-package`
+/// queries, and one-argument `intern` targets it. Explicit package
+/// arguments always win over the dynamic context; the context is per-run
+/// state (a Session eval is an isolated program).
+#[test]
+fn current_package_context_switches_and_defaults_intern() {
+    let s = session();
+    let out = eval(
+        &s,
+        "switch",
+        r#"(defpackage :geo :export [point])
+           (def first-current (current-package))
+           (in-package :geo)
+           (intern 'origin)
+           (def geo-origin (package-lookup (find-package :geo) 'origin))
+           (defpackage :other)
+           (in-package :other)
+           [first-current
+            (package-name (current-package))
+            geo-origin]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Nil, "no current package before in-package");
+    assert_eq!(v[1], Value::Keyword("other".into()));
+    assert_eq!(v[2], Value::Keyword("internal".into()), "intern defaulted to :geo");
+}
+
+/// One-argument intern without a current package is a typed error that
+/// names the remedy; an unregistered in-package is a typed error.
+#[test]
+fn current_package_context_errors_are_typed() {
+    let s = session();
+    let err = eval_err(&s, "no-current", "(defpackage :p)\n(intern 'x)");
+    assert!(
+        err.contains("no current package") && err.contains("in-package"),
+        "{err}"
+    );
+    let err = eval_err(&s, "unregistered", "(in-package :nowhere)");
+    assert!(
+        err.contains("no package named nowhere is registered"),
+        "{err}"
+    );
+}
+
+/// Explicit package arguments beat the dynamic context: interning into
+/// another package while a current package is set lands in the explicit
+/// one.
+#[test]
+fn explicit_package_argument_beats_the_context() {
+    let s = session();
+    let out = eval(
+        &s,
+        "explicit",
+        r#"(defpackage :a)
+           (defpackage :b)
+           (in-package :a)
+           (intern (find-package :b) 'x)
+           [(package-lookup (find-package :a) 'x)
+            (package-lookup (find-package :b) 'x)]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::Nil, "a did not receive the intern");
+    assert_eq!(v[1], Value::Keyword("internal".into()), "b did");
+}
+
+/// Macro-phase name resolution (细则 3): a module-defined macro's body
+/// resolves its free names in the DEFINING environment — module-internal
+/// names are visible even unexported, and a consumer's same-named
+/// binding does not leak into the macro body.
+#[test]
+fn module_macro_body_resolves_in_the_defining_env() {
+    let s = session();
+    let out = eval(
+        &s,
+        "macro-module-env",
+        r#"(module :mm :export [run]
+             (defn helper [x] (str "mod:" x))
+             (defmacro wrap [e] `(helper ~e))
+             (defn run [] (wrap "x")))
+           (require :mm :refer [run])
+           (defn helper [x] (str "user:" x))
+           (run)"#,
+    );
+    assert_eq!(
+        out,
+        Value::String("mod:x".into()),
+        "the macro body sees the module's helper, not the consumer's: {out}"
+    );
+}
+
+/// The macro surface works end to end through a required module:
+/// expansion at the consumer resolves introduced names per the hygiene
+/// contract, and the module's internal helper composes with the macro.
+#[test]
+fn module_defined_macros_expand_for_consumers() {
+    let s = session();
+    let out = eval(
+        &s,
+        "module-macros",
+        r#"(module :mm :export [greet-twice make-greeter]
+             (defn helper [x] (str "<" x ">"))
+             (defmacro twice-m [e] `(str ~e ~e))
+             (defn greet-twice [n] (twice-m (helper n)))
+             (defn make-greeter [] (fn [name] (twice-m (helper name)))))
+           (require :mm :refer [greet-twice make-greeter])
+           [(greet-twice "hi") ((make-greeter) "yo")]"#,
+    );
+    let v = items(&out);
+    assert_eq!(v[0], Value::String("<hi><hi>".into()));
+    assert_eq!(v[1], Value::String("<yo><yo>".into()));
+}
