@@ -446,7 +446,7 @@ fn form_matrix_multi_shot_in_argument_position() {
     assert_eq!(items[0], Value::Integer(3), "final delivered value");
     assert_eq!(
         items[1],
-        Value::Vector(zio_core::im::vector![Value::Integer(1), Value::Integer(2)]),
+        Value::Vector(zio_core::im::vector![Value::Integer(1), Value::Integer(2)].into()),
         "each resume lands post-call exactly once: {out}"
     );
 }
