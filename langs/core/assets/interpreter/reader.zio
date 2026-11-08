@@ -32,6 +32,20 @@
     (let [c (zi-r-char chars i)]
       (if (nil? c) i
         (if (= c "\n") (+ i 1) (recur (+ i 1)))))))
+;; doc: (zi-r-block-end chars i depth) — scans a `#|` block comment body
+;; doc: from char index i with depth open markers (ADR-037). Returns the
+;; doc: char index just past the matching `|#`, or nil when the source
+;; doc: ends inside the comment; `|#` closes and `#|` opens, nested.
+(defn zi-r-block-end [chars i depth]
+  (loop [i i depth depth]
+    (cond
+      ((= depth 0) i)
+      ((= i (count chars)) nil)
+      ((and (= (zi-r-char chars i) "#") (= (zi-r-char chars (+ i 1)) "|"))
+        (recur (+ i 2) (+ depth 1)))
+      ((and (= (zi-r-char chars i) "|") (= (zi-r-char chars (+ i 1)) "#"))
+        (recur (+ i 2) (- depth 1)))
+      (else (recur (+ i 1) depth)))))
 (defn zi-r-text [chars start end]
   (loop [i start parts []]
     (if (= i end) (apply str parts)
@@ -43,7 +57,10 @@
 ;; doc: (zi-r-lex chars eof-byte) — tokenizes Unicode scalar records entirely in Zio.
 ;; doc: Ordinary atoms contain `#` (ADR-034); a `#`-initial token splits
 ;; doc: only before a known dispatch character, and character atoms end at
-;; doc: their own boundaries.
+;; doc: their own boundaries. `#|` is also a known dispatch (ADR-037): a
+;; doc: nested block comment is consumed here with whitespace status, and
+;; doc: an unterminated one surfaces as a `#|` marker token the reader
+;; doc: refuses.
 (defn zi-r-lex [chars eof]
   (loop [i 0 tokens []]
     (if (= i (count chars)) tokens
@@ -51,6 +68,11 @@
         (cond
           ((get entry :space) (recur (+ i 1) tokens))
           ((= c ";") (recur (zi-r-comment-end chars i) tokens))
+          ((and (= c "#") (= (zi-r-char chars (+ i 1)) "|"))
+            (let [end (zi-r-block-end chars (+ i 2) 1)]
+              (if (nil? end)
+                (recur (count chars) (vector-conj tokens (zi-r-token chars i (+ i 2) eof)))
+                (recur end tokens))))
           (else
             (let [end
               (cond
@@ -111,19 +133,24 @@
       ((= text "false") (zi-r-node :boolean "false" [] nil))
       (else
         ;; Literal policy matches the Rust reader (WP-01, amended by the
-        ;; ADR-028 细则): integer syntax outside i64 carries its raw text
-        ;; as an integer node — the evaluator converts it to an exact
-        ;; bigint value, never an approximate float; float syntax needs a
-        ;; digit plus `.` or exponent, so `inf`/`nan` stay symbols.
-        (let [integer (interpreter/scalar :integer-text text)]
-          (if (nil? integer)
-            (if (interpreter/scalar :integer-syntax text)
-              (zi-r-node :integer text [] span)
+        ;; ADR-028 细则, extended by ADR-037): `:integer-literal` classifies
+        ;; the token — `nil` leaves the float/symbol path unchanged (float
+        ;; syntax needs a digit plus `.` or exponent, so `inf`/`nan` stay
+        ;; symbols); the `:malformed` keyword refuses number-shaped tokens
+        ;; that violate the grouping/radix rules; a valid hex/binary/`_`-
+        ;; grouped literal arrives as its exact value in canonical decimal
+        ;; text, which the evaluator turns into an integer (exact bigint
+        ;; beyond i64, never an approximate float).
+        (let [literal (interpreter/scalar :integer-literal text)]
+          (cond
+            ((nil? literal)
               (let [float (interpreter/scalar :float-text text)]
                 (if (and (interpreter/scalar :float-syntax text) float)
                   (zi-r-node :float float [] span)
                   (zi-r-node :symbol text [] span))))
-            (zi-r-node :integer integer [] span)))))))
+            ((= literal :malformed)
+              (interpreter/reader-error :malformed-number text span))
+            (else (zi-r-node :integer literal [] span))))))))
 (defn zi-r-close? [text]
   (if (= text ")") true (if (= text "]") true (= text "}"))))
 (defn zi-r-quote-name [text]
@@ -232,6 +259,11 @@
                   (if (zi-r-close? following)
                     (interpreter/reader-error :quote nil (zi-r-span token source-id (get token :end)))
                     (recur next (cons {:kind :quote :name quote-name :token token} stack) forms)))))
+            ;; ADR-037: the lexer emits this marker only when a `#|`
+            ;; block comment ran to EOF without its `|#`.
+            ((= text "#|")
+              (interpreter/reader-error :unterminated-block-comment ""
+                (zi-r-span token source-id eof)))
             ((= text "#")
               (let [payload (get tokens next nil)]
                 (if (nil? payload)

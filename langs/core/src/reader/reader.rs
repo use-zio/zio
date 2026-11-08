@@ -370,6 +370,12 @@ fn read_from_tokens(
                 }
             }
             _ => {
+                if token.text == "#|" {
+                    // ADR-037: the lexer emits this marker only when a
+                    // `#|` block comment ran to EOF without its `|#`.
+                    return Err(ReaderError::UnterminatedBlockComment
+                        .at(span_of(start, BytePos(input.len()))));
+                }
                 if token.text.starts_with('#') {
                     // ADR-034: only a known dispatch may start with `#`;
                     // the lexer atomized this token, so it is an unknown
@@ -444,24 +450,36 @@ fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
     })
 }
 
-/// Numeric literal policy (WP-01, amended by the ADR-028 细则): a token
-/// with integer syntax (`[+-]?[0-9]+`) that does not fit `i64` is an
-/// exact bigint literal, never an approximate float — the value the
-/// program wrote keeps every digit. Float syntax requires at least one digit
-/// plus a `.` or exponent, so the symbols `inf`, `nan` and `infinity`
-/// stay symbols even though Rust's `f64` parser would accept them.
-/// Anything else is a symbol, as before.
+/// Numeric literal policy (WP-01, amended by the ADR-028 细则 and
+/// extended by ADR-037): a token with integer syntax — decimal
+/// (`[+-]?[0-9]+`), hex/binary prefixed (`[+-]?0[xXbB]…`), or `_`-grouped
+/// — that does not fit `i64` is an exact bigint literal, never an
+/// approximate float — the value the program wrote keeps every digit.
+/// A token that looks like an integer literal but violates the ADR-037
+/// grouping rules is a typed refusal, not a symbol fallback. Float syntax
+/// requires at least one digit plus a `.` or exponent, so the symbols
+/// `inf`, `nan` and `infinity` stay symbols even though Rust's `f64`
+/// parser would accept them. Anything else is a symbol, as before.
 fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
-    if is_integer_syntax(token) {
-        return match token.parse::<i64>() {
-            Ok(i) => Ok(Sexp::Integer(i, span)),
-            // ADR-028 细则 (2026-11-07): out-of-range integer syntax is
-            // now an exact bigint literal — the value the program wrote.
-            Err(_) => token.parse::<num_bigint::BigInt>().map_or_else(
-                |_| Err(ReaderError::IntegerOutOfRange(token.to_string())),
-                |b| Ok(Sexp::BigInt(b, span)),
-            ),
-        };
+    match classify_integer_literal(token) {
+        IntegerLiteral::Valid { digits, radix } => {
+            return match i64::from_str_radix(&digits, radix) {
+                Ok(i) => Ok(Sexp::Integer(i, span)),
+                // ADR-028 细则 (2026-11-07): out-of-range integer syntax is
+                // now an exact bigint literal — the value the program wrote.
+                Err(_) => num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
+                    .map_or_else(
+                        || Err(ReaderError::IntegerOutOfRange(token.to_string())),
+                        |b| Ok(Sexp::BigInt(b, span)),
+                    ),
+            };
+        }
+        // ADR-037: `_1`, `1_`, `1__0`, `0x`, `0b2`, … were written as
+        // numbers; refusing them beats silently reading a symbol.
+        IntegerLiteral::Malformed => {
+            return Err(ReaderError::MalformedNumber(token.to_string()));
+        }
+        IntegerLiteral::NotInteger => {}
     }
     if is_float_syntax(token) {
         if let Ok(f) = token.parse::<f64>() {
@@ -484,6 +502,84 @@ pub fn is_float_syntax(token: &str) -> bool {
         return false;
     }
     token.contains('.') || token.contains('e') || token.contains('E')
+}
+
+/// ADR-037 integer-literal classification of a token.
+///
+/// A token is an integer-literal candidate when, after an optional sign,
+/// it is either radix-prefixed (`0x`/`0X`, `0b`/`0B`) or consists only of
+/// decimal digits and `_` with at least one digit. A candidate is
+/// [`IntegerLiteral::Valid`] when every remaining character is a radix
+/// digit and `_` groups sit strictly between digits; otherwise it is
+/// [`IntegerLiteral::Malformed`] — a leading/trailing/consecutive `_`,
+/// an empty radix prefix (`0x`), or a digit foreign to the radix (`0b2`).
+/// Tokens mixing in other characters are not number-shaped at all and
+/// stay [`IntegerLiteral::NotInteger`] (symbols, floats).
+pub enum IntegerLiteral {
+    /// A valid literal. `digits` carries the optional sign plus digits
+    /// only (prefix and `_` stripped), ready for `from_str_radix`.
+    Valid { digits: String, radix: u32 },
+    /// Number-shaped but ill-formed under the ADR-037 rules.
+    Malformed,
+    /// Not an integer literal at all.
+    NotInteger,
+}
+
+/// Radix prefixes: `0x`/`0X` base 16, `0b`/`0B` base 2.
+fn radix_prefix(body: &str) -> Option<(u32, &str)> {
+    match body.as_bytes() {
+        [b'0', b'x' | b'X', ..] => Some((16, &body[2..])),
+        [b'0', b'b' | b'B', ..] => Some((2, &body[2..])),
+        _ => None,
+    }
+}
+
+/// Validate `_` grouping: groups must be non-empty and strictly between
+/// digits — no leading/trailing `_`, no `__`.
+fn grouping_is_valid(digits: &str) -> bool {
+    !digits.starts_with('_') && !digits.ends_with('_') && !digits.contains("__")
+}
+
+/// Validate `_` grouping on `rest` and strip it, checking every remaining
+/// character is a digit of `radix`.
+fn radix_digits(rest: &str, radix: u32) -> Option<String> {
+    if !grouping_is_valid(rest) {
+        return None;
+    }
+    let stripped: String = rest.chars().filter(|c| *c != '_').collect();
+    if stripped.is_empty() || !stripped.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    Some(stripped)
+}
+
+pub fn classify_integer_literal(token: &str) -> IntegerLiteral {
+    let (sign, body) = match token.as_bytes() {
+        [b'+' | b'-', ..] => (&token[..1], &token[1..]),
+        _ => ("", token),
+    };
+    if let Some((radix, rest)) = radix_prefix(body) {
+        return match radix_digits(rest, radix) {
+            Some(digits) => IntegerLiteral::Valid {
+                digits: format!("{sign}{digits}"),
+                radix,
+            },
+            None => IntegerLiteral::Malformed,
+        };
+    }
+    if !body.is_empty()
+        && body.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        && body.bytes().any(|b| b.is_ascii_digit())
+    {
+        return match radix_digits(body, 10) {
+            Some(digits) => IntegerLiteral::Valid {
+                digits: format!("{sign}{digits}"),
+                radix: 10,
+            },
+            None => IntegerLiteral::Malformed,
+        };
+    }
+    IntegerLiteral::NotInteger
 }
 
 #[cfg(test)]

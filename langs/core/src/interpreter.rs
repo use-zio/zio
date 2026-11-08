@@ -445,6 +445,11 @@ fn mechanism(
                 "quote" => ReaderError::MissingQuoteExpr,
                 "string" => ReaderError::MalformedString(string(&args[1])?.into()),
                 "number" => ReaderError::IntegerOutOfRange(string(&args[1])?.into()),
+                // ADR-037: number-shaped tokens that violate the
+                // grouping/radix rules, and `#|` comments that never
+                // reach their `|#`.
+                "malformed-number" => ReaderError::MalformedNumber(string(&args[1])?.into()),
+                "unterminated-block-comment" => ReaderError::UnterminatedBlockComment,
                 _ => {
                     return Err(EvalError::invalid_form(
                         "unknown interpreter reader error kind",
@@ -1003,6 +1008,23 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
         // silently re-read as an approximate float.
         "integer-syntax" => Value::Boolean(crate::reader::is_integer_syntax(text)),
         "float-syntax" => Value::Boolean(crate::reader::is_float_syntax(text)),
+        // ADR-037 integer-literal classification for the Zio reader:
+        // `nil` — not an integer literal (float/symbol path); the
+        // `:malformed` keyword — number-shaped but ill-formed grouping or
+        // radix (the reader refuses it with the token's span); otherwise
+        // the exact value as canonical decimal text, which is what the
+        // native reader's integer nodes carry too.
+        "integer-literal" => match crate::reader::classify_integer_literal(text) {
+            crate::reader::IntegerLiteral::Valid { digits, radix } => {
+                match i64::from_str_radix(&digits, radix) {
+                    Ok(v) => Value::String(v.to_string()),
+                    Err(_) => num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
+                        .map_or(Value::Nil, |b| Value::String(b.to_string())),
+                }
+            }
+            crate::reader::IntegerLiteral::Malformed => Value::Keyword("malformed".into()),
+            crate::reader::IntegerLiteral::NotInteger => Value::Nil,
+        },
         "string-debug" => Value::String(format!("{text:?}")),
         "symbol" if !text.is_empty() => Value::Symbol(text.into()),
         "keyword" => Value::Keyword(text.into()),

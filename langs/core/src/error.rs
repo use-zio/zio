@@ -20,6 +20,15 @@ pub enum ReaderError {
     MalformedString(String),
     #[error("integer literal out of 64-bit range: {0}")]
     IntegerOutOfRange(String),
+    /// ADR-037: a token that looks like an integer literal but violates
+    /// the hex/binary/underscore rules (`_1`, `1_`, `1__0`, `0x`, `0b2`…).
+    /// Typed, not a symbol fallback: the token was written as a number.
+    #[error("malformed number literal: {0}")]
+    MalformedNumber(String),
+    /// ADR-037: a `#|` block comment that never reaches its `|#`. The
+    /// reader refuses instead of silently eating the rest of the source.
+    #[error("unterminated block comment")]
+    UnterminatedBlockComment,
     #[error("nesting deeper than {0} is refused")]
     NestingTooDeep(usize),
     #[error("{error} at line {}, col {}", .span.line, .span.col)]
