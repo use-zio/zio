@@ -102,7 +102,18 @@
 - AST 对照轴：`stage0_ast/countdown_10k` 20.605ms、`stage0_ast/loop_10k` 17.715ms、`stage0_ast/fn_call` 1.593µs。
 - 注：criterion 目录中的 `cons_chain_100` 为 AR-01/P2 改名前历史残留，非现役基准；后续对照一律以本表名称为准。
 
-### 2026-11-08 · 批次 2（AR-02~05）——完成
+### 2026-11-09 · 批次 3 · AR-06——完成
+
+- revision：6617dbd；两阶段（A 实参借用直传 → B run_loop 直通派发），39 文件 +410/−374。
+- **机制**：`NativeFn` 实参签名拥有权 `im::Vector<Value>` → 借用 `&[Value]`（im 15.1 无切片出借，内部调用管线按 ADR-038"等价借用视图"条款整体换 `Vec<Value>`：call_value/apply/invoke 系/TailResult/Env::bind/解释器调用点）；`Call/TailCall` 对 NativeFunction 目标以 `&stack[start..]` 直通派发（被调者位于实参之下，`stack[start-1]`），不经 TailResult 打包。7 处确需拥有权的 native 显式 clone（GF 方法组合实参重放、restart 载荷、list/vector 构造等，清单见代理报告）。
+- **锚点前后（release Criterion，同机连续；污染窗口已废弃重测）**：sum_loop_unit 13.646ms → 7.991ms（1365 → 799ns/迭代，**−41.5%**）；recursion_unit 1.011 → 0.580ms（−42.7%）；macro_unit 7.316 → 6.996µs（−4.4%，Macro 走原路径，符合预期）；production_run_source/sum_loop_unit 17.824 → 11.379ms（−36%）。
+- **AST 对照轴连带下降**（授权内）：countdown_10k 20.605 → 11.519ms、loop_10k 17.715 → 10.844ms——阶段 A 明确迁移了解释器 native 调用点，非解释器逻辑变化。
+- **bench.sh 冷窗口**：sum_10M 9768 → 4833ms（−50.5%）、fn_call_10M 13002 → 6747ms（−48.1%）、map_1000×1000 3663 → 2450ms（−33.1%）、fib_30 2920 → 1501ms（1062 → 518ns/调用）。
+- **门禁**：528 测试 27 套件全绿（continuation/dynamic_wind/pause_resume/vm_condition/heap_lifecycle/self_hosting 重点盯防）+ self-build --verify + zio-js + `cargo check --workspace --all-targets` + wasm32 check，全部 exit 0。
+- 行为探针：`(map inc [1 2 3])`、10 万层隐式自尾调用、loop/recur 正常；`recur` 不绑定 fn 帧（仅 loop 帧）为既有文档语义，错误类型化带 span，非本包回归。
+- 残余：§5.3 估 ~50% 可消，实测主锚点 −41.5%；剩余在闭包调用路径与 native 体自身工作——AR-07（调用点缓存）与 AR-08（Value 瘦身）接力。
+
+（AR-07 起续写于此。）
 
 - revision：4a23f97。AR-02（d5cb3ca）与 AR-04（3673399）双代理并行（文件互斥；首轮并发派发被限流，AR-02 由续派代理对既有在途实现逐行复核 ADR-035 后补齐红→绿证据链），AR-03（30bd7a4）由同一 stdlib 代理续作，AR-05（4a23f97）文档代理收尾。ADR-038 另行采纳（8321bd4，AR-06 前置）。
 - **AR-02**：19 个新名（abs/min/max/not=/gensym/now-ms/monotonic-ms/number->string/string->string->char 系 natives + when/unless/every?/some/reverse/merge/update/update-in/contains?/format），15 用例合同红→绿；严格语义按 ADR-035（merge 非 map 拒绝、update 缺键拒绝、string->number 失败拒绝）；gensym 进程内计数器唯一名。persistent.zio 自带宽松版 merge/contains? 与 core 严格版共存，require 路径走 core，差异留文档（已由 AR-05 处理）。
