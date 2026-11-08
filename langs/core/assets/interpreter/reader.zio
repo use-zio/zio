@@ -10,14 +10,13 @@
   (if (nil? record) default (get record key default)))
 (defn zi-r-char [chars i] (zi-r-field (get chars i nil) :text nil))
 (defn zi-r-byte [chars i eof] (zi-r-field (get chars i nil) :byte eof))
-(defn zi-r-boundary [entry hash-boundary]
+(defn zi-r-boundary [entry]
   (if (nil? entry) true
     (if (get entry :space) true
-      (if (str-contains? "()[]{}'\";" (get entry :text)) true
-        (if hash-boundary (= (get entry :text) "#") false)))))
-(defn zi-r-atom-end [chars start hash-boundary]
+      (str-contains? "()[]{}'\";" (get entry :text)))))
+(defn zi-r-atom-end [chars start]
   (loop [i start]
-    (if (zi-r-boundary (get chars i nil) hash-boundary) i
+    (if (zi-r-boundary (get chars i nil)) i
       (recur (+ i 1)))))
 (defn zi-r-string-end [chars start]
   (loop [i (+ start 1) escaped false]
@@ -42,7 +41,9 @@
     {:text (zi-r-text chars start end) :start (get entry :byte)
      :end (zi-r-byte chars end eof) :line (get entry :line) :col (get entry :col)}))
 ;; doc: (zi-r-lex chars eof-byte) — tokenizes Unicode scalar records entirely in Zio.
-;; doc: Boundaries intentionally differ for ordinary, #-prefixed, and character atoms.
+;; doc: Ordinary atoms contain `#` (ADR-034); a `#`-initial token splits
+;; doc: only before a known dispatch character, and character atoms end at
+;; doc: their own boundaries.
 (defn zi-r-lex [chars eof]
   (loop [i 0 tokens []]
     (if (= i (count chars)) tokens
@@ -59,13 +60,13 @@
                 ((= c "#")
                   (let [next (zi-r-char chars (+ i 1))]
                     (if (nil? next) (+ i 1)
-                      (if (str-contains? "({\\" next) (+ i 1)
-                        (zi-r-atom-end chars (+ i 1) false)))))
+                      (if (str-contains? "({\\'\"" next) (+ i 1)
+                        (zi-r-atom-end chars (+ i 1))))))
                 ((= c "\\")
                   (if (= (+ i 1) (count chars)) (+ i 1)
-                    (if (zi-r-boundary (get chars (+ i 1)) false) (+ i 2)
-                      (zi-r-atom-end chars (+ i 2) false))))
-                (else (zi-r-atom-end chars i true)))]
+                    (if (zi-r-boundary (get chars (+ i 1))) (+ i 2)
+                      (zi-r-atom-end chars (+ i 2)))))
+                (else (zi-r-atom-end chars i)))]
               (recur end (vector-conj tokens (zi-r-token chars i end eof))))))))))
 (defn zi-r-unescape [text span]
   (let* [chars (interpreter/chars text) n (count chars)]
@@ -97,6 +98,10 @@
 (defn zi-r-atom [token source-id]
   (let* [text (get token :text) span (zi-r-span token source-id (get token :end))]
     (cond
+      ;; ADR-034: only a known dispatch may start with `#`; the lexer
+      ;; atomized this token, so it is an unknown dispatch.
+      ((str-starts-with? text "#")
+        (interpreter/reader-error :dispatch text span))
       ((str-starts-with? text "\"") (zi-r-node :string (zi-r-unescape text span) [] span))
       ((str-starts-with? text ":")
         (let [chars (interpreter/chars text)]
@@ -230,7 +235,7 @@
             ((= text "#")
               (let [payload (get tokens next nil)]
                 (if (nil? payload)
-                  (interpreter/reader-error :eof nil (zi-r-span token source-id (get token :end)))
+                  (interpreter/reader-error :dispatch "#" (zi-r-span token source-id (get token :end)))
                   (let* [dispatch (get payload :text) after (+ i 2)]
                     (cond
                       ((= dispatch "(")
@@ -238,10 +243,21 @@
                       ((= dispatch "{")
                         (recur after (cons (zi-r-frame :list "}" token
                           [(zi-r-node :symbol "set" [] nil)]) stack) forms))
-                      (else
+                      ((= dispatch "'")
+                        (let [following (zi-r-field (get tokens after nil) :text nil)]
+                          (if (nil? following)
+                            (interpreter/reader-error :quote nil (zi-r-span token source-id (get token :end)))
+                            (if (zi-r-close? following)
+                              (interpreter/reader-error :quote nil (zi-r-span token source-id (get token :end)))
+                              (recur after (cons {:kind :quote :name "quote" :token token} stack) forms)))))
+                      ((str-starts-with? dispatch "\\")
                         (let [delivered (zi-r-deliver (zi-r-character token payload source-id)
                                           stack forms tokens after eof source-id)]
-                          (recur after (get delivered 0) (get delivered 1)))))))))
+                          (recur after (get delivered 0) (get delivered 1))))
+                      ((str-starts-with? dispatch "\"")
+                        (interpreter/reader-error :token dispatch (zi-r-span token source-id (get payload :end))))
+                      (else
+                        (interpreter/reader-error :dispatch "#" (zi-r-span token source-id (get token :end)))))))))
             ((= text "(") (recur next (cons (zi-r-frame :list ")" token []) stack) forms))
             ((= text "[") (recur next (cons (zi-r-frame :vector "]" token []) stack) forms))
             ((= text "{") (recur next (cons (zi-r-frame :map "}" token []) stack) forms))

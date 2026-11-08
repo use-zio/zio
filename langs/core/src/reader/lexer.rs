@@ -45,16 +45,18 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     tokens.push(Token::new("~".to_string(), start));
                 }
             }
-            // Dispatch macro: #( `#{` `#\` etc.
+            // Dispatch macro: the reader owns the dispatch decision
+            // (ADR-034). `#` splits off only before a known dispatch
+            // character; any other continuation is atomized here and
+            // refused by the reader as an unknown dispatch.
             '#' => {
                 chars.next(); // consume the '#'
                 match chars.peek().map(|&(_, c)| c) {
-                    Some('(') | Some('{') | Some('\\') => {
+                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"') => {
                         // Emit '#' as a separate token, the reader handles the dispatch
                         tokens.push(Token::new("#".to_string(), start));
                     }
                     _ => {
-                        // Treat as an atom (e.g., #t, #_foo, etc.)
                         let mut atom = "#".to_string();
                         while let Some(&(_, c)) = chars.peek() {
                             if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
@@ -120,7 +122,9 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             _ => {
                 let mut atom = String::new();
                 while let Some(&(_, c)) = chars.peek() {
-                    if c.is_whitespace() || "()[]{}'\"#".contains(c) || c == ';' {
+                    // `#` is not a boundary here (ADR-034): only a token
+                    // whose first character is `#` goes through dispatch.
+                    if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
                         break;
                     }
                     atom.push(chars.next().unwrap().1);

@@ -194,7 +194,11 @@ fn read_from_tokens(
                 }
             }
             "#" => {
-                // Dispatch reader macro: #( → vector, #{ → set
+                // Dispatch reader macro: #( → vector, #{ → set, #' →
+                // quote sugar, #\ → character. ADR-034: `#` introduces
+                // only the known dispatch forms — `#"` keeps its string
+                // rejection, everything else refuses as an unknown
+                // dispatch.
                 match tokens.next() {
                     Some(tok) if tok.text == "(" => {
                         // #(1 2 3) → vector [1 2 3]
@@ -257,6 +261,27 @@ fn read_from_tokens(
                             return Ok((sexp, tokens.peek().is_some()));
                         }
                     }
+                    Some(tok) if tok.text == "'" => {
+                        // #'x → (quote x) — dispatch quote sugar
+                        if tokens.peek().is_none()
+                            || tokens
+                                .peek()
+                                .is_some_and(|t| matches!(t.text.as_str(), ")" | "]" | "}"))
+                        {
+                            return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
+                        }
+                        let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
+                        let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
+                        let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
+                        let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
+                        let quoted =
+                            Sexp::List(vector![sym, inner], Some(span_of(start, inner_span.end)));
+                        if let Some(parent) = stack.last_mut() {
+                            parent.1.push_back(quoted);
+                        } else {
+                            return Ok((quoted, tokens.peek().is_some()));
+                        }
+                    }
                     Some(tok) if tok.text.starts_with('\\') && tok.text.len() > 1 => {
                         // #\c → character literal
                         let name = &tok.text[1..];
@@ -278,12 +303,25 @@ fn read_from_tokens(
                             return Ok((val, tokens.peek().is_some()));
                         }
                     }
-                    Some(other) => {
+                    Some(other)
+                        if other.text.starts_with('"') || other.text == "\\" =>
+                    {
+                        // `#"…"` keeps the existing string-dispatch
+                        // rejection; a bare `\` keeps the character-
+                        // dispatch token error.
                         return Err(ReaderError::UnexpectedToken(other.text.clone())
                             .at(span_of(start, other.end())));
                     }
+                    Some(_) => {
+                        // ADR-034: unknown dispatch after `#`.
+                        return Err(
+                            ReaderError::UnknownDispatch("#".into()).at(span_of(start, end))
+                        );
+                    }
                     None => {
-                        return Err(ReaderError::UnexpectedEOF.at(span_of(start, end)));
+                        return Err(
+                            ReaderError::UnknownDispatch("#".into()).at(span_of(start, end))
+                        );
                     }
                 }
             }
@@ -332,6 +370,13 @@ fn read_from_tokens(
                 }
             }
             _ => {
+                if token.text.starts_with('#') {
+                    // ADR-034: only a known dispatch may start with `#`;
+                    // the lexer atomized this token, so it is an unknown
+                    // dispatch (`#car`, `#1`, …).
+                    return Err(ReaderError::UnknownDispatch(token.text.clone())
+                        .at(span_of(start, end)));
+                }
                 // Atom token — parse with position info
                 let span = Some(span_of(start, end));
                 let val = parse_atom(&token.text, span).map_err(|e| e.at(span_of(start, end)))?;

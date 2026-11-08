@@ -10,6 +10,8 @@ pub enum ReaderError {
     UnexpectedEOF,
     #[error("Unexpected token: {0}")]
     UnexpectedToken(String),
+    #[error("unknown dispatch: {0}")]
+    UnknownDispatch(String),
     #[error("Map must have even number of elements")]
     OddMapElements,
     #[error("Missing expression after quote")]

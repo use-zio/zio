@@ -440,6 +440,7 @@ fn mechanism(
             let error = match keyword_text(&args[0])? {
                 "eof" => ReaderError::UnexpectedEOF,
                 "token" => ReaderError::UnexpectedToken(string(&args[1])?.into()),
+                "dispatch" => ReaderError::UnknownDispatch(string(&args[1])?.into()),
                 "odd-map" => ReaderError::OddMapElements,
                 "quote" => ReaderError::MissingQuoteExpr,
                 "string" => ReaderError::MalformedString(string(&args[1])?.into()),
