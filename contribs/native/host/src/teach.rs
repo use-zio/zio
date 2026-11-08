@@ -138,7 +138,7 @@ fn json_to_value(json: &Json) -> Value {
             None => Value::Float(n.as_f64().unwrap_or(0.0)),
         },
         Json::String(s) => Value::String(s.clone()),
-        Json::Array(items) => Value::Vector(items.iter().map(json_to_value).collect()),
+        Json::Array(items) => Value::Vector(Arc::new(items.iter().map(json_to_value).collect())),
         Json::Object(map) => {
             let mut out = ImHashMap::new();
             for (key, item) in map {
@@ -159,7 +159,7 @@ fn bind(
 ) {
     ctx.env.set(
         name.into(),
-        Value::NativeFunction(NativeFn::new(name, function)),
+        Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );
 }
 
@@ -207,7 +207,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
         let mut out = ImHashMap::new();
         out.insert(
             Value::Keyword("events".into()),
-            Value::Vector(events.iter().map(json_to_value).collect()),
+            Value::Vector(Arc::new(events.iter().map(json_to_value).collect())),
         );
         out.insert(Value::Keyword("cursor".into()), Value::Integer(cursor as i64));
         out.insert(Value::Keyword("dropped".into()), Value::Integer(dropped as i64));

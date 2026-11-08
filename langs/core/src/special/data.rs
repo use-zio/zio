@@ -6,6 +6,7 @@ use crate::special::TailResult;
 use crate::value::Value;
 
 use crate::gc::Gc;
+use std::sync::Arc;
 
 // ── quote ──────────────────────────────────────────────────────────
 
@@ -67,13 +68,13 @@ fn quasi(
                 let mut out = im::Vector::new();
                 out.push_back(Value::Symbol("quasiquote".into()));
                 out.push_back(quasi(inner, depth + 1, env, engine)?);
-                Ok(Value::List(out))
+                Ok(Value::List(Arc::new(out)))
             }
             _ => {
                 let mut out = im::Vector::new();
                 out.push_back(Value::Symbol(name.into()));
                 out.push_back(quasi(inner, depth - 1, env, engine)?);
-                Ok(Value::List(out))
+                Ok(Value::List(Arc::new(out)))
             }
         };
     }
@@ -85,7 +86,9 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => out.extend(vs),
+                            Value::List(vs) | Value::Vector(vs) => {
+                                out.extend(vs.iter().cloned())
+                            }
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -98,7 +101,7 @@ fn quasi(
                 }
                 out.push_back(quasi(item, depth, env, engine)?);
             }
-            Ok(Value::List(out))
+            Ok(Value::List(Arc::new(out)))
         }
         Sexp::Vector(items, _) => {
             let mut out = im::Vector::new();
@@ -107,7 +110,9 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => out.extend(vs),
+                            Value::List(vs) | Value::Vector(vs) => {
+                                out.extend(vs.iter().cloned())
+                            }
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -120,7 +125,7 @@ fn quasi(
                 }
                 out.push_back(quasi(item, depth, env, engine)?);
             }
-            Ok(Value::Vector(out))
+            Ok(Value::Vector(Arc::new(out)))
         }
         Sexp::Map(m, _) => {
             let mut out = im::HashMap::new();

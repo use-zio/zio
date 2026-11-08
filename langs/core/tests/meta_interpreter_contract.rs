@@ -129,11 +129,11 @@ fn meta_tail_and_non_tail_calls_preserve_return_and_handler_state() {
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(50005000),
             Value::Integer(1000),
             Value::Integer(42)
-        ])
+        ]))
     );
 }
 
@@ -167,13 +167,13 @@ fn meta_reader_and_eval_aliases_keep_third_surface_through_higher_order_calls() 
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(3),
             Value::Integer(5),
             Value::Integer(7),
             Value::Integer(9),
             Value::Nil
-        ])
+        ]))
     );
 }
 
@@ -190,11 +190,11 @@ fn meta_macroexpand_callbacks_keep_expansion_effects_and_values() {
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(42),
             Value::Boolean(true),
             Value::Boolean(true)
-        ])
+        ]))
     );
     assert_eq!(io.get_output(), "expand\nexpand\nexpand\n");
 }
@@ -213,12 +213,12 @@ fn meta_synchronous_future_promise_and_channel_semantics_are_preserved() {
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(1),
             Value::Integer(42),
             Value::Integer(7),
             Value::Integer(8)
-        ])
+        ]))
     );
 }
 
@@ -227,9 +227,9 @@ fn client_native_named_eval_is_not_replaced_by_intrinsic_dispatch() {
     let (ctx, _) = context();
     ctx.env.set(
         "client".into(),
-        Value::NativeFunction(zio_core::value::NativeFn::new("eval", |args, _| {
+        Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new("eval", |args, _| {
             Ok(args[0].clone())
-        })),
+        }))),
     );
     assert_eq!(
         zio_core::interpreter::eval_source(&ctx, "client.zio", "(first (map client [42]))")
@@ -319,17 +319,17 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
     };
     ctx.env.set(
         "probe-stage".into(),
-        Value::NativeFunction(zio_core::value::NativeFn::new(
+        Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new(
             "probe-stage",
             move |_, engine| {
                 engine
                     .intercept_native(
                         &eval,
-                        &vec![Value::List(im::vector![
+                        &vec![Value::List(Arc::new(im::vector![
                             Value::Symbol("+".into()),
                             Value::Integer(40),
                             Value::Integer(2)
-                        ])],
+                        ]))],
                     )
                     .unwrap_or_else(|| {
                         Err(zio_core::error::EvalError::custom(
@@ -337,7 +337,7 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
                         ))
                     })
             },
-        )),
+        ))),
     );
     ctx.attach_observer(Arc::new(RejectTargetAstEvents(ctx.source_map.clone())));
     let result = zio_core::interpreter::eval_source(
@@ -355,13 +355,13 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(42),
             Value::Integer(42),
             Value::Integer(42),
             Value::Integer(42),
             Value::Integer(42)
-        ])
+        ]))
     );
 }
 
@@ -407,7 +407,7 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
     for (source, expected) in [
         (
             "[(do) ((fn [])) (count #{1 1 2})]",
-            Value::Vector(im::vector![Value::Nil, Value::Nil, Value::Integer(2)]),
+            Value::Vector(Arc::new(im::vector![Value::Nil, Value::Nil, Value::Integer(2)])),
         ),
         (
             "(defmacro with-tmp (syntax-rules () ((_ x) (let [tmp 7] (+ tmp x)))))
@@ -431,10 +431,10 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
              (defpackage :sample :use [:p1] :export [other])
              [(package-lookup (find-package :sample) 'answer)
               (package-lookup (find-package :sample) 'other)]",
-            Value::Vector(im::vector![
+            Value::Vector(Arc::new(im::vector![
                 Value::Keyword("inherited".into()),
                 Value::Keyword("external".into())
-            ]),
+            ])),
         ),
         (
             "(let [x 1] (let [] (set! missing 42) missing))",
@@ -474,15 +474,15 @@ fn meta_method_combination_keeps_captured_side_effect_order() {
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(42),
-            Value::Vector(im::vector![
+            Value::Vector(Arc::new(im::vector![
                 Value::Keyword("around".into()),
                 Value::Keyword("before".into()),
                 Value::Keyword("primary".into()),
                 Value::Keyword("after".into())
-            ])
-        ])
+            ]))
+        ]))
     );
 }
 
@@ -504,10 +504,10 @@ fn recursive_higher_order_calls_share_the_explicit_control_stack() {
     .unwrap();
     assert_eq!(
         result,
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Integer(1000),
             Value::Integer(1000),
             Value::Integer(4501500)
-        ])
+        ]))
     );
 }

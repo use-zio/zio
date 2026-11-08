@@ -9,6 +9,7 @@ use crate::macros;
 use crate::sexp::Sexp;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// (eval form) — evaluate code-as-data at runtime.
 ///
@@ -81,14 +82,14 @@ pub fn macroexpand_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
 pub fn register(env: &Gc<Env>) {
     env.set(
         "eval".into(),
-        Value::NativeFunction(NativeFn::new("eval", eval_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("eval", eval_fn))),
     );
     env.set(
         "macroexpand-1".into(),
-        Value::NativeFunction(NativeFn::new("macroexpand-1", macroexpand_1_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("macroexpand-1", macroexpand_1_fn))),
     );
     env.set(
         "macroexpand".into(),
-        Value::NativeFunction(NativeFn::new("macroexpand", macroexpand_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("macroexpand", macroexpand_fn))),
     );
 }

@@ -264,9 +264,9 @@ pub(crate) fn bind_locals(
             .map(|value| LocalSlot::Inline(BindingCell::Bound(value))),
     );
     if record.rest.is_some() {
-        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(
+        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(Arc::new(
             args.collect(),
-        ))));
+        )))));
     }
     locals.resize_with(size, || LocalSlot::Inline(BindingCell::Bound(Value::Nil)));
     Ok(())
@@ -1173,7 +1173,7 @@ pub(crate) fn run_loop(
                         .checked_sub(n)
                         .ok_or_else(|| EvalError::custom("vector stack underflow"))?;
                     let items = stack.drain(start..).collect();
-                    stack.push(Value::Vector(items));
+                    stack.push(Value::Vector(Arc::new(items)));
                 }
                 Instruction::MapN(n) => {
                     let start = stack
@@ -1200,7 +1200,12 @@ pub(crate) fn run_loop(
                     };
                     if splice {
                         match item {
-                            Value::List(values) | Value::Vector(values) => items.extend(values),
+                            // ADR-040: the accumulator is the boxed handle;
+                            // make_mut clones the shared root (O(1)) when
+                            // another value still references it.
+                            Value::List(values) | Value::Vector(values) => {
+                                Arc::make_mut(&mut items).extend(values.iter().cloned())
+                            }
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -1209,7 +1214,7 @@ pub(crate) fn run_loop(
                             }
                         }
                     } else {
-                        items.push_back(item);
+                        Arc::make_mut(&mut items).push_back(item);
                     }
                     stack.push(Value::Vector(items));
                 }
@@ -1467,7 +1472,7 @@ pub(crate) fn run_loop(
                     } else {
                         let captured = name;
                         let state = Rc::downgrade(&dyn_frames);
-                        stack.push(Value::NativeFunction(NativeFn::new(
+                        stack.push(Value::NativeFunction(Arc::new(NativeFn::new(
                             format!("restart:{captured}"),
                             move |args, engine| {
                                 let active = state.upgrade().filter(|state| {
@@ -1496,7 +1501,7 @@ pub(crate) fn run_loop(
                                     args.iter().cloned().collect(),
                                 ))
                             },
-                        )));
+                        ))));
                     }
                 }
                 Instruction::ConditionQ => {
@@ -2099,9 +2104,9 @@ pub(crate) fn install_module(
         ));
     };
     let mut names = Vec::with_capacity(exports.len());
-    for export in exports {
+    for export in exports.iter() {
         match export {
-            Value::Symbol(name) | Value::Keyword(name) => names.push(name),
+            Value::Symbol(name) | Value::Keyword(name) => names.push(name.clone()),
             other => {
                 return Err(EvalError::invalid_form(format!(
                     "module export symbols must be keywords or symbols, got {}",

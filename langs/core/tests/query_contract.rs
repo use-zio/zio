@@ -4,6 +4,7 @@ use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
 use zio_core::context::EvalContext;
 use zio_core::im::{Vector, vector};
 use zio_core::value::{NativeFn, Value};
+use std::sync::Arc;
 
 fn context() -> EvalContext {
     language_context(ModuleRoots::empty()).unwrap()
@@ -32,10 +33,10 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
     let observed = calls.clone();
     ctx.env.set(
         "query-native-probe".into(),
-        Value::NativeFunction(NativeFn::new("query-native-probe", move |_, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("query-native-probe", move |_, _| {
             observed.set(observed.get() + 1);
             Ok(Value::Nil)
-        })),
+        }))),
     );
     let loads = Rc::new(Cell::new(0));
     let observed = loads.clone();
@@ -61,7 +62,7 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
     );
     assert_eq!(
         value,
-        Value::Vector(vector![keyword("not-loaded"), Value::Integer(0)])
+        Value::Vector(Arc::new(vector![keyword("not-loaded"), Value::Integer(0)]))
     );
     assert_eq!(calls.get(), 0);
     assert_eq!(loads.get(), 0);
@@ -139,7 +140,7 @@ fn documentation_keeps_original_revision_across_redefinition_and_aliases() {
     assert_eq!(field(&new, "documentation"), &keyword("missing"));
     assert_eq!(
         field(&new, "params"),
-        &Value::Vector(vector![Value::String("y".into())])
+        &Value::Vector(Arc::new(vector![Value::String("y".into())]))
     );
     assert_eq!(field(&new, "rest"), &Value::String("more".into()));
 }
@@ -186,7 +187,7 @@ fn search_is_sorted_paged_and_matches_docs_without_leaking_stale_metadata() {
     assert_eq!(field(&items[0], "name"), &Value::String("qpage-a".into()));
     run(&ctx, "(def qpage-a 42)");
     let found = run(&ctx, "(apropos \"unique-query-needle\")");
-    assert_eq!(field(&found, "items"), &Value::Vector(Vector::new()));
+    assert_eq!(field(&found, "items"), &Value::Vector(Arc::new(Vector::new())));
     for invalid in [
         "(apropos \"x\" -1 2)",
         "(apropos \"x\" 0 0)",
@@ -207,7 +208,7 @@ fn unannotated_native_signature_is_unknown_not_zero_arity() {
     let ctx = context();
     ctx.env.set(
         "undocumented-native".into(),
-        Value::NativeFunction(NativeFn::new("map", |_, _| Ok(Value::Nil))),
+        Value::NativeFunction(Arc::new(NativeFn::new("map", |_, _| Ok(Value::Nil)))),
     );
     let result = run(&ctx, "(describe-symbol 'undocumented-native)");
     assert_eq!(field(&result, "kind"), &keyword("native"));
@@ -231,16 +232,16 @@ fn query_semantics_are_shared_by_ast_meta_and_explicit_vm() {
  (get (describe-symbol 'missing-query) :status)
  (get (language-capabilities) :remote-restart)]
 "#;
-    let expected = Value::Vector(vector![
+    let expected = Value::Vector(Arc::new(vector![
         keyword("function"),
-        Value::Vector(vector![Value::String("x".into())]),
+        Value::Vector(Arc::new(vector![Value::String("x".into())])),
         Value::String("xs".into()),
         keyword("macro"),
         keyword("native"),
         keyword("special-form"),
         keyword("not-found"),
         Value::Boolean(false)
-    ]);
+    ]));
     assert_eq!(
         eval_source(&context(), "shared-query.zio", source).unwrap(),
         expected
@@ -293,12 +294,12 @@ fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
     let observed = reader_calls.clone();
     ctx.env.set(
         "zi-read".into(),
-        Value::NativeFunction(NativeFn::new("zi-read", move |_, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("zi-read", move |_, _| {
             observed.set(observed.get() + 1);
             Err(zio_core::error::EvalError::custom(
                 "query must not invoke Zi reader",
             ))
-        })),
+        }))),
     );
     let description = run(&ctx, "(describe-symbol 'saved-portable-q)");
     assert_eq!(field(&description, "documentation"), &keyword("available"));
@@ -307,7 +308,7 @@ fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
     );
     assert_eq!(
         field(&description, "params"),
-        &Value::Vector(vector![Value::String("x".into())])
+        &Value::Vector(Arc::new(vector![Value::String("x".into())]))
     );
     assert_eq!(
         field(field(&description, "source"), "name"),
@@ -325,7 +326,7 @@ fn enclosing_function_docs_are_not_taken_from_its_function_valued_body() {
     );
     let outer = run(&ctx, "(describe-symbol 'query-factory)");
     assert!(matches!(field(&outer, "doc"), Value::String(doc) if doc.contains("Outer factory")));
-    assert_eq!(field(&outer, "params"), &Value::Vector(Vector::new()));
+    assert_eq!(field(&outer, "params"), &Value::Vector(Arc::new(Vector::new())));
 }
 
 #[test]
@@ -365,10 +366,10 @@ fn class_bindings_and_generic_functions_are_not_reported_as_instances() {
     );
     assert_eq!(
         kinds,
-        Value::Vector(vector![
+        Value::Vector(Arc::new(vector![
             keyword("class"),
             keyword("value"),
             keyword("generic-function")
-        ])
+        ]))
     );
 }

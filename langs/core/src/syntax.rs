@@ -16,6 +16,7 @@ use crate::sexp::Sexp;
 use crate::span::Span;
 use crate::value::Value;
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// Where a node came from. Constant quoting, macro-generated code, and a
 /// macro call site are three different facts and stay three different
@@ -352,7 +353,7 @@ impl SyntaxNode {
         );
         map.insert(
             Value::Keyword("children".into()),
-            Value::Vector(self.children.iter().map(SyntaxNode::to_value).collect()),
+            Value::Vector(Arc::new(self.children.iter().map(SyntaxNode::to_value).collect())),
         );
         map.insert(
             Value::Keyword("span".into()),
@@ -387,7 +388,7 @@ impl SyntaxNode {
         let children = match map.get(&Value::Keyword("children".into()))? {
             Value::Vector(items) => {
                 let mut out = Vec::with_capacity(items.len());
-                for item in items {
+                for item in items.iter() {
                     out.push(SyntaxNode::from_value(item)?);
                 }
                 out
@@ -479,7 +480,7 @@ pub fn register(env: &Gc<crate::env::Env>) {
     use crate::value::NativeFn;
     env.set(
         "read-syntax".into(),
-        Value::NativeFunction(NativeFn::new("read-syntax", |args, engine| {
+        Value::NativeFunction(Arc::new(NativeFn::new("read-syntax", |args, engine| {
             if args.len() != 2 {
                 return Err(crate::error::EvalError::wrong_arg_count(2, args.len()));
             }
@@ -496,13 +497,13 @@ pub fn register(env: &Gc<crate::env::Env>) {
                 ));
             };
             inspect_source(engine.source_map(), name, source)
-                .map(|nodes| Value::Vector(nodes.iter().map(SyntaxNode::to_value).collect()))
+                .map(|nodes| Value::Vector(Arc::new(nodes.iter().map(SyntaxNode::to_value).collect())))
                 .map_err(|e| e.into_eval(name))
-        })),
+        }))),
     );
     env.set(
         "syntax->data".into(),
-        Value::NativeFunction(NativeFn::new("syntax->data", |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("syntax->data", |args, _| {
             if args.len() != 1 {
                 return Err(crate::error::EvalError::wrong_arg_count(1, args.len()));
             }
@@ -510,6 +511,6 @@ pub fn register(env: &Gc<crate::env::Env>) {
                 crate::error::EvalError::invalid_form("expected valid syntax node")
             })?;
             Ok(Value::from(node.to_sexp()?))
-        })),
+        }))),
     );
 }

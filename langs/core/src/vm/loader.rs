@@ -33,45 +33,45 @@ pub fn register(ctx: &EvalContext) {
     let register_into: &Gc<crate::env::Env> = &base;
     register_into.set(
         "compiler/name".into(),
-        Value::NativeFunction(NativeFn::new("compiler/name", move |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/name", move |args, _| {
             Ok(Value::String(compiler_name(args)?))
-        })),
+        }))),
     );
     register_into.set(
         "compiler/position".into(),
-        Value::NativeFunction(NativeFn::new("compiler/position", move |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/position", move |args, _| {
             compiler_position(args)
-        })),
+        }))),
     );
     register_into.set(
         "compiler/form".into(),
-        Value::NativeFunction(NativeFn::new("compiler/form", |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/form", |args, _| {
             compiler_form(compiler_argument(&args)?)
-        })),
+        }))),
     );
     register_into.set(
         "compiler/datum".into(),
-        Value::NativeFunction(NativeFn::new("compiler/datum", |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/datum", |args, _| {
             compiler_datum(compiler_argument(&args)?)
-        })),
+        }))),
     );
     register_into.set(
         "compiler/order-keys".into(),
-        Value::NativeFunction(NativeFn::new("compiler/order-keys", move |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/order-keys", move |args, _| {
             compiler_order_keys(args)
-        })),
+        }))),
     );
     register_into.set(
         "compiler/float-bits".into(),
-        Value::NativeFunction(NativeFn::new("compiler/float-bits", move |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/float-bits", move |args, _| {
             Ok(Value::Integer(compiler_float_bits(args)?))
-        })),
+        }))),
     );
     register_into.set(
         "compiler/fail".into(),
-        Value::NativeFunction(NativeFn::new("compiler/fail", move |args, engine| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/fail", move |args, engine| {
             Err(compiler_fail(args, engine)?)
-        })),
+        }))),
     );
     // The install hooks resolve the target env from the calling engine at
     // call time (`engine.env()`): capturing the root env here would make
@@ -81,20 +81,20 @@ pub fn register(ctx: &EvalContext) {
     // root env is exactly the env the capture used to name.
     register_into.set(
         "compiler/install-rules".into(),
-        Value::NativeFunction(NativeFn::new("compiler/install-rules", |args, engine| {
+        Value::NativeFunction(Arc::new(NativeFn::new("compiler/install-rules", |args, engine| {
             install_rules(args, engine.env().clone())?;
             Ok(Value::Nil)
-        })),
+        }))),
     );
     register_into.set(
         "compiler/install-macro".into(),
-        Value::NativeFunction(NativeFn::new(
+        Value::NativeFunction(Arc::new(NativeFn::new(
             "compiler/install-macro",
             |args, engine| {
                 install_macro(args, engine.env().clone(), engine)?;
                 Ok(Value::Nil)
             },
-        )),
+        ))),
     );
 }
 
@@ -243,7 +243,7 @@ fn run_forms(
             zio_compile.clone(),
             vec![
                 Value::String(name.into()),
-                Value::Vector(vector![form.clone()]),
+                Value::Vector(Arc::new(vector![form.clone()])),
             ],
             ctx,
         );

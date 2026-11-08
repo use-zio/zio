@@ -442,7 +442,7 @@ impl AppLaunch {
 }
 
 fn string_vector(values: &[String]) -> Value {
-    Value::Vector(values.iter().map(|v| Value::String(v.clone())).collect())
+    Value::Vector(Arc::new(values.iter().map(|v| Value::String(v.clone())).collect()))
 }
 
 /// Build the context an application runs in: language, plus exactly the

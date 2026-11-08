@@ -59,7 +59,7 @@ fn package_exports_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
     }
     let pkg = expect_package("package", &args[0])?;
     let names: Vector<Value> = pkg.exports().into_iter().map(Value::Symbol).collect();
-    Ok(Value::Vector(names))
+    Ok(Value::Vector(Arc::new(names)))
 }
 
 /// (package-uses pkg) — directly used packages, declaration order.
@@ -69,7 +69,7 @@ fn package_uses_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
     }
     let pkg = expect_package("package", &args[0])?;
     let used: Vector<Value> = pkg.uses().into_iter().map(Value::Package).collect();
-    Ok(Value::Vector(used))
+    Ok(Value::Vector(Arc::new(used)))
 }
 
 /// (package-lookup pkg 'sym) — :external / :internal / :inherited, or
@@ -178,7 +178,7 @@ fn package_p_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 pub fn register(env: &Gc<Env>) {
     use crate::value::NativeFn;
     let bind = |name: &str, f: fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>| {
-        env.set(name.to_string(), Value::NativeFunction(NativeFn::new(name, f)));
+        env.set(name.to_string(), Value::NativeFunction(Arc::new(NativeFn::new(name, f))));
     };
     bind("find-package", find_package_fn);
     bind("package-name", package_name_fn);
@@ -194,3 +194,4 @@ pub fn register(env: &Gc<Env>) {
 }
 
 use crate::env::Env;
+use std::sync::Arc;

@@ -93,7 +93,7 @@ fn bind(
 ) {
     ctx.env.set(
         name.into(),
-        Value::NativeFunction(NativeFn::new(name, function)),
+        Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );
 }
 
@@ -176,7 +176,7 @@ fn process_envelope(read: ProcessRead, timeout_label: &str) -> Value {
 
 fn process_handle(process: Process) -> Value {
     let state = Rc::new(RefCell::new(Some(process)));
-    Value::NativeFunction(NativeFn::new(PROCESS_HANDLE, move |args, _| {
+    Value::NativeFunction(Arc::new(NativeFn::new(PROCESS_HANDLE, move |args, _| {
         if args.is_empty() {
             return Err(invalid("process handle requires operation"));
         }
@@ -218,12 +218,12 @@ fn process_handle(process: Process) -> Value {
             }
             other => Err(invalid(format!("unknown process handle action: {other}"))),
         }
-    }))
+    })))
 }
 
 fn http_handle(server: Server) -> Value {
     let state = Rc::new(RefCell::new(Some(server)));
-    Value::NativeFunction(NativeFn::new(HTTP_HANDLE, move |args, _| {
+    Value::NativeFunction(Arc::new(NativeFn::new(HTTP_HANDLE, move |args, _| {
         if args.is_empty() {
             return Err(invalid("http handle requires operation"));
         }
@@ -261,7 +261,7 @@ fn http_handle(server: Server) -> Value {
             }
             other => Err(invalid(format!("unknown http handle action: {other}"))),
         }
-    }))
+    })))
 }
 
 /// Dispatch to the handle, forwarding the operation + its own args.

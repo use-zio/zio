@@ -29,7 +29,7 @@ pub(super) fn bind(
 ) {
     ctx.env.set(
         name.into(),
-        Value::NativeFunction(NativeFn::new(name, function)),
+        Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );
 }
 pub(super) fn buffer(bytes: Vec<u8>) -> Value {
@@ -209,10 +209,10 @@ fn open_database(
         depth: 0,
         read_only,
     }));
-    Ok(Value::NativeFunction(NativeFn::new(
+    Ok(Value::NativeFunction(Arc::new(NativeFn::new(
         DATABASE,
         move |args, engine| database_call(&state, args, engine),
-    )))
+    ))))
 }
 fn parameters(value: &Value) -> Result<Vec<SqlValue>, EvalError> {
     let items = match value {
@@ -272,7 +272,7 @@ fn query(connection: &Connection, sql: &str, params: &[SqlValue]) -> Result<Valu
         }
         output.push_back(Value::Map(values));
     }
-    Ok(Value::Vector(output))
+    Ok(Value::Vector(Arc::new(output)))
 }
 fn transaction(
     state: &Arc<Mutex<Database>>,
@@ -510,13 +510,13 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                     authority.mkdir(path)?;
                     Ok(Value::Nil)
                 }
-                "host/list-dir" => Ok(Value::Vector(
+                "host/list-dir" => Ok(Value::Vector(Arc::new(
                     authority
                         .list(path)?
                         .into_iter()
                         .map(Value::String)
                         .collect(),
-                )),
+                ))),
                 "host/remove" => {
                     let entry = authority.entry(path, true, false)?;
                     if entry.name.to_bytes() == b"." {
@@ -603,9 +603,9 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     let argv = policy.argv.clone();
     bind(ctx, "host/argv", move |args, _| {
         values::arity(&args, 0)?;
-        Ok(Value::Vector(
+        Ok(Value::Vector(Arc::new(
             argv.iter().cloned().map(Value::String).collect(),
-        ))
+        )))
     });
     let environment = policy.environment.clone();
     bind(ctx, "host/getenv", move |args, _| {

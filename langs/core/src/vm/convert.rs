@@ -162,7 +162,9 @@ pub(crate) fn value_to_record(
     // The compiler emits lexical descriptors. Closure creation resolves them
     // to shared cells, including reservations that have not been defined yet.
     let captures: Vector<Value> = match get("captures")? {
-        Value::Vector(v) | Value::List(v) => v,
+        // `v` is the ADR-040 boxed handle; the inner persistent vector
+        // clones by shared root (O(1)), so the unpack is cheap.
+        Value::Vector(v) | Value::List(v) => (*v).clone(),
         Value::Nil => Vector::new(),
         _ => return Err(EvalError::custom("captures must be vector/list")),
     };
@@ -423,7 +425,7 @@ pub(crate) fn value_to_instruction(
     };
     let list_arg = |i: usize| -> Result<Vector<Value>, EvalError> {
         match arg(i)? {
-            Value::List(v) | Value::Vector(v) => Ok(v),
+            Value::List(v) | Value::Vector(v) => Ok((*v).clone()),
             other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
         }
     };
@@ -649,18 +651,18 @@ pub(crate) fn value_to_binding_source(value: &Value) -> Result<Option<BindingSou
 
 pub(crate) fn binding_source_to_value(source: &Option<BindingSource>) -> Value {
     match source {
-        Some(BindingSource::Local(index)) => Value::Vector(vector![
+        Some(BindingSource::Local(index)) => Value::Vector(Arc::new(vector![
             Value::Keyword("local".into()),
             Value::Integer(*index as i64)
-        ]),
-        Some(BindingSource::Capture(index)) => Value::Vector(vector![
+        ])),
+        Some(BindingSource::Capture(index)) => Value::Vector(Arc::new(vector![
             Value::Keyword("capture".into()),
             Value::Integer(*index as i64)
-        ]),
-        Some(BindingSource::Global(name)) => Value::Vector(vector![
+        ])),
+        Some(BindingSource::Global(name)) => Value::Vector(Arc::new(vector![
             Value::Keyword("global".into()),
             Value::String(name.clone())
-        ]),
+        ])),
         None => Value::Nil,
     }
 }
@@ -910,9 +912,9 @@ pub(crate) fn constant_to_value(_all: &Vector<Constant>, c: &Constant) -> Result
                 out.push_back(indexed_constant(_all, *i)?);
             }
             if kind_matches {
-                Value::Vector(out)
+                Value::Vector(Arc::new(out))
             } else {
-                Value::List(out)
+                Value::List(Arc::new(out))
             }
         }
         Constant::Map(entries) => {
@@ -945,16 +947,16 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
     );
     map.insert(
         Value::Keyword("functions".into()),
-        Value::Vector(
+        Value::Vector(Arc::new(
             a.functions
                 .iter()
                 .map(|r| record_to_value(r, &a.slots))
                 .collect(),
-        ),
+        )),
     );
     map.insert(
         Value::Keyword("constants".into()),
-        Value::Vector(a.constants.iter().map(constant_to_value_marker).collect()),
+        Value::Vector(Arc::new(a.constants.iter().map(constant_to_value_marker).collect())),
     );
     if let Some(source) = &a.source {
         map.insert(
@@ -978,7 +980,7 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
     }
     map.insert(
         Value::Keyword("params".into()),
-        Value::Vector(r.params.iter().map(|s| Value::String(s.clone())).collect()),
+        Value::Vector(Arc::new(r.params.iter().map(|s| Value::String(s.clone())).collect())),
     );
     map.insert(
         Value::Keyword("rest".into()),
@@ -993,33 +995,33 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
     );
     map.insert(
         Value::Keyword("captures".into()),
-        Value::Vector(r.captures.clone()),
+        Value::Vector(Arc::new(r.captures.clone())),
     );
     map.insert(
         Value::Keyword("code".into()),
-        Value::Vector(r.code.iter().map(|i| instruction_to_value(i, slots)).collect()),
+        Value::Vector(Arc::new(r.code.iter().map(|i| instruction_to_value(i, slots)).collect())),
     );
     map.insert(
         Value::Keyword("debug".into()),
-        Value::Vector(
+        Value::Vector(Arc::new(
             r.debug
                 .iter()
                 .map(|d| match d {
-                    Some((line, col)) => Value::Vector(vector![
+                    Some((line, col)) => Value::Vector(Arc::new(vector![
                         Value::Integer(*line as i64),
                         Value::Integer(*col as i64)
-                    ]),
+                    ])),
                     None => Value::Nil,
                 })
                 .collect(),
-        ),
+        )),
     );
     Value::Map(map)
 }
 
 pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Value {
-    let v = |x: Value| Value::Vector(vector![x]);
-    let vv = |a: Value, b: Value| Value::Vector(vector![a, b]);
+    let v = |x: Value| Value::Vector(Arc::new(vector![x]));
+    let vv = |a: Value, b: Value| Value::Vector(Arc::new(vector![a, b]));
     // Slot operands render back to the wire-visible payload: the global
     // slot table is internal structure, so a Global(slot) instruction
     // round-trips as the compiler's original `[:global "name"]`.
@@ -1045,12 +1047,12 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Integer(*n as i64),
         ),
         Instruction::Bind(n) => vv(Value::Keyword("bind".into()), Value::Integer(*n as i64)),
-        Instruction::Declare(index, name, fallback) => Value::Vector(vector![
+        Instruction::Declare(index, name, fallback) => Value::Vector(Arc::new(vector![
             Value::Keyword("declare".into()),
             Value::Integer(*index as i64),
             Value::String(name.clone()),
             binding_source_to_value(fallback),
-        ]),
+        ])),
         Instruction::Global(index) => vv(
             Value::Keyword("global".into()),
             Value::String(slot_name(*index)),
@@ -1085,17 +1087,17 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::QuasiList => v(Value::Keyword("quasi-list".into())),
         Instruction::Handler(table) => vv(
             Value::Keyword("handler".into()),
-            Value::Vector(
+            Value::Vector(Arc::new(
                 table
                     .iter()
                     .map(|(name, target)| {
-                        Value::Vector(vector![
+                        Value::Vector(Arc::new(vector![
                             Value::String(name.clone()),
                             Value::Integer(*target as i64),
-                        ])
+                        ]))
                     })
                     .collect(),
-            ),
+            )),
         ),
         Instruction::Unhandler => v(Value::Keyword("unhandler".into())),
         Instruction::ClearError => v(Value::Keyword("clear-error".into())),
@@ -1106,23 +1108,23 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::EndWithHandlers => v(Value::Keyword("end-with-handlers".into())),
         Instruction::RestartCase(table) => vv(
             Value::Keyword("restart-case".into()),
-            Value::Vector(
+            Value::Vector(Arc::new(
                 table
                     .iter()
                     .map(|(name, arity, target)| {
-                        Value::Vector(vector![
+                        Value::Vector(Arc::new(vector![
                             Value::String(name.clone()),
                             Value::Integer(*arity as i64),
                             Value::Integer(*target as i64),
-                        ])
+                        ]))
                     })
                     .collect(),
-            ),
+            )),
         ),
         Instruction::EndRestartCase => v(Value::Keyword("end-restart-case".into())),
         Instruction::UnwindProtect(fns) => vv(
             Value::Keyword("unwind-protect".into()),
-            Value::Vector(fns.iter().map(|i| Value::Integer(*i as i64)).collect()),
+            Value::Vector(Arc::new(fns.iter().map(|i| Value::Integer(*i as i64)).collect())),
         ),
         Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
         Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
@@ -1193,31 +1195,31 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
             map.insert(kind_kw("kind"), kind_kw("list"));
             map.insert(
                 kind_kw("value"),
-                Value::Vector(idxs.iter().map(|i| Value::Integer(*i as i64)).collect()),
+                Value::Vector(Arc::new(idxs.iter().map(|i| Value::Integer(*i as i64)).collect())),
             );
         }
         Constant::Vector(idxs) => {
             map.insert(kind_kw("kind"), kind_kw("vector"));
             map.insert(
                 kind_kw("value"),
-                Value::Vector(idxs.iter().map(|i| Value::Integer(*i as i64)).collect()),
+                Value::Vector(Arc::new(idxs.iter().map(|i| Value::Integer(*i as i64)).collect())),
             );
         }
         Constant::Map(entries) => {
             map.insert(kind_kw("kind"), kind_kw("map"));
             map.insert(
                 kind_kw("value"),
-                Value::Vector(
+                Value::Vector(Arc::new(
                     entries
                         .iter()
                         .map(|(k, v)| {
-                            Value::Vector(vector![
+                            Value::Vector(Arc::new(vector![
                                 Value::Integer(*k as i64),
                                 Value::Integer(*v as i64),
-                            ])
+                            ]))
                         })
                         .collect(),
-                ),
+                )),
             );
         }
     }

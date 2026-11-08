@@ -92,14 +92,14 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Keyword(k) => Ok(Sexp::Keyword(k.clone(), None)),
         Value::List(l) => {
             let mut new_list = Vector::new();
-            for item in l {
+            for item in l.iter() {
                 new_list.push_back(value_to_sexp(item)?);
             }
             Ok(Sexp::List(new_list, None))
         }
         Value::Vector(v) => {
             let mut new_vec = Vector::new();
-            for item in v {
+            for item in v.iter() {
                 new_vec.push_back(value_to_sexp(item)?);
             }
             Ok(Sexp::Vector(new_vec, None))
@@ -657,6 +657,7 @@ mod tests {
     use crate::builtins;
     use crate::context::EvalContext;
     use crate::env::Env;
+use std::sync::Arc;
 
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
@@ -666,11 +667,11 @@ mod tests {
 
     #[test]
     fn test_value_to_sexp_roundtrip() {
-        let v = Value::List(im::vector![
+        let v = Value::List(Arc::new(im::vector![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
-        ]);
+        ]));
         let s = value_to_sexp(&v).unwrap();
         assert_eq!(
             s,
@@ -832,10 +833,10 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(im::vector![
+            crate::value::Value::List(Arc::new(im::vector![
                 crate::value::Value::Integer(42),
                 crate::value::Value::Integer(21),
-            ])
+            ]))
         );
     }
 
@@ -850,11 +851,11 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(im::vector![
+            crate::value::Value::List(Arc::new(im::vector![
                 crate::value::Value::Integer(1),
                 crate::value::Value::Integer(2),
                 crate::value::Value::Integer(3),
-            ])
+            ]))
         );
     }
 

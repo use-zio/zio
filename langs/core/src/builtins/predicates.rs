@@ -356,128 +356,128 @@ pub fn register(env: &Gc<Env>) {
     // Type predicates
     env.set(
         "nil?".into(),
-        Value::NativeFunction(NativeFn::new("nil?", is_nil)),
+        Value::NativeFunction(Arc::new(NativeFn::new("nil?", is_nil))),
     );
     env.set(
         "boolean?".into(),
-        Value::NativeFunction(NativeFn::new("boolean?", is_boolean)),
+        Value::NativeFunction(Arc::new(NativeFn::new("boolean?", is_boolean))),
     );
     env.set(
         "number?".into(),
-        Value::NativeFunction(NativeFn::new("number?", is_number)),
+        Value::NativeFunction(Arc::new(NativeFn::new("number?", is_number))),
     );
     env.set(
         "integer?".into(),
-        Value::NativeFunction(NativeFn::new("integer?", is_integer)),
+        Value::NativeFunction(Arc::new(NativeFn::new("integer?", is_integer))),
     );
     env.set(
         "float?".into(),
-        Value::NativeFunction(NativeFn::new("float?", is_float)),
+        Value::NativeFunction(Arc::new(NativeFn::new("float?", is_float))),
     );
     env.set(
         "bigint?".into(),
-        Value::NativeFunction(NativeFn::new("bigint?", is_bigint)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bigint?", is_bigint))),
     );
     env.set(
         "string?".into(),
-        Value::NativeFunction(NativeFn::new("string?", is_string)),
+        Value::NativeFunction(Arc::new(NativeFn::new("string?", is_string))),
     );
     env.set(
         "symbol?".into(),
-        Value::NativeFunction(NativeFn::new("symbol?", is_symbol)),
+        Value::NativeFunction(Arc::new(NativeFn::new("symbol?", is_symbol))),
     );
     env.set(
         "keyword?".into(),
-        Value::NativeFunction(NativeFn::new("keyword?", is_keyword)),
+        Value::NativeFunction(Arc::new(NativeFn::new("keyword?", is_keyword))),
     );
     env.set(
         "list?".into(),
-        Value::NativeFunction(NativeFn::new("list?", is_list)),
+        Value::NativeFunction(Arc::new(NativeFn::new("list?", is_list))),
     );
     env.set(
         "vector?".into(),
-        Value::NativeFunction(NativeFn::new("vector?", is_vector)),
+        Value::NativeFunction(Arc::new(NativeFn::new("vector?", is_vector))),
     );
     env.set(
         "map?".into(),
-        Value::NativeFunction(NativeFn::new("map?", is_map)),
+        Value::NativeFunction(Arc::new(NativeFn::new("map?", is_map))),
     );
     env.set(
         "fn?".into(),
-        Value::NativeFunction(NativeFn::new("fn?", is_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("fn?", is_fn))),
     );
     env.set(
         "char?".into(),
-        Value::NativeFunction(NativeFn::new("char?", is_char)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char?", is_char))),
     );
 
     // Characters
     env.set(
         "char->integer".into(),
-        Value::NativeFunction(NativeFn::new("char->integer", char_to_integer)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char->integer", char_to_integer))),
     );
     env.set(
         "integer->char".into(),
-        Value::NativeFunction(NativeFn::new("integer->char", integer_to_char)),
+        Value::NativeFunction(Arc::new(NativeFn::new("integer->char", integer_to_char))),
     );
     env.set(
         "char=?".into(),
-        Value::NativeFunction(NativeFn::new("char=?", char_eq)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char=?", char_eq))),
     );
     // Character comparison (ADR-036)
     env.set(
         "char<?".into(),
-        Value::NativeFunction(NativeFn::new("char<?", char_lt)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char<?", char_lt))),
     );
     env.set(
         "char<=?".into(),
-        Value::NativeFunction(NativeFn::new("char<=?", char_le)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char<=?", char_le))),
     );
     env.set(
         "char>?".into(),
-        Value::NativeFunction(NativeFn::new("char>?", char_gt)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char>?", char_gt))),
     );
     env.set(
         "char>=?".into(),
-        Value::NativeFunction(NativeFn::new("char>=?", char_ge)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char>=?", char_ge))),
     );
 
     // Reflection
     env.set(
         "type".into(),
-        Value::NativeFunction(NativeFn::new("type", type_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("type", type_fn))),
     );
 
     // Equivalence
     env.set(
         "eq?".into(),
-        Value::NativeFunction(NativeFn::new("eq?", eq)),
+        Value::NativeFunction(Arc::new(NativeFn::new("eq?", eq))),
     );
     env.set(
         "eqv?".into(),
-        Value::NativeFunction(NativeFn::new("eqv?", eqv)),
+        Value::NativeFunction(Arc::new(NativeFn::new("eqv?", eqv))),
     );
     env.set(
         "equal?".into(),
-        Value::NativeFunction(NativeFn::new("equal?", equal)),
+        Value::NativeFunction(Arc::new(NativeFn::new("equal?", equal))),
     );
 
     // Conversion
     env.set(
         "str".into(),
-        Value::NativeFunction(NativeFn::new("str", str_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str", str_fn))),
     );
     env.set(
         "keyword".into(),
-        Value::NativeFunction(NativeFn::new("keyword", keyword_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("keyword", keyword_fn))),
     );
     env.set(
         "name".into(),
-        Value::NativeFunction(NativeFn::new("name", name_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("name", name_fn))),
     );
     env.set(
         "symbol".into(),
-        Value::NativeFunction(NativeFn::new("symbol", symbol_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("symbol", symbol_fn))),
     );
 }
 
@@ -499,9 +499,9 @@ mod tests {
 
     #[test]
     fn eq_compares_references_by_identity() {
-        let native = Value::NativeFunction(NativeFn::new("f", |_, _| Ok(Value::Nil)));
+        let native = Value::NativeFunction(Arc::new(NativeFn::new("f", |_, _| Ok(Value::Nil))));
         assert!(is_eq(&native, &native));
-        let other = Value::NativeFunction(NativeFn::new("f", |_, _| Ok(Value::Nil)));
+        let other = Value::NativeFunction(Arc::new(NativeFn::new("f", |_, _| Ok(Value::Nil))));
         assert!(!is_eq(&native, &other));
 
         let buffer = Value::Buffer(StdArc::new(parking_lot::Mutex::new(Vec::new())));
@@ -515,8 +515,8 @@ mod tests {
         // No exposed identity: equal contents are still not eq?.
         assert!(!is_eq(&Value::String("a".into()), &Value::String("a".into())));
         assert!(!is_eq(
-            &Value::List(im::vector![Value::Integer(1)]),
-            &Value::List(im::vector![Value::Integer(1)])
+            &Value::List(Arc::new(im::vector![Value::Integer(1)])),
+            &Value::List(Arc::new(im::vector![Value::Integer(1)]))
         ));
     }
 
@@ -526,8 +526,8 @@ mod tests {
         assert!(!is_eqv(&Value::String("a".into()), &Value::String("b".into())));
         // Collections still need equal?.
         assert!(!is_eqv(
-            &Value::Vector(im::vector![Value::Integer(1)]),
-            &Value::Vector(im::vector![Value::Integer(1)])
+            &Value::Vector(Arc::new(im::vector![Value::Integer(1)])),
+            &Value::Vector(Arc::new(im::vector![Value::Integer(1)]))
         ));
         // eqv? agrees with eq? everywhere else.
         assert!(is_eqv(&Value::Integer(7), &Value::Integer(7)));
@@ -537,14 +537,14 @@ mod tests {
     #[test]
     fn equal_is_deep_and_total() {
         assert!(is_equal(
-            &Value::List(im::vector![Value::Integer(1), Value::String("s".into())]),
-            &Value::List(im::vector![Value::Integer(1), Value::String("s".into())])
+            &Value::List(Arc::new(im::vector![Value::Integer(1), Value::String("s".into())])),
+            &Value::List(Arc::new(im::vector![Value::Integer(1), Value::String("s".into())]))
         ));
         assert!(is_equal(&Value::String("a".into()), &Value::String("a".into())));
         assert!(!is_equal(&Value::Integer(1), &Value::Float(1.0)));
         assert!(!is_equal(
-            &Value::List(im::vector![Value::Integer(1)]),
-            &Value::Vector(im::vector![Value::Integer(1)])
+            &Value::List(Arc::new(im::vector![Value::Integer(1)])),
+            &Value::Vector(Arc::new(im::vector![Value::Integer(1)]))
         ));
     }
 }

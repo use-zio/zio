@@ -10,6 +10,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// A numeric argument, kept in whichever type it was written as. The
 /// fold below holds one of these, so an all-integer call never allocates a
@@ -741,82 +742,82 @@ pub fn rand_int(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 
 pub fn register(env: &Gc<Env>) {
     // Arithmetic
-    env.set("+".into(), Value::NativeFunction(NativeFn::new("+", add)));
-    env.set("-".into(), Value::NativeFunction(NativeFn::new("-", sub)));
-    env.set("*".into(), Value::NativeFunction(NativeFn::new("*", mul)));
-    env.set("/".into(), Value::NativeFunction(NativeFn::new("/", div)));
+    env.set("+".into(), Value::NativeFunction(Arc::new(NativeFn::new("+", add))));
+    env.set("-".into(), Value::NativeFunction(Arc::new(NativeFn::new("-", sub))));
+    env.set("*".into(), Value::NativeFunction(Arc::new(NativeFn::new("*", mul))));
+    env.set("/".into(), Value::NativeFunction(Arc::new(NativeFn::new("/", div))));
     env.set(
         "mod".into(),
-        Value::NativeFunction(NativeFn::new("mod", mod_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("mod", mod_fn))),
     );
     env.set(
         "sqrt".into(),
-        Value::NativeFunction(NativeFn::new("sqrt", sqrt)),
+        Value::NativeFunction(Arc::new(NativeFn::new("sqrt", sqrt))),
     );
     env.set(
         "abs".into(),
-        Value::NativeFunction(NativeFn::new("abs", abs)),
+        Value::NativeFunction(Arc::new(NativeFn::new("abs", abs))),
     );
     env.set(
         "min".into(),
-        Value::NativeFunction(NativeFn::new("min", min_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("min", min_fn))),
     );
     env.set(
         "max".into(),
-        Value::NativeFunction(NativeFn::new("max", max_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("max", max_fn))),
     );
 
     // Comparison
-    env.set("=".into(), Value::NativeFunction(NativeFn::new("=", eq)));
-    env.set("not=".into(), Value::NativeFunction(NativeFn::new("not=", neq)));
-    env.set("<".into(), Value::NativeFunction(NativeFn::new("<", lt)));
-    env.set(">".into(), Value::NativeFunction(NativeFn::new(">", gt)));
-    env.set("<=".into(), Value::NativeFunction(NativeFn::new("<=", le)));
-    env.set(">=".into(), Value::NativeFunction(NativeFn::new(">=", ge)));
+    env.set("=".into(), Value::NativeFunction(Arc::new(NativeFn::new("=", eq))));
+    env.set("not=".into(), Value::NativeFunction(Arc::new(NativeFn::new("not=", neq))));
+    env.set("<".into(), Value::NativeFunction(Arc::new(NativeFn::new("<", lt))));
+    env.set(">".into(), Value::NativeFunction(Arc::new(NativeFn::new(">", gt))));
+    env.set("<=".into(), Value::NativeFunction(Arc::new(NativeFn::new("<=", le))));
+    env.set(">=".into(), Value::NativeFunction(Arc::new(NativeFn::new(">=", ge))));
 
     // Number / string conversions
     env.set(
         "number->string".into(),
-        Value::NativeFunction(NativeFn::new("number->string", number_to_string)),
+        Value::NativeFunction(Arc::new(NativeFn::new("number->string", number_to_string))),
     );
     env.set(
         "string->number".into(),
-        Value::NativeFunction(NativeFn::new("string->number", string_to_number)),
+        Value::NativeFunction(Arc::new(NativeFn::new("string->number", string_to_number))),
     );
 
     // Bit operations (ADR-036)
     env.set(
         "bit-and".into(),
-        Value::NativeFunction(NativeFn::new("bit-and", bit_and)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bit-and", bit_and))),
     );
     env.set(
         "bit-or".into(),
-        Value::NativeFunction(NativeFn::new("bit-or", bit_or)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bit-or", bit_or))),
     );
     env.set(
         "bit-xor".into(),
-        Value::NativeFunction(NativeFn::new("bit-xor", bit_xor)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bit-xor", bit_xor))),
     );
     env.set(
         "bit-not".into(),
-        Value::NativeFunction(NativeFn::new("bit-not", bit_not)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bit-not", bit_not))),
     );
     env.set(
         "bit-shift-left".into(),
-        Value::NativeFunction(NativeFn::new("bit-shift-left", bit_shift_left)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bit-shift-left", bit_shift_left))),
     );
     env.set(
         "bit-shift-right".into(),
-        Value::NativeFunction(NativeFn::new("bit-shift-right", bit_shift_right)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bit-shift-right", bit_shift_right))),
     );
 
     // Randomness (ADR-036)
     env.set(
         "rand".into(),
-        Value::NativeFunction(NativeFn::new("rand", rand)),
+        Value::NativeFunction(Arc::new(NativeFn::new("rand", rand))),
     );
     env.set(
         "rand-int".into(),
-        Value::NativeFunction(NativeFn::new("rand-int", rand_int)),
+        Value::NativeFunction(Arc::new(NativeFn::new("rand-int", rand_int))),
     );
 }

@@ -18,7 +18,7 @@ pub fn bytes_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         Value::String(s) => s.as_bytes().to_vec(),
         Value::Vector(vec) | Value::List(vec) => {
             let mut buf = Vec::with_capacity(vec.len());
-            for item in vec {
+            for item in vec.iter() {
                 match item {
                     Value::Integer(b) => buf.push(*b as u8),
                     other => return Err(EvalError::type_error("byte integer", other.value_type())),
@@ -100,18 +100,18 @@ pub fn buffer_set_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
 pub fn register(env: &Gc<Env>) {
     env.set(
         "bytes".into(),
-        Value::NativeFunction(NativeFn::new("bytes", bytes_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("bytes", bytes_fn))),
     );
     env.set(
         "buffer-length".into(),
-        Value::NativeFunction(NativeFn::new("buffer-length", buffer_length_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("buffer-length", buffer_length_fn))),
     );
     env.set(
         "buffer-get".into(),
-        Value::NativeFunction(NativeFn::new("buffer-get", buffer_get_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("buffer-get", buffer_get_fn))),
     );
     env.set(
         "buffer-set!".into(),
-        Value::NativeFunction(NativeFn::new("buffer-set!", buffer_set_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("buffer-set!", buffer_set_fn))),
     );
 }

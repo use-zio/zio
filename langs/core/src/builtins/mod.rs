@@ -24,6 +24,7 @@ pub mod zos_access;
 use crate::env::Env;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// `(gc-collect)` → stats map. The explicit collection entry (WP-05,
 /// ADR-031): a host or program can force a sweep at a chosen point and
@@ -33,7 +34,7 @@ fn register_gc(env: &Gc<Env>) {
     use crate::value::NativeFn;
     env.set(
         "gc-collect".into(),
-        Value::NativeFunction(NativeFn::new("gc-collect", |args, _engine| {
+        Value::NativeFunction(Arc::new(NativeFn::new("gc-collect", |args, _engine| {
             if !args.is_empty() {
                 return Err(crate::error::EvalError::wrong_arg_count(0, args.len()));
             }
@@ -48,7 +49,7 @@ fn register_gc(env: &Gc<Env>) {
             .into_iter()
             .collect();
             Ok(Value::Map(map))
-        })),
+        }))),
     );
 }
 
@@ -75,9 +76,9 @@ pub fn setup_env(env: &Gc<Env>) {
     // Error signaling (implemented with the condition-system form handler)
     env.set(
         "error".into(),
-        Value::NativeFunction(NativeFn::new(
+        Value::NativeFunction(Arc::new(NativeFn::new(
             "error",
             crate::special::zos_forms::do_error_fn,
-        )),
+        ))),
     );
 }

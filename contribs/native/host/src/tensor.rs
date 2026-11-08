@@ -10,6 +10,7 @@ use zio_core::value::{NativeFn, Value};
 
 use crate::transport::{Process, ProcessConfig, ProcessRead};
 use crate::{HostPolicy, values};
+use std::sync::Arc;
 
 const HANDLE: &str = "host/tensor-backend";
 const MAX_ID: u64 = 1 << 53;
@@ -205,7 +206,7 @@ impl Backend {
 
 fn resource(backend: Backend) -> Value {
     let state = Rc::new(RefCell::new(Some(backend)));
-    Value::NativeFunction(NativeFn::new(HANDLE, move |args, _| {
+    Value::NativeFunction(Arc::new(NativeFn::new(HANDLE, move |args, _| {
         if args.is_empty() {
             return Err(invalid("tensor handle requires operation"));
         }
@@ -247,14 +248,14 @@ fn resource(backend: Backend) -> Value {
             }
             _ => Err(invalid("unknown tensor handle action")),
         }
-    }))
+    })))
 }
 
 pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     let policy = policy.clone();
     ctx.env.set(
         "host/tensor-start".into(),
-        Value::NativeFunction(NativeFn::new("host/tensor-start", move |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("host/tensor-start", move |args, _| {
             values::arity(&args, 1)?;
             let (config, call_timeout) = config(&args[0], &policy)?;
             let process = Process::start_trusted_backend(&config, &policy)?;
@@ -263,11 +264,11 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 next_id: 1,
                 call_timeout,
             }))
-        })),
+        }))),
     );
     ctx.env.set(
         "host/tensor-call".into(),
-        Value::NativeFunction(NativeFn::new("host/tensor-call", |args, engine| {
+        Value::NativeFunction(Arc::new(NativeFn::new("host/tensor-call", |args, engine| {
             values::arity(&args, 2)?;
             values::handle(
                 &args[0],
@@ -275,11 +276,11 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 &[Value::String("call".into()), args[1].clone()],
                 engine,
             )
-        })),
+        }))),
     );
     ctx.env.set(
         "host/tensor-close".into(),
-        Value::NativeFunction(NativeFn::new("host/tensor-close", |args, engine| {
+        Value::NativeFunction(Arc::new(NativeFn::new("host/tensor-close", |args, engine| {
             values::arity(&args, 1)?;
             values::handle(
                 &args[0],
@@ -287,6 +288,6 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 &[Value::String("close".into())],
                 engine,
             )
-        })),
+        }))),
     );
 }

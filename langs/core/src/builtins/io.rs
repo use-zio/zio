@@ -8,6 +8,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// How `print` and `println` render one argument.
 ///
@@ -202,42 +203,42 @@ pub fn spit(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError>
 pub fn register(env: &Gc<Env>) {
     env.set(
         "print".into(),
-        Value::NativeFunction(NativeFn::new("print", print_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("print", print_fn))),
     );
     env.set(
         "println".into(),
-        Value::NativeFunction(NativeFn::new("println", println)),
+        Value::NativeFunction(Arc::new(NativeFn::new("println", println))),
     );
     env.set(
         "prn".into(),
-        Value::NativeFunction(NativeFn::new("prn", prn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("prn", prn))),
     );
     env.set(
         "read-line".into(),
-        Value::NativeFunction(NativeFn::new("read-line", read_line)),
+        Value::NativeFunction(Arc::new(NativeFn::new("read-line", read_line))),
     );
     env.set(
         "pprint".into(),
-        Value::NativeFunction(NativeFn::new("pprint", pprint_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("pprint", pprint_fn))),
     );
     env.set(
         "file-exists?".into(),
-        Value::NativeFunction(NativeFn::new("file-exists?", file_exists_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("file-exists?", file_exists_fn))),
     );
     env.set(
         "read-string".into(),
-        Value::NativeFunction(NativeFn::new("read-string", read_string_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("read-string", read_string_fn))),
     );
     env.set(
         "load".into(),
-        Value::NativeFunction(NativeFn::new("load", do_load)),
+        Value::NativeFunction(Arc::new(NativeFn::new("load", do_load))),
     );
     env.set(
         "slurp".into(),
-        Value::NativeFunction(NativeFn::new("slurp", slurp)),
+        Value::NativeFunction(Arc::new(NativeFn::new("slurp", slurp))),
     );
     env.set(
         "spit".into(),
-        Value::NativeFunction(NativeFn::new("spit", spit)),
+        Value::NativeFunction(Arc::new(NativeFn::new("spit", spit))),
     );
 }

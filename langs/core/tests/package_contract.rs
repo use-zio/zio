@@ -12,6 +12,7 @@ use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::image::{restore, save, ImageLimits};
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
+use std::sync::Arc;
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
@@ -31,7 +32,7 @@ fn eval_err(s: &Session, name: &str, src: &str) -> String {
 
 fn items(out: &Value) -> im::Vector<Value> {
     match out {
-        Value::Vector(v) => v.clone(),
+        Value::Vector(v) => (**v).clone(),
         other => panic!("expected vector, got {other}"),
     }
 }
@@ -50,7 +51,7 @@ fn same_spelling_in_different_modules_resolves_distinctly() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![Value::Integer(1), Value::Integer(2)]),
+        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(1), Value::Integer(2)])),
         "qualified names resolve per module: {out}"
     );
 }
@@ -160,7 +161,7 @@ fn def_after_import_shadows_and_re_require_respects_it() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![Value::Integer(99), Value::Integer(1)]),
+        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(99), Value::Integer(1)])),
         "local def wins on re-require; qualified access sees the module: {out}"
     );
 }
@@ -253,11 +254,11 @@ fn qualified_access_is_live_referred_names_are_snapshots() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Integer(1),
             Value::Integer(1),
             Value::Integer(2)
-        ]),
+        ])),
         "qualified is live, refer is a snapshot: {out}"
     );
 }
@@ -288,7 +289,7 @@ fn import_over_inherited_builtin_is_allowed() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![Value::Keyword("wrapped".into()), Value::Keyword("ok".into())]),
+        Value::Vector(Arc::new(zio_core::im::vector![Value::Keyword("wrapped".into()), Value::Keyword("ok".into())])),
     );
 }
 
@@ -369,10 +370,10 @@ fn defpackage_creates_a_first_class_identity() {
     assert_eq!(v[2], Value::Keyword("geo".into()));
     assert_eq!(
         v[3],
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Symbol("line".into()),
             Value::Symbol("point".into())
-        ]),
+        ])),
         "exports are sorted symbols"
     );
     assert_eq!(eval(&s, "miss", "(find-package :nowhere)"), Value::Nil);
@@ -504,7 +505,7 @@ fn redeclaration_replaces_and_keeps_interned() {
     assert_eq!(v[1], Value::Keyword("internal".into()), "interned set carries over");
     assert_eq!(
         v[2],
-        Value::Vector(zio_core::im::vector![Value::Symbol("y".into())]),
+        Value::Vector(Arc::new(zio_core::im::vector![Value::Symbol("y".into())])),
         "export set was replaced"
     );
     assert_eq!(v[3], Value::Boolean(true), "an object is itself");

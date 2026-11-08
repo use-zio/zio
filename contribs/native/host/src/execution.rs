@@ -213,7 +213,7 @@ pub fn evaluate_with_engine(
 pub fn install(ctx: &EvalContext, _policy: &HostPolicy) {
     ctx.env.set(
         "host/evaluate-isolated".into(),
-        Value::NativeFunction(NativeFn::new("host/evaluate-isolated", isolated_handler)),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/evaluate-isolated", isolated_handler))),
     );
 }
 
@@ -719,7 +719,7 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     builtins::macroexpand::register(&ctx.env);
     ctx.env.set(
         "error".into(),
-        Value::NativeFunction(NativeFn::new("error", error_native_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("error", error_native_fn))),
     );
 
     // Overrides: these names are present in `builtins::io` and
@@ -729,58 +729,58 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     // what was produced (and whether truncation happened).
     ctx.env.set(
         "slurp".into(),
-        Value::NativeFunction(refusal("slurp", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("slurp", "filesystem access"))),
     );
     ctx.env.set(
         "spit".into(),
-        Value::NativeFunction(refusal("spit", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("spit", "filesystem access"))),
     );
     ctx.env.set(
         "load".into(),
-        Value::NativeFunction(refusal("load", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("load", "filesystem access"))),
     );
     ctx.env.set(
         "read-string".into(),
-        Value::NativeFunction(refusal("read-string", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("read-string", "filesystem access"))),
     );
     ctx.env.set(
         "file-exists?".into(),
-        Value::NativeFunction(refusal("file-exists?", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("file-exists?", "filesystem access"))),
     );
     ctx.env.set(
         "read-line".into(),
-        Value::NativeFunction(refusal("read-line", "stdio is not available")),
+        Value::NativeFunction(Arc::new(refusal("read-line", "stdio is not available"))),
     );
     ctx.env.set(
         "chan".into(),
-        Value::NativeFunction(refusal("chan", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal("chan", "concurrency primitives are unavailable"))),
     );
     ctx.env.set(
         "send!".into(),
-        Value::NativeFunction(refusal("send!", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal("send!", "concurrency primitives are unavailable"))),
     );
     ctx.env.set(
         "recv!".into(),
-        Value::NativeFunction(refusal("recv!", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal("recv!", "concurrency primitives are unavailable"))),
     );
     ctx.env.set(
         "promise".into(),
-        Value::NativeFunction(refusal("promise", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal("promise", "concurrency primitives are unavailable"))),
     );
     ctx.env.set(
         "deliver".into(),
-        Value::NativeFunction(refusal("deliver", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal("deliver", "concurrency primitives are unavailable"))),
     );
     ctx.env.set(
         "deref".into(),
-        Value::NativeFunction(refusal("deref", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal("deref", "concurrency primitives are unavailable"))),
     );
     ctx.env.set(
         "future-call".into(),
-        Value::NativeFunction(refusal(
+        Value::NativeFunction(Arc::new(refusal(
             "future-call",
             "concurrency primitives are unavailable",
-        )),
+        ))),
     );
 
     // `host/evaluate-isolated` is intentionally absent: a candidate
@@ -997,7 +997,7 @@ fn build_envelope(
         ("output", Value::String(output_text)),
         ("output-truncated", Value::Boolean(truncated)),
         ("steps", Value::Integer(steps as i64)),
-        ("traces", Value::Vector(traces)),
+        ("traces", Value::Vector(Arc::new(traces))),
     ];
     if let Some(error) = error_value {
         entries.push(("error", Value::String(error)));
@@ -1012,7 +1012,7 @@ fn refused_envelope(reason: &str, steps: u64, truncated: bool) -> Value {
         ("output", Value::String(String::new())),
         ("output-truncated", Value::Boolean(truncated)),
         ("steps", Value::Integer(steps as i64)),
-        ("traces", Value::Vector(Vector::new())),
+        ("traces", Value::Vector(Arc::new(Vector::new()))),
         ("error", Value::String(reason.into())),
     ];
     values::map(entries)
@@ -1083,7 +1083,7 @@ fn json_to_value(json: serde_json::Value) -> Value {
             for item in items {
                 v.push_back(json_to_value(item));
             }
-            Value::Vector(v)
+            Value::Vector(Arc::new(v))
         }
         serde_json::Value::Object(items) => {
             let mut map = HashMap::new();

@@ -6,6 +6,8 @@
 //! invoke site re-runs neither hook), interplay with `unwind-protect`, and
 //! heap visibility of the captured extent.
 
+use std::sync::Arc;
+
 use zio_core::gc;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
@@ -22,7 +24,7 @@ fn eval(s: &Session, name: &str, src: &str) -> Value {
 
 fn items(out: &Value) -> im::Vector<Value> {
     match out {
-        Value::Vector(v) => v.clone(),
+        Value::Vector(v) => (**v).clone(),
         other => panic!("expected vector, got {other}"),
     }
 }
@@ -46,11 +48,11 @@ fn normal_path_runs_hooks_around_the_body() {
     let v = items(&out);
     assert_eq!(
         v[0],
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("before".into()),
             Value::Keyword("body".into()),
             Value::Keyword("after".into()),
-        ]),
+        ])),
         "hooks bracket the body: {out}"
     );
     assert_eq!(v[1], Value::Keyword("value".into()), "value is the body's");
@@ -82,17 +84,17 @@ fn error_escape_runs_exit_hooks_innermost_first() {
     let v = items(&out);
     assert_eq!(
         v[0],
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("in1".into()),
             Value::Keyword("in2".into()),
             Value::Keyword("out2".into()),
             Value::Keyword("out1".into()),
-        ]),
+        ])),
         "exit hooks run innermost-first during the unwind: {out}"
     );
     assert_eq!(
         v[1],
-        Value::Vector(zio_core::im::vector![Value::Integer(42), Value::Keyword("recovered".into())]),
+        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(42), Value::Keyword("recovered".into())])),
     );
 }
 
@@ -118,12 +120,12 @@ fn continuation_escape_and_reentry() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("before".into()),
             Value::Keyword("after".into()),
             Value::Keyword("before".into()),
             Value::Keyword("after".into()),
-        ]),
+        ])),
         "escape runs after, re-entry runs before, resumed exit runs after: {out}"
     );
 }
@@ -152,7 +154,7 @@ fn nested_reentry_runs_entry_hooks_outermost_first() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("in-outer".into()),
             Value::Keyword("in-inner".into()),
             Value::Keyword("out-inner".into()),
@@ -161,7 +163,7 @@ fn nested_reentry_runs_entry_hooks_outermost_first() {
             Value::Keyword("in-inner".into()),
             Value::Keyword("out-inner".into()),
             Value::Keyword("out-outer".into()),
-        ]),
+        ])),
         "re-entry installs outer extents before inner ones: {out}"
     );
 }
@@ -185,10 +187,10 @@ fn same_extent_invocation_re_runs_neither_hook() {
     let v = items(&out);
     assert_eq!(
         v[0],
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("before".into()),
             Value::Keyword("after".into()),
-        ]),
+        ])),
         "same-extent transfer must not re-run hooks: {out}"
     );
     assert_eq!(v[1], Value::Keyword("delivered".into()));
@@ -242,14 +244,14 @@ fn unwind_protect_and_wind_re_establish_together() {
     );
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("wind-in".into()),
             Value::Keyword("wind-out".into()),
             Value::Keyword("cleanup".into()),
             Value::Keyword("wind-in".into()),
             Value::Keyword("wind-out".into()),
             Value::Keyword("cleanup".into()),
-        ]),
+        ])),
         "wind and unwind-protect re-establish in dynamic order: {out}"
     );
 }
@@ -367,10 +369,10 @@ fn wire_roundtrip_preserves_winds() {
     };
     assert_eq!(
         v[0],
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("before".into()),
             Value::Keyword("after".into()),
-        ]),
+        ])),
     );
     assert_eq!(v[1], Value::Keyword("body".into()));
 }

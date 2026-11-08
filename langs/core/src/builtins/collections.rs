@@ -11,6 +11,7 @@ use crate::error::EvalError;
 use crate::special::TailResult;
 use crate::value::{NativeFn, NativeMetadata, Value, is_truthy};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 // ── Registration metadata (query service, ZIO-004) ─────────────────
 // Static metadata is bound to the NativeFn identity at its registration
@@ -46,11 +47,11 @@ static APPLY_META: NativeMetadata = NativeMetadata {
 /// The elements of a collection as a vector, whatever kind it is.
 fn elements(value: &Value) -> Result<Vector<Value>, EvalError> {
     match value {
-        Value::List(items) | Value::Vector(items) => Ok(items.clone()),
+        Value::List(items) | Value::Vector(items) => Ok((**items).clone()),
         Value::Nil => Ok(Vector::new()),
         Value::Map(map) => Ok(map
             .iter()
-            .map(|(key, value)| Value::Vector(vector![key.clone(), value.clone()]))
+            .map(|(key, value)| Value::Vector(Arc::new(vector![key.clone(), value.clone()])))
             .collect()),
         other => Err(EvalError::type_error(
             "sequential or map",
@@ -70,14 +71,14 @@ pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
     }
     match &args[0] {
         Value::List(items) => {
-            let mut items = items.clone();
+            let mut items = (**items).clone();
             items.push_back(args[1].clone());
-            Ok(Value::List(items))
+            Ok(Value::List(Arc::new(items)))
         }
         other => {
             let mut items = elements(other)?;
             items.push_back(args[1].clone());
-            Ok(Value::Vector(items))
+            Ok(Value::Vector(Arc::new(items)))
         }
     }
 }
@@ -94,18 +95,18 @@ pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
     let additions = elements(&args[1])?;
     match &args[0] {
         Value::List(items) => {
-            let mut items = items.clone();
+            let mut items = (**items).clone();
             for item in additions {
                 items.push_back(item);
             }
-            Ok(Value::List(items))
+            Ok(Value::List(Arc::new(items)))
         }
         other => {
             let mut items = elements(other)?;
             for item in additions {
                 items.push_back(item);
             }
-            Ok(Value::Vector(items))
+            Ok(Value::Vector(Arc::new(items)))
         }
     }
 }
@@ -128,7 +129,7 @@ pub fn unique(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         seen.push(item.clone());
         kept.push_back(item);
     }
-    Ok(Value::Vector(kept))
+    Ok(Value::Vector(Arc::new(kept)))
 }
 
 // ── Cons / List Operations ─────────────────────────────────────────
@@ -139,12 +140,12 @@ pub fn cons(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
     }
     // nil is the empty list: (cons x nil) → (x)
     let mut list = match &args[1] {
-        Value::List(l) => l.clone(),
+        Value::List(l) => (**l).clone(),
         Value::Nil => Vector::new(),
         other => return Err(EvalError::type_error("list", other.value_type())),
     };
     list.push_front(args[0].clone());
-    Ok(Value::List(list))
+    Ok(Value::List(Arc::new(list)))
 }
 
 pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -169,12 +170,12 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
             if l.is_empty() {
                 return Ok(Value::Nil);
             }
-            let mut rest = l.clone();
+            let mut rest = (**l).clone();
             rest.pop_front();
             if rest.is_empty() {
                 Ok(Value::Nil) // (cdr '(x)) → nil
             } else {
-                Ok(Value::List(rest))
+                Ok(Value::List(Arc::new(rest)))
             }
         }
         Value::Nil => Ok(Value::Nil), // (cdr nil) → nil
@@ -183,7 +184,7 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
 }
 
 pub fn list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    Ok(Value::List(args.iter().cloned().collect()))
+    Ok(Value::List(Arc::new(args.iter().cloned().collect())))
 }
 
 // ── Sequence Operations ────────────────────────────────────────────
@@ -200,7 +201,7 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut result = Vector::new();
-    for item in items {
+    for item in items.iter() {
         let mut r = crate::eval::apply(func.clone(), vec![item.clone()], engine)?;
         let v = loop {
             match r {
@@ -211,7 +212,7 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         };
         result.push_back(v);
     }
-    Ok(Value::List(result))
+    Ok(Value::List(Arc::new(result)))
 }
 
 pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -226,7 +227,7 @@ pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut result = Vector::new();
-    for item in items {
+    for item in items.iter() {
         let mut r = crate::eval::apply(pred.clone(), vec![item.clone()], engine)?;
         let v = loop {
             match r {
@@ -239,7 +240,7 @@ pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
             result.push_back(item.clone());
         }
     }
-    Ok(Value::List(result))
+    Ok(Value::List(Arc::new(result)))
 }
 
 pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -255,7 +256,7 @@ pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut acc = init;
-    for item in items {
+    for item in items.iter() {
         let mut r = crate::eval::apply(func.clone(), vec![acc, item.clone()], engine)?;
         acc = loop {
             match r {
@@ -396,7 +397,7 @@ pub fn keys_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Map(m) => m,
         other => return Err(EvalError::type_error("map", other.value_type())),
     };
-    Ok(Value::Vector(m.keys().cloned().collect()))
+    Ok(Value::Vector(Arc::new(m.keys().cloned().collect())))
 }
 
 /// (vals map) → vector of values. Iteration order is not defined.
@@ -408,7 +409,7 @@ pub fn vals_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Map(m) => m,
         other => return Err(EvalError::type_error("map", other.value_type())),
     };
-    Ok(Value::Vector(m.values().cloned().collect()))
+    Ok(Value::Vector(Arc::new(m.values().cloned().collect())))
 }
 
 /// (dissoc map key ...) → new map without the given keys.
@@ -430,7 +431,7 @@ pub fn dissoc_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
 
 /// (vector ...) → vector — create a vector from arguments.
 pub fn vector_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    Ok(Value::Vector(args.iter().cloned().collect()))
+    Ok(Value::Vector(Arc::new(args.iter().cloned().collect())))
 }
 
 pub fn vector_conj_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -439,9 +440,9 @@ pub fn vector_conj_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
     }
     match &args[0] {
         Value::Vector(v) => {
-            let mut new_v = v.clone();
+            let mut new_v = (**v).clone();
             new_v.push_back(args[1].clone());
-            Ok(Value::Vector(new_v))
+            Ok(Value::Vector(Arc::new(new_v)))
         }
         other => Err(EvalError::type_error("vector", other.value_type())),
     }
@@ -479,7 +480,7 @@ pub fn range_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
     for i in start..start + count {
         v.push_back(Value::Integer(i));
     }
-    Ok(Value::Vector(v))
+    Ok(Value::Vector(Arc::new(v)))
 }
 
 // ── Slicing ────────────────────────────────────────────────────────
@@ -502,16 +503,16 @@ pub fn slice_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         Value::Vector(v) => {
             let s = start.min(v.len());
             let e = end.min(v.len()).max(s);
-            Ok(Value::Vector(
-                v.clone().into_iter().skip(s).take(e - s).collect(),
-            ))
+            Ok(Value::Vector(Arc::new(
+                v.iter().skip(s).take(e - s).cloned().collect(),
+            )))
         }
         Value::List(l) => {
             let s = start.min(l.len());
             let e = end.min(l.len()).max(s);
-            Ok(Value::List(
-                l.clone().into_iter().skip(s).take(e - s).collect(),
-            ))
+            Ok(Value::List(Arc::new(
+                l.iter().skip(s).take(e - s).cloned().collect(),
+            )))
         }
         other => Err(EvalError::type_error("sequential", other.value_type())),
     }
@@ -535,12 +536,12 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
         (args[0].clone(), &args[1])
     } else {
         (
-            Value::NativeFunction(NativeFn::new("<", crate::builtins::numeric::lt)),
+            Value::NativeFunction(Arc::new(NativeFn::new("<", crate::builtins::numeric::lt))),
             &args[0],
         )
     };
     let coll = match coll_arg {
-        Value::List(v) | Value::Vector(v) => v.clone(),
+        Value::List(v) | Value::Vector(v) => (**v).clone(),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut items: Vec<Value> = coll.into_iter().collect();
@@ -569,109 +570,109 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
             }
         }
     }
-    Ok(Value::Vector(items.into_iter().collect()))
+    Ok(Value::Vector(Arc::new(items.into_iter().collect())))
 }
 
 pub fn register(env: &Gc<Env>) {
     // Cons / List
     env.set(
         "cons".into(),
-        Value::NativeFunction(NativeFn::new("cons", cons)),
+        Value::NativeFunction(Arc::new(NativeFn::new("cons", cons))),
     );
     env.set(
         "car".into(),
-        Value::NativeFunction(NativeFn::new("car", car)),
+        Value::NativeFunction(Arc::new(NativeFn::new("car", car))),
     );
     env.set(
         "cdr".into(),
-        Value::NativeFunction(NativeFn::new("cdr", cdr)),
+        Value::NativeFunction(Arc::new(NativeFn::new("cdr", cdr))),
     );
     env.set(
         "list".into(),
-        Value::NativeFunction(NativeFn::new("list", list)),
+        Value::NativeFunction(Arc::new(NativeFn::new("list", list))),
     );
 
     // Sequence operations
     env.set(
         "map".into(),
-        Value::NativeFunction(NativeFn::new("map", map_fn).with_metadata(&MAP_META)),
+        Value::NativeFunction(Arc::new(NativeFn::new("map", map_fn).with_metadata(&MAP_META))),
     );
     env.set(
         "filter".into(),
-        Value::NativeFunction(NativeFn::new("filter", filter_fn).with_metadata(&FILTER_META)),
+        Value::NativeFunction(Arc::new(NativeFn::new("filter", filter_fn).with_metadata(&FILTER_META))),
     );
     env.set(
         "reduce".into(),
-        Value::NativeFunction(NativeFn::new("reduce", reduce_fn).with_metadata(&REDUCE_META)),
+        Value::NativeFunction(Arc::new(NativeFn::new("reduce", reduce_fn).with_metadata(&REDUCE_META))),
     );
     env.set(
         "apply".into(),
-        Value::NativeFunction(NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META)),
+        Value::NativeFunction(Arc::new(NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META))),
     );
     env.set(
         "get".into(),
-        Value::NativeFunction(NativeFn::new("get", get_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("get", get_fn))),
     );
     env.set(
         "count".into(),
-        Value::NativeFunction(NativeFn::new("count", count_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("count", count_fn))),
     );
 
     // ── Map operations ─────────────────────────────────────────────────
     env.set(
         "hash-map".into(),
-        Value::NativeFunction(NativeFn::new("hash-map", hash_map)),
+        Value::NativeFunction(Arc::new(NativeFn::new("hash-map", hash_map))),
     );
     env.set(
         "put".into(),
-        Value::NativeFunction(NativeFn::new("put", put_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("put", put_fn))),
     );
     env.set(
         "keys".into(),
-        Value::NativeFunction(NativeFn::new("keys", keys_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("keys", keys_fn))),
     );
     env.set(
         "vals".into(),
-        Value::NativeFunction(NativeFn::new("vals", vals_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("vals", vals_fn))),
     );
     env.set(
         "dissoc".into(),
-        Value::NativeFunction(NativeFn::new("dissoc", dissoc_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("dissoc", dissoc_fn))),
     );
 
     // Vector operations
     env.set(
         "vector".into(),
-        Value::NativeFunction(NativeFn::new("vector", vector_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("vector", vector_fn))),
     );
     env.set(
         "vector-conj".into(),
-        Value::NativeFunction(NativeFn::new("vector-conj", vector_conj_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("vector-conj", vector_conj_fn))),
     );
     env.set(
         "conj".into(),
-        Value::NativeFunction(NativeFn::new("conj", conj)),
+        Value::NativeFunction(Arc::new(NativeFn::new("conj", conj))),
     );
     env.set(
         "into".into(),
-        Value::NativeFunction(NativeFn::new("into", into)),
+        Value::NativeFunction(Arc::new(NativeFn::new("into", into))),
     );
     env.set(
         "unique".into(),
-        Value::NativeFunction(NativeFn::new("unique", unique)),
+        Value::NativeFunction(Arc::new(NativeFn::new("unique", unique))),
     );
 
     // Sequence generation and sorting
     env.set(
         "range".into(),
-        Value::NativeFunction(NativeFn::new("range", range_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("range", range_fn))),
     );
     env.set(
         "slice".into(),
-        Value::NativeFunction(NativeFn::new("slice", slice_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("slice", slice_fn))),
     );
     env.set(
         "sort".into(),
-        Value::NativeFunction(NativeFn::new("sort", sort_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("sort", sort_fn))),
     );
 }

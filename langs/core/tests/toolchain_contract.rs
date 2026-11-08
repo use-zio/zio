@@ -61,7 +61,7 @@ fn contract_with_files(source: &str, expected: Value, output: &str, files: &[(&s
 }
 
 fn vector(values: impl IntoIterator<Item = Value>) -> Value {
-    Value::Vector(values.into_iter().collect())
+    Value::Vector(Arc::new(values.into_iter().collect()))
 }
 
 fn integers(values: &[i64]) -> Value {
@@ -160,31 +160,31 @@ fn loop_recur_and_tail_calls() {
 fn quote_and_nested_quasiquote() {
     contract(
         "'(+ 1 2)",
-        Value::List(im::vector![
+        Value::List(Arc::new(im::vector![
             Value::Symbol("+".into()),
             Value::Integer(1),
             Value::Integer(2),
-        ]),
+        ])),
         "",
     );
     contract(
         "(let [x 5 xs [6 7]] `(a ~x ~@xs `(b ~unbound)))",
-        Value::List(im::vector![
+        Value::List(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
             Value::Integer(6),
             Value::Integer(7),
-            Value::List(im::vector![
+            Value::List(Arc::new(im::vector![
                 Value::Symbol("quasiquote".into()),
-                Value::List(im::vector![
+                Value::List(Arc::new(im::vector![
                     Value::Symbol("b".into()),
-                    Value::List(im::vector![
+                    Value::List(Arc::new(im::vector![
                         Value::Symbol("unquote".into()),
                         Value::Symbol("unbound".into())
-                    ]),
-                ]),
-            ]),
-        ]),
+                    ])),
+                ])),
+            ])),
+        ])),
         "",
     );
     contract("`[0 ~@(list 1 2) ~(+ 1 2)]", integers(&[0, 1, 2, 3]), "");
@@ -213,11 +213,11 @@ fn syntax_rules_supported_subset() {
             Value::Integer(9),
             Value::Integer(8),
             Value::Nil,
-            Value::List(im::vector![
+            Value::List(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ]),
+            ])),
         ]),
         "",
     );
@@ -571,7 +571,7 @@ fn mutual_tail_calls_and_variadic_rebinding() {
         vector([
             Value::Boolean(true),
             Value::Boolean(false),
-            Value::List(im::vector![Value::Integer(1), Value::Integer(2)]),
+            Value::List(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         ]),
         "",
     );

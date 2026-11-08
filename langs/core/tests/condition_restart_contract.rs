@@ -20,7 +20,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
     let t = Arc::clone(&trace);
     ctx.env.set(
         "log-cleanup!".into(),
-        Value::NativeFunction(NativeFn::new("log-cleanup!", move |args, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("log-cleanup!", move |args, _| {
             let msg = match args.get(0) {
                 Some(Value::String(s)) => s.clone(),
                 Some(other) => other.to_string(),
@@ -28,7 +28,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
             };
             t.lock().unwrap().push(msg);
             Ok(Value::Nil)
-        })),
+        }))),
     );
     let result = eval_source(&ctx, "probe", src);
     let trace = trace.lock().unwrap().clone();

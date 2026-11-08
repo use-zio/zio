@@ -38,8 +38,8 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
         return Ok(value.clone());
     };
     Ok(match node.kind {
-        NodeKind::List => Value::List(node.children.iter().map(SyntaxNode::to_value).collect()),
-        NodeKind::Vector => Value::Vector(node.children.iter().map(SyntaxNode::to_value).collect()),
+        NodeKind::List => Value::List(Arc::new(node.children.iter().map(SyntaxNode::to_value).collect())),
+        NodeKind::Vector => Value::Vector(Arc::new(node.children.iter().map(SyntaxNode::to_value).collect())),
         NodeKind::Map => {
             let mut map = ImHashMap::new();
             let mut children = node.children.iter();
@@ -61,10 +61,10 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
     }
     Ok(match value {
         Value::List(items) => {
-            Value::List(items.iter().map(compiler_datum).collect::<Result<_, _>>()?)
+            Value::List(Arc::new(items.iter().map(compiler_datum).collect::<Result<_, _>>()?))
         }
         Value::Vector(items) => {
-            Value::Vector(items.iter().map(compiler_datum).collect::<Result<_, _>>()?)
+            Value::Vector(Arc::new(items.iter().map(compiler_datum).collect::<Result<_, _>>()?))
         }
         Value::Map(items) => Value::Map(
             items
@@ -80,10 +80,10 @@ pub(crate) fn compiler_position(args: &[Value]) -> Result<Value, EvalError> {
     let span =
         crate::syntax::SyntaxNode::from_value(compiler_argument(&args)?).and_then(|node| node.span);
     Ok(span.map_or(Value::Nil, |span| {
-        Value::Vector(vector![
+        Value::Vector(Arc::new(vector![
             Value::Integer(span.line as i64),
             Value::Integer(span.col as i64),
-        ])
+        ]))
     }))
 }
 
@@ -112,9 +112,9 @@ pub(crate) fn compiler_order_keys(args: &[Value]) -> Result<Value, EvalError> {
         })
         .collect::<Result<Vec<_>, EvalError>>()?;
     keys.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(Value::Vector(
+    Ok(Value::Vector(Arc::new(
         keys.into_iter().map(|(_, key)| key).collect(),
-    ))
+    )))
 }
 
 pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
@@ -226,7 +226,7 @@ pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, Eval
     if !matches!(parts.get(1), Some(Value::Integer(index)) if *index >= 0) {
         return Err(EvalError::invalid_form("invalid capture index"));
     }
-    parts[0] = Value::Keyword(kind);
+    Arc::make_mut(&mut parts)[0] = Value::Keyword(kind);
     Ok(Value::Vector(parts))
 }
 

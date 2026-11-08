@@ -4,6 +4,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
     use num_traits::ToPrimitive;
@@ -123,7 +124,7 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
         }
         Json::String(v) => Value::String(v),
         Json::Array(items) => {
-            Value::Vector(items.into_iter().map(from_json).collect::<Result<_, _>>()?)
+            Value::Vector(Arc::new(items.into_iter().map(from_json).collect::<Result<_, _>>()?))
         }
         Json::Object(items) => {
             // Reverse the tagged encoding. An object with exactly one
@@ -174,10 +175,10 @@ pub fn json_parse_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
 pub fn register(env: &Gc<Env>) {
     env.set(
         "json-stringify".into(),
-        Value::NativeFunction(NativeFn::new("json-stringify", json_stringify_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("json-stringify", json_stringify_fn))),
     );
     env.set(
         "json-parse".into(),
-        Value::NativeFunction(NativeFn::new("json-parse", json_parse_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("json-parse", json_parse_fn))),
     );
 }

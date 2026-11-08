@@ -304,6 +304,15 @@ impl std::fmt::Debug for FutureCell {
 }
 
 /// Runtime value — the output of evaluation.
+///
+/// Representation contract (ADR-040): immediate values stay inline; the
+/// measured-large payloads are pointer handles. `im::Vector<Value>` was
+/// 64 bytes inline (72-byte `Value` memmoves on every stack push/pop and
+/// clone), so `List`/`Vector` are `Arc`-boxed; `NativeFn` (56 bytes
+/// inline) is `Arc`-boxed for the same reason. `im::HashMap` is
+/// pointer-level already (Arc root, O(1) clone) and stays inline at 24
+/// bytes, as do strings/symbols/keywords (ADR-031). The const assertion
+/// below pins `size_of::<Value>()` at the 32-byte target.
 #[derive(Debug)]
 pub enum Value {
     Nil,
@@ -313,11 +322,17 @@ pub enum Value {
     String(String),
     Symbol(String),
     Keyword(String),
-    List(Vector<Value>),
-    Vector(Vector<Value>),
+    /// Boxed (ADR-040): the persistent vector was 64B inline; the Arc
+    /// clone is O(1) shared as before, and `Trace` dereferences through
+    /// the handle so collection still reaches every element.
+    List(Arc<Vector<Value>>),
+    /// Boxed (ADR-040), same contract as `List`.
+    Vector(Arc<Vector<Value>>),
     Map(HashMap<Value, Value>),
     Function(Gc<Function>),
-    NativeFunction(NativeFn),
+    /// Boxed (ADR-040): `NativeFn` was 56B inline. Identity is the `id`
+    /// counter (unchanged), so an `Arc` clone is the same native.
+    NativeFunction(Arc<NativeFn>),
     Macro(Gc<Macro>),
     Char(char),
     /// A condition value (contract §2): named, carries payload + span.
@@ -345,11 +360,24 @@ pub enum Value {
     Continuation(Gc<crate::vm::engine::Continuation>),
 }
 
+/// ADR-040 hard gate: the value stays pointer-handle sized. Operand stack
+/// push/pop, argument collection and value clones memmove exactly this
+/// many bytes, so a new inline payload over 24 bytes (which would push the
+/// enum past 32) must be justified against this ADR, not slipped in.
+const _: () = assert!(
+    std::mem::size_of::<Value>() <= 32,
+    "ADR-040: size_of::<Value>() must stay <= 32 bytes"
+);
+
 // `Value::Object` must deep-copy on clone (anonymous instances clone,
 // named/registered identity shares — pinned by `image_contract`
 // `zos_identity_shares_but_anonymous_instances_clone`), while every heap
 // handle clone shares. The derived `Clone` would share the object cell like
 // any other variant, so the clone is manual: one fresh cell per copy.
+//
+// List/Vector/NativeFunction clones are `Arc` clones (ADR-040): O(1)
+// shared handles, the same observable sharing semantics the persistent
+// collections had, at a third of the bytes moved.
 impl Clone for Value {
     fn clone(&self) -> Self {
         match self {
@@ -608,8 +636,8 @@ impl From<Sexp> for Value {
             Sexp::String(s, _) => Value::String(s),
             Sexp::Symbol(s, _) => Value::Symbol(s),
             Sexp::Keyword(k, _) => Value::Keyword(k),
-            Sexp::List(l, _) => Value::List(l.into_iter().map(Value::from).collect()),
-            Sexp::Vector(v, _) => Value::Vector(v.into_iter().map(Value::from).collect()),
+            Sexp::List(l, _) => Value::List(Arc::new(l.into_iter().map(Value::from).collect())),
+            Sexp::Vector(v, _) => Value::Vector(Arc::new(v.into_iter().map(Value::from).collect())),
             Sexp::Map(m, _) => Value::Map(
                 m.into_iter()
                     .map(|(k, v)| (Value::from(k), Value::from(v)))
@@ -834,12 +862,12 @@ mod tests {
 
     #[test]
     fn test_collection_equality() {
-        let v1 = Value::Vector(vector![Value::Integer(1), Value::Integer(2)]);
-        let v2 = Value::Vector(vector![Value::Integer(1), Value::Integer(2)]);
+        let v1 = Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
+        let v2 = Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
         assert_eq!(v1, v2);
 
-        let l1 = Value::List(vector![Value::Integer(1), Value::Integer(2)]);
-        let l2 = Value::List(vector![Value::Integer(1), Value::Integer(2)]);
+        let l1 = Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
+        let l2 = Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
         assert_eq!(l1, l2);
 
         let m1 = Value::Map(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)});
@@ -876,11 +904,11 @@ mod tests {
         let v: Value = s.into();
         assert_eq!(
             v,
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Symbol("+".into()),
                 Value::Integer(1),
                 Value::Integer(2)
-            ])
+            ]))
         );
     }
 

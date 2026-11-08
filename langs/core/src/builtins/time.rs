@@ -15,6 +15,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{NativeFn, Value};
+use std::sync::Arc;
 
 /// The monotonic clock's origin: the first read, not process start. Only
 /// elapsed differences are meaningful, and differences are what callers
@@ -45,10 +46,10 @@ pub fn monotonic_ms(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, E
 pub fn register(env: &Gc<Env>) {
     env.set(
         "now-ms".into(),
-        Value::NativeFunction(NativeFn::new("now-ms", now_ms)),
+        Value::NativeFunction(Arc::new(NativeFn::new("now-ms", now_ms))),
     );
     env.set(
         "monotonic-ms".into(),
-        Value::NativeFunction(NativeFn::new("monotonic-ms", monotonic_ms)),
+        Value::NativeFunction(Arc::new(NativeFn::new("monotonic-ms", monotonic_ms))),
     );
 }

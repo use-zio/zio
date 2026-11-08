@@ -11,6 +11,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 // ── ZOS Object Operations ─────────────────────────────────────────
 
@@ -153,7 +154,7 @@ pub fn class_direct_superclasses_fn(
         .iter()
         .map(|c| Value::Symbol(c.name.clone()))
         .collect();
-    Ok(Value::List(supers))
+    Ok(Value::List(Arc::new(supers)))
 }
 
 /// (class-precedence-list class) → list of symbols
@@ -170,7 +171,7 @@ pub fn class_precedence_list_fn(
         .iter()
         .map(|name| Value::Symbol(name.clone()))
         .collect();
-    Ok(Value::List(cpl))
+    Ok(Value::List(Arc::new(cpl)))
 }
 
 /// (class-slots class) → list of slot name symbols
@@ -184,7 +185,7 @@ pub fn class_slots_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         .iter()
         .map(|s| Value::Symbol(s.name.clone()))
         .collect();
-    Ok(Value::List(slots))
+    Ok(Value::List(Arc::new(slots)))
 }
 
 /// (generic-function-name gf) → symbol
@@ -230,10 +231,10 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
                         crate::zos::gf::MethodQualifier::After => Value::Keyword("after".into()),
                         crate::zos::gf::MethodQualifier::Around => Value::Keyword("around".into()),
                     };
-                    let method_desc: im::Vector<Value> = vector![Value::List(specializers), qual,];
-                    methods.push_back(Value::List(method_desc));
+                    let method_desc: im::Vector<Value> = vector![Value::List(Arc::new(specializers)), qual,];
+                    methods.push_back(Value::List(Arc::new(method_desc)));
                 }
-                Ok(Value::List(methods))
+                Ok(Value::List(Arc::new(methods)))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
             }
@@ -253,48 +254,48 @@ fn value_to_class_ref(v: &Value) -> Result<crate::zos::object::ClassRef, EvalErr
 pub fn register(env: &Gc<Env>) {
     env.set(
         "slot-value".into(),
-        Value::NativeFunction(NativeFn::new("slot-value", slot_value_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("slot-value", slot_value_fn))),
     );
     env.set(
         "make-instance".into(),
-        Value::NativeFunction(NativeFn::new("make-instance", make_instance_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("make-instance", make_instance_fn))),
     );
     env.set(
         "class-of".into(),
-        Value::NativeFunction(NativeFn::new("class-of", class_of_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("class-of", class_of_fn))),
     );
     env.set(
         "class-name".into(),
-        Value::NativeFunction(NativeFn::new("class-name", class_name_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("class-name", class_name_fn))),
     );
     env.set(
         "class-direct-superclasses".into(),
-        Value::NativeFunction(NativeFn::new(
+        Value::NativeFunction(Arc::new(NativeFn::new(
             "class-direct-superclasses",
             class_direct_superclasses_fn,
-        )),
+        ))),
     );
     env.set(
         "class-precedence-list".into(),
-        Value::NativeFunction(NativeFn::new(
+        Value::NativeFunction(Arc::new(NativeFn::new(
             "class-precedence-list",
             class_precedence_list_fn,
-        )),
+        ))),
     );
     env.set(
         "class-slots".into(),
-        Value::NativeFunction(NativeFn::new("class-slots", class_slots_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("class-slots", class_slots_fn))),
     );
     env.set(
         "slot-definitions".into(),
-        Value::NativeFunction(NativeFn::new("slot-definitions", class_slots_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("slot-definitions", class_slots_fn))),
     );
     env.set(
         "generic-function-name".into(),
-        Value::NativeFunction(NativeFn::new("generic-function-name", gf_name_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("generic-function-name", gf_name_fn))),
     );
     env.set(
         "generic-function-methods".into(),
-        Value::NativeFunction(NativeFn::new("generic-function-methods", gf_methods_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("generic-function-methods", gf_methods_fn))),
     );
 }

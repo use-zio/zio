@@ -17,6 +17,7 @@ use crate::value::{NativeFn, NativeMetadata, Value};
 
 use super::query_metadata::describe_value;
 use crate::gc::Gc;
+use std::sync::Arc;
 
 fn keyword(name: &str) -> Value {
     Value::Keyword(name.into())
@@ -107,7 +108,7 @@ fn unknown_common() -> HashMap<Value, Value> {
     map.insert(map_key("doc"), Value::Nil);
     map.insert(map_key("documentation"), keyword("unknown"));
     map.insert(map_key("source"), Value::Nil);
-    map.insert(map_key("examples"), Value::Vector(Vector::new()));
+    map.insert(map_key("examples"), Value::Vector(Arc::new(Vector::new())));
     map
 }
 
@@ -165,7 +166,7 @@ fn module_common_fields(parts: &[String], status: &str) -> HashMap<Value, Value>
 
 fn unloaded_module_description(parts: &[String]) -> HashMap<Value, Value> {
     let mut map = module_common_fields(parts, "not-loaded");
-    map.insert(map_key("exports"), Value::Vector(Vector::new()));
+    map.insert(map_key("exports"), Value::Vector(Arc::new(Vector::new())));
     map
 }
 
@@ -190,7 +191,7 @@ fn module_description(engine: &dyn EvalEngine, module: &Module) -> HashMap<Value
     }
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let export_values: Vector<Value> = exports.into_iter().map(|(_, value)| value).collect();
-    map.insert(map_key("exports"), Value::Vector(export_values));
+    map.insert(map_key("exports"), Value::Vector(Arc::new(export_values)));
     map
 }
 
@@ -363,7 +364,7 @@ fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
     match description_field(description, "examples") {
         Value::Vector(examples) if !examples.is_empty() => {
             lines.push("examples:".to_string());
-            for example in examples {
+            for example in examples.iter() {
                 if let Value::Map(example_map) = example
                     && let Value::String(text) = description_field(example_map, "text")
                 {
@@ -513,7 +514,7 @@ fn apropos_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
     };
 
     let mut result = HashMap::new();
-    result.insert(map_key("items"), Value::Vector(items));
+    result.insert(map_key("items"), Value::Vector(Arc::new(items)));
     result.insert(map_key("offset"), Value::Integer(offset as i64));
     result.insert(map_key("next-offset"), next_offset.unwrap_or(Value::Nil));
     result.insert(map_key("schema-version"), Value::Integer(1));
@@ -602,30 +603,30 @@ static LANGUAGE_CAPABILITIES_META: NativeMetadata = NativeMetadata {
 pub fn register(env: &Gc<Env>) {
     env.set(
         "describe-symbol".into(),
-        Value::NativeFunction(
+        Value::NativeFunction(Arc::new(
             NativeFn::new("describe-symbol", describe_symbol_fn)
                 .with_metadata(&DESCRIBE_SYMBOL_META),
-        ),
+        )),
     );
     env.set(
         "help".into(),
-        Value::NativeFunction(NativeFn::new("help", help_fn).with_metadata(&HELP_META)),
+        Value::NativeFunction(Arc::new(NativeFn::new("help", help_fn).with_metadata(&HELP_META))),
     );
     env.set(
         "apropos".into(),
-        Value::NativeFunction(NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META)),
+        Value::NativeFunction(Arc::new(NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META))),
     );
     env.set(
         "module-exports".into(),
-        Value::NativeFunction(
+        Value::NativeFunction(Arc::new(
             NativeFn::new("module-exports", module_exports_fn).with_metadata(&MODULE_EXPORTS_META),
-        ),
+        )),
     );
     env.set(
         "language-capabilities".into(),
-        Value::NativeFunction(
+        Value::NativeFunction(Arc::new(
             NativeFn::new("language-capabilities", language_capabilities_fn)
                 .with_metadata(&LANGUAGE_CAPABILITIES_META),
-        ),
+        )),
     );
 }

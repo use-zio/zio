@@ -15,6 +15,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{NativeFn, Value};
+use std::sync::Arc;
 
 /// Starts at 1 so the first generated name reads as a real counter value
 /// in a trace rather than as an off-by-one sentinel.
@@ -39,6 +40,6 @@ pub fn gensym(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
 pub fn register(env: &Gc<Env>) {
     env.set(
         "gensym".into(),
-        Value::NativeFunction(NativeFn::new("gensym", gensym)),
+        Value::NativeFunction(Arc::new(NativeFn::new("gensym", gensym))),
     );
 }

@@ -13,6 +13,7 @@ use zio_core::bootstrap::{language_context, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::error::EvalError;
 use zio_core::value::Value;
+use std::sync::Arc;
 
 /// Compile-and-execute one unit on the VM path — the discipline the CLI
 /// script loader runs under (ADR-021).
@@ -60,7 +61,7 @@ fn compiled_container_constants_preserve_chars() {
     .unwrap_or_else(|e| panic!("container constants failed: {e}"));
     assert_eq!(
         value,
-        Value::Vector(im::vector![Value::Integer(97), Value::Integer(10)]),
+        Value::Vector(Arc::new(im::vector![Value::Integer(97), Value::Integer(10)])),
         "vector/map-held chars corrupted: {value}"
     );
 }
@@ -74,7 +75,7 @@ fn compiled_quote_preserves_chars() {
     let list = run_compiled("'(#\\a #\\space)").unwrap_or_else(|e| panic!("quoted list failed: {e}"));
     assert_eq!(
         list,
-        Value::List(im::vector![Value::Char('a'), Value::Char(' ')]),
+        Value::List(Arc::new(im::vector![Value::Char('a'), Value::Char(' ')])),
         "quoted list corrupted: {list}"
     );
 }

@@ -189,7 +189,7 @@ impl State {
                 let restart_fields = match &error {
                     EvalError::RestartRequested { name, args, .. } => Some((
                         Value::Symbol(name.to_string()),
-                        Value::Vector(args.as_ref().clone()),
+                        Value::Vector(Arc::new(args.as_ref().clone())),
                     )),
                     _ => None,
                 };
@@ -320,12 +320,12 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         let weak = Rc::downgrade(&state);
         let full_name = format!("interpreter/{name}");
         let function =
-            Value::NativeFunction(NativeFn::new(full_name.clone(), move |args, engine| {
+            Value::NativeFunction(Arc::new(NativeFn::new(full_name.clone(), move |args, engine| {
                 let state = weak
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
                 mechanism(&state, name, args.to_vec(), engine)
-            }));
+            })));
         // Mechanism natives register in the shared base env (WP-02): the
         // compiled frontend resolves them through its lexical chain, and
         // user code still reaches them through the root env's parent.
@@ -336,7 +336,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         let state = state.clone();
         crate::bootstrap::base_env(ctx).set(
             name.into(),
-            Value::NativeFunction(NativeFn::new(name, move |args, engine| {
+            Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
                 arity(&args, 2)?;
                 let source = string(&args[0])?;
                 let name = string(&args[1])?;
@@ -354,7 +354,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
                 } else {
                     Ok(nodes)
                 }
-            })),
+            }))),
         );
     }
 }
@@ -416,7 +416,7 @@ fn mechanism(
                     col += scalar.len_utf8() as i64;
                 }
             }
-            Ok(Value::Vector(output))
+            Ok(Value::Vector(Arc::new(output)))
         }
         "byte-count" => {
             arity(&args, 1)?;
@@ -486,10 +486,10 @@ fn mechanism(
             Ok(map([
                 (
                     "params",
-                    Value::Vector(function.params.iter().cloned().map(Value::String).collect()),
+                    Value::Vector(Arc::new(function.params.iter().cloned().map(Value::String).collect())),
                 ),
                 ("env", state.retain_env(&function.env)),
-                ("body", Value::Vector(vector![body.to_value()])),
+                ("body", Value::Vector(Arc::new(vector![body.to_value()]))),
             ]))
         }
         "vector-swap" => {
@@ -510,7 +510,7 @@ fn mechanism(
                 output[left] = right_value;
                 output[right] = left_value;
             }
-            Ok(Value::Vector(output))
+            Ok(Value::Vector(Arc::new(output)))
         }
         "function" | "macro" => {
             let offset = usize::from(name == "macro");
@@ -665,10 +665,10 @@ fn environment(
         "owned" => {
             arity(args, 3)?;
             let value = env.get_owned(string(&args[2])?);
-            Ok(Value::Vector(vector![
+            Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
-            ]))
+            ])))
         }
         "lookup" => {
             arity(args, 3)?;
@@ -676,10 +676,10 @@ fn environment(
             let value = env
                 .get(name)
                 .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
-            Ok(Value::Vector(vector![
+            Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
-            ]))
+            ])))
         }
         "set" | "update" => {
             arity(args, 4)?;
@@ -753,7 +753,7 @@ fn condition(
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let captured = name;
-            Ok(Value::NativeFunction(NativeFn::new(
+            Ok(Value::NativeFunction(Arc::new(NativeFn::new(
                 format!("restart:{captured}"),
                 move |call_args, _| {
                     Err(EvalError::restart_requested(
@@ -761,7 +761,7 @@ fn condition(
                         call_args.iter().cloned().collect(),
                     ))
                 },
-            )))
+            ))))
         }
         "cleanup" => {
             arity(args, 4)?;
@@ -819,14 +819,14 @@ fn callable_info(
                 ("name", Value::String(mac.name.clone())),
                 (
                     "params",
-                    Value::Vector(mac.params.iter().cloned().map(Value::String).collect()),
+                    Value::Vector(Arc::new(mac.params.iter().cloned().map(Value::String).collect())),
                 ),
                 (
                     "rest",
                     mac.rest_param.clone().map_or(Value::Nil, Value::String),
                 ),
                 ("env", state.retain_env(&mac.env)),
-                ("body", Value::Vector(body)),
+                ("body", Value::Vector(Arc::new(body))),
                 ("compiled-callable", callable),
             ]));
         }
@@ -868,10 +868,10 @@ fn callable_info(
         ("name", Value::String(name.into())),
         (
             "params",
-            Value::Vector(params.iter().cloned().map(Value::String).collect()),
+            Value::Vector(Arc::new(params.iter().cloned().map(Value::String).collect())),
         ),
         ("rest", rest.clone().map_or(Value::Nil, Value::String)),
-        ("body", Value::Vector(vector![syntax.to_value()])),
+        ("body", Value::Vector(Arc::new(vector![syntax.to_value()]))),
         ("env", state.retain_env(env)),
     ]))
 }
@@ -892,7 +892,7 @@ fn target_call(
             let descriptor = callable_info(state, &callable, engine.underlying)?;
             return state.implementation_call(
                 "zi-apply",
-                vec![descriptor, Value::Vector(args.into_iter().collect())],
+                vec![descriptor, Value::Vector(Arc::new(args.into_iter().collect()))],
                 engine.underlying,
             );
         }
@@ -1141,13 +1141,13 @@ fn module(
         }
         "take-exports" => {
             arity(args, 2)?;
-            Ok(Value::Vector(
+            Ok(Value::Vector(Arc::new(
                 engine
                     .take_module_exports()
                     .into_iter()
                     .map(Value::String)
                     .collect(),
-            ))
+            )))
         }
         "register" => {
             arity(args, 5)?;
@@ -1202,7 +1202,7 @@ fn module(
                 ("exports", Value::Map(exports)),
                 (
                     "names",
-                    Value::Vector(module.exports.iter().cloned().map(Value::String).collect()),
+                    Value::Vector(Arc::new(module.exports.iter().cloned().map(Value::String).collect())),
                 ),
                 ("env", state.retain_env(&module.env)),
             ]))
@@ -1461,7 +1461,7 @@ impl EvalRuntime for MetaEngine<'_> {
         self.state
             .implementation_call(
                 "zi-eval",
-                vec![Value::Vector(vector![syntax.to_value()]), handle],
+                vec![Value::Vector(Arc::new(vector![syntax.to_value()])), handle],
                 self.underlying,
             )
             .map(TailResult::Value)
@@ -1585,13 +1585,13 @@ impl EvalEngine for MetaEngine<'_> {
         Some(
             callable_info(
                 self.state,
-                &Value::NativeFunction(function.clone()),
+                &Value::NativeFunction(Arc::new(function.clone())),
                 self.underlying,
             )
             .and_then(|descriptor| {
                 self.state.implementation_call(
                     "zi-apply",
-                    vec![descriptor, Value::Vector(args.iter().cloned().collect())],
+                    vec![descriptor, Value::Vector(Arc::new(args.iter().cloned().collect()))],
                     self.underlying,
                 )
             }),
@@ -1610,7 +1610,7 @@ impl EvalEngine for MetaEngine<'_> {
             let call_node = self.state.implementation_call(
                 "zi-expand-data",
                 vec![
-                    Value::List(call_data),
+                    Value::List(Arc::new(call_data)),
                     Value::String(mac.name.clone()),
                     Value::Nil,
                 ],
@@ -1618,13 +1618,13 @@ impl EvalEngine for MetaEngine<'_> {
             )?;
             let node = SyntaxNode::from_value(&call_node)
                 .ok_or_else(|| EvalError::invalid_form("malformed macro callback syntax"))?;
-            let arguments = Value::Vector(
+            let arguments = Value::Vector(Arc::new(
                 node.children
                     .iter()
                     .skip(1)
                     .map(SyntaxNode::to_value)
                     .collect(),
-            );
+            ));
             let expanded = self.state.implementation_call(
                 "zi-expand",
                 vec![descriptor, arguments, call_node],

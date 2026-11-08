@@ -74,7 +74,7 @@ fn macros_defined_in_an_earlier_unit_expand_in_a_later_one() {
     let v = run_unit(&ctx, "u", "(twice (+ 1 2))").unwrap();
     assert_eq!(
         v,
-        Value::List(im::vector![Value::Integer(3), Value::Integer(3)])
+        Value::List(Arc::new(im::vector![Value::Integer(3), Value::Integer(3)]))
     );
 }
 
@@ -145,7 +145,7 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
         .unwrap_or_else(|e| panic!("compilation after shadowing broke: {e:?}"));
     assert_eq!(
         later,
-        Value::List(im::vector![Value::Integer(2), Value::Integer(4), Value::Integer(6)])
+        Value::List(Arc::new(im::vector![Value::Integer(2), Value::Integer(4), Value::Integer(6)]))
     );
 }
 
@@ -166,7 +166,7 @@ fn top_level_def_of_a_frontend_global_keeps_later_units_compiling() {
     let third = run_unit(&ctx, "call-pair", "(pair)").unwrap();
     assert_eq!(
         third,
-        Value::Vector(im::vector![Value::Integer(1), Value::Integer(1)])
+        Value::Vector(Arc::new(im::vector![Value::Integer(1), Value::Integer(1)]))
     );
 }
 
@@ -201,6 +201,6 @@ fn user_macros_stay_visible_to_the_compiler_across_shadowing() {
     .unwrap_or_else(|e| panic!("macro under shadowing failed: {e:?}"));
     assert_eq!(
         value,
-        Value::Vector(im::vector![Value::Integer(2), Value::Keyword("user-count".into())])
+        Value::Vector(Arc::new(im::vector![Value::Integer(2), Value::Keyword("user-count".into())]))
     );
 }

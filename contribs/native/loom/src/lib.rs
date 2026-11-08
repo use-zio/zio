@@ -175,17 +175,17 @@ pub fn install(
 ) {
     ctx.env.set(
         "llm-complete".into(),
-        Value::NativeFunction(NativeFn::new(
+        Value::NativeFunction(Arc::new(NativeFn::new(
             "llm-complete",
             move |args: &[Value], _engine: &dyn EvalEngine| llm_complete_fn(&llm, args),
-        )),
+        ))),
     );
     ctx.env.set(
         "embed".into(),
-        Value::NativeFunction(NativeFn::new(
+        Value::NativeFunction(Arc::new(NativeFn::new(
             "embed",
             move |args: &[Value], _engine: &dyn EvalEngine| embed_fn(&embed, args),
-        )),
+        ))),
     );
 }
 
@@ -349,9 +349,9 @@ fn embed_fn(host: &Option<Arc<dyn EmbedHost>>, args: &[Value]) -> Result<Value, 
     }
     let rows: Vector<Value> = vectors
         .iter()
-        .map(|row| Value::Vector(row.iter().copied().map(Value::Float).collect()))
+        .map(|row| Value::Vector(Arc::new(row.iter().copied().map(Value::Float).collect())))
         .collect();
-    Ok(Value::Vector(rows))
+    Ok(Value::Vector(Arc::new(rows)))
 }
 
 // ── Small value helpers ─────────────────────────────────────────

@@ -79,7 +79,8 @@ fn propose(ctx: &EvalContext, history: &str) -> Result<Value, EvalError> {
 fn as_strings(value: Value) -> Vec<String> {
     match value {
         Value::Vector(rows) | Value::List(rows) => rows
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|v| match v {
                 Value::String(s) => s,
                 other => panic!("candidate must be a string, got {other:?}"),
@@ -222,7 +223,7 @@ fn zio_parse_matches_the_rust_reference() {
             .collect();
         assert_eq!(
             zio_lines,
-            Value::Vector(expected.into_iter().collect()),
+            Value::Vector(Arc::new(expected.into_iter().collect())),
             "answer: {answer:?}"
         );
     }

@@ -23,6 +23,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{FutureCell, NativeFn, Value};
+use std::sync::Arc;
 
 /// (future-call f) → future — SYNCHRONOUS PLACEHOLDER (ADR-012).
 /// Evaluates f immediately on the calling thread and wraps the result in a
@@ -138,30 +139,30 @@ pub fn recv_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
 pub fn register(env: &Gc<Env>) {
     env.set(
         "future-call".into(),
-        Value::NativeFunction(NativeFn::new("future-call", future_call_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("future-call", future_call_fn))),
     );
     env.set(
         "promise".into(),
-        Value::NativeFunction(NativeFn::new("promise", promise_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("promise", promise_fn))),
     );
     env.set(
         "deliver".into(),
-        Value::NativeFunction(NativeFn::new("deliver", deliver_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("deliver", deliver_fn))),
     );
     env.set(
         "deref".into(),
-        Value::NativeFunction(NativeFn::new("deref", deref_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("deref", deref_fn))),
     );
     env.set(
         "chan".into(),
-        Value::NativeFunction(NativeFn::new("chan", chan_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("chan", chan_fn))),
     );
     env.set(
         "send!".into(),
-        Value::NativeFunction(NativeFn::new("send!", send_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("send!", send_fn))),
     );
     env.set(
         "recv!".into(),
-        Value::NativeFunction(NativeFn::new("recv!", recv_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("recv!", recv_fn))),
     );
 }

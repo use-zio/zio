@@ -53,7 +53,7 @@ fn execute(
     call(
         ctx,
         "host/db-execute",
-        vec![db.clone(), Value::String(sql.into()), Value::Vector(params)],
+        vec![db.clone(), Value::String(sql.into()), Value::Vector(Arc::new(params))],
     )
 }
 fn query(ctx: &EvalContext, db: &Value, sql: &str) -> Value {
@@ -63,7 +63,7 @@ fn query(ctx: &EvalContext, db: &Value, sql: &str) -> Value {
         vec![
             db.clone(),
             Value::String(sql.into()),
-            Value::Vector(Vector::new())
+            Value::Vector(Arc::new(Vector::new()))
         ],
     )
     .unwrap()
@@ -91,7 +91,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
                 vec![
                     db.clone(),
                     Value::String("UPDATE counters SET version=9".into()),
-                    Value::Vector(Vector::new()),
+                    Value::Vector(Arc::new(Vector::new())),
                 ],
                 engine,
             )?;
@@ -102,7 +102,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
         call(
             &ctx,
             "host/db-transaction",
-            vec![db.clone(), Value::NativeFunction(failed)]
+            vec![db.clone(), Value::NativeFunction(Arc::new(failed))]
         )
         .is_err()
     );
@@ -140,7 +140,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
             vec![
                 db,
                 Value::String("SELECT 1".into()),
-                Value::Vector(Vector::new())
+                Value::Vector(Arc::new(Vector::new()))
             ]
         )
         .is_err()
@@ -328,10 +328,10 @@ fn scalar_and_ordered_json_encodings_preserve_exact_historical_bytes() {
         .unwrap(),
         Value::Float(1.5)
     );
-    let pairs = Value::Vector(vector![
-        Value::Vector(vector![Value::String("z".into()), Value::Integer(1)]),
-        Value::Vector(vector![Value::String("a".into()), Value::Nil])
-    ]);
+    let pairs = Value::Vector(Arc::new(vector![
+        Value::Vector(Arc::new(vector![Value::String("z".into()), Value::Integer(1)])),
+        Value::Vector(Arc::new(vector![Value::String("a".into()), Value::Nil]))
+    ]));
     let encoded = call(&ctx, "host/json-ordered", vec![pairs]).unwrap();
     assert_eq!(
         values::with_bytes(&encoded, |b| b.to_vec()).unwrap(),

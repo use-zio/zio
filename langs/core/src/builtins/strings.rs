@@ -8,6 +8,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// (str-join separator strings...) — join strings with separator.
 pub fn str_join(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -46,7 +47,7 @@ pub fn str_split(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
         .split(&sep)
         .map(|p| Value::String(p.to_string()))
         .collect();
-    Ok(Value::Vector(parts))
+    Ok(Value::Vector(Arc::new(parts)))
 }
 
 /// (str-trim string) → string — trim whitespace.
@@ -147,34 +148,34 @@ pub fn string_to_char(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
 pub fn register(env: &Gc<Env>) {
     env.set(
         "char->string".into(),
-        Value::NativeFunction(NativeFn::new("char->string", char_to_string)),
+        Value::NativeFunction(Arc::new(NativeFn::new("char->string", char_to_string))),
     );
     env.set(
         "string->char".into(),
-        Value::NativeFunction(NativeFn::new("string->char", string_to_char)),
+        Value::NativeFunction(Arc::new(NativeFn::new("string->char", string_to_char))),
     );
     env.set(
         "str-join".into(),
-        Value::NativeFunction(NativeFn::new("str-join", str_join)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str-join", str_join))),
     );
     env.set(
         "str-split".into(),
-        Value::NativeFunction(NativeFn::new("str-split", str_split)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str-split", str_split))),
     );
     env.set(
         "str-trim".into(),
-        Value::NativeFunction(NativeFn::new("str-trim", str_trim)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str-trim", str_trim))),
     );
     env.set(
         "str-contains?".into(),
-        Value::NativeFunction(NativeFn::new("str-contains?", str_contains)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str-contains?", str_contains))),
     );
     env.set(
         "str-starts-with?".into(),
-        Value::NativeFunction(NativeFn::new("str-starts-with?", str_starts_with)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str-starts-with?", str_starts_with))),
     );
     env.set(
         "str-ends-with?".into(),
-        Value::NativeFunction(NativeFn::new("str-ends-with?", str_ends_with)),
+        Value::NativeFunction(Arc::new(NativeFn::new("str-ends-with?", str_ends_with))),
     );
 }

@@ -73,13 +73,13 @@ fn mid_execution_def_invalidates_warm_slots() {
     );
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Keyword("a".into()),
             Value::Keyword("a".into()),
             Value::Keyword("defined".into()),
             Value::Keyword("b".into()),
             Value::Keyword("b".into()),
-        ])
+        ]))
     );
 }
 
@@ -93,12 +93,12 @@ fn set_global_bumps_generation_for_cached_reads() {
     let unit = compile_unit(&ctx, "reads-x", "(defn f [] x) [(f) (f)]");
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
-        Value::Vector(im::vector![Value::Integer(1), Value::Integer(1)])
+        Value::Vector(Arc::new(im::vector![Value::Integer(1), Value::Integer(1)]))
     );
     run_unit(&ctx, "set-x", "(set! x 2)").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
-        Value::Vector(im::vector![Value::Integer(2), Value::Integer(2)])
+        Value::Vector(Arc::new(im::vector![Value::Integer(2), Value::Integer(2)]))
     );
 }
 
@@ -118,14 +118,14 @@ fn mid_execution_set_global_invalidates_warm_slots() {
     );
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
-        Value::Vector(im::vector![
+        Value::Vector(Arc::new(im::vector![
             Value::Keyword("before".into()),
             Value::Keyword("before".into()),
             Value::Keyword("after".into()),
             Value::Keyword("after".into()),
             Value::Keyword("before".into()),
             Value::Keyword("before".into()),
-        ])
+        ]))
     );
 }
 
@@ -169,12 +169,12 @@ fn chain_depth_resolution_stays_distinct_per_scope() {
     let unit = compile_unit(&ctx, "reads-inc", "(defn f [n] (inc n)) [(f 1) (f 1)]");
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
-        Value::Vector(im::vector![Value::Integer(2), Value::Integer(2)])
+        Value::Vector(Arc::new(im::vector![Value::Integer(2), Value::Integer(2)]))
     );
     run_unit(&ctx, "shadow-inc", "(def inc (fn [n] (- n 1)))").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
-        Value::Vector(im::vector![Value::Integer(0), Value::Integer(0)])
+        Value::Vector(Arc::new(im::vector![Value::Integer(0), Value::Integer(0)]))
     );
 }
 

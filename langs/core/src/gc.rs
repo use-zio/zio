@@ -43,6 +43,7 @@ use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 // Set while tracing encounters a `RefCell`/`Mutex` it cannot read: the
@@ -554,6 +555,18 @@ unsafe impl<T: Trace> Trace for Vec<T> {
         for item in self {
             item.trace(visit);
         }
+    }
+}
+
+/// ADR-040: boxed value payloads (`Arc<im::Vector<Value>>`) must remain
+/// reachable to the collector, so tracing dereferences the handle. Sound:
+/// an `Arc` shared between values is immutable here (mutation goes through
+/// the Gc-cell discipline), so it cannot create a cycle by itself — it
+/// just has to be *visible* to the traversal, exactly like an inline
+/// collection would be.
+unsafe impl<T: Trace + ?Sized> Trace for Arc<T> {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        (**self).trace(visit);
     }
 }
 

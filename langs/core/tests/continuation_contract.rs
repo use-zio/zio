@@ -10,6 +10,7 @@
 use zio_core::gc;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
+use std::sync::Arc;
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
@@ -45,7 +46,7 @@ fn escape_then_resume_returns_through_callcc() {
     // value. The final form observes the delivered value.
     assert_eq!(
         out,
-        Value::Vector(zio_core::im::vector![Value::Integer(41), Value::Integer(42)])
+        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(41), Value::Integer(42)]))
     );
 }
 
@@ -152,11 +153,11 @@ fn escape_cleanup_order() {
     // the extent is a fresh dynamic activation).
     assert_eq!(
         items[0],
-        Value::Vector(zio_core::im::vector![
+        Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("captured".into()),
             Value::Keyword("cleanup".into()),
             Value::Keyword("cleanup".into()),
-        ]),
+        ])),
         "cleanup runs at escape and again at the resumed extent's exit: {out}"
     );
     assert_eq!(items[1], Value::Keyword("escaped".into()));

@@ -214,7 +214,7 @@ impl EvalEngine for EvalContext {
             return Ok(Value::Nil);
         }
         let captured = name.to_string();
-        Ok(Value::NativeFunction(crate::value::NativeFn::new(
+        Ok(Value::NativeFunction(Arc::new(crate::value::NativeFn::new(
             format!("restart:{captured}"),
             move |args, _| {
                 Err(EvalError::restart_requested(
@@ -222,7 +222,7 @@ impl EvalEngine for EvalContext {
                     args.iter().cloned().collect(),
                 ))
             },
-        )))
+        ))))
     }
 }
 
@@ -460,7 +460,7 @@ fn eval_vector(
     for item in items {
         values.push_back(eval_inner(item, env, false, engine)?.into_value());
     }
-    Ok(TailResult::Value(Value::Vector(values)))
+    Ok(TailResult::Value(Value::Vector(Arc::new(values))))
 }
 
 fn eval_map(
@@ -891,11 +891,11 @@ mod tests {
         assert_eq!(run("(quote 42)").unwrap(), Value::Integer(42));
         assert_eq!(
             run("(quote (1 2 3))").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ])
+            ]))
         );
     }
 
@@ -1008,12 +1008,12 @@ mod tests {
         // nil and false are runtime values, not symbols
         assert_eq!(
             result,
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Symbol("if".into()),
                 Value::Boolean(false),
                 Value::Nil,
                 Value::Integer(42)
-            ])
+            ]))
         );
     }
 
@@ -1025,11 +1025,11 @@ mod tests {
         let result = eval_in_context(&s, &ctx).unwrap();
         assert_eq!(
             result,
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Symbol("+".into()),
                 Value::Integer(1),
                 Value::Integer(2)
-            ])
+            ]))
         );
     }
 
@@ -1056,15 +1056,15 @@ mod tests {
     fn test_map_filter_reduce() {
         assert_eq!(
             run("(map (fn [x] (* x 2)) [1 2 3])").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(4),
                 Value::Integer(6)
-            ])
+            ]))
         );
         assert_eq!(
             run("(filter (fn [x] (< x 3)) [1 2 3 4])").unwrap(),
-            Value::List(vector![Value::Integer(1), Value::Integer(2)])
+            Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
         );
         assert_eq!(run("(reduce + 0 [1 2 3 4])").unwrap(), Value::Integer(10));
     }
@@ -1073,16 +1073,16 @@ mod tests {
     fn test_cons_car_cdr() {
         assert_eq!(
             run("(cons 1 (list 2 3))").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ])
+            ]))
         );
         assert_eq!(run("(car (list 1 2 3))").unwrap(), Value::Integer(1));
         assert_eq!(
             run("(cdr (list 1 2 3))").unwrap(),
-            Value::List(vector![Value::Integer(2), Value::Integer(3)])
+            Value::List(Arc::new(vector![Value::Integer(2), Value::Integer(3)]))
         );
     }
 
@@ -1097,11 +1097,11 @@ mod tests {
         assert_eq!(run("(apply + (list 1 2 3))").unwrap(), Value::Integer(6));
         assert_eq!(
             run("(apply list (list 1 2 3))").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ])
+            ]))
         );
 
         // get
@@ -1150,11 +1150,11 @@ mod tests {
         );
         assert_eq!(
             run("(str-split \",\" \"a,b,c\")").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::String("a".to_string()),
                 Value::String("b".to_string()),
                 Value::String("c".to_string()),
-            ])
+            ]))
         );
         assert_eq!(
             run("(str-contains? \"hello world\" \"world\")").unwrap(),
@@ -1184,31 +1184,31 @@ mod tests {
         // range
         assert_eq!(
             run("(range 5)").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(0),
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4),
-            ])
+            ]))
         );
         assert_eq!(
             run("(range 2 5)").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4),
-            ])
+            ]))
         );
 
         // sort
         assert_eq!(
             run("(sort < [3 1 2])").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
-            ])
+            ]))
         );
     }
 
@@ -1724,16 +1724,16 @@ mod tests {
     fn test_slice() {
         assert_eq!(
             run("(slice [0 1 2 3 4] 1 3)").unwrap(),
-            Value::Vector(vector![Value::Integer(1), Value::Integer(2)])
+            Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
         );
         assert_eq!(
             run("(slice '(0 1 2 3 4) 0 2)").unwrap(),
-            Value::List(vector![Value::Integer(0), Value::Integer(1)])
+            Value::List(Arc::new(vector![Value::Integer(0), Value::Integer(1)]))
         );
         // clamped out-of-range bounds
         assert_eq!(
             run("(slice [1 2 3] 5 9)").unwrap(),
-            Value::Vector(vector![])
+            Value::Vector(Arc::new(vector![]))
         );
     }
 
@@ -1798,11 +1798,11 @@ mod tests {
         // fundamental list-building idiom, since (cdr '(x)) is nil.
         assert_eq!(
             run("(cons 1 nil)").unwrap(),
-            Value::List(vector![Value::Integer(1)])
+            Value::List(Arc::new(vector![Value::Integer(1)]))
         );
         assert_eq!(
             run("(cons 1 (cdr (list 9)))").unwrap(),
-            Value::List(vector![Value::Integer(1)])
+            Value::List(Arc::new(vector![Value::Integer(1)]))
         );
     }
 

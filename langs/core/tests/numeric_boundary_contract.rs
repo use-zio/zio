@@ -60,7 +60,7 @@ fn refused_on_line(source: &str, needle: &str, line: usize) {
 }
 
 fn integers(values: &[i64]) -> Value {
-    Value::Vector(values.iter().copied().map(Value::Integer).collect())
+    Value::Vector(Arc::new(values.iter().copied().map(Value::Integer).collect()))
 }
 
 // ── reader: i64 boundaries ─────────────────────────────────────────
@@ -103,13 +103,13 @@ fn two_pow_53_neighborhood_stays_integral_and_exact() {
          \x20 (integer? 9007199254740993)\n\
          \x20 (+ 9007199254740993 -1)\n\
          \x20 (- 9007199254740993 9007199254740992)]",
-        Value::Vector(vec![
+        Value::Vector(Arc::new(vec![
             Value::Boolean(true),
             Value::Boolean(true),
             Value::Integer(9007199254740992),
             Value::Integer(1),
         ]
-        .into()),
+        .into())),
     );
 }
 
@@ -117,14 +117,14 @@ fn two_pow_53_neighborhood_stays_integral_and_exact() {
 fn float_syntax_still_reads_as_float() {
     contract(
         "[1.5 -2.5e-1 1e3 .5 0.1]",
-        Value::Vector(vec![
+        Value::Vector(Arc::new(vec![
             Value::Float(1.5),
             Value::Float(-0.25),
             Value::Float(1000.0),
             Value::Float(0.5),
             Value::Float(0.1),
         ]
-        .into()),
+        .into())),
     );
 }
 
@@ -133,13 +133,13 @@ fn inf_and_nan_stay_symbols() {
     // Rust's f64 parser accepts these tokens; the reader must not.
     contract(
         "[(quote inf) (quote NaN) (quote infinity) (symbol? 'nan)]",
-        Value::Vector(vec![
+        Value::Vector(Arc::new(vec![
             Value::Symbol("inf".into()),
             Value::Symbol("NaN".into()),
             Value::Symbol("infinity".into()),
             Value::Boolean(true),
         ]
-        .into()),
+        .into())),
     );
 }
 
@@ -170,12 +170,12 @@ fn checked_overflow_is_a_reported_error_not_wraparound() {
 #[test]
 fn truncating_division_and_min_remainder_hold() {
     contract("[(/ 5 2) (/ -5 2) (mod -9223372036854775808 -1)]",
-        Value::Vector(vec![
+        Value::Vector(Arc::new(vec![
             Value::Integer(2),
             Value::Integer(-2),
             Value::Integer(0),
         ]
-        .into()),
+        .into())),
     );
 }
 
@@ -218,13 +218,13 @@ fn wire_roundtrip_keeps_i64_and_float_bits() {
     let again = bytecode::compile_source(&ctx, SOURCE, source).unwrap();
     assert_eq!(bytecode::serialize_module(&again).unwrap(), wire);
     let restored = bytecode::deserialize_module(&wire).unwrap();
-    let expected = Value::Vector(vec![
+    let expected = Value::Vector(Arc::new(vec![
         Value::Integer(9223372036854775807),
         Value::Integer(-9223372036854775808),
         Value::Float(0.1),
         Value::Float(1.5e300),
     ]
-    .into());
+    .into()));
     assert_eq!(bytecode::execute_module(&ctx, &module).unwrap(), expected);
     assert_eq!(bytecode::execute_module(&ctx, &restored).unwrap(), expected);
     // The wire text itself carries the exact integer digits and the

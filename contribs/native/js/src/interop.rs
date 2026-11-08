@@ -13,6 +13,7 @@ use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::eval::apply;
 use zio_core::value::{NativeFn, Value};
+use std::sync::Arc;
 
 /// Live engines plus every handle handed to Zio. QuickJS contexts are
 /// single-threaded (`Rc`-backed, not `Send`), so this table is an `Rc`
@@ -191,7 +192,7 @@ fn native(
     body: impl Fn(&[Value], &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError>
     + 'static,
 ) -> Value {
-    Value::NativeFunction(NativeFn::new(name, move |args, engine| body(&args, engine)))
+    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| body(&args, engine))))
 }
 
 fn expect(args: &[Value], minimum: usize) -> Result<(), EvalError> {

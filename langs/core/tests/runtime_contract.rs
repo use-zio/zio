@@ -413,7 +413,7 @@ fn json_codec_refuses_lossy_boundaries_and_preserves_json_values() {
         "a keyword in value position must be tagged: {encoded}"
     );
     assert_eq!(
-        to_json(&Value::Vector(im::vector![Value::Keyword("a".into())])).unwrap(),
+        to_json(&Value::Vector(Arc::new(im::vector![Value::Keyword("a".into())]))).unwrap(),
         serde_json::json!(["a"]),
         "a keyword in array position is unambiguous and stays a string"
     );

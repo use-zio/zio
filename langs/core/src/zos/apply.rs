@@ -14,6 +14,7 @@ use crate::value::{NativeFn, Value};
 use crate::zos::gf::{DispatchResult, GFObject, Method};
 use crate::zos::object::{Class, ClassRef, ZosObject};
 use crate::gc::Gc;
+use std::sync::Arc;
 
 /// Apply a ZOS heap object to already-evaluated arguments.
 /// Returns `None` when the object is not callable; the eval loop then
@@ -125,7 +126,7 @@ fn build_around_wrappers(
                 let env = Gc::new(Env::new(Some(method.body.env.clone())));
                 env.set(
                     "*next-method*".into(),
-                    Value::NativeFunction(prev_chain.clone()),
+                    Value::NativeFunction(Arc::new(prev_chain.clone())),
                 );
                 let mut body = (*method.body).clone();
                 body.env = env;

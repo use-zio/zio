@@ -235,8 +235,8 @@ impl Builder<'_> {
                         values.push_back(self.payload_value(item, &format!("{path}[{index}]"))?);
                     }
                     match map.get("seq").and_then(|s| s.as_str()) {
-                        Some("vector") => Value::Vector(values),
-                        _ => Value::List(values),
+                        Some("vector") => Value::Vector(Arc::new(values)),
+                        _ => Value::List(Arc::new(values)),
                     }
                 } else if let Some(entries) = map.get("entries").and_then(|e| e.as_array()) {
                     let mut map = im::HashMap::new();
@@ -318,9 +318,9 @@ impl Builder<'_> {
                     }
                 }
                 if node.kind == "vector" {
-                    Value::Vector(values)
+                    Value::Vector(Arc::new(values))
                 } else {
-                    Value::List(values)
+                    Value::List(Arc::new(values))
                 }
             }
             "map" => {
