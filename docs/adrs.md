@@ -884,3 +884,162 @@ harness 已有会话、在途 RunId 追踪与 cancel 通道，暂停复用同一
 ### 约束
 
 不提供跨进程暂停迁移、不把暂停快照写入镜像、不承诺暂停时未落盘外部资源的语义（文件句柄等仍由宿主管理）、不在暂停中运行任何钩子。fuel 不因暂停/恢复重置，暂停等待时间计入 wall-clock deadline 的部分由恢复时重置 deadline 吸收。
+
+## ADR-033：字符与字符串显式转换——`char->string`/`string->char`，`str` 对字符保持可读形式
+
+**状态：已采纳。**
+
+### 背景
+
+审核报告 P1：自宿编译器 `zc-const-tag`（compiler.zio:80）用 `(str x)` 编码字符常量，得到可读形式 `"#\a"`（3 字符）；而 VM wire 解码（convert.rs:753）的合同是"单字符字符串取首字符"。两合同错位使**所有**字符字面量经编译路径损坏为 `#`（`(char->integer #\a)` 返回 35），自 v0.2.0（0010bfa）潜伏且无合同覆盖。修复需先裁决 `str` 对字符的语义与编译器编码方式。
+
+### 决定
+
+- 新增 native `char->string`（字符 → 单字符字符串；非字符类型化拒绝）与 `string->char`（恰好一个字符的字符串 → 字符；空串/多字符类型化拒绝）。
+- `str` 对字符**保持现状**：返回可读形式 `"#\a"`（与 Display/quote 再读一致）。`(str x)` 的全局合同是"可再读表示"，不单为字符破例；需要原始字符一律 `char->string`。与 Clojure `(str \a)` → `"a"` 的差异写入 syntax-reference（AR-05）。
+- 编译器 `zc-const-tag` 的 `:char` 分支改用 `char->string`，满足 wire 解码合同；Rust 侧 wire 编码（convert.rs 已按单字符字符串编码）不变。
+- 合同：字符字面量经 zi-read → 编译 → VM 执行保值，覆盖 ASCII、命名字符与容器内字符（多字节字面量若 reader 不支持则记录该边界，归 AR-04 裁决）。
+
+### 理由
+
+两处合同各自成立（编译器可读编码 vs wire 机器编码），错在编译器借用 `str` 的可读形式做机器编码。提供显式转换原语即闭合缺陷；`str` 全局合同不动，避免面向全部值的语义破坏。
+
+### 代价
+
+新增两个 native；`str`-on-char 与 Clojure 不同需文档显式标注；依赖 `(str #\c)` 可读输出的既有代码需自查（grep 未发现）。
+
+### 约束
+
+不给 `str` 加模式开关或第二参数；不改 reader 字符字面量文法；`string->char` 不接受整数码点转换（码点走既有 `char->integer`/`integer->char` 若存在，缺省不新增）。
+
+## ADR-034：`#` 起始 token 仅接受已知 dispatch，其余类型化拒绝
+
+**状态：已采纳。**
+
+### 背景
+
+审核报告 P3：`#car` 被静默读成合法符号，`#"..."` 则类型化报错。未知 `#tag` 静默降级为符号，拼写错误变成难以定位的数据，行为不一致。
+
+### 决定
+
+- 词法层 token 以 `#` 为首字符时，仅接受已知 dispatch 序列：`#\`（字符）、`#(`（向量）、`#{`（集合）、`#'`（quote 糖）、`#"`（字符串，现行为为类型化错误，保持）；其余一律 reader 类型化错误（带 span，类别与仓库既有 reader 错误风格一致）。
+- 符号非首位的 `#` 保持合法（`a#b`、`foo#` 不受影响）。
+- 自宿 reader（assets/interpreter/reader.zio）镜像同一规则，两面以同一组探针验证一致。
+- 块注释 `#|`、discard `#_` 归 AR-04（ADR-037）裁决；在其落地前同样属于"未知 dispatch"被拒绝。
+
+### 理由
+
+dispatch 词法面是保留语法；显式拒绝与 zio"显式失败"纪律一致，避免静默数据化。此前 `#car` 合法只是词法实现的副产品，无已知依赖。
+
+### 代价
+
+词法收紧：`#` 起始的符号不再可读，属破坏性变更但影响面为 0 已知使用。
+
+### 约束
+
+不引入用户可扩展 reader 标签（tagged literal）机制；不在本 ADR 内新增任何 dispatch 形式。
+
+## ADR-035：stdlib 高优先 API 面（AR-02）
+
+**状态：已采纳。**
+
+### 背景
+
+审核报告 §2.4 高优先缺口成片缺失（gensym、abs/min/max、reverse、when/unless、every?、merge 系、contains?、字符串工具、string↔number、时间原语、format）。按纪律先钉住名称与语义再实现，防止实现漂移。
+
+### 决定
+
+命名延续 kebab-case、谓词 `?` 后缀；与 Clojure 同名者语义对齐 Clojure，差异逐条显式列出并进 syntax-reference。
+
+**native（Rust）**：
+
+- `abs`（int/float；溢出按既有 checked 规则）。`min`/`max`（变参 ≥1，混合 int/float 按既有数值比较规则；零参类型化拒绝）。
+- `gensym`（可选前缀参数，默认 `G__`）：返回进程内全局计数器保证唯一名的符号；同一进程内两次调用结果不同一。不声称 uninterned——WP-07 符号身份系统下与 CL gensym 的差异文档标注。
+- `now-ms`（Unix epoch 毫秒，i64）、`monotonic-ms`（单调钟毫秒，仅计时用，不承诺跨进程语义）。
+- `char->string`/`string->char`：ADR-033；若 AR-01 已落地则本切片不重复。
+
+**stdlib core.zio（.zio 实现）**：
+
+- `when`/`unless`（宏；无 else 分支返回 nil）。
+- `every?`/`some`（f coll；空集合 every? → true，some → nil）。
+- `reverse`（任意序列 → 新向量）。
+- `merge`（map 变参，后者覆盖前者；**非 map 参数类型化拒绝**——差异于 Clojure 的 nil 跳过，取 zio 严格性）。
+- `update`（m k f & args）、`update-in`（m ks f & args；**路径/键缺失类型化拒绝**——差异于 Clojure 传 nil，与 `get` 缺键报错先例一致）。
+- `contains?`（map → 键存在；vector → 索引合法；set → 成员；其他类型化拒绝）。
+- `format`（fmt & args）：`{}` 位置占位、`{{`/`}}` 字面转义；占位符数与参数数不符类型化拒绝。返回字符串不打印。
+
+### 理由
+
+一次 .zio/native 切片可清掉高优先组的全部缺口；语义取"对齐 Clojure 但严格性优先"，与 `get`/`=` 等既有裁决一致。
+
+### 代价
+
+~20 个新公开名进入 stdlib 面，需 feature-matrix 与 syntax-reference 同步；`merge`/`update` 与 Clojure 的行为差异是长期文档负担。
+
+### 约束
+
+全部单 arity + rest，不加多 arity；不动既有名（`str-split`/`str-join` 参数序差异保持现状，AR-05 文档化）；不引入惰性序列；`format` 不支持 `{0}` 编号/对齐/精度语法。
+
+## ADR-036：stdlib 中优先 API 面（AR-03）
+
+**状态：已采纳。**
+
+### 背景
+
+审核报告 §2.4 中优先缺口（not=、hash-map、apply 混插、1 参 sort、zip/concat/flatten/partition/group-by/frequencies/interpose、char 比较、位运算、rand、case/letfn/as->/cond->/dotimes）。
+
+### 决定
+
+**native（Rust）**：
+
+- `hash-map`（变参 k v ...，奇数参类型化拒绝）。
+- `apply` 扩展为 `(apply f arg1 ... args-coll)` 混插形式（保持既有 `(apply f coll)` 兼容）。
+- `sort` 比较器可选：`(sort coll)` 默认 `<` 升序，`(sort cmp coll)` 显式比较器（rest 分派，非多 arity）。
+- 位运算：`bit-and`/`bit-or`/`bit-xor`/`bit-not`/`bit-shift-left`/`bit-shift-right`（i64 语义；移位量负数或 ≥64 类型化拒绝）。
+- `rand`（零参 → [0,1) 浮点；一参 bound → [0,bound) 浮点；bound ≤ 0 拒绝）、`rand-int`（bound → [0,bound) 整数，bound ≤ 0 拒绝）。
+
+**stdlib core.zio**：
+
+- `zip`（多集合，以最短为准）、`concat`（变参，元素平铺进新向量）、`flatten`（嵌套序列拍平，nil 元素跳过——对齐 Clojure）、`partition`（n coll，尾部不足块保留）、`group-by`（f coll）、`frequencies`（coll → 计数 map）、`interpose`（sep coll）。
+- `char<?`/`char<=?`/`char>?`/`char>=?`。
+- 宏：`case`（`(case e & clauses)`，测试值逐个用 `=` 比较，默认子句约定与 `cond` 既有默认子句写法一致；文档明确非编译期常量跳转表）、`letfn`（等价 let 绑定 fn 值）、`as->`、`cond->`、`cond->>`、`dotimes`（loop/recur 展开）。
+
+### 理由
+
+中优先缺口一次清完；`case` 以宏实现成本最小，性能取舍显式；`apply`/`sort` 为向后兼容扩展。
+
+### 代价
+
+又一批公开名进 stdlib 面；`case` 宏性能低于专用指令（显式取舍，文档标注）。
+
+### 约束
+
+不引入惰性序列；不加多 arity；不改变既有 `sort`/`apply` 调用方语义；`partition` 步长变体不做。
+
+## ADR-037：词法字面量扩展——hex/binary/下划线分组与块注释（AR-04）
+
+**状态：已采纳。**
+
+### 背景
+
+审核报告 §2.1/§2.4：`0xff` 读成符号；无块注释。词法面补齐属于"易补项"，但需双 reader（Rust + 自宿 reader.zio）同步与自举验证。
+
+### 决定
+
+- 数字字面量：`0x`/`0X` 十六进制、`0b`/`0B` 二进制前缀；负号在前合法（`-0xff`）；位数越界按既有十进制规则（i64 溢出 → 精确 bigint）。
+- `_` 数字分组：仅数字字面量内部合法（`1_000_000`、`0xff_ff`）；前导/尾随/连续 `_` 类型化拒绝；符号内 `_` 不受影响。
+- 块注释 `#| ... |#`，支持嵌套，token 地位等同空白。
+- **明确不做**：`#_` discard、`#\uxxx`、CL 式 radix 字面量（`#x10`）、正则、tagged literal——后续以新 ADR 另议。
+- 双 reader 同步（Rust lexer/reader + reader.zio），自举固定点（`self-build --verify`）与 meta 合同全绿；`#|` 加入 ADR-034 的已知 dispatch 集合。
+
+### 理由
+
+hex/binary 与分组分隔符是各主流 Lisp 标配；块注释补齐长注释场景。明确不做清单防止范围蔓延。
+
+### 代价
+
+lexer 与自宿 reader 双面实现与验证成本；`0x` 前缀使 `0x` 开头的既有符号（如 `0xff` 作为符号使用）变为数字——影响面为 0 已知使用，属收紧。
+
+### 约束
+
+不改浮点文法；不引入 `#_`；hex/binary 仅整数。
