@@ -8,12 +8,22 @@
 //! the contract pins the zio side.
 
 use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
+use zio_core::bytecode;
 use zio_core::error::EvalError;
 use zio_core::value::Value;
 
 fn run(src: &str) -> Result<Value, EvalError> {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
     eval_source(&ctx, "probe", src)
+}
+
+/// Compile-and-execute one unit on the VM path — the same discipline as
+/// `compiled_literal_contract.rs`. The ADR-036 macros must expand and run
+/// through the compiler, not only through the AST evaluator.
+fn run_compiled(src: &str) -> Result<Value, EvalError> {
+    let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
+    let module = bytecode::compile_source(&ctx, "probe", src)?;
+    bytecode::execute_module(&ctx, &module)
 }
 
 /// The fixed results, compared through the value printer like every other
@@ -47,6 +57,14 @@ fn every_new_surface_name_resolves() {
         "number->string", "string->number", "when", "unless", "every?",
         "some", "reverse", "merge", "update", "update-in", "contains?",
         "format",
+        // ADR-036 additions. `apply`/`sort` existed before this slice;
+        // the existence check pins them too since their surface changed.
+        "hash-map", "bit-and", "bit-or", "bit-xor", "bit-not",
+        "bit-shift-left", "bit-shift-right", "rand", "rand-int",
+        "zip", "concat", "flatten", "partition", "group-by",
+        "frequencies", "interpose",
+        "char<?", "char<=?", "char>?", "char>=?",
+        "case", "letfn", "as->", "cond->", "cond->>", "dotimes",
     ];
     for name in names {
         let src = format!("(fn? {name})");
@@ -380,4 +398,431 @@ fn format_renders_positional_placeholders_with_escapes() {
     expect_rejection("(format \"a}b\")", "format");
     // The format itself must be a string.
     expect_rejection("(format 5)", "string");
+}
+
+// ── hash-map ──────────────────────────────────────────────────────
+
+#[test]
+fn hash_map_builds_a_map_and_refuses_odd_arguments() {
+    assert_values(&[
+        ("(= (hash-map :a 1 :b 2) {:a 1 :b 2})", "true"),
+        ("(= (hash-map) {})", "true"),
+        ("(= (hash-map :a 1) {:a 1})", "true"),
+        // Later pairs win, like put.
+        ("(= (hash-map :a 1 :a 2) {:a 2})", "true"),
+        ("(map? (hash-map \"k\" [1]))", "true"),
+    ]);
+    expect_rejection("(hash-map :a)", "even");
+    expect_rejection("(hash-map :a 1 :b)", "even");
+}
+
+// ── apply (mixed-interpolation extension) ─────────────────────────
+
+#[test]
+fn apply_spreads_the_last_collection_after_leading_arguments() {
+    assert_values(&[
+        // The existing two-argument form keeps its meaning.
+        ("(apply + [1 2 3])", "6"),
+        ("(apply list)", "()"),
+        // ADR-036: leading arguments are spread, the final argument is
+        // the spread collection.
+        ("(apply + 1 2 [3 4])", "10"),
+        ("(apply vector 1 [2 3])", "[1 2 3]"),
+        ("(apply + 1 [2])", "3"),
+    ]);
+    // The final argument must still be a collection to spread.
+    expect_rejection("(apply + 1 2)", "type error");
+    expect_rejection("(apply + [1] 2)", "type error");
+    // No function at all is refused, like min/max's zero-argument rule.
+    let no_fn = match run("(apply)") {
+        Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
+        other => panic!("(apply) must refuse zero arguments, got {other:?}"),
+    };
+    let _ = no_fn;
+}
+
+// ── sort (optional comparator) ────────────────────────────────────
+
+#[test]
+fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
+    assert_values(&[
+        ("(sort [3 1 2])", "[1 2 3]"),
+        ("(sort [])", "[]"),
+        ("(sort [5])", "[5]"),
+        // Mixed widths order exactly through the shared `<`.
+        ("(sort [2 1.5 3])", "[1.5 2 3]"),
+        // The explicit two-argument form is unchanged.
+        ("(sort < [3 1 2])", "[1 2 3]"),
+        ("(sort > [3 1 2])", "[3 2 1]"),
+        // Stable: equal keys keep their input order.
+        (
+            "(sort (fn [a b] (< (mod a 3) (mod b 3))) [3 6 1 4])",
+            "[3 6 1 4]",
+        ),
+    ]);
+    // The default comparator is `<`, so non-numbers are refused.
+    expect_rejection("(sort [\"b\" \"a\"])", "type error");
+    expect_rejection("(sort 5)", "type error");
+    expect_rejection("(sort < 5)", "type error");
+    let no_args = match run("(sort)") {
+        Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
+        other => panic!("(sort) must refuse zero arguments, got {other:?}"),
+    };
+    let _ = no_args;
+    let too_many = match run("(sort < [1] 2)") {
+        Err(EvalError::WrongArgCountRange { min: 1, max: 2, got: 3, .. }) => {}
+        other => panic!("(sort < [1] 2) must refuse three arguments, got {other:?}"),
+    };
+    let _ = too_many;
+}
+
+// ── bit operations ────────────────────────────────────────────────
+
+#[test]
+fn bit_operations_have_i64_semantics_and_refuse_bad_shifts() {
+    assert_values(&[
+        ("(bit-and 12 10)", "8"),
+        ("(bit-or 12 10)", "14"),
+        ("(bit-xor 12 10)", "6"),
+        ("(bit-not 0)", "-1"),
+        ("(bit-not 5)", "-6"),
+        // Variadic folding, one argument at a time.
+        ("(bit-and 15 12 10)", "8"),
+        ("(bit-or 1 2 4)", "7"),
+        ("(bit-xor 1 2 4)", "7"),
+        // Two's complement: -1 is all bits set.
+        ("(bit-and -1 10)", "10"),
+        ("(bit-shift-left 1 5)", "32"),
+        ("(bit-shift-left 5 0)", "5"),
+        // Shifting into the sign bit is an i64 wrap, not an error: only
+        // the shift amount is constrained (ADR-036).
+        ("(bit-shift-left 1 63)", "-9223372036854775808"),
+        ("(bit-shift-right 8 2)", "2"),
+        // Arithmetic shift keeps the sign.
+        ("(bit-shift-right -8 1)", "-4"),
+    ]);
+    expect_rejection("(bit-shift-left 1 -1)", "shift");
+    expect_rejection("(bit-shift-left 1 64)", "shift");
+    expect_rejection("(bit-shift-right 1 64)", "shift");
+    expect_rejection("(bit-and 1.5 2)", "type error");
+    expect_rejection("(bit-and 1 :two)", "type error");
+    expect_rejection("(bit-not 1.5)", "type error");
+    // bigint is outside the i64 semantics the ADR pins.
+    expect_rejection("(bit-and 99999999999999999999 1)", "type error");
+}
+
+// ── rand / rand-int ───────────────────────────────────────────────
+
+#[test]
+fn rand_and_rand_int_stay_in_range_and_refuse_bad_bounds() {
+    assert_values(&[
+        ("(float? (rand))", "true"),
+        ("(and (<= 0 (rand)) (< (rand) 1))", "true"),
+        ("(float? (rand 5))", "true"),
+        ("(and (<= 0 (rand 5)) (< (rand 5) 5))", "true"),
+        ("(integer? (rand-int 10))", "true"),
+        ("(and (<= 0 (rand-int 10)) (< (rand-int 10) 10))", "true"),
+        // bound 1 makes rand-int deterministic: the only integer in
+        // [0, 1) is 0.
+        ("(= (rand-int 1) 0)", "true"),
+    ]);
+    expect_rejection("(rand 0)", "positive");
+    expect_rejection("(rand -1)", "positive");
+    expect_rejection("(rand-int 0)", "positive");
+    expect_rejection("(rand-int -5)", "positive");
+    expect_rejection("(rand \"x\")", "type error");
+    expect_rejection("(rand :a)", "type error");
+    expect_rejection("(rand-int 2.5)", "type error");
+    expect_rejection("(rand-int \"5\")", "type error");
+    let missing = match run("(rand-int)") {
+        Err(EvalError::WrongArgCount { expected: 1, got: 0, .. }) => {}
+        other => panic!("(rand-int) must refuse zero arguments, got {other:?}"),
+    };
+    let _ = missing;
+    let extra = match run("(rand 1 2)") {
+        Err(EvalError::WrongArgCountRange { min: 0, max: 1, got: 2, .. }) => {}
+        other => panic!("(rand 1 2) must refuse two arguments, got {other:?}"),
+    };
+    let _ = extra;
+}
+
+// ── zip ───────────────────────────────────────────────────────────
+
+#[test]
+fn zip_pairs_across_collections_taking_the_shortest() {
+    assert_values(&[
+        ("(= (zip [1 2 3] [:a :b :c]) [[1 :a] [2 :b] [3 :c]])", "true"),
+        // The shortest collection decides the row count.
+        ("(= (zip [1 2] [:a :b :c]) [[1 :a] [2 :b]])", "true"),
+        ("(= (zip '(1 2) [:a :b]) [[1 :a] [2 :b]])", "true"),
+        ("(= (zip [1 2] [3 4] [5 6]) [[1 3 5] [2 4 6]])", "true"),
+        ("(= (zip) [])", "true"),
+        ("(= (zip []) [])", "true"),
+        ("(= (zip [1 2] '() [:a]) [])", "true"),
+    ]);
+    expect_rejection("(zip 5 [1])", "type error");
+}
+
+// ── concat ────────────────────────────────────────────────────────
+
+#[test]
+fn concat_flattens_one_level_into_a_new_vector() {
+    assert_values(&[
+        ("(= (concat [1 2] '(3 4) [5]) [1 2 3 4 5])", "true"),
+        ("(= (concat) [])", "true"),
+        // nil contributes nothing, aligned with into.
+        ("(= (concat [1] nil [2]) [1 2])", "true"),
+        // One level only: nested collections stay elements.
+        ("(= (concat [[1]] [[2]]) [[1] [2]])", "true"),
+        ("(= (concat [1 2] nil) [1 2])", "true"),
+    ]);
+    expect_rejection("(concat 5)", "type error");
+}
+
+// ── flatten ───────────────────────────────────────────────────────
+
+#[test]
+fn flatten_flattens_nested_sequences_and_skips_nil_elements() {
+    assert_values(&[
+        ("(= (flatten [1 [2 [3] nil 4]]) [1 2 3 4])", "true"),
+        ("(= (flatten [[[]]]) [])", "true"),
+        ("(= (flatten nil) [])", "true"),
+        ("(= (flatten []) [])", "true"),
+        // Strings are elements, not sequences to flatten.
+        ("(= (flatten [\"ab\" [1]]) [\"ab\" 1])", "true"),
+        ("(= (flatten '(1 (2 3))) [1 2 3])", "true"),
+    ]);
+    expect_rejection("(flatten 5)", "type error");
+}
+
+// ── partition ─────────────────────────────────────────────────────
+
+#[test]
+fn partition_keeps_short_tail_blocks() {
+    assert_values(&[
+        ("(= (partition 2 [1 2 3 4 5]) [[1 2] [3 4] [5]])", "true"),
+        ("(= (partition 3 [1 2]) [[1 2]])", "true"),
+        ("(= (partition 2 []) [])", "true"),
+        ("(= (partition 2 nil) [])", "true"),
+        ("(= (partition 1 '(1 2)) [[1] [2]])", "true"),
+        ("(= (partition 3 [1 2 3]) [[1 2 3]])", "true"),
+    ]);
+    expect_rejection("(partition 0 [1 2])", "positive integer");
+    expect_rejection("(partition -1 [1 2])", "positive integer");
+    expect_rejection("(partition :x [1])", "positive integer");
+    expect_rejection("(partition 1.5 [1])", "positive integer");
+}
+
+// ── group-by ──────────────────────────────────────────────────────
+
+#[test]
+fn group_by_buckets_by_f_result() {
+    assert_values(&[
+        ("(= (group-by odd? [1 2 3 4]) {true [1 3] false [2 4]})", "true"),
+        // Keywords are not callable in zio, so key extraction goes
+        // through a function.
+        (
+            "(= (group-by (fn [m] (get m :k)) [{:k :a} {:k :b} {:k :a}]) {:a [{:k :a} {:k :a}] :b [{:k :b}]})",
+            "true",
+        ),
+        ("(= (group-by inc []) {})", "true"),
+        ("(= (group-by inc nil) {})", "true"),
+        // Bucket order follows the collection's order.
+        ("(= (group-by (fn [x] (mod x 2)) [1 2 3]) {1 [1 3] 0 [2]})", "true"),
+    ]);
+    expect_rejection("(group-by 5 [1])", "function");
+    expect_rejection("(group-by odd? 5)", "type error");
+}
+
+// ── frequencies ───────────────────────────────────────────────────
+
+#[test]
+fn frequencies_counts_elements() {
+    assert_values(&[
+        ("(= (frequencies [:a :b :a]) {:a 2 :b 1})", "true"),
+        ("(= (frequencies [1 1 2 1]) {1 3 2 1})", "true"),
+        ("(= (frequencies []) {})", "true"),
+        ("(= (frequencies nil) {})", "true"),
+    ]);
+    expect_rejection("(frequencies 5)", "type error");
+}
+
+// ── interpose ─────────────────────────────────────────────────────
+
+#[test]
+fn interpose_places_sep_between_elements() {
+    assert_values(&[
+        ("(= (interpose \", \" [\"a\" \"b\" \"c\"]) [\"a\" \", \" \"b\" \", \" \"c\"])", "true"),
+        ("(= (interpose 0 [7]) [7])", "true"),
+        ("(= (interpose 0 []) [])", "true"),
+        ("(= (interpose 0 nil) [])", "true"),
+        ("(= (interpose 0 '(1 2 3)) [1 0 2 0 3])", "true"),
+    ]);
+    expect_rejection("(interpose 0 5)", "type error");
+}
+
+// ── char comparisons ──────────────────────────────────────────────
+
+#[test]
+fn char_comparisons_order_by_scalar() {
+    assert_values(&[
+        ("(char<? #\\a #\\b)", "true"),
+        ("(char<? #\\b #\\a)", "false"),
+        ("(char<? #\\a #\\a)", "false"),
+        ("(char<=? #\\a #\\a)", "true"),
+        ("(char<=? #\\b #\\a)", "false"),
+        ("(char>? #\\b #\\a)", "true"),
+        ("(char>? #\\a #\\b)", "false"),
+        ("(char>=? #\\a #\\a)", "true"),
+        // Scalar ordering across the whole range, multibyte included.
+        ("(char<? #\\a #\\中)", "true"),
+    ]);
+    expect_rejection("(char<? \"a\" #\\b)", "type error");
+    expect_rejection("(char<=? #\\a :b)", "type error");
+    let one_arg = match run("(char<? #\\a)") {
+        Err(EvalError::WrongArgCount { expected: 2, got: 1, .. }) => {}
+        other => panic!("(char<? #\\a) must refuse one argument, got {other:?}"),
+    };
+    let _ = one_arg;
+    let three_args = match run("(char>? #\\a #\\b #\\c)") {
+        Err(EvalError::WrongArgCount { expected: 2, got: 3, .. }) => {}
+        other => panic!("three char>? args must be refused, got {other:?}"),
+    };
+    let _ = three_args;
+}
+
+// ── case ──────────────────────────────────────────────────────────
+
+#[test]
+fn case_compares_test_values_with_equals_and_else_is_default() {
+    assert_values(&[
+        ("(case 2 1 :one 2 :two (else :other))", ":two"),
+        ("(case :b :a 1 :b 2)", "2"),
+        ("(case \"b\" \"a\" 1 \"b\" 2)", "2"),
+        // Test values are data: a symbol clause is not evaluated.
+        ("(case 'x y 1 x 2)", "2"),
+        // The cond-style default clause.
+        ("(case 9 1 :one (else :default))", ":default"),
+        // No match and no default falls through like cond.
+        ("(case 9 1 :one)", "nil"),
+    ]);
+    // An odd trailing clause is a dangling test value.
+    expect_rejection("(case 1 2)", "case");
+    // The default clause is only allowed last.
+    expect_rejection("(case 1 (else 1) 2)", "case");
+    // The test expression is evaluated exactly once.
+    assert_values(&[(
+        "(def case-hits 0) (case (do (set! case-hits (+ case-hits 1)) 2) 1 :one 2 :two) case-hits",
+        "1",
+    )]);
+}
+
+// ── letfn ─────────────────────────────────────────────────────────
+
+#[test]
+fn letfn_binds_fn_values_like_let() {
+    assert_values(&[
+        ("(letfn [(f [x] (* 2 x)) (g [y] (+ y 1))] (g (f 5)))", "11"),
+        // Multi-form bodies, last value returned.
+        ("(letfn [(f [x] x)] (f 1) (f 2))", "2"),
+        ("(letfn [] 42)", "42"),
+        // A spec body may close over earlier bound names (let order).
+        ("(letfn [(f [x] (* x 3)) (g [y] (f y))] (g 2))", "6"),
+    ]);
+    expect_rejection("(letfn \"x\" 1)", "type error");
+}
+
+// ── as-> ──────────────────────────────────────────────────────────
+
+#[test]
+fn as_threads_under_a_name() {
+    assert_values(&[
+        ("(as-> 5 x (+ x 1) (* x 2))", "12"),
+        ("(= (as-> [1 2 3] v (rest v)) [2 3])", "true"),
+        ("(as-> 5 x)", "5"),
+        // The name is visible inside each step's arguments too.
+        ("(as-> [1 2] v (get v 0) (+ 100 v))", "101"),
+    ]);
+    let missing_name = match run("(as-> 5)") {
+        Err(EvalError::WrongArgCountMin { min: 2, got: 1, .. }) => {}
+        other => panic!("(as-> 5) must refuse one argument, got {other:?}"),
+    };
+    let _ = missing_name;
+}
+
+// ── cond-> / cond->> ──────────────────────────────────────────────
+
+#[test]
+fn cond_thread_applies_only_truthy_steps() {
+    assert_values(&[
+        ("(cond-> 5 true inc false (* 10))", "6"),
+        ("(cond-> 5 false inc true (+ 3))", "8"),
+        // The form receives the threaded value as its first argument.
+        ("(= (cond-> {} true (put :a 1)) {:a 1})", "true"),
+        ("(= (cond-> [1 2 3] true (vector-conj 4)) [1 2 3 4])", "true"),
+        // Tests are evaluated as written, not threaded; a falsy test
+        // skips only its own form.
+        ("(cond-> 5 (= 5) inc false (error \"never\"))", "6"),
+        ("(cond->> 5 true (+ 1) false (* 2))", "6"),
+        ("(= (cond->> [1 2 3] true (map inc)) '(2 3 4))", "true"),
+        ("(reduce + 0 (cond->> [1 2 3] true (map inc)))", "9"),
+        // No truthy steps: the expression itself.
+        ("(cond-> 5 false inc)", "5"),
+    ]);
+}
+
+// ── dotimes ───────────────────────────────────────────────────────
+
+#[test]
+fn dotimes_runs_n_times_with_index() {
+    assert_values(&[
+        // Accumulated through set! on a def'd var: 0+1+2+3.
+        ("(def dt-total 0) (dotimes [i 4] (set! dt-total (+ dt-total i))) dt-total", "6"),
+        // Zero iterations never run the body.
+        ("(dotimes [i 0] (error \"boom\"))", "nil"),
+        // Exactly n iterations: the index reaches n-1 but never n.
+        ("(dotimes [i 3] (if (= i 3) (error \"past-the-end\")))", "nil"),
+    ]);
+    // Reaching index 2 out of 10 proves order and count.
+    expect_rejection("(dotimes [i 10] (if (= i 2) (error \"reached-two\")))", "reached-two");
+    expect_rejection("(dotimes 5)", "dotimes");
+    expect_rejection("(dotimes [i] 1)", "dotimes");
+}
+
+// ── compile-path end-to-end (ADR-036 验收命令) ────────────────────
+// The ADR-036 macros are macro expansions; the acceptance gate demands
+// they expand and execute through the self-hosted compiler, not only on
+// the AST evaluator.
+
+#[test]
+fn adr036_macros_expand_and_execute_on_the_compiled_vm_path() {
+    let cases: Vec<(&str, Value)> = vec![
+        ("(case 2 1 :one 2 :two (else :other))", Value::Keyword("two".into())),
+        ("(case 9 1 :one (else :default))", Value::Keyword("default".into())),
+        ("(letfn [(f [x] (* 2 x))] (f 21))", Value::Integer(42)),
+        ("(as-> 5 x (+ x 1) (* x 2))", Value::Integer(12)),
+        ("(cond-> 5 true inc false (* 10))", Value::Integer(6)),
+        (
+            "(reduce + 0 (cond->> [1 2 3] true (map inc)))",
+            Value::Integer(9),
+        ),
+        (
+            "(def ct-total 0) (dotimes [i 4] (set! ct-total (+ ct-total i))) ct-total",
+            Value::Integer(6),
+        ),
+        // The slice's new data functions ride the same pipeline.
+        ("(count (hash-map :a 1 :b 2))", Value::Integer(2)),
+        ("(first (sort [3 1 2]))", Value::Integer(1)),
+        ("(count (zip [1 2] [3 4]))", Value::Integer(2)),
+    ];
+    for (src, expected) in cases {
+        let value = run_compiled(src).unwrap_or_else(|e| panic!("{src} failed: {e}"));
+        assert_eq!(value, expected, "{src} produced {value}");
+    }
+    // A typed rejection keeps its category on the compile path too.
+    let err = run_compiled("(case 1 2)").expect_err("odd case clauses must be refused");
+    assert!(
+        err.to_string().contains("case"),
+        "odd case clauses must name case: {err}"
+    );
 }

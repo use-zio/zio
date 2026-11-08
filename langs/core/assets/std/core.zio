@@ -273,6 +273,104 @@
       ;; For vectors, append each element of from
       (reduce vector-conj to from))))
 
+;; ── Zipping and grouping ─────────────────────────────────────
+;; Multi-collection walkers (ADR-036). All of them return vectors and
+;; walk with first/rest, so lists and vectors both work.
+
+;; doc: (core--zip-row colls i) → vector — the i-th element of every
+;; doc: collection, left to right. Internal helper for zip.
+(defn core--zip-row [colls i]
+  (if (nil? colls)
+    []
+    (into [(nth (first colls) i)] (core--zip-row (rest colls) i))))
+
+;; doc: (zip & colls) → vector of vectors — each row holds the elements
+;; doc: at one index across every collection, stopping at the shortest
+;; doc: collection's length.
+(defn zip [& colls]
+  (if (empty? colls)
+    []
+    (let [shortest (reduce (fn [acc c] (min acc (count c)))
+                           (count (first colls))
+                           colls)]
+      (loop [i 0 acc []]
+        (if (< i shortest)
+          (recur (+ i 1) (into acc [(core--zip-row colls i)]))
+          acc)))))
+
+;; doc: (concat & colls) → vector — every element of every collection
+;; doc: laid flat into one new vector; nil arguments contribute nothing.
+(defn concat [& colls]
+  (if (empty? colls)
+    []
+    (reduce (fn [acc c] (if (nil? c) acc (into acc c))) [] colls)))
+
+;; doc: (core--flatten-into acc coll) → vector — acc with every element
+;; doc: of coll appended, nested lists/vectors spliced in their place and
+;; doc: nil elements skipped. Internal helper for flatten.
+(defn core--flatten-into [acc coll]
+  (if (nil? coll)
+    acc
+    (reduce
+      (fn [a x]
+        (if (nil? x)
+          a
+          (if (or (list? x) (vector? x))
+            (core--flatten-into a x)
+            (vector-conj a x))))
+      acc coll)))
+
+;; doc: (flatten coll) → vector — coll with nested lists/vectors spliced
+;; doc: flat in place and nil elements skipped (aligned with Clojure);
+;; doc: any other element, a string included, is kept as-is.
+(defn flatten [coll]
+  (core--flatten-into [] coll))
+
+;; doc: (partition n coll) → vector of vectors — consecutive chunks of n
+;; doc: elements; the final short chunk is kept. n must be a positive
+;; doc: integer.
+(defn partition [n coll]
+  (if (or (not (integer? n)) (< n 1))
+    (error "partition requires a positive integer n")
+    (loop [c (if (nil? coll) [] coll) acc []]
+      (if (empty? c)
+        acc
+        (let [k (min n (count c))]
+          (recur (drop k c) (into acc [(into [] (slice c 0 k))])))))))
+
+;; doc: (group-by f coll) → map — each element under the key (f x);
+;; doc: elements sharing a key collect into one vector, in coll's order.
+(defn group-by [f coll]
+  (if (nil? coll)
+    {}
+    (loop [c coll acc {}]
+      (if (empty? c)
+        acc
+        (let [x (first c)
+              k (f x)]
+          (recur (rest c) (put acc k (vector-conj (get acc k []) x))))))))
+
+;; doc: (frequencies coll) → map — each distinct element mapped to how
+;; doc: many times it occurs in coll.
+(defn frequencies [coll]
+  (if (nil? coll)
+    {}
+    (loop [c coll acc {}]
+      (if (empty? c)
+        acc
+        (let [x (first c)]
+          (recur (rest c) (put acc x (+ 1 (get acc x 0)))))))))
+
+;; doc: (interpose sep coll) → vector — coll's elements with sep placed
+;; doc: between each adjacent pair.
+(defn interpose [sep coll]
+  (if (or (nil? coll) (= (count coll) 0))
+    []
+    (loop [i 1 acc [(get coll 0)]]
+      (if (< i (count coll))
+        (recur (+ i 1) (into acc [sep (get coll i)]))
+        acc))))
+
 
 ;; ── Threading ────────────────────────────────────────────────
 ;; Chaining for every value kind: ZOS objects, maps, JS host objects
@@ -316,6 +414,118 @@
       (if (nil? more)
         stepped
         (cons '->> (cons stepped more))))))
+
+;; ── Flow macros ──────────────────────────────────────────────
+;; case/letfn/as->/cond->/cond->>/dotimes (ADR-036). Each expansion
+;; binds its threaded value to a gensym'd name, so the threaded
+;; expression is evaluated exactly once. case is an expansion of `=`
+;; comparisons, not a compile-time jump table.
+
+;; doc: (core--case-expand g clauses) → form — the nested if-chain that
+;; doc: compares g against each test value with =, ending at the (else
+;; doc: ...) default clause. A dangling test value, or a default clause
+;; doc: not written last, is refused. Internal helper for case; runs at
+;; doc: expansion time.
+(defn core--case-expand [g clauses]
+  (if (empty? clauses)
+    nil
+    (let [v (first clauses)]
+      (if (and (list? v) (= (first v) 'else))
+        (if (nil? (rest clauses))
+          (cons 'do (rest v))
+          (error "case default clause must be written last"))
+        (if (empty? (rest clauses))
+          (error "case requires test/value pairs")
+          (list 'if
+                (list '= g (list 'quote v))
+                (second clauses)
+                (core--case-expand g (rest (rest clauses)))))))))
+
+;; doc: (case e & clauses) — the body of the clause whose test value
+;; doc: equals e; test values are data, not evaluated. The optional
+;; doc: default is written (else body...) like cond's default clause.
+;; doc: No match and no default gives nil.
+(defmacro case [expr & clauses]
+  (let [g (gensym)]
+    (list 'let (vector g expr) (core--case-expand g clauses))))
+
+;; doc: (core--letfn-bindings specs) → vector — let bindings binding each
+;; doc: spec's name to its fn form. Internal helper for letfn.
+(defn core--letfn-bindings [specs]
+  (if (empty? specs)
+    []
+    (let [s (first specs)]
+      (into [(first s) (cons 'fn (rest s))]
+            (core--letfn-bindings (rest specs))))))
+
+;; doc: (letfn [(f [x] body...) & more-specs] body...) — let binding each
+;; doc: name to its fn value; earlier names are visible to later specs,
+;; doc: and no mutual reference is promised beyond what let gives.
+(defmacro letfn [specs & body]
+  (if (empty? specs)
+    (cons 'do body)
+    (list 'let (core--letfn-bindings specs) (cons 'do body))))
+
+;; doc: (as-> expr name & forms) — threads expr through the forms with
+;; doc: each result bound to name: (as-> 5 x (+ x 1) (* x 2)) reads as
+;; doc: (let [x 5] (let [x (+ x 1)] (* x 2))). No forms → expr.
+(defmacro as-> [expr name & forms]
+  (if (empty? forms)
+    expr
+    (list 'let (vector name expr)
+          (cons 'as-> (cons (first forms) (cons name (rest forms)))))))
+
+;; doc: (core--cond-thread g clauses thread-first) → form — the nested
+;; doc: if-chain threading g through each truthy test's form, inserted as
+;; doc: the form's first argument when thread-first, else appended last.
+;; doc: The tests are evaluated as written, never threaded, and a falsy
+;; doc: test skips only its own form — the walk continues. Internal
+;; doc: helper for cond-> and cond->>.
+(defn core--cond-thread [g clauses thread-first]
+  (if (empty? clauses)
+    g
+    (let [test (first clauses)
+          form (second clauses)
+          more (rest (rest clauses))
+          stepped (if (list? form)
+                    (if thread-first
+                      (cons (first form) (cons g (rest form)))
+                      (core--snoc form g))
+                    (list form g))
+          inner (core--cond-thread g more thread-first)]
+      (list 'if test
+            (list 'let (vector g stepped) inner)
+            inner))))
+
+;; doc: (cond-> expr test1 form1 ...) — threads expr through each form
+;; doc: whose test (evaluated as written, in order) is truthy, inserted
+;; doc: as the form's first argument.
+(defmacro cond-> [expr & clauses]
+  (let [g (gensym)]
+    (list 'let (vector g expr) (core--cond-thread g clauses true))))
+
+;; doc: (cond->> expr test1 form1 ...) — threads expr through each form
+;; doc: whose test (evaluated as written, in order) is truthy, appended
+;; doc: as the form's last argument.
+(defmacro cond->> [expr & clauses]
+  (let [g (gensym)]
+    (list 'let (vector g expr) (core--cond-thread g clauses false))))
+
+;; doc: (dotimes [i n] & body) — runs body n times with i bound to 0, 1,
+;; doc: ... n-1, as a loop/recur expansion; returns nil. The binding must
+;; doc: be a two-element vector.
+(defmacro dotimes [binding & body]
+  (if (or (not (vector? binding)) (not= (count binding) 2))
+    (error "dotimes requires a two-element [i n] vector binding")
+    (let [i (nth binding 0)
+          n (nth binding 1)
+          g (gensym)]
+      ;; recur must re-supply every loop binding, so the unchanged limit
+      ;; rides along.
+      (list 'loop (vector i 0 g n)
+            (list 'if (list '< i g)
+                  (cons 'do (core--snoc body (list 'recur (list '+ i 1) g)))
+                  nil)))))
 
 ;; ── Formatting ───────────────────────────────────────────────
 ;; (format fmt & args) renders `{}` positional placeholders and `{{`/`}}`

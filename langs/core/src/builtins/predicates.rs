@@ -131,6 +131,45 @@ pub fn char_eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
     }
 }
 
+// ── Character comparison (ADR-036) ─────────────────────────────────
+// Ordering is the Unicode scalar order, the same one char->integer and
+// integer->char travel through.
+
+/// The two characters a comparison needs, refusing anything else.
+fn char_pair(args: Vector<Value>) -> Result<(char, char), EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    match (&args[0], &args[1]) {
+        (Value::Char(a), Value::Char(b)) => Ok((*a, *b)),
+        _ => Err(EvalError::type_error("character", "non-character")),
+    }
+}
+
+/// (char<? a b) — true when a's scalar is below b's.
+pub fn char_lt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let (a, b) = char_pair(args)?;
+    Ok(Value::Boolean(a < b))
+}
+
+/// (char<=? a b) — true when a's scalar is at or below b's.
+pub fn char_le(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let (a, b) = char_pair(args)?;
+    Ok(Value::Boolean(a <= b))
+}
+
+/// (char>? a b) — true when a's scalar is above b's.
+pub fn char_gt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let (a, b) = char_pair(args)?;
+    Ok(Value::Boolean(a > b))
+}
+
+/// (char>=? a b) — true when a's scalar is at or above b's.
+pub fn char_ge(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let (a, b) = char_pair(args)?;
+    Ok(Value::Boolean(a >= b))
+}
+
 // ── Type Reflection ────────────────────────────────────────────────
 
 pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -385,6 +424,23 @@ pub fn register(env: &Gc<Env>) {
     env.set(
         "char=?".into(),
         Value::NativeFunction(NativeFn::new("char=?", char_eq)),
+    );
+    // Character comparison (ADR-036)
+    env.set(
+        "char<?".into(),
+        Value::NativeFunction(NativeFn::new("char<?", char_lt)),
+    );
+    env.set(
+        "char<=?".into(),
+        Value::NativeFunction(NativeFn::new("char<=?", char_le)),
+    );
+    env.set(
+        "char>?".into(),
+        Value::NativeFunction(NativeFn::new("char>?", char_gt)),
+    );
+    env.set(
+        "char>=?".into(),
+        Value::NativeFunction(NativeFn::new("char>=?", char_ge)),
     );
 
     // Reflection

@@ -579,6 +579,167 @@ pub fn string_to_number(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result
     )))
 }
 
+// ── Bit operations (ADR-036) ───────────────────────────────────────
+
+/// One i64 operand, whatever bit operation needs it. The ADR pins i64
+/// semantics, so bigint and float operands are refused rather than
+/// widened or truncated.
+fn int_operand(arg: &Value) -> Result<i64, EvalError> {
+    match arg {
+        Value::Integer(i) => Ok(*i),
+        other => Err(EvalError::type_error("integer", other.value_type())),
+    }
+}
+
+/// (bit-and x y ...) — bitwise AND, folded left; at least one argument.
+pub fn bit_and(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let mut acc = int_operand(&args[0])?;
+    for other in args.iter().skip(1) {
+        acc &= int_operand(other)?;
+    }
+    Ok(Value::Integer(acc))
+}
+
+/// (bit-or x y ...) — bitwise OR, folded left; at least one argument.
+pub fn bit_or(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let mut acc = int_operand(&args[0])?;
+    for other in args.iter().skip(1) {
+        acc |= int_operand(other)?;
+    }
+    Ok(Value::Integer(acc))
+}
+
+/// (bit-xor x y ...) — bitwise XOR, folded left; at least one argument.
+pub fn bit_xor(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let mut acc = int_operand(&args[0])?;
+    for other in args.iter().skip(1) {
+        acc ^= int_operand(other)?;
+    }
+    Ok(Value::Integer(acc))
+}
+
+/// (bit-not x) — bitwise complement; -1 is all bits set.
+pub fn bit_not(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    Ok(Value::Integer(!int_operand(&args[0])?))
+}
+
+/// The shared shift core: the amount must be an i64 in 0..64 — a
+/// negative amount or one at/after the width is refused, not wrapped.
+fn shifted(args: Vector<Value>, name: &str) -> Result<(i64, i64), EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let value = int_operand(&args[0])?;
+    let amount = int_operand(&args[1])?;
+    if !(0..64).contains(&amount) {
+        return Err(EvalError::custom(format!(
+            "{name} shift amount must be between 0 and 63, got {amount}"
+        )));
+    }
+    Ok((value, amount))
+}
+
+/// (bit-shift-left x n) — x's bits moved n places up; bits leaving the
+/// i64 range are dropped, which is the i64 wrap the ADR pins.
+pub fn bit_shift_left(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let (value, amount) = shifted(args, "bit-shift-left")?;
+    Ok(Value::Integer(value << amount))
+}
+
+/// (bit-shift-right x n) — arithmetic shift, so the sign is kept.
+pub fn bit_shift_right(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let (value, amount) = shifted(args, "bit-shift-right")?;
+    Ok(Value::Integer(value >> amount))
+}
+
+// ── Randomness (ADR-036) ───────────────────────────────────────────
+
+/// xorshift64* state. Zero would lock the generator, so it is seeded
+/// from the system clock on first use and re-seeded if the clock ever
+/// hands back zero.
+static RNG_STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_u64() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut s = RNG_STATE.load(Relaxed);
+    if s == 0 {
+        s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        if s == 0 {
+            s = 0x9E37_79B9_7F4A_7C15;
+        }
+    }
+    s ^= s >> 12;
+    s ^= s << 25;
+    s ^= s >> 27;
+    RNG_STATE.store(s, Relaxed);
+    s.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+/// (rand [bound]) → float — [0,1) with no argument, [0,bound) with one;
+/// a bound at or below zero is refused (ADR-036).
+pub fn rand(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() > 1 {
+        return Err(EvalError::wrong_arg_count_range(0, 1, args.len()));
+    }
+    // 53 random mantissa bits: uniform over the f64s the interval holds.
+    let unit = (next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+    match args.front() {
+        None => Ok(Value::Float(unit)),
+        Some(Value::Integer(b)) => {
+            if *b <= 0 {
+                Err(EvalError::custom(format!(
+                    "rand bound must be positive, got {b}"
+                )))
+            } else {
+                Ok(Value::Float(unit * *b as f64))
+            }
+        }
+        Some(Value::Float(b)) => {
+            if *b <= 0.0 {
+                Err(EvalError::custom(format!(
+                    "rand bound must be positive, got {b}"
+                )))
+            } else {
+                Ok(Value::Float(unit * b))
+            }
+        }
+        Some(other) => Err(EvalError::type_error("number", other.value_type())),
+    }
+}
+
+/// (rand-int bound) → integer — uniform over [0, bound); the bound must
+/// be a positive integer (ADR-036).
+pub fn rand_int(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let bound = match &args[0] {
+        Value::Integer(b) => *b,
+        other => return Err(EvalError::type_error("integer", other.value_type())),
+    };
+    if bound <= 0 {
+        return Err(EvalError::custom(format!(
+            "rand-int bound must be positive, got {bound}"
+        )));
+    }
+    Ok(Value::Integer((next_u64() % bound as u64) as i64))
+}
+
 pub fn register(env: &Gc<Env>) {
     // Arithmetic
     env.set("+".into(), Value::NativeFunction(NativeFn::new("+", add)));
@@ -622,5 +783,41 @@ pub fn register(env: &Gc<Env>) {
     env.set(
         "string->number".into(),
         Value::NativeFunction(NativeFn::new("string->number", string_to_number)),
+    );
+
+    // Bit operations (ADR-036)
+    env.set(
+        "bit-and".into(),
+        Value::NativeFunction(NativeFn::new("bit-and", bit_and)),
+    );
+    env.set(
+        "bit-or".into(),
+        Value::NativeFunction(NativeFn::new("bit-or", bit_or)),
+    );
+    env.set(
+        "bit-xor".into(),
+        Value::NativeFunction(NativeFn::new("bit-xor", bit_xor)),
+    );
+    env.set(
+        "bit-not".into(),
+        Value::NativeFunction(NativeFn::new("bit-not", bit_not)),
+    );
+    env.set(
+        "bit-shift-left".into(),
+        Value::NativeFunction(NativeFn::new("bit-shift-left", bit_shift_left)),
+    );
+    env.set(
+        "bit-shift-right".into(),
+        Value::NativeFunction(NativeFn::new("bit-shift-right", bit_shift_right)),
+    );
+
+    // Randomness (ADR-036)
+    env.set(
+        "rand".into(),
+        Value::NativeFunction(NativeFn::new("rand", rand)),
+    );
+    env.set(
+        "rand-int".into(),
+        Value::NativeFunction(NativeFn::new("rand-int", rand_int)),
     );
 }

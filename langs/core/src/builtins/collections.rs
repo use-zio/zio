@@ -1,6 +1,7 @@
 //! List, vector, and map collection builtins.
 
 
+use im::HashMap;
 use im::Vector;
 use im::vector;
 
@@ -36,8 +37,8 @@ static REDUCE_META: NativeMetadata = NativeMetadata {
 
 static APPLY_META: NativeMetadata = NativeMetadata {
     params: &["f"],
-    rest: None,
-    doc: "(apply f [args]) — call f with each element of the list or vector as an argument; with a single argument f is called with no arguments. Example: (apply + [1 2 3]) => 6.",
+    rest: Some("arg ... coll"),
+    doc: "(apply f [arg ... coll]) — call f with every leading argument followed by each element of the final list or vector; with a single argument f is called with no arguments. Example: (apply + 1 2 [3 4]) => 10.",
 };
 
 // ── Conj / Into / Unique ───────────────────────────────────────────
@@ -268,19 +269,26 @@ pub fn reduce_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 pub fn apply_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.is_empty() || args.len() > 2 {
-        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
     }
     let func = args[0].clone();
-    let arg_list = if args.len() == 2 {
-        match &args[1] {
-            Value::List(v) => v.clone(),
-            Value::Vector(v) => v.clone(),
+    // (apply f) calls f with no arguments; (apply f coll) keeps its
+    // original meaning; ADR-036's mixed form spreads every leading
+    // argument and the final argument must be the collection to spread.
+    let mut arg_list: Vector<Value> = args
+        .iter()
+        .skip(1)
+        .take(args.len().saturating_sub(2))
+        .cloned()
+        .collect();
+    if args.len() > 1 {
+        match &args[args.len() - 1] {
+            Value::List(v) => arg_list.extend(v.iter().cloned()),
+            Value::Vector(v) => arg_list.extend(v.iter().cloned()),
             other => return Err(EvalError::type_error("list or vector", other.value_type())),
         }
-    } else {
-        Vector::new()
-    };
+    }
     let mut result = crate::eval::apply(func, arg_list, engine)?;
     loop {
         match result {
@@ -350,6 +358,24 @@ pub fn count_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 // ── Map Operations ────────────────────────────────────────────────
 
 /// (put map key val) → new map — assoc key-value.
+/// (hash-map k v ...) → map — a fresh map from alternating keys and
+/// values; later pairs win, like put. An odd argument count is a typed
+/// rejection (ADR-036).
+pub fn hash_map(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() % 2 != 0 {
+        return Err(EvalError::custom(
+            "hash-map requires an even number of key-value arguments",
+        ));
+    }
+    let mut m = HashMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        m.insert(args[i].clone(), args[i + 1].clone());
+        i += 2;
+    }
+    Ok(Value::Map(m))
+}
+
 pub fn put_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
@@ -496,11 +522,24 @@ pub fn slice_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 /// (sort cmp coll) → sorted vector — stable sort using comparator.
 /// Comparator is a function (fn [a b] ...) returning boolean (true if a < b).
 pub fn sort_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
+    // (sort coll) defaults to the `<` comparator, ascending; (sort cmp
+    // coll) is the existing explicit form. Dispatch on the rest count,
+    // not a multi-arity (ADR-036).
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
     }
-    let cmp = args[0].clone();
-    let coll = match &args[1] {
+    if args.len() > 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    let (cmp, coll_arg) = if args.len() == 2 {
+        (args[0].clone(), &args[1])
+    } else {
+        (
+            Value::NativeFunction(NativeFn::new("<", crate::builtins::numeric::lt)),
+            &args[0],
+        )
+    };
+    let coll = match coll_arg {
         Value::List(v) | Value::Vector(v) => v.clone(),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
@@ -579,6 +618,10 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // ── Map operations ─────────────────────────────────────────────────
+    env.set(
+        "hash-map".into(),
+        Value::NativeFunction(NativeFn::new("hash-map", hash_map)),
+    );
     env.set(
         "put".into(),
         Value::NativeFunction(NativeFn::new("put", put_fn)),
