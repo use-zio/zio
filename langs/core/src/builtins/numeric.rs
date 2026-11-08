@@ -2,6 +2,7 @@
 
 
 use im::Vector;
+use num_traits::Signed;
 use num_traits::Zero;
 use num_traits::ToPrimitive;
 
@@ -450,6 +451,134 @@ pub fn ge(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalEr
     cmp(&args, |o| o != Order::Less)
 }
 
+// ── Extrema (ADR-035) ──────────────────────────────────────────────
+
+/// (min x y ...) / (max x y ...) — the smallest/largest argument under
+/// the existing numeric ordering (`compare`): exact across widths, mixed
+/// int/float by the shared rules, non-numbers refused. Ties keep the
+/// first occurrence. Zero arguments is refused (ADR-035).
+fn extremum<F>(args: &Vector<Value>, challenger_wins: F) -> Result<Value, EvalError>
+where
+    F: Fn(Order) -> bool,
+{
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let mut best = 0;
+    for i in 1..args.len() {
+        if challenger_wins(compare(&args[i], &args[best])?) {
+            best = i;
+        }
+    }
+    Ok(args[best].clone())
+}
+
+pub fn min_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    extremum(&args, |order| order == Order::Less)
+}
+
+pub fn max_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    extremum(&args, |order| order == Order::Greater)
+}
+
+/// (abs x) — absolute value of a number. Machine integers follow the
+/// checked rule shared with the arithmetic above: `(abs i64-min)` has no
+/// positive 64-bit counterpart and is refused rather than wrapped.
+/// Floats and bigints are exact (ADR-035).
+pub fn abs(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Integer(i) => i.checked_abs().map(Value::Integer).ok_or_else(|| {
+            EvalError::custom(format!(
+                "integer overflow: (abs {i}) is outside the 64-bit integer range"
+            ))
+        }),
+        Value::Float(f) => Ok(Value::Float(f.abs())),
+        Value::BigInt(b) => Ok(Value::BigInt(std::sync::Arc::new((**b).abs()))),
+        other => Err(EvalError::type_error("number", other.value_type())),
+    }
+}
+
+/// (not= x y ...) — the negation of `=` under the same rules: structural
+/// for everything but exact integers, which compare numerically across
+/// widths. Fewer than two arguments mirrors `=`'s true as false.
+pub fn neq(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let Value::Boolean(equal) = eq(args, engine)? else {
+        unreachable!("eq returns a boolean")
+    };
+    Ok(Value::Boolean(!equal))
+}
+
+// ── Number / string conversions (ADR-035) ─────────────────────────
+
+/// (number->string n [base]) — n as text, optionally in base 2..=36.
+/// Integers and bigints render in the requested base; floats are inexact
+/// by nature and stay decimal (base 10 only). A base outside 2..=36 is
+/// refused.
+pub fn number_to_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    let base = if args.len() == 2 {
+        match &args[1] {
+            Value::Integer(b) if (2..=36).contains(b) => *b as u32,
+            _ => {
+                return Err(EvalError::custom(
+                    "number->string base must be an integer between 2 and 36",
+                ));
+            }
+        }
+    } else {
+        10
+    };
+    match &args[0] {
+        Value::Integer(i) if base == 10 => Ok(Value::String(i.to_string())),
+        // Radix rendering goes through the bigint formatter, which
+        // spells the sign for negative machine integers too.
+        Value::Integer(i) => {
+            Ok(Value::String(num_bigint::BigInt::from(*i).to_str_radix(base)))
+        }
+        Value::BigInt(b) => Ok(Value::String((**b).to_str_radix(base))),
+        Value::Float(f) if base == 10 => Ok(Value::String(format!("{f}"))),
+        Value::Float(_) => Err(EvalError::custom(
+            "floats render in base 10 only; call number->string without a base",
+        )),
+        other => Err(EvalError::type_error("number", other.value_type())),
+    }
+}
+
+/// (string->number s) — the number `s` denotes, under the reader's own
+/// numeric rules: machine integer first, then exact bigint, then float.
+/// A string that is not a number literal is a typed rejection, not nil
+/// (ADR-035's difference from Clojure's nil-returning parsers).
+pub fn string_to_number(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let s = match &args[0] {
+        Value::String(s) => s,
+        other => return Err(EvalError::type_error("string", other.value_type())),
+    };
+    if let Ok(i) = s.parse::<i64>() {
+        return Ok(Value::Integer(i));
+    }
+    if let Ok(b) = s.parse::<num_bigint::BigInt>() {
+        return Ok(Value::BigInt(std::sync::Arc::new(b)));
+    }
+    // The float fallback is finite-only: "inf"/"NaN" are not zio numbers
+    // and must not slip in through the parser.
+    if let Ok(f) = s.parse::<f64>() {
+        if f.is_finite() {
+            return Ok(Value::Float(f));
+        }
+    }
+    Err(EvalError::custom(format!(
+        "string->number: {s:?} is not a number literal"
+    )))
+}
+
 pub fn register(env: &Gc<Env>) {
     // Arithmetic
     env.set("+".into(), Value::NativeFunction(NativeFn::new("+", add)));
@@ -464,11 +593,34 @@ pub fn register(env: &Gc<Env>) {
         "sqrt".into(),
         Value::NativeFunction(NativeFn::new("sqrt", sqrt)),
     );
+    env.set(
+        "abs".into(),
+        Value::NativeFunction(NativeFn::new("abs", abs)),
+    );
+    env.set(
+        "min".into(),
+        Value::NativeFunction(NativeFn::new("min", min_fn)),
+    );
+    env.set(
+        "max".into(),
+        Value::NativeFunction(NativeFn::new("max", max_fn)),
+    );
 
     // Comparison
     env.set("=".into(), Value::NativeFunction(NativeFn::new("=", eq)));
+    env.set("not=".into(), Value::NativeFunction(NativeFn::new("not=", neq)));
     env.set("<".into(), Value::NativeFunction(NativeFn::new("<", lt)));
     env.set(">".into(), Value::NativeFunction(NativeFn::new(">", gt)));
     env.set("<=".into(), Value::NativeFunction(NativeFn::new("<=", le)));
     env.set(">=".into(), Value::NativeFunction(NativeFn::new(">=", ge)));
+
+    // Number / string conversions
+    env.set(
+        "number->string".into(),
+        Value::NativeFunction(NativeFn::new("number->string", number_to_string)),
+    );
+    env.set(
+        "string->number".into(),
+        Value::NativeFunction(NativeFn::new("string->number", string_to_number)),
+    );
 }

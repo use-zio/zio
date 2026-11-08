@@ -16,6 +16,8 @@ pub mod predicates;
 pub mod query;
 mod query_metadata;
 pub mod strings;
+pub mod symbols;
+pub mod time;
 pub mod zos_access;
 
 
@@ -56,6 +58,8 @@ pub fn setup_env(env: &Gc<Env>) {
     predicates::register(env);
     collections::register(env);
     strings::register(env);
+    symbols::register(env);
+    time::register(env);
     package::register(env);
     zos_access::register(env);
     macroexpand::register(env);

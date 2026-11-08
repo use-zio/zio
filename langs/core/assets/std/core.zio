@@ -76,6 +76,50 @@
     (assoc m (first ks) v)
     (assoc m (first ks) (assoc-in (get m (first ks) {}) (rest ks) v))))
 
+;; doc: (merge & maps) → map — left-to-right overlay of every map, later
+;; doc: maps winning. Unlike Clojure, a non-map argument is a typed
+;; doc: refusal, not something to skip (ADR-035).
+(defn merge [& maps]
+  (reduce (fn [acc m]
+            (if (map? m)
+              (reduce-kv (fn [inner k v] (put inner k v)) acc m)
+              (error "merge requires map arguments; a non-map value was passed")))
+          {} maps))
+
+;; doc: (update m k f & args) → map — m with k now holding
+;; doc: (apply f (get m k) args). A missing key is a typed refusal — the
+;; doc: same one `get` raises — not nil handed to f (ADR-035).
+(defn update [m k f & args]
+  (if (map? m)
+    (put m k (apply f (cons (get m k) args)))
+    (error "update requires a map")))
+
+;; doc: (update-in m ks f & args) → map — updates the value at the nested
+;; doc: key path ks (a non-empty vector) with f. A missing key anywhere
+;; doc: along the path, a non-map at an intermediate level, or a path
+;; doc: that is not a non-empty vector is a typed refusal (ADR-035).
+(defn update-in [m ks f & args]
+  (if (or (not (vector? ks)) (= (count ks) 0))
+    (error "update-in requires a non-empty vector key path")
+    (if (= (count ks) 1)
+      (update m (first ks) (fn [v] (apply f (cons v args))))
+      (update m (first ks)
+        (fn [v] (apply update-in (cons v (cons (rest ks) (cons f args)))))))))
+
+;; doc: (contains? coll key) → boolean — true when a map holds key (a
+;; doc: map-backed set holds it as a member) or a vector index is in
+;; doc: range; anything else is a typed refusal. Map presence is decided
+;; doc: by dissoc shrinking the map, so a stored nil still counts as
+;; doc: present.
+(defn contains? [coll key]
+  (if (map? coll)
+    (not (= (count (dissoc coll key)) (count coll)))
+    (if (vector? coll)
+      (if (integer? key)
+        (and (<= 0 key) (< key (count coll)))
+        (error "contains? requires an integer index for a vector"))
+      (error "contains? requires a map, set, or vector"))))
+
 ;; ── Logical ──────────────────────────────────────────────────
 
 ;; doc: (not x) — true when x is falsy, false otherwise.
@@ -101,6 +145,18 @@
     (if (first args)
       (first args)
       (apply or (rest args)))))
+
+;; doc: (when test & body) — evaluates body when test is truthy and
+;; doc: returns its last value; nil otherwise. The body is not evaluated
+;; doc: at all when the test fails.
+(defmacro when [test & body]
+  (list 'if test (cons 'do body) nil))
+
+;; doc: (unless test & body) — evaluates body when test is falsy and
+;; doc: returns its last value; nil otherwise. The body is not evaluated
+;; doc: at all when the test passes.
+(defmacro unless [test & body]
+  (list 'if test nil (cons 'do body)))
 
 ;; ── Sequence ─────────────────────────────────────────────────
 
@@ -141,6 +197,20 @@
   (fn [& more-args]
     (apply f (apply list (apply list args more-args)))))
 
+;; doc: (every? f coll) → boolean — true when f is truthy for every
+;; doc: element of coll; an empty collection (or nil) is true.
+(defn every? [f coll]
+  (if (nil? coll)
+    true
+    (reduce (fn [acc x] (if acc (if (f x) true false) false)) true coll)))
+
+;; doc: (some f coll) — the first truthy result of f over coll, nil when
+;; doc: there is none (an empty collection or nil gives nil).
+(defn some [f coll]
+  (if (nil? coll)
+    nil
+    (reduce (fn [acc x] (if acc acc (let [v (f x)] (if v v nil)))) nil coll)))
+
 ;; ── Predicate ────────────────────────────────────────────────
 
 ;; doc: (zero? x) — true when x equals 0.
@@ -177,6 +247,16 @@
   (if (or (nil? coll) (= n 0))
     coll
     (drop (dec n) (rest coll))))
+
+;; doc: (reverse coll) → vector — the elements of coll (list or vector;
+;; doc: nil is empty) in reverse order, in a new vector.
+(defn reverse [coll]
+  (if (nil? coll)
+    []
+    (loop [i (dec (count coll)) acc []]
+      (if (< i 0)
+        acc
+        (recur (dec i) (vector-conj acc (get coll i)))))))
 
 ;; doc: (into to from) — to with every element of from added: lists get
 ;; doc: elements appended in order, vectors get them conjed; returns to
@@ -236,6 +316,70 @@
       (if (nil? more)
         stepped
         (cons '->> (cons stepped more))))))
+
+;; ── Formatting ───────────────────────────────────────────────
+;; (format fmt & args) renders `{}` positional placeholders and `{{`/`}}`
+;; literal braces (ADR-035). The helpers walk the format string as a
+;; vector of one-character strings; a lone brace is neither a placeholder
+;; nor an escape, so it is refused.
+
+;; doc: (core--string-chars s) → vector — s as one-character strings.
+;; doc: Internal helper for format.
+(defn core--string-chars [s]
+  (if (= (count s) 0)
+    []
+    (slice (str-split "" s) 1 (dec (count (str-split "" s))))))
+
+;; doc: (core--format-scan chars i) → integer — the number of `{}`
+;; doc: placeholders from index i on, refusing lone braces. Internal
+;; doc: helper for format.
+(defn core--format-scan [chars i]
+  (if (>= i (count chars))
+    0
+    (let [c (get chars i)
+          nxt (get chars (+ i 1) nil)]
+      (if (= c "{")
+        (if (= nxt "{")
+          (core--format-scan chars (+ i 2))
+          (if (= nxt "}")
+            (+ 1 (core--format-scan chars (+ i 2)))
+            (error "format: a lone '{' is not valid; use '{{' for a literal brace")))
+        (if (= c "}")
+          (if (= nxt "}")
+            (core--format-scan chars (+ i 2))
+            (error "format: a lone '}' is not valid; use '}}' for a literal brace"))
+          (core--format-scan chars (+ i 1)))))))
+
+;; doc: (core--format-render chars i args) → vector — the output pieces
+;; doc: from index i on, consuming args as placeholders are met. The
+;; doc: caller has already matched placeholder and argument counts.
+;; doc: Internal helper for format.
+(defn core--format-render [chars i args]
+  (if (>= i (count chars))
+    []
+    (let [c (get chars i)
+          nxt (get chars (+ i 1) nil)]
+      (if (= c "{")
+        (if (= nxt "{")
+          (into ["{"] (core--format-render chars (+ i 2) args))
+          (into [(str (first args))] (core--format-render chars (+ i 2) (rest args))))
+        (if (= c "}")
+          (into ["}"] (core--format-render chars (+ i 2) args))
+          (into [c] (core--format-render chars (+ i 1) args)))))))
+
+;; doc: (format fmt & args) → string — fmt with each {} placeholder
+;; doc: replaced by (str arg), left to right; {{ and }} render literal
+;; doc: braces. A placeholder/argument count mismatch, a lone brace, or a
+;; doc: non-string fmt is a typed refusal. Returns the string; nothing
+;; doc: is printed.
+(defn format [fmt & args]
+  (if (string? fmt)
+    (let [chars (core--string-chars fmt)
+          wanted (core--format-scan chars 0)]
+      (if (= wanted (count args))
+        (apply str (core--format-render chars 0 args))
+        (error (str "format wants " wanted " argument(s), got " (count args)))))
+    (error "format requires a string format")))
 
 ;; ── Module export marker ─────────────────────────────────────
 ;; All defs above are implicitly exported.
