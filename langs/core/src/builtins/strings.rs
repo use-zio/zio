@@ -108,7 +108,51 @@ pub fn str_ends_with(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     Ok(Value::Boolean(s.ends_with(&suffix)))
 }
 
+/// (char->string c) → string — the single-character string holding c.
+/// ADR-033: the explicit char→string conversion; `str` keeps returning
+/// the readable form ("#\a") for all values, so machine encodings that
+/// need the raw scalar go through this native.
+pub fn char_to_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Char(c) => Ok(Value::String(c.to_string())),
+        other => Err(EvalError::type_error("character", other.value_type())),
+    }
+}
+
+/// (string->char s) → char — the single scalar of a one-character
+/// string. Empty and multi-character strings are typed rejections
+/// (ADR-033); codepoint→char conversion stays with integer->char.
+pub fn string_to_char(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::String(s) => {
+            let mut chars = s.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(Value::Char(c)),
+                _ => Err(EvalError::type_error(
+                    "one-character string",
+                    format!("{}", args[0]),
+                )),
+            }
+        }
+        other => Err(EvalError::type_error("string", other.value_type())),
+    }
+}
+
 pub fn register(env: &Gc<Env>) {
+    env.set(
+        "char->string".into(),
+        Value::NativeFunction(NativeFn::new("char->string", char_to_string)),
+    );
+    env.set(
+        "string->char".into(),
+        Value::NativeFunction(NativeFn::new("string->char", string_to_char)),
+    );
     env.set(
         "str-join".into(),
         Value::NativeFunction(NativeFn::new("str-join", str_join)),

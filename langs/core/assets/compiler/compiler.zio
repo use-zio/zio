@@ -77,7 +77,10 @@
     ((string? x) {:kind :string :value x})
     ((symbol? x) {:kind :symbol :value (str x)})
     ((keyword? x) {:kind :keyword :value (compiler/name x)})
-    ((char? x) {:kind :char :value (str x)})
+    ;; ADR-033: wire encoding is the single-character string, matching
+    ;; the VM's :char constant decoding (first scalar); `str` would yield
+    ;; the readable form "#\a" and corrupt every compiled char to #.
+    ((char? x) {:kind :char :value (char->string x)})
     (else (zc-fail s (str "unsupported constant: " (str x))))))
 (defn zc-constant [s x]
   (let [r (zc-intern s [] x)]
