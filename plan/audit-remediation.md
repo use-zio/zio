@@ -84,4 +84,13 @@
 
 ## 执行记录
 
-（每批完成后在此追加：日期、revision、命令、退出码、前后对照数字、未测边界。）
+### 2026-11-08 · 批次 1（AR-01）——完成
+
+- revision：c4e75a5；三个子代理并行（文件互斥），分片提交 07a3ff4（P2）/ 144fae3（P1）/ c4e75a5（P3）。
+- **P2**：`sum_loop_unit` 空程序 10.92µs → 13.955ms（10000 迭代，1000/10000 迭代 1.362/13.955ms 线性缩放确认）；stage0 `loop_*` 改名 `countdown_*` 并新增真 loop 版本（countdown 与 loop/recur 是两个测量轴，前者是 §5.2 "AST 1.73µs/调用帧" 锚点唯一来源）；`cons_chain_100` 名实不符改 `cons_chain_5`（实际链长 5）。bench.sh 跨语言数字不受原缺陷影响（recur 本就在真分支）。
+- **P1**：`(char->integer #\a)` 经编译路径 35→97；`#\中`→20013（多字节字面量自宿 reader 本就支持，ADR-033 合同留 canary）；`(str #\a)` 保持 `"#\a"`；7 用例合同红→绿；`self-build --verify` exit 0。
+- **P3**：`#car`/`#tag` 等未知 dispatch → `unknown dispatch` 类型化错误（span 四项可观察）；`#'x` 补齐 quote 糖（此前两面均报错）；`a#b` 单 token 符号（此前被 `#` 断词拆开）；`#"str"` 既有拒绝不回归；Rust/自宿双面 span 逐字节相等；10 用例合同红→绿。
+- **验收门**：`cargo test -p zio-core` 19/20 套件 424 测试绿；`self_hosting` debug 为**既有非确定性栈溢出**（2MB 测试线程栈 + debug 递归深度；P1 代理 stash 后复现，release 4/4），标准验收口令定为 `RUST_MIN_STACK=33554432 cargo test -p zio-core --test self_hosting` → 4/4（946.72s debug）；不扩大代码栈（遵守套件头注释纪律）。`self-build --verify` exit 0。
+- 未测边界：Criterion 缩样本数字受机器负载波动，AR-06 起以同机连续前后对照为准。
+
+（AR-02 起各批次续写于此。）
