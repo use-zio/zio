@@ -51,6 +51,7 @@ fn load_stdlib(ctx: &EvalContext) {
 fn define_helpers(ctx: &EvalContext) {
     eval_str(ctx, "(defn zero? [n] (= n 0))");
     eval_str(ctx, "(defn dec [n] (- n 1))");
+    eval_str(ctx, "(defn inc [n] (+ n 1))");
 }
 
 // ── Arithmetic ───────────────────────────────────────────────────────
@@ -68,12 +69,24 @@ fn bench_arithmetic(c: &mut Criterion) {
         "(defn countdown [n] (if (zero? n) n (countdown (dec n))))",
     );
 
-    c.bench_function("stage0_ast/loop_1k", |b| {
+    // Recursive countdown exercises the AST evaluator's function-call
+    // machinery (per-frame cost, tail self-call) — a different axis from
+    // the `loop`/`recur` special form below. Same sum shape as the VM
+    // group's sum_loop_unit, so the two engines can be compared.
+    c.bench_function("stage0_ast/countdown_1k", |b| {
         b.iter(|| black_box(eval_str(&ctx, "(countdown 1000)")))
     });
 
-    c.bench_function("stage0_ast/loop_10k", |b| {
+    c.bench_function("stage0_ast/countdown_10k", |b| {
         b.iter(|| black_box(eval_str(&ctx, "(countdown 10000)")))
+    });
+
+    c.bench_function("stage0_ast/loop_1k", |b| {
+        b.iter(|| black_box(eval_str(&ctx, "(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total i)) total))")))
+    });
+
+    c.bench_function("stage0_ast/loop_10k", |b| {
+        b.iter(|| black_box(eval_str(&ctx, "(loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))")))
     });
 }
 
@@ -111,7 +124,7 @@ fn bench_list_ops(c: &mut Criterion) {
         b.iter(|| black_box(eval_str(&ctx, "(filter even-check lst)")))
     });
 
-    c.bench_function("stage0_ast/cons_chain_100", |b| {
+    c.bench_function("stage0_ast/cons_chain_5", |b| {
         b.iter(|| {
             black_box(eval_str(
                 &ctx,
@@ -207,7 +220,11 @@ fn bench_error_handling(c: &mut Criterion) {
 
 // ── VM path: compile, hot precompiled execution, production entry ───
 
-const VM_SOURCE_SUM: &str = "(def total (loop [i 0 total 0] (if (< i 10000) total (recur (inc i) (+ total i))))) (println total)";
+// Sums 0..=9999 via loop/recur; the program must print 49995000. The
+// `recur` arm must sit in the true branch: with it in the false branch
+// the loop body never runs and the benchmark measures an empty program
+// (the AR-01 P2 defect this source replaced).
+const VM_SOURCE_SUM: &str = "(def total (loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))) (println total)";
 const VM_SOURCE_CALLS: &str = "(defn add [a b] (+ a b)) (defn drive [n] (if (zero? n) 0 (add (drive (- n 1)) 1))) (drive 500)";
 const VM_SOURCE_MACRO: &str = "(defmacro unless [test body] (list 'if test nil body)) (unless false 42)";
 
