@@ -1043,3 +1043,31 @@ lexer 与自宿 reader 双面实现与验证成本；`0x` 前缀使 `0x` 开头�
 ### 约束
 
 不改浮点文法；不引入 `#_`；hex/binary 仅整数。
+
+## ADR-038：VM 调用协议改造——实参借用直传与 native 直通派发（AR-06）
+
+**状态：已采纳。**
+
+### 背景
+
+审核报告 §5.3：热 VM 907ns/迭代中 ~34% 自耗时在 `im::Vector::from_iter(Drain)` → `push_back` 的 memmove（每次 `Call` 从操作数栈收集实参进持久化向量，72B/元素），~20% 在 `call_value` → `eval::apply` 的通用调用机器（native 调用走 TailResult 匹配/重打包）。两项合计约一半时间，且与 JIT 缺失无关，是纯结构成本。前置：AR-01/P2 已修复基准锚点（sum_loop_unit 13.955ms/10k 迭代，release Criterion）。
+
+### 决定
+
+- **实参借用直传**：`Call` 对 native 目标不再构建拥有权的 `im::Vector<Value>`；实参以操作数栈顶连续切片 `&[Value]`（或等价借用视图）直传 native。`NativeFn` 签名从 `Vector<Value>` 改为借用切片，**全部 ~120 个 native 一次迁移**，不留双轨；确需拥有权的 native（把实参存入闭包/结构）在 native 内自行 clone，成本归位到需要者。
+- **native 直通派发**：`Call` 目标为 `NativeFunction` 时在 run_loop 内直接派发调用，不再经 `call_value` → `eval::apply` 泛型机器；用户函数/闭包仍走既有帧机制与 TailResult/TCO 路径。
+- **重入边界**：直通派发仅覆盖不重入执行器的 native；native 内部回调执行器（嵌套求值）仍走既有安全路径——直通分支在派发前以现有能力位判断，不新增嵌套栈共享。
+- **语义零变化**：fuel 计费（每指令 spend(1)）、pause_request 检查点、deadline/cancel、call-cc 快照（含实参在栈上的快照语义）、TCO trampoline、错误 span 四项观察全部不变；borrow 冲突若迫使快照结构微调，以"快照行为逐合同相等"为准绳，不为微优化改快照可观测行为。
+- **迁移即改签名**：`NativeFn::new` 与 `builtins/` 全域一次迁移（WP 纪律：一次迁移所有调用点，不留兼容别名）。
+
+### 理由
+
+两项热点都有明确的机械成因：拥有权向量构建与通用派发机器。借用切片消灭 per-call 堆分配与 72B memmove；直通派发消灭 TailResult 打包/解包。两者不改任何语言语义，收益可直接由 Criterion 前后对照验证。
+
+### 代价
+
+一次触及全部 native 的机械迁移（量大但同构）；`&[Value]` 借用约束使少数需要延迟持有实参的 native 显式 clone（语义等价、成本可见）；run_loop 分支增加（按目标类型派发）。
+
+### 约束
+
+不引入 JIT、不改 wire/镜像格式、不改 Value 表示（AR-08/ADR-040 另议）、不做 native 特化内联（后续另议）；验收硬门：continuation/dynamic_wind/pause_resume/vm_condition/heap_lifecycle 全部合同绿 + Criterion 前后对照（同机连续）+ `tools/bench.sh` 冷窗口复测。
