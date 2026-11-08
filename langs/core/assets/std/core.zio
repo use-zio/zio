@@ -248,6 +248,17 @@
     coll
     (drop (dec n) (rest coll))))
 
+;; doc: (range-list end) or (range-list start end) → list — the range
+;; doc: sequence as a list, so car/cdr accept it: the list counterpart
+;; doc: of range's vector (ADR-041). Elements are exactly range's and
+;; doc: refusals are range's own typed errors.
+(defn range-list [start & more]
+  (if (= (count more) 0)
+    (apply list (range start))
+    (if (= (count more) 1)
+      (apply list (range start (first more)))
+      (error "range-list takes one or two arguments"))))
+
 ;; doc: (reverse coll) → vector — the elements of coll (list or vector;
 ;; doc: nil is empty) in reverse order, in a new vector.
 (defn reverse [coll]
@@ -346,8 +357,8 @@
     (loop [c coll acc {}]
       (if (empty? c)
         acc
-        (let [x (first c)
-              k (f x)]
+        (let* [x (first c)
+               k (f x)]
           (recur (rest c) (put acc k (vector-conj (get acc k []) x))))))))
 
 ;; doc: (frequencies coll) → map — each distinct element mapped to how
@@ -484,15 +495,15 @@
 (defn core--cond-thread [g clauses thread-first]
   (if (empty? clauses)
     g
-    (let [test (first clauses)
-          form (second clauses)
-          more (rest (rest clauses))
-          stepped (if (list? form)
-                    (if thread-first
-                      (cons (first form) (cons g (rest form)))
-                      (core--snoc form g))
-                    (list form g))
-          inner (core--cond-thread g more thread-first)]
+    (let* [test (first clauses)
+           form (second clauses)
+           more (rest (rest clauses))
+           stepped (if (list? form)
+                     (if thread-first
+                       (cons (first form) (cons g (rest form)))
+                       (core--snoc form g))
+                     (list form g))
+           inner (core--cond-thread g more thread-first)]
       (list 'if test
             (list 'let (vector g stepped) inner)
             inner))))
@@ -584,12 +595,92 @@
 ;; doc: is printed.
 (defn format [fmt & args]
   (if (string? fmt)
-    (let [chars (core--string-chars fmt)
-          wanted (core--format-scan chars 0)]
+    (let* [chars (core--string-chars fmt)
+           wanted (core--format-scan chars 0)]
       (if (= wanted (count args))
         (apply str (core--format-render chars 0 args))
         (error (str "format wants " wanted " argument(s), got " (count args)))))
     (error "format requires a string format")))
+
+;; ── Mutable cells ─────────────────────────────────────────────
+;; ADR-041. A cell is a first-class single-threaded value box: the
+;; controlled mutable reference the SICP environment model and
+;; memoization need. ADR-012 keeps the runtime single-threaded with no
+;; atom/lock primitives — a cell is that design's sanctioned mutable
+;; slot, not a concurrency primitive. A cell is a message-dispatching
+;; closure, so eqv?/=/equal? compare cells by identity (the same rule
+;; packages use) and cells print as their function form; the :get/:set!
+;; dispatch protocol is an implementation detail.
+
+;; doc: (make-cell v) → cell — a fresh mutable box holding v. Two cells
+;; doc: are never the same unit, even when their contents are equal.
+(defn make-cell [v]
+  (let [val v]
+    (fn [msg & args]
+      (if (= msg :get)
+        val
+        (if (= msg :set!)
+          (if (= (count args) 1)
+            (set! val (first args))
+            (error "cell dispatch of :set! takes exactly one value"))
+          (error "cell: unknown message; use cell-get or cell-set!"))))))
+
+;; doc: (cell-get c) → the cell's current value. Anything that is not a
+;; doc: function is refused by name; telling a non-cell function apart
+;; doc: would mean calling it, so that boundary is documented rather
+;; doc: than enforced (ADR-041).
+(defn cell-get [c]
+  (if (fn? c)
+    (c :get)
+    (error "cell-get requires a cell (make-cell)")))
+
+;; doc: (cell-set! c v) → v — writes v into the cell, visible to the
+;; doc: next cell-get, and returns it: the same value set! itself
+;; doc: yields. Same non-function refusal as cell-get.
+(defn cell-set! [c v]
+  (if (fn? c)
+    (c :set! v)
+    (error "cell-set! requires a cell (make-cell)")))
+
+;; ── Streams (SICP 3.5) ────────────────────────────────────────
+;; ADR-041. zio has no point pairs (cons's cdr must be a list) and no
+;; lazy sequence type by design; a stream is the audit-proven binary
+;; regular table [head memo-thunk]: the head evaluated now, the tail
+;; wrapped in a memoized zero-argument function. The empty stream is
+;; nil. delay and cons-stream are macros so the tail expression is data
+;; at construction time; their expansions introduce no bindings, so no
+;; gensym hygiene is needed.
+
+;; doc: (core--memo-proc p) → zero-argument function — calls p on the
+;; doc: first invocation, caches the result, and hands back the cache
+;; doc: afterwards. Internal helper behind delay/cons-stream.
+(defn core--memo-proc [p]
+  (let [ran? false result nil]
+    (fn []
+      (if ran? result
+        (do (set! result (p)) (set! ran? true) result)))))
+
+;; doc: (delay expr) → promise — a memoized zero-argument function; expr
+;; doc: runs on the first (force ...) and its value is reused afterwards.
+(defmacro delay [expr]
+  (list 'core--memo-proc (list 'fn '[] expr)))
+
+;; doc: (force p) → the promise's value, computed exactly once per
+;; doc: promise. Forcing a non-function is the call machinery's own
+;; doc: not-a-function refusal.
+(defn force [p] (p))
+
+;; doc: (cons-stream a b) → stream — the [a (delay b)] binary table: a
+;; doc: is evaluated now, b only when the tail is first forced.
+(defmacro cons-stream [a b]
+  (list 'list a (list 'core--memo-proc (list 'fn '[] b))))
+
+;; doc: (stream-car s) → the head of stream s. The empty stream (nil)
+;; doc: and non-stream values hit car's own typed refusal.
+(defn stream-car [s] (car s))
+
+;; doc: (stream-cdr s) → the forced tail of s, the next stream cell.
+(defn stream-cdr [s] ((car (cdr s))))
 
 ;; ── Module export marker ─────────────────────────────────────
 ;; All defs above are implicitly exported.

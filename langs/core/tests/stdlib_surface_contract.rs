@@ -789,6 +789,251 @@ fn dotimes_runs_n_times_with_index() {
     expect_rejection("(dotimes [i] 1)", "dotimes");
 }
 
+// ── SICP slice (ADR-041): range-list / mutable-cell / stream ──────
+// Three controlled primitives that close the SICP teaching detours the
+// completeness audit recorded (plan/history/2026-11-09-sicp-completeness-audit.md
+// §3.2/§6.3): a list interval for car/cdr, a first-class mutable box,
+// and the delay/cons-stream macro pair on the binary regular table.
+
+#[test]
+fn sicp_slice_surface_names_resolve() {
+    let names = [
+        "range-list", "make-cell", "cell-get", "cell-set!", "delay",
+        "cons-stream", "force", "stream-car", "stream-cdr",
+    ];
+    for name in names {
+        let src = format!("(fn? {name})");
+        let value = run(&src).unwrap_or_else(|e| panic!("{name} must resolve: {e}"));
+        assert_eq!(value, Value::Boolean(true), "{name} must be callable");
+    }
+}
+
+// ── range-list ────────────────────────────────────────────────────
+
+#[test]
+fn range_list_is_the_list_counterpart_of_range() {
+    assert_values(&[
+        ("(= (range-list 5) '(0 1 2 3 4))", "true"),
+        ("(= (range-list 2 5) '(2 3 4))", "true"),
+        ("(= (range-list 0) '())", "true"),
+        // start > end: empty, the same rule as range.
+        ("(= (range-list 5 2) '())", "true"),
+        ("(= (range-list 3 3) '())", "true"),
+        // The whole point: car/cdr accept it.
+        ("(car (range-list 5))", "0"),
+        ("(= (cdr (range-list 5)) '(1 2 3 4))", "true"),
+        ("(cdr (range-list 1))", "nil"),
+        ("(list? (range-list 3))", "true"),
+        // Elements are exactly range's, both arities.
+        ("(= (apply vector (range-list 4)) (range 4))", "true"),
+        ("(= (apply vector (range-list 2 7)) (range 2 7))", "true"),
+        ("(= (count (range-list 2 102)) 100)", "true"),
+    ]);
+    // Refusals are range's own typed errors, inherited by forwarding.
+    expect_rejection("(range-list \"x\")", "type error");
+    expect_rejection("(range-list :a :b)", "type error");
+    // Zero args: refused by the variadic binding, like every defn.
+    match run("(range-list)") {
+        Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
+        other => panic!("(range-list) must refuse zero args, got {other:?}"),
+    }
+    // Three arguments are refused by name, not passed through.
+    expect_rejection("(range-list 1 2 3)", "range-list takes");
+}
+
+// ── mutable-cell ──────────────────────────────────────────────────
+
+#[test]
+fn cells_read_write_and_isolate_a_private_slot() {
+    assert_values(&[
+        ("(let [c (make-cell 42)] (cell-get c))", "42"),
+        ("(cell-get (make-cell \"s\"))", "\"s\""),
+        ("(cell-get (make-cell nil))", "nil"),
+        ("(cell-get (make-cell [1 2]))", "[1 2]"),
+        // A write is visible to the next read.
+        ("(let [c (make-cell 1)] (cell-set! c 99) (cell-get c))", "99"),
+        // cell-set! returns the written value, the same value set! yields.
+        ("(let [c (make-cell 1)] (cell-set! c 9))", "9"),
+        // Read-modify-write through the same cell.
+        ("(let [c (make-cell 0)] (cell-set! c (inc (cell-get c))) (cell-get c))", "1"),
+        // Two cells are independent, even with equal contents.
+        ("(let [a (make-cell 1) b (make-cell 1)] (cell-set! a 5) (cell-get b))", "1"),
+        ("(let [a (make-cell 1) b (make-cell 1)] (cell-set! b 5) (cell-get a))", "1"),
+        // The cell survives the scope that made it.
+        ("(cell-get ((fn [] (make-cell 7))))", "7"),
+        // Any value fits the box, functions included.
+        ("(let [c (make-cell inc)] ((cell-get c) 41))", "42"),
+    ]);
+}
+
+#[test]
+fn cells_are_identities_like_packages() {
+    assert_values(&[
+        // Same cell: identical under eqv? and =.
+        ("(let [c (make-cell 1)] (eqv? c c))", "true"),
+        ("(let [c (make-cell 1)] (= c c))", "true"),
+        // Distinct cells never compare the same, even with equal contents.
+        ("(eqv? (make-cell 1) (make-cell 1))", "false"),
+        ("(= (make-cell 1) (make-cell 1))", "false"),
+        // Identity is the box, not the contents.
+        ("(let [c (make-cell 1)] (cell-set! c 2) (eqv? c c))", "true"),
+    ]);
+    // Non-function arguments are refused by name (ADR-041's strict
+    // rejection for everything that is not a function value).
+    expect_rejection("(cell-get 5)", "cell-get");
+    expect_rejection("(cell-get \"x\")", "cell-get");
+    expect_rejection("(cell-get nil)", "cell-get");
+    expect_rejection("(cell-set! 5 1)", "cell-set!");
+    expect_rejection("(cell-set! :a 1)", "cell-set!");
+}
+
+// ── stream primitives ─────────────────────────────────────────────
+
+#[test]
+fn delay_forces_exactly_once() {
+    assert_values(&[
+        ("(force (delay (+ 1 2)))", "3"),
+        ("(force (delay 5))", "5"),
+        ("(force (delay nil))", "nil"),
+        // Memoization: three forces, one evaluation.
+        (
+            "(def delay-hits 0) (let [p (delay (do (set! delay-hits (+ delay-hits 1)) 42))] (force p) (force p) (force p) delay-hits)",
+            "1",
+        ),
+        // Repeated forces return the first evaluation's value, even when
+        // that value came from reading a mutable binding.
+        (
+            "(def dm-hits 0) (let [p (delay (do (set! dm-hits (+ dm-hits 1)) dm-hits))] (force p) (force p))",
+            "1",
+        ),
+    ]);
+    expect_rejection("(force 5)", "not a function");
+    // delay takes exactly one expression (a fixed macro parameter).
+    match run("(delay)") {
+        Err(EvalError::WrongArgCount { expected: 1, got: 0, .. }) => {}
+        other => panic!("(delay) must refuse zero args, got {other:?}"),
+    }
+}
+
+#[test]
+fn cons_stream_is_lazy_in_the_tail() {
+    // Building the cell must not evaluate the tail expression at all.
+    assert_values(&[
+        ("(stream-car (cons-stream 1 (error \"boom\")))", "1"),
+        ("(stream-car (cons-stream :a nil))", ":a"),
+        // Forcing the tail walks to the next cell.
+        ("(stream-car (stream-cdr (cons-stream 1 (cons-stream 2 nil))))", "2"),
+    ]);
+    // Forcing the poison tail is what detonates it.
+    expect_rejection("(stream-cdr (cons-stream 1 (error \"boom\")))", "boom");
+    // The tail evaluates once no matter how often the cell is walked.
+    assert_values(&[(
+        "(def tail-hits 0) (def s (cons-stream :head (do (set! tail-hits (+ tail-hits 1)) (cons-stream :tail nil)))) (stream-cdr s) (stream-cdr s) (stream-cdr s) tail-hits",
+        "1",
+    )]);
+    match run("(cons-stream 1)") {
+        Err(EvalError::WrongArgCount { expected: 2, got: 1, .. }) => {}
+        other => panic!("(cons-stream 1) must refuse one arg, got {other:?}"),
+    }
+}
+
+#[test]
+fn stream_accessors_refuse_non_streams() {
+    // The empty stream is nil, and car's typed refusal is the guard:
+    // SICP semantics say the empty stream has no car/cdr.
+    expect_rejection("(stream-car 5)", "type error");
+    expect_rejection("(stream-car nil)", "type error");
+    expect_rejection("(stream-cdr 5)", "type error");
+    expect_rejection("(stream-cdr nil)", "type error");
+}
+
+#[test]
+fn the_sieve_and_fibs_run_on_the_stream_primitives() {
+    // The audit's S5 load rebuilt on the core.zio primitives only.
+    let program = concat!(
+        "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) ",
+        "(defn int-gen [n] (cons-stream n (int-gen (+ n 1)))) ",
+        "(defn stream-filter [p s] ",
+        "  (if (nil? s) nil ",
+        "    (if (p (stream-car s)) ",
+        "      (cons-stream (stream-car s) (stream-filter p (stream-cdr s))) ",
+        "      (stream-filter p (stream-cdr s))))) ",
+        "(defn sieve [s] ",
+        "  (cons-stream (stream-car s) ",
+        "    (sieve (stream-filter (fn [x] (not= 0 (mod x (stream-car s)))) (stream-cdr s))))) ",
+        "(defn fib-gen [a b] (cons-stream a (fib-gen b (+ a b)))) ",
+        "(def fibs (fib-gen 0 1)) ",
+        "(def primes (sieve (int-gen 2))) ",
+    );
+    let cases = [
+        ("(sref (int-gen 1) 999)", "1000"),
+        // The audit's pinned numbers: the 100th prime is 541 and
+        // stream-ref fibs 10 is 55.
+        ("(sref primes 99)", "541"),
+        ("(sref primes 0)", "2"),
+        ("(sref fibs 10)", "55"),
+    ];
+    for (tail, expected) in cases {
+        let src = format!("{program} {tail}");
+        let value = run(&src).unwrap_or_else(|e| panic!("{tail} failed: {e}"));
+        assert_eq!(value.to_string(), expected, "{tail} produced {value}");
+    }
+}
+
+// ── compile-path end-to-end (ADR-041 验收命令) ────────────────────
+// The ADR-041 macros and the box must survive the self-hosted compiler,
+// not only the AST evaluator (same discipline as the ADR-036 gate).
+
+#[test]
+fn sicp_slice_runs_on_the_compiled_vm_path() {
+    let cases: Vec<(&str, Value)> = vec![
+        ("(force (delay (+ 1 2)))", Value::Integer(3)),
+        // Laziness survives the compiler: the tail is data, not code run
+        // at expansion or compile time.
+        ("(stream-car (cons-stream 1 (error \"boom\")))", Value::Integer(1)),
+        (
+            "(stream-car (stream-cdr (cons-stream 1 (cons-stream 2 nil))))",
+            Value::Integer(2),
+        ),
+        ("(car (range-list 3))", Value::Integer(0)),
+        ("(count (range-list 2 6))", Value::Integer(4)),
+        ("(let [c (make-cell 1)] (cell-set! c 41) (inc (cell-get c)))", Value::Integer(42)),
+        ("(eqv? (make-cell 1) (make-cell 1))", Value::Boolean(false)),
+        (
+            "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) \
+             (defn fib-gen [a b] (cons-stream a (fib-gen b (+ a b)))) \
+             (sref (fib-gen 0 1) 10)",
+            Value::Integer(55),
+        ),
+    ];
+    for (src, expected) in cases {
+        let value = run_compiled(src).unwrap_or_else(|e| panic!("{src} failed: {e}"));
+        assert_eq!(value, expected, "{src} produced {value}");
+    }
+    // The full sieve on the compiler path, prime 100 included.
+    let sieve = concat!(
+        "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) ",
+        "(defn int-gen [n] (cons-stream n (int-gen (+ n 1)))) ",
+        "(defn stream-filter [p s] ",
+        "  (if (nil? s) nil ",
+        "    (if (p (stream-car s)) ",
+        "      (cons-stream (stream-car s) (stream-filter p (stream-cdr s))) ",
+        "      (stream-filter p (stream-cdr s))))) ",
+        "(defn sieve [s] ",
+        "  (cons-stream (stream-car s) ",
+        "    (sieve (stream-filter (fn [x] (not= 0 (mod x (stream-car s)))) (stream-cdr s))))) ",
+        "(sref (sieve (int-gen 2)) 99)",
+    );
+    let value = run_compiled(sieve).unwrap_or_else(|e| panic!("sieve failed: {e}"));
+    assert_eq!(value, Value::Integer(541));
+    // A typed refusal keeps its category on the compile path too.
+    let err = run_compiled("(force 5)").expect_err("forcing a non-function must be refused");
+    assert!(
+        err.to_string().contains("not a function"),
+        "force of 5 must name the refusal: {err}"
+    );
+}
+
 // ── compile-path end-to-end (ADR-036 验收命令) ────────────────────
 // The ADR-036 macros are macro expansions; the acceptance gate demands
 // they expand and execute through the self-hosted compiler, not only on
