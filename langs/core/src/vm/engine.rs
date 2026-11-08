@@ -1082,6 +1082,20 @@ pub(crate) fn run_loop(
                     // `[:call-cc target][:call 1]`; the resume point is the
                     // instruction after the call, where the delivered value
                     // becomes the value of the `call-cc` expression.
+                    //
+                    // The snapshot must record the stack AS THE RESUME POINT
+                    // WILL SEE IT: the pending call below consumes its callee
+                    // (the top entry here) plus the continuation pushed right
+                    // after, and the delivered value takes the callee's place.
+                    // Snapshotting the live stack verbatim would strand the
+                    // callee under the delivered value, and a resume into a
+                    // non-tail position — an outer `[:call n]` still collecting
+                    // arguments — would then read the last evaluated argument
+                    // as the callee. Tail and top-level forms hid the bug: the
+                    // instructions there (Return, form exit) only ever take
+                    // the stack top. The live stack keeps the callee for the
+                    // `[:call 1]` that follows.
+                    let pending_callee = pop_stack(&mut stack)?;
                     let continuation = Continuation {
                         run_token: dyn_frames.run_token.get(),
                         frames: calls.iter().map(CapturedFrame::of).collect(),
@@ -1099,6 +1113,7 @@ pub(crate) fn run_loop(
                         },
                         dyn_frames: dyn_frames.frames.borrow().clone(),
                     };
+                    stack.push(pending_callee);
                     stack.push(Value::Continuation(Gc::new(continuation)));
                 }
                 Instruction::Return => {
