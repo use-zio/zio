@@ -95,6 +95,13 @@
 
 （AR-02 起各批次续写于此。）
 
+### 2026-11-08 · 批次 3 基线（AR-06 开工前）——release Criterion，同机连续
+
+- AR-02~05 全部合入后（45e808c）录制，磁盘瞬时写满已清理（target/debug/incremental 8.1G + profiling 副本）后重跑，exit 0，27 项现役基准全录。
+- **AR-06 锚点**：`vm_execute_precompiled/sum_loop_unit` **13.646ms**（10000 迭代 ≈ 1.365µs/迭代）、`vm_execute_precompiled/recursion_unit` **1.011ms**、`vm_execute_precompiled/macro_unit` **7.316µs**；编译轴 `vm_compile/sum_loop_unit` 3.880ms；生产窗 `production_run_source/sum_loop_unit` 17.824ms（= 编译 3.88 + 执行 13.65 + 装载，自洽）。
+- AST 对照轴：`stage0_ast/countdown_10k` 20.605ms、`stage0_ast/loop_10k` 17.715ms、`stage0_ast/fn_call` 1.593µs。
+- 注：criterion 目录中的 `cons_chain_100` 为 AR-01/P2 改名前历史残留，非现役基准；后续对照一律以本表名称为准。
+
 ### 2026-11-08 · 批次 2（AR-02~05）——完成
 
 - revision：4a23f97。AR-02（d5cb3ca）与 AR-04（3673399）双代理并行（文件互斥；首轮并发派发被限流，AR-02 由续派代理对既有在途实现逐行复核 ADR-035 后补齐红→绿证据链），AR-03（30bd7a4）由同一 stdlib 代理续作，AR-05（4a23f97）文档代理收尾。ADR-038 另行采纳（8321bd4，AR-06 前置）。
