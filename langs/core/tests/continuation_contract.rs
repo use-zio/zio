@@ -264,6 +264,193 @@ fn continuation_arity_is_enforced() {
     assert!(r.error.is_some(), "multi-value delivery must be rejected");
 }
 
+// ---------------------------------------------------------------------------
+// Form matrix: the capture/resume stack discipline must hold in EVERY
+// syntactic position of the `call-cc` expression, not only tail/top-level.
+// The compiler emits callee-push, `[:call-cc R]`, `[:call 1]`; the snapshot
+// therefore sees a stack whose top entry is the pending call's callee, and
+// the resume point expects the post-call shape (callee consumed, delivered
+// value in its place). Each test below pins one position of that matrix.
+// ---------------------------------------------------------------------------
+
+/// Top-level direct form: the delivered value is the form's value.
+#[test]
+fn form_matrix_top_level_direct() {
+    let s = session();
+    let out = eval(&s, "top-direct", r#"(call-cc (fn [k] (k 5)))"#);
+    assert_eq!(out, Value::Integer(5));
+}
+
+/// Function tail position (anchor for the already-correct semantics): the
+/// delivered value becomes the function's return.
+#[test]
+fn form_matrix_tail_position() {
+    let s = session();
+    let out = eval(
+        &s,
+        "tail-position",
+        r#"(do
+             (defn f [] (call-cc (fn [k] (k 99) 42)))
+             (f))"#,
+    );
+    assert_eq!(out, Value::Integer(99));
+}
+
+/// Argument position: `call-cc` is the second argument of `+`. The resume
+/// must land with the delivered value in the argument slot and the outer
+/// call's callee/already-evaluated arguments still in their slots.
+#[test]
+fn form_matrix_argument_position() {
+    let s = session();
+    let out = eval(&s, "arg-position", r#"(+ 100 (call-cc (fn [k] (k 5))))"#);
+    assert_eq!(out, Value::Integer(105));
+}
+
+/// Deeper argument stack: both sides of the outer calls already hold
+/// evaluated operands when the capture happens; the resume must not shift
+/// any of them.
+#[test]
+fn form_matrix_deep_argument_stack() {
+    let s = session();
+    let out = eval(
+        &s,
+        "deep-arg-stack",
+        r#"(- (* 2 10) (+ 100 (call-cc (fn [k] (k 5)))))"#,
+    );
+    assert_eq!(out, Value::Integer(-85));
+}
+
+/// Single-argument call position with a user-defined callee.
+#[test]
+fn form_matrix_single_argument_call() {
+    let s = session();
+    let out = eval(
+        &s,
+        "single-arg-call",
+        r#"(do
+             (defn wrap [x] (* x 10))
+             (wrap (call-cc (fn [k] (k 4)))))"#,
+    );
+    assert_eq!(out, Value::Integer(40));
+}
+
+/// println single-argument position (the reported repro shape): the resume
+/// happens mid-argument-evaluation of a native call; the form must neither
+/// misorder the stack nor lose the delivered value on the printed output.
+#[test]
+fn form_matrix_println_single_argument() {
+    let s = session();
+    let r = s.eval(
+        "println-arg",
+        r#"(do
+             (def probe (+ 100 (call-cc (fn [k] (k 5)))))
+             (println (+ 100 (call-cc (fn [k] (k 5)))))
+             probe)"#,
+    );
+    assert!(r.error.is_none(), "println argument resume failed: {:?}", r.error);
+    assert_eq!(r.output, vec!["105".to_string()]);
+    assert_eq!(r.value, Some(Value::Integer(105)));
+}
+
+/// let initializer position: the delivered value becomes the binding's
+/// initial value and the body evaluates on top of it.
+#[test]
+fn form_matrix_let_initializer() {
+    let s = session();
+    let out = eval(
+        &s,
+        "let-initializer",
+        r#"(let [x (call-cc (fn [k] (k 5)))] (+ x 1))"#,
+    );
+    assert_eq!(out, Value::Integer(6));
+}
+
+/// Nested: `call-cc` in the argument of another `call-cc`'s function body,
+/// where the OUTER k fires — the inner pending call is abandoned mid-shape
+/// and the outer resume must still land exactly post-call.
+#[test]
+fn form_matrix_nested_outer_k_fires() {
+    let s = session();
+    let out = eval(
+        &s,
+        "nested-outer-k",
+        r#"(+ 1 (call-cc (fn [k1] (+ 100 (call-cc (fn [k2] (k1 20)))))))"#,
+    );
+    assert_eq!(out, Value::Integer(21));
+}
+
+/// Nested, other branch: only the inner k fires; the outer function returns
+/// normally through its own pending-argument stack.
+#[test]
+fn form_matrix_nested_inner_k_only() {
+    let s = session();
+    let out = eval(
+        &s,
+        "nested-inner-k",
+        r#"(+ 1 (call-cc (fn [k1] (+ 100 (call-cc (fn [k2] (k2 7)))))))"#,
+    );
+    assert_eq!(out, Value::Integer(108));
+}
+
+/// Escape from inside a nested pending call: k fires while `(+ 2 …)` is
+/// mid-call in the escaping function's frame; that frame's operand stack is
+/// abandoned junk and must not leak into the resumed shape.
+#[test]
+fn form_matrix_escape_from_nested_pending_call() {
+    let s = session();
+    let out = eval(&s, "escape-nested", r#"(+ 1 (call-cc (fn [k] (+ 2 (k 10)))))"#);
+    assert_eq!(out, Value::Integer(11));
+}
+
+/// k invoked from a nested function while the capture sits in argument
+/// position: the unwind walks the frames, then the resume rebuilds the
+/// argument-position shape and the delivered value drives the outer call.
+#[test]
+fn form_matrix_invoke_from_nested_function() {
+    let s = session();
+    let out = eval(
+        &s,
+        "invoke-nested-fn",
+        r#"(do
+             (def k nil)
+             (def deliver (fn [v] (k v)))
+             (def probe (+ 100 (call-cc (fn [c] (do (set! k c) 1)))))
+             (if (= probe 101) (deliver 7) nil)
+             probe)"#,
+    );
+    assert_eq!(out, Value::Integer(107));
+}
+
+/// Multi-shot regression in argument position: the same continuation
+/// re-invoked repeatedly must rebuild the identical post-call shape each
+/// time, and pre-capture effects must not re-run. The capture sits in the
+/// FIRST argument slot of `+`, so the delivered value is the call-cc
+/// expression's value and drives the probe chain 1 → 2 → 3 directly.
+#[test]
+fn form_matrix_multi_shot_in_argument_position() {
+    let s = session();
+    let out = eval(
+        &s,
+        "multi-shot-arg",
+        r#"(do
+             (def k nil)
+             (def log nil)
+             (def probe (+ (call-cc (fn [c] (do (set! k c) 1))) 0))
+             (if (< probe 3) (do (set! log (conj log probe)) (k (+ probe 1))) nil)
+             [probe log])"#,
+    );
+    let items = match &out {
+        Value::Vector(v) => v.clone(),
+        other => panic!("expected vector, got {other}"),
+    };
+    assert_eq!(items[0], Value::Integer(3), "final delivered value");
+    assert_eq!(
+        items[1],
+        Value::Vector(zio_core::im::vector![Value::Integer(1), Value::Integer(2)]),
+        "each resume lands post-call exactly once: {out}"
+    );
+}
+
 /// The AST evaluator is stage-0 mechanism only (ADR-021): call-cc there is
 /// a typed rejection, not a silent second semantic surface. Reached the
 /// way vm_condition_contract reaches the interpreter: its own eval_source.

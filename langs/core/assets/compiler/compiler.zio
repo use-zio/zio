@@ -378,7 +378,12 @@
 ;; exactly the rest of the program after `(call-cc f)`. The resume pc is
 ;; backfilled to the instruction after [:call 1]; f is deliberately called
 ;; non-tail because the capturing frame stays live below it. No dynamic
-;; frame is opened: capture and invoke ride the caller's chain.
+;; frame is opened: capture and invoke ride the caller's chain. The VM
+;; treats the top stack entry at [:call-cc] as this call's callee and
+;; excludes it from the snapshot, so the resume point sees the post-call
+;; shape (delivered value in the callee's place) in every position —
+;; tail, top-level, argument, let initializer (see continuation_contract
+;; form matrix).
 (defn zc-call-cc [s args tail]
   (zc-check s (= (count args) 1) "call-cc requires one function argument")
   (let* [fn-state (zc-expr s (get args 0) false)

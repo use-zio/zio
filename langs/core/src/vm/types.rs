@@ -426,7 +426,11 @@ pub enum Instruction {
     /// `(call-cc f)` — capture the current continuation. The operand is
     /// the resume pc (the instruction after the following `:call 1`); the
     /// captured continuation resumes there with the delivered value as
-    /// the value of the `call-cc` expression (WP-06, ADR-023).
+    /// the value of the `call-cc` expression (WP-06, ADR-023). Capture
+    /// contract: the callee of the immediately-following `:call 1` sits
+    /// on top of the stack; the snapshot records the stack WITHOUT it, so
+    /// a resume sees the exact post-call shape in every syntactic
+    /// position (tail, top-level, argument, let initializer).
     CallCC(usize),
     VectorN(usize),
     MapN(usize),

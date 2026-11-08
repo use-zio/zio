@@ -1126,3 +1126,54 @@ lexer 与自宿 reader 双面实现与验证成本；`0x` 前缀使 `0x` 开头�
 ### 约束
 
 不 NaN-box、不装箱小整数（ADR-031 延续）、不引入新 Gc 单元类型、不改语言语义与 wire/镜像格式；验收硬门：全合同绿（heap_lifecycle/image/self_hosting 重点）+ Criterion 四锚点前后对照 + bench.sh 冷窗口。
+## ADR-041：stdlib SICP 教学切片——range-list/mutable-cell/stream 基元组（AR-10）
+
+**状态：已采纳。**
+
+### 背景
+
+SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md §3.2/§6.3，只读参考）确认：zio 无点对原语（`cons` 的 cdr 必须是 list）、无可变 pair、无惰性序列是设计选择而非缺陷——SICP 五章核心思想全部可表达，但表示绕道成本落在每个教学程序上：SICP 风格代码需要 list 版区间（`range` 返回 vector 而 `car`/`cdr` 拒绝 vector）、可变单元（set-car!/set-cdr! 环境模型绕道）、惰性流原语（§3.5 全套手写）。审核建议 stdlib 提供三个受控原语把绕道成本降到最低。本切片把已实证的绕道模式一等化进 stdlib，语义与实证版逐条一致。编号避让 039/040（性能路线 AR-07/08 预留）。
+
+### 决定
+
+九个公开名进入 stdlib 面：`range-list`、`make-cell`、`cell-get`、`cell-set!`、`delay`、`cons-stream`、`force`、`stream-car`、`stream-cdr`。全部为 core.zio 实现，**零新增 native**。
+
+**1. range-list（list 版区间）**：
+
+- `(range-list end)` → list `(0 1 ... end-1)`；`(range-list start end)` → list `(start ... end-1)`。1 参/2 参两形式经单 arity + rest 分派（约束沿用 ADR-035/036 的"不加多 arity"——rest 分派不是多 arity）。
+- 元素与同参 `(range ...)` 完全一致；返回 list（`car`/`cdr`/`list?` 可用）是它与 `range`（vector）的唯一差异。`start > end` 得空表，与 range 一致。
+- 实现为 `(apply list (range ...))` 转发：类型化拒绝全部继承 range 的既有行为（非 integer → type error；3+ 参由 range-list 自身以命名错误拒绝——`range-list takes one or two arguments`）。零参按变参绑定的既有规则拒绝（WrongArgCountMin）。
+
+**2. mutable-cell（一等可变单元）**：
+
+- `(make-cell v)` → cell 值；`(cell-get c)` → 当前值；`(cell-set! c v)` → 写入并返回 v（与 `set!` 自身返回值对齐）。
+- **语义边界（单线程值盒）**：ADR-012 的设计选择是运行时单线程、无 atom/锁原语。cell 是该设计下**受控的单线程可变引用**——SICP 环境模型与 memoize 所需的可变槽位，不是并发原语：不提供跨线程共享、不提供原子 CAS、不承诺任何多线程可见性。
+- **相等语义（按单元身份）**：`eqv?`/`=`/`equal?` 对 cell 按单元身份判定（同 Package 先例——heap cell 而非结构，WP-07 slice 2/ADR-024 细则 2）：两次 `make-cell` 结果永不同一，cell 与自身同一。cell 存进 map/做 map 键同样按身份。
+- **打印形式**：cell 打印为其闭包表示的函数形式（`#<function (msg & args)>`），不新增 printer 分支、不引入新的可读语法。
+- **实现取舍：.zio 闭包包装（零 native），不新增 `Value::Cell` 变体**。理由：(a) 新变体需动 value.rs（variant/PartialEq/trace）与打印面，超出本切片允许文件面；(b) "不改 Value 表示"是性能路线的预留决定（ADR-038 约束、ADR-040 另议），一个新变体应在那条路线以完整 ADR 裁决；(c) 闭包 cell 的身份语义天然落在函数身份上（`gc::ptr_eq`，Package 同款），且"闭包 + set! 捕获绑定 = 可变 cell"正是审核 S4/S6 已实证的绕道模式——本切片只是把它一等化。实现为消息分发闭包（`:get`/`:set!`）；该分发协议是实现细节，不承诺稳定，公开面只有 make-cell/cell-get/cell-set!。
+- **严格拒绝与已知边界**：`cell-get`/`cell-set!` 对非函数参数类型化拒绝（命名操作，`requires a cell`）。纯 zio 闭包无可辨类型标签，对"非 cell 的函数"的判别需调用它（有副作用通道），故不承诺：非 cell 函数通常经分发/arity 拒绝，文档标注该边界；Value 级 cell 变体（可完美判别）留给表示路线另议。
+
+**3. stream 基元组（宏 2 + 函数 3）**：
+
+- `(delay expr)` 宏 → memoized promise（零参函数）：expr 在首次 `force` 时求值一次并缓存，其后重复 force 返回缓存值，不重算。恰一个 expr，零参/多参按宏绑定的既有规则拒绝。
+- `(force p)` → 求值 promise：对 promise 即调用；非函数值经调用机制以 not-a-function 拒绝（promise 与任意零参函数在闭包表示下不可区分，同 cell 边界）。
+- `(cons-stream a b)` 宏 → 二元正规表 `[head memo-thunk]`（即 `(list a (delay b))`）：a 立即求值，b 不求值、仅在尾被 force 时求值一次。zio 无点对（cons 的 cdr 必须 list），流单元格用二元正规表；空流为 nil。
+- `(stream-car s)` → 表头（car）；`(stream-cdr s)` → force 后的尾流。空流（nil）与非流值由 car 的既有类型化拒绝兜底（SICP 语义：empty-stream 的 car/cdr 是错误）。
+- 展开手法与审核实证的 s5-streams.zio 逐字同源（memo-proc memoize + `fn []` 包裹），内助命名 `core--memo-proc`（internal，`core--` 前缀惯例，不进公开面）；不引入新绑定故无需 gensym hygiene；引 AR-03 三宏坑为戒（rest 参空时是空 list 非 nil、不依赖 truthy 续体、不在展开体用 loop/recur）。
+- **明确不进本切片**：stream-map/stream-filter/stream-ref 等序列范式组合子留在教学代码（s5 先例）；有本质歧义的 `the-empty-stream`/`stream-null?` 不设（nil 即空流，`nil?` 即谓词）。
+
+### 与既有设计的张力
+
+三个原语都是对既有"严格不可变 + 无惰性"设计选择的**受控补口子**，不是方向反转：range-list 不改 range（vector 仍是默认区间）；cell 不引入全局可变状态或并发原语（可变性被限制在显式创建的一等单元内，ADR-012 单线程边界写明）；stream 不引入惰性序列类型（流是普通二元表 + memoize 闭包，宏只控制求值时机）。三者皆为 SICP 教学路径的最小原语集，不是通用 Clojure/Scheme 兼容层。
+
+### 理由
+
+审核 §6.3 建议的三件套直接对应 SICP 三大绕道点；全部以 .zio 实现零 native，自举资产一次进固定点（self-build --verify），合同含编译路径端到端用例（ADR-036 先例）。cell 选闭包表示避开 Value 表示改动与性能路线的预留冲突。
+
+### 代价
+
+九个公开名进 stdlib 面（feature-matrix/syntax-reference 同步另批）；cell 与 promise 的"函数表示"意味着对非 cell 函数/非 promise 零参函数的判别边界是文档化豁免而非机器保证；流是普通表，`(= s1 s2)` 按结构比较对 thunk 按身份——与 Scheme promise 打印约定不同，文档标注。
+
+### 约束
+
+不加多 arity（rest 分派除外）；不动 range/cons/car/cdr/set! 的既有语义；不引入新 Value 变体、不动 value.rs/fmt.rs/vm；不新增 printer 分支；stream 基元组不做序列范式组合子；cell 不做并发承诺。验收硬门：stdlib_surface_contract 新增用例红→绿 + `self-build --verify` exit 0 + 全 workspace 测试绿。
