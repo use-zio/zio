@@ -10,6 +10,10 @@ use crate::gc::Gc;
 #[cfg(feature = "wasm")]
 use crate::error::EvalError;
 #[cfg(feature = "wasm")]
+use std::sync::Arc;
+
+use im::Vector as ImVector;
+
 use crate::value::{NativeFn, Value};
 
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
@@ -299,7 +303,7 @@ pub(crate) fn resolve_js_symbol(name: &str) -> Option<Value> {
                     .map(js_to_value)
                     .map_err(|err| EvalError::custom(format!("{qualified} call error: {err:?}")))
             },
-        )))
+        ).into()))
     } else {
         Some(js_to_value(final_value))
     }
@@ -311,12 +315,12 @@ pub fn parse_zio(source: &str, name: &str) -> Result<String, JsValue> {
     let map = crate::span::SourceMap::new();
     let nodes = crate::syntax::inspect_source(&map, name, source)
         .map_err(|e| js_error(e.into_eval(name)))?;
-    let value = Value::Vector(
+    let value = Value::Vector(Arc::new(
         nodes
             .iter()
             .map(crate::syntax::SyntaxNode::to_value)
-            .collect(),
-    );
+            .collect::<ImVector<Value>>(),
+    ));
     serde_json::to_string(&crate::builtins::json::to_json(&value).map_err(js_error)?)
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -339,7 +343,7 @@ fn register_js_builtins(env: &Gc<Env>) {
                 Ok(val) => Ok(js_to_value(val)),
                 Err(err) => Err(EvalError::custom(format!("js/eval error: {err:?}"))),
             }
-        })),
+        }).into()),
     );
 
     // (js/prop obj name) — property read; objects stay first-class.
@@ -362,7 +366,7 @@ fn register_js_builtins(env: &Gc<Env>) {
             js_sys::Reflect::get(&target, &name)
                 .map(js_to_value)
                 .map_err(|err| EvalError::custom(format!("js/prop error: {err:?}")))
-        })),
+        }).into()),
     );
 
     // (js/set obj name value) — property write; returns true on success.
@@ -386,7 +390,7 @@ fn register_js_builtins(env: &Gc<Env>) {
             js_sys::Reflect::set(&target, &name, &payload)
                 .map(Value::Boolean)
                 .map_err(|err| EvalError::custom(format!("js/set error: {err:?}")))
-        })),
+        }).into()),
     );
 
     // (js/call obj method & args) — invoke a method on a JS object with
@@ -427,7 +431,7 @@ fn register_js_builtins(env: &Gc<Env>) {
                 .apply(&target, &call_args)
                 .map(js_to_value)
                 .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))
-        })),
+        }).into()),
     );
 
     // (js/console-log msg)
@@ -441,7 +445,7 @@ fn register_js_builtins(env: &Gc<Env>) {
                 .join(" ");
             web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&msg));
             Ok(Value::Nil)
-        })),
+        }).into()),
     );
 
     // (js/dom-set-text selector text)
@@ -468,7 +472,7 @@ fn register_js_builtins(env: &Gc<Env>) {
                 }
             }
             Ok(Value::Boolean(false))
-        })),
+        }).into()),
     );
 }
 
@@ -534,12 +538,12 @@ impl ZioSession {
     pub fn parse(&self, source: &str, name: &str) -> Result<String, JsValue> {
         let nodes = crate::syntax::inspect_source(&self.ctx.source_map, name, source)
             .map_err(|e| js_error(e.into_eval(name)))?;
-        let value = Value::Vector(
+        let value = Value::Vector(Arc::new(
             nodes
                 .iter()
                 .map(crate::syntax::SyntaxNode::to_value)
-                .collect(),
-        );
+                .collect::<ImVector<Value>>(),
+        ));
         serde_json::to_string(&crate::builtins::json::to_json(&value).map_err(js_error)?)
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
