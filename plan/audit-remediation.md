@@ -94,3 +94,13 @@
 - 未测边界：Criterion 缩样本数字受机器负载波动，AR-06 起以同机连续前后对照为准。
 
 （AR-02 起各批次续写于此。）
+
+### 2026-11-08 · 批次 2（AR-02~05）——完成
+
+- revision：4a23f97。AR-02（d5cb3ca）与 AR-04（3673399）双代理并行（文件互斥；首轮并发派发被限流，AR-02 由续派代理对既有在途实现逐行复核 ADR-035 后补齐红→绿证据链），AR-03（30bd7a4）由同一 stdlib 代理续作，AR-05（4a23f97）文档代理收尾。ADR-038 另行采纳（8321bd4，AR-06 前置）。
+- **AR-02**：19 个新名（abs/min/max/not=/gensym/now-ms/monotonic-ms/number->string/string->string->char 系 natives + when/unless/every?/some/reverse/merge/update/update-in/contains?/format），15 用例合同红→绿；严格语义按 ADR-035（merge 非 map 拒绝、update 缺键拒绝、string->number 失败拒绝）；gensym 进程内计数器唯一名。persistent.zio 自带宽松版 merge/contains? 与 core 严格版共存，require 路径走 core，差异留文档（已由 AR-05 处理）。
+- **AR-03**：又 25 名（hash-map/apply 混插/sort 双形式/bit-*/rand 系/char 比较 + zip/concat/flatten/partition/group-by/frequencies/interpose + case/letfn/as->/cond->/cond->>/dotimes 宏），合同 15→34 用例红→绿，宏组含编译路径端到端；**实现期合同抓出三个真宏坑**（`& body` 是空 list 非 nil、cond-> falsy 后续体中断、dotimes recur 供参不足）——合同先行纪律的直接收益。
+- **AR-04**：0x/0X/0b/0B + `_` 分组 + 嵌套块注释 `#| |#`，越界走 ADR-028 精确 bigint 路径（0xfffffffffffffffff 实测 2⁶⁸−1），非法分组/未闭合注释类型化拒绝；Rust 与自宿 reader 双面一致（`:integer-literal` 标量桥接），12 用例合同。
+- **AR-05**：12 项语义陷阱进两书（全部例子 CLI 实跑核对），`tools/project-status.sh --check` ok；status.md 重生成（Rust tests 579→643、native bindings 107→132）。
+- **验收门（每切片）**：`RUST_MIN_STACK=33554432 cargo test -p zio-core` exit 0（27 套件全绿）+ `self-build --verify` exit 0（stdlib 新名与 6 个新宏进入自举固定点）+ CLI 逐条探针。
+- 未测边界：rand/rand-int 只断言值域与类型（不作分布断言）；持久化库与 core 的 merge 差异为文档化共存而非合并。
