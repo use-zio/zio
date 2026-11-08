@@ -1,7 +1,6 @@
 //! Macroexpand and eval builtins — bridge runtime Values back to Sexp code.
 
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -17,7 +16,7 @@ use crate::gc::Gc;
 /// become running code. Like Common Lisp's `eval`, the form is evaluated
 /// in the global environment — lexical bindings of the call site are not
 /// visible; bind what you need inside the form (e.g. via `let`).
-pub fn eval_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn eval_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -26,7 +25,7 @@ pub fn eval_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Ev
     engine.eval_expr(&sexp, env, false).map(|r| r.into_value())
 }
 
-pub fn macroexpand_1_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn macroexpand_1_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -50,7 +49,7 @@ pub fn macroexpand_1_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<
 }
 
 /// Fully expand a form: recursively expand until no more macro calls remain.
-pub fn macroexpand_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn macroexpand_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

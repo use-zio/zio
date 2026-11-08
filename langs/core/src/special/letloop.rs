@@ -1,5 +1,4 @@
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -132,10 +131,10 @@ pub fn do_recur(
     if !tail {
         return Err(EvalError::recur_not_tail());
     }
-    let mut recur_args = Vector::new();
+    let mut recur_args = Vec::new();
     for arg in args {
         match engine.eval_expr(arg, env, false)? {
-            TailResult::Value(v) => recur_args.push_back(v),
+            TailResult::Value(v) => recur_args.push(v),
             _ => return Err(EvalError::invalid_form("recur in recur args")),
         }
     }

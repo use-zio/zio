@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -10,7 +9,7 @@ use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
 
-pub fn bytes_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bytes_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -37,7 +36,7 @@ pub fn bytes_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
     Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(data))))
 }
 
-pub fn buffer_length_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn buffer_length_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -47,7 +46,7 @@ pub fn buffer_length_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result
     }
 }
 
-pub fn buffer_get_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn buffer_get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -70,7 +69,7 @@ pub fn buffer_get_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
     }
 }
 
-pub fn buffer_set_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn buffer_set_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
     }

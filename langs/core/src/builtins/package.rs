@@ -31,7 +31,7 @@ fn expect_symbol_name(arg: &Value) -> Result<String, EvalError> {
 }
 
 /// (find-package :name) — the registered package or nil.
-fn find_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn find_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -43,7 +43,7 @@ fn find_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value
 }
 
 /// (package-name pkg) — the name as a keyword.
-fn package_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -53,7 +53,7 @@ fn package_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
 
 /// (package-exports pkg) — owned-and-exported names as a sorted vector
 /// of symbols.
-fn package_exports_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_exports_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -63,7 +63,7 @@ fn package_exports_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<V
 }
 
 /// (package-uses pkg) — directly used packages, declaration order.
-fn package_uses_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_uses_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -74,7 +74,7 @@ fn package_uses_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
 
 /// (package-lookup pkg 'sym) — :external / :internal / :inherited, or
 /// nil; an ambiguous inherited name is a typed error naming sources.
-fn package_lookup_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_lookup_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -94,7 +94,7 @@ fn package_lookup_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 /// (intern pkg 'sym) — intern as owned, idempotently; returns the
 /// symbol. (intern 'sym) — one-argument form: intern into the current
 /// package (细则 3); without one, a typed error points at `in-package`.
-fn intern_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn intern_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     match args.len() {
         2 => {
             let pkg = expect_package("package", &args[0])?;
@@ -118,7 +118,7 @@ fn intern_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eval
 
 /// (package-export pkg 'sym) — export an owned symbol; exporting a name
 /// that is not interned here is a typed error.
-fn package_export_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_export_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -130,7 +130,7 @@ fn package_export_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 
 /// (package-use pkg used) — add to the use list; idempotent, self-use is
 /// a typed error.
-fn package_use_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_use_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -142,7 +142,7 @@ fn package_use_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
 
 /// (in-package :name) — switch the current-package dynamic context to a
 /// registered package; returns the package value (细则 3).
-fn in_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn in_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -157,7 +157,7 @@ fn in_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 /// (current-package) — the current package or nil (细则 3).
-fn current_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn current_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if !args.is_empty() {
         return Err(EvalError::wrong_arg_count(0, args.len()));
     }
@@ -168,7 +168,7 @@ fn current_package_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
 }
 
 /// (package? v) — whether v is a package object.
-fn package_p_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn package_p_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -177,7 +177,7 @@ fn package_p_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 
 pub fn register(env: &Gc<Env>) {
     use crate::value::NativeFn;
-    let bind = |name: &str, f: fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError>| {
+    let bind = |name: &str, f: fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>| {
         env.set(name.to_string(), Value::NativeFunction(NativeFn::new(name, f)));
     };
     bind("find-package", find_package_fn);

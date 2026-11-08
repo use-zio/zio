@@ -227,7 +227,7 @@ impl Env {
     pub fn bind(
         outer: &Gc<Env>,
         params: &Vector<String>,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Result<Gc<Env>, EvalError> {
         if params.len() != args.len() {
             if std::env::var_os("ZIO_PROBE_ARITY").is_some() {
@@ -248,7 +248,7 @@ impl Env {
         outer: &Gc<Env>,
         params: &Vector<String>,
         rest_param: &Option<String>,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Result<Gc<Env>, EvalError> {
         let min_args = params.len();
         if args.len() < min_args {
@@ -298,7 +298,7 @@ mod tests {
     fn test_bind() {
         let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
-        let args = vector![Value::Integer(1), Value::Integer(2)];
+        let args = vec![Value::Integer(1), Value::Integer(2)];
         let env = Env::bind(&outer, &params, &args).unwrap();
         assert_eq!(env.get("a"), Some(Value::Integer(1)));
         assert_eq!(env.get("b"), Some(Value::Integer(2)));
@@ -308,7 +308,7 @@ mod tests {
     fn test_bind_arity_error() {
         let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
-        let args = vector![Value::Integer(1)];
+        let args = vec![Value::Integer(1)];
         let result = Env::bind(&outer, &params, &args);
         assert!(result.is_err());
     }
@@ -317,7 +317,7 @@ mod tests {
     fn test_bind_variadic() {
         let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string()];
-        let args = vector![Value::Integer(1), Value::Integer(2), Value::Integer(3)];
+        let args = vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)];
         let env =
             Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args).unwrap();
         assert_eq!(env.get("a"), Some(Value::Integer(1)));
@@ -331,7 +331,7 @@ mod tests {
     fn test_bind_variadic_no_rest() {
         let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
-        let args = vector![Value::Integer(1), Value::Integer(2)];
+        let args = vec![Value::Integer(1), Value::Integer(2)];
         let env = Env::bind_variadic(&outer, &params, &None, &args).unwrap();
         assert_eq!(env.get("a"), Some(Value::Integer(1)));
         assert_eq!(env.get("b"), Some(Value::Integer(2)));
@@ -341,7 +341,7 @@ mod tests {
     fn test_bind_variadic_too_few() {
         let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string(), "b".to_string()];
-        let args = vector![Value::Integer(1)];
+        let args = vec![Value::Integer(1)];
         let result = Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args);
         assert!(result.is_err());
     }

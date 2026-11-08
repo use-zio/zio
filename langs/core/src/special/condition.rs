@@ -258,7 +258,8 @@ pub fn do_restart_case(
                             args.len()
                         )));
                     }
-                    let restart_env = Gc::new(Env::bind(&clause.env, &clause.params, &args)?);
+                    let bound_args: Vec<Value> = args.iter().cloned().collect();
+                    let restart_env = Gc::new(Env::bind(&clause.env, &clause.params, &bound_args)?);
                     eval_last_body(&clause.body, &restart_env, tail, engine)
                 }
                 None => Err(EvalError::RestartRequested { name, args, span }),

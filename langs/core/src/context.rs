@@ -171,7 +171,7 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     fn intercept_native(
         &self,
         _function: &crate::value::NativeFn,
-        _args: &im::Vector<Value>,
+        _args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         None
     }
@@ -181,7 +181,7 @@ pub trait EvalEngine: EvalRuntime + ModuleRegistry {
     fn intercept_macro(
         &self,
         _mac: &Gc<crate::value::Macro>,
-        _args: &im::Vector<Value>,
+        _args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         None
     }

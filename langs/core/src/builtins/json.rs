@@ -3,7 +3,6 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
-use im::Vector;
 use crate::gc::Gc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
@@ -149,7 +148,7 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
 }
 
 pub fn json_stringify_fn(
-    args: Vector<Value>,
+    args: &[Value],
     _engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -160,7 +159,7 @@ pub fn json_stringify_fn(
         .map_err(|e| EvalError::custom(format!("JSON encoding error: {e}")))
 }
 
-pub fn json_parse_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn json_parse_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

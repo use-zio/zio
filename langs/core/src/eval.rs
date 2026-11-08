@@ -175,7 +175,7 @@ impl EvalEngine for EvalContext {
                 continue;
             }
             let cond = Value::Condition(Gc::new(condition.clone()));
-            let mut result = apply(frame.handler.clone(), Vector::unit(cond), self)?;
+            let mut result = apply(frame.handler.clone(), vec![cond], self)?;
             // A handler that returns (or whose tail call returns) declines:
             // continue the walk outward. A TailCall is executed because it is
             // the handler body's behaviour, not a value it produced.
@@ -216,7 +216,12 @@ impl EvalEngine for EvalContext {
         let captured = name.to_string();
         Ok(Value::NativeFunction(crate::value::NativeFn::new(
             format!("restart:{captured}"),
-            move |args, _| Err(EvalError::restart_requested(&captured, args)),
+            move |args, _| {
+                Err(EvalError::restart_requested(
+                    &captured,
+                    args.iter().cloned().collect(),
+                ))
+            },
         )))
     }
 }
@@ -380,9 +385,9 @@ fn eval_list(
         let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
         return eval_macro(m, first, &args, env, tail, engine);
     }
-    let mut evaled_args = Vector::new();
+    let mut evaled_args = Vec::new();
     for item in list.iter().skip(1) {
-        evaled_args.push_back(eval_inner(item, env, false, engine)?.into_value());
+        evaled_args.push(eval_inner(item, env, false, engine)?.into_value());
     }
     call_with_report(func_val, evaled_args, first, tail, engine)
 }
@@ -390,7 +395,7 @@ fn eval_list(
 /// Report the call (when somebody is watching) and hand it to `finish_call`.
 fn call_with_report(
     func_val: Value,
-    evaled_args: Vector<Value>,
+    evaled_args: Vec<Value>,
     first: &Sexp,
     tail: bool,
     engine: &dyn EvalEngine,
@@ -476,10 +481,10 @@ fn eval_arguments(
     items: &[Sexp],
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
-) -> Result<Vector<Value>, EvalError> {
-    let mut values = Vector::new();
+) -> Result<Vec<Value>, EvalError> {
+    let mut values = Vec::new();
     for item in items {
-        values.push_back(eval_inner(item, env, false, engine)?.into_value());
+        values.push(eval_inner(item, env, false, engine)?.into_value());
     }
     Ok(values)
 }
@@ -512,7 +517,7 @@ fn eval_macro(
 
 fn finish_call(
     function: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -552,7 +557,7 @@ fn finish_call(
 /// Handles GF dispatch for ZOS generic functions.
 pub fn apply(
     func: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     match func {
@@ -602,7 +607,7 @@ pub fn apply(
             }
         }
         Value::NativeFunction(nf) => {
-            let result = nf.call(args, engine)?;
+            let result = nf.call(&args, engine)?;
             Ok(TailResult::Value(result))
         }
         // Continuations only resume on the instruction VM (WP-06): the AST

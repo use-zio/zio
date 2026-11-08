@@ -1,7 +1,6 @@
 //! Arithmetic and comparison builtins.
 
 
-use im::Vector;
 use num_traits::Signed;
 use num_traits::Zero;
 use num_traits::ToPrimitive;
@@ -36,12 +35,12 @@ impl Num {
 
 /// Left-fold numeric arguments. Integer/Integer stays integral, so
 /// `(+ 9007199254740993 1)` is 9007199254740994, not 9007199254740992.
-fn fold<F>(args: &Vector<Value>, op: F) -> Result<Value, EvalError>
+fn fold<F>(args: &[Value], op: F) -> Result<Value, EvalError>
 where
     F: Fn(Num, Num) -> Result<Num, EvalError>,
 {
     let first = args
-        .front()
+        .first()
         .ok_or_else(|| EvalError::wrong_arg_count_min(1, 0))?;
     let mut acc = Num::of(first)?;
     for arg in args.iter().skip(1) {
@@ -77,7 +76,7 @@ fn int_overflow(op: &str, a: i64, b: i64) -> EvalError {
     ))
 }
 
-pub fn add(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn add(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     fold(&args, |a, b| match (a, b) {
         (Num::Int(x), Num::Int(y)) => x
             .checked_add(y)
@@ -97,7 +96,7 @@ pub fn add(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     })
 }
 
-pub fn mul(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn mul(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     fold(&args, |a, b| match (a, b) {
         (Num::Int(x), Num::Int(y)) => x
             .checked_mul(y)
@@ -116,7 +115,7 @@ pub fn mul(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     })
 }
 
-pub fn sub(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn sub(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     // Unary minus keeps the operand's own type.
     if args.len() == 1 {
         return match Num::of(&args[0])? {
@@ -147,9 +146,9 @@ pub fn sub(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     })
 }
 
-pub fn div(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn div(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() == 1 {
-        let operand = Num::of(args.front().expect("length checked"))?;
+        let operand = Num::of(args.first().expect("length checked"))?;
         if let Num::Int(0) = operand {
             return Err(EvalError::division_by_zero());
         }
@@ -215,7 +214,7 @@ pub fn div(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
 
 /// (sqrt x) → square root as a Float. A plain scalar numeric primitive:
 /// one finite, non-negative argument, no shape or tensor argument.
-pub fn sqrt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn sqrt(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -235,7 +234,7 @@ pub fn sqrt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eval
 }
 
 /// (mod a b) → integer remainder.
-pub fn mod_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn mod_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -278,7 +277,7 @@ pub fn mod_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 
 // ── Comparison ─────────────────────────────────────────────────────
 
-pub fn eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() < 2 {
         return Ok(Value::Boolean(true));
     }
@@ -420,7 +419,7 @@ fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
 
 /// N-ary ordering: `(< 1 2 3)` asserts every consecutive pair. Same shape
 /// as arithmetic folding, so the old two-argument calls are unchanged.
-fn cmp<F>(args: &Vector<Value>, op: F) -> Result<Value, EvalError>
+fn cmp<F>(args: &[Value], op: F) -> Result<Value, EvalError>
 where
     F: Fn(Order) -> bool,
 {
@@ -435,19 +434,19 @@ where
     Ok(Value::Boolean(true))
 }
 
-pub fn lt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn lt(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     cmp(&args, |o| o == Order::Less)
 }
 
-pub fn gt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn gt(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     cmp(&args, |o| o == Order::Greater)
 }
 
-pub fn le(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn le(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     cmp(&args, |o| o != Order::Greater)
 }
 
-pub fn ge(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn ge(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     cmp(&args, |o| o != Order::Less)
 }
 
@@ -457,7 +456,7 @@ pub fn ge(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalEr
 /// the existing numeric ordering (`compare`): exact across widths, mixed
 /// int/float by the shared rules, non-numbers refused. Ties keep the
 /// first occurrence. Zero arguments is refused (ADR-035).
-fn extremum<F>(args: &Vector<Value>, challenger_wins: F) -> Result<Value, EvalError>
+fn extremum<F>(args: &[Value], challenger_wins: F) -> Result<Value, EvalError>
 where
     F: Fn(Order) -> bool,
 {
@@ -473,11 +472,11 @@ where
     Ok(args[best].clone())
 }
 
-pub fn min_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn min_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     extremum(&args, |order| order == Order::Less)
 }
 
-pub fn max_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn max_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     extremum(&args, |order| order == Order::Greater)
 }
 
@@ -485,7 +484,7 @@ pub fn max_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 /// checked rule shared with the arithmetic above: `(abs i64-min)` has no
 /// positive 64-bit counterpart and is refused rather than wrapped.
 /// Floats and bigints are exact (ADR-035).
-pub fn abs(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn abs(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -504,7 +503,7 @@ pub fn abs(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
 /// (not= x y ...) — the negation of `=` under the same rules: structural
 /// for everything but exact integers, which compare numerically across
 /// widths. Fewer than two arguments mirrors `=`'s true as false.
-pub fn neq(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn neq(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let Value::Boolean(equal) = eq(args, engine)? else {
         unreachable!("eq returns a boolean")
     };
@@ -517,7 +516,7 @@ pub fn neq(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalEr
 /// Integers and bigints render in the requested base; floats are inexact
 /// by nature and stay decimal (base 10 only). A base outside 2..=36 is
 /// refused.
-pub fn number_to_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn number_to_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() || args.len() > 2 {
         return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
     }
@@ -553,7 +552,7 @@ pub fn number_to_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result
 /// numeric rules: machine integer first, then exact bigint, then float.
 /// A string that is not a number literal is a typed rejection, not nil
 /// (ADR-035's difference from Clojure's nil-returning parsers).
-pub fn string_to_number(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn string_to_number(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -592,7 +591,7 @@ fn int_operand(arg: &Value) -> Result<i64, EvalError> {
 }
 
 /// (bit-and x y ...) — bitwise AND, folded left; at least one argument.
-pub fn bit_and(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bit_and(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
@@ -604,7 +603,7 @@ pub fn bit_and(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 }
 
 /// (bit-or x y ...) — bitwise OR, folded left; at least one argument.
-pub fn bit_or(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bit_or(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
@@ -616,7 +615,7 @@ pub fn bit_or(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 }
 
 /// (bit-xor x y ...) — bitwise XOR, folded left; at least one argument.
-pub fn bit_xor(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bit_xor(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
@@ -628,7 +627,7 @@ pub fn bit_xor(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 }
 
 /// (bit-not x) — bitwise complement; -1 is all bits set.
-pub fn bit_not(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bit_not(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -637,7 +636,7 @@ pub fn bit_not(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 
 /// The shared shift core: the amount must be an i64 in 0..64 — a
 /// negative amount or one at/after the width is refused, not wrapped.
-fn shifted(args: Vector<Value>, name: &str) -> Result<(i64, i64), EvalError> {
+fn shifted(args: &[Value], name: &str) -> Result<(i64, i64), EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -653,13 +652,13 @@ fn shifted(args: Vector<Value>, name: &str) -> Result<(i64, i64), EvalError> {
 
 /// (bit-shift-left x n) — x's bits moved n places up; bits leaving the
 /// i64 range are dropped, which is the i64 wrap the ADR pins.
-pub fn bit_shift_left(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bit_shift_left(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (value, amount) = shifted(args, "bit-shift-left")?;
     Ok(Value::Integer(value << amount))
 }
 
 /// (bit-shift-right x n) — arithmetic shift, so the sign is kept.
-pub fn bit_shift_right(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn bit_shift_right(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (value, amount) = shifted(args, "bit-shift-right")?;
     Ok(Value::Integer(value >> amount))
 }
@@ -692,13 +691,13 @@ fn next_u64() -> u64 {
 
 /// (rand [bound]) → float — [0,1) with no argument, [0,bound) with one;
 /// a bound at or below zero is refused (ADR-036).
-pub fn rand(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn rand(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() > 1 {
         return Err(EvalError::wrong_arg_count_range(0, 1, args.len()));
     }
     // 53 random mantissa bits: uniform over the f64s the interval holds.
     let unit = (next_u64() >> 11) as f64 / (1u64 << 53) as f64;
-    match args.front() {
+    match args.first() {
         None => Ok(Value::Float(unit)),
         Some(Value::Integer(b)) => {
             if *b <= 0 {
@@ -724,7 +723,7 @@ pub fn rand(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eval
 
 /// (rand-int bound) → integer — uniform over [0, bound); the bound must
 /// be a positive integer (ADR-036).
-pub fn rand_int(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn rand_int(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

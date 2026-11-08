@@ -64,7 +64,7 @@ fn elements(value: &Value) -> Result<Vector<Value>, EvalError> {
 /// A vector stays a vector and a list stays a list, because callers
 /// build on the result: a list of pairs that came back as a vector
 /// would break `cons` and `first` on the next line of the same program.
-pub fn conj(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -87,7 +87,7 @@ pub fn conj(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eval
 /// Present because "collect these into that" is a different operation
 /// from appending one item, and writing it as a `reduce` at every call
 /// site made the intent unreadable.
-pub fn into(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -114,7 +114,7 @@ pub fn into(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eval
 ///
 /// Order is preserved: the first occurrence of each value is the one
 /// kept, so a dedup over a record list is stable.
-pub fn unique(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn unique(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -133,7 +133,7 @@ pub fn unique(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 
 // ── Cons / List Operations ─────────────────────────────────────────
 
-pub fn cons(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn cons(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -147,7 +147,7 @@ pub fn cons(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eval
     Ok(Value::List(list))
 }
 
-pub fn car(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -160,7 +160,7 @@ pub fn car(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     }
 }
 
-pub fn cdr(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -182,13 +182,13 @@ pub fn cdr(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalE
     }
 }
 
-pub fn list(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    Ok(Value::List(args))
+pub fn list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    Ok(Value::List(args.iter().cloned().collect()))
 }
 
 // ── Sequence Operations ────────────────────────────────────────────
 
-pub fn map_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -201,7 +201,7 @@ pub fn map_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eva
     };
     let mut result = Vector::new();
     for item in items {
-        let mut r = crate::eval::apply(func.clone(), vector![item.clone()], engine)?;
+        let mut r = crate::eval::apply(func.clone(), vec![item.clone()], engine)?;
         let v = loop {
             match r {
                 TailResult::Value(v) => break v,
@@ -214,7 +214,7 @@ pub fn map_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eva
     Ok(Value::List(result))
 }
 
-pub fn filter_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -227,7 +227,7 @@ pub fn filter_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
     };
     let mut result = Vector::new();
     for item in items {
-        let mut r = crate::eval::apply(pred.clone(), vector![item.clone()], engine)?;
+        let mut r = crate::eval::apply(pred.clone(), vec![item.clone()], engine)?;
         let v = loop {
             match r {
                 TailResult::Value(v) => break v,
@@ -242,7 +242,7 @@ pub fn filter_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
     Ok(Value::List(result))
 }
 
-pub fn reduce_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
     }
@@ -256,7 +256,7 @@ pub fn reduce_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
     };
     let mut acc = init;
     for item in items {
-        let mut r = crate::eval::apply(func.clone(), vector![acc, item.clone()], engine)?;
+        let mut r = crate::eval::apply(func.clone(), vec![acc, item.clone()], engine)?;
         acc = loop {
             match r {
                 TailResult::Value(v) => break v,
@@ -268,7 +268,7 @@ pub fn reduce_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
     Ok(acc)
 }
 
-pub fn apply_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
@@ -276,7 +276,7 @@ pub fn apply_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, E
     // (apply f) calls f with no arguments; (apply f coll) keeps its
     // original meaning; ADR-036's mixed form spreads every leading
     // argument and the final argument must be the collection to spread.
-    let mut arg_list: Vector<Value> = args
+    let mut arg_list: Vec<Value> = args
         .iter()
         .skip(1)
         .take(args.len().saturating_sub(2))
@@ -301,7 +301,7 @@ pub fn apply_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, E
 
 // ── Collection Access ──────────────────────────────────────────────
 
-pub fn get_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() < 2 || args.len() > 3 {
         return Err(EvalError::wrong_arg_count_range(2, 3, args.len()));
     }
@@ -342,7 +342,7 @@ pub fn get_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
     }
 }
 
-pub fn count_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -361,7 +361,7 @@ pub fn count_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 /// (hash-map k v ...) → map — a fresh map from alternating keys and
 /// values; later pairs win, like put. An odd argument count is a typed
 /// rejection (ADR-036).
-pub fn hash_map(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn hash_map(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() % 2 != 0 {
         return Err(EvalError::custom(
             "hash-map requires an even number of key-value arguments",
@@ -376,7 +376,7 @@ pub fn hash_map(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
     Ok(Value::Map(m))
 }
 
-pub fn put_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn put_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
     }
@@ -388,7 +388,7 @@ pub fn put_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 }
 
 /// (keys map) → vector of keys. Iteration order is not defined.
-pub fn keys_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn keys_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -400,7 +400,7 @@ pub fn keys_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 }
 
 /// (vals map) → vector of values. Iteration order is not defined.
-pub fn vals_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn vals_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -412,7 +412,7 @@ pub fn vals_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 }
 
 /// (dissoc map key ...) → new map without the given keys.
-pub fn dissoc_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn dissoc_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() < 1 {
         return Err(EvalError::wrong_arg_count_min(1, args.len()));
     }
@@ -429,11 +429,11 @@ pub fn dissoc_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value,
 // ── Vector Operations ─────────────────────────────────────────────
 
 /// (vector ...) → vector — create a vector from arguments.
-pub fn vector_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    Ok(Value::Vector(args))
+pub fn vector_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    Ok(Value::Vector(args.iter().cloned().collect()))
 }
 
-pub fn vector_conj_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn vector_conj_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -451,7 +451,7 @@ pub fn vector_conj_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<V
 
 /// (range end) → vector [0 1 ... end-1]
 /// (range start end) → vector [start ... end-1]
-pub fn range_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn range_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (start, end) = match args.len() {
         1 => {
             let e = match &args[0] {
@@ -486,7 +486,7 @@ pub fn range_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 
 /// (slice coll start end) → sub-collection of the same kind.
 /// start inclusive, end exclusive; both clamped to [0, count].
-pub fn slice_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn slice_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
     }
@@ -521,7 +521,7 @@ pub fn slice_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 
 /// (sort cmp coll) → sorted vector — stable sort using comparator.
 /// Comparator is a function (fn [a b] ...) returning boolean (true if a < b).
-pub fn sort_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     // (sort coll) defaults to the `<` comparator, ascending; (sort cmp
     // coll) is the existing explicit form. Dispatch on the rest count,
     // not a multi-arity (ADR-036).
@@ -552,7 +552,7 @@ pub fn sort_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Ev
         while j > 0 {
             let b = items[j].clone();
             let a = items[j - 1].clone();
-            let args_vec = vector![b, a];
+            let args_vec = vec![b, a];
             let mut r = crate::eval::apply(cmp.clone(), args_vec, engine)?;
             let verdict = loop {
                 match r {

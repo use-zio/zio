@@ -393,7 +393,7 @@ fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
 // ── Native bindings ────────────────────────────────────────────────
 
 /// `(describe-symbol name)` → description map.
-fn describe_symbol_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn describe_symbol_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -402,7 +402,7 @@ fn describe_symbol_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
 
 /// `(help name)` → renders the same description through the host I/O,
 /// returns nil. No bespoke REPL/CLI branch.
-fn help_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn help_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -426,7 +426,7 @@ fn parse_apropos_numeric(value: &Value, what: &str) -> Result<i64, EvalError> {
 
 /// `(apropos needle [offset limit])` → `{:items [...] :offset N :next-offset N|nil
 /// :schema-version 1 :runtime-version V}`, deterministic name order.
-fn apropos_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn apropos_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() || args.len() > 3 {
         return Err(EvalError::wrong_arg_count_range(1, 3, args.len()));
     }
@@ -526,7 +526,7 @@ fn apropos_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eva
 
 /// `(module-exports name)` → module description plus name-sorted
 /// `:exports`; never auto-loads, never lists non-owned bindings.
-fn module_exports_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn module_exports_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -540,7 +540,7 @@ fn module_exports_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Val
 /// `(language-capabilities)` → capability map; host I/O grants, pause,
 /// and GC are never asserted here.
 fn language_capabilities_fn(
-    args: Vector<Value>,
+    args: &[Value],
     _engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if !args.is_empty() {

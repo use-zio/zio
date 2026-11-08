@@ -10,7 +10,7 @@ use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
 
 /// (str-join separator strings...) — join strings with separator.
-pub fn str_join(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_join(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() < 1 {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
@@ -30,7 +30,7 @@ pub fn str_join(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 /// (str-split separator string) → vector — split string on separator.
-pub fn str_split(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_split(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -50,7 +50,7 @@ pub fn str_split(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value,
 }
 
 /// (str-trim string) → string — trim whitespace.
-pub fn str_trim(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_trim(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -61,7 +61,7 @@ pub fn str_trim(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 /// (str-contains? haystack needle) → boolean — substring check.
-pub fn str_contains(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_contains(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -77,7 +77,7 @@ pub fn str_contains(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Val
 }
 
 /// (str-starts-with? s prefix) → boolean.
-pub fn str_starts_with(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_starts_with(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -93,7 +93,7 @@ pub fn str_starts_with(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<
 }
 
 /// (str-ends-with? s suffix) → boolean.
-pub fn str_ends_with(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_ends_with(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -112,7 +112,7 @@ pub fn str_ends_with(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 /// ADR-033: the explicit char→string conversion; `str` keeps returning
 /// the readable form ("#\a") for all values, so machine encodings that
 /// need the raw scalar go through this native.
-pub fn char_to_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_to_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -125,7 +125,7 @@ pub fn char_to_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<V
 /// (string->char s) → char — the single scalar of a one-character
 /// string. Empty and multi-character strings are typed rejections
 /// (ADR-033); codepoint→char conversion stays with integer->char.
-pub fn string_to_char(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn string_to_char(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

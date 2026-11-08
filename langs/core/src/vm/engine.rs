@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use im::{HashMap as ImHashMap, Vector, vector};
+use im::{HashMap as ImHashMap, Vector};
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -23,7 +23,7 @@ use crate::gc::Gc;
 /// compiled closure. Returns the produced value (caller wraps in TailResult).
 pub fn invoke_function(
     func: &Function,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     let closure = func
@@ -37,7 +37,7 @@ pub fn invoke_function(
 /// possibly-compiled Zio function without going through `eval::apply`.
 pub fn call_value(
     func: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     let mut func = func;
@@ -50,7 +50,7 @@ pub fn call_value(
             if args.len() > 1 {
                 return Err(EvalError::wrong_arg_count(1, args.len()));
             }
-            let delivered = args.front().cloned().unwrap_or(Value::Nil);
+            let delivered = args.first().cloned().unwrap_or(Value::Nil);
             return Err(EvalError::continuation_transfer((**cont).clone(), delivered));
         }
         if let Value::Macro(m) = &func {
@@ -203,7 +203,7 @@ impl LocalSlot {
 
 pub(crate) fn invoke_closure(
     closure: &Closure,
-    args: Vector<Value>,
+    args: Vec<Value>,
     lexical_env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
@@ -228,7 +228,7 @@ pub(crate) fn bind_call(
     fn_index: usize,
     captures: Vector<Gc<RefCell<BindingCell>>>,
     record: &FunctionRecord,
-    args: Vector<Value>,
+    args: Vec<Value>,
     lexical_env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
@@ -240,7 +240,7 @@ pub(crate) fn bind_call(
 pub(crate) fn bind_locals(
     record: &FunctionRecord,
     captures: Vector<Gc<RefCell<BindingCell>>>,
-    args: Vector<Value>,
+    args: Vec<Value>,
     locals: &mut Vec<LocalSlot>,
 ) -> Result<(), EvalError> {
     let required = record.params.len();
@@ -557,7 +557,7 @@ impl VmDynamicState {
                 }
                 let result = call_value(
                     handler,
-                    Vector::unit(Value::Condition(condition.clone())),
+                    vec![Value::Condition(condition.clone())],
                     engine,
                 );
                 if let Some(DynFrame::WithHandlers { clauses, .. }) =
@@ -946,7 +946,30 @@ pub(crate) fn run_loop(
                         .len()
                         .checked_sub(n)
                         .ok_or_else(|| EvalError::custom("call stack underflow"))?;
-                    let args: Vector<Value> = stack.drain(start..).collect();
+                    // ADR-038 直通派发: the callee is a native, so the
+                    // arguments lend as the operand stack's own top slice.
+                    // The compiler pushes the callee FIRST, so it sits at
+                    // `start - 1`, just below the n arguments — the same
+                    // layout the drain-then-pop below consumes. No
+                    // per-call argument buffer, and no TailResult
+                    // round-trip through call_value → eval::apply.
+                    // Natives that re-enter the executor (map, eval,
+                    // load, …) still do so through the existing safe path
+                    // inside their own bodies (call_value → apply → a
+                    // run_loop with its own frame chain), so no VM state
+                    // is shared here.
+                    if start >= 1 {
+                        if let Value::NativeFunction(nf) = &stack[start - 1] {
+                            let result = nf.call(&stack[start..], engine)?;
+                            stack.truncate(start - 1);
+                            if tail {
+                                return Ok(Some(result));
+                            }
+                            stack.push(result);
+                            return Ok(None);
+                        }
+                    }
+                    let args: Vec<Value> = stack.drain(start..).collect();
                     let func = pop_stack(&mut stack)?;
                     if let Value::Function(f) = &func {
                         if let Some(closure) = &f.compiled {
@@ -1066,7 +1089,7 @@ pub(crate) fn run_loop(
                         if args.len() > 1 {
                             return Err(EvalError::wrong_arg_count(1, args.len()));
                         }
-                        let delivered = args.front().cloned().unwrap_or(Value::Nil);
+                        let delivered = args.first().cloned().unwrap_or(Value::Nil);
                         return Err(EvalError::continuation_transfer(
                             (**cont).clone(),
                             delivered,
@@ -1310,7 +1333,7 @@ pub(crate) fn run_loop(
                         let closure = make_function_value(&module, idx, &mut locals, &env);
                         match closure {
                             Ok(closure) => {
-                                if let Err(e) = call_value(closure, Vector::new(), engine)
+                                if let Err(e) = call_value(closure, Vec::new(), engine)
                                     && first_failure.is_none()
                                 {
                                     first_failure = Some(e);
@@ -1339,7 +1362,7 @@ pub(crate) fn run_loop(
                     // `before` runs while no wind exists yet: its errors
                     // are ordinary errors of the enclosing extent, not
                     // exit hooks.
-                    call_value(before.clone(), Vector::new(), engine)?;
+                    call_value(before.clone(), Vec::new(), engine)?;
                     dyn_frames.frames.borrow_mut().push(DynFrame::Wind {
                         id: next_wind_id(),
                         before,
@@ -1369,7 +1392,7 @@ pub(crate) fn run_loop(
                     // The thunk's value is already on the operand stack;
                     // `after` runs outside the extent, so its errors are
                     // ordinary errors too.
-                    call_value(after, Vector::new(), engine)?;
+                    call_value(after, Vec::new(), engine)?;
                 }
                 Instruction::Signal(n) => {
                     if stack.len() < n + 1 {
@@ -1463,7 +1486,10 @@ pub(crate) fn run_loop(
                                         "no restart named '{captured}'"
                                     )));
                                 }
-                                Err(EvalError::restart_requested(&captured, args))
+                                Err(EvalError::restart_requested(
+                                    &captured,
+                                    args.iter().cloned().collect(),
+                                ))
                             },
                         )));
                     }
@@ -1482,7 +1508,7 @@ pub(crate) fn run_loop(
                 }
                 Instruction::MacroRules(name) => {
                     let rules = pop_stack(&mut stack)?;
-                    install_rules(vector![Value::Symbol(name.clone()), rules], env.clone())?;
+                    install_rules(&vec![Value::Symbol(name.clone()), rules], env.clone())?;
                     stack.push(
                         env.get(&name)
                             .ok_or_else(|| EvalError::custom("installed macro missing"))?,
@@ -1676,7 +1702,7 @@ pub(crate) fn run_loop(
                                         match closure {
                                             Ok(closure) => {
                                                 if let Err(e) =
-                                                    call_value(closure, Vector::new(), engine)
+                                                    call_value(closure, Vec::new(), engine)
                                                     && first_failure.is_none()
                                                 {
                                                     first_failure = Some(e);
@@ -1703,7 +1729,7 @@ pub(crate) fn run_loop(
                                 }
                                 DynStep::RunThunk(after) => {
                                     let cleanup_failure =
-                                        call_value(after, Vector::new(), engine).err();
+                                        call_value(after, Vec::new(), engine).err();
                                     error = match (error, cleanup_failure) {
                                         (cause, None) => cause,
                                         (cause, Some(cleanup)) => {
@@ -1873,7 +1899,7 @@ fn resume_continuation<'a>(
     for frame in continuation.dyn_frames.iter() {
         if let DynFrame::Wind { id, before, .. } = frame {
             if !skip_before.contains(id) {
-                call_value(before.clone(), Vector::new(), engine)?;
+                call_value(before.clone(), Vec::new(), engine)?;
             }
         }
         dyn_frames.frames.borrow_mut().push(frame.clone());
@@ -2089,7 +2115,7 @@ pub(crate) fn install_module(
     // name during the body is a typed circular error (ADR-024 细则).
     engine.begin_module_definition(&name);
     engine.push_module_exports();
-    let result = call_value(Value::Function(Gc::new(function)), Vector::new(), engine);
+    let result = call_value(Value::Function(Gc::new(function)), Vec::new(), engine);
     let declared = engine.take_module_exports();
     engine.end_module_definition(&name);
     let result = result?;

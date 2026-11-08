@@ -4,7 +4,6 @@
 //! downcast lives in `zos::apply`.
 
 
-use im::Vector;
 use im::vector;
 
 use crate::context::EvalEngine;
@@ -16,7 +15,7 @@ use crate::gc::Gc;
 // ── ZOS Object Operations ─────────────────────────────────────────
 
 /// (slot-value instance slot-name) → value
-pub fn slot_value_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn slot_value_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -48,7 +47,7 @@ pub fn slot_value_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 }
 
 /// (make-instance class-name :slot1 val1 :slot2 val2 ...) → object
-pub fn make_instance_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() || args.len() % 2 != 1 {
         return Err(EvalError::wrong_arg_count_min(1, args.len()));
     }
@@ -102,7 +101,7 @@ pub fn make_instance_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<
 // ── ZOS Reflection API ─────────────────────────────────────────
 
 /// (class-of obj) → symbol
-pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_of_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -133,7 +132,7 @@ pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
 }
 
 /// (class-name class) → symbol
-pub fn class_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -142,7 +141,7 @@ pub fn class_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 }
 /// (class-direct-superclasses class) → list
 pub fn class_direct_superclasses_fn(
-    args: Vector<Value>,
+    args: &[Value],
     _engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -159,7 +158,7 @@ pub fn class_direct_superclasses_fn(
 
 /// (class-precedence-list class) → list of symbols
 pub fn class_precedence_list_fn(
-    args: Vector<Value>,
+    args: &[Value],
     _engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -175,7 +174,7 @@ pub fn class_precedence_list_fn(
 }
 
 /// (class-slots class) → list of slot name symbols
-pub fn class_slots_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_slots_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -189,7 +188,7 @@ pub fn class_slots_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<V
 }
 
 /// (generic-function-name gf) → symbol
-pub fn gf_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn gf_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -206,7 +205,7 @@ pub fn gf_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
 }
 
 /// (generic-function-methods gf) → list of method descriptions
-pub fn gf_methods_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

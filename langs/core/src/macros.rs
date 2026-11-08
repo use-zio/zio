@@ -28,7 +28,7 @@ pub fn apply_macro(
     }
 
     // Standard macro expansion: bind args, eval body
-    let arg_values: Vector<Value> = args.iter().map(|a| Value::from(a.clone())).collect();
+    let arg_values: Vec<Value> = args.iter().map(|a| Value::from(a.clone())).collect();
     if let Some(closure) = &m.compiled {
         let function = crate::value::Function {
             params: m.params.clone(),

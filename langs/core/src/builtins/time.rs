@@ -9,7 +9,6 @@
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -23,7 +22,7 @@ use crate::value::{NativeFn, Value};
 static MONOTONIC_ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 /// (now-ms) → integer — Unix epoch milliseconds.
-pub fn now_ms(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn now_ms(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if !args.is_empty() {
         return Err(EvalError::wrong_arg_count(0, args.len()));
     }
@@ -35,7 +34,7 @@ pub fn now_ms(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 
 /// (monotonic-ms) → integer — milliseconds on a clock that never goes
 /// backwards within the process. For measuring durations only.
-pub fn monotonic_ms(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn monotonic_ms(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if !args.is_empty() {
         return Err(EvalError::wrong_arg_count(0, args.len()));
     }

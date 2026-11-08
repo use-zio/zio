@@ -325,7 +325,7 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
                 engine
                     .intercept_native(
                         &eval,
-                        &im::vector![Value::List(im::vector![
+                        &vec![Value::List(im::vector![
                             Value::Symbol("+".into()),
                             Value::Integer(40),
                             Value::Integer(2)

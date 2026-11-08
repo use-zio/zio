@@ -16,14 +16,16 @@ mod letloop;
 pub(crate) mod module_forms;
 pub(crate) mod zos_forms;
 /// Result of evaluating an expression, possibly a recur or tail call.
+/// Argument buffers are contiguous `Vec<Value>` (ADR-038): native calls
+/// lend their arguments as `&[Value]`, which an `im::Vector` cannot.
 #[derive(Debug, Clone)]
 pub enum TailResult {
     /// Normal return value.
     Value(Value),
     /// Loop recur: re-bind loop args and continue.
-    Recur(Vector<Value>),
+    Recur(Vec<Value>),
     /// Tail call: trampoline back through eval loop.
-    TailCall(Value, Vector<Value>),
+    TailCall(Value, Vec<Value>),
 }
 
 impl TailResult {

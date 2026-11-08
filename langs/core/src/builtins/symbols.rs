@@ -9,7 +9,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -24,11 +23,11 @@ static GENSYM_COUNTER: AtomicUsize = AtomicUsize::new(1);
 /// (gensym [prefix]) → symbol — a fresh name `prefixN` (default prefix
 /// `G__`), unique within the process; two calls never return the same
 /// name. The optional prefix must be a string.
-pub fn gensym(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn gensym(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() > 1 {
         return Err(EvalError::wrong_arg_count_range(0, 1, args.len()));
     }
-    let prefix = match args.front() {
+    let prefix = match args.first() {
         None => "G__".to_string(),
         Some(Value::String(s)) => s.clone(),
         Some(other) => return Err(EvalError::type_error("string", other.value_type())),

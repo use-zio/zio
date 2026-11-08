@@ -15,9 +15,9 @@ use crate::gc::Gc;
 
 // ─── Native compiler/* host functions ───────────────────────────────────
 
-pub(crate) fn compiler_name(args: Vector<Value>) -> Result<String, EvalError> {
+pub(crate) fn compiler_name(args: &[Value]) -> Result<String, EvalError> {
     let one = args
-        .front()
+        .first()
         .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
     Ok(match one {
         Value::Keyword(k) | Value::Symbol(k) => k.clone(),
@@ -25,7 +25,7 @@ pub(crate) fn compiler_name(args: Vector<Value>) -> Result<String, EvalError> {
     })
 }
 
-pub(crate) fn compiler_argument(args: &Vector<Value>) -> Result<&Value, EvalError> {
+pub(crate) fn compiler_argument(args: &[Value]) -> Result<&Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -76,7 +76,7 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
     })
 }
 
-pub(crate) fn compiler_position(args: Vector<Value>) -> Result<Value, EvalError> {
+pub(crate) fn compiler_position(args: &[Value]) -> Result<Value, EvalError> {
     let span =
         crate::syntax::SyntaxNode::from_value(compiler_argument(&args)?).and_then(|node| node.span);
     Ok(span.map_or(Value::Nil, |span| {
@@ -87,9 +87,9 @@ pub(crate) fn compiler_position(args: Vector<Value>) -> Result<Value, EvalError>
     }))
 }
 
-pub(crate) fn compiler_order_keys(args: Vector<Value>) -> Result<Value, EvalError> {
+pub(crate) fn compiler_order_keys(args: &[Value]) -> Result<Value, EvalError> {
     let one = args
-        .front()
+        .first()
         .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
     let Value::Map(m) = one else {
         return Err(EvalError::type_error("map", one.value_type()));
@@ -153,9 +153,9 @@ pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
         .map_err(|error| EvalError::custom(error.to_string()))
 }
 
-pub(crate) fn compiler_float_bits(args: Vector<Value>) -> Result<i64, EvalError> {
+pub(crate) fn compiler_float_bits(args: &[Value]) -> Result<i64, EvalError> {
     let one = args
-        .front()
+        .first()
         .ok_or_else(|| EvalError::wrong_arg_count(1, 0))?;
     let bits = match one {
         Value::Float(f) => f.to_bits() as i64,
@@ -165,7 +165,7 @@ pub(crate) fn compiler_float_bits(args: Vector<Value>) -> Result<i64, EvalError>
     Ok(bits)
 }
 
-pub(crate) fn compiler_fail(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<EvalError, EvalError> {
+pub(crate) fn compiler_fail(args: &[Value], engine: &dyn EvalEngine) -> Result<EvalError, EvalError> {
     if args.len() != 4 {
         return Err(EvalError::wrong_arg_count(4, args.len()));
     }
@@ -230,7 +230,7 @@ pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, Eval
     Ok(Value::Vector(parts))
 }
 
-pub(crate) fn install_rules(args: Vector<Value>, env: Gc<Env>) -> Result<(), EvalError> {
+pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalError> {
     let mut iter = args.iter();
     let name_val = iter
         .next()
@@ -255,7 +255,7 @@ pub(crate) fn install_rules(args: Vector<Value>, env: Gc<Env>) -> Result<(), Eva
 }
 
 pub(crate) fn install_macro(
-    args: Vector<Value>,
+    args: &[Value],
     env: Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<(), EvalError> {
@@ -280,7 +280,7 @@ pub(crate) fn install_macro(
         entry,
         Vector::new(),
         record,
-        Vector::new(),
+        Vec::new(),
         &env,
         engine,
     )?;
@@ -403,7 +403,7 @@ pub(crate) fn run_artifact_in(
         entry,
         Vector::new(),
         record,
-        Vector::new(),
+        Vec::new(),
         env,
         ctx,
     )

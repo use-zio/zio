@@ -192,8 +192,8 @@ fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
 fn call_entry(ctx: &EvalContext, entry: &str, argument: Option<Value>) -> Result<Value, EvalError> {
     let function = lookup(ctx, entry)?;
     let args = match argument {
-        Some(value) => zio_core::im::vector![value],
-        None => zio_core::im::Vector::new(),
+        Some(value) => vec![value],
+        None => Vec::new(),
     };
     zio_core::bytecode::call_value(function, args, ctx)
 }
@@ -580,7 +580,7 @@ fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
         .env
         .get(&entry)
         .ok_or_else(|| EvalError::custom(format!("application does not define {entry}")))?;
-    let args = zio_core::im::vector![string_vector(argv), launch.config(argv)];
+    let args = vec![string_vector(argv), launch.config(argv)];
     // Same trampoline as `call_entry`: an entry body ending in a call
     // surfaces as TailCall, and into_value would panic on the normal case.
     zio_core::bytecode::call_value(function, args, &ctx)

@@ -5,7 +5,6 @@
 //! GF dispatch and method-combination semantics stay inside the ZOS layer.
 
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -21,7 +20,7 @@ use crate::gc::Gc;
 /// reports "not a function" itself.
 pub fn try_apply(
     obj: &dyn ZosObject,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Option<Result<TailResult, EvalError>> {
     let gf_obj = obj.as_any().downcast_ref::<GFObject>()?;
@@ -30,7 +29,7 @@ pub fn try_apply(
 
 fn apply_generic_function(
     gf_obj: &GFObject,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let arg_classes: Vec<ClassRef> = args.iter().map(value_class_ref).collect();
@@ -59,22 +58,22 @@ fn apply_generic_function(
     };
 
     // chain is a NativeFn. Call it with empty args (args captured in closures)
-    let result = chain.call(im::vector![], engine)?;
+    let result = chain.call(&[], engine)?;
     Ok(TailResult::Value(result))
 }
 
 /// Build the primary combination: :before → :primary → :after
 fn build_primary_combination(
     dispatch: &DispatchResult,
-    args: &Vector<Value>,
+    args: &[Value],
 ) -> Result<NativeFn, EvalError> {
-    let args = args.clone();
+    let args = args.to_vec();
     let before = dispatch.before.clone();
     let primary = dispatch.primary.clone();
     let after = dispatch.after.clone();
     Ok(NativeFn::new(
         "__primary_combination__",
-        move |_: Vector<Value>, engine: &dyn EvalEngine| -> Result<Value, EvalError> {
+        move |_: &[Value], engine: &dyn EvalEngine| -> Result<Value, EvalError> {
             // Execute :before methods (most specific first)
             for m in &before {
                 crate::bytecode::call_value(Value::Function(m.body.clone()), args.clone(), engine)?;
@@ -109,11 +108,11 @@ fn build_primary_combination(
 /// Each :around method can call (call-next-method) to invoke the next in chain.
 fn build_around_wrappers(
     around_methods: &[Gc<Method>],
-    args: &Vector<Value>,
+    args: &[Value],
     inner: NativeFn,
 ) -> Result<NativeFn, EvalError> {
     let mut chain: NativeFn = inner;
-    let args = args.clone();
+    let args = args.to_vec();
     // Build from innermost to outermost
     for m in around_methods.iter().rev() {
         let prev_chain = chain.clone();
@@ -122,7 +121,7 @@ fn build_around_wrappers(
 
         chain = NativeFn::new(
             "__around_method__",
-            move |_: Vector<Value>, engine: &dyn EvalEngine| -> Result<Value, EvalError> {
+            move |_: &[Value], engine: &dyn EvalEngine| -> Result<Value, EvalError> {
                 let env = Gc::new(Env::new(Some(method.body.env.clone())));
                 env.set(
                     "*next-method*".into(),

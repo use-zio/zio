@@ -1,4 +1,3 @@
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -373,7 +372,7 @@ pub fn do_call_next_method(
 ) -> Result<TailResult, EvalError> {
     match env.get("*next-method*") {
         Some(Value::NativeFunction(nf)) => {
-            let result = nf.call(im::Vector::new(), engine)?;
+            let result = nf.call(&[], engine)?;
             Ok(TailResult::Value(result))
         }
         Some(_) => Err(EvalError::custom("*next-method* is not a function")),
@@ -588,7 +587,7 @@ pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
 }
 
 /// (error message) — signal an error condition
-pub fn do_error_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn do_error_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let msg = if args.is_empty() {
         "error".to_string()
     } else {

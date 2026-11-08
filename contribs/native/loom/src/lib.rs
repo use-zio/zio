@@ -177,21 +177,21 @@ pub fn install(
         "llm-complete".into(),
         Value::NativeFunction(NativeFn::new(
             "llm-complete",
-            move |args: Vector<Value>, _engine: &dyn EvalEngine| llm_complete_fn(&llm, &args),
+            move |args: &[Value], _engine: &dyn EvalEngine| llm_complete_fn(&llm, args),
         )),
     );
     ctx.env.set(
         "embed".into(),
         Value::NativeFunction(NativeFn::new(
             "embed",
-            move |args: Vector<Value>, _engine: &dyn EvalEngine| embed_fn(&embed, &args),
+            move |args: &[Value], _engine: &dyn EvalEngine| embed_fn(&embed, args),
         )),
     );
 }
 
 fn llm_complete_fn(
     host: &Option<Arc<dyn ModelHost>>,
-    args: &Vector<Value>,
+    args: &[Value],
 ) -> Result<Value, EvalError> {
     let Some(host) = host else {
         return Err(EvalError::custom(
@@ -280,7 +280,7 @@ impl harness::ModelHost for SessionLlmHost {
 }
 
 /// `(llm-complete prompt & :temperature x :max-tokens n :stop s)`
-fn parse_llm_options(args: &Vector<Value>) -> Result<LlmOptions, EvalError> {
+fn parse_llm_options(args: &[Value]) -> Result<LlmOptions, EvalError> {
     let mut opts = LlmOptions::default();
     let mut i = 1;
     while i < args.len() {
@@ -310,7 +310,7 @@ fn parse_llm_options(args: &Vector<Value>) -> Result<LlmOptions, EvalError> {
     Ok(opts)
 }
 
-fn embed_fn(host: &Option<Arc<dyn EmbedHost>>, args: &Vector<Value>) -> Result<Value, EvalError> {
+fn embed_fn(host: &Option<Arc<dyn EmbedHost>>, args: &[Value]) -> Result<Value, EvalError> {
     let Some(host) = host else {
         return Err(EvalError::custom(
             "capability-denied: embed host not installed (embed)",

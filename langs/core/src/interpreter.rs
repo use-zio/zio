@@ -147,7 +147,7 @@ impl State {
     fn implementation_call(
         &self,
         name: &str,
-        args: Vector<Value>,
+        args: Vec<Value>,
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         self.install(engine)?;
@@ -324,7 +324,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
                 let state = weak
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
-                mechanism(&state, name, args, engine)
+                mechanism(&state, name, args.to_vec(), engine)
             }));
         // Mechanism natives register in the shared base env (WP-02): the
         // compiled frontend resolves them through its lexical chain, and
@@ -345,12 +345,12 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
                 let id = engine.source_map().register(name.into(), source.into());
                 let nodes = state.implementation_call(
                     "zi-read",
-                    vector![Value::String(source.into()), Value::Integer(id.0 as i64)],
+                    vec![Value::String(source.into()), Value::Integer(id.0 as i64)],
                     engine,
                 )?;
                 validate_nodes(&nodes, engine)?;
                 if evaluate {
-                    state.implementation_call("zi-eval", vector![nodes, Value::Integer(0)], engine)
+                    state.implementation_call("zi-eval", vec![nodes, Value::Integer(0)], engine)
                 } else {
                     Ok(nodes)
                 }
@@ -382,7 +382,7 @@ fn public_entry(
     finish(
         crate::eval::apply(
             function,
-            vector![Value::String(source.into()), Value::String(name.into())],
+            vec![Value::String(source.into()), Value::String(name.into())],
             ctx,
         )?,
         ctx,
@@ -392,7 +392,7 @@ fn public_entry(
 fn mechanism(
     state: &State,
     name: &str,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     match name {
@@ -550,7 +550,7 @@ fn mechanism(
             let result = target_call(
                 state,
                 args[0].clone(),
-                vector_value(&args[1])?.clone(),
+                vector_value(&args[1])?.iter().cloned().collect(),
                 &meta,
             );
             Ok(state.envelope(result, fallback, engine))
@@ -579,7 +579,11 @@ fn mechanism(
             } else {
                 None
             };
-            let result = crate::eval::apply(function, vector_value(&args[1])?.clone(), engine)
+            let result = crate::eval::apply(
+                function,
+                vector_value(&args[1])?.iter().cloned().collect(),
+                engine,
+            )
                 .and_then(|result| finish(result, engine));
             Ok(state.envelope(result, fallback, engine))
         }
@@ -631,7 +635,7 @@ fn mechanism(
 
 fn environment(
     state: &State,
-    args: &Vector<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     minimum(args, 2)?;
@@ -693,7 +697,7 @@ fn environment(
 
 fn condition(
     state: &State,
-    args: &Vector<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     minimum(args, 2)?;
@@ -751,7 +755,12 @@ fn condition(
             let captured = name;
             Ok(Value::NativeFunction(NativeFn::new(
                 format!("restart:{captured}"),
-                move |call_args, _| Err(EvalError::restart_requested(&captured, call_args)),
+                move |call_args, _| {
+                    Err(EvalError::restart_requested(
+                        &captured,
+                        call_args.iter().cloned().collect(),
+                    ))
+                },
             )))
         }
         "cleanup" => {
@@ -870,7 +879,7 @@ fn callable_info(
 fn target_call(
     state: &State,
     callable: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &MetaEngine<'_>,
 ) -> Result<Value, EvalError> {
     if matches!(callable, Value::Macro(_)) {
@@ -883,7 +892,7 @@ fn target_call(
             let descriptor = callable_info(state, &callable, engine.underlying)?;
             return state.implementation_call(
                 "zi-apply",
-                vector![descriptor, Value::Vector(args)],
+                vec![descriptor, Value::Vector(args.into_iter().collect())],
                 engine.underlying,
             );
         }
@@ -1055,17 +1064,18 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
         "recur-without-loop" => EvalError::recur_without_loop(),
         "arity" | "min-arity" | "range-arity" => {
             let values = vector_value(payload)?;
+            let values: Vec<Value> = values.iter().cloned().collect();
             match keyword_text(kind)? {
                 "arity" => {
-                    arity(values, 2)?;
+                    arity(&values, 2)?;
                     EvalError::wrong_arg_count(integer(&values[0])?, integer(&values[1])?)
                 }
                 "min-arity" => {
-                    arity(values, 2)?;
+                    arity(&values, 2)?;
                     EvalError::wrong_arg_count_min(integer(&values[0])?, integer(&values[1])?)
                 }
                 _ => {
-                    arity(values, 3)?;
+                    arity(&values, 3)?;
                     EvalError::wrong_arg_count_range(
                         integer(&values[0])?,
                         integer(&values[1])?,
@@ -1076,7 +1086,8 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
         }
         "type" => {
             let values = vector_value(payload)?;
-            arity(values, 2)?;
+            let values: Vec<Value> = values.iter().cloned().collect();
+            arity(&values, 2)?;
             let expected = match string(&values[0])? {
                 "string" => "string",
                 "symbol" => "symbol",
@@ -1112,7 +1123,7 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
 
 fn module(
     state: &State,
-    args: &Vector<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     minimum(args, 2)?;
@@ -1213,7 +1224,7 @@ fn module_name(name: &str) -> Result<Vec<String>, EvalError> {
     Ok(parts)
 }
 
-fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
     use crate::zos::object::{Class, ObjectFlags, SlotDefinition};
     minimum(args, 2)?;
@@ -1347,7 +1358,7 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
             target_call(
                 state,
                 next,
-                Vector::new(),
+                Vec::new(),
                 &MetaEngine {
                     underlying: engine,
                     state,
@@ -1450,7 +1461,7 @@ impl EvalRuntime for MetaEngine<'_> {
         self.state
             .implementation_call(
                 "zi-eval",
-                vector![Value::Vector(vector![syntax.to_value()]), handle],
+                vec![Value::Vector(vector![syntax.to_value()]), handle],
                 self.underlying,
             )
             .map(TailResult::Value)
@@ -1545,14 +1556,14 @@ impl EvalEngine for RootEngine<'_> {
     fn intercept_native(
         &self,
         function: &NativeFn,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_native(function, args)
     }
     fn intercept_macro(
         &self,
         mac: &Gc<Macro>,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_macro(mac, args)
     }
@@ -1566,7 +1577,7 @@ impl EvalEngine for MetaEngine<'_> {
     fn intercept_native(
         &self,
         function: &NativeFn,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         if !self.state.intrinsic_ids.contains(&function.id()) {
             return None;
@@ -1580,7 +1591,7 @@ impl EvalEngine for MetaEngine<'_> {
             .and_then(|descriptor| {
                 self.state.implementation_call(
                     "zi-apply",
-                    vector![descriptor, Value::Vector(args.clone())],
+                    vec![descriptor, Value::Vector(args.iter().cloned().collect())],
                     self.underlying,
                 )
             }),
@@ -1589,7 +1600,7 @@ impl EvalEngine for MetaEngine<'_> {
     fn intercept_macro(
         &self,
         mac: &Gc<Macro>,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         Some((|| {
             let descriptor =
@@ -1598,10 +1609,10 @@ impl EvalEngine for MetaEngine<'_> {
             call_data.extend(args.iter().cloned());
             let call_node = self.state.implementation_call(
                 "zi-expand-data",
-                vector![
+                vec![
                     Value::List(call_data),
                     Value::String(mac.name.clone()),
-                    Value::Nil
+                    Value::Nil,
                 ],
                 self.underlying,
             )?;
@@ -1616,11 +1627,11 @@ impl EvalEngine for MetaEngine<'_> {
             );
             let expanded = self.state.implementation_call(
                 "zi-expand",
-                vector![descriptor, arguments, call_node],
+                vec![descriptor, arguments, call_node],
                 self.underlying,
             )?;
             self.state
-                .implementation_call("syntax->data", vector![expanded], self.underlying)
+                .implementation_call("syntax->data", vec![expanded], self.underlying)
         })())
     }
 }
@@ -1713,14 +1724,14 @@ fn strings(value: &Value) -> Result<Vector<String>, EvalError> {
         .map(|value| string(value).map(str::to_string))
         .collect()
 }
-fn arity(args: &Vector<Value>, expected: usize) -> Result<(), EvalError> {
+fn arity(args: &[Value], expected: usize) -> Result<(), EvalError> {
     if args.len() == expected {
         Ok(())
     } else {
         Err(EvalError::wrong_arg_count(expected, args.len()))
     }
 }
-fn minimum(args: &Vector<Value>, expected: usize) -> Result<(), EvalError> {
+fn minimum(args: &[Value], expected: usize) -> Result<(), EvalError> {
     if args.len() >= expected {
         Ok(())
     } else {

@@ -6,7 +6,6 @@ use std::time::Duration;
 use serde_json::{Map, Value as Json, json};
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::im::Vector;
 use zio_core::value::{NativeFn, Value};
 
 use crate::transport::{Process, ProcessConfig, ProcessRead};
@@ -273,7 +272,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             values::handle(
                 &args[0],
                 HANDLE,
-                Vector::from(vec![Value::String("call".into()), args[1].clone()]),
+                &[Value::String("call".into()), args[1].clone()],
                 engine,
             )
         })),
@@ -285,7 +284,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             values::handle(
                 &args[0],
                 HANDLE,
-                Vector::from(vec![Value::String("close".into())]),
+                &[Value::String("close".into())],
                 engine,
             )
         })),

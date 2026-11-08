@@ -1,10 +1,10 @@
 use zio_core::context::EvalEngine;
 use zio_core::error::EvalError;
-use zio_core::im::{HashMap, Vector};
+use zio_core::im::HashMap;
 use zio_core::special::TailResult;
 use zio_core::value::Value;
 
-pub fn arity(args: &Vector<Value>, expected: usize) -> Result<(), EvalError> {
+pub fn arity(args: &[Value], expected: usize) -> Result<(), EvalError> {
     if std::env::var_os("ZIO_PROBE_ARITY").is_some() && args.len() != expected {
         eprintln!(
             "[arity] expected {expected} got {} args={args:?}",
@@ -51,7 +51,7 @@ pub fn map<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
 
 pub fn invoke(
     mut function: Value,
-    mut args: Vector<Value>,
+    mut args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     loop {
@@ -71,11 +71,11 @@ pub fn invoke(
 pub fn handle(
     value: &Value,
     kind: &str,
-    args: Vector<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     match value {
-        Value::NativeFunction(function) if function.name() == kind => function.call(args, engine),
+        Value::NativeFunction(function) if function.name() == kind => function.call(&args, engine),
         _ => Err(EvalError::custom(format!(
             "invalid-input: expected opaque {kind} resource"
         ))),

@@ -1,0 +1,73 @@
+;; SICP 3.1/3.3 — 状态、赋值与环境模型
+(defn make-withdraw [balance]
+  (fn [amount]
+    (if (>= balance amount)
+      (do (set! balance (- balance amount)) balance)
+      "Insufficient funds")))
+(def w1 (make-withdraw 100))
+(println (w1 30))                       ; 70
+(println (w1 80))                       ; "Insufficient funds"
+(def w2 (make-withdraw 100))
+(println (w2 50))                       ; 50(独立环境,非共享)
+
+(defn make-account [balance]
+  (let [withdraw (fn [amount]
+                   (if (>= balance amount)
+                     (do (set! balance (- balance amount)) balance)
+                     "Insufficient funds"))
+        deposit (fn [amount]
+                  (set! balance (+ balance amount))
+                  balance)
+        dispatch (fn [m]
+                   (cond ((eq? m 'withdraw) withdraw)
+                         ((eq? m 'deposit) deposit)
+                         (else "unknown request")))]
+    dispatch))
+(def acc (make-account 100))
+(println ((acc 'withdraw) 40))          ; 60
+(println ((acc 'deposit) 25))           ; 85
+(println ((acc 'withdraw) 100))         ; "Insufficient funds"
+
+;; 3.1.3 闭包共享内部状态:make-accumulator / make-monitored
+(defn make-accumulator [total]
+  (fn [n] (set! total (+ total n)) total))
+(def a1 (make-accumulator 10))
+(println (a1 5) " " (a1 10))            ; 15 25
+
+(defn make-monitored [f]
+  (let [count 0]
+    (fn [x]
+      (set! count (+ count 1))
+      (if (= x 'how-many-calls) count (f x)))))
+(def m1 (make-monitored (fn [x] (* x x))))
+(m1 3)
+(m1 4)
+(println (m1 'how-many-calls))          ; 2
+
+;; 3.3.3 局部表:make-table(消息传递 + set! 捕获)
+(defn make-table []
+  (let [local-table {}]
+    (fn [m]
+      (cond ((eq? m 'lookup) (fn [k] (get local-table k nil)))
+            ((eq? m 'insert!) (fn [k v] (set! local-table (assoc local-table k v)) 'ok))
+            (else "unknown")))))
+(def tbl (make-table))
+((tbl 'insert!) :key1 42)
+(println ((tbl 'lookup) :key1))         ; 42
+(println ((tbl 'lookup) :missing))      ; nil
+
+;; 3.3.4 约束传播的元件:加法器(连接件模型)
+(defn make-connector []
+  (let [value false informant false constraints nil]
+    (fn [m]
+      (cond ((eq? m 'has-value?) (not (or (eq? value false) (nil? value))))
+            ((eq? m 'set-value!) (fn [nv setter]
+                                   (if (not (eq? value false))
+                                     "contradiction"
+                                     (do (set! value nv) (set! informant setter) 'ok))))
+            ((eq? m 'value) value)
+            (else "unknown message")))))
+(def c (make-connector))
+((c 'set-value!) 10 'user)
+(println (c 'value))                    ; 10
+(println "s4 done")

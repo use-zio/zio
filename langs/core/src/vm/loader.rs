@@ -160,9 +160,9 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
     let forms = call_value(
         zi_read,
-        vector![
+        vec![
             Value::String(source.into()),
-            Value::Integer(source_id.0 as i64)
+            Value::Integer(source_id.0 as i64),
         ],
         ctx,
     )?;
@@ -241,9 +241,9 @@ fn run_forms(
         }
         let compiled = call_value(
             zio_compile.clone(),
-            vector![
+            vec![
                 Value::String(name.into()),
-                Value::Vector(vector![form.clone()])
+                Value::Vector(vector![form.clone()]),
             ],
             ctx,
         );
@@ -301,9 +301,9 @@ pub fn resume_source(
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
     let forms = call_value(
         zi_read,
-        vector![
+        vec![
             Value::String(source_text.clone().into()),
-            Value::Integer(source_id.0 as i64)
+            Value::Integer(source_id.0 as i64),
         ],
         ctx,
     )?;
@@ -335,9 +335,9 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
     let forms = call_value(
         zi_read,
-        vector![
+        vec![
             Value::String(source.into()),
-            Value::Integer(source_id.0 as i64)
+            Value::Integer(source_id.0 as i64),
         ],
         ctx,
     )?;
@@ -349,7 +349,11 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
     let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
         EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
     })?;
-    let compiled = call_value(zio_compile, vector![Value::String(name.into()), forms], ctx)?;
+    let compiled = call_value(
+        zio_compile,
+        vec![Value::String(name.into()), forms],
+        ctx,
+    )?;
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
     };

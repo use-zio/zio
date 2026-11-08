@@ -48,7 +48,7 @@ use zio_core::bootstrap;
 use zio_core::context::{EvalContext, EvalEngine, EvalRuntime, ModuleLoader, ModuleRegistry};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
-use zio_core::im::{HashMap, Vector, vector};
+use zio_core::im::{HashMap, Vector};
 use zio_core::io::IoHost;
 use zio_core::module::{Module, ModuleTable};
 use zio_core::observer::{Event, EventKind, Observer, RecordingObserver};
@@ -442,7 +442,7 @@ fn refusal(name: &'static str, detail: &str) -> NativeFn {
 /// The `error` native for the isolated context. It routes through
 /// `EvalError::custom` so a candidate's `(error "msg")` surfaces as
 /// a `failed` envelope with the same message.
-fn error_native_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn error_native_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let message: String = args
         .iter()
         .map(|v| format!("{v}"))
@@ -618,7 +618,7 @@ fn run_candidate(
             }
         };
         let arg = input.unwrap_or(Value::Nil);
-        let call_args: Vector<Value> = vector![arg];
+        let call_args: Vec<Value> = vec![arg];
         match zio_core::eval::apply(function, call_args, &ctx) {
             Ok(zio_core::special::TailResult::Value(value)) => value,
             Ok(zio_core::special::TailResult::TailCall(func, args)) => {
@@ -1101,7 +1101,7 @@ fn json_to_value(json: serde_json::Value) -> Value {
 /// caller's context, but it spawns a fresh `EvalContext` for the
 /// candidate — the candidate does not inherit the caller's
 /// environment, modules, observer, or IoHost.
-fn isolated_handler(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn isolated_handler(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     values::arity(&args, 1)?;
     let request = match &args[0] {
         Value::Map(_) => &args[0],

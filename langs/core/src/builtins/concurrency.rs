@@ -17,7 +17,6 @@
 //! full bounded channel errors instead of blocking forever, and `recv!` on
 //! an empty channel returns `nil` instead of blocking forever.
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -28,7 +27,7 @@ use crate::value::{FutureCell, NativeFn, Value};
 /// (future-call f) → future — SYNCHRONOUS PLACEHOLDER (ADR-012).
 /// Evaluates f immediately on the calling thread and wraps the result in a
 /// Future value. There is no background thread.
-pub fn future_call_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn future_call_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -38,7 +37,7 @@ pub fn future_call_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
     };
 
     let pair = Gc::new(FutureCell::new());
-    let env = Env::bind(&func.env, &func.params, &im::vector![])?;
+    let env = Env::bind(&func.env, &func.params, &[])?;
     // Synchronous placeholder (ADR-012): f runs on this thread right now, so
     // an eval error IS this call's error — swallow-to-nil would hide it.
     let val = engine.eval_expr(&func.body, &env, false)?.into_value();
@@ -46,12 +45,12 @@ pub fn future_call_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
     Ok(Value::Future(pair))
 }
 
-pub fn promise_fn(_args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn promise_fn(_args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let pair = Gc::new(FutureCell::new());
     Ok(Value::Future(pair))
 }
 
-pub fn deliver_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn deliver_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -69,7 +68,7 @@ pub fn deliver_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
     Ok(Value::Future(pair))
 }
 
-pub fn deref_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn deref_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -93,7 +92,7 @@ pub fn deref_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, 
     }
 }
 
-pub fn chan_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn chan_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let capacity = if args.len() == 1 {
         match &args[0] {
             Value::Integer(n) if *n >= 1 => Some(*n as usize),
@@ -111,7 +110,7 @@ pub fn chan_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
     Ok(Value::Channel(pair))
 }
 
-pub fn send_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn send_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -125,7 +124,7 @@ pub fn send_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
     Ok(Value::Nil)
 }
 
-pub fn recv_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn recv_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

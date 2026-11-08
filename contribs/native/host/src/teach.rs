@@ -22,7 +22,7 @@ use serde_json::{Value as Json, json};
 
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::error::EvalError;
-use zio_core::im::{HashMap as ImHashMap, Vector};
+use zio_core::im::HashMap as ImHashMap;
 use zio_core::observer::{TeachingCall, TeachingObserver, TeachingReturn};
 use zio_core::value::{NativeFn, Value};
 
@@ -154,7 +154,7 @@ fn json_to_value(json: &Json) -> Value {
 fn bind(
     ctx: &EvalContext,
     name: &str,
-    function: impl Fn(Vector<Value>, &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError>
+    function: impl Fn(&[Value], &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError>
     + 'static,
 ) {
     ctx.env.set(

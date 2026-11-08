@@ -2,7 +2,6 @@
 //! where applicable; file operations use the host filesystem directly).
 
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -23,19 +22,19 @@ fn print_arg(value: &Value) -> String {
     }
 }
 
-pub fn print_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn print_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let s: String = args.iter().map(print_arg).collect::<Vec<_>>().join(" ");
     engine.io().print(&s)?;
     Ok(Value::Nil)
 }
 
-pub fn println(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn println(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let s: String = args.iter().map(print_arg).collect::<Vec<_>>().join(" ");
     engine.io().println(&s)?;
     Ok(Value::Nil)
 }
 
-pub fn prn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn prn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     // `prn` prints the readable form: a string keeps its quotes, a
     // nested value stays inspectable. `Debug` on `Value` would print the
     // enum variant instead, which is what the derive does — so a quoted
@@ -58,7 +57,7 @@ pub fn prn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalEr
     Ok(Value::Nil)
 }
 
-pub fn read_line(_args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn read_line(_args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     match engine.io().read_line() {
         Err(_) => Ok(Value::Nil),
         Ok(input) => {
@@ -69,7 +68,7 @@ pub fn read_line(_args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value,
 }
 
 /// (pprint value) → nil — pretty-print a value with indentation.
-pub fn pprint_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn pprint_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -81,7 +80,7 @@ pub fn pprint_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, 
     Ok(Value::Nil)
 }
 
-pub fn file_exists_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn file_exists_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -92,7 +91,7 @@ pub fn file_exists_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
     Ok(Value::Boolean(engine.io().file_exists(path)?))
 }
 
-pub fn read_string_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn read_string_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -132,7 +131,7 @@ fn resolve_builtin_path(
     Ok(std::path::PathBuf::from(cwd).join(p))
 }
 
-pub fn do_load(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn do_load(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -161,7 +160,7 @@ pub fn do_load(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Ev
 // ── File I/O ──────────────────────────────────────────────────────
 
 /// (slurp path) → string — read entire file into a string (via IoHost).
-pub fn slurp(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn slurp(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -179,7 +178,7 @@ pub fn slurp(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eval
 }
 
 /// (spit path content) → nil — write a string to a file (via IoHost).
-pub fn spit(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn spit(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }

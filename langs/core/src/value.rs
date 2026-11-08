@@ -37,8 +37,12 @@ pub struct NativeMetadata {
 }
 
 /// Native (Rust-implemented) function.
-/// The closure receives the args and a reference to the eval engine,
-/// which is needed by higher-order native functions like map/filter/reduce.
+/// The closure receives the args as a borrowed slice of the caller's
+/// operand region and a reference to the eval engine, which is needed by
+/// higher-order native functions like map/filter/reduce. A native that
+/// must retain an argument beyond the call clones it explicitly — the
+/// cost lands on the native that needs ownership, never on every caller
+/// (ADR-038).
 ///
 /// The closure is opaque to the heap: any language value it captures is an
 /// explicit root (ADR-031) and lives as long as the native does.
@@ -46,7 +50,7 @@ pub struct NativeMetadata {
 pub struct NativeFn {
     id: usize,
     name: String,
-    func: Arc<dyn Fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError>>,
+    func: Arc<dyn Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>>,
     /// Registration-site metadata; absent means "unknown", never a
     /// zero-arity claim. Cloned/copied with the `NativeFn` itself.
     metadata: Option<&'static NativeMetadata>,
@@ -66,7 +70,7 @@ static NATIVE_ID_COUNTER: AtomicUsize = AtomicUsize::new(1);
 impl NativeFn {
     pub fn new(
         name: impl Into<String>,
-        f: impl Fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
+        f: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
     ) -> Self {
         let id = NATIVE_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
         NativeFn {
@@ -91,8 +95,8 @@ impl NativeFn {
         self.metadata
     }
 
-    pub fn call(&self, args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-        if let Some(result) = engine.intercept_native(self, &args) {
+    pub fn call(&self, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+        if let Some(result) = engine.intercept_native(self, args) {
             return result;
         }
         (self.func)(args, engine)

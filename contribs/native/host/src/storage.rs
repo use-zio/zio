@@ -18,14 +18,14 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 use zio_core::context::{EvalContext, EvalEngine};
 use zio_core::error::EvalError;
-use zio_core::im::{HashMap, Vector, vector};
+use zio_core::im::{HashMap, Vector};
 use zio_core::value::{NativeFn, Value};
 
 const DATABASE: &str = "host/database-handle";
 pub(super) fn bind(
     ctx: &EvalContext,
     name: &str,
-    function: impl Fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
+    function: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
 ) {
     ctx.env.set(
         name.into(),
@@ -301,7 +301,7 @@ fn transaction(
         depth
     };
     // Do not retain a mutex or a rusqlite borrow across a language callback.
-    let outcome = values::invoke(callback, Vector::new(), engine);
+    let outcome = values::invoke(callback, Vec::new(), engine);
     let mut database = state.lock();
     let result = match outcome {
         Ok(value) => {
@@ -362,10 +362,10 @@ fn transaction(
 }
 fn database_call(
     state: &Arc<Mutex<Database>>,
-    args: Vector<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
-    let operation = match args.front() {
+    let operation = match args.first() {
         Some(Value::Keyword(name)) => name.as_str(),
         _ => {
             return Err(EvalError::custom(
@@ -471,11 +471,11 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     ] {
         bind(ctx, name, move |args, engine| {
             values::arity(&args, arity)?;
-            let mut request = vector![Value::Keyword(operation.into())];
+            let mut request = vec![Value::Keyword(operation.into())];
             for value in args.iter().skip(1) {
-                request.push_back(value.clone());
+                request.push(value.clone());
             }
-            values::handle(&args[0], DATABASE, request, engine)
+            values::handle(&args[0], DATABASE, &request, engine)
         });
     }
     for name in [

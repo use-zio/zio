@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -10,7 +9,7 @@ use crate::error::EvalError;
 use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
 
-fn unary_pred<P>(args: &Vector<Value>, pred: P) -> Result<Value, EvalError>
+fn unary_pred<P>(args: &[Value], pred: P) -> Result<Value, EvalError>
 where
     P: Fn(&Value) -> bool,
 {
@@ -20,21 +19,21 @@ where
     Ok(Value::Boolean(pred(&args[0])))
 }
 
-pub fn is_nil(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_nil(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Nil))
 }
 
-pub fn is_boolean(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_boolean(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Boolean(_)))
 }
 
-pub fn is_number(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_number(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| {
         matches!(v, Value::Integer(_) | Value::BigInt(_) | Value::Float(_))
     })
 }
 
-pub fn is_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::String(_)))
 }
 
@@ -43,42 +42,42 @@ pub fn is_string(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value,
 /// Separate from `number?` because the two are not interchangeable: a
 /// constant pool that tagged `1.0` as an integer would round-trip it
 /// through `i64` and silently change the program's arithmetic.
-pub fn is_integer(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_integer(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Integer(_) | Value::BigInt(_)))
 }
 
 /// `(float? x)` — real numbers only, not exact integers.
-pub fn is_float(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_float(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Float(_)))
 }
 
 /// `(bigint? x)` — only the arbitrary-precision representation, unlike
 /// `integer?` which accepts both exact widths.
-pub fn is_bigint(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_bigint(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::BigInt(_)))
 }
 
-pub fn is_symbol(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_symbol(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Symbol(_)))
 }
 
-pub fn is_keyword(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_keyword(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Keyword(_)))
 }
 
-pub fn is_list(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::List(_)))
 }
 
-pub fn is_vector(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_vector(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Vector(_)))
 }
 
-pub fn is_map(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_map(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Map(_)))
 }
 
-pub fn is_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| {
         matches!(
             v,
@@ -87,13 +86,13 @@ pub fn is_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Eva
     })
 }
 
-pub fn is_char(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn is_char(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Char(_)))
 }
 
 // ── Character Operations ──────────────────────────────────────────
 
-pub fn char_to_integer(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_to_integer(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -103,7 +102,7 @@ pub fn char_to_integer(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<
     }
 }
 
-pub fn integer_to_char(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn integer_to_char(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -121,7 +120,7 @@ pub fn integer_to_char(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<
     }
 }
 
-pub fn char_eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -136,7 +135,7 @@ pub fn char_eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 // integer->char travel through.
 
 /// The two characters a comparison needs, refusing anything else.
-fn char_pair(args: Vector<Value>) -> Result<(char, char), EvalError> {
+fn char_pair(args: &[Value]) -> Result<(char, char), EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -147,32 +146,32 @@ fn char_pair(args: Vector<Value>) -> Result<(char, char), EvalError> {
 }
 
 /// (char<? a b) — true when a's scalar is below b's.
-pub fn char_lt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_lt(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (a, b) = char_pair(args)?;
     Ok(Value::Boolean(a < b))
 }
 
 /// (char<=? a b) — true when a's scalar is at or below b's.
-pub fn char_le(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_le(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (a, b) = char_pair(args)?;
     Ok(Value::Boolean(a <= b))
 }
 
 /// (char>? a b) — true when a's scalar is above b's.
-pub fn char_gt(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_gt(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (a, b) = char_pair(args)?;
     Ok(Value::Boolean(a > b))
 }
 
 /// (char>=? a b) — true when a's scalar is at or above b's.
-pub fn char_ge(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn char_ge(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let (a, b) = char_pair(args)?;
     Ok(Value::Boolean(a >= b))
 }
 
 // ── Type Reflection ────────────────────────────────────────────────
 
-pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -205,7 +204,7 @@ pub fn type_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, E
 // ── Type Conversion ────────────────────────────────────────────────
 
 /// (str ...) → string — concatenate args. Does not add quotes to strings.
-pub fn str_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn str_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let result: String = args
         .iter()
         .map(|v| match v {
@@ -217,7 +216,7 @@ pub fn str_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, Ev
 }
 
 /// (keyword x) → keyword — convert string or symbol to keyword.
-pub fn keyword_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn keyword_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -236,7 +235,7 @@ pub fn keyword_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
 }
 
 /// (symbol x) → symbol — convert string or keyword to symbol.
-pub fn symbol_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn symbol_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -259,7 +258,7 @@ pub fn symbol_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value,
 /// `(name :memory/id)` is `"memory/id"`: the keyword without its colon.
 /// Record lookups need this, because a stored map may key the same field
 /// as a string while the query names it as a keyword.
-pub fn name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -327,21 +326,21 @@ pub fn is_equal(a: &Value, b: &Value) -> bool {
     a == b
 }
 
-pub fn eq(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     Ok(Value::Boolean(is_eq(&args[0], &args[1])))
 }
 
-pub fn eqv(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn eqv(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     Ok(Value::Boolean(is_eqv(&args[0], &args[1])))
 }
 
-pub fn equal(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn equal(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() < 2 {
         return Err(EvalError::wrong_arg_count_min(2, args.len()));
     }

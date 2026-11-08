@@ -34,7 +34,6 @@ use std::time::Duration;
 use serde_json::Value as Json;
 use zio_core::context::{EvalContext, EvalEngine};
 use zio_core::error::EvalError;
-use zio_core::im::Vector;
 use zio_core::value::{NativeFn, Value};
 
 use crate::{HostPolicy, values};
@@ -90,7 +89,7 @@ fn non_negative_ms(value: i64) -> Result<u64, EvalError> {
 fn bind(
     ctx: &EvalContext,
     name: &'static str,
-    function: impl Fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
+    function: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
 ) {
     ctx.env.set(
         name.into(),
@@ -270,18 +269,17 @@ fn http_handle(server: Server) -> Value {
 fn call_handle(
     handle: &Value,
     op: &'static str,
-    args: Vector<Value>,
+    args: &[Value],
     engine: &dyn EvalEngine,
     kind: &str,
 ) -> Result<Value, EvalError> {
     match handle {
         Value::NativeFunction(function) if function.name() == kind => {
-            let mut next = Vector::new();
-            next.push_back(Value::String(op.into()));
+            let mut next = vec![Value::String(op.into())];
             for arg in args {
-                next.push_back(arg);
+                next.push(arg.clone());
             }
-            function.call(next, engine)
+            function.call(&next, engine)
         }
         _ => Err(invalid(format!("expected opaque {kind} resource"))),
     }
@@ -336,8 +334,8 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("process"));
             }
             values::arity(&args, 2)?;
-            let rest = Vector::from(vec![args[1].clone()]);
-            call_handle(&args[0], "read", rest, engine, PROCESS_HANDLE)
+            let rest = vec![args[1].clone()];
+            call_handle(&args[0], "read", &rest, engine, PROCESS_HANDLE)
         });
         let policy_3 = Arc::clone(&policy);
         bind(ctx, "host/process-readable", move |args, engine| {
@@ -345,7 +343,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("process"));
             }
             values::arity(&args, 1)?;
-            call_handle(&args[0], "readable", Vector::new(), engine, PROCESS_HANDLE)
+            call_handle(&args[0], "readable", &[], engine, PROCESS_HANDLE)
         });
         let policy_4 = Arc::clone(&policy);
         bind(ctx, "host/process-write", move |args, engine| {
@@ -353,8 +351,8 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("process"));
             }
             values::arity(&args, 2)?;
-            let rest = Vector::from(vec![args[1].clone()]);
-            call_handle(&args[0], "write", rest, engine, PROCESS_HANDLE)
+            let rest = vec![args[1].clone()];
+            call_handle(&args[0], "write", &rest, engine, PROCESS_HANDLE)
         });
         let policy_5 = Arc::clone(&policy);
         bind(ctx, "host/process-wait", move |args, engine| {
@@ -362,8 +360,8 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("process"));
             }
             values::arity(&args, 2)?;
-            let rest = Vector::from(vec![args[1].clone()]);
-            call_handle(&args[0], "wait", rest, engine, PROCESS_HANDLE)
+            let rest = vec![args[1].clone()];
+            call_handle(&args[0], "wait", &rest, engine, PROCESS_HANDLE)
         });
         let policy_6 = Arc::clone(&policy);
         bind(ctx, "host/process-kill", move |args, engine| {
@@ -371,7 +369,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("process"));
             }
             values::arity(&args, 1)?;
-            call_handle(&args[0], "kill", Vector::new(), engine, PROCESS_HANDLE)
+            call_handle(&args[0], "kill", &[], engine, PROCESS_HANDLE)
         });
     }
 
@@ -440,7 +438,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             call_handle(
                 &args[0],
                 "next",
-                Vector::from(vec![Value::Integer(timeout.as_millis() as i64)]),
+                &[Value::Integer(timeout.as_millis() as i64)],
                 engine,
                 HTTP_HANDLE,
             )
@@ -453,7 +451,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("network"));
             }
             values::arity(&args, 1)?;
-            call_handle(&args[0], "readable", Vector::new(), engine, HTTP_HANDLE)
+            call_handle(&args[0], "readable", &[], engine, HTTP_HANDLE)
         });
     }
     {
@@ -466,7 +464,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             call_handle(
                 &args[0],
                 "reply",
-                Vector::from(vec![args[1].clone(), args[2].clone()]),
+                &[args[1].clone(), args[2].clone()],
                 engine,
                 HTTP_HANDLE,
             )
@@ -479,7 +477,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 return Err(capability("network"));
             }
             values::arity(&args, 1)?;
-            call_handle(&args[0], "close", Vector::new(), engine, HTTP_HANDLE)
+            call_handle(&args[0], "close", &[], engine, HTTP_HANDLE)
         });
     }
 
