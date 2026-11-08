@@ -228,7 +228,11 @@ impl ModuleArtifact {
                                     .map_err(|error| EvalError::custom(format!("capture: {error}")))
                             })
                             .collect::<Result<_, _>>()?,
-                        code: f.code.iter().map(instruction_to_wire).collect(),
+                        code: f
+                            .code
+                            .iter()
+                            .map(|i| instruction_to_wire(i, &self.slots))
+                            .collect(),
                         debug: f.debug.iter().cloned().collect(),
                     })
                 })
@@ -261,6 +265,9 @@ impl ModuleArtifact {
             )));
         }
         let mut functions: Vector<FunctionRecord> = Vector::new();
+        // The wire carries global names, never slot indices; slots are
+        // re-allocated in deterministic decode order (ADR-039).
+        let mut slots: Vec<GlobalSlot> = Vec::new();
         for (i, f) in w.functions.iter().enumerate() {
             if f.code.len() > MAX_CODE_PER_FN {
                 return Err(EvalError::custom(format!(
@@ -270,7 +277,7 @@ impl ModuleArtifact {
             }
             let mut code: Vector<Instruction> = Vector::new();
             for instr in f.code.iter() {
-                code.push_back(wire_to_instruction(instr)?);
+                code.push_back(wire_to_instruction(instr, &mut slots)?);
             }
             let record = FunctionRecord {
                 name: f.name.clone(),
@@ -299,7 +306,7 @@ impl ModuleArtifact {
             )));
         }
         for record in functions.iter() {
-            validate_function(record, functions.len(), constants.len())?;
+            validate_function(record, functions.len(), constants.len(), slots.len())?;
         }
         Ok(ModuleArtifact {
             version: w.version,
@@ -312,11 +319,12 @@ impl ModuleArtifact {
                 .source
                 .as_ref()
                 .map(|text| Arc::new(SourceProvenance::new(text.clone()))),
+            slots,
         })
     }
 }
 
-pub(crate) fn instruction_to_wire(i: &Instruction) -> WireInstruction {
+pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> WireInstruction {
     match i {
         Instruction::Const(n) => WireInstruction::Const(*n),
         Instruction::Pop => WireInstruction::Pop,
@@ -330,7 +338,12 @@ pub(crate) fn instruction_to_wire(i: &Instruction) -> WireInstruction {
         Instruction::Declare(index, name, fallback) => {
             WireInstruction::Declare(*index, name.clone(), fallback.clone())
         }
-        Instruction::Global(s) => WireInstruction::Global(s.clone()),
+        Instruction::Global(index) => WireInstruction::Global(
+            slots
+                .get(*index as usize)
+                .map(|slot| slot.name.clone())
+                .unwrap_or_default(),
+        ),
         Instruction::SetGlobal(s) => WireInstruction::SetGlobal(s.clone()),
         Instruction::Define(s) => WireInstruction::Define(s.clone()),
         Instruction::Jump(n) => WireInstruction::Jump(*n),
@@ -371,7 +384,10 @@ pub(crate) fn instruction_to_wire(i: &Instruction) -> WireInstruction {
     }
 }
 
-pub(crate) fn wire_to_instruction(w: &WireInstruction) -> Result<Instruction, EvalError> {
+pub(crate) fn wire_to_instruction(
+    w: &WireInstruction,
+    slots: &mut Vec<GlobalSlot>,
+) -> Result<Instruction, EvalError> {
     Ok(match w {
         WireInstruction::Const(n) => Instruction::Const(*n),
         WireInstruction::Pop => Instruction::Pop,
@@ -385,7 +401,7 @@ pub(crate) fn wire_to_instruction(w: &WireInstruction) -> Result<Instruction, Ev
         WireInstruction::Declare(index, name, fallback) => {
             Instruction::Declare(*index, name.clone(), fallback.clone())
         }
-        WireInstruction::Global(s) => Instruction::Global(s.clone()),
+        WireInstruction::Global(s) => Instruction::Global(alloc_global_slot(slots, s)?),
         WireInstruction::SetGlobal(s) => Instruction::SetGlobal(s.clone()),
         WireInstruction::Define(s) => Instruction::Define(s.clone()),
         WireInstruction::Jump(n) => Instruction::Jump(*n),

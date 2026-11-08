@@ -1,10 +1,42 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
 use crate::value::Value;
 use im::Vector;
+
+/// Identity source for environments. Ids are never reused, so a slot cache
+/// (ADR-039) can key on one without pinning the env alive or risking a
+/// freed-and-reallocated collision.
+static ENV_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Direct-mapped breadth of an env's slot-value store (ADR-039): the number
+/// of distinct call sites one env can hold cached resolutions for before a
+/// capture replaces another's entry. A displaced site simply falls back to
+/// by-name lookup and re-captures — replacement is silent and correct, and
+/// costs the same as the pre-slot by-name path (the capture reuses the
+/// site's existing evidence storage, so a displaced site pays no
+/// allocation).
+const SLOT_VALUE_BUCKETS: usize = 128;
+
+/// One cached global call-site resolution (ADR-039). Values live in the
+/// capturing env — Gc-traced storage — and never inside the artifact: an
+/// `Arc<ModuleArtifact>` holding a cached closure of its own module would
+/// pin the module through the closure's artifact handle, an uncollectable
+/// cycle. Keyed by the site's never-reused identity; a same-bucket capture
+/// from another site replaces the entry.
+pub(crate) struct SlotValueEntry {
+    pub(crate) site: u64,
+    pub(crate) value: Value,
+}
+
+unsafe impl Trace for SlotValueEntry {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.value.trace(visit);
+    }
+}
 
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
@@ -20,6 +52,22 @@ pub struct Env {
     /// skipped, not overwritten — ADR-024 细则 定义遮蔽导入).
     required: RefCell<HashSet<String>>,
     outer: Option<Gc<Env>>,
+    /// Unique, never-reused identity (see `ENV_SEQ`). Read-only after
+    /// construction; single-threaded heaps make plain `u64` sound.
+    id: u64,
+    /// Binding-set generation (ADR-039): bumped by every mutation that can
+    /// change what a name resolves to from this env — `set` (def/re-def/
+    /// macro install), `set_imported` (require/:refer installs),
+    /// `delete_owned` (undefine) and a `set_global` hit on this env
+    /// (set! of a global). Call-site slot caches verify by comparing this
+    /// counter; a miss falls back to by-name lookup. Not a resolution
+    /// input itself, so `Trace` ignores it.
+    generation: Cell<u64>,
+    /// Cached resolutions of global call-site slots captured against this
+    /// env, direct-mapped by site id. Empty (no allocation) until a first
+    /// capture lands here — interpreter frames never capture, so per-call
+    /// envs pay nothing. Gc-traced: entries hold language values.
+    slot_values: RefCell<Vec<Option<SlotValueEntry>>>,
 }
 
 /// Bounded `Debug`: an environment cycle (a `fn` closes over the scope
@@ -77,6 +125,7 @@ unsafe impl Trace for Env {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.data.trace(visit);
         self.outer.trace(visit);
+        self.slot_values.trace(visit);
     }
 }
 
@@ -87,6 +136,9 @@ impl Env {
             imports: RefCell::new(HashMap::new()),
             required: RefCell::new(HashSet::new()),
             outer,
+            id: ENV_SEQ.fetch_add(1, Ordering::Relaxed),
+            generation: Cell::new(0),
+            slot_values: RefCell::new(Vec::new()),
         }
     }
     pub fn set(&self, key: String, value: Value) {
@@ -94,6 +146,48 @@ impl Env {
         // A definition replaces whatever the name was — an import re-bound
         // by `def` stops being an import (ADR-024 细则: 定义遮蔽导入).
         self.imports.borrow_mut().remove(&key);
+        self.bump();
+    }
+
+    /// The env's unique identity. Stable for the env's lifetime, never
+    /// reused by a later env — safe as a cache key without pinning.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The binding-set generation: changes whenever any mutation could
+    /// change name resolution through this env (ADR-039).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    fn bump(&self) {
+        self.generation.set(self.generation.get() + 1);
+    }
+
+    /// The cached resolution of global call-site `site` captured against
+    /// this env, when the entry is still this site's (a direct-mapped
+    /// capture from another site displaces it — the caller falls back to
+    /// by-name lookup and re-captures, ADR-039).
+    pub(crate) fn slot_value(&self, site: u64) -> Option<Value> {
+        let slots = self.slot_values.borrow();
+        match slots.get((site as usize) % SLOT_VALUE_BUCKETS)? {
+            Some(entry) if entry.site == site => Some(entry.value.clone()),
+            _ => None,
+        }
+    }
+
+    /// Store a slot resolution captured against this env. Validity is not
+    /// recorded here: the owning slot's evidence carries this env's
+    /// generation at capture, and any later mutation bumps it, so the
+    /// evidence check gates every read of the entry.
+    pub(crate) fn set_slot_value(&self, site: u64, value: Value) {
+        let mut slots = self.slot_values.borrow_mut();
+        let index = (site as usize) % SLOT_VALUE_BUCKETS;
+        if slots.len() <= index {
+            slots.resize_with(index + 1, || None);
+        }
+        slots[index] = Some(SlotValueEntry { site, value });
     }
 
     /// Install a binding produced by `require`: an export of `source`, or
@@ -114,6 +208,7 @@ impl Env {
         match existing_source {
             Some(from) if from == source => {
                 self.data.borrow_mut().insert(key, value);
+                self.bump();
                 Ok(true)
             }
             Some(from) => Err(EvalError::custom(format!(
@@ -131,6 +226,7 @@ impl Env {
             None => {
                 self.data.borrow_mut().insert(key.clone(), value);
                 self.imports.borrow_mut().insert(key, source.to_string());
+                self.bump();
                 Ok(true)
             }
         }
@@ -171,9 +267,12 @@ impl Env {
 
     /// Walk the scope chain and update the binding for `key` to `value`.
     /// Returns true if a binding was found and updated, false otherwise.
+    /// The owning env's generation is bumped: a cached slot value for any
+    /// name of that env is stale the moment this write lands (ADR-039).
     pub fn set_global(&self, key: &str, value: Value) -> bool {
         if self.data.borrow().contains_key(key) {
             self.data.borrow_mut().insert(key.to_string(), value);
+            self.bump();
             return true;
         }
         if let Some(outer) = &self.outer {
@@ -220,7 +319,14 @@ impl Env {
     /// capabilities.
     pub fn delete_owned(&self, key: &str) -> Option<Value> {
         self.imports.borrow_mut().remove(key);
-        self.data.borrow_mut().remove(key)
+        let removed = self.data.borrow_mut().remove(key);
+        // An actual undefine changes what the name resolves to (the
+        // binding vanishes from this scope); removing only an import
+        // mark does not affect lookup.
+        if removed.is_some() {
+            self.bump();
+        }
+        removed
     }
 
     /// Bind parameters to arguments in a new child environment.

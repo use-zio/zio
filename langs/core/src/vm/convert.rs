@@ -68,9 +68,10 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
             )));
         }
     };
+    let mut slots: Vec<GlobalSlot> = Vec::new();
     let fn_records: Vector<FunctionRecord> = functions
         .iter()
-        .map(value_to_record)
+        .map(|v| value_to_record(v, &mut slots))
         .collect::<Result<_, _>>()?;
     let consts: Vector<Constant> = constants
         .iter()
@@ -82,7 +83,7 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         )));
     }
     for record in fn_records.iter() {
-        validate_function(record, fn_records.len(), consts.len())?;
+        validate_function(record, fn_records.len(), consts.len(), slots.len())?;
     }
     // Optional: a module that predates the field, or one compiled
     // without an exported entry, still decodes. Callers that need the
@@ -111,10 +112,14 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         constants: consts,
         entry_name,
         source,
+        slots,
     })
 }
 
-pub(crate) fn value_to_record(v: &Value) -> Result<FunctionRecord, EvalError> {
+pub(crate) fn value_to_record(
+    v: &Value,
+    slots: &mut Vec<GlobalSlot>,
+) -> Result<FunctionRecord, EvalError> {
     let Value::Map(map) = v else {
         return Err(EvalError::custom("function record must be a map"));
     };
@@ -167,7 +172,7 @@ pub(crate) fn value_to_record(v: &Value) -> Result<FunctionRecord, EvalError> {
     };
     let code: Vector<Instruction> = code_v
         .iter()
-        .map(value_to_instruction)
+        .map(|x| value_to_instruction(x, slots))
         .collect::<Result<_, _>>()?;
     let debug_v = match get("debug")? {
         Value::Vector(v) => v,
@@ -252,6 +257,7 @@ pub(crate) fn validate_function(
     record: &FunctionRecord,
     function_count: usize,
     constant_count: usize,
+    slot_count: usize,
 ) -> Result<(), EvalError> {
     // Structured operands (clause tables, cleanup lists) and per-step
     // value counts are bounded far below usize::MAX so every `2 * n`,
@@ -300,6 +306,12 @@ pub(crate) fn validate_function(
             Instruction::Closure(index) => {
                 if *index >= function_count {
                     return Err(index_err("closure function", *index));
+                }
+            }
+            Instruction::Global(index) => {
+                let index = *index as usize;
+                if index >= slot_count {
+                    return Err(index_err("global slot", index));
                 }
             }
             Instruction::Call(n) | Instruction::TailCall(n) | Instruction::VectorN(n) => {
@@ -371,7 +383,10 @@ pub(crate) fn validate_function(
     Ok(())
 }
 
-pub(crate) fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> {
+pub(crate) fn value_to_instruction(
+    v: &Value,
+    slots: &mut Vec<GlobalSlot>,
+) -> Result<Instruction, EvalError> {
     let items = match v {
         Value::Vector(v) | Value::List(v) => v.clone(),
         _ => return Err(EvalError::custom("instruction must be vector/list")),
@@ -536,7 +551,10 @@ pub(crate) fn value_to_instruction(v: &Value) -> Result<Instruction, EvalError> 
             };
             Instruction::Declare(index, str_arg(2)?, value_to_binding_source(&arg(3)?)?)
         }
-        "global" => Instruction::Global(str_arg(1)?),
+        "global" => {
+            let name = str_arg(1)?;
+            Instruction::Global(alloc_global_slot(slots, &name)?)
+        }
         "set-global" => Instruction::SetGlobal(str_arg(1)?),
         "define" => Instruction::Define(str_arg(1)?),
         "jump" => Instruction::Jump(int_arg(1)?),
@@ -927,7 +945,12 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
     );
     map.insert(
         Value::Keyword("functions".into()),
-        Value::Vector(a.functions.iter().map(record_to_value).collect()),
+        Value::Vector(
+            a.functions
+                .iter()
+                .map(|r| record_to_value(r, &a.slots))
+                .collect(),
+        ),
     );
     map.insert(
         Value::Keyword("constants".into()),
@@ -948,7 +971,7 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
     Value::Map(map)
 }
 
-pub(crate) fn record_to_value(r: &FunctionRecord) -> Value {
+pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value {
     let mut map: ImHashMap<Value, Value> = ImHashMap::new();
     if let Some(name) = &r.name {
         map.insert(Value::Keyword("name".into()), Value::String(name.clone()));
@@ -974,7 +997,7 @@ pub(crate) fn record_to_value(r: &FunctionRecord) -> Value {
     );
     map.insert(
         Value::Keyword("code".into()),
-        Value::Vector(r.code.iter().map(instruction_to_value).collect()),
+        Value::Vector(r.code.iter().map(|i| instruction_to_value(i, slots)).collect()),
     );
     map.insert(
         Value::Keyword("debug".into()),
@@ -994,9 +1017,18 @@ pub(crate) fn record_to_value(r: &FunctionRecord) -> Value {
     Value::Map(map)
 }
 
-pub(crate) fn instruction_to_value(i: &Instruction) -> Value {
+pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Value {
     let v = |x: Value| Value::Vector(vector![x]);
     let vv = |a: Value, b: Value| Value::Vector(vector![a, b]);
+    // Slot operands render back to the wire-visible payload: the global
+    // slot table is internal structure, so a Global(slot) instruction
+    // round-trips as the compiler's original `[:global "name"]`.
+    let slot_name = |index: u32| -> String {
+        slots
+            .get(index as usize)
+            .map(|slot| slot.name.clone())
+            .unwrap_or_default()
+    };
     match i {
         Instruction::Const(n) => vv(Value::Keyword("const".into()), Value::Integer(*n as i64)),
         Instruction::Pop => v(Value::Keyword("pop".into())),
@@ -1019,7 +1051,10 @@ pub(crate) fn instruction_to_value(i: &Instruction) -> Value {
             Value::String(name.clone()),
             binding_source_to_value(fallback),
         ]),
-        Instruction::Global(s) => vv(Value::Keyword("global".into()), Value::String(s.clone())),
+        Instruction::Global(index) => vv(
+            Value::Keyword("global".into()),
+            Value::String(slot_name(*index)),
+        ),
         Instruction::SetGlobal(s) => vv(
             Value::Keyword("set-global".into()),
             Value::String(s.clone()),

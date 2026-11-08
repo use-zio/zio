@@ -1,6 +1,7 @@
 //! Artifact model: modules, functions, constants, opcodes; provenance.
 
 use std::cell::{OnceCell, RefCell};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
 
 use im::Vector;
@@ -40,6 +41,94 @@ pub struct ModuleArtifact {
     pub entry_name: Option<String>,
     /// Original source, absent for legacy artifacts; never inferred from a filename.
     pub(crate) source: Option<Arc<SourceProvenance>>,
+    /// Per-`Global`-site resolution slots (ADR-039): the call-site cache
+    /// that replaces per-access string-keyed lookup. Rebuilt at every
+    /// artifact decode (the wire carries the name, never the slot index),
+    /// so the slot table is internal structure — the wire format and
+    /// module version are unchanged.
+    pub(crate) slots: Vec<GlobalSlot>,
+}
+
+/// One `Global` call site (ADR-039). The slot owns the wire-visible name
+/// and the *evidence* of its last resolution — env identities and
+/// binding-set generations, plain integers only. The resolved value lives
+/// in the capturing env's traced slot-value store (see `Env::slot_value`),
+/// never here: this struct sits inside an `Arc<ModuleArtifact>`, and a Gc
+/// handle held there would pin its target as an outside reference — a
+/// cached closure of this very module would pin the module through the
+/// closure's own artifact Arc, an uncollectable cycle (the
+/// heap-lifecycle contract catches exactly that shape).
+pub struct GlobalSlot {
+    /// The name this site looks up — the wire-visible payload.
+    pub(crate) name: String,
+    /// Unique, never-reused site identity, keying the value entry in the
+    /// capturing env's direct-mapped store.
+    pub(crate) site: u64,
+    pub(crate) evidence: RefCell<Option<SlotEvidence>>,
+}
+
+/// What a slot's last resolution was captured under. `path` runs from the
+/// executing frame's lexical env down to and *including* the env that owns
+/// the binding; every listed env must still be the same instance (by
+/// never-reused id) with an unchanged generation, otherwise a def, undefine
+/// or import in any of them could have changed what the name resolves to.
+/// `root` is set when the value came from the engine's root env *beyond*
+/// the lexical chain (e.g. a user macro seen from the compiler env): the
+/// whole chain plus the root must verify.
+#[derive(Clone)]
+pub(crate) struct SlotEvidence {
+    pub(crate) path: Vec<(u64, u64)>,
+    pub(crate) root: Option<(u64, u64)>,
+}
+
+/// Identity source for global call-site slots; ids are never reused, so a
+/// capture env can key its value store on one without ambiguity.
+static SLOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+impl Clone for GlobalSlot {
+    fn clone(&self) -> Self {
+        GlobalSlot {
+            name: self.name.clone(),
+            site: self.site,
+            evidence: RefCell::new(self.evidence.borrow().clone()),
+        }
+    }
+}
+
+impl std::fmt::Debug for GlobalSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let captured = self.evidence.borrow().is_some();
+        f.debug_struct("GlobalSlot")
+            .field("name", &self.name)
+            .field("site", &self.site)
+            .field("captured", &captured)
+            .finish()
+    }
+}
+
+impl GlobalSlot {
+    pub(crate) fn new(name: String) -> Self {
+        GlobalSlot {
+            name,
+            site: SLOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            evidence: RefCell::new(None),
+        }
+    }
+}
+
+/// Allocate the slot for a decoded `[:global name]` site. Every site gets
+/// its own slot: per-site caches never thrash across closures whose lexical
+/// chains resolve the same name differently (ADR-039). Deterministic decode
+/// order keeps artifact rendering stable across the self-hosting fixed
+/// point.
+pub(crate) fn alloc_global_slot(slots: &mut Vec<GlobalSlot>, name: &str) -> Result<u32, EvalError> {
+    let index = slots.len();
+    u32::try_from(index)
+        .map(|_| {
+            slots.push(GlobalSlot::new(name.to_string()));
+            index as u32
+        })
+        .map_err(|_| EvalError::invalid_form("global slot count exceeds u32 ceiling"))
 }
 
 #[derive(Debug, Clone)]
@@ -319,7 +408,12 @@ pub enum Instruction {
     /// Reserve a fresh unbound activation, falling back to the outer binding
     /// until Store executes the definition. Captured assignment follows fallback.
     Declare(usize, String, Option<BindingSource>),
-    Global(String),
+    /// Read a global by call-site slot (ADR-039). The operand indexes the
+    /// module's slot table, which owns the name and the generation-checked
+    /// cached resolution; the wire form stays `[:global "name"]`. Slot
+    /// access that fails verification falls back silently to by-name
+    /// lookup — it never errors because of the cache.
+    Global(u32),
     SetGlobal(String),
     Define(String),
     Jump(usize),

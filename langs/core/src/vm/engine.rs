@@ -884,7 +884,12 @@ pub(crate) fn run_loop(
                         EvalError::invalid_form("declaration index out of range")
                     })? = LocalSlot::Inline(BindingCell::Unbound { name, fallback });
                 }
-                Instruction::Global(name) => stack.push(lookup_global(engine, &name, &env)?),
+                Instruction::Global(slot_index) => {
+                    let slot = module.slots.get(slot_index as usize).ok_or_else(|| {
+                        EvalError::custom("global slot index out of range")
+                    })?;
+                    stack.push(slot.resolve(&env, engine)?);
+                }
                 Instruction::SetGlobal(name) => {
                     let value = stack
                         .last()
@@ -2246,6 +2251,153 @@ pub(crate) fn lookup_global(
         return Ok(v);
     }
     Err(EvalError::symbol_not_found(name))
+}
+
+// ─── Global call-site slots (ADR-039) ───────────────────────────────────
+
+/// Where a slot's name resolved, with the env that must hold the cached
+/// value. The evidence path is built into a caller-provided scratch Vec so
+/// a re-capture (including a displaced site's) reuses the slot's existing
+/// storage and allocates nothing.
+enum SlotTarget {
+    /// Found inside the lexical chain at the `capture` env; the path runs
+    /// from the frame env down to and including it.
+    Chain { capture: Gc<Env>, value: Value },
+    /// Found in the engine root env *beyond* the lexical chain (e.g. user
+    /// macros seen from the compiler env); the path covers the whole chain.
+    Root {
+        root: (u64, u64),
+        root_env: Gc<Env>,
+        value: Value,
+    },
+    /// Qualified `ns/name` module resolution — never cached: the module
+    /// registry carries no generation counter, so such sites stay on the
+    /// by-name path.
+    Uncached(Value),
+}
+
+/// Resolve a slot's name exactly as `lookup_global` does — lexical chain
+/// first, engine root beyond it, qualified modules last — while recording
+/// which envs' generations pin the result into `path` (ADR-039). Every env
+/// between the frame and the capture point is listed: a later def in any of
+/// them could shadow or remove the binding, and only its generation bump
+/// reveals that.
+fn resolve_slot_target(
+    engine: &dyn EvalEngine,
+    name: &str,
+    env: &Gc<Env>,
+    path: &mut Vec<(u64, u64)>,
+) -> Result<SlotTarget, EvalError> {
+    path.clear();
+    let mut cursor = Some(env.clone());
+    while let Some(scope) = cursor {
+        path.push((scope.id(), scope.generation()));
+        if let Some(value) = scope.get(name) {
+            return Ok(SlotTarget::Chain {
+                capture: scope,
+                value,
+            });
+        }
+        cursor = scope.parent();
+    }
+    let root = engine.env();
+    if let Some(value) = root.get(name) {
+        return Ok(SlotTarget::Root {
+            root: (root.id(), root.generation()),
+            root_env: root.clone(),
+            value,
+        });
+    }
+    if let Some(value) = crate::special::module_forms::resolve_qualified(engine, name) {
+        return Ok(SlotTarget::Uncached(value));
+    }
+    Err(EvalError::symbol_not_found(name))
+}
+
+impl SlotEvidence {
+    /// Walk the executing frame's chain and confirm every recorded env is
+    /// still the same instance (ids are never reused) with an unchanged
+    /// binding-set generation. On success, returns the env that holds the
+    /// cached value: the capture point, or the engine root for beyond-chain
+    /// captures.
+    fn verify(&self, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<Gc<Env>> {
+        let mut cursor = Some(env.clone());
+        let mut holder: Option<Gc<Env>> = None;
+        for (id, generation) in &self.path {
+            let scope = cursor?;
+            if scope.id() != *id || scope.generation() != *generation {
+                return None;
+            }
+            cursor = scope.parent();
+            holder = Some(scope);
+        }
+        match &self.root {
+            Some((id, generation)) => {
+                let root = engine.env();
+                if root.id() == *id && root.generation() == *generation {
+                    Some(root.clone())
+                } else {
+                    None
+                }
+            }
+            None => holder,
+        }
+    }
+}
+
+impl GlobalSlot {
+    /// Read this site's global for a frame whose lexical env is `env`:
+    /// evidence-verified cache first, silent by-name fallback with
+    /// re-capture otherwise (ADR-039). The fallback never errors *because
+    /// of the cache* — a miss costs the ordinary lookup, and a missing
+    /// symbol raises the same error the uncached path always did.
+    pub(crate) fn resolve(
+        &self,
+        env: &Gc<Env>,
+        engine: &dyn EvalEngine,
+    ) -> Result<Value, EvalError> {
+        if let Some(evidence) = self.evidence.borrow().as_ref() {
+            if let Some(holder) = evidence.verify(env, engine) {
+                if let Some(value) = holder.slot_value(self.site) {
+                    return Ok(value);
+                }
+            }
+        }
+        // Silent fallback: resolve by name, then re-capture. The evidence's
+        // path Vec is taken out and reused as the walk's scratch, so a site
+        // re-capturing over and over (direct-mapped displacement, or a def
+        // churn heavy in generations) pays no allocation — the fallback
+        // path costs the same as the pre-slot by-name lookup.
+        let mut path = match self.evidence.borrow_mut().take() {
+            Some(evidence) => evidence.path,
+            None => Vec::new(),
+        };
+        match resolve_slot_target(engine, &self.name, env, &mut path)? {
+            SlotTarget::Chain { capture, value } => {
+                capture.set_slot_value(self.site, value.clone());
+                *self.evidence.borrow_mut() = Some(SlotEvidence {
+                    path,
+                    root: None,
+                });
+                Ok(value)
+            }
+            SlotTarget::Root {
+                root,
+                root_env,
+                value,
+            } => {
+                root_env.set_slot_value(self.site, value.clone());
+                *self.evidence.borrow_mut() = Some(SlotEvidence {
+                    path,
+                    root: Some(root),
+                });
+                Ok(value)
+            }
+            // Qualified module resolution carries no generation evidence;
+            // every access takes the by-name path (ADR-039 不做跨模块推测缓存).
+            SlotTarget::Uncached(value) => Ok(value),
+        }
+    }
 }
 
 pub(crate) fn set_global(
