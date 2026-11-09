@@ -3,7 +3,12 @@
 - 分支：`refactor/sicp-r2`（zio 子模块，基线 dev@7d109a0）
 - 切片合同：`plan/audit-remediation.md` "二轮 SICP 审核（2026-11-10）：R/D/P 系列" 章节（每片的验收门禁、不做事项以该章节为准）
 - 审核报告：`plan/history/2026-11-10-sicp-triple-audit.md`
-- **心跳（heartbeat）**：`2026-11-10T03:30:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
+- **心跳（heartbeat）**：`2026-11-10T06:40:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
+
+## 文档片实跑新发现（2026-11-10，R8c/D-4 探针）
+
+1. **编译面宏遮蔽特殊形式**（推翻三轮审核 I-8 的断言"37 名 defmacro 均被拦截"）：CLI 实跑 `(defmacro and [x] 999)` 后 `(and 1 2)` 按宏展开报其 arity 错误，且遮蔽作用于后编译的函数体。AST/元循环面仍是特殊形式优先（eval.rs:374 实现事实）。两面规则已如实写入 book/syntax-reference.md §3.1（两面表格），属文档化现状而非裁决改动；是否统一两面（宏是否应遮蔽保留名）待 ADR。
+2. **span 缺陷（待修）**：遮蔽宏的 arity 错误 span 指向源外位置（3 行文件报 line 855, col 37）——违反"span 四项可观察"合同口径，建议列入下轮缺陷清单。
 
 ## 切片清单（状态：pending / in-progress / done）
 
@@ -17,8 +22,9 @@
 | 6 | R3 测试迷你 reader 收敛 | pending | — | — |
 | 7 | R5 engine 观测/符号臂提取 | pending | — | — |
 | 8 | R7 打印/Display 去重 | pending | — | — |
-| 9 | P-1 观测门内移 + verify 引用化 | pending | — | — |
-| 10 | P-2 code/constants slice 化 | pending | — | — |
+| 9 | P-1 观测门内移 + verify 引用化 | in-progress | 未提交 | 定向合同绿（global_slot 10 + vm_condition 7 + heap_lifecycle 10）；Criterion p0→p1：recursion_unit **−7.5%**、主锚点 −1.6%，AST 轴 ±4% 噪声复测证伪（3/4 回落基线）；全量门跑中 |
+| 10 | P-2 code/constants slice 化 | done | a0c361c | image/toolchain/vm_loader 合同绿 + self-build exit 0；Criterion p1→p2 冷却复测：macro_unit −9.6%、recursion −3.0%、主锚点 −1.6%（首窗回归经冷却重测证伪为热漂移）；全量门 exit 0 |
+| 11 | P-3 实参直迁 bind_locals | in-progress | 未提交 | 实施期续体合同抓住 callee 未出栈的栈错位（form_matrix 3 红→修复→22 绿）；pause/toolchain/vm_condition/heap/meta_interpreter 全绿 + 单元 185 绿；p3 对照窗跑中 |
 | 11 | P-3 实参直迁 bind_locals | pending | — | — |
 | 12 | R6 run_loop 指令族拆分（独立批次，配冷窗） | pending | — | — |
 | 13 | R8 文档/合同补强（含 S-1 修复） | pending | — | — |
