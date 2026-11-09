@@ -187,3 +187,39 @@
 R2 → R4 → D-2 → D-6 →（以上文件互斥可混批）→ R3 → R5 → R7 → P-1 → P-2 → P-3 → R6（独立批次，配冷窗）→ R8 → D-5 → D-4 → D-1 → P-4（合同先行，独立）→ 测量补课 → 推送 + PR。
 
 每片验收通用门：`RUST_MIN_STACK=33554432 cargo test -p zio-core` 全绿；触及 assets/ 或编译器的片加 `cargo run -p zio-cli -- self-build --verify`；测量片 Criterion 同机连续对照。提交：中文 conventional 风格，每片一个 commit。
+
+### 2026-11-10 · 二轮重构 · 测量补课——逐项基准台账（补 AR-07 以来缺口）
+
+- 来源：Criterion 基线 `r6-split`（R6 落地后，release，同机；本表消除"27 项全改善"式汇总）。主锚点链更新：1365→799（AR-06）→701（AR-07）→589（AR-08）→571（AR-09）→**437ns/迭代**（r6-split，R1~R6+P-1..3 累计 −23.9% 于 AR-09 后水平）。
+- **bench.sh 冷窗口**（AR-06 以来首窗，2026-11-10，R6 批次内）：Zio sum_10M **2469ms**、fn_call_10M **3592ms**、map_1000×1000 **2011ms**、fib_30 **843ms**（AR-06 后基线 4833/6747/2450/1501ms——AR-07~09 + P-1..3 + R6 累计效果；Rust/Python/Node completed，SBCL skip 未装，exit 0）。
+
+| 基准 | 中位（r6-split） |
+| --- | --- |
+| `vm_execute_precompiled/sum_loop_unit` | 4.369 ms |
+| `vm_execute_precompiled/recursion_unit` | 326379 ns |
+| `vm_execute_precompiled/macro_unit` | 6164 ns |
+| `vm_compile/sum_loop_unit` | 2.416 ms |
+| `vm_compile/recursion_unit` | 4.339 ms |
+| `vm_compile/macro_unit` | 2.344 ms |
+| `production_run_source/sum_loop_unit` | 7.111 ms |
+| `production_run_source/recursion_unit` | 4.865 ms |
+| `production_run_source/macro_unit` | 2.457 ms |
+| `stage0_ast/add_10_ints` | 1922 ns |
+| `stage0_ast/closure_call` | 1057 ns |
+| `stage0_ast/cons_chain_5` | 4685 ns |
+| `stage0_ast/countdown_1k` | 995338 ns |
+| `stage0_ast/countdown_10k` | 9.941 ms |
+| `stage0_ast/defstruct_access` | 1070 ns |
+| `stage0_ast/defstruct_construction` | 1394 ns |
+| `stage0_ast/filter_over_15` | 6718 ns |
+| `stage0_ast/fn_call` | 1265 ns |
+| `stage0_ast/gf_dispatch_circle` | 1602 ns |
+| `stage0_ast/gf_dispatch_square` | 1617 ns |
+| `stage0_ast/gf_multi_dispatch` | 2153 ns |
+| `stage0_ast/loop_1k` | 938691 ns |
+| `stage0_ast/loop_10k` | 9.394 ms |
+| `stage0_ast/macro_expand` | 1788 ns |
+| `stage0_ast/map_over_15` | 5145 ns |
+| `stage0_ast/try_catch_no_error` | 735 ns |
+
+- 已知测量边界：本机跨会话漂移 ±5%（compile 轴首窗 +0.9%→复测 −5.1% 实证）；AST 轴 countdown/map/gf 系噪声带 ±4-6%；疑似回归以 90s 冷却后单锚点复测为准（本轮三次复测均证伪为噪声）。

@@ -744,6 +744,9 @@
     ((= op "require") (zi-e-require s args))
     ((or (= op "defclass") (= op "defgeneric") (= op "defmethod")
          (= op "call-next-method") (= op "defpackage")) (zi-e-zos s op args))
+    ((or (= op "call-cc") (= op "dynamic-wind"))
+      (zi-e-fail s :invalid-form
+        (str op " requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only")))
     (else (zi-e-condition-special s op args))))
 (defn zi-e-evaluate [s]
   (let [node (get s :node) kind (get node :kind)]
