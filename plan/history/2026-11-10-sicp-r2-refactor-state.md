@@ -3,7 +3,7 @@
 - 分支：`refactor/sicp-r2`（zio 子模块，基线 dev@7d109a0）
 - 切片合同：`plan/audit-remediation.md` "二轮 SICP 审核（2026-11-10）：R/D/P 系列" 章节（每片的验收门禁、不做事项以该章节为准）
 - 审核报告：`plan/history/2026-11-10-sicp-triple-audit.md`
-- **心跳（heartbeat）**：`2026-11-10T06:40:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
+- **心跳（heartbeat）**：`2026-11-10T08:05:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
 
 ## 文档片实跑新发现（2026-11-10，R8c/D-4 探针）
 
@@ -26,11 +26,11 @@
 | 10 | P-2 code/constants slice 化 | done | a0c361c | image/toolchain/vm_loader 合同绿 + self-build exit 0；Criterion p1→p2 冷却复测：macro_unit −9.6%、recursion −3.0%、主锚点 −1.6%（首窗回归经冷却重测证伪为热漂移）；全量门 exit 0 |
 | 11 | P-3 实参直迁 bind_locals | in-progress | 未提交 | 实施期续体合同抓住 callee 未出栈的栈错位（form_matrix 3 红→修复→22 绿）；pause/toolchain/vm_condition/heap/meta_interpreter 全绿 + 单元 185 绿；p3 对照窗跑中 |
 | 11 | P-3 实参直迁 bind_locals | pending | — | — |
-| 12 | R6 run_loop 指令族拆分（独立批次，配冷窗） | pending | — | — |
+| 12 | R6 run_loop 指令族拆分（独立批次，配冷窗） | done | 本批 commit | RunState + 5 族 exec 函数（43/43 臂机械审计逐字等价）；全量 560 绿；Criterion r6 vs p3：VM 轴 sum_loop −23.9%/recursion −13.9%（两窗一致）、compile −2.7~−5.1%、AST ±2.6% 噪声带内；bench.sh 冷窗 exit 0（AR-06 以来首窗） |
 | 13 | R8 文档/合同补强（含 S-1 修复） | pending | — | — |
 | 14 | D-5 相等与身份小节 | pending | — | — |
 | 15 | D-4 局部 defmacro 边界文档 | pending | — | — |
-| 16 | D-1 sicp-guide 修后重跑与改写（含 O-4） | pending | — | — |
+| 16 | D-1 sicp-guide 修后重跑与改写（含 O-4） | done（O-4 记录异常待查） | 36190d1 | call-cc 全位置 3 形态 + ADR-041 原语 5 名实跑；新增两条实证边界（跨 form 续体失效、call-cc amb 恢复点异常）写入 §2.4 |
 | 17 | P-4 fuel 块计费（合同先行） | pending | — | — |
 | 18 | 测量补课（bench.sh 冷窗 + 逐项台账） | pending | — | — |
 | 19 | 推送分支 + gh PR（base: dev） | pending | — | — |
