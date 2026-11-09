@@ -80,3 +80,5 @@ harness／MCP 已有会话、输出捕获、fuel、deadline、深度与检查点
 ## 9. 下一步选择
 
 阶段 B（WP-01～04）与阶段 C 的 WP-05 堆、WP-06 全部本地切片（call-cc、dynamic-wind、会话暂停/恢复）、精确大整数（ADR-028 细则）与 WP-07 全部切片（名称与导入、一等 Package、当前包上下文与宏阶段——见第 5 节）已交付（各节见上）。WP-07 至此完整交付。后续按[路线图](roadmap.md)的真实前置推进：FFI（WP-09）、平台（WP-11）、依赖包管理（WP-08，装载对接 WP-07 的名称规则）可并行。每次新证据追加到[矩阵](feature-matrix.md)，不更改历史数字以伪装重跑。
+
+**包分层分离（2026-11-09，ADR-042）**：`libs/` 收敛为领域中立内置包 std/numa/rill（加 interop 边界包装）；loom 整体（libs/loom 七包 + apps/loom 应用 + contribs/native/loom 传输适配器）分离为独立仓库 use-zio/loom（groiz 同模式：子模块 + path 依赖 zio）；learn 按产品决定移除。CLI `--app-share` 改可重复（config `:app-shares` 向量 + `:app-share` 首根兼容），应用经多根授予解析跨仓包。验收：全 workspace --all-features 626/0（干净 worktree）、self-build --verify 字节相等、loom 仓库合同绿、groiz 适配后 185/0。判定依据与依赖方向实证见[审核报告](history/2026-11-09-package-layering-review.md)。
