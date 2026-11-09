@@ -1404,25 +1404,9 @@ pub(crate) fn run_loop<'a>(
                     drop(frames);
                     // Cleanups run on the normal-body exit too, all of
                     // them; a failing cleanup never skips the rest.
-                    let mut first_failure: Option<EvalError> = None;
-                    for idx in cleanup_fns {
-                        let closure = make_function_value(&module, idx, &mut locals, &env);
-                        match closure {
-                            Ok(closure) => {
-                                if let Err(e) = call_value(closure, Vec::new(), engine)
-                                    && first_failure.is_none()
-                                {
-                                    first_failure = Some(e);
-                                }
-                            }
-                            Err(e) => {
-                                if first_failure.is_none() {
-                                    first_failure = Some(e);
-                                }
-                            }
-                        }
-                    }
-                    if let Some(e) = first_failure {
+                    if let Some(e) =
+                        run_cleanup_fns(&module, cleanup_fns, &mut locals, &env, engine)
+                    {
                         return Err(e);
                     }
                 }
@@ -1815,52 +1799,19 @@ pub(crate) fn run_loop<'a>(
                             match step {
                                 DynStep::Continue => {}
                                 DynStep::RunCleanup(cleanup_fns) => {
-                                    let mut first_failure: Option<EvalError> = None;
-                                    for idx in cleanup_fns {
-                                        let closure =
-                                            make_function_value(&module, idx, &mut locals, &env);
-                                        match closure {
-                                            Ok(closure) => {
-                                                if let Err(e) =
-                                                    call_value(closure, Vec::new(), engine)
-                                                    && first_failure.is_none()
-                                                {
-                                                    first_failure = Some(e);
-                                                }
-                                            }
-                                            Err(e) => {
-                                                if first_failure.is_none() {
-                                                    first_failure = Some(e);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    error = match (error, first_failure) {
-                                        (cause, None) => cause,
-                                        (cause, Some(cleanup)) => {
-                                            let span = cause.span_context().clone();
-                                            EvalError::WithCleanupError {
-                                                cause: Box::new(cause),
-                                                cleanup: Box::new(cleanup),
-                                                span,
-                                            }
-                                        }
-                                    };
+                                    let first_failure = run_cleanup_fns(
+                                        &module,
+                                        cleanup_fns,
+                                        &mut locals,
+                                        &env,
+                                        engine,
+                                    );
+                                    error = combine_cleanup_failure(error, first_failure);
                                 }
                                 DynStep::RunThunk(after) => {
                                     let cleanup_failure =
                                         call_value(after, Vec::new(), engine).err();
-                                    error = match (error, cleanup_failure) {
-                                        (cause, None) => cause,
-                                        (cause, Some(cleanup)) => {
-                                            let span = cause.span_context().clone();
-                                            EvalError::WithCleanupError {
-                                                cause: Box::new(cause),
-                                                cleanup: Box::new(cleanup),
-                                                span,
-                                            }
-                                        }
-                                    };
+                                    error = combine_cleanup_failure(error, cleanup_failure);
                                 }
                                 DynStep::Transfer {
                                     target,
@@ -2113,6 +2064,50 @@ pub(crate) fn make_function_value(
             captures,
         })),
     })))
+}
+
+/// Run an unwind-protect cleanup body list to completion (R2). Cleanups
+/// run on the normal-body exit AND the error-unwind path, all of them: a
+/// failing cleanup never skips the rest, and only the FIRST failure is
+/// reported (later failures are dropped — the same rule both paths have
+/// always applied). Each index is materialized into a zero-arg closure
+/// over the current frame's locals/env, exactly as the two former inline
+/// copies did.
+fn run_cleanup_fns(
+    module: &Arc<ModuleArtifact>,
+    cleanup_fns: Vec<usize>,
+    locals: &mut Vec<LocalSlot>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Option<EvalError> {
+    let mut first_failure: Option<EvalError> = None;
+    for idx in cleanup_fns {
+        let result = make_function_value(module, idx, locals, env)
+            .and_then(|closure| call_value(closure, Vec::new(), engine));
+        if let Err(e) = result
+            && first_failure.is_none()
+        {
+            first_failure = Some(e);
+        }
+    }
+    first_failure
+}
+
+/// Merge a cleanup failure under its cause (R2): the cause stays the
+/// primary error, the cleanup failure rides along in `WithCleanupError`
+/// so handlers can still observe both.
+fn combine_cleanup_failure(cause: EvalError, cleanup: Option<EvalError>) -> EvalError {
+    match cleanup {
+        None => cause,
+        Some(cleanup) => {
+            let span = cause.span_context().clone();
+            EvalError::WithCleanupError {
+                cause: Box::new(cause),
+                cleanup: Box::new(cleanup),
+                span,
+            }
+        }
+    }
 }
 
 /// Resolve the source span of an instruction, mirroring
