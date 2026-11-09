@@ -35,8 +35,8 @@ pub struct ModuleArtifact {
     pub version: u32,
     pub name: String,
     pub entry: usize,
-    pub functions: Vector<FunctionRecord>,
-    pub constants: Vector<Constant>,
+    pub functions: Box<[FunctionRecord]>,
+    pub constants: Box<[Constant]>,
     /// The module's exported entry, recorded by name.
     pub entry_name: Option<String>,
     /// Original source, absent for legacy artifacts; never inferred from a filename.
@@ -144,7 +144,7 @@ pub struct FunctionRecord {
     /// Capture descriptors, in enclosing-scope order: `[:local n]` or
     /// `[:capture n]`. Runtime closures resolve these to shared binding cells.
     pub captures: Vector<Value>,
-    pub code: Vector<Instruction>,
+    pub code: Box<[Instruction]>,
     pub debug: Vector<Option<(usize, usize)>>,
 }
 

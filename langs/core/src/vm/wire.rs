@@ -264,7 +264,7 @@ impl ModuleArtifact {
                 w.constants.len()
             )));
         }
-        let mut functions: Vector<FunctionRecord> = Vector::new();
+        let mut functions: Vec<FunctionRecord> = Vec::new();
         // The wire carries global names, never slot indices; slots are
         // re-allocated in deterministic decode order (ADR-039).
         let mut slots: Vec<GlobalSlot> = Vec::new();
@@ -275,9 +275,11 @@ impl ModuleArtifact {
                     f.code.len()
                 )));
             }
-            let mut code: Vector<Instruction> = Vector::new();
+            // P-2 (PF-5): decode straight into the contiguous slice the
+            // artifact stores — same deterministic order, no RRB tree.
+            let mut code: Vec<Instruction> = Vec::new();
             for instr in f.code.iter() {
-                code.push_back(wire_to_instruction(instr, &mut slots)?);
+                code.push(wire_to_instruction(instr, &mut slots)?);
             }
             let record = FunctionRecord {
                 name: f.name.clone(),
@@ -289,15 +291,15 @@ impl ModuleArtifact {
                     .iter()
                     .map(capture_from_wire)
                     .collect::<Result<_, _>>()?,
-                code,
+                code: code.into_boxed_slice(),
                 debug: f.debug.iter().cloned().collect(),
             };
             validate_declarations(&record)?;
-            functions.push_back(record);
+            functions.push(record);
         }
-        let mut constants: Vector<Constant> = Vector::new();
+        let mut constants: Vec<Constant> = Vec::new();
         for c in w.constants.iter() {
-            constants.push_back(wire_to_constant(c)?);
+            constants.push(wire_to_constant(c)?);
         }
         if w.entry >= functions.len() {
             return Err(EvalError::invalid_form(format!(
@@ -312,8 +314,8 @@ impl ModuleArtifact {
             version: w.version,
             name: w.name.clone(),
             entry: w.entry,
-            functions,
-            constants,
+            functions: functions.into_boxed_slice(),
+            constants: constants.into_boxed_slice(),
             entry_name: w.entry_name.clone(),
             source: w
                 .source
