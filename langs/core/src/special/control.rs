@@ -153,6 +153,7 @@ mod tests {
     use crate::env::Env;
     use crate::eval;
     use crate::sexp::Sexp;
+    use crate::testing::{test_read_tokens, test_tokenize};
 
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
@@ -161,163 +162,12 @@ mod tests {
     }
 
     fn parse(s: &str) -> Sexp {
-        // Minimal inline parser for tests — duplicates test_parse_atom from eval tests
-        fn test_tokenize(input: &str) -> Vec<String> {
-            let mut tokens = Vec::new();
-            let mut chars = input.chars().peekable();
-            while let Some(&c) = chars.peek() {
-                match c {
-                    '(' | ')' | '[' | ']' | '{' | '}' | '\'' => {
-                        tokens.push(c.to_string());
-                        chars.next();
-                    }
-                    '"' => {
-                        let mut s = String::new();
-                        s.push(chars.next().unwrap());
-                        while let Some(&c) = chars.peek() {
-                            match c {
-                                '\\' => {
-                                    s.push(chars.next().unwrap());
-                                    if let Some(nc) = chars.next() {
-                                        s.push(nc);
-                                    }
-                                }
-                                '"' => {
-                                    s.push(chars.next().unwrap());
-                                    break;
-                                }
-                                _ => {
-                                    s.push(chars.next().unwrap());
-                                }
-                            }
-                        }
-                        tokens.push(s);
-                    }
-                    _ if c.is_whitespace() => {
-                        chars.next();
-                    }
-                    ';' => {
-                        while let Some(c) = chars.next() {
-                            if c == '\n' {
-                                break;
-                            }
-                        }
-                    }
-                    _ => {
-                        let mut atom = String::new();
-                        while let Some(&c) = chars.peek() {
-                            if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
-                                break;
-                            }
-                            atom.push(chars.next().unwrap());
-                        }
-                        if !atom.is_empty() {
-                            tokens.push(atom);
-                        }
-                    }
-                }
-            }
-            tokens
-        }
-        fn test_parse_atom(token: &str) -> Sexp {
-            if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-                let s = &token[1..token.len() - 1];
-                let mut unescaped = String::new();
-                let mut chars = s.chars();
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        if let Some(nc) = chars.next() {
-                            match nc {
-                                'n' => unescaped.push('\n'),
-                                'r' => unescaped.push('\r'),
-                                't' => unescaped.push('\t'),
-                                '\\' => unescaped.push('\\'),
-                                '"' => unescaped.push('"'),
-                                _ => unescaped.push(nc),
-                            }
-                        }
-                    } else {
-                        unescaped.push(c);
-                    }
-                }
-                Sexp::String(unescaped, None)
-            } else if token.starts_with(':') {
-                Sexp::Keyword(token.strip_prefix(':').unwrap_or(token).to_string(), None)
-            } else {
-                match token {
-                    "nil" => Sexp::Nil,
-                    "true" => Sexp::Boolean(true),
-                    "false" => Sexp::Boolean(false),
-                    _ => {
-                        if let Ok(i) = token.parse::<i64>() {
-                            Sexp::Integer(i, None)
-                        } else if let Ok(f) = token.parse::<f64>() {
-                            Sexp::Float(f, None)
-                        } else {
-                            Sexp::Symbol(token.to_string(), None)
-                        }
-                    }
-                }
-            }
-        }
-        fn read_sexp(
-            tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
-        ) -> Result<Sexp, ()> {
-            let mut stack: Vec<(String, im::Vector<Sexp>)> = Vec::new();
-            while let Some(token) = tokens.next() {
-                match token.as_str() {
-                    "'" => {
-                        let inner = read_sexp(tokens)?;
-                        let quoted = Sexp::List(
-                            im::vector![Sexp::Symbol("quote".into(), None), inner],
-                            None,
-                        );
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(quoted);
-                        } else {
-                            return Ok(quoted);
-                        }
-                    }
-                    "(" | "[" | "{" => {
-                        stack.push((token, im::Vector::new()));
-                    }
-                    ")" => {
-                        let (_, items) = stack.pop().ok_or(())?;
-                        let val = Sexp::List(items, None);
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
-                        } else {
-                            return Ok(val);
-                        }
-                    }
-                    "]" => {
-                        let (_, items) = stack.pop().ok_or(())?;
-                        let val = Sexp::Vector(items, None);
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
-                        } else {
-                            return Ok(val);
-                        }
-                    }
-                    "}" => {
-                        let _ = stack.pop().ok_or(())?;
-                        return Err(());
-                    }
-                    _ => {
-                        let val = test_parse_atom(&token);
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
-                        } else {
-                            return Ok(val);
-                        }
-                    }
-                }
-            }
-            Err(())
-        }
+        // Shared minimal test reader (crate::testing) — this file carried a
+        // verbatim copy of the eval tests' parser (plan R3 / audit I-4).
         let tokens = test_tokenize(s);
         let mut tokens = tokens.into_iter().peekable();
-        read_sexp(&mut tokens).unwrap()
+        let (sexp, _) = test_read_tokens(&mut tokens).unwrap();
+        sexp
     }
 
     #[test]
