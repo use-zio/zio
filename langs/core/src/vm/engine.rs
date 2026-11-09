@@ -671,9 +671,9 @@ pub(crate) fn run_loop<'a>(
     // one thread must not see each other's frames. The chain is tagged
     // with the executor's identity at creation; a loop whose executor
     // differs runs on a fresh chain and restores the previous one on exit.
-    let engine_identity = engine as *const dyn EvalEngine as *const u8 as usize;
+    let engine_tag = engine_identity(engine);
     let (dyn_frames, dyn_chain) = VM_DYN_FRAMES.with(|slot| {
-        let identity = engine_identity;
+        let identity = engine_tag;
         let existing = { slot.borrow().clone() };
         match existing {
             Some((tag, shared)) if tag == identity => (shared, DynChainClaim::Shared),
@@ -1027,57 +1027,25 @@ pub(crate) fn run_loop<'a>(
                                 )?;
                             // The bytecode path was invisible to the
                             // evidence port ("invoke_function emits
-                            // nothing"); both ports report here now. The
-                            // teaching port names the CALLER's module —
-                            // the redaction boundary an allowlist
-                            // matches on — and renders the arguments
-                            // under its caps, only once opted in.
-                            {
-                                let observation = engine.observation();
-                                let callee_name = target
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| "#<function>".into());
-                                if observation.is_active() {
-                                    let kind = if tail {
-                                        crate::observer::EventKind::TailCall
-                                    } else {
-                                        crate::observer::EventKind::Call
-                                    };
-                                    observation.report(kind, || callee_name.clone(), None);
-                                }
-                                if observation.teaching_active() {
-                                    let mut truncated = false;
-                                    let rendered: Vec<String> = args
-                                        .iter()
-                                        .take(crate::observer::TEACH_MAX_ARGS)
-                                        .map(|arg| {
-                                            crate::observer::teach_render(arg, 0, &mut truncated)
-                                        })
-                                        .collect();
-                                    let truncated = truncated
-                                        || args.len() > crate::observer::TEACH_MAX_ARGS;
-                                    let (line, col) = record
-                                        .debug
-                                        .get(fault_pc)
-                                        .copied()
-                                        .flatten()
-                                        .unwrap_or((0, 0));
-                                    observation.report_teaching_call(
-                                        &mut crate::observer::TeachingCall {
-                                            sequence: 0,
-                                            name: callee_name,
-                                            module: module.name.clone(),
-                                            line,
-                                            col,
-                                            depth: calls.len(),
-                                            tail,
-                                            args: rendered,
-                                            truncated,
-                                        },
-                                    );
-                                }
-                            }
+                            // nothing"); both ports report here now.
+                            let callee_name = target
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| "#<function>".into());
+                            report_compiled_call(
+                                engine,
+                                &callee_name,
+                                tail,
+                                &args,
+                                &module.name,
+                                record
+                                    .debug
+                                    .get(fault_pc)
+                                    .copied()
+                                    .flatten()
+                                    .unwrap_or((0, 0)),
+                                calls.len(),
+                            );
                             let next_module = closure.module.clone();
                             let next_source = next_module
                                 .source
@@ -1208,29 +1176,13 @@ pub(crate) fn run_loop<'a>(
                     }
                     drop(frames);
                     let value = stack.pop().unwrap_or(Value::Nil);
-                    {
-                        let observation = engine.observation();
-                        if observation.is_active() {
-                            let kind = value.value_type().to_string();
-                            observation.report(crate::observer::EventKind::Return, || kind, None);
-                        }
-                        if observation.teaching_active() {
-                            let (line, col) =
-                                record.debug.get(fault_pc).copied().flatten().unwrap_or((0, 0));
-                            let module_name = module.name.clone();
-                            let value_kind = value.value_type().to_string();
-                            observation.report_teaching_return(
-                                &mut crate::observer::TeachingReturn {
-                                    sequence: 0,
-                                    module: module_name,
-                                    line,
-                                    col,
-                                    depth: calls.len(),
-                                    value_kind,
-                                },
-                            );
-                        }
-                    }
+                    report_return(
+                        engine,
+                        &value,
+                        &module.name,
+                        record.debug.get(fault_pc).copied().flatten().unwrap_or((0, 0)),
+                        calls.len(),
+                    );
                     return Ok(Outcome::Return(value));
                 }
                 Instruction::VectorN(n) => {
@@ -1316,12 +1268,7 @@ pub(crate) fn run_loop<'a>(
                     let values = stack.drain(start..).collect::<Vec<_>>();
                     let mut clauses = Vec::with_capacity(*n);
                     for pair in values.chunks(2) {
-                        let name = match &pair[0] {
-                            Value::Symbol(s) => s.clone(),
-                            other => {
-                                return Err(EvalError::type_error("symbol", other.value_type()));
-                            }
-                        };
+                        let name = symbol_operand(&pair[0])?;
                         clauses.push((name, pair[1].clone(), true));
                     }
                     dyn_frames.frames.borrow_mut().push(DynFrame::WithHandlers {
@@ -1464,12 +1411,7 @@ pub(crate) fn run_loop<'a>(
                         .next()
                         .ok_or_else(|| EvalError::custom("signal missing name"))?;
                     let payload: Vector<Value> = values.collect();
-                    let name = match &name_value {
-                        Value::Symbol(s) => s.clone(),
-                        other => {
-                            return Err(EvalError::type_error("symbol", other.value_type()));
-                        }
-                    };
+                    let name = symbol_operand(&name_value)?;
                     let span = span_at(&module, fn_index, pc - 1, source_id);
                     let condition = Value::Condition(Gc::new(Condition::new(name, payload, span)));
                     return Err(EvalError::condition(condition));
@@ -1484,12 +1426,7 @@ pub(crate) fn run_loop<'a>(
                         .next()
                         .ok_or_else(|| EvalError::custom("invoke-restart missing name"))?;
                     let args: Vector<Value> = values.collect();
-                    let name = match &name_value {
-                        Value::Symbol(s) => s.clone(),
-                        other => {
-                            return Err(EvalError::type_error("symbol", other.value_type()));
-                        }
-                    };
+                    let name = symbol_operand(&name_value)?;
                     let found = dyn_frames.frames.borrow().iter().any(|frame| {
                         matches!(
                             frame,
@@ -1504,12 +1441,7 @@ pub(crate) fn run_loop<'a>(
                 }
                 Instruction::FindRestart => {
                     let name_value = pop_stack(&mut stack)?;
-                    let name = match &name_value {
-                        Value::Symbol(s) => s.clone(),
-                        other => {
-                            return Err(EvalError::type_error("symbol", other.value_type()));
-                        }
-                    };
+                    let name = symbol_operand(&name_value)?;
                     let found = dyn_frames.frames.borrow().iter().any(|frame| {
                         matches!(
                             frame,
@@ -1528,9 +1460,7 @@ pub(crate) fn run_loop<'a>(
                                 let active = state.upgrade().filter(|state| {
                                     VM_DYN_FRAMES.with(|slot| {
                                         slot.borrow().as_ref().is_some_and(|(identity, current)| {
-                                            *identity
-                                                == engine as *const dyn EvalEngine as *const u8
-                                                    as usize
+                                            *identity == engine_identity(engine)
                                                 && Rc::ptr_eq(current, state)
                                         })
                                     })
@@ -2107,6 +2037,100 @@ fn combine_cleanup_failure(cause: EvalError, cleanup: Option<EvalError>) -> Eval
                 span,
             }
         }
+    }
+}
+
+/// Extract a symbol operand from a stack value (R5). The condition
+/// system's four arms (WithHandlers clauses, Signal, InvokeRestart,
+/// FindRestart) share one typed rejection when the operand isn't a
+/// symbol.
+fn symbol_operand(value: &Value) -> Result<String, EvalError> {
+    match value {
+        Value::Symbol(s) => Ok(s.clone()),
+        other => Err(EvalError::type_error("symbol", other.value_type())),
+    }
+}
+
+/// Identity of an engine executor (R5): a `dyn EvalEngine` view's data
+/// pointer is stable for one executor's lifetime and equal across views
+/// of the same object — the property the dynamic-chain owner tag and the
+/// restart closure's ownership check both rely on. The executor must not
+/// move during a run.
+fn engine_identity(engine: &dyn EvalEngine) -> usize {
+    engine as *const dyn EvalEngine as *const u8 as usize
+}
+
+/// Observation reports for a compiled call (R5). Both ports report here:
+/// the event port names the callee, the teaching port names the CALLER's
+/// module — the redaction boundary an allowlist matches on — and renders
+/// the arguments under its caps, only once opted in.
+fn report_compiled_call(
+    engine: &dyn EvalEngine,
+    callee_name: &str,
+    tail: bool,
+    args: &[Value],
+    module_name: &str,
+    location: (usize, usize),
+    depth: usize,
+) {
+    let observation = engine.observation();
+    if observation.is_active() {
+        let kind = if tail {
+            crate::observer::EventKind::TailCall
+        } else {
+            crate::observer::EventKind::Call
+        };
+        observation.report(kind, || callee_name.to_string(), None);
+    }
+    if observation.teaching_active() {
+        let mut truncated = false;
+        let rendered: Vec<String> = args
+            .iter()
+            .take(crate::observer::TEACH_MAX_ARGS)
+            .map(|arg| crate::observer::teach_render(arg, 0, &mut truncated))
+            .collect();
+        let truncated = truncated || args.len() > crate::observer::TEACH_MAX_ARGS;
+        let (line, col) = location;
+        observation.report_teaching_call(&mut crate::observer::TeachingCall {
+            sequence: 0,
+            name: callee_name.to_string(),
+            module: module_name.to_string(),
+            line,
+            col,
+            depth,
+            tail,
+            args: rendered,
+            truncated,
+        });
+    }
+}
+
+/// Observation reports for a Return from a compiled frame (R5): the
+/// event port carries the value kind, the teaching port the caller-side
+/// location, mirroring `report_compiled_call`.
+fn report_return(
+    engine: &dyn EvalEngine,
+    value: &Value,
+    module_name: &str,
+    location: (usize, usize),
+    depth: usize,
+) {
+    let observation = engine.observation();
+    if observation.is_active() {
+        let kind = value.value_type().to_string();
+        observation.report(crate::observer::EventKind::Return, || kind, None);
+    }
+    if observation.teaching_active() {
+        let (line, col) = location;
+        let value_kind = value.value_type().to_string();
+        observation.report_teaching_return(&mut crate::observer::TeachingReturn {
+            sequence: 0,
+            module: module_name.to_string(),
+            line,
+            col,
+            depth,
+            value_kind,
+        });
     }
 }
 
