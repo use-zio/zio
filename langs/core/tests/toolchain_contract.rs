@@ -157,6 +157,25 @@ fn loop_recur_and_tail_calls() {
 }
 
 #[test]
+fn loop_body_is_a_single_expression_on_the_compiled_path() {
+    // D-2 (2026-11-10 triple audit): the language contract pins loop
+    // bodies to one expression (`do` for multiple) on the AST faces; the
+    // compiled path used to accept multi-form bodies, so the same source
+    // ran differently per entry. All faces now reject with the same
+    // typed message.
+    error_contract(
+        "(loop [i 0] (println i) i)",
+        ErrorPayload::InvalidForm,
+        "",
+        None,
+        &[],
+    );
+    // Single-expression bodies, the documented form, keep compiling.
+    contract("(loop [i 0] (if (< i 3) (recur (+ i 1)) i))", Value::Integer(3), "");
+    contract("(loop [i 0] (do (println \"side\") (+ i 1)))", Value::Integer(1), "side\n");
+}
+
+#[test]
 fn quote_and_nested_quasiquote() {
     contract(
         "'(+ 1 2)",

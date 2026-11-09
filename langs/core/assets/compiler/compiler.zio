@@ -182,6 +182,12 @@
             (recur (+ i 1) patched (vector-conj exits exit-index))))))))
 (defn zc-let [s args tail mode]
   (zc-check s (> (count args) 1) "let/loop requires bindings and body")
+  ;; Loop bodies are a single expression on the AST faces (letloop.rs,
+  ;; evaluator.zio); the compiled path honors the same contract, so the
+  ;; same source cannot mean two things per entry. Multi-form bodies go
+  ;; through `do` explicitly.
+  (zc-check s (or (not (= mode 'loop)) (= (count args) 2))
+            "loop body must be a single expression (use do for multiple)")
   ;; let/let* initializers are sequential; loop initializers all see the outer scope.
   (let* [scope (put (put (put (put s :env (zc-visible s)) :owned {}) :forward {})
                  :depth (+ (get s :depth) 1))
