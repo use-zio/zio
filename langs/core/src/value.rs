@@ -730,75 +730,8 @@ impl Value {
     /// Pretty-print this value with indentation for readability.
     pub fn pretty_print(&self, f: &mut impl std::fmt::Write, indent: usize) -> std::fmt::Result {
         match self {
-            Value::List(l) => {
-                // Check if this is a "short" list (all atoms, ≤5 elements)
-                let is_short = l.len() <= 5
-                    && l.iter().all(|v| {
-                        matches!(
-                            v,
-                            Value::Nil
-                                | Value::Boolean(_)
-                                | Value::Integer(_)
-                                | Value::Float(_)
-                                | Value::String(_)
-                                | Value::Symbol(_)
-                                | Value::Keyword(_)
-                                | Value::Char(_)
-                        )
-                    });
-                if is_short {
-                    write!(f, "(")?;
-                    for (i, val) in l.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, " ")?;
-                        }
-                        val.pretty_print(f, indent + 1)?;
-                    }
-                    write!(f, ")")
-                } else {
-                    writeln!(f, "(")?;
-                    for val in l.iter() {
-                        write!(f, "{:indent$}", "", indent = indent + 2)?;
-                        val.pretty_print(f, indent + 2)?;
-                        writeln!(f)?;
-                    }
-                    write!(f, "{:indent$})", "", indent = indent)
-                }
-            }
-            Value::Vector(v) => {
-                let is_short = v.len() <= 5
-                    && v.iter().all(|val| {
-                        matches!(
-                            val,
-                            Value::Nil
-                                | Value::Boolean(_)
-                                | Value::Integer(_)
-                                | Value::Float(_)
-                                | Value::String(_)
-                                | Value::Symbol(_)
-                                | Value::Keyword(_)
-                                | Value::Char(_)
-                        )
-                    });
-                if is_short {
-                    write!(f, "[")?;
-                    for (i, val) in v.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, " ")?;
-                        }
-                        val.pretty_print(f, indent + 1)?;
-                    }
-                    write!(f, "]")
-                } else {
-                    writeln!(f, "[")?;
-                    for val in v.iter() {
-                        write!(f, "{:indent$}", "", indent = indent + 2)?;
-                        val.pretty_print(f, indent + 2)?;
-                        writeln!(f)?;
-                    }
-                    write!(f, "{:indent$}]", "", indent = indent)
-                }
-            }
+            Value::List(l) => pretty_seq(f, l, '(', ')', indent),
+            Value::Vector(v) => pretty_seq(f, v, '[', ']', indent),
             Value::Map(m) => {
                 if m.is_empty() {
                     write!(f, "{{}}")
@@ -828,6 +761,50 @@ impl Value {
             // Atoms: use Display
             _ => write!(f, "{self}"),
         }
+    }
+}
+
+/// Shared body of the `pretty_print` List/Vector branches: identical
+/// except for the bracket characters (plan/audit-remediation.md R7).
+fn pretty_seq(
+    f: &mut impl std::fmt::Write,
+    items: &Vector<Value>,
+    open: char,
+    close: char,
+    indent: usize,
+) -> std::fmt::Result {
+    // Check if this is a "short" sequence (all atoms, ≤5 elements)
+    let is_short = items.len() <= 5
+        && items.iter().all(|v| {
+            matches!(
+                v,
+                Value::Nil
+                    | Value::Boolean(_)
+                    | Value::Integer(_)
+                    | Value::Float(_)
+                    | Value::String(_)
+                    | Value::Symbol(_)
+                    | Value::Keyword(_)
+                    | Value::Char(_)
+            )
+        });
+    if is_short {
+        write!(f, "{open}")?;
+        for (i, val) in items.iter().enumerate() {
+            if i > 0 {
+                write!(f, " ")?;
+            }
+            val.pretty_print(f, indent + 1)?;
+        }
+        write!(f, "{close}")
+    } else {
+        writeln!(f, "{open}")?;
+        for val in items.iter() {
+            write!(f, "{:indent$}", "", indent = indent + 2)?;
+            val.pretty_print(f, indent + 2)?;
+            writeln!(f)?;
+        }
+        write!(f, "{:indent$}{close}", "", indent = indent)
     }
 }
 

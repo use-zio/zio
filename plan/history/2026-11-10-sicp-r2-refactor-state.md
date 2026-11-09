@@ -3,13 +3,13 @@
 - 分支：`refactor/sicp-r2`（zio 子模块，基线 dev@7d109a0）
 - 切片合同：`plan/audit-remediation.md` "二轮 SICP 审核（2026-11-10）：R/D/P 系列" 章节（每片的验收门禁、不做事项以该章节为准）
 - 审核报告：`plan/history/2026-11-10-sicp-triple-audit.md`
-- **心跳（heartbeat）**：`2026-11-10T02:45:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
+- **心跳（heartbeat）**：`2026-11-10T03:30:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
 
 ## 切片清单（状态：pending / in-progress / done）
 
 | # | 切片 | 状态 | 提交 | 验证 |
 |---|------|------|------|------|
-| 1 | R1 收尾 AR-09（Outcome 协议 + AR-07/08/09 台账） | in-progress | 未提交 | 编译绿 + 6 关键合同绿 + Criterion −6.7%（全量套件跑中） |
+| 1 | R1 收尾 AR-09（Outcome 协议 + AR-07/08/09 台账） | done | 4d831fb | 编译绿 + 6 关键合同绿 + Criterion 主锚点 −6.7% + 全量套件 + self-build exit 0 |
 | 2 | R2 cleanup 去重 | done | 本批 commit | vm_condition 20 + condition_restart 12 + dynamic_wind 10 绿 + 批次全量套件绿 |
 | 3 | R4 死代码清理 | done | 本批 commit | 单元测试 185 绿 + self-build exit 0 + 批次全量套件绿 |
 | 4 | D-2 compiler loop 单表达式检查 + 合同 | done | 本批 commit | toolchain_contract 30 绿（新增 loop_body 合同）+ self-build exit 0 |
