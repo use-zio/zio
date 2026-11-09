@@ -10,8 +10,9 @@
 ;;     (aggregate count)
 ;;     (emit printer))
 ;;
-;; MVP stages: filter, map, aggregate (count), emit. Unknown stages
-;; raise an error at expansion time.
+;; MVP stages: filter, map, aggregate (count), emit. Unknown stages and
+;; non-count aggregates expand into (error ...) calls that raise at
+;; runtime; expansion-time rejection is Planned, not current behavior.
 
 ;; doc: `pipeline` — 将流水线阶段宏展开为对 src 的嵌套 filter/map/count 调用。
 ;; doc:
