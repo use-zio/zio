@@ -314,6 +314,13 @@ impl Env {
         self.outer.clone()
     }
 
+    /// Borrowed view of the enclosing scope, for chain walks that must
+    /// not pay a handle clone per hop (P-1 / PF-6); the walk keeps the
+    /// `&Gc` alive only inside the caller's borrow of the chain root.
+    pub(crate) fn parent_handle(&self) -> Option<&Gc<Env>> {
+        self.outer.as_ref()
+    }
+
     /// Remove `key` from this scope only. Inherited bindings are left
     /// alone: a definition installed later re-binds the name here, so a
     /// stale same-scope binding can be cleared without touching outer

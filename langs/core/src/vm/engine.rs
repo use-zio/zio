@@ -1028,13 +1028,11 @@ pub(crate) fn run_loop<'a>(
                             // The bytecode path was invisible to the
                             // evidence port ("invoke_function emits
                             // nothing"); both ports report here now.
-                            let callee_name = target
-                                .name
-                                .clone()
-                                .unwrap_or_else(|| "#<function>".into());
+                            // P-1 (PF-1): the callee name is borrowed;
+                            // the clone lives inside the ports' gate.
                             report_compiled_call(
                                 engine,
-                                &callee_name,
+                                target.name.as_deref(),
                                 tail,
                                 &args,
                                 &module.name,
@@ -2063,10 +2061,13 @@ fn engine_identity(engine: &dyn EvalEngine) -> usize {
 /// Observation reports for a compiled call (R5). Both ports report here:
 /// the event port names the callee, the teaching port names the CALLER's
 /// module — the redaction boundary an allowlist matches on — and renders
-/// the arguments under its caps, only once opted in.
+/// the arguments under its caps, only once opted in. P-1 (PF-1): the
+/// callee name is materialized only when a port is listening — with no
+/// observer the call path used to pay a String clone per compiled call
+/// regardless.
 fn report_compiled_call(
     engine: &dyn EvalEngine,
-    callee_name: &str,
+    callee_name: Option<&str>,
     tail: bool,
     args: &[Value],
     module_name: &str,
@@ -2074,13 +2075,17 @@ fn report_compiled_call(
     depth: usize,
 ) {
     let observation = engine.observation();
+    if !(observation.is_active() || observation.teaching_active()) {
+        return;
+    }
+    let callee = callee_name.unwrap_or("#<function>").to_string();
     if observation.is_active() {
         let kind = if tail {
             crate::observer::EventKind::TailCall
         } else {
             crate::observer::EventKind::Call
         };
-        observation.report(kind, || callee_name.to_string(), None);
+        observation.report(kind, || callee.clone(), None);
     }
     if observation.teaching_active() {
         let mut truncated = false;
@@ -2093,7 +2098,7 @@ fn report_compiled_call(
         let (line, col) = location;
         observation.report_teaching_call(&mut crate::observer::TeachingCall {
             sequence: 0,
-            name: callee_name.to_string(),
+            name: callee,
             module: module_name.to_string(),
             line,
             col,
@@ -2427,16 +2432,18 @@ fn resolve_slot_target(
     path: &mut Vec<(u64, u64)>,
 ) -> Result<SlotTarget, EvalError> {
     path.clear();
-    let mut cursor = Some(env.clone());
+    // P-1 (PF-6): walk the chain by reference and clone only the hit
+    // layer — one Gc pair per resolve instead of one per hop.
+    let mut cursor: Option<&Gc<Env>> = Some(env);
     while let Some(scope) = cursor {
         path.push((scope.id(), scope.generation()));
         if let Some(value) = scope.get(name) {
             return Ok(SlotTarget::Chain {
-                capture: scope,
+                capture: scope.clone(),
                 value,
             });
         }
-        cursor = scope.parent();
+        cursor = scope.parent_handle();
     }
     let root = engine.env();
     if let Some(value) = root.get(name) {
@@ -2459,14 +2466,17 @@ impl SlotEvidence {
     /// cached value: the capture point, or the engine root for beyond-chain
     /// captures.
     fn verify(&self, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<Gc<Env>> {
-        let mut cursor = Some(env.clone());
-        let mut holder: Option<Gc<Env>> = None;
+        // P-1 (PF-6): the walk borrows the chain (ids are never reused,
+        // so identity checks need no owned handles) and clones a handle
+        // only once at the success exit.
+        let mut cursor: Option<&Gc<Env>> = Some(env);
+        let mut holder: Option<&Gc<Env>> = None;
         for (id, generation) in &self.path {
             let scope = cursor?;
             if scope.id() != *id || scope.generation() != *generation {
                 return None;
             }
-            cursor = scope.parent();
+            cursor = scope.parent_handle();
             holder = Some(scope);
         }
         match &self.root {
@@ -2478,7 +2488,7 @@ impl SlotEvidence {
                     None
                 }
             }
-            None => holder,
+            None => holder.cloned(),
         }
     }
 }
