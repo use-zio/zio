@@ -243,13 +243,30 @@ pub(crate) fn bind_locals(
     args: Vec<Value>,
     locals: &mut Vec<LocalSlot>,
 ) -> Result<(), EvalError> {
+    let arg_count = args.len();
+    bind_locals_iter(record, captures, args.into_iter(), arg_count, locals)
+}
+
+/// P-3 (PF-3): bind straight from an argument iterator — the compiled
+/// call path feeds `stack.drain(start..)` and skips the intermediate
+/// `Vec` the collected variant above builds for the slow paths. Arity is
+/// checked from `arg_count` (the drained length), so the error surface —
+/// message, category, and the already-truncated stack it unwinds from —
+/// is identical to the collected variant.
+pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
+    record: &FunctionRecord,
+    captures: Vector<Gc<RefCell<BindingCell>>>,
+    mut args: I,
+    arg_count: usize,
+    locals: &mut Vec<LocalSlot>,
+) -> Result<(), EvalError> {
     let required = record.params.len();
     if record.rest.is_some() {
-        if args.len() < required {
-            return Err(EvalError::wrong_arg_count_min(required, args.len()));
+        if arg_count < required {
+            return Err(EvalError::wrong_arg_count_min(required, arg_count));
         }
-    } else if args.len() != required {
-        return Err(EvalError::wrong_arg_count(required, args.len()));
+    } else if arg_count != required {
+        return Err(EvalError::wrong_arg_count(required, arg_count));
     }
     let size = record
         .locals
@@ -257,7 +274,6 @@ pub(crate) fn bind_locals(
     locals.clear();
     locals.reserve(size);
     locals.extend(captures.into_iter().map(LocalSlot::Shared));
-    let mut args = args.into_iter();
     locals.extend(
         args.by_ref()
             .take(required)
@@ -1017,33 +1033,56 @@ pub(crate) fn run_loop<'a>(
                             return Ok(Outcome::Continue);
                         }
                     }
-                    let args: Vec<Value> = stack.drain(start..).collect();
-                    let func = pop_stack(&mut stack)?;
-                    if let Value::Function(f) = &func {
-                        if let Some(closure) = &f.compiled {
-                            let target =
-                                closure.module.functions.get(closure.fn_index).ok_or_else(
-                                    || EvalError::custom("closure references missing function"),
-                                )?;
-                            // The bytecode path was invisible to the
-                            // evidence port ("invoke_function emits
-                            // nothing"); both ports report here now.
-                            // P-1 (PF-1): the callee name is borrowed;
-                            // the clone lives inside the ports' gate.
-                            report_compiled_call(
-                                engine,
-                                target.name.as_deref(),
-                                tail,
-                                &args,
-                                &module.name,
-                                record
-                                    .debug
-                                    .get(fault_pc)
-                                    .copied()
-                                    .flatten()
-                                    .unwrap_or((0, 0)),
-                                calls.len(),
-                            );
+                    // P-3 (PF-3): compiled calls bind straight off the
+                    // operand stack's drain — no intermediate Vec. The
+                    // callee is still on the stack here, so the peek below
+                    // reads the compiled closure and its env in place (the
+                    // env clone replaces the in-branch `f.env.clone()` the
+                    // old path paid anyway); the report borrows the
+                    // un-drained args. The drain lives in a scope where it
+                    // is either MOVED into `bind_locals_iter` (borrow ends
+                    // when the callee drops it) or collected by the
+                    // fallthrough — after the scope, `stack` is free again
+                    // for the pop and the fallback paths.
+                    let arg_count = stack.len() - start;
+                    let compiled = match &stack[start - 1] {
+                        Value::Function(f) => {
+                            f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone()))
+                        }
+                        _ => None,
+                    };
+                    let compiled_target = match compiled.as_ref() {
+                        Some((c, _)) => Some(c.module.functions.get(c.fn_index).ok_or_else(
+                            || EvalError::custom("closure references missing function"),
+                        )?),
+                        None => None,
+                    };
+                    if let Some(target) = compiled_target {
+                        // The bytecode path was invisible to the
+                        // evidence port ("invoke_function emits
+                        // nothing"); both ports report here now.
+                        // P-1 (PF-1): the callee name is borrowed;
+                        // the clone lives inside the ports' gate.
+                        report_compiled_call(
+                            engine,
+                            target.name.as_deref(),
+                            tail,
+                            &stack[start..],
+                            &module.name,
+                            record
+                                .debug
+                                .get(fault_pc)
+                                .copied()
+                                .flatten()
+                                .unwrap_or((0, 0)),
+                            calls.len(),
+                        );
+                    }
+                    let args: Vec<Value> = {
+                        let args_iter = stack.drain(start..);
+                        if let (Some((closure, callee_env)), Some(target)) =
+                            (compiled.as_ref(), compiled_target)
+                        {
                             let next_module = closure.module.clone();
                             let next_source = next_module
                                 .source
@@ -1051,13 +1090,19 @@ pub(crate) fn run_loop<'a>(
                                 .map(|source| source.bind(&next_module.name, engine))
                                 .transpose()?;
                             if tail {
-                                bind_locals(target, closure.captures.clone(), args, &mut locals)?;
+                                bind_locals_iter(
+                                    target,
+                                    closure.captures.clone(),
+                                    args_iter,
+                                    arg_count,
+                                    &mut locals,
+                                )?;
                                 stack.clear();
                                 handlers.clear();
                                 error_envs.clear();
                                 source_id = next_source;
                                 fn_index = closure.fn_index;
-                                env = f.env.clone();
+                                env = callee_env.clone();
                                 pc = 0;
                                 // The module write itself moves out of the
                                 // closure (AR-09): `fn_record` borrows the
@@ -1070,12 +1115,20 @@ pub(crate) fn run_loop<'a>(
                                 });
                             }
                             let mut next_locals = Vec::new();
-                            bind_locals(
+                            bind_locals_iter(
                                 target,
                                 closure.captures.clone(),
-                                args,
+                                args_iter,
+                                arg_count,
                                 &mut next_locals,
                             )?;
+                            // The callee sat below the drained args; the
+                            // drain borrow only ended when `bind_locals_iter`
+                            // dropped it, so the pop happens here, not before
+                            // the branch — the pushed caller frame must not
+                            // inherit the callee (the old path popped it
+                            // before binding).
+                            pop_stack(&mut stack)?;
                             let depth_guard = match engine.observation().enter_depth() {
                                 Ok(guard) => guard,
                                 Err(()) => {
@@ -1097,12 +1150,18 @@ pub(crate) fn run_loop<'a>(
                                 module: next_module,
                                 fn_index: closure.fn_index,
                                 locals: next_locals,
-                                env: f.env.clone(),
+                                env: callee_env.clone(),
                                 source_id: next_source,
                                 depth: depth_guard,
                             });
                         }
-                    }
+                        // Non-compiled targets: continuation transfers and
+                        // the call_value fallback still want owned args —
+                        // collect from the same drain the compiled path
+                        // skipped.
+                        args_iter.collect()
+                    };
+                    let func = pop_stack(&mut stack)?;
                     if let Value::Continuation(cont) = &func {
                         // Multi-shot invoke is a control transfer, not a
                         // call: unwind to the owning loop and resume the
