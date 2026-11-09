@@ -50,13 +50,13 @@ cargo run -p zio-cli -- hello.zio
 ## 组成与边界
 
 - `langs/`：语言、编译器、运行时与工具链。
-- `libs/`：Zio 标准库及计算、CLI、Agent、学习与互操作库。
+- `libs/`：内置包——std（持久集合/datalog/protocol/entity/pipeline）、numa（数值/向量/张量）、rill（CLI 解析）与 interop（JS 互操作包装）；只收领域中立词汇，领域包归各自仓库。
 - `contribs/`：可信宿主、外部引擎、传输与编辑器适配。
 - `apps/`：语言站点和应用消费者。
 
 GC、数值、IO、Trace 等机制通过明确合同组合；Zio 自身承担越来越多的前端、库和策略。模块化不要求活动堆热切换 GC，也不要求全部值装箱或全部机制用同一种实现语言。
 
-GROIZ 等消费者持有自己的学习、评价与治理业务，不反向定义语言语义。标准库和官方扩展的实现及交付范围见[实现能力矩阵](plan/feature-matrix.md)。
+GROIZ、LOOM 等消费者持有自己的业务，不反向定义语言语义（agent 编排栈于 2026-11-09 分离至 [use-zio/loom](https://github.com/use-zio/loom)，groiz 模式）。标准库和官方扩展的实现及交付范围见[实现能力矩阵](plan/feature-matrix.md)。
 
 ## 参与开发
 

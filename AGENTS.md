@@ -32,11 +32,11 @@
 
 ## 代码与权限边界
 
-- `langs/` 持语言语义；`libs/` 持组合；`contribs/` 持可信宿主/引擎/传输；`apps/` 持应用。学习评价、发布治理、PLC 数据和 UI 不进入 core。
+- `langs/` 持语言语义；`libs/` 持领域中立内置包（std/numa/rill + interop 边界）；`contribs/` 持可信宿主/引擎/传输；`apps/` 持应用。学习评价、发布治理、PLC 数据和 UI 不进入 core。
 - 授权由启动器/宿主给定，候选代码、库、宏和 MOP 不得自行扩大文件根、可执行文件、环境变量或其他 grants。
 - fuel、deadline/取消、递归深度、进程隔离分别记账和验证，不能相互替代；不可抢占的 native 调用必须如实记录限制。
 - 静止镜像与活动续体、堆回收与外部资源清理、GC 与线程安全分别设计，不互相冒充。
-- `libs/loom/` 与 `contribs/native/loom/` 分属语言库和可信适配层，不因同名合并。
+- agent 编排（loom 库/应用/传输适配器）是独立仓库（use-zio/loom，groiz 同模式），不属于本仓库；本仓库 `libs/` 不收领域包。
 
 ## 研究与改动影响
 

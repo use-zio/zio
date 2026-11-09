@@ -230,10 +230,12 @@ already on the registry is a skip, and a crates.io rate limit is waited
 out (the first attempt at 0.2.0 published five crates and was refused
 the sixth) — and both npm jobs skip a version that is already published,
 for the same reason: an immutable version must not turn a re-run red.
-The crate named
-`loom` (`contribs/native/loom`) is deliberately not published — the name
-is taken on crates.io by an unrelated crate, and the in-repo consumers
-depend on it by that path — so it carries `publish = false`.
+The `loom` transport adapter no longer belongs to this repository's
+release surface at all: it moved to [use-zio/loom](https://github.com/use-zio/loom)
+(2026-11-09 package layering review) together with the `libs/loom`
+packages and the `apps/loom` app. Beyond removing the crates.io naming
+conflict, nothing changes for this workflow — the published set was
+already zio-core / zio-host / zio-js / zio-lsp / zio-wasi / zio-cli.
 
 The `native` job passes `ZIO_TARGET` to `tools/install.sh`, which builds
 for that triple and installs from `target/<triple>/release`. An

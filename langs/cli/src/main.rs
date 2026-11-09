@@ -319,7 +319,13 @@ fn emit_framed(value: &Value) {
 struct AppLaunch {
     entry_path: Option<String>,
     app_root: Option<PathBuf>,
-    app_share: Option<PathBuf>,
+    /// Package roots the application resolves `require` against, in
+    /// launcher order. A language whose built-in packages and an
+    /// application's own packages live in different trees needs both
+    /// granted, and a single share would force vendoring one tree into
+    /// the other. Each entry is a module root and a read root, exactly
+    /// as the single-share form was.
+    app_share: Vec<PathBuf>,
     resource_root: Option<PathBuf>,
     /// The directory an application serves its UI assets from.
     web_root: Option<PathBuf>,
@@ -365,9 +371,13 @@ impl AppLaunch {
             "app-root",
             self.app_root.as_ref().map(|p| p.display().to_string()),
         );
+        // `:app-share` stays the first share as a plain string because
+        // consumers (groiz's launcher plumbing) read it as one; the full
+        // ordered grant is `:app-shares`. A single-share launcher sees
+        // both spellings carry the same root.
         put(
             "app-share",
-            self.app_share.as_ref().map(|p| p.display().to_string()),
+            self.app_share.first().map(|p| p.display().to_string()),
         );
         put(
             "resource-root",
@@ -422,6 +432,22 @@ impl AppLaunch {
                 ),
             );
         }
+        // The full ordered share grant, for launchers that re-issue zio
+        // invocations (staged candidates): a config that carried only the
+        // single-share spelling would silently drop every root after the
+        // first when replayed.
+        if !self.app_share.is_empty() {
+            map.insert(
+                Value::Keyword("app-shares".into()),
+                string_vector(
+                    &self
+                        .app_share
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>(),
+                ),
+            );
+        }
         if let Some(workers) = self.workers {
             map.insert(Value::Keyword("workers".into()), Value::Integer(workers));
         }
@@ -468,7 +494,7 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
             roots.push(parent.to_path_buf());
         }
     }
-    if let Some(share) = &launch.app_share {
+    for share in &launch.app_share {
         roots.push(share.clone());
     }
     if let Some(app_root) = &launch.app_root {
@@ -497,7 +523,7 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     if let Some(app_root) = &launch.app_root {
         policy.read_roots.push(app_root.clone());
     }
-    if let Some(share) = &launch.app_share {
+    for share in &launch.app_share {
         policy.read_roots.push(share.clone());
     }
     // The UI tree may sit beside the share rather than inside it, so it
@@ -651,7 +677,7 @@ fn run_repl() {
 
 const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit N] \
 [--timeout-ms N] [--emit-framed] [script.zio|-]\n\
-       zio --app PATH --app-root DIR [--app-share DIR] [--app-resource-root DIR]\n\
+       zio --app PATH --app-root DIR [--app-share DIR]... [--app-resource-root DIR]\n\
        \x20        [--app-web-root DIR] [--app-tensor-backend FILE] [--app-tensor-python FILE]\n\
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
@@ -863,7 +889,7 @@ fn main() {
         match flag.as_str() {
             "--app" => launch.entry_path = Some(value()),
             "--app-root" => launch.app_root = Some(path()),
-            "--app-share" => launch.app_share = Some(path()),
+            "--app-share" => launch.app_share.push(path()),
             "--app-resource-root" => launch.resource_root = Some(path()),
             "--app-web-root" => launch.web_root = Some(path()),
             "--app-tensor-backend" => launch.tensor_backend = Some(path()),

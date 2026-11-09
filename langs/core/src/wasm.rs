@@ -12,8 +12,10 @@ use crate::error::EvalError;
 #[cfg(feature = "wasm")]
 use std::sync::Arc;
 
+#[cfg(feature = "wasm")]
 use im::Vector as ImVector;
 
+#[cfg(feature = "wasm")]
 use crate::value::{NativeFn, Value};
 
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
