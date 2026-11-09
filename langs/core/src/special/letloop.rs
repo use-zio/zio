@@ -21,7 +21,7 @@ pub fn do_let(
     // Clojure-style program write `(let [opts ... :x (get opts :k)])` and
     // depend on it; a parallel `let` is Scheme's, and `let*` exists here
     // as the explicit spelling of the same thing.
-    do_let_inner(args, env, tail, true, engine)
+    do_let_inner(args, env, tail, engine)
 }
 
 pub fn do_let_star(
@@ -30,14 +30,13 @@ pub fn do_let_star(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    do_let_inner(args, env, tail, true, engine)
+    do_let_inner(args, env, tail, engine)
 }
 
 fn do_let_inner(
     args: &[Sexp],
     env: &Gc<Env>,
     tail: bool,
-    sequential: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -49,26 +48,15 @@ fn do_let_inner(
         return Err(EvalError::invalid_form("let requires a body"));
     }
 
-    if sequential {
-        // let*: each binding sees previous bindings
-        let inner_env = Gc::new(Env::new(Some(env.clone())));
-        for (i, name) in names.into_iter().enumerate() {
-            let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
-            inner_env.set(name, val);
-        }
-        eval_last_body(body_exprs, &inner_env, tail, engine)
-    } else {
-        // let: evaluate all inits in outer env, then bind in new env
-        let mut init_vals = Vec::new();
-        for init in &inits {
-            init_vals.push(engine.eval_expr(init, env, false)?.into_value());
-        }
-        let inner_env = Gc::new(Env::new(Some(env.clone())));
-        for (name, val) in names.into_iter().zip(init_vals) {
-            inner_env.set(name, val);
-        }
-        eval_last_body(body_exprs, &inner_env, tail, engine)
+    // Both spellings bind sequentially (see `do_let` above): each binding
+    // sees the ones before it. `let*` is the explicit alias of the same
+    // thing; a parallel `let` was never reachable here and is not a form.
+    let inner_env = Gc::new(Env::new(Some(env.clone())));
+    for (i, name) in names.into_iter().enumerate() {
+        let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
+        inner_env.set(name, val);
     }
+    eval_last_body(body_exprs, &inner_env, tail, engine)
 }
 
 // ── loop / recur ─────────────────────────────────────────────────

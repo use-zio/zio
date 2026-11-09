@@ -117,10 +117,7 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
             if let Sexp::List(items, _) = &form {
                 if let (Some(Sexp::Symbol(head, _)), Some(Sexp::Symbol(name, _))) =
                     (items.get(0), items.get(1))
-                    && matches!(
-                        head.as_str(),
-                        "def" | "defn" | "defmacro" | "defmacro-rules"
-                    )
+                    && matches!(head.as_str(), "def" | "defn" | "defmacro")
                 {
                     names.push(name.clone());
                 }
