@@ -615,12 +615,41 @@ pub(crate) enum DynStep {
     },
 }
 
-pub(crate) fn run_loop(
+/// What one dispatched instruction did (AR-09). The dispatch closure must
+/// never write `module` — the cached fetch record (`fn_record`) borrows it
+/// for the whole closure body — so a compiled call carries its frame
+/// switch out and the loop applies it: the caller frame is pushed with the
+/// old `module` MOVED in (`mem::replace`, no per-call Arc clone), and the
+/// current frame enters the callee.
+enum Outcome<'a> {
+    /// Keep executing in the current frame.
+    Continue,
+    /// The instruction produced a value for the caller (Return, or a tail
+    /// call's native result): pop one frame and deliver.
+    Return(Value),
+    /// A non-tail compiled call. The loop pushes the caller frame and
+    /// switches to the callee; the depth charge is armed in the closure
+    /// (same point as before, so a refused charge still surfaces through
+    /// the unwind tail with the call's fault_pc).
+    Call {
+        module: Arc<ModuleArtifact>,
+        fn_index: usize,
+        locals: Vec<LocalSlot>,
+        env: Gc<Env>,
+        source_id: Option<crate::span::SourceId>,
+        depth: crate::observer::DepthGuard<'a>,
+    },
+    /// A tail compiled call: the closure already rebound locals and
+    /// cleared stack/handlers/error-envs; only the module switch remains.
+    Tail { module: Arc<ModuleArtifact> },
+}
+
+pub(crate) fn run_loop<'a>(
     mut module: Arc<ModuleArtifact>,
     mut fn_index: usize,
     mut locals: Vec<LocalSlot>,
     lexical_env: &Gc<Env>,
-    engine: &dyn EvalEngine,
+    engine: &'a dyn EvalEngine,
     resume_from: Option<&Continuation>,
 ) -> Result<Value, EvalError> {
     // The entry frame holds a depth charge for the whole activation, the
@@ -759,59 +788,70 @@ pub(crate) fn run_loop(
         source_id = current.source_id;
         pc = current.pc;
     }
+    // Cached fetch state (AR-09). The active function record is re-derived
+    // only when the frame's (module, fn_index) pair changes — frame entry,
+    // frame return, restart transfer, continuation resume — so the hot
+    // path pays one code-vector lookup per instruction instead of a
+    // functions lookup plus a code lookup, and the fetched instruction is
+    // borrowed (`&Instruction`) instead of cloned. An absent record defers
+    // the typed error to the fetch site below, so an out-of-range
+    // fn_index still surfaces with the same message and the same fault_pc
+    // the per-instruction lookup it replaced produced.
+    let mut fn_record: Option<&FunctionRecord> = module.functions.get(fn_index);
     loop {
         let fault_pc = pc;
-        let result = (|| -> Result<Option<Value>, EvalError> {
-            engine.spend(1)?;
+        let result = (|| -> Result<Outcome<'a>, EvalError> {
+            // One dispatch tick (AR-09): the fuel charge and the pause
+            // poll fused into a single virtual call — the charge still
+            // precedes the poll, so refusal and capture order are exactly
+            // the spend(1)-then-pause_request sequence this replaces.
+            //
             // Pause safe point (WP-06 slice 3, ADR-032): only the
             // outermost loop captures — an inner loop's caller state lives
             // in Rust frames no snapshot can reach — and only in the
             // execution phase (the per-form loader closes the gate around
             // compilation). The capture is a freeze: the live chain drains
             // into the snapshot, nothing unwinds, nothing runs.
-            if let Some(request) = engine.pause_request() {
-                if request.capture_ready() && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
-                    let continuation = Continuation {
-                        run_token: dyn_frames.run_token.get(),
-                        frames: calls.iter().map(CapturedFrame::of).collect(),
-                        current: CapturedFrame {
-                            module: module.clone(),
-                            fn_index,
-                            locals: locals.clone(),
-                            env: env.clone(),
-                            stack: stack.clone(),
-                            handlers: handlers.clone(),
-                            error_envs: error_envs.clone(),
-                            source_id,
-                            pc: fault_pc,
-                            call_pc: fault_pc,
-                        },
-                        dyn_frames: dyn_frames.frames.borrow().clone(),
-                    };
-                    dyn_frames.frames.borrow_mut().clear();
-                    return Err(EvalError::paused(PausedRunState {
-                        continuation,
-                        // The per-form loader stamps the program bookmark
-                        // (source name, text, next form) when it catches
-                        // this on the way out.
-                        source_name: String::new(),
-                        source_text: String::new(),
-                        next_form: 0,
-                    }));
-                }
+            if engine.tick()? && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
+                let continuation = Continuation {
+                    run_token: dyn_frames.run_token.get(),
+                    frames: calls.iter().map(CapturedFrame::of).collect(),
+                    current: CapturedFrame {
+                        module: module.clone(),
+                        fn_index,
+                        locals: locals.clone(),
+                        env: env.clone(),
+                        stack: stack.clone(),
+                        handlers: handlers.clone(),
+                        error_envs: error_envs.clone(),
+                        source_id,
+                        pc: fault_pc,
+                        call_pc: fault_pc,
+                    },
+                    dyn_frames: dyn_frames.frames.borrow().clone(),
+                };
+                dyn_frames.frames.borrow_mut().clear();
+                return Err(EvalError::paused(PausedRunState {
+                    continuation,
+                    // The per-form loader stamps the program bookmark
+                    // (source name, text, next form) when it catches
+                    // this on the way out.
+                    source_name: String::new(),
+                    source_text: String::new(),
+                    next_form: 0,
+                }));
             }
-            let record = module
-                .functions
-                .get(fn_index)
+            let record = fn_record
                 .ok_or_else(|| EvalError::custom("function index out of range"))?;
             let instr = record
                 .code
                 .get(pc)
-                .cloned()
                 .ok_or_else(|| EvalError::custom("PC ran off end of code"))?;
             pc += 1;
             match instr {
-                Instruction::Const(i) => stack.push(indexed_constant(&module.constants, i)?),
+                Instruction::Const(i) => {
+                    stack.push(indexed_constant(&module.constants, *i)?)
+                }
                 Instruction::Pop => {
                     pop_stack(&mut stack)?;
                 }
@@ -824,7 +864,7 @@ pub(crate) fn run_loop(
                 Instruction::Local(i) | Instruction::Capture(i) => {
                     stack.push(
                         locals
-                            .get(i)
+                            .get(*i)
                             .ok_or_else(|| EvalError::custom("local index out of range"))?
                             .read(engine)?,
                     );
@@ -835,7 +875,7 @@ pub(crate) fn run_loop(
                         .cloned()
                         .ok_or_else(|| EvalError::custom("store on empty stack"))?;
                     locals
-                        .get_mut(i)
+                        .get_mut(*i)
                         .ok_or_else(|| EvalError::custom("local index out of range"))?
                         .write(value);
                 }
@@ -845,14 +885,14 @@ pub(crate) fn run_loop(
                         .cloned()
                         .ok_or_else(|| EvalError::custom("store on empty stack"))?;
                     locals
-                        .get_mut(i)
+                        .get_mut(*i)
                         .ok_or_else(|| EvalError::custom("local index out of range"))?
                         .assign_capture(value, engine)?;
                 }
                 Instruction::Bind(i) => {
                     let value = pop_stack(&mut stack)?;
                     *locals
-                        .get_mut(i)
+                        .get_mut(*i)
                         .ok_or_else(|| EvalError::custom("local index out of range"))? =
                         LocalSlot::Inline(BindingCell::Bound(value));
                 }
@@ -866,7 +906,7 @@ pub(crate) fn run_loop(
                             }
                             Some(BindingFallback::Cell(
                                 locals
-                                    .get_mut(index)
+                                    .get_mut(*index)
                                     .ok_or_else(|| {
                                         EvalError::invalid_form(
                                             "declaration fallback index out of range",
@@ -876,16 +916,19 @@ pub(crate) fn run_loop(
                             ))
                         }
                         Some(BindingSource::Global(name)) => {
-                            Some(BindingFallback::Global(name, env.clone()))
+                            Some(BindingFallback::Global(name.clone(), env.clone()))
                         }
                         None => None,
                     };
-                    *locals.get_mut(i).ok_or_else(|| {
+                    *locals.get_mut(*i).ok_or_else(|| {
                         EvalError::invalid_form("declaration index out of range")
-                    })? = LocalSlot::Inline(BindingCell::Unbound { name, fallback });
+                    })? = LocalSlot::Inline(BindingCell::Unbound {
+                        name: name.clone(),
+                        fallback,
+                    });
                 }
                 Instruction::Global(slot_index) => {
-                    let slot = module.slots.get(slot_index as usize).ok_or_else(|| {
+                    let slot = module.slots.get(*slot_index as usize).ok_or_else(|| {
                         EvalError::custom("global slot index out of range")
                     })?;
                     stack.push(slot.resolve(&env, engine)?);
@@ -895,30 +938,30 @@ pub(crate) fn run_loop(
                         .last()
                         .cloned()
                         .ok_or_else(|| EvalError::custom("set-global on empty stack"))?;
-                    set_global(engine, &name, value, &env)?;
+                    set_global(engine, name, value, &env)?;
                 }
                 Instruction::Define(name) => {
                     let value = stack
                         .last()
                         .cloned()
                         .ok_or_else(|| EvalError::custom("define on empty stack"))?;
-                    env.set(name, value);
+                    env.set(name.clone(), value);
                 }
-                Instruction::Jump(target) => pc = target,
+                Instruction::Jump(target) => pc = *target,
                 Instruction::JumpFalse(target) => {
                     if !crate::value::is_truthy(&pop_stack(&mut stack)?) {
-                        pc = target;
+                        pc = *target;
                     }
                 }
                 Instruction::JumpTrue(target) => {
                     if crate::value::is_truthy(&pop_stack(&mut stack)?) {
-                        pc = target;
+                        pc = *target;
                     }
                 }
                 Instruction::Closure(index) => {
                     let target = module
                         .functions
-                        .get(index)
+                        .get(*index)
                         .ok_or_else(|| EvalError::custom("closure references missing function"))?;
                     let captures = snapshot_captures(&target.captures, &mut locals)?;
                     stack.push(Value::Function(Gc::new(Function {
@@ -928,7 +971,7 @@ pub(crate) fn run_loop(
                         env: env.clone(),
                         compiled: Some(Arc::new(Closure {
                             module: module.clone(),
-                            fn_index: index,
+                            fn_index: *index,
                             captures,
                         })),
                     })));
@@ -949,7 +992,7 @@ pub(crate) fn run_loop(
                     }
                     let start = stack
                         .len()
-                        .checked_sub(n)
+                        .checked_sub(*n)
                         .ok_or_else(|| EvalError::custom("call stack underflow"))?;
                     // ADR-038 直通派发: the callee is a native, so the
                     // arguments lend as the operand stack's own top slice.
@@ -968,10 +1011,10 @@ pub(crate) fn run_loop(
                             let result = nf.call(&stack[start..], engine)?;
                             stack.truncate(start - 1);
                             if tail {
-                                return Ok(Some(result));
+                                return Ok(Outcome::Return(result));
                             }
                             stack.push(result);
-                            return Ok(None);
+                            return Ok(Outcome::Continue);
                         }
                     }
                     let args: Vec<Value> = stack.drain(start..).collect();
@@ -1043,47 +1086,55 @@ pub(crate) fn run_loop(
                                 .transpose()?;
                             if tail {
                                 bind_locals(target, closure.captures.clone(), args, &mut locals)?;
-                                module = next_module;
                                 stack.clear();
                                 handlers.clear();
                                 error_envs.clear();
-                            } else {
-                                let mut next_locals = Vec::new();
-                                bind_locals(
-                                    target,
-                                    closure.captures.clone(),
-                                    args,
-                                    &mut next_locals,
-                                )?;
-                                let depth_guard =
-                                    match engine.observation().enter_depth() {
-                                        Ok(guard) => guard,
-                                        Err(()) => {
-                                            return Err(EvalError::stack_depth_exhausted(
-                                                engine.observation().depth_reached(),
-                                                engine.observation().depth_ceiling(),
-                                            ));
-                                        }
-                                    };
-                                calls.push(CallFrame {
-                                    module: std::mem::replace(&mut module, next_module),
-                                    fn_index,
-                                    locals: std::mem::replace(&mut locals, next_locals),
-                                    env: env.clone(),
-                                    stack: std::mem::take(&mut stack),
-                                    handlers: std::mem::take(&mut handlers),
-                                    error_envs: std::mem::take(&mut error_envs),
-                                    source_id,
-                                    pc,
-                                    call_pc: fault_pc,
-                                    _depth: depth_guard,
+                                source_id = next_source;
+                                fn_index = closure.fn_index;
+                                env = f.env.clone();
+                                pc = 0;
+                                // The module write itself moves out of the
+                                // closure (AR-09): `fn_record` borrows the
+                                // caller's module for the whole closure
+                                // body, so the switch is carried out and
+                                // the loop applies it at the point the
+                                // in-place assignment used to run.
+                                return Ok(Outcome::Tail {
+                                    module: next_module,
                                 });
                             }
-                            source_id = next_source;
-                            fn_index = closure.fn_index;
-                            env = f.env.clone();
-                            pc = 0;
-                            return Ok(None);
+                            let mut next_locals = Vec::new();
+                            bind_locals(
+                                target,
+                                closure.captures.clone(),
+                                args,
+                                &mut next_locals,
+                            )?;
+                            let depth_guard = match engine.observation().enter_depth() {
+                                Ok(guard) => guard,
+                                Err(()) => {
+                                    return Err(EvalError::stack_depth_exhausted(
+                                        engine.observation().depth_reached(),
+                                        engine.observation().depth_ceiling(),
+                                    ));
+                                }
+                            };
+                            // The caller frame is pushed by the LOOP, not
+                            // here (AR-09): pushing needs the old `module`
+                            // MOVED into the frame (`mem::replace`), and
+                            // the closure must not write `module` while
+                            // `fn_record` borrows it. The loop-side push
+                            // reads the caller's fn_index/pc/source_id/env
+                            // from the loop state exactly as this arm
+                            // would have.
+                            return Ok(Outcome::Call {
+                                module: next_module,
+                                fn_index: closure.fn_index,
+                                locals: next_locals,
+                                env: f.env.clone(),
+                                source_id: next_source,
+                                depth: depth_guard,
+                            });
                         }
                     }
                     if let Value::Continuation(cont) = &func {
@@ -1101,7 +1152,7 @@ pub(crate) fn run_loop(
                         ));
                     }
                     if tail {
-                        return call_value(func, args, engine).map(Some);
+                        return call_value(func, args, engine).map(Outcome::Return);
                     }
                     stack.push(call_value(func, args, engine)?);
                 }
@@ -1136,7 +1187,7 @@ pub(crate) fn run_loop(
                             handlers: handlers.clone(),
                             error_envs: error_envs.clone(),
                             source_id,
-                            pc: resume_pc,
+                            pc: *resume_pc,
                             call_pc: fault_pc,
                         },
                         dyn_frames: dyn_frames.frames.borrow().clone(),
@@ -1180,12 +1231,12 @@ pub(crate) fn run_loop(
                             );
                         }
                     }
-                    return Ok(Some(value));
+                    return Ok(Outcome::Return(value));
                 }
                 Instruction::VectorN(n) => {
                     let start = stack
                         .len()
-                        .checked_sub(n)
+                        .checked_sub(*n)
                         .ok_or_else(|| EvalError::custom("vector stack underflow"))?;
                     let items = stack.drain(start..).collect();
                     stack.push(Value::Vector(Arc::new(items)));
@@ -1193,7 +1244,7 @@ pub(crate) fn run_loop(
                 Instruction::MapN(n) => {
                     let start = stack
                         .len()
-                        .checked_sub(2 * n)
+                        .checked_sub(2 * *n)
                         .ok_or_else(|| EvalError::custom("map stack underflow"))?;
                     let mut items = stack.drain(start..);
                     let mut map = ImHashMap::new();
@@ -1213,7 +1264,7 @@ pub(crate) fn run_loop(
                     let Value::Vector(mut items) = pop_stack(&mut stack)? else {
                         return Err(EvalError::custom("quasiquote accumulator must be vector"));
                     };
-                    if splice {
+                    if *splice {
                         match item {
                             // ADR-040: the accumulator is the boxed handle;
                             // make_mut clones the shared root (O(1)) when
@@ -1240,7 +1291,7 @@ pub(crate) fn run_loop(
                     stack.push(Value::List(items));
                 }
                 Instruction::Handler(table) => handlers.push(HandlerFrame {
-                    table,
+                    table: table.clone(),
                     stack_len: stack.len(),
                     env: env.clone(),
                     error_depth: error_envs.len(),
@@ -1263,7 +1314,7 @@ pub(crate) fn run_loop(
                     }
                     let start = stack.len() - count;
                     let values = stack.drain(start..).collect::<Vec<_>>();
-                    let mut clauses = Vec::with_capacity(n);
+                    let mut clauses = Vec::with_capacity(*n);
                     for pair in values.chunks(2) {
                         let name = match &pair[0] {
                             Value::Symbol(s) => s.clone(),
@@ -1298,7 +1349,7 @@ pub(crate) fn run_loop(
                 }
                 Instruction::RestartCase(table) => {
                     dyn_frames.frames.borrow_mut().push(DynFrame::RestartCase {
-                        clauses: table,
+                        clauses: table.clone(),
                         stack_len: stack.len(),
                         owner: calls.len(),
                         env: env.clone(),
@@ -1329,7 +1380,7 @@ pub(crate) fn run_loop(
                         .frames
                         .borrow_mut()
                         .push(DynFrame::UnwindProtect {
-                            cleanup_fns,
+                            cleanup_fns: cleanup_fns.clone(),
                             owner: calls.len(),
                         });
                 }
@@ -1420,10 +1471,10 @@ pub(crate) fn run_loop(
                     call_value(after, Vec::new(), engine)?;
                 }
                 Instruction::Signal(n) => {
-                    if stack.len() < n + 1 {
+                    if stack.len() < *n + 1 {
                         return Err(EvalError::custom("signal stack underflow"));
                     }
-                    let start = stack.len() - (n + 1);
+                    let start = stack.len() - (*n + 1);
                     let mut values = stack.drain(start..);
                     let name_value = values
                         .next()
@@ -1440,10 +1491,10 @@ pub(crate) fn run_loop(
                     return Err(EvalError::condition(condition));
                 }
                 Instruction::InvokeRestart(n) => {
-                    if stack.len() < n + 1 {
+                    if stack.len() < *n + 1 {
                         return Err(EvalError::custom("invoke-restart stack underflow"));
                     }
-                    let start = stack.len() - (n + 1);
+                    let start = stack.len() - (*n + 1);
                     let mut values = stack.drain(start..);
                     let name_value = values
                         .next()
@@ -1525,17 +1576,17 @@ pub(crate) fn run_loop(
                 }
                 Instruction::Metadata(op) => {
                     let payload = pop_stack(&mut stack)?;
-                    stack.push(handle_metadata(engine, &env, &op, payload)?);
+                    stack.push(handle_metadata(engine, &env, op, payload)?);
                 }
                 Instruction::Macro(name) => {
                     let value = pop_stack(&mut stack)?;
-                    stack.push(install_macro_function(name, value, &env)?);
+                    stack.push(install_macro_function(name.clone(), value, &env)?);
                 }
                 Instruction::MacroRules(name) => {
                     let rules = pop_stack(&mut stack)?;
                     install_rules(&vec![Value::Symbol(name.clone()), rules], env.clone())?;
                     stack.push(
-                        env.get(&name)
+                        env.get(name)
                             .ok_or_else(|| EvalError::custom("installed macro missing"))?,
                     );
                 }
@@ -1552,7 +1603,7 @@ pub(crate) fn run_loop(
                 }
                 Instruction::Class(n) => {
                     let forms = metadata_forms(pop_stack(&mut stack)?)?;
-                    if n != 0 {
+                    if *n != 0 {
                         return Err(EvalError::invalid_form(
                             "compiled class initializers are not supported",
                         ));
@@ -1562,13 +1613,14 @@ pub(crate) fn run_loop(
                     );
                 }
             }
-            Ok(None)
+            Ok(Outcome::Continue)
         })();
         match result {
-            Ok(Some(value)) => {
+            Ok(Outcome::Return(value)) => {
                 let Some(frame) = calls.pop() else {
                     return Ok(value);
                 };
+                let _ = fn_record.take();
                 module = frame.module;
                 fn_index = frame.fn_index;
                 locals = frame.locals;
@@ -1578,9 +1630,52 @@ pub(crate) fn run_loop(
                 error_envs = frame.error_envs;
                 source_id = frame.source_id;
                 pc = frame.pc;
+                fn_record = module.functions.get(fn_index);
                 stack.push(value);
             }
-            Ok(None) => {}
+            // AR-09: a non-tail compiled call applies its frame switch here,
+            // where the old in-place assignments ran: the caller's module is
+            // MOVED into the pushed frame (`mem::replace`, no per-call Arc
+            // clone) while `fn_record` no longer borrows it, then the loop
+            // enters the callee with the carried state.
+            Ok(Outcome::Call {
+                module: next_module,
+                fn_index: next_fn_index,
+                locals: next_locals,
+                env: next_env,
+                source_id: next_source,
+                depth,
+            }) => {
+                let _ = fn_record.take();
+                calls.push(CallFrame {
+                    module: std::mem::replace(&mut module, next_module),
+                    fn_index,
+                    locals: std::mem::replace(&mut locals, next_locals),
+                    env: env.clone(),
+                    stack: std::mem::take(&mut stack),
+                    handlers: std::mem::take(&mut handlers),
+                    error_envs: std::mem::take(&mut error_envs),
+                    source_id,
+                    pc,
+                    call_pc: fault_pc,
+                    _depth: depth,
+                });
+                fn_index = next_fn_index;
+                env = next_env;
+                source_id = next_source;
+                pc = 0;
+                fn_record = module.functions.get(fn_index);
+            }
+            // A tail compiled call: the closure rebound locals and cleared
+            // stack/handlers/error-envs and set fn_index/env/pc/source_id;
+            // only the module switch remains, applied exactly where the
+            // in-place assignment used to run.
+            Ok(Outcome::Tail { module: next_module }) => {
+                let _ = fn_record.take();
+                module = next_module;
+                fn_record = module.functions.get(fn_index);
+            }
+            Ok(Outcome::Continue) => {}
             // A pause is a freeze, not an unwind (ADR-032): the extents
             // left in the snapshot, so no handler dispatch, no cleanup,
             // and no span decoration may run on the way out.
@@ -1837,6 +1932,7 @@ pub(crate) fn run_loop(
                                         winds_popped.clear();
                                         resume_depth.push(guard);
                                         calls = restored;
+                                        let _ = fn_record.take();
                                         module = current.module.clone();
                                         fn_index = current.fn_index;
                                         locals = current.locals.clone();
@@ -1846,6 +1942,7 @@ pub(crate) fn run_loop(
                                         error_envs = current.error_envs.clone();
                                         source_id = current.source_id;
                                         pc = current.pc;
+                                        fn_record = module.functions.get(fn_index);
                                         caught = true;
                                         break;
                                     }
@@ -1855,6 +1952,7 @@ pub(crate) fn run_loop(
                                 }
                                 return Err(error);
                             };
+                            let _ = fn_record.take();
                             module = frame.module;
                             fn_index = frame.fn_index;
                             locals = frame.locals;
@@ -1865,6 +1963,7 @@ pub(crate) fn run_loop(
                             source_id = frame.source_id;
                             pc = frame.pc;
                             error_pc = frame.call_pc;
+                            fn_record = module.functions.get(fn_index);
                             break;
                         };
                         if matches!(

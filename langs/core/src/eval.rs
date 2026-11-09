@@ -136,6 +136,15 @@ impl ModuleRegistry for EvalContext {
 // ── EvalEngine marker supertrait for backward compat ──────────────
 
 impl EvalEngine for EvalContext {
+    fn tick(&self) -> Result<bool, EvalError> {
+        // The fused dispatch tick (AR-09): the inherent ceiling-checked
+        // charge (the same one the `spend` override below funnels
+        // through) plus the clone-free pause poll, in the same order the
+        // unfused pair ran them.
+        EvalContext::spend(self, 1)?;
+        Ok(self.observation.pause_due())
+    }
+
     fn compiler_env(&self) -> Option<Gc<Env>> {
         Some(self.compiler_env.clone())
     }

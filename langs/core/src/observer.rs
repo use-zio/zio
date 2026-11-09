@@ -336,6 +336,18 @@ impl Observation {
         self.pause.clone()
     }
 
+    /// Whether an armed pause request is due for capture right now, read
+    /// without cloning the request handle (AR-09). Reads the same two
+    /// flags `PauseRequest::capture_ready` reads, in the same order, so
+    /// the dispatch tick's poll is observationally the
+    /// `pause_request().capture_ready()` sequence it replaces — minus the
+    /// per-instruction refcount traffic the handle clone cost.
+    pub(crate) fn pause_due(&self) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(|request| request.capture_ready())
+    }
+
     /// Steps spent so far.
     pub fn fuel_spent(&self) -> u64 {
         self.fuel.load(Ordering::Relaxed)

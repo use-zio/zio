@@ -150,6 +150,26 @@ pub trait ModuleRegistry {
 /// ADR-005 split: embedders can implement `EvalRuntime` alone when modules
 /// are not needed; CLI and ZOS scenarios implement all three traits.
 pub trait EvalEngine: EvalRuntime + ModuleRegistry {
+    /// One VM dispatch step (AR-09): the per-instruction fuel charge and
+    /// the pause poll fused into a single virtual call. The compiled
+    /// dispatch loop pays one dynamic dispatch per instruction; this
+    /// keeps the observer-visible sequence identical — the charge still
+    /// strictly precedes the poll, a refused charge still stops before
+    /// any pause capture, and `true` means exactly "an armed pause
+    /// request reports `capture_ready()`" — while costing one vtable hop
+    /// instead of the `spend(1)`-then-`pause_request()` pair. The `bool`
+    /// replaces the `Option<Arc>` handle: the dispatch loop only ever
+    /// asked whether a capture is due, never kept the request.
+    ///
+    /// Default: exactly the two calls it replaces, so engines that do not
+    /// override keep their behavior bit-for-bit.
+    fn tick(&self) -> Result<bool, EvalError> {
+        self.spend(1)?;
+        Ok(self
+            .pause_request()
+            .is_some_and(|request| request.capture_ready()))
+    }
+
     /// The private compiler environment (WP-02): where the self-hosted
     /// frontend bundle and its helpers resolve. Engines that never install
     /// the compiler return `None`, and callers fail closed on it.
