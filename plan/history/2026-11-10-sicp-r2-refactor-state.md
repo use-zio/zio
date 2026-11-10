@@ -3,7 +3,7 @@
 - 分支：`refactor/sicp-r2`（zio 子模块，基线 dev@7d109a0）
 - 切片合同：`plan/audit-remediation.md` "二轮 SICP 审核（2026-11-10）：R/D/P 系列" 章节（每片的验收门禁、不做事项以该章节为准）
 - 审核报告：`plan/history/2026-11-10-sicp-triple-audit.md`
-- **心跳（heartbeat）**：`2026-11-10T10:50:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
+- **心跳（heartbeat）**：`2026-11-10T11:15:00+08:00`（主会话每完成一步更新此处；watchdog 以本文件 mtime 与心跳判断会话是否存活）
 
 ## 文档片实跑新发现（2026-11-10，R8c/D-4 探针）
 
@@ -33,7 +33,7 @@
 | 16 | D-1 sicp-guide 修后重跑与改写（含 O-4） | done（O-4 记录异常待查） | 36190d1 | call-cc 全位置 3 形态 + ADR-041 原语 5 名实跑；新增两条实证边界（跨 form 续体失效、call-cc amb 恢复点异常）写入 §2.4 |
 | 17 | P-4 fuel 块计费（合同先行） | done | 本批 commit | 合同修订注记先行（6 项，含暂停捕获点保持每指令）；FUEL_BLOCK=16 块计费 + pause_due() 每指令轮询；红→绿实证（meter 101 红/112 绿）；全量 563 绿 + self-build exit 0；Criterion 同窗：主锚点 −3.08%、recursion −3.69%（如实记录低于 PF-2 预估：本机 relaxed RMW 实测 ~1-2ns，原估 3-8ns 偏高） |
 | 18 | 测量补课（bench.sh 冷窗 + 逐项台账） | done | 随 R6 批次 | bench.sh 冷窗 exit 0（sum_10M 2469ms/fib_30 843ms）+ 26 项逐项台账入 audit-remediation.md，主锚点链 1365→…→437ns |
-| 19 | 推送分支 + gh PR（base: dev） | pending | — | — |
+| 19 | 推送分支 + gh PR（base: dev） | done | https://github.com/use-zio/zio/pull/19 | 17 commit 全部推送，PR 正文列 R/D/P 各片与测量数字 |
 
 ## 中断恢复协议（watchdog 用）
 
