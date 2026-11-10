@@ -376,8 +376,7 @@ unsafe extern "C" fn control(
                 (Ok(current), Ok(Some(named))) => {
                     // st_dev is i32 on macOS and u64 on Linux; Metadata::dev()
                     // is u64 everywhere, so the libc side is the one to widen.
-                    current.dev() != named.st_dev as u64
-                        || current.ino() != named.st_ino
+                    current.dev() != named.st_dev as u64 || current.ino() != named.st_ino
                 }
                 _ => true,
             };

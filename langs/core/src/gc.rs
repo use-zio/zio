@@ -37,10 +37,10 @@
 //! referenced from another heap is conservatively kept by its outside
 //! reference and re-derived by its owner's next collection.
 
-use std::alloc::{dealloc, Layout};
+use std::alloc::{Layout, dealloc};
 use std::cell::{Cell, RefCell};
-use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -259,10 +259,8 @@ impl Heap {
         //    their holders are not visible to this heap's accounting (Rust
         //    stack locals, native captures), and dropping them would dangle
         //    those holders.
-        let drained: Vec<(usize, Box<dyn ErasedCell>)> =
-            self.cells.borrow_mut().drain().collect();
-        let mut kept: HashMap<usize, Box<dyn ErasedCell>> =
-            HashMap::with_capacity(drained.len());
+        let drained: Vec<(usize, Box<dyn ErasedCell>)> = self.cells.borrow_mut().drain().collect();
+        let mut kept: HashMap<usize, Box<dyn ErasedCell>> = HashMap::with_capacity(drained.len());
         let mut swept: Vec<Box<dyn ErasedCell>> = Vec::new();
         let mut freed = 0usize;
         for (addr, cell) in drained {

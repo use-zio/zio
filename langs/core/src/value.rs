@@ -455,10 +455,7 @@ impl ChannelPair {
     /// Dequeue a value; `nil` when empty (single-threaded: nothing can
     /// deliver concurrently, so blocking would deadlock).
     pub fn recv(&self) -> Value {
-        self.queue
-            .lock()
-            .pop_front()
-            .unwrap_or(Value::Nil)
+        self.queue.lock().pop_front().unwrap_or(Value::Nil)
     }
 }
 impl PartialEq for Value {

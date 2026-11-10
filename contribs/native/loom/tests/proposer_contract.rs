@@ -8,10 +8,10 @@ use std::sync::Arc;
 use loom::install;
 use loom::mock::test_support::parse_answer_lines;
 use loom::mock::{RecordingLlmHost, ScriptedLlmHost};
-use zio_core::gc::Gc;
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
+use zio_core::gc::Gc;
 use zio_core::value::Value;
 
 fn workspace_root() -> PathBuf {

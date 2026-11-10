@@ -94,7 +94,10 @@ fn error_escape_runs_exit_hooks_innermost_first() {
     );
     assert_eq!(
         v[1],
-        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(42), Value::Keyword("recovered".into())])),
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Integer(42),
+            Value::Keyword("recovered".into())
+        ])),
     );
 }
 
@@ -319,10 +322,8 @@ fn before_hook_error_opens_no_extent() {
 /// way vm_condition_contract reaches the interpreter: its own eval_source.
 #[test]
 fn ast_surface_rejects_dynamic_wind_with_a_typed_error() {
-    let ctx = zio_core::bootstrap::language_context(
-        zio_core::bootstrap::ModuleRoots::empty(),
-    )
-    .expect("bootstrap");
+    let ctx = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
+        .expect("bootstrap");
     let r = zio_core::interpreter::eval_source(
         &ctx,
         "ast.zio",
@@ -340,7 +341,10 @@ fn ast_surface_rejects_dynamic_wind_with_a_typed_error() {
 fn arity_is_enforced() {
     let s = session();
     let r = s.eval("arity", "(dynamic-wind (fn [] 1))");
-    assert!(r.error.is_some(), "dynamic-wind requires exactly three arguments");
+    assert!(
+        r.error.is_some(),
+        "dynamic-wind requires exactly three arguments"
+    );
 }
 
 /// The instructions survive the wire: a compiled module with winds

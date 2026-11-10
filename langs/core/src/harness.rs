@@ -376,9 +376,10 @@ impl Session {
         // reading the session's shared flag; a stale request from an
         // earlier run is consumed here.
         self.pause_flag.store(false, Ordering::SeqCst);
-        ctx.observation.set_pause_request(Arc::new(
-            crate::observer::PauseRequest::new(Arc::clone(&self.pause_flag)),
-        ));
+        ctx.observation
+            .set_pause_request(Arc::new(crate::observer::PauseRequest::new(Arc::clone(
+                &self.pause_flag,
+            ))));
         // The wall-clock clock starts at the run, not at setup: the
         // context bootstrap above runs trusted builtin code only, and a
         // budget that is eaten by setup would flake on slow machines.
@@ -470,8 +471,7 @@ impl Session {
             token: format!("{}/v{version}", run_id.0),
             run_id,
             version,
-            ttl_ms: expires_at
-                .map(|at| at.duration_since(Instant::now()).as_millis() as u64),
+            ttl_ms: expires_at.map(|at| at.duration_since(Instant::now()).as_millis() as u64),
         };
         *self.paused.borrow_mut() = Some(ParkedPause {
             run_id,
@@ -505,7 +505,7 @@ impl Session {
                 return RunResult::err(
                     run_id,
                     EvalError::custom("no paused run to resume on this session"),
-                )
+                );
             }
         };
         let expected = format!("{}/v{}", parked.run_id.0, parked.version);
@@ -541,9 +541,10 @@ impl Session {
             ctx.observation.set_deadline(limit);
         }
         self.pause_flag.store(false, Ordering::SeqCst);
-        ctx.observation.set_pause_request(Arc::new(
-            crate::observer::PauseRequest::new(Arc::clone(&self.pause_flag)),
-        ));
+        ctx.observation
+            .set_pause_request(Arc::new(crate::observer::PauseRequest::new(Arc::clone(
+                &self.pause_flag,
+            ))));
         let start = Instant::now();
         let result = crate::bytecode::resume_source(&ctx, state);
         let fuel_spent = ctx.steps_spent();

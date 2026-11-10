@@ -542,9 +542,9 @@ fn a_response_carrying_a_tool_call_must_say_so() {
 fn the_zio_binding_maps_onto_the_same_session() {
     // `llm-complete` stays the text-shaped extension binding, but it
     // goes through the same session, not a second transport.
-    use zio_core::gc::Gc;
-use zio_core::context::EvalContext;
+    use zio_core::context::EvalContext;
     use zio_core::env::Env;
+    use zio_core::gc::Gc;
 
     struct CountingHost {
         calls: std::sync::atomic::AtomicUsize,

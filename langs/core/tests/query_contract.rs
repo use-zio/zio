@@ -1,10 +1,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
 use zio_core::context::EvalContext;
 use zio_core::im::{Vector, vector};
 use zio_core::value::{NativeFn, Value};
-use std::sync::Arc;
 
 fn context() -> EvalContext {
     language_context(ModuleRoots::empty()).unwrap()
@@ -33,10 +33,13 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
     let observed = calls.clone();
     ctx.env.set(
         "query-native-probe".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("query-native-probe", move |_, _| {
-            observed.set(observed.get() + 1);
-            Ok(Value::Nil)
-        }))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "query-native-probe",
+            move |_, _| {
+                observed.set(observed.get() + 1);
+                Ok(Value::Nil)
+            },
+        ))),
     );
     let loads = Rc::new(Cell::new(0));
     let observed = loads.clone();
@@ -187,7 +190,10 @@ fn search_is_sorted_paged_and_matches_docs_without_leaking_stale_metadata() {
     assert_eq!(field(&items[0], "name"), &Value::String("qpage-a".into()));
     run(&ctx, "(def qpage-a 42)");
     let found = run(&ctx, "(apropos \"unique-query-needle\")");
-    assert_eq!(field(&found, "items"), &Value::Vector(Arc::new(Vector::new())));
+    assert_eq!(
+        field(&found, "items"),
+        &Value::Vector(Arc::new(Vector::new()))
+    );
     for invalid in [
         "(apropos \"x\" -1 2)",
         "(apropos \"x\" 0 0)",
@@ -326,7 +332,10 @@ fn enclosing_function_docs_are_not_taken_from_its_function_valued_body() {
     );
     let outer = run(&ctx, "(describe-symbol 'query-factory)");
     assert!(matches!(field(&outer, "doc"), Value::String(doc) if doc.contains("Outer factory")));
-    assert_eq!(field(&outer, "params"), &Value::Vector(Arc::new(Vector::new())));
+    assert_eq!(
+        field(&outer, "params"),
+        &Value::Vector(Arc::new(Vector::new()))
+    );
 }
 
 #[test]

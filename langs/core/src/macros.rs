@@ -1,12 +1,11 @@
-
 use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::value::{Macro, Value};
-use crate::gc::Gc;
 
 /// Apply a macro: bind args (as Sexp data) to params, eval body, return expanded Sexp.
 /// If the body is a `syntax-rules` form, use pattern matching instead of eval.
@@ -123,7 +122,9 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Buffer(_) => Err(EvalError::macro_error("macro returned a buffer value")),
         Value::Future(_) => Err(EvalError::macro_error("macro returned a future value")),
         Value::Channel(_) => Err(EvalError::macro_error("macro returned a channel value")),
-        Value::Continuation(_) => Err(EvalError::macro_error("macro returned a continuation value")),
+        Value::Continuation(_) => Err(EvalError::macro_error(
+            "macro returned a continuation value",
+        )),
     }
 }
 
@@ -657,7 +658,7 @@ mod tests {
     use crate::builtins;
     use crate::context::EvalContext;
     use crate::env::Env;
-use std::sync::Arc;
+    use std::sync::Arc;
 
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));

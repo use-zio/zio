@@ -1,12 +1,11 @@
-
 use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::value::Value;
-use crate::gc::Gc;
 
 mod bindings;
 mod condition;
@@ -59,8 +58,7 @@ pub fn eval_special_form(
 /// [`is_special_form_name`] read, so the "is this a call we can skip
 /// collecting argument forms for" predicate cannot drift from the
 /// dispatcher that would have handled it.
-type SpecialHandler =
-    fn(&[Sexp], &Gc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
+type SpecialHandler = fn(&[Sexp], &Gc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
 
 pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // Select before calling: one return slot, not one per handler in debug
@@ -106,12 +104,16 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects
         // them with a typed error instead of a second semantic surface.
-        "call-cc" => |_, _, _, _| Err(EvalError::invalid_form(
-            "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-        )),
-        "dynamic-wind" => |_, _, _, _| Err(EvalError::invalid_form(
-            "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
-        )),
+        "call-cc" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "dynamic-wind" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
         _ => return None,
     })
 }

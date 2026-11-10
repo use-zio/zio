@@ -1,11 +1,10 @@
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
-use crate::gc::Gc;
 
 // ── def ────────────────────────────────────────────────────────────
 

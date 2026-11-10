@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use zio_host::transport::process::{Process, ProcessConfig, ProcessRead};
 use zio_host::HostPolicy;
+use zio_host::transport::process::{Process, ProcessConfig, ProcessRead};
 
 fn sidecar_policy(executable: &str) -> HostPolicy {
     let mut policy = HostPolicy::default();
@@ -34,12 +34,14 @@ fn sidecar_spawns_python_and_reads_a_frame() {
         &policy,
     )
     .expect("config");
-    let mut process = Process::start_sidecar(&config, &policy)
-        .expect("sidecar spawn");
+    let mut process = Process::start_sidecar(&config, &policy).expect("sidecar spawn");
     // Drain to EOF: the mock streams a status frame, then the result.
     let mut seen = String::new();
     loop {
-        match process.read(std::time::Duration::from_millis(500)).expect("read") {
+        match process
+            .read(std::time::Duration::from_millis(500))
+            .expect("read")
+        {
             ProcessRead::Frame(frame) => seen.push_str(&frame.to_string()),
             ProcessRead::Timeout => continue,
             ProcessRead::Eof => break,
@@ -73,5 +75,8 @@ fn an_ungranted_executable_is_refused_not_run() {
         Err(error) => error,
         Ok(_) => panic!("non-granted sidecar must refuse"),
     };
-    assert!(error.to_string().contains("not a granted sidecar"), "{error}");
+    assert!(
+        error.to_string().contains("not a granted sidecar"),
+        "{error}"
+    );
 }

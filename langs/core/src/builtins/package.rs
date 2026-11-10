@@ -82,12 +82,14 @@ fn package_lookup_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
     let name = expect_symbol_name(&args[1])?;
     match Package::lookup(&pkg, &name).map_err(EvalError::custom)? {
         None => Ok(Value::Nil),
-        Some(status) => Ok(Value::Keyword(match status {
-            SymbolStatus::External => "external",
-            SymbolStatus::Internal => "internal",
-            SymbolStatus::Inherited => "inherited",
-        }
-        .to_string())),
+        Some(status) => Ok(Value::Keyword(
+            match status {
+                SymbolStatus::External => "external",
+                SymbolStatus::Internal => "internal",
+                SymbolStatus::Inherited => "inherited",
+            }
+            .to_string(),
+        )),
     }
 }
 
@@ -148,9 +150,7 @@ fn in_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     }
     let name = expect_symbol_name(&args[0])?;
     let pkg = engine.find_package(&name).ok_or_else(|| {
-        EvalError::custom(format!(
-            "in-package: no package named {name} is registered"
-        ))
+        EvalError::custom(format!("in-package: no package named {name} is registered"))
     })?;
     engine.set_current_package(Some(pkg.clone()));
     Ok(Value::Package(pkg))
@@ -178,7 +178,10 @@ fn package_p_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 pub fn register(env: &Gc<Env>) {
     use crate::value::NativeFn;
     let bind = |name: &str, f: fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>| {
-        env.set(name.to_string(), Value::NativeFunction(Arc::new(NativeFn::new(name, f))));
+        env.set(
+            name.to_string(),
+            Value::NativeFunction(Arc::new(NativeFn::new(name, f))),
+        );
     };
     bind("find-package", find_package_fn);
     bind("package-name", package_name_fn);

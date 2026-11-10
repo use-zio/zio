@@ -20,10 +20,9 @@ pub mod symbols;
 pub mod time;
 pub mod zos_access;
 
-
 use crate::env::Env;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 use std::sync::Arc;
 
 /// `(gc-collect)` → stats map. The explicit collection entry (WP-05,
@@ -41,10 +40,22 @@ fn register_gc(env: &Gc<Env>) {
             crate::gc::force_collect();
             let stats = crate::gc::thread_heap_stats();
             let map: im::HashMap<Value, Value> = [
-                (Value::Keyword("live-cells".into()), Value::Integer(stats.live_cells as i64)),
-                (Value::Keyword("total-allocated".into()), Value::Integer(stats.total_allocated as i64)),
-                (Value::Keyword("total-collected".into()), Value::Integer(stats.total_collected as i64)),
-                (Value::Keyword("collections".into()), Value::Integer(stats.collections as i64)),
+                (
+                    Value::Keyword("live-cells".into()),
+                    Value::Integer(stats.live_cells as i64),
+                ),
+                (
+                    Value::Keyword("total-allocated".into()),
+                    Value::Integer(stats.total_allocated as i64),
+                ),
+                (
+                    Value::Keyword("total-collected".into()),
+                    Value::Integer(stats.total_collected as i64),
+                ),
+                (
+                    Value::Keyword("collections".into()),
+                    Value::Integer(stats.collections as i64),
+                ),
             ]
             .into_iter()
             .collect();

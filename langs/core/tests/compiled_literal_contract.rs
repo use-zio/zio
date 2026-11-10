@@ -9,11 +9,11 @@
 //! string) to satisfy the VM's `:char` constant decoding, which takes the
 //! first scalar of the string.
 
-use zio_core::bootstrap::{language_context, ModuleRoots};
+use std::sync::Arc;
+use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode;
 use zio_core::error::EvalError;
 use zio_core::value::Value;
-use std::sync::Arc;
 
 /// Compile-and-execute one unit on the VM path — the discipline the CLI
 /// script loader runs under (ADR-021).
@@ -61,7 +61,10 @@ fn compiled_container_constants_preserve_chars() {
     .unwrap_or_else(|e| panic!("container constants failed: {e}"));
     assert_eq!(
         value,
-        Value::Vector(Arc::new(im::vector![Value::Integer(97), Value::Integer(10)])),
+        Value::Vector(Arc::new(im::vector![
+            Value::Integer(97),
+            Value::Integer(10)
+        ])),
         "vector/map-held chars corrupted: {value}"
     );
 }
@@ -72,7 +75,8 @@ fn compiled_container_constants_preserve_chars() {
 fn compiled_quote_preserves_chars() {
     let value = run_compiled("(quote #\\a)").unwrap_or_else(|e| panic!("quote failed: {e}"));
     assert_eq!(value, Value::Char('a'), "(quote #\\a) produced {value}");
-    let list = run_compiled("'(#\\a #\\space)").unwrap_or_else(|e| panic!("quoted list failed: {e}"));
+    let list =
+        run_compiled("'(#\\a #\\space)").unwrap_or_else(|e| panic!("quoted list failed: {e}"));
     assert_eq!(
         list,
         Value::List(Arc::new(im::vector![Value::Char('a'), Value::Char(' ')])),
@@ -88,7 +92,8 @@ fn compiled_quote_preserves_chars() {
 
 #[test]
 fn compiled_multibyte_char_literal_keeps_its_scalar() {
-    let value = run_compiled("(char->integer #\\中)").unwrap_or_else(|e| panic!("multibyte failed: {e}"));
+    let value =
+        run_compiled("(char->integer #\\中)").unwrap_or_else(|e| panic!("multibyte failed: {e}"));
     assert_eq!(value, Value::Integer(0x4E2D), "#\\中 produced {value}");
 }
 

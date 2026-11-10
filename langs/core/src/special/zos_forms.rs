@@ -1,14 +1,13 @@
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::Function;
 use crate::value::Value;
 use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
 use crate::zos::object::{Class, ClassRef, ObjectFlags, SlotDefinition};
-use crate::gc::Gc;
 
 /// (defclass name superclass slots)
 /// superclass: a symbol or nil (for root classes)
@@ -407,9 +406,7 @@ pub fn do_defpackage(
     while i < args.len() {
         let option = match &args[i] {
             Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "use" || k == ":use" => "use",
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "export" || k == ":export" => {
-                "export"
-            }
+            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "export" || k == ":export" => "export",
             other => {
                 return Err(EvalError::invalid_form(format!(
                     "defpackage: unexpected argument {}, expected :use or :export",
@@ -490,8 +487,7 @@ pub fn do_defpackage(
         used.push(target);
     }
     for target in &used {
-        crate::zos::package::Package::add_use(&pkg, target)
-            .map_err(EvalError::custom)?;
+        crate::zos::package::Package::add_use(&pkg, target).map_err(EvalError::custom)?;
     }
 
     // Exported names are interned here first (declare-then-export).

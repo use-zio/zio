@@ -1,13 +1,11 @@
 //! Printing, reading, and file I/O builtins (through the injectable IoHost
 //! where applicable; file operations use the host filesystem directly).
 
-
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 use std::sync::Arc;
 
 /// How `print` and `println` render one argument.

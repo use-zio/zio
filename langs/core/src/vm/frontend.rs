@@ -38,8 +38,12 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
         return Ok(value.clone());
     };
     Ok(match node.kind {
-        NodeKind::List => Value::List(Arc::new(node.children.iter().map(SyntaxNode::to_value).collect())),
-        NodeKind::Vector => Value::Vector(Arc::new(node.children.iter().map(SyntaxNode::to_value).collect())),
+        NodeKind::List => Value::List(Arc::new(
+            node.children.iter().map(SyntaxNode::to_value).collect(),
+        )),
+        NodeKind::Vector => Value::Vector(Arc::new(
+            node.children.iter().map(SyntaxNode::to_value).collect(),
+        )),
         NodeKind::Map => {
             let mut map = ImHashMap::new();
             let mut children = node.children.iter();
@@ -60,12 +64,12 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
         return Ok(Value::from(node.to_sexp()?));
     }
     Ok(match value {
-        Value::List(items) => {
-            Value::List(Arc::new(items.iter().map(compiler_datum).collect::<Result<_, _>>()?))
-        }
-        Value::Vector(items) => {
-            Value::Vector(Arc::new(items.iter().map(compiler_datum).collect::<Result<_, _>>()?))
-        }
+        Value::List(items) => Value::List(Arc::new(
+            items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
+        )),
+        Value::Vector(items) => Value::Vector(Arc::new(
+            items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
+        )),
         Value::Map(items) => Value::Map(
             items
                 .iter()
@@ -165,7 +169,10 @@ pub(crate) fn compiler_float_bits(args: &[Value]) -> Result<i64, EvalError> {
     Ok(bits)
 }
 
-pub(crate) fn compiler_fail(args: &[Value], engine: &dyn EvalEngine) -> Result<EvalError, EvalError> {
+pub(crate) fn compiler_fail(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<EvalError, EvalError> {
     if args.len() != 4 {
         return Err(EvalError::wrong_arg_count(4, args.len()));
     }
@@ -380,7 +387,10 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
     Ok(())
 }
 
-pub(crate) fn run_artifact(ctx: &EvalContext, artifact: &ModuleArtifact) -> Result<Value, EvalError> {
+pub(crate) fn run_artifact(
+    ctx: &EvalContext,
+    artifact: &ModuleArtifact,
+) -> Result<Value, EvalError> {
     run_artifact_in(ctx, artifact, &ctx.env)
 }
 
@@ -398,14 +408,5 @@ pub(crate) fn run_artifact_in(
         .functions
         .get(entry)
         .ok_or_else(|| EvalError::custom("entry function missing"))?;
-    bind_call(
-        module,
-        entry,
-        Vector::new(),
-        record,
-        Vec::new(),
-        env,
-        ctx,
-    )
+    bind_call(module, entry, Vector::new(), record, Vec::new(), env, ctx)
 }
-

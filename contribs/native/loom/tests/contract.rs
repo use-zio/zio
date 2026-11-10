@@ -9,10 +9,10 @@ use loom::mock::{
     ScriptedLlmHost, SyntheticEmbedHost,
 };
 use loom::{EmbedHost, HostErrorKind, LlmHost, install};
-use zio_core::gc::Gc;
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
+use zio_core::gc::Gc;
 use zio_core::value::Value;
 
 fn test_ctx(llm: Option<Arc<dyn ModelHost>>, embed: Option<Arc<dyn EmbedHost>>) -> EvalContext {

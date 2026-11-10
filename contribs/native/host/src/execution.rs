@@ -43,11 +43,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use zio_core::gc::Gc;
 use zio_core::bootstrap;
 use zio_core::context::{EvalContext, EvalEngine, EvalRuntime, ModuleLoader, ModuleRegistry};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
+use zio_core::gc::Gc;
 use zio_core::im::{HashMap, Vector};
 use zio_core::io::IoHost;
 use zio_core::module::{Module, ModuleTable};
@@ -213,7 +213,10 @@ pub fn evaluate_with_engine(
 pub fn install(ctx: &EvalContext, _policy: &HostPolicy) {
     ctx.env.set(
         "host/evaluate-isolated".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("host/evaluate-isolated", isolated_handler))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "host/evaluate-isolated",
+            isolated_handler,
+        ))),
     );
 }
 
@@ -495,9 +498,12 @@ fn run_candidate(
     // (defn, reduce, get-in, …); it does not define slurp / load /
     // spit / recv! / etc., which live in `builtins::io` and
     // `builtins::concurrency`.
-    if let Err(error) =
-        bootstrap::bootstrap_source_in(&ctx, "core.zio", zio_core::stdlib_source(), &zio_core::bootstrap::base_env(&ctx))
-    {
+    if let Err(error) = bootstrap::bootstrap_source_in(
+        &ctx,
+        "core.zio",
+        zio_core::stdlib_source(),
+        &zio_core::bootstrap::base_env(&ctx),
+    ) {
         cancelled.store(true, Ordering::Relaxed);
         return finish(
             Outcome::Failed {
@@ -753,27 +759,45 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     );
     ctx.env.set(
         "chan".into(),
-        Value::NativeFunction(Arc::new(refusal("chan", "concurrency primitives are unavailable"))),
+        Value::NativeFunction(Arc::new(refusal(
+            "chan",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "send!".into(),
-        Value::NativeFunction(Arc::new(refusal("send!", "concurrency primitives are unavailable"))),
+        Value::NativeFunction(Arc::new(refusal(
+            "send!",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "recv!".into(),
-        Value::NativeFunction(Arc::new(refusal("recv!", "concurrency primitives are unavailable"))),
+        Value::NativeFunction(Arc::new(refusal(
+            "recv!",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "promise".into(),
-        Value::NativeFunction(Arc::new(refusal("promise", "concurrency primitives are unavailable"))),
+        Value::NativeFunction(Arc::new(refusal(
+            "promise",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "deliver".into(),
-        Value::NativeFunction(Arc::new(refusal("deliver", "concurrency primitives are unavailable"))),
+        Value::NativeFunction(Arc::new(refusal(
+            "deliver",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "deref".into(),
-        Value::NativeFunction(Arc::new(refusal("deref", "concurrency primitives are unavailable"))),
+        Value::NativeFunction(Arc::new(refusal(
+            "deref",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "future-call".into(),

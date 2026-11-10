@@ -1,12 +1,10 @@
-
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body, parse_bindings};
 use crate::value::Value;
-use crate::gc::Gc;
 
 // ── let / let* ────────────────────────────────────────────────────
 

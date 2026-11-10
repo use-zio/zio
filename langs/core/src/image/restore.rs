@@ -19,12 +19,12 @@ use crate::bytecode::{BindingCell, Closure, ModuleArtifact};
 use crate::context::EvalContext;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::macros::value_to_sexp;
 use crate::module::Module;
 use crate::value::{Function, Macro, Value};
 use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
 use crate::zos::object::{Class, ObjectFlags, SlotDefinition};
-use crate::gc::Gc;
 
 /// Validate and rebuild `image` inside `ctx`, returning the root values
 /// in root order. Modules register last, after every root has built.
@@ -558,7 +558,10 @@ impl Builder<'_> {
             )));
         }
         let pkg = Gc::new(crate::zos::package::Package::new(
-            node.payload["name"].as_str().unwrap_or_default().to_string(),
+            node.payload["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
         ));
         self.packages.insert(id, pkg.clone());
         self.pending_packages.push(id);
@@ -587,18 +590,16 @@ impl Builder<'_> {
                     )));
                 };
                 pkg.intern(name);
-                pkg.export(name).map_err(|e| {
-                    EvalError::invalid_form(format!("package {path}: {e}"))
-                })?;
+                pkg.export(name)
+                    .map_err(|e| EvalError::invalid_form(format!("package {path}: {e}")))?;
             }
         }
         if let Some(used) = node.payload["uses"].as_array() {
             for (index, item) in used.iter().enumerate() {
                 let id = Self::ref_id(item, &format!("{path}.uses[{index}]"))?;
                 let target = self.package(id)?;
-                crate::zos::package::Package::add_use(&pkg, &target).map_err(|e| {
-                    EvalError::invalid_form(format!("package {path}: {e}"))
-                })?;
+                crate::zos::package::Package::add_use(&pkg, &target)
+                    .map_err(|e| EvalError::invalid_form(format!("package {path}: {e}")))?;
             }
         }
         Ok(())

@@ -17,7 +17,6 @@
 //! full bounded channel errors instead of blocking forever, and `recv!` on
 //! an empty channel returns `nil` instead of blocking forever.
 
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;

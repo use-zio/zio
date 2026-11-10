@@ -8,11 +8,11 @@
 //! re-registration, the definition-time circular policy, the inherited
 //! shadowing carve-out, and the import ledger riding through the image.
 
+use std::sync::Arc;
 use zio_core::bootstrap::{self, ModuleRoots};
-use zio_core::image::{restore, save, ImageLimits};
+use zio_core::image::{ImageLimits, restore, save};
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
-use std::sync::Arc;
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
@@ -26,7 +26,8 @@ fn eval(s: &Session, name: &str, src: &str) -> Value {
 
 fn eval_err(s: &Session, name: &str, src: &str) -> String {
     let r = s.eval(name, src);
-    r.error.unwrap_or_else(|| panic!("{name} was expected to fail"))
+    r.error
+        .unwrap_or_else(|| panic!("{name} was expected to fail"))
         .to_string()
 }
 
@@ -51,7 +52,10 @@ fn same_spelling_in_different_modules_resolves_distinctly() {
     );
     assert_eq!(
         out,
-        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(1), Value::Integer(2)])),
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Integer(1),
+            Value::Integer(2)
+        ])),
         "qualified names resolve per module: {out}"
     );
 }
@@ -161,7 +165,10 @@ fn def_after_import_shadows_and_re_require_respects_it() {
     );
     assert_eq!(
         out,
-        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(99), Value::Integer(1)])),
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Integer(99),
+            Value::Integer(1)
+        ])),
         "local def wins on re-require; qualified access sees the module: {out}"
     );
 }
@@ -289,7 +296,10 @@ fn import_over_inherited_builtin_is_allowed() {
     );
     assert_eq!(
         out,
-        Value::Vector(Arc::new(zio_core::im::vector![Value::Keyword("wrapped".into()), Value::Keyword("ok".into())])),
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Keyword("wrapped".into()),
+            Value::Keyword("ok".into())
+        ])),
     );
 }
 
@@ -446,7 +456,11 @@ fn use_makes_exports_inherited_and_own_shadows() {
         other => panic!("expected vector, got {other}"),
     };
     assert_eq!(used.len(), 1, "one used package: {v1}", v1 = v[1]);
-    assert_eq!(v[2], Value::Keyword("internal".into()), "own shadows inherited");
+    assert_eq!(
+        v[2],
+        Value::Keyword("internal".into()),
+        "own shadows inherited"
+    );
 }
 
 /// An inherited name reachable through two used packages is a typed
@@ -501,15 +515,27 @@ fn redeclaration_replaces_and_keeps_interned() {
             (eqv? old fresh)]"#,
     );
     let v = items(&out);
-    assert_eq!(v[0], Value::Keyword("internal".into()), "old keeps its interns");
-    assert_eq!(v[1], Value::Keyword("internal".into()), "interned set carries over");
+    assert_eq!(
+        v[0],
+        Value::Keyword("internal".into()),
+        "old keeps its interns"
+    );
+    assert_eq!(
+        v[1],
+        Value::Keyword("internal".into()),
+        "interned set carries over"
+    );
     assert_eq!(
         v[2],
         Value::Vector(Arc::new(zio_core::im::vector![Value::Symbol("y".into())])),
         "export set was replaced"
     );
     assert_eq!(v[3], Value::Boolean(true), "an object is itself");
-    assert_eq!(v[4], Value::Boolean(false), "re-declaration mints a new identity");
+    assert_eq!(
+        v[4],
+        Value::Boolean(false),
+        "re-declaration mints a new identity"
+    );
 }
 
 /// Packages are identities: equal content across distinct objects stays
@@ -530,7 +556,10 @@ fn packages_are_identities_and_the_surface_is_typed() {
     assert_eq!(v[1], Value::Boolean(true));
 
     let err = eval_err(&s, "wrong-type", "(package-name 42)");
-    assert!(err.contains("type error") || err.contains("expected"), "{err}");
+    assert!(
+        err.contains("type error") || err.contains("expected"),
+        "{err}"
+    );
 }
 
 /// Package identity survives the image: a use cycle closes on single
@@ -549,16 +578,17 @@ fn package_identity_round_trips_through_the_image() {
     )
     .expect("package program");
     let image = save::save_image(&ctx1, &[root], &ImageLimits::default()).expect("save");
-    let pkg_nodes: Vec<_> = image
-        .nodes
-        .iter()
-        .filter(|n| n.kind == "package")
-        .collect();
-    assert_eq!(pkg_nodes.len(), 2, "two packages, cycle closed: {}", pkg_nodes.len());
+    let pkg_nodes: Vec<_> = image.nodes.iter().filter(|n| n.kind == "package").collect();
+    assert_eq!(
+        pkg_nodes.len(),
+        2,
+        "two packages, cycle closed: {}",
+        pkg_nodes.len()
+    );
 
     let ctx2 = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
-    let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default())
-        .expect("restore packages");
+    let restored =
+        restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore packages");
     let Value::Package(pb) = &restored[0] else {
         panic!("expected the package root");
     };
@@ -575,8 +605,15 @@ fn package_identity_round_trips_through_the_image() {
         "pa uses pb back: the cycle is the same cells"
     );
     // Registered under its name in the target context, same identity.
-    let found = ctx2.modules.borrow().find_package("pb").expect("registered");
-    assert!(zio_core::gc::ptr_eq(&found, pb), "registration returns the restored cell");
+    let found = ctx2
+        .modules
+        .borrow()
+        .find_package("pb")
+        .expect("registered");
+    assert!(
+        zio_core::gc::ptr_eq(&found, pb),
+        "registration returns the restored cell"
+    );
 }
 
 // ── Slice 3: current-package context + macro-phase name resolution ──
@@ -606,7 +643,11 @@ fn current_package_context_switches_and_defaults_intern() {
     let v = items(&out);
     assert_eq!(v[0], Value::Nil, "no current package before in-package");
     assert_eq!(v[1], Value::Keyword("other".into()));
-    assert_eq!(v[2], Value::Keyword("internal".into()), "intern defaulted to :geo");
+    assert_eq!(
+        v[2],
+        Value::Keyword("internal".into()),
+        "intern defaulted to :geo"
+    );
 }
 
 /// One-argument intern without a current package is a typed error that

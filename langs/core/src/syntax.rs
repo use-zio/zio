@@ -12,10 +12,10 @@
 
 use im::HashMap;
 
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::span::Span;
 use crate::value::Value;
-use crate::gc::Gc;
 use std::sync::Arc;
 
 /// Where a node came from. Constant quoting, macro-generated code, and a
@@ -295,10 +295,7 @@ impl SyntaxNode {
                 Ok(i) => Sexp::Integer(i, span),
                 // Validated above to be an exact integer literal; the
                 // machine range is not the syntax's range (ADR-028 细则).
-                Err(_) => Sexp::BigInt(
-                    text().parse().expect("validated bigint literal"),
-                    span,
-                ),
+                Err(_) => Sexp::BigInt(text().parse().expect("validated bigint literal"), span),
             },
             NodeKind::Float => Sexp::Float(text().parse().expect("validated float"), span),
             NodeKind::String => Sexp::String(text().into(), span),
@@ -353,7 +350,9 @@ impl SyntaxNode {
         );
         map.insert(
             Value::Keyword("children".into()),
-            Value::Vector(Arc::new(self.children.iter().map(SyntaxNode::to_value).collect())),
+            Value::Vector(Arc::new(
+                self.children.iter().map(SyntaxNode::to_value).collect(),
+            )),
         );
         map.insert(
             Value::Keyword("span".into()),
@@ -497,7 +496,9 @@ pub fn register(env: &Gc<crate::env::Env>) {
                 ));
             };
             inspect_source(engine.source_map(), name, source)
-                .map(|nodes| Value::Vector(Arc::new(nodes.iter().map(SyntaxNode::to_value).collect())))
+                .map(|nodes| {
+                    Value::Vector(Arc::new(nodes.iter().map(SyntaxNode::to_value).collect()))
+                })
                 .map_err(|e| e.into_eval(name))
         }))),
     );

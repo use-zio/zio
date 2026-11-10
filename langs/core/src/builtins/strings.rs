@@ -1,13 +1,12 @@
 //! String operation builtins.
 
-
 use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 use std::sync::Arc;
 
 /// (str-join separator strings...) — join strings with separator.

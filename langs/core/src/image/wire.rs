@@ -219,11 +219,13 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "boolean" => value.is_boolean(),
         // An integer node's payload is a machine-range number or the
         // exact decimal text of a wider literal (ADR-028 细则).
-        "integer" => value.is_i64() || value.is_u64() || {
-            value
-                .as_str()
-                .is_some_and(|t| t.parse::<num_bigint::BigInt>().is_ok())
-        },
+        "integer" => {
+            value.is_i64() || value.is_u64() || {
+                value
+                    .as_str()
+                    .is_some_and(|t| t.parse::<num_bigint::BigInt>().is_ok())
+            }
+        }
         "float" => value.is_number(),
         "string" | "symbol" | "keyword" => value.is_string(),
         "char" => value.is_string(),

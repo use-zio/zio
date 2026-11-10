@@ -518,10 +518,7 @@ fn pause_and_resume_round_trip_over_the_wire() {
         "resume",
         json!({ "session_id": session_id, "token": token }),
     );
-    assert!(
-        resumed["error"].is_null(),
-        "resume transported: {resumed}"
-    );
+    assert!(resumed["error"].is_null(), "resume transported: {resumed}");
     assert_eq!(resumed["value"]["kind"], "integer");
     assert_eq!(resumed["value"]["value"], "5000000");
     assert!(resumed["paused"].is_null(), "the resumed run completed");

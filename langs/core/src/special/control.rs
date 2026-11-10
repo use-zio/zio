@@ -1,11 +1,10 @@
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::{Value, is_truthy};
-use crate::gc::Gc;
 
 // ── if ────────────────────────────────────────────────────────────
 

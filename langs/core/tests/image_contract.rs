@@ -68,9 +68,7 @@ fn native_bindings_record_registration_never_counter_ids() {
 
 #[test]
 fn active_futures_and_channels_are_rejected_by_name() {
-    let future = Value::Future(zio_core::gc::Gc::new(
-        zio_core::value::FutureCell::new(),
-    ));
+    let future = Value::Future(zio_core::gc::Gc::new(zio_core::value::FutureCell::new()));
     let error = image::encode_graph(&[future], &ImageLimits::default()).unwrap_err();
     assert!(error.to_string().contains("future"), "{error}");
     let channel = zio_core::value::ChannelPair::new(None);

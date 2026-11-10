@@ -60,14 +60,19 @@ fn refused_on_line(source: &str, needle: &str, line: usize) {
 }
 
 fn integers(values: &[i64]) -> Value {
-    Value::Vector(Arc::new(values.iter().copied().map(Value::Integer).collect()))
+    Value::Vector(Arc::new(
+        values.iter().copied().map(Value::Integer).collect(),
+    ))
 }
 
 // ── reader: i64 boundaries ─────────────────────────────────────────
 
 #[test]
 fn i64_endpoints_read_back_exactly() {
-    contract("[9223372036854775807 -9223372036854775808 0]", integers(&[9223372036854775807, -9223372036854775808, 0]));
+    contract(
+        "[9223372036854775807 -9223372036854775808 0]",
+        integers(&[9223372036854775807, -9223372036854775808, 0]),
+    );
 }
 
 #[test]
@@ -77,7 +82,7 @@ fn integer_syntax_beyond_i64_is_exact_not_approximated() {
     // an approximate f64; the adopted rule is the exact value itself.
     // Still never an approximation — now with every digit kept.
     for (literal, expected) in [
-        ("9223372036854775808", "9223372036854775808"),   // i64::MAX + 1
+        ("9223372036854775808", "9223372036854775808"), // i64::MAX + 1
         ("-9223372036854775809", "-9223372036854775809"), // i64::MIN - 1
         ("99999999999999999999", "99999999999999999999"),
     ] {
@@ -103,13 +108,15 @@ fn two_pow_53_neighborhood_stays_integral_and_exact() {
          \x20 (integer? 9007199254740993)\n\
          \x20 (+ 9007199254740993 -1)\n\
          \x20 (- 9007199254740993 9007199254740992)]",
-        Value::Vector(Arc::new(vec![
-            Value::Boolean(true),
-            Value::Boolean(true),
-            Value::Integer(9007199254740992),
-            Value::Integer(1),
-        ]
-        .into())),
+        Value::Vector(Arc::new(
+            vec![
+                Value::Boolean(true),
+                Value::Boolean(true),
+                Value::Integer(9007199254740992),
+                Value::Integer(1),
+            ]
+            .into(),
+        )),
     );
 }
 
@@ -117,14 +124,16 @@ fn two_pow_53_neighborhood_stays_integral_and_exact() {
 fn float_syntax_still_reads_as_float() {
     contract(
         "[1.5 -2.5e-1 1e3 .5 0.1]",
-        Value::Vector(Arc::new(vec![
-            Value::Float(1.5),
-            Value::Float(-0.25),
-            Value::Float(1000.0),
-            Value::Float(0.5),
-            Value::Float(0.1),
-        ]
-        .into())),
+        Value::Vector(Arc::new(
+            vec![
+                Value::Float(1.5),
+                Value::Float(-0.25),
+                Value::Float(1000.0),
+                Value::Float(0.5),
+                Value::Float(0.1),
+            ]
+            .into(),
+        )),
     );
 }
 
@@ -133,13 +142,15 @@ fn inf_and_nan_stay_symbols() {
     // Rust's f64 parser accepts these tokens; the reader must not.
     contract(
         "[(quote inf) (quote NaN) (quote infinity) (symbol? 'nan)]",
-        Value::Vector(Arc::new(vec![
-            Value::Symbol("inf".into()),
-            Value::Symbol("NaN".into()),
-            Value::Symbol("infinity".into()),
-            Value::Boolean(true),
-        ]
-        .into())),
+        Value::Vector(Arc::new(
+            vec![
+                Value::Symbol("inf".into()),
+                Value::Symbol("NaN".into()),
+                Value::Symbol("infinity".into()),
+                Value::Boolean(true),
+            ]
+            .into(),
+        )),
     );
 }
 
@@ -169,13 +180,11 @@ fn checked_overflow_is_a_reported_error_not_wraparound() {
 
 #[test]
 fn truncating_division_and_min_remainder_hold() {
-    contract("[(/ 5 2) (/ -5 2) (mod -9223372036854775808 -1)]",
-        Value::Vector(Arc::new(vec![
-            Value::Integer(2),
-            Value::Integer(-2),
-            Value::Integer(0),
-        ]
-        .into())),
+    contract(
+        "[(/ 5 2) (/ -5 2) (mod -9223372036854775808 -1)]",
+        Value::Vector(Arc::new(
+            vec![Value::Integer(2), Value::Integer(-2), Value::Integer(0)].into(),
+        )),
     );
 }
 
@@ -218,13 +227,15 @@ fn wire_roundtrip_keeps_i64_and_float_bits() {
     let again = bytecode::compile_source(&ctx, SOURCE, source).unwrap();
     assert_eq!(bytecode::serialize_module(&again).unwrap(), wire);
     let restored = bytecode::deserialize_module(&wire).unwrap();
-    let expected = Value::Vector(Arc::new(vec![
-        Value::Integer(9223372036854775807),
-        Value::Integer(-9223372036854775808),
-        Value::Float(0.1),
-        Value::Float(1.5e300),
-    ]
-    .into()));
+    let expected = Value::Vector(Arc::new(
+        vec![
+            Value::Integer(9223372036854775807),
+            Value::Integer(-9223372036854775808),
+            Value::Float(0.1),
+            Value::Float(1.5e300),
+        ]
+        .into(),
+    ));
     assert_eq!(bytecode::execute_module(&ctx, &module).unwrap(), expected);
     assert_eq!(bytecode::execute_module(&ctx, &restored).unwrap(), expected);
     // The wire text itself carries the exact integer digits and the
@@ -276,8 +287,14 @@ fn json_integer_boundaries() {
         // i64 range arrives exact, both endpoints.
         ("9223372036854775807", "9223372036854775807"),
         ("-9223372036854775808", "-9223372036854775808"),
-        ("(json-parse \"9223372036854775807\")", "9223372036854775807"),
-        ("(json-parse \"-9223372036854775808\")", "-9223372036854775808"),
+        (
+            "(json-parse \"9223372036854775807\")",
+            "9223372036854775807",
+        ),
+        (
+            "(json-parse \"-9223372036854775808\")",
+            "-9223372036854775808",
+        ),
         // Round-trip through stringify keeps the exact digits.
         (
             "(json-parse (json-stringify 9223372036854775807))",
@@ -294,7 +311,8 @@ fn json_integer_boundaries() {
     }
     // 2^63..2^64 was written as digits and cannot be carried exactly:
     // refused, not retyped as a float.
-    let error = run("(json-parse \"9223372036854775808\")").expect_err("beyond-i64 JSON integer is refused");
+    let error = run("(json-parse \"9223372036854775808\")")
+        .expect_err("beyond-i64 JSON integer is refused");
     assert!(
         error.to_string().contains("exceeds signed 64-bit range"),
         "expected explicit refusal, got: {error}"

@@ -3,14 +3,13 @@
 //! These go through the `zos` layer's public helpers; the only GF
 //! downcast lives in `zos::apply`.
 
-
 use im::vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 use std::sync::Arc;
 
 // ── ZOS Object Operations ─────────────────────────────────────────
@@ -231,7 +230,8 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
                         crate::zos::gf::MethodQualifier::After => Value::Keyword("after".into()),
                         crate::zos::gf::MethodQualifier::Around => Value::Keyword("around".into()),
                     };
-                    let method_desc: im::Vector<Value> = vector![Value::List(Arc::new(specializers)), qual,];
+                    let method_desc: im::Vector<Value> =
+                        vector![Value::List(Arc::new(specializers)), qual,];
                     methods.push_back(Value::List(Arc::new(method_desc)));
                 }
                 Ok(Value::List(Arc::new(methods)))
@@ -296,6 +296,9 @@ pub fn register(env: &Gc<Env>) {
     );
     env.set(
         "generic-function-methods".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("generic-function-methods", gf_methods_fn))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "generic-function-methods",
+            gf_methods_fn,
+        ))),
     );
 }
