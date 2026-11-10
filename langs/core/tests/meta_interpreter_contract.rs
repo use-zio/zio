@@ -326,7 +326,7 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
                 engine
                     .intercept_native(
                         &eval,
-                        &vec![Value::List(Arc::new(im::vector![
+                        &[Value::List(Arc::new(im::vector![
                             Value::Symbol("+".into()),
                             Value::Integer(40),
                             Value::Integer(2)
@@ -489,6 +489,70 @@ fn meta_method_combination_keeps_captured_side_effect_order() {
             ]))
         ]))
     );
+}
+
+// S-1 (二轮 SICP 审核): call-cc / dynamic-wind are VM-only control forms
+// (ADR-021). Both stage-0 surfaces must reject them with the same typed
+// invalid-form error — the meta interpreter may not degrade the head
+// into an ordinary symbol lookup failure.
+#[test]
+fn vm_only_control_forms_reject_with_identical_typed_errors_on_both_faces() {
+    for (name, source) in [
+        ("call-cc", "(call-cc (fn [k] 5))"),
+        (
+            "dynamic-wind",
+            "(dynamic-wind (fn [] nil) (fn [] 1) (fn [] nil))",
+        ),
+    ] {
+        let message = format!(
+            "{name} requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only"
+        );
+        let (ast, _) = context();
+        let expected = bootstrap::eval_source(&ast, "vm-only.zio", source).unwrap_err();
+        let (meta, _) = context();
+        let actual = zio_core::interpreter::eval_source(&meta, "vm-only.zio", source).unwrap_err();
+        let (
+            zio_core::error::EvalError::InvalidForm(expected_text, expected_context),
+            zio_core::error::EvalError::InvalidForm(actual_text, actual_context),
+        ) = (&expected, &actual)
+        else {
+            panic!(
+                "{name}: both faces must reject with typed invalid-form; ast={expected:?} meta={actual:?}"
+            );
+        };
+        assert_eq!(actual_text, &message, "{name}: meta text drifted");
+        assert_eq!(expected_text, &message, "{name}: ast text drifted");
+        // Separate contexts own separate source maps, so compare the
+        // location observables (byte range, line, col) plus the source
+        // name each face recorded — the contract's four observables.
+        let (expected_span, actual_span) = (
+            expected_context.span.expect("ast span"),
+            actual_context.span.expect("meta span"),
+        );
+        assert_eq!(
+            (
+                actual_span.start,
+                actual_span.end,
+                actual_span.line,
+                actual_span.col
+            ),
+            (
+                expected_span.start,
+                expected_span.end,
+                expected_span.line,
+                expected_span.col
+            ),
+            "{name}: span diverged between faces"
+        );
+        assert_eq!(
+            meta.source_map.source_name(actual_span.source_id),
+            "vm-only.zio"
+        );
+        assert_eq!(
+            ast.source_map.source_name(expected_span.source_id),
+            "vm-only.zio"
+        );
+    }
 }
 
 #[test]

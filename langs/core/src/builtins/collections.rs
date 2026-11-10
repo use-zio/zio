@@ -362,7 +362,7 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 /// values; later pairs win, like put. An odd argument count is a typed
 /// rejection (ADR-036).
 pub fn hash_map(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         return Err(EvalError::custom(
             "hash-map requires an even number of key-value arguments",
         ));

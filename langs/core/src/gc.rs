@@ -123,6 +123,13 @@ impl<T: ?Sized + Trace> ErasedCell for GcCell<T> {
 
 /// The collector contract: see the module docs. Implementors visit each
 /// direct `Gc` child's cell address and do not descend into targets.
+///
+/// # Safety
+///
+/// Implementors must pass every directly held `Gc` child's cell address to
+/// `visit`. Omitting a child makes the collector treat a reachable cell as
+/// garbage and free it, which is a use-after-free. `visit` must only observe
+/// addresses; retaining the visited cells is the collector's decision.
 pub unsafe trait Trace {
     fn trace(&self, visit: &mut dyn FnMut(usize));
 }

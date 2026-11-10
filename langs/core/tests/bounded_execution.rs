@@ -148,7 +148,6 @@ fn depth_budget_survives_alongside_fuel_and_deadline() {
         max_duration: Some(Duration::from_secs(30)),
         max_output_bytes: None,
         depth: Some(50),
-        ..Default::default()
     });
     let result = s.eval("deep", DEEP);
     assert!(

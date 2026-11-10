@@ -39,26 +39,6 @@ fn contract(source: &str, expected: Value) {
     assert_eq!(actual, expected, "{source}");
 }
 
-/// The source must be refused with an error carrying `needle` and the
-/// reported line, proving the refusal points at where the literal was
-/// written rather than producing a value.
-fn refused_on_line(source: &str, needle: &str, line: usize) {
-    let error = match run(source) {
-        Err(error) => error,
-        Ok(value) => panic!("{source}\nexpected refusal, got value {value}"),
-    };
-    assert!(
-        error.to_string().contains(needle),
-        "{source}\nexpected refusal containing {needle:?}, got: {error}"
-    );
-    let span_line = error.span_context().span.map(|span| span.line);
-    assert_eq!(
-        span_line,
-        Some(line),
-        "{source}\nrefusal must carry the literal's line, got {span_line:?}: {error}"
-    );
-}
-
 fn integers(values: &[i64]) -> Value {
     Value::Vector(Arc::new(
         values.iter().copied().map(Value::Integer).collect(),

@@ -279,10 +279,8 @@ pub fn eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> 
         // 细则): the machine range is a representation detail, not a
         // value distinction. Everything else keeps the structural
         // equality the contract pins.
-        let numeric = match (first, other) {
-            (Value::Integer(_) | Value::BigInt(_), Value::Integer(_) | Value::BigInt(_)) => true,
-            _ => false,
-        };
+        let numeric = matches!(first, Value::Integer(_) | Value::BigInt(_))
+            && matches!(other, Value::Integer(_) | Value::BigInt(_));
         let differs = if numeric {
             compare(first, other)? != Order::Equal
         } else {

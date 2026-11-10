@@ -122,3 +122,112 @@
 - **AR-05**：12 项语义陷阱进两书（全部例子 CLI 实跑核对），`tools/project-status.sh --check` ok；status.md 重生成（Rust tests 579→643、native bindings 107→132）。
 - **验收门（每切片）**：`RUST_MIN_STACK=33554432 cargo test -p zio-core` exit 0（27 套件全绿）+ `self-build --verify` exit 0（stdlib 新名与 6 个新宏进入自举固定点）+ CLI 逐条探针。
 - 未测边界：rand/rand-int 只断言值域与类型（不作分布断言）；持久化库与 core 的 merge 差异为文档化共存而非合并。
+
+### 2026-11-09 · 批次 3 · AR-07——完成
+
+- revision：d75327b（记录补写于 2026-11-10，原文见提交信息与 ee9b463 ADR-039 采纳记录）。
+- **机制**：全局查找调用点缓存（ADR-039）：`Global(String)` → `Global(u32)` 槽索引，模块槽表解码期分配（wire JSON 与 MODULE_VERSION 不变）；`Env` 加代际计数器，5 个变异键（set/def/define-macro/import 系）完备失效；证据校验失败静默回退零分配查找（ADR-039"不因缓存报错"）。
+- **锚点前后**：sum_loop_unit 789 → 701ns/迭代（−11.1%）；recursion_unit −15.1%。
+- **门禁**：538 测试全绿；heap_lifecycle 合同实施期抓出缓存值住 Gc-traced env 桶仓的 artifact 环并当场修正；新 global_slot_contract 10 用例；自举固定点零回归。
+
+### 2026-11-09 · 批次 3 · AR-08——完成
+
+- revision：6f16b3d（记录补写于 2026-11-10，原文见提交信息）。
+- **机制**：Value 表示瘦身（ADR-040）：List/Vector 句柄装箱 `Arc<im::Vector>`、`NativeFn` 装箱 `Arc<NativeFn>`（实测驱动），`Value` 72B → 32B（`const` 断言永久钉住 ≤32，value.rs:367-370）；Map 已指针级不动；`Trace` 穿透 Arc blanket impl；wire/镜像字节零变化（image_contract + self-build 双实证）。
+- **锚点前后**：27 项基准全部改善——主锚点 sum_loop_unit 701 → 589ns/迭代（−16.96%），recursion −12.2%，编译轴 −14.1%。
+- **门禁**：56 文件 +651/−571，全量测试绿（含 image/harness/self_hosting 重点盯防）。
+
+
+### 2026-11-10 · 批次 3 · AR-09——完成
+
+- revision：本分支 refactor/sicp-r2 首个提交（基线 7d109a0）；半途在制品（Outcome 协议迁移断裂，6 处编译错误）由本轮收尾完成，非重写。
+- **机制**：取指瘦身——活跃函数记录缓存 `fn_record`（帧的 (module, fn_index) 变化点才重derive，热路径每指令一次 code-vector 查找替代 functions+code 两次查找），取指借用 `&Instruction` 替代 clone；fuel 计费与 pause 轮询融合为单次虚调用 `tick()`（计费仍严格先于轮询，拒绝仍先于捕获，`EvalEngine` 默认实现位等价，AST 面未改调用点）；派发闭包不得写 `module`（fn_record 借用它）——编译调用经 `Outcome::Call/Tail` 把帧切换携带出闭包，循环侧以 `mem::replace` 把旧 module MOVE 进 caller 帧（每调用省一次 Arc clone）。
+- **收尾补漏**：tail 臂补回 `source_id = next_source;`（在制品迁移时丢失，影响错误 span/调试信息）。
+- **Criterion 前后对照（release，同机连续，ar08-head → ar09-fix）**：`vm_execute_precompiled/sum_loop_unit` 6.118 → 5.706ms（**−6.7%**，主锚点 612 → 571ns/迭代）；`vm_execute_precompiled/recursion_unit` 451.9 → 427.4µs（−5.4%）；`production_run_source/sum_loop_unit` 8.949 → 8.500ms（−5.0%）。vm_compile 轴 +0.0~+1.2%（噪声带内）；AST 轴首测 fn_call/gf_dispatch 出现 +3.0~3.6% 疑似回归，**复测证伪**（三锚点回至基线水平，fn_call 1246ns 低于基线 1255ns），定性为测量噪声——AST 面代码路径位等价（tick 仅新增，未改既有调用点）。
+- **门禁**：`RUST_MIN_STACK=33554432 cargo test -p zio-core` 全绿（continuation/dynamic_wind/pause_resume/vm_condition/heap_lifecycle 重点盯防——调用协议改造不得动快照语义）；`self-build --verify` exit 0。
+- **不做**：不引入 unsafe；快照/暂停语义零改动（Outcome 携带的状态与原内联赋值逐字段相等）。
+
+---
+
+# 二轮 SICP 审核（2026-11-10）：R/D/P 系列
+
+来源：[2026-11-10 三镜头审核](history/2026-11-10-sicp-triple-audit.md)（语言设计 D-x / 代码实现 I-x / 性能 PF-x，下称"三轮审核报告"）。纪律与 AR 系列相同：行为保持、合同看护、每片独立提交、Criterion/测量片单独对照窗。进度台账：`plan/history/2026-11-10-sicp-r2-refactor-state.md`（每片完成后更新状态与心跳）。
+
+## R 系列（实现重构；来源：三轮审核报告 Part 2 的 I-x 与 §4 分片）
+
+- **R1 ✅ 收尾 AR-09**：完成 Outcome 协议迁移 + 补写 AR-07/08/09 执行记录。已完成，见上文 AR-09 记录（含 −6.7% 主锚点对照与噪声证伪）。
+- **R2 cleanup 去重**：提取 `run_cleanup_fns`（module, fns, locals, env, engine → Option<EvalError>）与 `combine_cleanup_failure`，`Instruction::EndUnwindProtect`（engine.rs:1404-1427 一带）与 `DynStep::RunCleanup`（1783-1815 一带）共用；`WithCleanupError` 合成块两份（1804-1814、1819-1824 一带）同并。验收：vm_condition_contract §4/§5 全部 + dynamic_wind_contract 全绿，行为逐字节等价（首错保留、cleanup 失败不吞原错误）。
+- **R4 死代码清理**：删 `do_let_inner` 的 `sequential` 参数与不可达 else 分支（letloop.rs，两处调用点均传 true）；删 `ZIO_PROBE_ARITY` 环境钩子（env.rs:340-344，库代码 debug 印刷）或移至 debug_assertions；删 loader.rs bootstrap 名称收集中的 `"defmacro-rules"` 死名（全仓无此形式）。验收：special 单测 + self_hosting + 自举固定点。
+- **R3 测试迷你 reader 收敛**：三份逐字拷贝（eval.rs:671-869、special/control.rs:164-321、special/letloop.rs:160-317，约 530 行）收敛为 `#[cfg(test)]` 共享模块（src/testing.rs 或同型），一处实现三处引用；不扩测试断言（control/letloop 版缺 `` ` ``/`~` 分支——补分支属扩展，另列）。验收：既有 src 单测全绿，断言零改动。
+- **R5 engine 观测/符号臂提取**：`Instruction::Call` 臂观测块（engine.rs:1035-1080 一带）→ `report_compiled_call`；Return 臂教学报告 → `report_return`；符号提取模式 4 处重复（1318/1482/1502/1522 一带）→ `symbol_operand(value) -> Result<String>`；`engine_identity` 裸指针表达式 2 处（674、1544 一带）→ 单一函数 + 胖指针身份注释。验收：全量合同绿；观测仅在 active 时执行（冷路径无影响），fault_pc 与 TeachingCall 字段逐字段保持。
+- **R6 run_loop 指令族拆分**：引入 `RunState<'a>`（module/fn_index/locals/env/stack/handlers/error_envs/pc/calls/dyn_frames/fn_record），按指令族拆执行函数（stack_ops/call/dynamic/condition 系），Outcome 协议不变，fault_pc 语义与 unwind 边界逐点保持。**最大一片，须单独批次**：Criterion 全锚点对照（不劣化）+ bench.sh 冷窗口复测（顺带补 AR-07 以来缺的冷窗记录）。前置：R1/R2/R5 已合入。
+- **R7 打印/Display 去重**：pretty_print 的 List/Vector 分支（value.rs:733-801）提取 `pretty_seq(f, items, open, close, indent)`；EvalError::Display 22 臂位置后缀拼接统一 helper（error.rs:239-340+）。验收：输出逐字节不变（fmt.rs 13 打印测试 + reader_dispatch span 断言）。
+- **R8 文档/合同补强**：(a) syntax-reference 增"保留名"节（37 特殊形式名 + 单一来源说明，I-8），可选合同钉"defmacro 同名拦截"；(b) wire rename 表 ↔ Instruction 变体数防护测试（S-4）；(c) meta_interpreter_contract 补 call-cc/dynamic-wind 拒绝形态探针（红）→ evaluator.zio `zi-e-special` 补 4 行同文案类型化拒绝（绿）——S-1 修复，本轮唯一语义改动片，独立提交并记录。
+
+## D 系列（设计整改；来源：三轮审核报告 Part 1 的 D-x/O-x）
+
+- **D-2**：compiler.zio `zc-let` loop 分支补单表达式检查（对齐 letloop.rs:96-102 / evaluator.zio:732 文案），toolchain_contract 或新合同补"多 form loop body 编译路径类型化拒绝"红→绿；self-build --verify 复核固定点。
+- **D-6**：pipeline.zio 头注释报错时点统一为"运行期报错（展开期 ExpandError 为 Planned）"，与 feature-matrix 一致，一行。
+- **D-5**：language-reference 增"相等与身份"小节：eq?/eqv?/equal?/= 四谓词表 + "'=' 非数值对走结构比较"显式条目 + cell/package/continuation 堆身份裁决汇总。
+- **D-4**：局部 defmacro"仅顶层"边界进两书宏节（AR-05 风格，一句话 + 实跑核对）。
+- **D-1（含 O-4）**：sicp-guide 修后重跑与改写——§2.4 call-cc 改"全位置可用（continuation_contract 形态矩阵）"、§2 对照表与 §5.5 更新为"stdlib 已提供 ADR-041 三组原语"、§2.2/2.3/2.5 标"教学绕道，生产用 stdlib"；S7 增 call-cc 版 amb（CPS 版保留为对照）。例子逐条 fresh CLI 实跑核对。
+- **进 WP 路线（本轮不做，记录归口）**：D-3（元面 HOF 拦截改"仅目标闭包、其余委托 native"）、O-1（stdlib 通用操作协议化，ADR 先行）、O-2（操作表原语）、O-5（动态绑定：先措辞降级）、O-3（stream 误用边界 + stream?）、O-6（两种空的正式裁决）。
+
+## P 系列（性能小包；来源：三轮审核报告 Part 3 的 PF-x；全部 Criterion 单独对照窗）
+
+- **P-1（PF-1+PF-6 卫生包）**：观测门内移（callee_name 克隆挪进 is_active/teaching 分支，engine.rs:1037 一带）+ verify/resolve_slot_target 引用化遍历（2442-2464、2404-2434 一带，只克隆命中层）。验收：recursion/fib 轴对照（预期 −3~7%）+ 全量合同绿。
+- **P-2（PF-5 code/constants slice 化）**：解码期 `Vector<Instruction>` → `Box<[Instruction]>`（constants 同型），wire 与枚举不变，validate_function 一次转换。验收：主锚点对照（预期 −5~13%）+ image/self_hosting（镜像字节不变）。
+- **P-3（PF-3 实参直迁）**：bind_locals 增"从 drain 迭代器直迁"变体，静态 arity 相等（非 rest）时跳过运行时 arity 分支；错误路径（wrong_arg_count）信息不变。验收：recursion/fib 对照（预期 −3~6%）+ continuation 合同。
+- **P-4（PF-2 fuel 块计费）**：**合同先行**——先立细则（块粒度 N=16-64、取消/预算读取滞后 ≤N、fuel_ceiling 拒绝点移动、暂停捕获点保持每指令、benchmarks.md 预算层注记），再实现 run_loop 本地计数器 + `spend_fuel_by(N)`。验收：bounded_execution/预算合同修订后全绿 + 主锚点对照（预期 −8~20%）。
+  - **P-4 合同修订记录（2026-11-10，先于实现）**：块粒度定为 **N=16**（`vm::FUEL_BLOCK`，engine.rs 导出）。受影响合同与各自修订：
+    1. **`context.rs` `EvalEngine::tick`（AR-09 融合 tick）拆分**：燃料计费移至 run_loop 块计费——每 16 条指令一次 `spend(16)`，经现有 `EvalRuntime::spend` 通道（不新增计费接口）；pause 轮询拆为 `EvalEngine::pause_due()`（默认实现 = 原 tick 的轮询半 `pause_request().capture_ready()`），**保持每指令轮询**（ADR-032 捕获点不变）。块边界上计费仍严格先于轮询——拒绝仍先于捕获；tick 方法本体移除（其"每指令一次虚调用"前提随块计费失效）。
+    2. **取消/期限/超限拒绝点移动**：cancel/deadline 检查在 `spend_fuel_by` 内，随之由每指令移至块边界——取消响应与 deadline 触发滞后 ≤16 条指令（harness_contract §9 "next fuel checkpoint" 的可观察点即块边界，<5s 延迟断言不受影响）；**fuel_ceiling 拒绝不再指令级精确**：超额执行 ≤N−1 条指令后在块边界被拒，meter 为整块（>ceiling、≤ceiling+N）。
+    3. **fuel_spent() 读取滞后**：中途读取滞后 ≤N−1；run_loop **正常退出与暂停捕获点冲账**（pending 尾块 best-effort spend——计账写入不拒绝已完成运行，错误 unwind 路径不冲账）——运行边界与暂停时刻的 meter 精确到已执行指令（CLI `steps_spent() >= limit` 复核与 harness 运行边界读取保持精确）。
+    4. **暂停捕获点保持每指令**：ADR-032 freeze 语义、快照 pc/fault_pc 语义零变化；捕获点冲账后恢复，同一 Observation 预算继续（无退款、无重置），计数器按激活本地重启。
+    5. **不动面**：AST 面计费（eval.rs 每节点 spend(1)）、外层 run 计费点、depth 计费、`Observation::spend_fuel_by` 本体（cancel→deadline→ceiling 顺序）——P-4 只改 VM 每指令路径的计费节奏。
+    6. **受影响合同与修订**：`vm/tests.rs::fuel_charged_per_instruction` 改名 `fuel_charged_on_the_same_engine`（名字不再钉每指令粒度，断言零改动）；新增 `fuel_refusal_lands_on_a_block_boundary`（红→绿：纯 VM 拒绝 run 的 meter 为整块、>ceiling、≤ceiling+N；旧实现 meter=ceiling+1 即红）；bounded_execution / harness_contract / pause_resume_contract / continuation_contract 均为不等式或延迟断言（无精确步数断言），实测全绿、断言零改动，仅以本记录为计量粒度的解释依据；`benchmarks.md` 预算与取消层加一行注记。
+  - **P-4 执行记录（2026-11-10 · 完成）**：实现形态——run_loop 本地 `fuel_block: u64` 计数器，每 16 次派发一次 `engine.spend(FUEL_BLOCK)`（经现有 `EvalRuntime::spend` 通道，无新计费接口），pause 轮询拆为 `EvalEngine::pause_due()`（每指令，仅外层循环捕获不变）；外层 Return 出口与暂停捕获点 best-effort 冲账尾块（错误 unwind 不冲账）。红→绿实证：旧实现下 `fuel_refusal_lands_on_a_block_boundary` meter=101（101%16=5）红；实现后 meter=112（100+12，整块）绿。验证门：`RUST_MIN_STACK=33554432 cargo test -p zio-core` 全量 563 绿 exit 0；`self-build --verify` exit 0。Criterion 同机同窗对照（`p4-fix` vs `p4-head`，r6-split 跨窗漂移 +2~6% 已证不可比）：主锚点 `vm_execute_precompiled/sum_loop_unit` 444.8→431.1 ns/迭代（**−3.08%**），`recursion_unit` 328.2→316.1 µs（**−3.69%**），`production_run_source/sum_loop_unit` −2.79%；**实测低于 PF-2 预估下限 −8%**——PF-2 的 3-8ns/RMW 估计对本机（Apple Silicon，无竞争 relaxed fetch_add ≈1-2ns）偏高，块计费物理上限即 15 次 RMW+分支 ≈ 20-30ns/迭代，实测节省 ~14ns/迭代与之一致；AST 对照轴同窗漂移 +0.1~+6.5%（p4-fix 窗整体偏慢 ~1-2%），漂移调整后真实改善估 ~−4~5%。macro_unit +2.24%（6.4µs 小单元噪声带）。
+- **测量补课（零代码）**：AR-09 提交后补 bench.sh 冷窗口一轮（AR-07 以来缺）；26 项基准逐项数字进执行记录（消除"27 项全改善"式汇总）。
+- **WP 路线归口（本轮不做）**：PF-4（常量物化）、PF-10（逐 form artifact 直通）→ WP-04；PF-7（stdlib 预编译，估 −25~50%，固定点/冷启动/装载三面风险）→ 新 WP 立项；PF-8（Gc 句柄去 Rc）→ 待长会话基准存在后议；PF-9 → 不单独做（P-4 落地时顺带评估）。
+
+## 批次顺序
+
+R2 → R4 → D-2 → D-6 →（以上文件互斥可混批）→ R3 → R5 → R7 → P-1 → P-2 → P-3 → R6（独立批次，配冷窗）→ R8 → D-5 → D-4 → D-1 → P-4（合同先行，独立）→ 测量补课 → 推送 + PR。
+
+每片验收通用门：`RUST_MIN_STACK=33554432 cargo test -p zio-core` 全绿；触及 assets/ 或编译器的片加 `cargo run -p zio-cli -- self-build --verify`；测量片 Criterion 同机连续对照。提交：中文 conventional 风格，每片一个 commit。
+
+### 2026-11-10 · 二轮重构 · 测量补课——逐项基准台账（补 AR-07 以来缺口）
+
+- 来源：Criterion 基线 `r6-split`（R6 落地后，release，同机；本表消除"27 项全改善"式汇总）。主锚点链更新：1365→799（AR-06）→701（AR-07）→589（AR-08）→571（AR-09）→**437ns/迭代**（r6-split，R1~R6+P-1..3 累计 −23.9% 于 AR-09 后水平）。
+- **bench.sh 冷窗口**（AR-06 以来首窗，2026-11-10，R6 批次内）：Zio sum_10M **2469ms**、fn_call_10M **3592ms**、map_1000×1000 **2011ms**、fib_30 **843ms**（AR-06 后基线 4833/6747/2450/1501ms——AR-07~09 + P-1..3 + R6 累计效果；Rust/Python/Node completed，SBCL skip 未装，exit 0）。
+
+| 基准 | 中位（r6-split） |
+| --- | --- |
+| `vm_execute_precompiled/sum_loop_unit` | 4.369 ms |
+| `vm_execute_precompiled/recursion_unit` | 326379 ns |
+| `vm_execute_precompiled/macro_unit` | 6164 ns |
+| `vm_compile/sum_loop_unit` | 2.416 ms |
+| `vm_compile/recursion_unit` | 4.339 ms |
+| `vm_compile/macro_unit` | 2.344 ms |
+| `production_run_source/sum_loop_unit` | 7.111 ms |
+| `production_run_source/recursion_unit` | 4.865 ms |
+| `production_run_source/macro_unit` | 2.457 ms |
+| `stage0_ast/add_10_ints` | 1922 ns |
+| `stage0_ast/closure_call` | 1057 ns |
+| `stage0_ast/cons_chain_5` | 4685 ns |
+| `stage0_ast/countdown_1k` | 995338 ns |
+| `stage0_ast/countdown_10k` | 9.941 ms |
+| `stage0_ast/defstruct_access` | 1070 ns |
+| `stage0_ast/defstruct_construction` | 1394 ns |
+| `stage0_ast/filter_over_15` | 6718 ns |
+| `stage0_ast/fn_call` | 1265 ns |
+| `stage0_ast/gf_dispatch_circle` | 1602 ns |
+| `stage0_ast/gf_dispatch_square` | 1617 ns |
+| `stage0_ast/gf_multi_dispatch` | 2153 ns |
+| `stage0_ast/loop_1k` | 938691 ns |
+| `stage0_ast/loop_10k` | 9.394 ms |
+| `stage0_ast/macro_expand` | 1788 ns |
+| `stage0_ast/map_over_15` | 5145 ns |
+| `stage0_ast/try_catch_no_error` | 735 ns |
+
+- 已知测量边界：本机跨会话漂移 ±5%（compile 轴首窗 +0.9%→复测 −5.1% 实证）；AST 轴 countdown/map/gf 系噪声带 ±4-6%；疑似回归以 90s 冷却后单锚点复测为准（本轮三次复测均证伪为噪声）。

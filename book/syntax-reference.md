@@ -84,6 +84,27 @@ positive
 3 -3
 ```
 
+### 3.1 保留名与特殊形式优先
+
+位于 head 位置的名字先查特殊形式表（37 名，单一来源：`langs/core/src/special/mod.rs` 的 `special_form_handler`，`is_special_form_name` 由同一张表派生）。当前规则（两面不同，均为实跑/实现核对，2026-11-10）：
+
+| 同名定义 | AST／元循环面 | 编译面（生产路径） |
+| --- | --- | --- |
+| 普通函数 | 特殊形式优先：head 位按特殊形式处理，函数体只在非 head 位按值调用 | 同左（见语言参考 and/or 条目） |
+| `defmacro` | 特殊形式优先，同名宏永不生效（eval 先查特殊形式表再展开宏） | **宏遮蔽特殊形式**：宏定义之后的代码，head 位同名调用按宏展开（实跑：`(defmacro and [x] 999)` 后 `(and 1 2)` 走宏并报其 arity 错误；后编译的函数体内同样遮蔽） |
+
+37 名清单：
+
+```text
+quote  quasiquote  unquote  unquote-splicing  set!  def  defn  if  do  fn
+let  let*  loop  recur  defmacro  and  or  cond  module  require  export
+defclass  defgeneric  defmethod  call-next-method  defpackage  try
+with-handlers  restart-case  invoke-restart  find-restart  unwind-protect
+condition?  signal-condition!  error!  call-cc  dynamic-wind
+```
+
+其中 `call-cc` 与 `dynamic-wind` 只在指令 VM（编译路径）可用，AST 面按 ADR-021 类型化拒绝而非提供第二套语义。保留名清单与实现表同步维护：改表必改本节。
+
 ## 4. quote 与 quasiquote
 
 `'x` 等价于 `(quote x)`；反引号构造模板，`~` 求值，`~@` 拼接列表或向量。不是 Common Lisp 的逗号语法。嵌套模板按深度处理；映射允许键和值 unquote，不支持键值拼接；模板外 unquote、模板根处拼接和非序列拼接拒绝。详见[引用与模板](language-reference.md#引用与模板)。
@@ -135,7 +156,7 @@ positive
 
 ## 6. 宏与 syntax-rules
 
-详见[宏、macroexpand 与 eval](language-reference.md#宏macroexpand-与-eval)。过程宏接收未求值代码，返回可转回表达式的数据；展开结果再求值。`macroexpand-1` 展开最外层一次，`macroexpand` 重复最外层展开，不遍历所有子表达式；它们与 `eval` 使用会话全局环境，不捕获调用点局部变量。编译期宏不能假装拥有尚未运行的局部捕获；不要在宏展开阶段放置依赖运行期顺序的 I/O。
+详见[宏、macroexpand 与 eval](language-reference.md#宏macroexpand-与-eval)。过程宏接收未求值代码，返回可转回表达式的数据；展开结果再求值。`macroexpand-1` 展开最外层一次，`macroexpand` 重复最外层展开，不遍历所有子表达式；它们与 `eval` 使用会话全局环境，不捕获调用点局部变量。编译期宏不能假装拥有尚未运行的局部捕获；不要在宏展开阶段放置依赖运行期顺序的 I/O。宏定义一律写在顶层：函数体内的局部 `defmacro` 安装发生在运行期，编译面的编译期展开会在使用点类型化失败（详见语言参考"宏、macroexpand 与 eval"节）。
 
 `syntax-rules` 当前支持有序子句、`_`、literal、列表／定长向量模式，以及列表尾部 `...` 与对应模板替换。它会重命名部分引入绑定及其引用，但自由名仍在调用环境解析，literal 也不具备完整作用域等价：**不完整卫生**，不承诺任意嵌套 ellipsis、向量重复或完整 Scheme 语义。宏体防捕获可用 `gensym`：返回进程内计数器保证唯一名的符号（可选前缀参数，默认 `G__`）；它不是 Common Lisp 的 uninterned 符号——这是 WP-07 符号身份系统下的当前差异。
 

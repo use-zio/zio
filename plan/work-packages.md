@@ -105,7 +105,7 @@
 ## WP-12：完整开发发行与库消费闭包
 
 - **输入设计**：[架构](../docs/zio-architecture.md)、[ADR](../docs/adrs.md)、[发行操作](release.md)及 WP-08／09／11 实际声明支持的范围。
-- **目标文件**：`tools/install.sh`、`npm/`、workspace 发布元数据、发布 workflow、`tools/smoke-toolchain-artifacts.sh` 与安装资源清单；复用现有 Numa/Rill/Loom，不新建同职库。
+- **目标文件**：`tools/install.sh`、`npm/`、workspace 发布元数据、发布 workflow、`tools/smoke-toolchain-artifacts.sh` 与安装资源清单；复用现有 Numa/Rill（内置包），不新建同职库；Loom 已分离至 [use-zio/loom](https://github.com/use-zio/loom)，其发行归该仓库。
 - **真实前置**：待发行范围的真实包／FFI／平台验收已具备，公共包名和可获取依赖核实；不会被未声明 MCU、所有 future 后端或 JIT 阻塞。
 - **行为验收命令**：`ZIO_PROFILE=release bash tools/install.sh /tmp/zio-acceptance-install`（使用未存在的独立目录）；`bash tools/smoke-toolchain-artifacts.sh`；按最终发布清单执行 `cargo package`／npm pack 的实际包命令并记录。干净容器／机器无 checkout、无构建机路径、无 Rust SDK，验证 REPL、compile/build/image/self-build/fmt/lsp/mcp 的声明入口、文档／库／语法资源、离线消费和版本匹配。真实 registry 消费与本地 pack 分开；发布需要单独授权。
 - **产出／不做**：同版本清单、少量真实可消费的公共包、支持矩阵和升级／拒绝证据；未发布的私有 path 依赖 facade 不算单公共 Rust 包，不通过空包／symlink 留兼容入口，不擅自发布。
@@ -113,7 +113,7 @@
 ## WP-13：AI 发现→执行→诊断→修复的消费闭环
 
 - **输入设计**：[探索与受控修改](../docs/ai-language-interaction.md)、[执行合同](../docs/eval-pipeline.md)、[ADR](../docs/adrs.md)。
-- **目标文件**：`langs/core/src/builtins/{query,query_metadata}.rs`、`src/harness.rs`、`langs/mcp/`、`libs/loom/` 及现有 toolchain 示例；扩展 `query_contract.rs`、`harness_contract.rs`、`mcp_contract.rs`。
+- **目标文件**：`langs/core/src/builtins/{query,query_metadata}.rs`、`src/harness.rs`、`langs/mcp/` 及现有 toolchain 示例；扩展 `query_contract.rs`、`harness_contract.rs`、`mcp_contract.rs`（agent 侧对接面在独立 loom 仓库，2026-11-09 分离）。
 - **真实前置**：短会话可从已有查询／harness 开始；长期场景需 WP-05，活动恢复需 WP-06，真实 async／非协作调用需 WP-10。外部 Groiz 不作为核心完成前置。
 - **行为验收命令**：`cargo test -p zio-core --test query_contract`；`cargo test -p zio-core --test harness_contract`；`cargo test -p zio-mcp --test mcp_contract`；`cargo run -p zio-cli -- examples/toolchain/query.zio`。真实 stdio 客户端发现 binding→读取签名与来源→提交一个可定位错误→根据结构化诊断修正→验证结果→取消／关闭；记录会话与运行 ID、输出／事件、错误类别和来源 revision。查询不得执行被查询对象，候选程序不得扩大 grant，MCP stdout 不混日志。
 - **产出／不做**：人和 agent 共用语言语义、有限预算及真实修复样板；若接模型，记录模型版本、成本与失败归因，不以 mock 成功率代替真实模型，不把 Trace 宣称为确定性重放或自动采纳授权。

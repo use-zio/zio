@@ -132,9 +132,12 @@ for name in zio-cli zio-lsp; do
 done
 
 # The share tree mirrors the repository layout, because module paths are
-# dotted names resolved against a root — `require :libs.loom.agent`
-# becomes `libs/loom/agent.zio` under a granted root. Preserving the
-# layout is what keeps those names meaningful outside the checkout.
+# dotted names resolved against a root — `require :libs.rill.cli` becomes
+# `libs/rill/cli.zio` under a granted root. Preserving the layout is what
+# keeps those names meaningful outside the checkout. This tree carries the
+# language's built-in packages only (std/numa/rill plus the interop
+# wrapper); the loom packages live in their own repository and grant a
+# second `--app-share` root.
 if [ -d "$ROOT/libs" ]; then
   mkdir -p "$TARGET/share/zio"
   cp -R "$ROOT/libs" "$TARGET/share/zio/"

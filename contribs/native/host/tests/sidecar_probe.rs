@@ -8,22 +8,25 @@ use zio_host::HostPolicy;
 use zio_host::transport::process::{Process, ProcessConfig, ProcessRead};
 
 fn sidecar_policy(executable: &str) -> HostPolicy {
-    let mut policy = HostPolicy::default();
-    policy.process = true;
-    policy.sidecars = vec![PathBuf::from(executable)];
-    policy.read_roots = vec![PathBuf::from("/usr"), PathBuf::from("/bin")];
-    policy
+    HostPolicy {
+        process: true,
+        sidecars: vec![PathBuf::from(executable)],
+        read_roots: vec![PathBuf::from("/usr"), PathBuf::from("/bin")],
+        ..HostPolicy::default()
+    }
 }
 
 #[test]
 fn sidecar_spawns_python_and_reads_a_frame() {
     let policy = sidecar_policy("/usr/bin/python3");
-    // Locate the mock relative to this crate, never an absolute checkout
-    // path: the test runs from wherever the repository is cloned.
+    // The mock is this crate's own fixture (it used to live under the
+    // loom app's tools, and moved here when loom became its own
+    // repository): locate it relative to this crate, never an absolute
+    // checkout path, so the test runs wherever the repository is cloned.
     let mock_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../apps/loom/tools/mock-agent-cli.py")
+        .join("tests/fixtures/mock-agent-cli.py")
         .canonicalize()
-        .expect("mock-agent-cli.py exists next to the checkout");
+        .expect("mock-agent-cli.py exists beside this test");
     let config = ProcessConfig::from_json(
         serde_json::json!({
             "executable": "/usr/bin/python3",

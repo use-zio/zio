@@ -219,8 +219,10 @@ fn reentry_spends_fuel_and_exhaustion_stops_resumed_execution() {
 
     // A resumed path that never terminates must hit the same ceiling: the
     // resumed "rest" runs a runaway recursion and the budget stops it.
-    let mut defaults = SessionDefaults::default();
-    defaults.fuel = Some(120_000);
+    let defaults = SessionDefaults {
+        fuel: Some(120_000),
+        ..SessionDefaults::default()
+    };
     let bounded = Session::new(CapabilitySet::empty(), defaults);
     let r = bounded.eval(
         "fuel-bound",

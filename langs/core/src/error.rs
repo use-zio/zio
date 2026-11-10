@@ -236,89 +236,93 @@ pub enum EvalError {
     Custom(String, SpanContext),
 }
 
+/// Shared tail of every `EvalError::Display` arm that reports a span:
+/// format `head`, then the span location suffix. Output is byte-identical
+/// to the previous per-arm `write!(f, "…{}", ctx.location())` concatenation
+/// (plan/audit-remediation.md R7, audit I-6).
+fn with_loc(
+    f: &mut std::fmt::Formatter<'_>,
+    head: std::fmt::Arguments<'_>,
+    ctx: &SpanContext,
+) -> std::fmt::Result {
+    write!(f, "{head}{}", ctx.location())
+}
+
 impl std::fmt::Display for EvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use EvalError::*;
         match self {
-            SymbolNotFound(s, ctx) => write!(f, "symbol not found: {s}{}", ctx.location()),
+            SymbolNotFound(s, ctx) => with_loc(f, format_args!("symbol not found: {s}"), ctx),
             NotAFunction { value, span: ctx } => {
-                write!(f, "not a function: {value}{}", ctx.location())
+                with_loc(f, format_args!("not a function: {value}"), ctx)
             }
             WrongArgCount {
                 expected,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "wrong argument count: expected {expected}, got {got}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("wrong argument count: expected {expected}, got {got}"),
+                ctx,
+            ),
             WrongArgCountMin {
                 min,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "wrong argument count: expected at least {min}, got {got}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("wrong argument count: expected at least {min}, got {got}"),
+                ctx,
+            ),
             WrongArgCountRange {
                 min,
                 max,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "wrong argument count: expected between {min} and {max}, got {got}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("wrong argument count: expected between {min} and {max}, got {got}"),
+                ctx,
+            ),
             IndexOutOfBounds {
                 index,
                 length,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "index out of bounds: index {index} but length is {length}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("index out of bounds: index {index} but length is {length}"),
+                ctx,
+            ),
             TypeError {
                 expected,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "type error: expected {expected}, got {got}{}",
-                    ctx.location()
-                )
+            } => with_loc(
+                f,
+                format_args!("type error: expected {expected}, got {got}"),
+                ctx,
+            ),
+            DivisionByZero { span: ctx } => with_loc(f, format_args!("division by zero"), ctx),
+            InvalidForm(msg, ctx) => with_loc(f, format_args!("invalid form: {msg}"), ctx),
+            MacroError(msg, ctx) => with_loc(f, format_args!("macro error: {msg}"), ctx),
+            RecurNotTail { span: ctx } => {
+                with_loc(f, format_args!("recur not in tail position"), ctx)
             }
-            DivisionByZero { span: ctx } => write!(f, "division by zero{}", ctx.location()),
-            InvalidForm(msg, ctx) => write!(f, "invalid form: {msg}{}", ctx.location()),
-            MacroError(msg, ctx) => write!(f, "macro error: {msg}{}", ctx.location()),
-            RecurNotTail { span: ctx } => write!(f, "recur not in tail position{}", ctx.location()),
             RecurWithoutLoop { span: ctx } => {
-                write!(f, "recur without loop frame{}", ctx.location())
+                with_loc(f, format_args!("recur without loop frame"), ctx)
             }
             Cancelled {
                 fuel_spent,
                 span: ctx,
-            } => write!(
+            } => with_loc(
                 f,
-                "run cancelled after {fuel_spent} evaluation steps{}",
-                ctx.location()
+                format_args!("run cancelled after {fuel_spent} evaluation steps"),
+                ctx,
             ),
             CapabilityDenied {
                 capability,
                 span: ctx,
-            } => write!(f, "capability denied: {capability}{}", ctx.location()),
+            } => with_loc(f, format_args!("capability denied: {capability}"), ctx),
             EvalError::Condition {
                 condition,
                 span: ctx,
@@ -326,26 +330,22 @@ impl std::fmt::Display for EvalError {
                 write!(f, "uncaught-condition: ")?;
                 match &**condition {
                     Value::Condition(c) => {
-                        write!(f, "{}{}", c.name, ctx.location())?;
+                        with_loc(f, format_args!("{}", c.name), ctx)?;
                         for p in c.payload.iter() {
                             write!(f, " {p}")?;
                         }
                     }
-                    _ => write!(f, "<invalid condition>{}", ctx.location())?,
+                    _ => with_loc(f, format_args!("<invalid condition>"), ctx)?,
                 }
                 Ok(())
             }
             EvalError::RestartRequested {
                 name, span: ctx, ..
-            } => {
-                write!(f, "restart: {name}{}", ctx.location())
-            }
+            } => with_loc(f, format_args!("restart: {name}"), ctx),
             EvalError::ContinuationTransfer { span: ctx, .. } => {
-                write!(f, "continuation transfer{}", ctx.location())
+                with_loc(f, format_args!("continuation transfer"), ctx)
             }
-            EvalError::Paused { span: ctx, .. } => {
-                write!(f, "run paused{}", ctx.location())
-            }
+            EvalError::Paused { span: ctx, .. } => with_loc(f, format_args!("run paused"), ctx),
             EvalError::WithCleanupError { cause, cleanup, .. } => {
                 write!(f, "{cause}; during cleanup: {cleanup}")
             }
@@ -353,13 +353,15 @@ impl std::fmt::Display for EvalError {
                 elapsed_ms,
                 fuel_spent,
                 span: ctx,
-            } => write!(
+            } => with_loc(
                 f,
-                "run timed out after {elapsed_ms} ms ({fuel_spent} evaluation steps spent){}",
-                ctx.location()
+                format_args!(
+                    "run timed out after {elapsed_ms} ms ({fuel_spent} evaluation steps spent)"
+                ),
+                ctx,
             ),
-            LoadError(msg, ctx) => write!(f, "image load error: {msg}{}", ctx.location()),
-            Custom(msg, ctx) => write!(f, "{msg}{}", ctx.location()),
+            LoadError(msg, ctx) => with_loc(f, format_args!("image load error: {msg}"), ctx),
+            Custom(msg, ctx) => with_loc(f, format_args!("{msg}"), ctx),
         }
     }
 }

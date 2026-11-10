@@ -202,11 +202,10 @@ fn gensym_produces_unique_usable_symbol_names() {
         ),
     ]);
     expect_rejection("(gensym 5)", "type error");
-    let wrong_arity = match run("(gensym \"a\" \"b\")") {
+    match run("(gensym \"a\" \"b\")") {
         Err(EvalError::WrongArgCountRange { .. }) => {}
         other => panic!("(gensym \"a\" \"b\") must refuse two args, got {other:?}"),
     };
-    let _ = wrong_arity;
 }
 
 // ── time primitives ───────────────────────────────────────────────
@@ -484,11 +483,10 @@ fn apply_spreads_the_last_collection_after_leading_arguments() {
     expect_rejection("(apply + 1 2)", "type error");
     expect_rejection("(apply + [1] 2)", "type error");
     // No function at all is refused, like min/max's zero-argument rule.
-    let no_fn = match run("(apply)") {
+    match run("(apply)") {
         Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
         other => panic!("(apply) must refuse zero arguments, got {other:?}"),
     };
-    let _ = no_fn;
 }
 
 // ── sort (optional comparator) ────────────────────────────────────
@@ -514,12 +512,11 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
     expect_rejection("(sort [\"b\" \"a\"])", "type error");
     expect_rejection("(sort 5)", "type error");
     expect_rejection("(sort < 5)", "type error");
-    let no_args = match run("(sort)") {
+    match run("(sort)") {
         Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
         other => panic!("(sort) must refuse zero arguments, got {other:?}"),
     };
-    let _ = no_args;
-    let too_many = match run("(sort < [1] 2)") {
+    match run("(sort < [1] 2)") {
         Err(EvalError::WrongArgCountRange {
             min: 1,
             max: 2,
@@ -528,7 +525,6 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
         }) => {}
         other => panic!("(sort < [1] 2) must refuse three arguments, got {other:?}"),
     };
-    let _ = too_many;
 }
 
 // ── bit operations ────────────────────────────────────────────────
@@ -589,7 +585,7 @@ fn rand_and_rand_int_stay_in_range_and_refuse_bad_bounds() {
     expect_rejection("(rand :a)", "type error");
     expect_rejection("(rand-int 2.5)", "type error");
     expect_rejection("(rand-int \"5\")", "type error");
-    let missing = match run("(rand-int)") {
+    match run("(rand-int)") {
         Err(EvalError::WrongArgCount {
             expected: 1,
             got: 0,
@@ -597,8 +593,7 @@ fn rand_and_rand_int_stay_in_range_and_refuse_bad_bounds() {
         }) => {}
         other => panic!("(rand-int) must refuse zero arguments, got {other:?}"),
     };
-    let _ = missing;
-    let extra = match run("(rand 1 2)") {
+    match run("(rand 1 2)") {
         Err(EvalError::WrongArgCountRange {
             min: 0,
             max: 1,
@@ -607,7 +602,6 @@ fn rand_and_rand_int_stay_in_range_and_refuse_bad_bounds() {
         }) => {}
         other => panic!("(rand 1 2) must refuse two arguments, got {other:?}"),
     };
-    let _ = extra;
 }
 
 // ── zip ───────────────────────────────────────────────────────────
@@ -755,7 +749,7 @@ fn char_comparisons_order_by_scalar() {
     ]);
     expect_rejection("(char<? \"a\" #\\b)", "type error");
     expect_rejection("(char<=? #\\a :b)", "type error");
-    let one_arg = match run("(char<? #\\a)") {
+    match run("(char<? #\\a)") {
         Err(EvalError::WrongArgCount {
             expected: 2,
             got: 1,
@@ -763,8 +757,7 @@ fn char_comparisons_order_by_scalar() {
         }) => {}
         other => panic!("(char<? #\\a) must refuse one argument, got {other:?}"),
     };
-    let _ = one_arg;
-    let three_args = match run("(char>? #\\a #\\b #\\c)") {
+    match run("(char>? #\\a #\\b #\\c)") {
         Err(EvalError::WrongArgCount {
             expected: 2,
             got: 3,
@@ -772,7 +765,6 @@ fn char_comparisons_order_by_scalar() {
         }) => {}
         other => panic!("three char>? args must be refused, got {other:?}"),
     };
-    let _ = three_args;
 }
 
 // ── case ──────────────────────────────────────────────────────────
@@ -827,11 +819,10 @@ fn as_threads_under_a_name() {
         // The name is visible inside each step's arguments too.
         ("(as-> [1 2] v (get v 0) (+ 100 v))", "101"),
     ]);
-    let missing_name = match run("(as-> 5)") {
+    match run("(as-> 5)") {
         Err(EvalError::WrongArgCountMin { min: 2, got: 1, .. }) => {}
         other => panic!("(as-> 5) must refuse one argument, got {other:?}"),
     };
-    let _ = missing_name;
 }
 
 // ── cond-> / cond->> ──────────────────────────────────────────────

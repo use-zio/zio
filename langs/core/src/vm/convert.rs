@@ -69,11 +69,15 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         }
     };
     let mut slots: Vec<GlobalSlot> = Vec::new();
-    let fn_records: Vector<FunctionRecord> = functions
+    // P-2 (PF-5): instructions/constants live in contiguous boxed slices —
+    // the RRB-tree index of im::Vector cost a chunk lookup per fetch; the
+    // hot path pays pointer arithmetic instead. Artifacts are immutable
+    // after decode, so the slice owns them outright.
+    let fn_records: Vec<FunctionRecord> = functions
         .iter()
         .map(|v| value_to_record(v, &mut slots))
         .collect::<Result<_, _>>()?;
-    let consts: Vector<Constant> = constants
+    let consts: Vec<Constant> = constants
         .iter()
         .map(value_to_constant)
         .collect::<Result<_, _>>()?;
@@ -108,8 +112,8 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         version: version as u32,
         name,
         entry,
-        functions: fn_records,
-        constants: consts,
+        functions: fn_records.into_boxed_slice(),
+        constants: consts.into_boxed_slice(),
         entry_name,
         source,
         slots,
@@ -172,7 +176,7 @@ pub(crate) fn value_to_record(
         Value::Vector(v) => v,
         _ => return Err(EvalError::custom("code must be vector")),
     };
-    let code: Vector<Instruction> = code_v
+    let code: Vec<Instruction> = code_v
         .iter()
         .map(|x| value_to_instruction(x, slots))
         .collect::<Result<_, _>>()?;
@@ -208,7 +212,7 @@ pub(crate) fn value_to_record(
         rest,
         locals,
         captures,
-        code,
+        code: code.into_boxed_slice(),
         debug,
     };
     validate_declarations(&record)?;
@@ -900,7 +904,7 @@ pub(crate) fn value_to_constant_map(
     })
 }
 
-pub(crate) fn constant_to_value(_all: &Vector<Constant>, c: &Constant) -> Result<Value, EvalError> {
+pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value, EvalError> {
     Ok(match c {
         Constant::Nil => Value::Nil,
         Constant::Boolean(b) => Value::Boolean(*b),
@@ -933,7 +937,7 @@ pub(crate) fn constant_to_value(_all: &Vector<Constant>, c: &Constant) -> Result
     })
 }
 
-pub(crate) fn indexed_constant(all: &Vector<Constant>, i: usize) -> Result<Value, EvalError> {
+pub(crate) fn indexed_constant(all: &[Constant], i: usize) -> Result<Value, EvalError> {
     let c = all
         .get(i)
         .ok_or_else(|| EvalError::custom(format!("constant index {i} out of range")))?;

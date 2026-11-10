@@ -33,6 +33,8 @@ flowchart TD
 
 ZOS 属于语言核心，但其高层策略可以由 Zio 实现；属于核心不等于每次调用都必须经过昂贵的通用反射。模型／工具会话库和语言执行服务可以组合，却不是同一个 harness。语言不要求内置 LLM。
 
+**内置包边界**：`libs/` 只收领域中立的词汇表——std（持久集合、datalog、protocol、entity、pipeline）、numa（数值、向量、张量）、rill（CLI 解析）与 interop（JS 互操作包装），随语言工具链发布。建在语言之上的领域程序（agent 编排 loom、学习评价 groiz）是独立仓库，通过 require（`--app-share` 可授予多个包根）与 FFI 接入，不进入 `libs/`；判定依据见 2026-11-09 包分层审核（plan/history）。
+
 ## 模块化运行时
 
 模块化指**在明确生命周期与协议下选择机制**，不是允许任意时刻替换活动对象的物理表示。

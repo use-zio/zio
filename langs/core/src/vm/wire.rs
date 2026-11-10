@@ -264,7 +264,7 @@ impl ModuleArtifact {
                 w.constants.len()
             )));
         }
-        let mut functions: Vector<FunctionRecord> = Vector::new();
+        let mut functions: Vec<FunctionRecord> = Vec::new();
         // The wire carries global names, never slot indices; slots are
         // re-allocated in deterministic decode order (ADR-039).
         let mut slots: Vec<GlobalSlot> = Vec::new();
@@ -275,9 +275,11 @@ impl ModuleArtifact {
                     f.code.len()
                 )));
             }
-            let mut code: Vector<Instruction> = Vector::new();
+            // P-2 (PF-5): decode straight into the contiguous slice the
+            // artifact stores — same deterministic order, no RRB tree.
+            let mut code: Vec<Instruction> = Vec::new();
             for instr in f.code.iter() {
-                code.push_back(wire_to_instruction(instr, &mut slots)?);
+                code.push(wire_to_instruction(instr, &mut slots)?);
             }
             let record = FunctionRecord {
                 name: f.name.clone(),
@@ -289,15 +291,15 @@ impl ModuleArtifact {
                     .iter()
                     .map(capture_from_wire)
                     .collect::<Result<_, _>>()?,
-                code,
+                code: code.into_boxed_slice(),
                 debug: f.debug.iter().cloned().collect(),
             };
             validate_declarations(&record)?;
-            functions.push_back(record);
+            functions.push(record);
         }
-        let mut constants: Vector<Constant> = Vector::new();
+        let mut constants: Vec<Constant> = Vec::new();
         for c in w.constants.iter() {
-            constants.push_back(wire_to_constant(c)?);
+            constants.push(wire_to_constant(c)?);
         }
         if w.entry >= functions.len() {
             return Err(EvalError::invalid_form(format!(
@@ -312,8 +314,8 @@ impl ModuleArtifact {
             version: w.version,
             name: w.name.clone(),
             entry: w.entry,
-            functions,
-            constants,
+            functions: functions.into_boxed_slice(),
+            constants: constants.into_boxed_slice(),
             entry_name: w.entry_name.clone(),
             source: w
                 .source
@@ -509,4 +511,248 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
             Constant::Map(out)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::Value;
+
+    /// S-4 (二轮 SICP 审核): the compiler's wire names ↔ the serde
+    /// renames below ↔ the `Instruction` variants are three parallel
+    /// tables that until now agreed only under the self-hosting fixed
+    /// point — a missing rename surfaced as a runtime decode failure.
+    /// This probe encodes one minimal, validation-legal instance of
+    /// every `Instruction` variant through `to_wire` → `from_wire` and
+    /// asserts each opcode returns intact, so any rename/decode
+    /// asymmetry fails here at test time instead.
+    ///
+    /// Extend `probe_instructions` (and `VARIANT_COUNT`) whenever an
+    /// `Instruction` variant is added; the count pin below turns a
+    /// forgotten extension red.
+    fn probe_instructions() -> Vec<Instruction> {
+        vec![
+            Instruction::Const(0),
+            Instruction::Pop,
+            Instruction::Dup,
+            Instruction::Local(0),
+            Instruction::Capture(0),
+            Instruction::Store(0),
+            Instruction::StoreCapture(0),
+            Instruction::SetLocal(0),
+            Instruction::Bind(0),
+            Instruction::Declare(1, "probe-declare".into(), Some(BindingSource::Local(0))),
+            Instruction::Global(0),
+            Instruction::SetGlobal("probe-global".into()),
+            Instruction::Define("probe-define".into()),
+            Instruction::Jump(0),
+            Instruction::JumpFalse(0),
+            Instruction::JumpTrue(0),
+            Instruction::Closure(0),
+            Instruction::Call(1),
+            Instruction::TailCall(1),
+            Instruction::Return,
+            Instruction::CallCC(0),
+            Instruction::VectorN(1),
+            Instruction::MapN(1),
+            Instruction::QuasiConj(true),
+            Instruction::QuasiList,
+            Instruction::Handler(vec![("probe-catch".into(), 0)]),
+            Instruction::Unhandler,
+            Instruction::ClearError,
+            Instruction::WithHandlers(1),
+            Instruction::EndWithHandlers,
+            Instruction::RestartCase(vec![("probe-restart".into(), 1, 0)]),
+            Instruction::EndRestartCase,
+            Instruction::UnwindProtect(vec![0]),
+            Instruction::EndUnwindProtect,
+            Instruction::DynamicWind,
+            Instruction::EndDynamicWind,
+            Instruction::Signal(1),
+            Instruction::InvokeRestart(1),
+            Instruction::FindRestart,
+            Instruction::ConditionQ,
+            Instruction::Metadata("probe-metadata".into()),
+            Instruction::Macro("probe-macro".into()),
+            Instruction::MacroRules("probe-rules".into()),
+            Instruction::Module,
+            Instruction::Method,
+            Instruction::Class(0),
+        ]
+    }
+
+    /// `Instruction` derives no `PartialEq` (its `types.rs` home is
+    /// outside this probe's file scope), but every payload type
+    /// (`usize`/`u32`/`bool`/`String`/`Vec`/`Option`/`BindingSource`)
+    /// renders injectively in `Debug` — no floats, no addresses — so
+    /// equal debug text is exact structural equality here.
+    fn assert_instruction_equal(wire_label: &str, expected: &Instruction, decoded: &Instruction) {
+        assert_eq!(
+            format!("{expected:?}"),
+            format!("{decoded:?}"),
+            "{wire_label}: instruction diverged across the wire"
+        );
+    }
+
+    /// The canonical wire op name per `Instruction` variant, in
+    /// `probe_instructions` order — the contract with compiler.zio's
+    /// emit table (`[:const …]`, `[:jump-false …]`, `[:store-capture …]`,
+    /// …). Pinned here because a missing serde rename is invisible to a
+    /// pure enum roundtrip: encode and decode both fall back to the Rust
+    /// ident and stay self-consistent, while real compiler output would
+    /// fail decode as an unknown variant.
+    fn probe_wire_ops() -> Vec<&'static str> {
+        vec![
+            "const",
+            "pop",
+            "dup",
+            "local",
+            "capture",
+            "store",
+            "store-capture",
+            "set-local",
+            "bind",
+            "declare",
+            "global",
+            "set-global",
+            "define",
+            "jump",
+            "jump-false",
+            "jump-true",
+            "closure",
+            "call",
+            "tail-call",
+            "return",
+            "call-cc",
+            "vector",
+            "map",
+            "quasi-conj",
+            "quasi-list",
+            "handler",
+            "unhandler",
+            "clear-error",
+            "with-handlers",
+            "end-with-handlers",
+            "restart-case",
+            "end-restart-case",
+            "unwind-protect",
+            "end-unwind-protect",
+            "dynamic-wind",
+            "end-dynamic-wind",
+            "signal",
+            "invoke-restart",
+            "find-restart",
+            "condition?",
+            "metadata",
+            "macro",
+            "macro-rules",
+            "module",
+            "method",
+            "class",
+        ]
+    }
+
+    #[test]
+    fn wire_roundtrips_every_instruction_variant() {
+        /// Pin of `Instruction`'s variant count (audit S-4 said 45; the
+        /// enum carries 46 — counted from `types.rs` at this pin).
+        const VARIANT_COUNT: usize = 46;
+        let probes = probe_instructions();
+        let wire_ops = probe_wire_ops();
+        assert_eq!(
+            probes.len(),
+            VARIANT_COUNT,
+            "Instruction variant count changed: extend probe_instructions so every opcode keeps its wire roundtrip probe"
+        );
+        assert_eq!(
+            wire_ops.len(),
+            VARIANT_COUNT,
+            "wire op-name table out of sync with probe_instructions"
+        );
+
+        // The single `Global` probe allocates exactly one slot at decode
+        // (ADR-039: the wire carries the name, never the index), so slot
+        // 0 roundtrips to operand 0.
+        let artifact = ModuleArtifact {
+            version: MODULE_VERSION,
+            name: "wire-roundtrip-probe".into(),
+            entry: 0,
+            functions: Box::new([FunctionRecord {
+                name: Some("all-ops".into()),
+                params: Vector::new(),
+                rest: None,
+                locals: 2,
+                captures: im::vector![Value::Vector(Arc::new(im::vector![
+                    Value::Keyword("local".into()),
+                    Value::Integer(0),
+                ]))],
+                code: probes.into_boxed_slice(),
+                debug: im::vector![Some((1, 1)), None],
+            }]),
+            constants: Box::new([Constant::Integer(42)]),
+            entry_name: Some("all-ops".into()),
+            source: None,
+            slots: vec![GlobalSlot::new("probe-global".into())],
+        };
+
+        let wire = artifact.to_wire().unwrap();
+        let decoded = ModuleArtifact::from_wire(&wire).unwrap();
+
+        // Layer 1: the encoded wire carries the canonical op name for
+        // every variant (catches a missing/typo'd serde rename — the
+        // rename is what real compiler.zio output decodes through).
+        for (i, (op, instr)) in wire_ops
+            .iter()
+            .zip(wire.functions[0].code.iter())
+            .enumerate()
+        {
+            let encoded = serde_json::to_value(instr).unwrap();
+            assert_eq!(
+                encoded.get("op").and_then(|op| op.as_str()),
+                Some(*op),
+                "code[{i}]: wire op name diverged from the compiler.zio contract"
+            );
+        }
+
+        // Module-level fields survive the wire verbatim.
+        assert_eq!(decoded.version, MODULE_VERSION);
+        assert_eq!(decoded.name, artifact.name);
+        assert_eq!(decoded.entry, artifact.entry);
+        assert_eq!(decoded.entry_name, artifact.entry_name);
+
+        let expected = probe_instructions();
+        let record = &decoded.functions[0];
+        assert_eq!(
+            record.code.len(),
+            expected.len(),
+            "decoded code length changed"
+        );
+        for (i, (expected, actual)) in expected.iter().zip(record.code.iter()).enumerate() {
+            assert_instruction_equal(&format!("code[{i}]"), expected, actual);
+        }
+
+        // Function-level fields: the capture descriptor normalizes back
+        // to `[:local 0]`, the debug table keeps its nil entries.
+        assert_eq!(record.name, Some("all-ops".into()));
+        assert!(record.params.is_empty());
+        assert_eq!(record.rest, None);
+        assert_eq!(record.locals, 2);
+        assert_eq!(
+            format!("{:?}", record.captures),
+            format!("{:?}", artifact.functions[0].captures),
+            "capture descriptor diverged across the wire"
+        );
+        assert_eq!(record.debug, artifact.functions[0].debug);
+
+        // The constant the probe's `Const(0)` points at survives too.
+        assert_eq!(
+            format!("{:?}", decoded.constants[0]),
+            format!("{:?}", Constant::Integer(42))
+        );
+
+        // The decode re-allocated exactly one global slot carrying the
+        // wire-visible name (ADR-039).
+        assert_eq!(decoded.slots.len(), 1);
+        assert_eq!(decoded.slots[0].name, "probe-global");
+    }
 }

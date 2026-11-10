@@ -599,9 +599,8 @@ fn package_identity_round_trips_through_the_image() {
     assert_eq!(uses.len(), 1, "one used package");
     let pa = &uses[0];
     assert_eq!(pa.name, "pa");
-    assert_eq!(
+    assert!(
         zio_core::gc::ptr_eq(&pb.uses()[0].uses()[0], pb),
-        true,
         "pa uses pb back: the cycle is the same cells"
     );
     // Registered under its name in the target context, same identity.

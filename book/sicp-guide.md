@@ -17,12 +17,12 @@ SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中�
 | SICP 假设 | zio 现状 | 绕道方式(本文实证) |
 | --- | --- | --- |
 | `cons`/`car`/`cdr` 构造任意点对 | `cons` 的 cdr 必须是列表;`(cons 1 2)` 类型化拒绝;`(1 . 2)` 读作三元素列表 | 二元正规表/向量当 pair:car 取首,cadr 取第二 |
-| `set-car!`/`set-cdr!` 变异结构 | 列表不可变 | 闭包捕获绑定 + `set!` = 可变 cell |
-| `delay`/`force`/`cons-stream` 特殊形式 | 无惰性原语(设计选择) | `defmacro` + memo-proc(闭包 + `set!` memoize)手写 |
-| `amb` 内置于求值器 | 无;`call-cc` 当前只在尾位置与顶层可靠(见 2.4) | CPS 显式传递成功/失败续体 |
-| 全局 `put`/`get` 操作表 | put/get 是映射上的操作,没有全局注册表 | 嵌套映射 + `set!` 持有 |
+| `set-car!`/`set-cdr!` 变异结构 | 列表不可变 | 标准库 `make-cell`/`cell-get`/`cell-set!`(ADR-041);教学绕道见 2.2 |
+| `delay`/`force`/`cons-stream` 特殊形式 | 标准库已提供 `delay`/`force`/`cons-stream`/`stream-car`/`stream-cdr` 与 `range-list`(ADR-041) | 教学绕道:`defmacro` + memo-proc(2.3),理解原理仍建议手写一遍 |
+| `amb` 内置于求值器 | 无内置;`call-cc` 全位置可用(multi-shot,续体合同形态矩阵钉住) | CPS 显式传递成功/失败续体(S7;call-cc 版见 2.4 的已知恢复点异常) |
+| 全局 `put`/`get` 操作表 | put/get 是映射上的操作,没有全局注册表 | 嵌套映射 + `set!` 持有(2.5;此项目前仍需绕道) |
 
-标准库目前没有内置 mutable-cell、range-list 或 delay/force/cons-stream 原语组。本文的一切可变结构与惰性都用本节展示的绕道方式实现,不假设任何尚未落地的原语。
+标准库已内置 ADR-041 三组原语(`make-cell`/`cell-get`/`cell-set!`、`range-list`、`delay`/`force`/`cons-stream`/`stream-car`/`stream-cdr`,2026-11-09 落地)。本节保留手写绕道的原因是教学:SICP 要求你理解这些原语如何由过程与闭包构造。生产代码直接用标准库。
 
 ### 2.1 pair 与点对
 
@@ -80,7 +80,7 @@ Error: type error: expected list, got number at line 1, col 1
 
 ### 2.2 可变结构:闭包 cell
 
-SICP 用 `set-car!`/`set-cdr!` 修改数据结构来获得模块化状态;zio 的表不可变,但**绑定可变**。闭包捕获绑定 + `set!` 就是一个可变 cell,这是本文所有"可变数据"的基本构件(S4 的账户与局部表、S5 的 memoize、S6 的环境 frame 都用它)。
+SICP 用 `set-car!`/`set-cdr!` 修改数据结构来获得模块化状态;zio 的表不可变,但**绑定可变**。闭包捕获绑定 + `set!` 就是一个可变 cell——标准库的 `make-cell`(ADR-041)就是这个构件的成品;这里手写一遍以理解机制,这也是本文所有"可变数据"的基本构件(S4 的账户与局部表、S5 的 memoize、S6 的环境 frame 都用它)。
 
 ```zio
 ;; SICP 的可变结构(set-car!/set-cdr!)在 zio 里的等价物:
@@ -113,7 +113,7 @@ SICP 用 `set-car!`/`set-cdr!` 修改数据结构来获得模块化状态;zio �
 
 ### 2.3 惰性:宏 + memoize
 
-SICP 3.5 的 `delay`/`force` 在 zio 里没有现成原语,但可以用 `defmacro` + 闭包 memoize 手写:宏保证 `delay` 的体不在构造时刻求值,`memo-proc` 的闭包用 `set!` 保证体只求值一次。
+标准库已有 `delay`/`force`/`cons-stream`(ADR-041)——生产代码直接用。本节仍手写一遍:宏保证 `delay` 的体不在构造时刻求值,`memo-proc` 的闭包用 `set!` 保证体只求值一次,这正是 stdlib 原语背后的机制。
 
 ```zio
 ;; SICP 的 delay/force 在 zio 里用宏 + 闭包 memoize 手写
@@ -148,14 +148,14 @@ force 两次后 evaluations = 1
 
 ### 2.4 非确定性与 call-cc 的现状
 
-SICP 4.3 的经典 `amb` 求值器靠 `call/cc` 实现回溯。zio 有完整的一等续体 `call-cc`(multi-shot,见[语言参考](language-reference.md)),但**当前实现只在两种位置满足该语义:顶层 form 直接求值,与尾位置**(函数 body 末尾、命中的 `if`/`cond` 分支等)。把它放进更大的表达式——实参位置,或嵌在作为实参的表达式里——会在续体恢复时触发类型化错误:
+SICP 4.3 的经典 `amb` 求值器靠 `call/cc` 实现回溯。zio 有完整的一等续体 `call-cc`(multi-shot,见[语言参考](language-reference.md)),**全位置可用**——顶层、尾位置、实参位置、initializer 位置、嵌套表达式,恢复语义由续体合同的形态矩阵逐形态钉住(2026-11-09 修复后;本节示例 2026-11-10 全部实跑核对):
 
 ```zio
 (println (+ 100 (call-cc (fn [k] (k 5)))))
 ```
 
 ```text
-Error: not a function: integer 100 at line 1, col 10
+105
 ```
 
 ```zio
@@ -163,10 +163,8 @@ Error: not a function: integer 100 at line 1, col 10
 ```
 
 ```text
-Error: not a function: integer 6 at line 1, col 35
+6
 ```
-
-尾位置与顶层直接求值是正常的:
 
 ```zio
 (defn f [] (call-cc (fn [k] (k 99) 42)))
@@ -177,19 +175,14 @@ Error: not a function: integer 6 at line 1, col 35
 99
 ```
 
-```zio
-(call-cc (fn [k] (k 5)))
-```
+两个当前边界(实跑实证,2026-11-10):
 
-```text
-5
-```
-
-在缺陷修复之前,实用规则是:**不要在实参/initializer 位置使用 call-cc;amb 与回溯一律用 CPS 显式续体表达**(见 S7)。CPS 版本不依赖 call-cc,而且恰好就是 SICP 4.3.3 实现分析式 amb 求值器的思路——把控制结构显式写进分析后的过程,而不是依赖底层跳转。
+1. **续体不能跨顶层 form 使用**:capturing 所在 form 的求值循环结束时,该续体的属主循环已退出。同一 form 内重入一切正常,把续体存到全局变量、在后续 form 里调用则不回溯。长生命的搜索过程要放在**单个 form(或单个函数调用)内完成**。
+2. **嵌套跨帧回溯存在恢复点异常**:用 call-cc 写"教科书版 amb"(每个选择点 `set!` 一个回溯 thunk,失败时 `(k (amb (cdr choices)))` 重入)在两层以上选择点回溯时,跳转落地错位(恢复后值被交付到错误的续体,搜索退化为 nil 候选)。单层与单帧重入正常。 textbooks 版 amb 暂不可用,**回溯仍用 CPS**(见 S7)——CPS 恰好也是 SICP 4.3.3 分析式求值器的思路:把控制结构显式写进分析后的过程。该异常已记录(2026-11-10),待 VM 层排查后本文会补 call-cc 版 amb。
 
 ### 2.5 全局操作表:嵌套映射 + set!
 
-SICP 3.3.3 用一张全局表格支撑数据导向编程(`put`/`get`)。zio 的 `get` 是映射上的操作,没有全局注册表;绕道方式是一张嵌套映射加 `set!` 持有——二维键 `(操作, 类型)` 对应两层映射。
+SICP 3.3.3 用一张全局表格支撑数据导向编程(`put`/`get`)。zio 的 `get` 是映射上的操作,没有全局注册表;绕道方式是一张嵌套映射加 `set!` 持有——二维键 `(操作, 类型)` 对应两层映射。**此项目前仍需绕道**(操作表原语已列入整改清单,未落地);注意 ZOS 的 `defgeneric`/`defmethod` 才是数据导向派发的生产机制,本节的表格是它的教学底层。
 
 ```zio
 ;; SICP 3.3.3 的全局 put/get 操作表:嵌套映射 + set! 持有
@@ -716,7 +709,7 @@ zio 自己的 `fn` 参数表是向量,所以元实现里有 `params-to-list` 这
 
 ### S7 非确定性求值:CPS 版 amb(SICP 4.3)
 
-SICP 4.3 给求值器加 `(amb e1 e2 ...)`:尝试每个候选,失败就回溯。§2.4 说明 call-cc 目前不能放在实参位置,所以这里用**显式 CPS**:每个选择点把"成功续体"和"失败续体"作为普通函数参数传递。`amb-cps` 把候选表交给 `succeed`;`succeed` 拿到值后返回一个"期望 fail 续体"的函数,拒绝时沿 fail 回溯到其余候选——这正是 4.3.3 分析式求值器的思想,不需要底层跳转。
+SICP 4.3 给求值器加 `(amb e1 e2 ...)`:尝试每个候选,失败就回溯。§2.4 说明 call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常,所以这里用**显式 CPS**:每个选择点把"成功续体"和"失败续体"作为普通函数参数传递。`amb-cps` 把候选表交给 `succeed`;`succeed` 拿到值后返回一个"期望 fail 续体"的函数,拒绝时沿 fail 回溯到其余候选——这正是 4.3.3 分析式求值器的思想,不需要底层跳转,也是教材建议的正式路径。
 
 ```zio
 ;; SICP 4.3 —— 非确定性求值:显式 CPS 续体传递(不经 call-cc)
@@ -782,8 +775,8 @@ counting done solutions= 12
 | --- | --- | --- |
 | 1 构造抽象过程 | 高阶过程、递归与迭代、尾调用 | **完备**:S1 通过;函数级尾调用实测 200 万层零栈耗 |
 | 2 构造数据抽象 | pair 闭包性质、数据导向、符号数据 | **可表达(绕道)**:正规表替代点对(§2.1),S2/S3 通过 |
-| 3 模块化、状态与流 | `set!`、环境模型、可变数据、流 | **完备(绕道)**:闭包 cell(§2.2)+ 宏 delay(§2.3),S4/S5 通过 |
-| 4 元语言抽象 | 元循环求值器、amb、惰性求值器 | **可表达**:S6 完整闭环;amb 走 CPS(S7,§2.4 说明 call-cc 现状) |
+| 3 模块化、状态与流 | `set!`、环境模型、可变数据、流 | **完备**:标准库 cell/stream 原语(ADR-041)+ 绕道手写(§2.2/2.3 教学),S4/S5 通过 |
+| 4 元语言抽象 | 元循环求值器、amb、惰性求值器 | **可表达**:S6 完整闭环;call-cc 全位置可用,但教科书版 amb 有已知恢复点异常(§2.4),回溯仍走 CPS(S7) |
 | 5 寄存器机器 | 显式控制求值器、尾调用 | TCO 已实测;机器模拟器未检验——机制上闭包 + 数据结构(§2.2)足以表达 |
 
 第 2、3 章的"绕道"不改变可表达性,只改变表示风格:原位变异由"纯函数变换出新表"替代。这是 Clojure 谱系的一贯取舍,SICP 的抽象屏障方法恰好是应对它的正确工具。
@@ -794,6 +787,6 @@ counting done solutions= 12
 2. **按顺序跑 S1–S5**,每跑一个改一处:S1 里把 `sum` 换成 `product` 写出 `factorial`;S2 里给 polar 包补全 `imag-part`;S3 里加幂规则(`(** b n)`);S4 里给 `make-account` 加密码参数;S5 里把素数筛换成 π 级数流(3.5.3)。
 3. **精读 S6**。这是 zio 的强项所在——语义自举能力:整门语言的语义核心(`eval`/`apply` 环 + 环境)用这门语言自己写出来,约百行。动手扩展:给被解释的语言加 `let`(参照 SICP 4.1.1 的派生表达方式)、加 `display` 原语、让 `fact` 不经 `def` 直接用 `fn` 递归(思考为什么做不到,再读 4.1.5/4.1.6)。
 4. **S7 之上做 SICP 4.3 的 multiple-dwellings**:照 `solve-b`/`solve-c` 的形状多加几个 `amb` 选择点与 `require` 约束即可。
-5. **记住当前边界**:`call-cc` 只在顶层直接求值与尾位置使用,实参/initializer 位置有已知缺陷(§2.4);回溯一律走 CPS。标准库尚无 mutable-cell、range-list、stream 原语组,需要时按 §2 的绕道方式手写。
+5. **记住当前边界**:标准库已有 cell/stream 原语组(ADR-041),可变结构与惰性直接用;`call-cc` 全位置可用,但续体不能跨顶层 form 使用、教科书版 call-cc amb 有已知恢复点异常(§2.4)——回溯仍走 CPS。全局 put/get 操作表仍需绕道(§2.5),生产的数据导向派发用 ZOS `defgeneric`/`defmethod`。
 
 一条主线贯穿本文:SICP 教的不是 Scheme 的语法,而是"语言可以由语言自己定义"。zio 换掉了表示层(正规表、不可变结构),但定义语言的那一页代码——`eval`/`apply`——原样成立。

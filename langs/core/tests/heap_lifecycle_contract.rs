@@ -108,8 +108,10 @@ fn shared_value_is_kept_while_any_root_holds_it() {
 #[test]
 fn failed_and_cancelled_runs_leave_no_residual() {
     let _s = session();
-    let mut defaults = SessionDefaults::default();
-    defaults.fuel = Some(50);
+    let defaults = SessionDefaults {
+        fuel: Some(50),
+        ..SessionDefaults::default()
+    };
     let bounded = Session::new(CapabilitySet::empty(), defaults);
     let fuel_result = bounded.eval("fuel-starved", "(def loop (fn () (loop)) (loop))");
     assert!(

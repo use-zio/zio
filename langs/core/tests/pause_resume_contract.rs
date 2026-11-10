@@ -177,8 +177,10 @@ fn closed_execution_gate_blocks_capture() {
 /// rejection and the parked state is dropped with it.
 #[test]
 fn expired_token_is_rejected_and_the_state_is_dropped() {
-    let mut defaults = SessionDefaults::default();
-    defaults.pause_ttl = Some(Duration::from_millis(50));
+    let defaults = SessionDefaults {
+        pause_ttl: Some(Duration::from_millis(50)),
+        ..SessionDefaults::default()
+    };
     let s = Session::new(CapabilitySet::empty(), defaults);
     let _flag = pause_later(&s, Duration::from_millis(1000));
     let r = s.eval("loop", LONG_LOOP);
@@ -275,8 +277,10 @@ fn other_runs_work_while_a_run_is_parked() {
 /// deadline; the envelope reports `ttl_ms: None`.
 #[test]
 fn no_expiry_configured_means_no_expiry() {
-    let mut defaults = SessionDefaults::default();
-    defaults.pause_ttl = None;
+    let defaults = SessionDefaults {
+        pause_ttl: None,
+        ..SessionDefaults::default()
+    };
     let s = Session::new(CapabilitySet::empty(), defaults);
     let _flag = pause_later(&s, Duration::from_millis(1000));
     let r = s.eval("loop", LONG_LOOP);

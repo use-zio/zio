@@ -1177,3 +1177,15 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 ### 约束
 
 不加多 arity（rest 分派除外）；不动 range/cons/car/cdr/set! 的既有语义；不引入新 Value 变体、不动 value.rs/fmt.rs/vm；不新增 printer 分支；stream 基元组不做序列范式组合子；cell 不做并发承诺。验收硬门：stdlib_surface_contract 新增用例红→绿 + `self-build --verify` exit 0 + 全 workspace 测试绿。
+
+## ADR-042：包分层——loom 分离为独立仓库，libs 收敛为领域中立内置包
+
+**背景**：2026-11-09 包分层审核（plan/history/2026-11-09-package-layering-review.md）以 SICP 分层判据审视仓库组成：语言 = 原始元素 + 组合/抽象手段（通用机，4.1），标准库 = 领域中立词汇（表、流、约束系统），建在语言之上的领域程序（amb 求值器、逻辑系统）自成解释器程序而非核心扩展。对照本仓库：agent 编排（libs/loom 七包 + apps/loom 应用 + contribs/native/loom 传输适配器）与符号回归实验（libs/learning）是领域程序；persistent/datalog/protocol/entity/pipeline、numeric/vector/tensor、cli 解析是领域中立词汇。
+
+**决定**：`libs/` 只收领域中立内置包 std/numa/rill（加 interop 边界包装，随工具链发布、不计入内置包）；loom 整体（包 + 应用 + Rust 适配器）分离为独立仓库 use-zio/loom，groiz 同模式（子模块 + path 依赖 zio）；learn 按产品决定移除（配方在 git 历史，groiz native/learning 另有实现）。require 名与 dotted-path 布局不变：`:libs.loom.agent` = loom 仓库根下 `libs/loom/agent.zio`，经 launcher 多根授予解析——`--app-share` 改为可重复（config 面 `:app-shares` 向量 + `:app-share` 首根兼容），app 模式 roots/读授权遍历全部 share。
+
+**理由**：依赖方向实证（全量 require/load 边清单）显示 loom/learning 与 std/numa/rill 之间零交叉依赖，唯一跨包边在应用层——分离不撕断任何包间引用；Rust 侧 core 无任何 libs/ 引用。SICP 判据的操作化问题（该包词汇是否为多个不相干领域服务）逐包判定见审核报告 §1。
+
+**代价**：groiz 需要第二个子模块（loom）与双 share 授予；loom 仓库需自建 workspace/CI/发行面（WP-11 范围相应收缩）；candidate 候选执行面的 read-only 授予从单根变多根（`make-execute-binding` 增 `:app-shares`）。
+
+**约束**：不改 require 名（包系统正式化 WP-08 再统一命名）；不动执行语义；`libs/` 不再新增领域包；zio 仓库 `apps/` 只留 site。验收硬门：全 workspace --all-features 测试零失败 + self-build 字节相等 + loom 仓库合同测试绿。

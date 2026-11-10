@@ -27,6 +27,8 @@ pub mod sexp;
 pub mod span;
 pub mod special;
 pub mod syntax;
+#[cfg(test)]
+mod testing;
 pub mod wasm;
 pub mod zos;
 pub use harness::{

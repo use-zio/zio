@@ -11,8 +11,6 @@
 //!   per-form compile and execute in one call (bootstrap excluded).
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::builtins;

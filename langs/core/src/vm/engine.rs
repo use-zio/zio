@@ -246,13 +246,30 @@ pub(crate) fn bind_locals(
     args: Vec<Value>,
     locals: &mut Vec<LocalSlot>,
 ) -> Result<(), EvalError> {
+    let arg_count = args.len();
+    bind_locals_iter(record, captures, args.into_iter(), arg_count, locals)
+}
+
+/// P-3 (PF-3): bind straight from an argument iterator — the compiled
+/// call path feeds `stack.drain(start..)` and skips the intermediate
+/// `Vec` the collected variant above builds for the slow paths. Arity is
+/// checked from `arg_count` (the drained length), so the error surface —
+/// message, category, and the already-truncated stack it unwinds from —
+/// is identical to the collected variant.
+pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
+    record: &FunctionRecord,
+    captures: Vector<Gc<RefCell<BindingCell>>>,
+    mut args: I,
+    arg_count: usize,
+    locals: &mut Vec<LocalSlot>,
+) -> Result<(), EvalError> {
     let required = record.params.len();
     if record.rest.is_some() {
-        if args.len() < required {
-            return Err(EvalError::wrong_arg_count_min(required, args.len()));
+        if arg_count < required {
+            return Err(EvalError::wrong_arg_count_min(required, arg_count));
         }
-    } else if args.len() != required {
-        return Err(EvalError::wrong_arg_count(required, args.len()));
+    } else if arg_count != required {
+        return Err(EvalError::wrong_arg_count(required, arg_count));
     }
     let size = record
         .locals
@@ -260,7 +277,6 @@ pub(crate) fn bind_locals(
     locals.clear();
     locals.reserve(size);
     locals.extend(captures.into_iter().map(LocalSlot::Shared));
-    let mut args = args.into_iter();
     locals.extend(
         args.by_ref()
             .take(required)
@@ -618,12 +634,967 @@ pub(crate) enum DynStep {
     },
 }
 
-pub(crate) fn run_loop(
-    mut module: Arc<ModuleArtifact>,
-    mut fn_index: usize,
-    mut locals: Vec<LocalSlot>,
-    lexical_env: &Gc<Env>,
+/// What one dispatched instruction did (AR-09). The dispatch closure must
+/// never write `module` — the cached fetch record (`fn_record`) borrows it
+/// for the whole closure body — so a compiled call carries its frame
+/// switch out and the loop applies it: the caller frame is pushed with the
+/// old `module` MOVED in (`mem::replace`, no per-call Arc clone), and the
+/// current frame enters the callee.
+enum Outcome<'a> {
+    /// Keep executing in the current frame.
+    Continue,
+    /// The instruction produced a value for the caller (Return, or a tail
+    /// call's native result): pop one frame and deliver.
+    Return(Value),
+    /// A non-tail compiled call. The loop pushes the caller frame and
+    /// switches to the callee; the depth charge is armed in the closure
+    /// (same point as before, so a refused charge still surfaces through
+    /// the unwind tail with the call's fault_pc).
+    Call {
+        module: Arc<ModuleArtifact>,
+        fn_index: usize,
+        locals: Vec<LocalSlot>,
+        env: Gc<Env>,
+        source_id: Option<crate::span::SourceId>,
+        depth: crate::observer::DepthGuard<'a>,
+    },
+    /// A tail compiled call: the closure already rebound locals and
+    /// cleared stack/handlers/error-envs; only the module switch remains.
+    Tail { module: Arc<ModuleArtifact> },
+}
+
+/// The mutable loop state of one `run_loop` activation (R6): everything the
+/// instruction families read and write, gathered out of the former single
+/// dispatch-closure scope. SICP 5.2 separates the controller (the
+/// fetch/tick/land/unwind loop in `run_loop`) from the per-instruction
+/// semantic actions (the `exec_*` family functions below); this struct is
+/// the machine state both halves share.
+///
+/// The AR-09 discipline is unchanged and structural: family functions must
+/// never write `module` — the cached fetch record (`fn_record`) borrows the
+/// current module for the whole dispatch — so a frame switch is carried out
+/// through `Outcome::Call/Tail` and applied by the loop, which is also the
+/// only place `fn_record` is re-derived. `fn_record` itself cannot live in
+/// this struct (it would borrow `module` out of the same struct it lives
+/// in): the loop keeps it as a local rooted in `module_ref`, a shadow `Arc`
+/// handle mirroring `state.module`, so the fetch borrow never pins the
+/// state borrow. Cost: one `Arc` clone per frame switch, nothing per
+/// instruction — the AR-09 fetch path (borrowed record, borrowed
+/// instruction) is byte-identical.
+pub(crate) struct RunState<'a> {
+    module: Arc<ModuleArtifact>,
+    fn_index: usize,
+    locals: Vec<LocalSlot>,
+    env: Gc<Env>,
+    stack: Vec<Value>,
+    handlers: Vec<HandlerFrame>,
+    error_envs: Vec<Gc<Env>>,
+    source_id: Option<crate::span::SourceId>,
+    pc: usize,
+    /// The pc of the instruction being executed: written before the
+    /// dispatch tick, read by the pause capture, the compiled-call report,
+    /// and the pushed caller frame's `call_pc`. Never written elsewhere.
+    fault_pc: usize,
+    calls: Vec<CallFrame<'a>>,
+    /// The dynamic chain of this run (condition contract §3–§5): shared
+    /// across nested `run_loop` invocations of the same executor, so
+    /// dynamic extent survives calls into compiled functions and native
+    /// HOF callbacks.
+    dyn_frames: Rc<VmDynamicState>,
+    /// Dynamic-chain length at loop entry: error unwinding consumes only
+    /// frames at or above this boundary, so a nested `call_value` loop
+    /// never pops frames owned by an outer loop.
+    dyn_base: usize,
+    /// Depth charge for the resumed frame after a continuation invoke; the
+    /// restored chain frames each carry their own charge again.
+    resume_depth: Vec<crate::observer::DepthGuard<'a>>,
+}
+
+// ─── Instruction families (R6, SICP 5.2) ────────────────────────────────
+//
+// The controller (run_loop) keeps the fetch, the dispatch tick, the
+// Outcome landing and the error unwind; each `exec_*` function below is
+// the semantic-action table for one instruction family, sharing `RunState`
+// and the `Outcome` protocol. Like the dispatch closure they were lifted
+// from, family functions never write `state.module` — the fetch record
+// borrows it — so a frame switch is carried out through `Outcome::Call` /
+// `Outcome::Tail` and applied by the loop. `fault_pc` is loop state, and
+// the dyn_base unwind boundary lives in the controller, so both stay
+// byte-identical.
+
+/// Operand-stack, binding and control-flow ops: constants, locals,
+/// globals, jumps, closure materialization, collection builders. Never
+/// switches frames: every arm falls through to `Outcome::Continue`.
+fn exec_stack_ops<'a>(
+    state: &mut RunState<'a>,
+    instr: &Instruction,
     engine: &dyn EvalEngine,
+) -> Result<Outcome<'a>, EvalError> {
+    match instr {
+        Instruction::Const(i) => state
+            .stack
+            .push(indexed_constant(&state.module.constants, *i)?),
+        Instruction::Pop => {
+            pop_stack(&mut state.stack)?;
+        }
+        Instruction::Dup => state.stack.push(
+            state
+                .stack
+                .last()
+                .cloned()
+                .ok_or_else(|| EvalError::custom("dup on empty stack"))?,
+        ),
+        Instruction::Local(i) | Instruction::Capture(i) => {
+            state.stack.push(
+                state
+                    .locals
+                    .get(*i)
+                    .ok_or_else(|| EvalError::custom("local index out of range"))?
+                    .read(engine)?,
+            );
+        }
+        Instruction::Store(i) => {
+            let value = state
+                .stack
+                .last()
+                .cloned()
+                .ok_or_else(|| EvalError::custom("store on empty stack"))?;
+            state
+                .locals
+                .get_mut(*i)
+                .ok_or_else(|| EvalError::custom("local index out of range"))?
+                .write(value);
+        }
+        Instruction::StoreCapture(i) | Instruction::SetLocal(i) => {
+            let value = state
+                .stack
+                .last()
+                .cloned()
+                .ok_or_else(|| EvalError::custom("store on empty stack"))?;
+            state
+                .locals
+                .get_mut(*i)
+                .ok_or_else(|| EvalError::custom("local index out of range"))?
+                .assign_capture(value, engine)?;
+        }
+        Instruction::Bind(i) => {
+            let value = pop_stack(&mut state.stack)?;
+            *state
+                .locals
+                .get_mut(*i)
+                .ok_or_else(|| EvalError::custom("local index out of range"))? =
+                LocalSlot::Inline(BindingCell::Bound(value));
+        }
+        Instruction::Declare(i, name, fallback) => {
+            let fallback = match fallback {
+                Some(BindingSource::Local(index) | BindingSource::Capture(index)) => {
+                    if index == i {
+                        return Err(EvalError::invalid_form(
+                            "declaration cannot fall back to itself",
+                        ));
+                    }
+                    Some(BindingFallback::Cell(
+                        state
+                            .locals
+                            .get_mut(*index)
+                            .ok_or_else(|| {
+                                EvalError::invalid_form("declaration fallback index out of range")
+                            })?
+                            .capture(),
+                    ))
+                }
+                Some(BindingSource::Global(name)) => {
+                    Some(BindingFallback::Global(name.clone(), state.env.clone()))
+                }
+                None => None,
+            };
+            *state
+                .locals
+                .get_mut(*i)
+                .ok_or_else(|| EvalError::invalid_form("declaration index out of range"))? =
+                LocalSlot::Inline(BindingCell::Unbound {
+                    name: name.clone(),
+                    fallback,
+                });
+        }
+        Instruction::Global(slot_index) => {
+            let slot = state
+                .module
+                .slots
+                .get(*slot_index as usize)
+                .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
+            state.stack.push(slot.resolve(&state.env, engine)?);
+        }
+        Instruction::SetGlobal(name) => {
+            let value = state
+                .stack
+                .last()
+                .cloned()
+                .ok_or_else(|| EvalError::custom("set-global on empty stack"))?;
+            set_global(engine, name, value, &state.env)?;
+        }
+        Instruction::Define(name) => {
+            let value = state
+                .stack
+                .last()
+                .cloned()
+                .ok_or_else(|| EvalError::custom("define on empty stack"))?;
+            state.env.set(name.clone(), value);
+        }
+        Instruction::Jump(target) => state.pc = *target,
+        Instruction::JumpFalse(target) => {
+            if !crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
+                state.pc = *target;
+            }
+        }
+        Instruction::JumpTrue(target) => {
+            if crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
+                state.pc = *target;
+            }
+        }
+        Instruction::Closure(index) => {
+            let target = state
+                .module
+                .functions
+                .get(*index)
+                .ok_or_else(|| EvalError::custom("closure references missing function"))?;
+            let captures = snapshot_captures(&target.captures, &mut state.locals)?;
+            state.stack.push(Value::Function(Gc::new(Function {
+                params: target.params.clone(),
+                rest_param: target.rest.clone(),
+                body: Sexp::Nil,
+                env: state.env.clone(),
+                compiled: Some(Arc::new(Closure {
+                    module: state.module.clone(),
+                    fn_index: *index,
+                    captures,
+                })),
+            })));
+        }
+        Instruction::VectorN(n) => {
+            let start = state
+                .stack
+                .len()
+                .checked_sub(*n)
+                .ok_or_else(|| EvalError::custom("vector stack underflow"))?;
+            let items = state.stack.drain(start..).collect();
+            state.stack.push(Value::Vector(Arc::new(items)));
+        }
+        Instruction::MapN(n) => {
+            let start = state
+                .stack
+                .len()
+                .checked_sub(2 * *n)
+                .ok_or_else(|| EvalError::custom("map stack underflow"))?;
+            let mut items = state.stack.drain(start..);
+            let mut map = ImHashMap::new();
+            while let Some(key) = items.next() {
+                map.insert(
+                    key,
+                    items
+                        .next()
+                        .ok_or_else(|| EvalError::custom("map stack underflow"))?,
+                );
+            }
+            drop(items);
+            state.stack.push(Value::Map(map));
+        }
+        Instruction::QuasiConj(splice) => {
+            let item = pop_stack(&mut state.stack)?;
+            let Value::Vector(mut items) = pop_stack(&mut state.stack)? else {
+                return Err(EvalError::custom("quasiquote accumulator must be vector"));
+            };
+            if *splice {
+                match item {
+                    // ADR-040: the accumulator is the boxed handle;
+                    // make_mut clones the shared root (O(1)) when
+                    // another value still references it.
+                    Value::List(values) | Value::Vector(values) => {
+                        Arc::make_mut(&mut items).extend(values.iter().cloned())
+                    }
+                    other => {
+                        return Err(EvalError::type_error("sequential", other.value_type()));
+                    }
+                }
+            } else {
+                Arc::make_mut(&mut items).push_back(item);
+            }
+            state.stack.push(Value::Vector(items));
+        }
+        Instruction::QuasiList => {
+            let Value::Vector(items) = pop_stack(&mut state.stack)? else {
+                return Err(EvalError::custom("quasiquote accumulator must be vector"));
+            };
+            state.stack.push(Value::List(items));
+        }
+        // The controller routes by family; this arm only keeps the match
+        // exhaustive and turns a routing bug into a loud panic, never into
+        // a silently swallowed instruction.
+        _ => unreachable!("instruction routed to the wrong family"),
+    }
+    Ok(Outcome::Continue)
+}
+
+/// Calls, tail calls, `call-cc` capture and `Return`. This family owns the
+/// frame-switch protocol: a compiled callee is bound here (P-3: straight
+/// off the operand stack's drain) and the switch is carried out through
+/// `Outcome::Call`/`Outcome::Tail` for the loop to apply, because the
+/// fetch record borrows the caller's module for the whole dispatch. The
+/// `record` parameter carries the caller frame's debug table for the two
+/// observation reports (compiled call, return) at the dispatching pc —
+/// one parameter, and the other families keep the plain `(state, instr,
+/// engine)` shape.
+fn exec_call<'a>(
+    state: &mut RunState<'a>,
+    record: &FunctionRecord,
+    instr: &Instruction,
+    engine: &'a dyn EvalEngine,
+) -> Result<Outcome<'a>, EvalError> {
+    match instr {
+        Instruction::Call(n) | Instruction::TailCall(n) => {
+            let tail = matches!(instr, Instruction::TailCall(_));
+            if tail {
+                let frames = state.dyn_frames.frames.borrow();
+                if frames.len() > state.dyn_base
+                    && frames
+                        .last()
+                        .is_some_and(|frame| frame.owner_depth() == state.calls.len())
+                {
+                    return Err(EvalError::invalid_form(
+                        "tail call would discard a dynamic scope",
+                    ));
+                }
+            }
+            let start = state
+                .stack
+                .len()
+                .checked_sub(*n)
+                .ok_or_else(|| EvalError::custom("call stack underflow"))?;
+            // ADR-038 直通派发: the callee is a native, so the
+            // arguments lend as the operand stack's own top slice.
+            // The compiler pushes the callee FIRST, so it sits at
+            // `start - 1`, just below the n arguments — the same
+            // layout the drain-then-pop below consumes. No
+            // per-call argument buffer, and no TailResult
+            // round-trip through call_value → eval::apply.
+            // Natives that re-enter the executor (map, eval,
+            // load, …) still do so through the existing safe path
+            // inside their own bodies (call_value → apply → a
+            // run_loop with its own frame chain), so no VM state
+            // is shared here.
+            if start >= 1 {
+                if let Value::NativeFunction(nf) = &state.stack[start - 1] {
+                    let result = nf.call(&state.stack[start..], engine)?;
+                    state.stack.truncate(start - 1);
+                    if tail {
+                        return Ok(Outcome::Return(result));
+                    }
+                    state.stack.push(result);
+                    return Ok(Outcome::Continue);
+                }
+            }
+            // P-3 (PF-3): compiled calls bind straight off the
+            // operand stack's drain — no intermediate Vec. The
+            // callee is still on the stack here, so the peek below
+            // reads the compiled closure and its env in place (the
+            // env clone replaces the in-branch `f.env.clone()` the
+            // old path paid anyway); the report borrows the
+            // un-drained args. The drain lives in a scope where it
+            // is either MOVED into `bind_locals_iter` (borrow ends
+            // when the callee drops it) or collected by the
+            // fallthrough — after the scope, `stack` is free again
+            // for the pop and the fallback paths.
+            let arg_count = state.stack.len() - start;
+            let compiled = match &state.stack[start - 1] {
+                Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
+                _ => None,
+            };
+            let compiled_target = match compiled.as_ref() {
+                Some((c, _)) => Some(
+                    c.module
+                        .functions
+                        .get(c.fn_index)
+                        .ok_or_else(|| EvalError::custom("closure references missing function"))?,
+                ),
+                None => None,
+            };
+            if let Some(target) = compiled_target {
+                // The bytecode path was invisible to the
+                // evidence port ("invoke_function emits
+                // nothing"); both ports report here now.
+                // P-1 (PF-1): the callee name is borrowed;
+                // the clone lives inside the ports' gate.
+                report_compiled_call(
+                    engine,
+                    target.name.as_deref(),
+                    tail,
+                    &state.stack[start..],
+                    &state.module.name,
+                    record
+                        .debug
+                        .get(state.fault_pc)
+                        .copied()
+                        .flatten()
+                        .unwrap_or((0, 0)),
+                    state.calls.len(),
+                );
+            }
+            let args: Vec<Value> = {
+                let args_iter = state.stack.drain(start..);
+                if let (Some((closure, callee_env)), Some(target)) =
+                    (compiled.as_ref(), compiled_target)
+                {
+                    let next_module = closure.module.clone();
+                    let next_source = next_module
+                        .source
+                        .as_ref()
+                        .map(|source| source.bind(&next_module.name, engine))
+                        .transpose()?;
+                    if tail {
+                        bind_locals_iter(
+                            target,
+                            closure.captures.clone(),
+                            args_iter,
+                            arg_count,
+                            &mut state.locals,
+                        )?;
+                        state.stack.clear();
+                        state.handlers.clear();
+                        state.error_envs.clear();
+                        state.source_id = next_source;
+                        state.fn_index = closure.fn_index;
+                        state.env = callee_env.clone();
+                        state.pc = 0;
+                        // The module write itself moves out of the
+                        // closure (AR-09): `fn_record` borrows the
+                        // caller's module for the whole closure
+                        // body, so the switch is carried out and
+                        // the loop applies it at the point the
+                        // in-place assignment used to run.
+                        return Ok(Outcome::Tail {
+                            module: next_module,
+                        });
+                    }
+                    let mut next_locals = Vec::new();
+                    bind_locals_iter(
+                        target,
+                        closure.captures.clone(),
+                        args_iter,
+                        arg_count,
+                        &mut next_locals,
+                    )?;
+                    // The callee sat below the drained args; the
+                    // drain borrow only ended when `bind_locals_iter`
+                    // dropped it, so the pop happens here, not before
+                    // the branch — the pushed caller frame must not
+                    // inherit the callee (the old path popped it
+                    // before binding).
+                    pop_stack(&mut state.stack)?;
+                    let depth_guard = match engine.observation().enter_depth() {
+                        Ok(guard) => guard,
+                        Err(()) => {
+                            return Err(EvalError::stack_depth_exhausted(
+                                engine.observation().depth_reached(),
+                                engine.observation().depth_ceiling(),
+                            ));
+                        }
+                    };
+                    // The caller frame is pushed by the LOOP, not
+                    // here (AR-09): pushing needs the old `module`
+                    // MOVED into the frame (`mem::replace`), and
+                    // the closure must not write `module` while
+                    // `fn_record` borrows it. The loop-side push
+                    // reads the caller's fn_index/pc/source_id/env
+                    // from the loop state exactly as this arm
+                    // would have.
+                    return Ok(Outcome::Call {
+                        module: next_module,
+                        fn_index: closure.fn_index,
+                        locals: next_locals,
+                        env: callee_env.clone(),
+                        source_id: next_source,
+                        depth: depth_guard,
+                    });
+                }
+                // Non-compiled targets: continuation transfers and
+                // the call_value fallback still want owned args —
+                // collect from the same drain the compiled path
+                // skipped.
+                args_iter.collect()
+            };
+            let func = pop_stack(&mut state.stack)?;
+            if let Value::Continuation(cont) = &func {
+                // Multi-shot invoke is a control transfer, not a
+                // call: unwind to the owning loop and resume the
+                // snapshot with the delivered value. Arity: zero or
+                // one delivered value; more is a structured error.
+                if args.len() > 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
+                let delivered = args.first().cloned().unwrap_or(Value::Nil);
+                return Err(EvalError::continuation_transfer(
+                    (**cont).clone(),
+                    delivered,
+                ));
+            }
+            if tail {
+                return call_value(func, args, engine).map(Outcome::Return);
+            }
+            state.stack.push(call_value(func, args, engine)?);
+        }
+        Instruction::CallCC(resume_pc) => {
+            // Capture the whole resumable state. The compiler emits
+            // `[:call-cc target][:call 1]`; the resume point is the
+            // instruction after the call, where the delivered value
+            // becomes the value of the `call-cc` expression.
+            //
+            // The snapshot must record the stack AS THE RESUME POINT
+            // WILL SEE IT: the pending call below consumes its callee
+            // (the top entry here) plus the continuation pushed right
+            // after, and the delivered value takes the callee's place.
+            // Snapshotting the live stack verbatim would strand the
+            // callee under the delivered value, and a resume into a
+            // non-tail position — an outer `[:call n]` still collecting
+            // arguments — would then read the last evaluated argument
+            // as the callee. Tail and top-level forms hid the bug: the
+            // instructions there (Return, form exit) only ever take
+            // the stack top. The live stack keeps the callee for the
+            // `[:call 1]` that follows.
+            let pending_callee = pop_stack(&mut state.stack)?;
+            let continuation = Continuation {
+                run_token: state.dyn_frames.run_token.get(),
+                frames: state.calls.iter().map(CapturedFrame::of).collect(),
+                current: CapturedFrame {
+                    module: state.module.clone(),
+                    fn_index: state.fn_index,
+                    locals: state.locals.clone(),
+                    env: state.env.clone(),
+                    stack: state.stack.clone(),
+                    handlers: state.handlers.clone(),
+                    error_envs: state.error_envs.clone(),
+                    source_id: state.source_id,
+                    pc: *resume_pc,
+                    call_pc: state.fault_pc,
+                },
+                dyn_frames: state.dyn_frames.frames.borrow().clone(),
+            };
+            state.stack.push(pending_callee);
+            state.stack.push(Value::Continuation(Gc::new(continuation)));
+        }
+        Instruction::Return => {
+            let frames = state.dyn_frames.frames.borrow();
+            if frames.len() > state.dyn_base
+                && frames
+                    .last()
+                    .is_some_and(|frame| frame.owner_depth() == state.calls.len())
+            {
+                return Err(EvalError::invalid_form(
+                    "return with an unclosed dynamic scope",
+                ));
+            }
+            drop(frames);
+            let value = state.stack.pop().unwrap_or(Value::Nil);
+            report_return(
+                engine,
+                &value,
+                &state.module.name,
+                record
+                    .debug
+                    .get(state.fault_pc)
+                    .copied()
+                    .flatten()
+                    .unwrap_or((0, 0)),
+                state.calls.len(),
+            );
+            return Ok(Outcome::Return(value));
+        }
+        // See exec_stack_ops: the controller routes by family.
+        _ => unreachable!("instruction routed to the wrong family"),
+    }
+    Ok(Outcome::Continue)
+}
+
+/// Legacy try/catch tables and the condition system's dynamic extents:
+/// `Handler`/`Unhandler`/`ClearError` maintain the pc-table boundary whose
+/// `dyn_boundary` interleaves it with the dynamic chain, the
+/// With/End/RestartCase/UnwindProtect/DynamicWind pairs open and close the
+/// `DynFrame` extents shared by every nested `run_loop` of this run.
+/// Push/pop order against `dyn_base` is controller state, untouched here.
+fn exec_dynamic<'a>(
+    state: &mut RunState<'a>,
+    instr: &Instruction,
+    engine: &dyn EvalEngine,
+) -> Result<Outcome<'a>, EvalError> {
+    match instr {
+        Instruction::Handler(table) => state.handlers.push(HandlerFrame {
+            table: table.clone(),
+            stack_len: state.stack.len(),
+            env: state.env.clone(),
+            error_depth: state.error_envs.len(),
+            dyn_boundary: state.dyn_frames.frames.borrow().len(),
+        }),
+        Instruction::Unhandler => {
+            state
+                .handlers
+                .pop()
+                .ok_or_else(|| EvalError::custom("unbalanced handler"))?;
+        }
+        Instruction::ClearError => {
+            state.env = state
+                .error_envs
+                .pop()
+                .ok_or_else(|| EvalError::custom("unbalanced catch"))?;
+        }
+        Instruction::WithHandlers(n) => {
+            let count = 2 * n;
+            if state.stack.len() < count {
+                return Err(EvalError::custom("with-handlers stack underflow"));
+            }
+            let start = state.stack.len() - count;
+            let values = state.stack.drain(start..).collect::<Vec<_>>();
+            let mut clauses = Vec::with_capacity(*n);
+            for pair in values.chunks(2) {
+                let name = symbol_operand(&pair[0])?;
+                clauses.push((name, pair[1].clone(), true));
+            }
+            state
+                .dyn_frames
+                .frames
+                .borrow_mut()
+                .push(DynFrame::WithHandlers {
+                    clauses,
+                    owner: state.calls.len(),
+                });
+        }
+        Instruction::EndWithHandlers => {
+            let mut frames = state.dyn_frames.frames.borrow_mut();
+            if frames.len() <= state.dyn_base
+                || !matches!(frames.last(), Some(DynFrame::WithHandlers { owner, .. }) if *owner == state.calls.len())
+            {
+                return Err(EvalError::invalid_form(
+                    "end-with-handlers outside its scope",
+                ));
+            }
+            match frames.pop() {
+                Some(DynFrame::WithHandlers { .. }) => {}
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "unbalanced end-with-handlers (found {other:?})"
+                    )));
+                }
+            }
+        }
+        Instruction::RestartCase(table) => {
+            state
+                .dyn_frames
+                .frames
+                .borrow_mut()
+                .push(DynFrame::RestartCase {
+                    clauses: table.clone(),
+                    stack_len: state.stack.len(),
+                    owner: state.calls.len(),
+                    env: state.env.clone(),
+                    error_depth: state.error_envs.len(),
+                    handler_depth: state.handlers.len(),
+                });
+        }
+        Instruction::EndRestartCase => {
+            let mut frames = state.dyn_frames.frames.borrow_mut();
+            if frames.len() <= state.dyn_base
+                || !matches!(frames.last(), Some(DynFrame::RestartCase { owner, .. }) if *owner == state.calls.len())
+            {
+                return Err(EvalError::invalid_form(
+                    "end-restart-case outside its scope",
+                ));
+            }
+            match frames.pop() {
+                Some(DynFrame::RestartCase { .. }) => {}
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "unbalanced end-restart-case (found {other:?})"
+                    )));
+                }
+            }
+        }
+        Instruction::UnwindProtect(cleanup_fns) => {
+            state
+                .dyn_frames
+                .frames
+                .borrow_mut()
+                .push(DynFrame::UnwindProtect {
+                    cleanup_fns: cleanup_fns.clone(),
+                    owner: state.calls.len(),
+                });
+        }
+        Instruction::EndUnwindProtect => {
+            let mut frames = state.dyn_frames.frames.borrow_mut();
+            if frames.len() <= state.dyn_base
+                || !matches!(frames.last(), Some(DynFrame::UnwindProtect { owner, .. }) if *owner == state.calls.len())
+            {
+                return Err(EvalError::invalid_form(
+                    "end-unwind-protect outside its scope",
+                ));
+            }
+            let cleanup_fns = match frames.pop() {
+                Some(DynFrame::UnwindProtect { cleanup_fns, .. }) => cleanup_fns,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "unbalanced end-unwind-protect (found {other:?})"
+                    )));
+                }
+            };
+            drop(frames);
+            // Cleanups run on the normal-body exit too, all of
+            // them; a failing cleanup never skips the rest.
+            if let Some(e) = run_cleanup_fns(
+                &state.module,
+                cleanup_fns,
+                &mut state.locals,
+                &state.env,
+                engine,
+            ) {
+                return Err(e);
+            }
+        }
+        Instruction::DynamicWind => {
+            // Stack: [before, thunk, after] — `after` on top, the
+            // last-compiled argument (WP-06 slice 2).
+            if state.stack.len() < 3 {
+                return Err(EvalError::custom("dynamic-wind stack underflow"));
+            }
+            let after = state.stack.pop().unwrap();
+            let thunk = state.stack.pop().unwrap();
+            let before = state.stack.pop().unwrap();
+            // `before` runs while no wind exists yet: its errors
+            // are ordinary errors of the enclosing extent, not
+            // exit hooks.
+            call_value(before.clone(), Vec::new(), engine)?;
+            state.dyn_frames.frames.borrow_mut().push(DynFrame::Wind {
+                id: next_wind_id(),
+                before,
+                after,
+                owner: state.calls.len(),
+            });
+            state.stack.push(thunk);
+        }
+        Instruction::EndDynamicWind => {
+            let mut frames = state.dyn_frames.frames.borrow_mut();
+            if frames.len() <= state.dyn_base
+                || !matches!(frames.last(), Some(DynFrame::Wind { owner, .. }) if *owner == state.calls.len())
+            {
+                return Err(EvalError::invalid_form(
+                    "end-dynamic-wind outside its scope",
+                ));
+            }
+            let after = match frames.pop() {
+                Some(DynFrame::Wind { after, .. }) => after,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "unbalanced end-dynamic-wind (found {other:?})"
+                    )));
+                }
+            };
+            drop(frames);
+            // The thunk's value is already on the operand stack;
+            // `after` runs outside the extent, so its errors are
+            // ordinary errors too.
+            call_value(after, Vec::new(), engine)?;
+        }
+        // See exec_stack_ops: the controller routes by family.
+        _ => unreachable!("instruction routed to the wrong family"),
+    }
+    Ok(Outcome::Continue)
+}
+
+/// Condition surface: signalling, restart lookup and invocation, and the
+/// `condition?` predicate. Signals and restart requests travel as typed
+/// errors; the unwind loop in `run_loop` performs the actual dispatch and
+/// transfer against the dynamic chain this family only reads.
+fn exec_condition<'a>(
+    state: &mut RunState<'a>,
+    instr: &Instruction,
+    _engine: &dyn EvalEngine,
+) -> Result<Outcome<'a>, EvalError> {
+    match instr {
+        Instruction::Signal(n) => {
+            if state.stack.len() < *n + 1 {
+                return Err(EvalError::custom("signal stack underflow"));
+            }
+            let start = state.stack.len() - (*n + 1);
+            let mut values = state.stack.drain(start..);
+            let name_value = values
+                .next()
+                .ok_or_else(|| EvalError::custom("signal missing name"))?;
+            let payload: Vector<Value> = values.collect();
+            let name = symbol_operand(&name_value)?;
+            let span = span_at(&state.module, state.fn_index, state.pc - 1, state.source_id);
+            let condition = Value::Condition(Gc::new(Condition::new(name, payload, span)));
+            return Err(EvalError::condition(condition));
+        }
+        Instruction::InvokeRestart(n) => {
+            if state.stack.len() < *n + 1 {
+                return Err(EvalError::custom("invoke-restart stack underflow"));
+            }
+            let start = state.stack.len() - (*n + 1);
+            let mut values = state.stack.drain(start..);
+            let name_value = values
+                .next()
+                .ok_or_else(|| EvalError::custom("invoke-restart missing name"))?;
+            let args: Vector<Value> = values.collect();
+            let name = symbol_operand(&name_value)?;
+            let found = state.dyn_frames.frames.borrow().iter().any(|frame| {
+                matches!(
+                    frame,
+                    DynFrame::RestartCase { clauses, .. }
+                        if clauses.iter().any(|(n, _, _)| n == &name)
+                )
+            });
+            if !found {
+                return Err(EvalError::custom(format!("no restart named '{name}'")));
+            }
+            return Err(EvalError::restart_requested(name, args));
+        }
+        Instruction::FindRestart => {
+            let name_value = pop_stack(&mut state.stack)?;
+            let name = symbol_operand(&name_value)?;
+            let found = state.dyn_frames.frames.borrow().iter().any(|frame| {
+                matches!(
+                    frame,
+                    DynFrame::RestartCase { clauses, .. }
+                        if clauses.iter().any(|(n, _, _)| n == &name)
+                )
+            });
+            if !found {
+                state.stack.push(Value::Nil);
+            } else {
+                let captured = name;
+                // `chain`, not `state`: the loop state is `RunState`
+                // now, and the Weak must not shadow it.
+                let chain = Rc::downgrade(&state.dyn_frames);
+                state
+                    .stack
+                    .push(Value::NativeFunction(Arc::new(NativeFn::new(
+                        format!("restart:{captured}"),
+                        move |args, engine| {
+                            let active = chain.upgrade().filter(|chain| {
+                                VM_DYN_FRAMES.with(|slot| {
+                                    slot.borrow().as_ref().is_some_and(|(identity, current)| {
+                                        *identity == engine_identity(engine)
+                                            && Rc::ptr_eq(current, chain)
+                                    })
+                                })
+                            });
+                            let found = active.as_ref().is_some_and(|chain| {
+                                chain.frames.borrow().iter().any(|frame| {
+                                    matches!(frame, DynFrame::RestartCase { clauses, .. }
+                                if clauses.iter().any(|(name, _, _)| name == &captured))
+                                })
+                            });
+                            if !found {
+                                return Err(EvalError::custom(format!(
+                                    "no restart named '{captured}'"
+                                )));
+                            }
+                            Err(EvalError::restart_requested(
+                                &captured,
+                                args.iter().cloned().collect(),
+                            ))
+                        },
+                    ))));
+            }
+        }
+        Instruction::ConditionQ => {
+            let value = pop_stack(&mut state.stack)?;
+            state
+                .stack
+                .push(Value::Boolean(matches!(value, Value::Condition(_))));
+        }
+        // See exec_stack_ops: the controller routes by family.
+        _ => unreachable!("instruction routed to the wrong family"),
+    }
+    Ok(Outcome::Continue)
+}
+
+/// Module and meta-level installation ops: metadata dispatch, macro and
+/// macro-rules installation, module/method/class definition. All run on
+/// the frame's lexical env and return their value to the operand stack.
+fn exec_module_meta<'a>(
+    state: &mut RunState<'a>,
+    instr: &Instruction,
+    engine: &dyn EvalEngine,
+) -> Result<Outcome<'a>, EvalError> {
+    match instr {
+        Instruction::Metadata(op) => {
+            let payload = pop_stack(&mut state.stack)?;
+            state
+                .stack
+                .push(handle_metadata(engine, &state.env, op, payload)?);
+        }
+        Instruction::Macro(name) => {
+            let value = pop_stack(&mut state.stack)?;
+            state
+                .stack
+                .push(install_macro_function(name.clone(), value, &state.env)?);
+        }
+        Instruction::MacroRules(name) => {
+            let rules = pop_stack(&mut state.stack)?;
+            install_rules(&[Value::Symbol(name.clone()), rules], state.env.clone())?;
+            state.stack.push(
+                state
+                    .env
+                    .get(name)
+                    .ok_or_else(|| EvalError::custom("installed macro missing"))?,
+            );
+        }
+        Instruction::Module => {
+            let exports = pop_stack(&mut state.stack)?;
+            let name = pop_stack(&mut state.stack)?;
+            let body = pop_stack(&mut state.stack)?;
+            state
+                .stack
+                .push(install_module(name, exports, body, &state.env, engine)?);
+        }
+        Instruction::Method => {
+            let metadata = pop_stack(&mut state.stack)?;
+            let body = pop_stack(&mut state.stack)?;
+            state
+                .stack
+                .push(install_method(metadata, body, &state.env)?);
+        }
+        Instruction::Class(n) => {
+            let forms = metadata_forms(pop_stack(&mut state.stack)?)?;
+            if *n != 0 {
+                return Err(EvalError::invalid_form(
+                    "compiled class initializers are not supported",
+                ));
+            }
+            state.stack.push(
+                crate::special::zos_forms::do_defclass(&forms, &state.env, engine)?.into_value(),
+            );
+        }
+        // See exec_stack_ops: the controller routes by family.
+        _ => unreachable!("instruction routed to the wrong family"),
+    }
+    Ok(Outcome::Continue)
+}
+
+/// The dispatch loop's fuel block (P-4, PF-2): the per-instruction fuel
+/// charge is metered in blocks of this many instructions — one atomic
+/// RMW and one `spend` call per block instead of per instruction. The
+/// ceiling is still a ceiling: every path charges, refusal still happens
+/// (at a block boundary, at most `FUEL_BLOCK - 1` instructions past the
+/// per-instruction point), and cancel/deadline are honoured inside the
+/// same charge, so their latency is bounded by one block too. The pause
+/// poll is NOT block-batched — it stays per-instruction (ADR-032 freeze
+/// semantics). Contract revision: plan/audit-remediation.md P-4.
+pub const FUEL_BLOCK: u64 = 16;
+
+pub(crate) fn run_loop<'a>(
+    module: Arc<ModuleArtifact>,
+    fn_index: usize,
+    locals: Vec<LocalSlot>,
+    lexical_env: &Gc<Env>,
+    engine: &'a dyn EvalEngine,
     resume_from: Option<&Continuation>,
 ) -> Result<Value, EvalError> {
     // The entry frame holds a depth charge for the whole activation, the
@@ -645,9 +1616,9 @@ pub(crate) fn run_loop(
     // one thread must not see each other's frames. The chain is tagged
     // with the executor's identity at creation; a loop whose executor
     // differs runs on a fresh chain and restores the previous one on exit.
-    let engine_identity = engine as *const dyn EvalEngine as *const u8 as usize;
+    let engine_tag = engine_identity(engine);
     let (dyn_frames, dyn_chain) = VM_DYN_FRAMES.with(|slot| {
-        let identity = engine_identity;
+        let identity = engine_tag;
         let existing = { slot.borrow().clone() };
         match existing {
             Some((tag, shared)) if tag == identity => (shared, DynChainClaim::Shared),
@@ -694,12 +1665,7 @@ pub(crate) fn run_loop(
     RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
     let _loop_depth = LoopDepthGuard;
     let dyn_base = dyn_frames.frames.borrow().len();
-    let mut pc = 0;
-    let mut env = lexical_env.clone();
-    let mut stack = Vec::new();
-    let mut handlers: Vec<HandlerFrame> = Vec::new();
-    let mut error_envs: Vec<Gc<Env>> = Vec::new();
-    let mut source_id = if resume_from.is_some() {
+    let source_id = if resume_from.is_some() {
         // The snapshot carries the capturing frame's registered source id;
         // binding the module again would mint a second id for the same
         // source and misattribute every resumed span.
@@ -711,17 +1677,29 @@ pub(crate) fn run_loop(
             .map(|source| source.bind(&module.name, engine))
             .transpose()?
     };
-    let mut calls: Vec<CallFrame> = Vec::new();
-    // Depth charge for the resumed frame after a continuation invoke; the
-    // restored chain frames each carry their own charge again.
-    let mut resume_depth: Vec<crate::observer::DepthGuard<'_>> = Vec::new();
+    let mut state = RunState {
+        module,
+        fn_index,
+        locals,
+        env: lexical_env.clone(),
+        stack: Vec::new(),
+        handlers: Vec::new(),
+        error_envs: Vec::new(),
+        source_id,
+        pc: 0,
+        fault_pc: 0,
+        calls: Vec::new(),
+        dyn_frames,
+        dyn_base,
+        resume_depth: Vec::new(),
+    };
     if let Some(snapshot) = resume_from {
         // Resume a paused run (WP-06 slice 3, ADR-032): the chain and the
         // frames go back exactly as captured — a pause is a freeze, so no
         // hook runs and nothing unwinds.
-        *dyn_frames.frames.borrow_mut() = Vec::new();
+        *state.dyn_frames.frames.borrow_mut() = Vec::new();
         for frame in snapshot.dyn_frames.iter() {
-            dyn_frames.frames.borrow_mut().push(frame.clone());
+            state.dyn_frames.frames.borrow_mut().push(frame.clone());
         }
         for captured in snapshot.frames.iter().rev() {
             let guard = engine.observation().enter_depth().map_err(|()| {
@@ -730,7 +1708,7 @@ pub(crate) fn run_loop(
                     engine.observation().depth_ceiling(),
                 )
             })?;
-            calls.push(CallFrame {
+            state.calls.push(CallFrame {
                 module: captured.module.clone(),
                 fn_index: captured.fn_index,
                 locals: captured.locals.clone(),
@@ -751,852 +1729,248 @@ pub(crate) fn run_loop(
                 engine.observation().depth_ceiling(),
             )
         })?;
-        resume_depth.push(guard);
-        module = current.module.clone();
-        fn_index = current.fn_index;
-        locals = current.locals.clone();
-        env = current.env.clone();
-        stack = current.stack.clone();
-        handlers = current.handlers.clone();
-        error_envs = current.error_envs.clone();
-        source_id = current.source_id;
-        pc = current.pc;
+        state.resume_depth.push(guard);
+        state.module = current.module.clone();
+        state.fn_index = current.fn_index;
+        state.locals = current.locals.clone();
+        state.env = current.env.clone();
+        state.stack = current.stack.clone();
+        state.handlers = current.handlers.clone();
+        state.error_envs = current.error_envs.clone();
+        state.source_id = current.source_id;
+        state.pc = current.pc;
     }
+    // Cached fetch state (AR-09). The active function record is re-derived
+    // only when the frame's (module, fn_index) pair changes — frame entry,
+    // frame return, restart transfer, continuation resume — so the hot
+    // path pays one code-vector lookup per instruction instead of a
+    // functions lookup plus a code lookup, and the fetched instruction is
+    // borrowed (`&Instruction`) instead of cloned. An absent record defers
+    // the typed error to the fetch site below, so an out-of-range
+    // fn_index still surfaces with the same message and the same fault_pc
+    // the per-instruction lookup it replaced produced.
+    //
+    // The borrow is rooted in `module_ref`, not `state.module`: the
+    // dispatch body needs `&mut RunState` wholesale, and a record borrowed
+    // through `state` would pin it (R6; see `RunState`).
+    let mut module_ref: Arc<ModuleArtifact> = Arc::clone(&state.module);
+    let mut fn_record: Option<&FunctionRecord> = module_ref.functions.get(state.fn_index);
+    // P-4 block charging (PF-2): fuel for the instructions executed since
+    // the last block charge, spent in one `spend` at every block boundary.
+    // Flushed best-effort at the two exits where a reader can observe the
+    // meter exactly — the outermost return and the pause capture — so run
+    // boundaries and pause time read the executed count, not a block-lagged
+    // one; error unwinds keep whole blocks. Contract revision:
+    // plan/audit-remediation.md P-4.
+    let mut fuel_block: u64 = 0;
     loop {
-        let fault_pc = pc;
-        let result = (|| -> Result<Option<Value>, EvalError> {
-            engine.spend(1)?;
+        state.fault_pc = state.pc;
+        let result = (|| -> Result<Outcome<'a>, EvalError> {
+            // Fuel charge and pause poll, split by P-4 (the AR-09 fused
+            // tick is gone): the charge runs at block boundaries — every
+            // FUEL_BLOCK-th dispatch, one atomic RMW instead of one per
+            // instruction — and strictly precedes the poll, so a refused
+            // charge still stops before any pause capture. The poll runs
+            // every instruction: the pause capture point is unchanged
+            // (ADR-032 freeze semantics), and between boundaries the poll
+            // is the whole checkpoint — one Option branch plus two flag
+            // reads when armed. Cancel and deadline are honoured inside
+            // the same block charge, so their latency is bounded by one
+            // block too (revision note, P-4 item 2).
+            //
             // Pause safe point (WP-06 slice 3, ADR-032): only the
             // outermost loop captures — an inner loop's caller state lives
             // in Rust frames no snapshot can reach — and only in the
             // execution phase (the per-form loader closes the gate around
             // compilation). The capture is a freeze: the live chain drains
             // into the snapshot, nothing unwinds, nothing runs.
-            if let Some(request) = engine.pause_request() {
-                if request.capture_ready() && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
-                    let continuation = Continuation {
-                        run_token: dyn_frames.run_token.get(),
-                        frames: calls.iter().map(CapturedFrame::of).collect(),
-                        current: CapturedFrame {
-                            module: module.clone(),
-                            fn_index,
-                            locals: locals.clone(),
-                            env: env.clone(),
-                            stack: stack.clone(),
-                            handlers: handlers.clone(),
-                            error_envs: error_envs.clone(),
-                            source_id,
-                            pc: fault_pc,
-                            call_pc: fault_pc,
-                        },
-                        dyn_frames: dyn_frames.frames.borrow().clone(),
-                    };
-                    dyn_frames.frames.borrow_mut().clear();
-                    return Err(EvalError::paused(PausedRunState {
-                        continuation,
-                        // The per-form loader stamps the program bookmark
-                        // (source name, text, next form) when it catches
-                        // this on the way out.
-                        source_name: String::new(),
-                        source_text: String::new(),
-                        next_form: 0,
-                    }));
-                }
+            fuel_block += 1;
+            if fuel_block == FUEL_BLOCK {
+                fuel_block = 0;
+                engine.spend(FUEL_BLOCK)?;
             }
-            let record = module
-                .functions
-                .get(fn_index)
-                .ok_or_else(|| EvalError::custom("function index out of range"))?;
+            if engine.pause_due() && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
+                // Freeze-adjacent flush: meter the executed tail before the
+                // capture, so the paused run's budget reading is exact and
+                // the resume continues it without a gap. Best-effort: the
+                // capture decision stands even if the charge is refused —
+                // snapshot semantics win over meter precision (ADR-032).
+                let pending = fuel_block;
+                fuel_block = 0;
+                let _ = engine.spend(pending);
+                let continuation = Continuation {
+                    run_token: state.dyn_frames.run_token.get(),
+                    frames: state.calls.iter().map(CapturedFrame::of).collect(),
+                    current: CapturedFrame {
+                        module: state.module.clone(),
+                        fn_index: state.fn_index,
+                        locals: state.locals.clone(),
+                        env: state.env.clone(),
+                        stack: state.stack.clone(),
+                        handlers: state.handlers.clone(),
+                        error_envs: state.error_envs.clone(),
+                        source_id: state.source_id,
+                        pc: state.fault_pc,
+                        call_pc: state.fault_pc,
+                    },
+                    dyn_frames: state.dyn_frames.frames.borrow().clone(),
+                };
+                state.dyn_frames.frames.borrow_mut().clear();
+                return Err(EvalError::paused(PausedRunState {
+                    continuation,
+                    // The per-form loader stamps the program bookmark
+                    // (source name, text, next form) when it catches
+                    // this on the way out.
+                    source_name: String::new(),
+                    source_text: String::new(),
+                    next_form: 0,
+                }));
+            }
+            let record =
+                fn_record.ok_or_else(|| EvalError::custom("function index out of range"))?;
             let instr = record
                 .code
-                .get(pc)
-                .cloned()
+                .get(state.pc)
                 .ok_or_else(|| EvalError::custom("PC ran off end of code"))?;
-            pc += 1;
+            state.pc += 1;
             match instr {
-                Instruction::Const(i) => stack.push(indexed_constant(&module.constants, i)?),
-                Instruction::Pop => {
-                    pop_stack(&mut stack)?;
-                }
-                Instruction::Dup => stack.push(
-                    stack
-                        .last()
-                        .cloned()
-                        .ok_or_else(|| EvalError::custom("dup on empty stack"))?,
-                ),
-                Instruction::Local(i) | Instruction::Capture(i) => {
-                    stack.push(
-                        locals
-                            .get(i)
-                            .ok_or_else(|| EvalError::custom("local index out of range"))?
-                            .read(engine)?,
-                    );
-                }
-                Instruction::Store(i) => {
-                    let value = stack
-                        .last()
-                        .cloned()
-                        .ok_or_else(|| EvalError::custom("store on empty stack"))?;
-                    locals
-                        .get_mut(i)
-                        .ok_or_else(|| EvalError::custom("local index out of range"))?
-                        .write(value);
-                }
-                Instruction::StoreCapture(i) | Instruction::SetLocal(i) => {
-                    let value = stack
-                        .last()
-                        .cloned()
-                        .ok_or_else(|| EvalError::custom("store on empty stack"))?;
-                    locals
-                        .get_mut(i)
-                        .ok_or_else(|| EvalError::custom("local index out of range"))?
-                        .assign_capture(value, engine)?;
-                }
-                Instruction::Bind(i) => {
-                    let value = pop_stack(&mut stack)?;
-                    *locals
-                        .get_mut(i)
-                        .ok_or_else(|| EvalError::custom("local index out of range"))? =
-                        LocalSlot::Inline(BindingCell::Bound(value));
-                }
-                Instruction::Declare(i, name, fallback) => {
-                    let fallback = match fallback {
-                        Some(BindingSource::Local(index) | BindingSource::Capture(index)) => {
-                            if index == i {
-                                return Err(EvalError::invalid_form(
-                                    "declaration cannot fall back to itself",
-                                ));
-                            }
-                            Some(BindingFallback::Cell(
-                                locals
-                                    .get_mut(index)
-                                    .ok_or_else(|| {
-                                        EvalError::invalid_form(
-                                            "declaration fallback index out of range",
-                                        )
-                                    })?
-                                    .capture(),
-                            ))
-                        }
-                        Some(BindingSource::Global(name)) => {
-                            Some(BindingFallback::Global(name, env.clone()))
-                        }
-                        None => None,
-                    };
-                    *locals.get_mut(i).ok_or_else(|| {
-                        EvalError::invalid_form("declaration index out of range")
-                    })? = LocalSlot::Inline(BindingCell::Unbound { name, fallback });
-                }
-                Instruction::Global(slot_index) => {
-                    let slot = module
-                        .slots
-                        .get(slot_index as usize)
-                        .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
-                    stack.push(slot.resolve(&env, engine)?);
-                }
-                Instruction::SetGlobal(name) => {
-                    let value = stack
-                        .last()
-                        .cloned()
-                        .ok_or_else(|| EvalError::custom("set-global on empty stack"))?;
-                    set_global(engine, &name, value, &env)?;
-                }
-                Instruction::Define(name) => {
-                    let value = stack
-                        .last()
-                        .cloned()
-                        .ok_or_else(|| EvalError::custom("define on empty stack"))?;
-                    env.set(name, value);
-                }
-                Instruction::Jump(target) => pc = target,
-                Instruction::JumpFalse(target) => {
-                    if !crate::value::is_truthy(&pop_stack(&mut stack)?) {
-                        pc = target;
-                    }
-                }
-                Instruction::JumpTrue(target) => {
-                    if crate::value::is_truthy(&pop_stack(&mut stack)?) {
-                        pc = target;
-                    }
-                }
-                Instruction::Closure(index) => {
-                    let target = module
-                        .functions
-                        .get(index)
-                        .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-                    let captures = snapshot_captures(&target.captures, &mut locals)?;
-                    stack.push(Value::Function(Gc::new(Function {
-                        params: target.params.clone(),
-                        rest_param: target.rest.clone(),
-                        body: Sexp::Nil,
-                        env: env.clone(),
-                        compiled: Some(Arc::new(Closure {
-                            module: module.clone(),
-                            fn_index: index,
-                            captures,
-                        })),
-                    })));
-                }
-                Instruction::Call(n) | Instruction::TailCall(n) => {
-                    let tail = matches!(instr, Instruction::TailCall(_));
-                    if tail {
-                        let frames = dyn_frames.frames.borrow();
-                        if frames.len() > dyn_base
-                            && frames
-                                .last()
-                                .is_some_and(|frame| frame.owner_depth() == calls.len())
-                        {
-                            return Err(EvalError::invalid_form(
-                                "tail call would discard a dynamic scope",
-                            ));
-                        }
-                    }
-                    let start = stack
-                        .len()
-                        .checked_sub(n)
-                        .ok_or_else(|| EvalError::custom("call stack underflow"))?;
-                    // ADR-038 直通派发: the callee is a native, so the
-                    // arguments lend as the operand stack's own top slice.
-                    // The compiler pushes the callee FIRST, so it sits at
-                    // `start - 1`, just below the n arguments — the same
-                    // layout the drain-then-pop below consumes. No
-                    // per-call argument buffer, and no TailResult
-                    // round-trip through call_value → eval::apply.
-                    // Natives that re-enter the executor (map, eval,
-                    // load, …) still do so through the existing safe path
-                    // inside their own bodies (call_value → apply → a
-                    // run_loop with its own frame chain), so no VM state
-                    // is shared here.
-                    if start >= 1 {
-                        if let Value::NativeFunction(nf) = &stack[start - 1] {
-                            let result = nf.call(&stack[start..], engine)?;
-                            stack.truncate(start - 1);
-                            if tail {
-                                return Ok(Some(result));
-                            }
-                            stack.push(result);
-                            return Ok(None);
-                        }
-                    }
-                    let args: Vec<Value> = stack.drain(start..).collect();
-                    let func = pop_stack(&mut stack)?;
-                    if let Value::Function(f) = &func {
-                        if let Some(closure) = &f.compiled {
-                            let target =
-                                closure.module.functions.get(closure.fn_index).ok_or_else(
-                                    || EvalError::custom("closure references missing function"),
-                                )?;
-                            // The bytecode path was invisible to the
-                            // evidence port ("invoke_function emits
-                            // nothing"); both ports report here now. The
-                            // teaching port names the CALLER's module —
-                            // the redaction boundary an allowlist
-                            // matches on — and renders the arguments
-                            // under its caps, only once opted in.
-                            {
-                                let observation = engine.observation();
-                                let callee_name =
-                                    target.name.clone().unwrap_or_else(|| "#<function>".into());
-                                if observation.is_active() {
-                                    let kind = if tail {
-                                        crate::observer::EventKind::TailCall
-                                    } else {
-                                        crate::observer::EventKind::Call
-                                    };
-                                    observation.report(kind, || callee_name.clone(), None);
-                                }
-                                if observation.teaching_active() {
-                                    let mut truncated = false;
-                                    let rendered: Vec<String> = args
-                                        .iter()
-                                        .take(crate::observer::TEACH_MAX_ARGS)
-                                        .map(|arg| {
-                                            crate::observer::teach_render(arg, 0, &mut truncated)
-                                        })
-                                        .collect();
-                                    let truncated =
-                                        truncated || args.len() > crate::observer::TEACH_MAX_ARGS;
-                                    let (line, col) = record
-                                        .debug
-                                        .get(fault_pc)
-                                        .copied()
-                                        .flatten()
-                                        .unwrap_or((0, 0));
-                                    observation.report_teaching_call(
-                                        &mut crate::observer::TeachingCall {
-                                            sequence: 0,
-                                            name: callee_name,
-                                            module: module.name.clone(),
-                                            line,
-                                            col,
-                                            depth: calls.len(),
-                                            tail,
-                                            args: rendered,
-                                            truncated,
-                                        },
-                                    );
-                                }
-                            }
-                            let next_module = closure.module.clone();
-                            let next_source = next_module
-                                .source
-                                .as_ref()
-                                .map(|source| source.bind(&next_module.name, engine))
-                                .transpose()?;
-                            if tail {
-                                bind_locals(target, closure.captures.clone(), args, &mut locals)?;
-                                module = next_module;
-                                stack.clear();
-                                handlers.clear();
-                                error_envs.clear();
-                            } else {
-                                let mut next_locals = Vec::new();
-                                bind_locals(
-                                    target,
-                                    closure.captures.clone(),
-                                    args,
-                                    &mut next_locals,
-                                )?;
-                                let depth_guard = match engine.observation().enter_depth() {
-                                    Ok(guard) => guard,
-                                    Err(()) => {
-                                        return Err(EvalError::stack_depth_exhausted(
-                                            engine.observation().depth_reached(),
-                                            engine.observation().depth_ceiling(),
-                                        ));
-                                    }
-                                };
-                                calls.push(CallFrame {
-                                    module: std::mem::replace(&mut module, next_module),
-                                    fn_index,
-                                    locals: std::mem::replace(&mut locals, next_locals),
-                                    env: env.clone(),
-                                    stack: std::mem::take(&mut stack),
-                                    handlers: std::mem::take(&mut handlers),
-                                    error_envs: std::mem::take(&mut error_envs),
-                                    source_id,
-                                    pc,
-                                    call_pc: fault_pc,
-                                    _depth: depth_guard,
-                                });
-                            }
-                            source_id = next_source;
-                            fn_index = closure.fn_index;
-                            env = f.env.clone();
-                            pc = 0;
-                            return Ok(None);
-                        }
-                    }
-                    if let Value::Continuation(cont) = &func {
-                        // Multi-shot invoke is a control transfer, not a
-                        // call: unwind to the owning loop and resume the
-                        // snapshot with the delivered value. Arity: zero or
-                        // one delivered value; more is a structured error.
-                        if args.len() > 1 {
-                            return Err(EvalError::wrong_arg_count(1, args.len()));
-                        }
-                        let delivered = args.first().cloned().unwrap_or(Value::Nil);
-                        return Err(EvalError::continuation_transfer(
-                            (**cont).clone(),
-                            delivered,
-                        ));
-                    }
-                    if tail {
-                        return call_value(func, args, engine).map(Some);
-                    }
-                    stack.push(call_value(func, args, engine)?);
-                }
-                Instruction::CallCC(resume_pc) => {
-                    // Capture the whole resumable state. The compiler emits
-                    // `[:call-cc target][:call 1]`; the resume point is the
-                    // instruction after the call, where the delivered value
-                    // becomes the value of the `call-cc` expression.
-                    //
-                    // The snapshot must record the stack AS THE RESUME POINT
-                    // WILL SEE IT: the pending call below consumes its callee
-                    // (the top entry here) plus the continuation pushed right
-                    // after, and the delivered value takes the callee's place.
-                    // Snapshotting the live stack verbatim would strand the
-                    // callee under the delivered value, and a resume into a
-                    // non-tail position — an outer `[:call n]` still collecting
-                    // arguments — would then read the last evaluated argument
-                    // as the callee. Tail and top-level forms hid the bug: the
-                    // instructions there (Return, form exit) only ever take
-                    // the stack top. The live stack keeps the callee for the
-                    // `[:call 1]` that follows.
-                    let pending_callee = pop_stack(&mut stack)?;
-                    let continuation = Continuation {
-                        run_token: dyn_frames.run_token.get(),
-                        frames: calls.iter().map(CapturedFrame::of).collect(),
-                        current: CapturedFrame {
-                            module: module.clone(),
-                            fn_index,
-                            locals: locals.clone(),
-                            env: env.clone(),
-                            stack: stack.clone(),
-                            handlers: handlers.clone(),
-                            error_envs: error_envs.clone(),
-                            source_id,
-                            pc: resume_pc,
-                            call_pc: fault_pc,
-                        },
-                        dyn_frames: dyn_frames.frames.borrow().clone(),
-                    };
-                    stack.push(pending_callee);
-                    stack.push(Value::Continuation(Gc::new(continuation)));
-                }
-                Instruction::Return => {
-                    let frames = dyn_frames.frames.borrow();
-                    if frames.len() > dyn_base
-                        && frames
-                            .last()
-                            .is_some_and(|frame| frame.owner_depth() == calls.len())
-                    {
-                        return Err(EvalError::invalid_form(
-                            "return with an unclosed dynamic scope",
-                        ));
-                    }
-                    drop(frames);
-                    let value = stack.pop().unwrap_or(Value::Nil);
-                    {
-                        let observation = engine.observation();
-                        if observation.is_active() {
-                            let kind = value.value_type().to_string();
-                            observation.report(crate::observer::EventKind::Return, || kind, None);
-                        }
-                        if observation.teaching_active() {
-                            let (line, col) = record
-                                .debug
-                                .get(fault_pc)
-                                .copied()
-                                .flatten()
-                                .unwrap_or((0, 0));
-                            let module_name = module.name.clone();
-                            let value_kind = value.value_type().to_string();
-                            observation.report_teaching_return(
-                                &mut crate::observer::TeachingReturn {
-                                    sequence: 0,
-                                    module: module_name,
-                                    line,
-                                    col,
-                                    depth: calls.len(),
-                                    value_kind,
-                                },
-                            );
-                        }
-                    }
-                    return Ok(Some(value));
-                }
-                Instruction::VectorN(n) => {
-                    let start = stack
-                        .len()
-                        .checked_sub(n)
-                        .ok_or_else(|| EvalError::custom("vector stack underflow"))?;
-                    let items = stack.drain(start..).collect();
-                    stack.push(Value::Vector(Arc::new(items)));
-                }
-                Instruction::MapN(n) => {
-                    let start = stack
-                        .len()
-                        .checked_sub(2 * n)
-                        .ok_or_else(|| EvalError::custom("map stack underflow"))?;
-                    let mut items = stack.drain(start..);
-                    let mut map = ImHashMap::new();
-                    while let Some(key) = items.next() {
-                        map.insert(
-                            key,
-                            items
-                                .next()
-                                .ok_or_else(|| EvalError::custom("map stack underflow"))?,
-                        );
-                    }
-                    drop(items);
-                    stack.push(Value::Map(map));
-                }
-                Instruction::QuasiConj(splice) => {
-                    let item = pop_stack(&mut stack)?;
-                    let Value::Vector(mut items) = pop_stack(&mut stack)? else {
-                        return Err(EvalError::custom("quasiquote accumulator must be vector"));
-                    };
-                    if splice {
-                        match item {
-                            // ADR-040: the accumulator is the boxed handle;
-                            // make_mut clones the shared root (O(1)) when
-                            // another value still references it.
-                            Value::List(values) | Value::Vector(values) => {
-                                Arc::make_mut(&mut items).extend(values.iter().cloned())
-                            }
-                            other => {
-                                return Err(EvalError::type_error(
-                                    "sequential",
-                                    other.value_type(),
-                                ));
-                            }
-                        }
-                    } else {
-                        Arc::make_mut(&mut items).push_back(item);
-                    }
-                    stack.push(Value::Vector(items));
-                }
-                Instruction::QuasiList => {
-                    let Value::Vector(items) = pop_stack(&mut stack)? else {
-                        return Err(EvalError::custom("quasiquote accumulator must be vector"));
-                    };
-                    stack.push(Value::List(items));
-                }
-                Instruction::Handler(table) => handlers.push(HandlerFrame {
-                    table,
-                    stack_len: stack.len(),
-                    env: env.clone(),
-                    error_depth: error_envs.len(),
-                    dyn_boundary: dyn_frames.frames.borrow().len(),
-                }),
-                Instruction::Unhandler => {
-                    handlers
-                        .pop()
-                        .ok_or_else(|| EvalError::custom("unbalanced handler"))?;
-                }
-                Instruction::ClearError => {
-                    env = error_envs
-                        .pop()
-                        .ok_or_else(|| EvalError::custom("unbalanced catch"))?;
-                }
-                Instruction::WithHandlers(n) => {
-                    let count = 2 * n;
-                    if stack.len() < count {
-                        return Err(EvalError::custom("with-handlers stack underflow"));
-                    }
-                    let start = stack.len() - count;
-                    let values = stack.drain(start..).collect::<Vec<_>>();
-                    let mut clauses = Vec::with_capacity(n);
-                    for pair in values.chunks(2) {
-                        let name = match &pair[0] {
-                            Value::Symbol(s) => s.clone(),
-                            other => {
-                                return Err(EvalError::type_error("symbol", other.value_type()));
-                            }
-                        };
-                        clauses.push((name, pair[1].clone(), true));
-                    }
-                    dyn_frames.frames.borrow_mut().push(DynFrame::WithHandlers {
-                        clauses,
-                        owner: calls.len(),
-                    });
-                }
-                Instruction::EndWithHandlers => {
-                    let mut frames = dyn_frames.frames.borrow_mut();
-                    if frames.len() <= dyn_base
-                        || !matches!(frames.last(), Some(DynFrame::WithHandlers { owner, .. }) if *owner == calls.len())
-                    {
-                        return Err(EvalError::invalid_form(
-                            "end-with-handlers outside its scope",
-                        ));
-                    }
-                    match frames.pop() {
-                        Some(DynFrame::WithHandlers { .. }) => {}
-                        other => {
-                            return Err(EvalError::custom(format!(
-                                "unbalanced end-with-handlers (found {other:?})"
-                            )));
-                        }
-                    }
-                }
-                Instruction::RestartCase(table) => {
-                    dyn_frames.frames.borrow_mut().push(DynFrame::RestartCase {
-                        clauses: table,
-                        stack_len: stack.len(),
-                        owner: calls.len(),
-                        env: env.clone(),
-                        error_depth: error_envs.len(),
-                        handler_depth: handlers.len(),
-                    });
-                }
-                Instruction::EndRestartCase => {
-                    let mut frames = dyn_frames.frames.borrow_mut();
-                    if frames.len() <= dyn_base
-                        || !matches!(frames.last(), Some(DynFrame::RestartCase { owner, .. }) if *owner == calls.len())
-                    {
-                        return Err(EvalError::invalid_form(
-                            "end-restart-case outside its scope",
-                        ));
-                    }
-                    match frames.pop() {
-                        Some(DynFrame::RestartCase { .. }) => {}
-                        other => {
-                            return Err(EvalError::custom(format!(
-                                "unbalanced end-restart-case (found {other:?})"
-                            )));
-                        }
-                    }
-                }
-                Instruction::UnwindProtect(cleanup_fns) => {
-                    dyn_frames
-                        .frames
-                        .borrow_mut()
-                        .push(DynFrame::UnwindProtect {
-                            cleanup_fns,
-                            owner: calls.len(),
-                        });
-                }
-                Instruction::EndUnwindProtect => {
-                    let mut frames = dyn_frames.frames.borrow_mut();
-                    if frames.len() <= dyn_base
-                        || !matches!(frames.last(), Some(DynFrame::UnwindProtect { owner, .. }) if *owner == calls.len())
-                    {
-                        return Err(EvalError::invalid_form(
-                            "end-unwind-protect outside its scope",
-                        ));
-                    }
-                    let cleanup_fns = match frames.pop() {
-                        Some(DynFrame::UnwindProtect { cleanup_fns, .. }) => cleanup_fns,
-                        other => {
-                            return Err(EvalError::custom(format!(
-                                "unbalanced end-unwind-protect (found {other:?})"
-                            )));
-                        }
-                    };
-                    drop(frames);
-                    // Cleanups run on the normal-body exit too, all of
-                    // them; a failing cleanup never skips the rest.
-                    let mut first_failure: Option<EvalError> = None;
-                    for idx in cleanup_fns {
-                        let closure = make_function_value(&module, idx, &mut locals, &env);
-                        match closure {
-                            Ok(closure) => {
-                                if let Err(e) = call_value(closure, Vec::new(), engine)
-                                    && first_failure.is_none()
-                                {
-                                    first_failure = Some(e);
-                                }
-                            }
-                            Err(e) => {
-                                if first_failure.is_none() {
-                                    first_failure = Some(e);
-                                }
-                            }
-                        }
-                    }
-                    if let Some(e) = first_failure {
-                        return Err(e);
-                    }
-                }
-                Instruction::DynamicWind => {
-                    // Stack: [before, thunk, after] — `after` on top, the
-                    // last-compiled argument (WP-06 slice 2).
-                    if stack.len() < 3 {
-                        return Err(EvalError::custom("dynamic-wind stack underflow"));
-                    }
-                    let after = stack.pop().unwrap();
-                    let thunk = stack.pop().unwrap();
-                    let before = stack.pop().unwrap();
-                    // `before` runs while no wind exists yet: its errors
-                    // are ordinary errors of the enclosing extent, not
-                    // exit hooks.
-                    call_value(before.clone(), Vec::new(), engine)?;
-                    dyn_frames.frames.borrow_mut().push(DynFrame::Wind {
-                        id: next_wind_id(),
-                        before,
-                        after,
-                        owner: calls.len(),
-                    });
-                    stack.push(thunk);
-                }
-                Instruction::EndDynamicWind => {
-                    let mut frames = dyn_frames.frames.borrow_mut();
-                    if frames.len() <= dyn_base
-                        || !matches!(frames.last(), Some(DynFrame::Wind { owner, .. }) if *owner == calls.len())
-                    {
-                        return Err(EvalError::invalid_form(
-                            "end-dynamic-wind outside its scope",
-                        ));
-                    }
-                    let after = match frames.pop() {
-                        Some(DynFrame::Wind { after, .. }) => after,
-                        other => {
-                            return Err(EvalError::custom(format!(
-                                "unbalanced end-dynamic-wind (found {other:?})"
-                            )));
-                        }
-                    };
-                    drop(frames);
-                    // The thunk's value is already on the operand stack;
-                    // `after` runs outside the extent, so its errors are
-                    // ordinary errors too.
-                    call_value(after, Vec::new(), engine)?;
-                }
-                Instruction::Signal(n) => {
-                    if stack.len() < n + 1 {
-                        return Err(EvalError::custom("signal stack underflow"));
-                    }
-                    let start = stack.len() - (n + 1);
-                    let mut values = stack.drain(start..);
-                    let name_value = values
-                        .next()
-                        .ok_or_else(|| EvalError::custom("signal missing name"))?;
-                    let payload: Vector<Value> = values.collect();
-                    let name = match &name_value {
-                        Value::Symbol(s) => s.clone(),
-                        other => {
-                            return Err(EvalError::type_error("symbol", other.value_type()));
-                        }
-                    };
-                    let span = span_at(&module, fn_index, pc - 1, source_id);
-                    let condition = Value::Condition(Gc::new(Condition::new(name, payload, span)));
-                    return Err(EvalError::condition(condition));
-                }
-                Instruction::InvokeRestart(n) => {
-                    if stack.len() < n + 1 {
-                        return Err(EvalError::custom("invoke-restart stack underflow"));
-                    }
-                    let start = stack.len() - (n + 1);
-                    let mut values = stack.drain(start..);
-                    let name_value = values
-                        .next()
-                        .ok_or_else(|| EvalError::custom("invoke-restart missing name"))?;
-                    let args: Vector<Value> = values.collect();
-                    let name = match &name_value {
-                        Value::Symbol(s) => s.clone(),
-                        other => {
-                            return Err(EvalError::type_error("symbol", other.value_type()));
-                        }
-                    };
-                    let found = dyn_frames.frames.borrow().iter().any(|frame| {
-                        matches!(
-                            frame,
-                            DynFrame::RestartCase { clauses, .. }
-                                if clauses.iter().any(|(n, _, _)| n == &name)
-                        )
-                    });
-                    if !found {
-                        return Err(EvalError::custom(format!("no restart named '{name}'")));
-                    }
-                    return Err(EvalError::restart_requested(name, args));
-                }
-                Instruction::FindRestart => {
-                    let name_value = pop_stack(&mut stack)?;
-                    let name = match &name_value {
-                        Value::Symbol(s) => s.clone(),
-                        other => {
-                            return Err(EvalError::type_error("symbol", other.value_type()));
-                        }
-                    };
-                    let found = dyn_frames.frames.borrow().iter().any(|frame| {
-                        matches!(
-                            frame,
-                            DynFrame::RestartCase { clauses, .. }
-                                if clauses.iter().any(|(n, _, _)| n == &name)
-                        )
-                    });
-                    if !found {
-                        stack.push(Value::Nil);
-                    } else {
-                        let captured = name;
-                        let state = Rc::downgrade(&dyn_frames);
-                        stack.push(Value::NativeFunction(Arc::new(NativeFn::new(
-                            format!("restart:{captured}"),
-                            move |args, engine| {
-                                let active = state.upgrade().filter(|state| {
-                                    VM_DYN_FRAMES.with(|slot| {
-                                        slot.borrow().as_ref().is_some_and(|(identity, current)| {
-                                            *identity
-                                                == engine as *const dyn EvalEngine as *const u8
-                                                    as usize
-                                                && Rc::ptr_eq(current, state)
-                                        })
-                                    })
-                                });
-                                let found = active.as_ref().is_some_and(|state| {
-                                    state.frames.borrow().iter().any(|frame| {
-                                        matches!(frame, DynFrame::RestartCase { clauses, .. }
-                                        if clauses.iter().any(|(name, _, _)| name == &captured))
-                                    })
-                                });
-                                if !found {
-                                    return Err(EvalError::custom(format!(
-                                        "no restart named '{captured}'"
-                                    )));
-                                }
-                                Err(EvalError::restart_requested(
-                                    &captured,
-                                    args.iter().cloned().collect(),
-                                ))
-                            },
-                        ))));
-                    }
-                }
-                Instruction::ConditionQ => {
-                    let value = pop_stack(&mut stack)?;
-                    stack.push(Value::Boolean(matches!(value, Value::Condition(_))));
-                }
-                Instruction::Metadata(op) => {
-                    let payload = pop_stack(&mut stack)?;
-                    stack.push(handle_metadata(engine, &env, &op, payload)?);
-                }
-                Instruction::Macro(name) => {
-                    let value = pop_stack(&mut stack)?;
-                    stack.push(install_macro_function(name, value, &env)?);
-                }
-                Instruction::MacroRules(name) => {
-                    let rules = pop_stack(&mut stack)?;
-                    install_rules(&vec![Value::Symbol(name.clone()), rules], env.clone())?;
-                    stack.push(
-                        env.get(&name)
-                            .ok_or_else(|| EvalError::custom("installed macro missing"))?,
-                    );
-                }
-                Instruction::Module => {
-                    let exports = pop_stack(&mut stack)?;
-                    let name = pop_stack(&mut stack)?;
-                    let body = pop_stack(&mut stack)?;
-                    stack.push(install_module(name, exports, body, &env, engine)?);
-                }
-                Instruction::Method => {
-                    let metadata = pop_stack(&mut stack)?;
-                    let body = pop_stack(&mut stack)?;
-                    stack.push(install_method(metadata, body, &env)?);
-                }
-                Instruction::Class(n) => {
-                    let forms = metadata_forms(pop_stack(&mut stack)?)?;
-                    if n != 0 {
-                        return Err(EvalError::invalid_form(
-                            "compiled class initializers are not supported",
-                        ));
-                    }
-                    stack.push(
-                        crate::special::zos_forms::do_defclass(&forms, &env, engine)?.into_value(),
-                    );
-                }
+                Instruction::Const(_)
+                | Instruction::Pop
+                | Instruction::Dup
+                | Instruction::Local(_)
+                | Instruction::Capture(_)
+                | Instruction::Store(_)
+                | Instruction::StoreCapture(_)
+                | Instruction::SetLocal(_)
+                | Instruction::Bind(_)
+                | Instruction::Declare(_, _, _)
+                | Instruction::Global(_)
+                | Instruction::SetGlobal(_)
+                | Instruction::Define(_)
+                | Instruction::Jump(_)
+                | Instruction::JumpFalse(_)
+                | Instruction::JumpTrue(_)
+                | Instruction::Closure(_)
+                | Instruction::VectorN(_)
+                | Instruction::MapN(_)
+                | Instruction::QuasiConj(_)
+                | Instruction::QuasiList => exec_stack_ops(&mut state, instr, engine),
+                Instruction::Call(_)
+                | Instruction::TailCall(_)
+                | Instruction::CallCC(_)
+                | Instruction::Return => exec_call(&mut state, record, instr, engine),
+                Instruction::Handler(_)
+                | Instruction::Unhandler
+                | Instruction::ClearError
+                | Instruction::WithHandlers(_)
+                | Instruction::EndWithHandlers
+                | Instruction::RestartCase(_)
+                | Instruction::EndRestartCase
+                | Instruction::UnwindProtect(_)
+                | Instruction::EndUnwindProtect
+                | Instruction::DynamicWind
+                | Instruction::EndDynamicWind => exec_dynamic(&mut state, instr, engine),
+                Instruction::Signal(_)
+                | Instruction::InvokeRestart(_)
+                | Instruction::FindRestart
+                | Instruction::ConditionQ => exec_condition(&mut state, instr, engine),
+                Instruction::Metadata(_)
+                | Instruction::Macro(_)
+                | Instruction::MacroRules(_)
+                | Instruction::Module
+                | Instruction::Method
+                | Instruction::Class(_) => exec_module_meta(&mut state, instr, engine),
             }
-            Ok(None)
         })();
         match result {
-            Ok(Some(value)) => {
-                let Some(frame) = calls.pop() else {
+            Ok(Outcome::Return(value)) => {
+                let Some(frame) = state.calls.pop() else {
+                    // Outermost return: flush the pending tail so the run
+                    // boundary's fuel_spent() is exact, not block-lagged.
+                    // Best-effort: a completed run must not fail at the
+                    // exit ramp — the charge still records when the
+                    // ceiling is spent (only cancel/deadline skip it).
+                    let _ = engine.spend(fuel_block);
                     return Ok(value);
                 };
-                module = frame.module;
-                fn_index = frame.fn_index;
-                locals = frame.locals;
-                env = frame.env;
-                stack = frame.stack;
-                handlers = frame.handlers;
-                error_envs = frame.error_envs;
-                source_id = frame.source_id;
-                pc = frame.pc;
-                stack.push(value);
+                let _ = fn_record.take();
+                state.module = frame.module;
+                state.fn_index = frame.fn_index;
+                state.locals = frame.locals;
+                state.env = frame.env;
+                state.stack = frame.stack;
+                state.handlers = frame.handlers;
+                state.error_envs = frame.error_envs;
+                state.source_id = frame.source_id;
+                state.pc = frame.pc;
+                module_ref = Arc::clone(&state.module);
+                fn_record = module_ref.functions.get(state.fn_index);
+                state.stack.push(value);
             }
-            Ok(None) => {}
+            // AR-09: a non-tail compiled call applies its frame switch here,
+            // where the old in-place assignments ran: the caller's module is
+            // MOVED into the pushed frame (`mem::replace`, no per-call Arc
+            // clone) while `fn_record` no longer borrows it, then the loop
+            // enters the callee with the carried state.
+            Ok(Outcome::Call {
+                module: next_module,
+                fn_index: next_fn_index,
+                locals: next_locals,
+                env: next_env,
+                source_id: next_source,
+                depth,
+            }) => {
+                let _ = fn_record.take();
+                state.calls.push(CallFrame {
+                    module: std::mem::replace(&mut state.module, next_module),
+                    fn_index: state.fn_index,
+                    locals: std::mem::replace(&mut state.locals, next_locals),
+                    env: state.env.clone(),
+                    stack: std::mem::take(&mut state.stack),
+                    handlers: std::mem::take(&mut state.handlers),
+                    error_envs: std::mem::take(&mut state.error_envs),
+                    source_id: state.source_id,
+                    pc: state.pc,
+                    call_pc: state.fault_pc,
+                    _depth: depth,
+                });
+                state.fn_index = next_fn_index;
+                state.env = next_env;
+                state.source_id = next_source;
+                state.pc = 0;
+                module_ref = Arc::clone(&state.module);
+                fn_record = module_ref.functions.get(state.fn_index);
+            }
+            // A tail compiled call: the closure rebound locals and cleared
+            // stack/handlers/error-envs and set fn_index/env/pc/source_id;
+            // only the module switch remains, applied exactly where the
+            // in-place assignment used to run.
+            Ok(Outcome::Tail {
+                module: next_module,
+            }) => {
+                let _ = fn_record.take();
+                state.module = next_module;
+                module_ref = Arc::clone(&state.module);
+                fn_record = module_ref.functions.get(state.fn_index);
+            }
+            Ok(Outcome::Continue) => {}
             // A pause is a freeze, not an unwind (ADR-032): the extents
             // left in the snapshot, so no handler dispatch, no cleanup,
             // and no span decoration may run on the way out.
             Err(err @ EvalError::Paused { .. }) => return Err(err),
             Err(mut error) => {
-                let mut error_pc = fault_pc;
+                let mut error_pc = state.fault_pc;
                 loop {
-                    error = attach_instruction_span(error, &module, fn_index, error_pc, source_id);
+                    error = attach_instruction_span(
+                        error,
+                        &state.module,
+                        state.fn_index,
+                        error_pc,
+                        state.source_id,
+                    );
                     // Dispatch before unwinding; callbacks share this state,
                     // but a propagated condition must not run its handlers twice.
-                    error = dyn_frames.dispatch(error, engine);
+                    error = state.dyn_frames.dispatch(error, engine);
                     // Phase B — unwind the innermost remaining boundary of
                     // the current activation: dynamic frames the activation
                     // owns, then its legacy try/catch tables, then suspend
@@ -1615,21 +1989,21 @@ pub(crate) fn run_loop(
                     loop {
                         loop {
                             let step: Option<DynStep> = {
-                                let mut frames = dyn_frames.frames.borrow_mut();
-                                if frames.len() <= dyn_base {
+                                let mut frames = state.dyn_frames.frames.borrow_mut();
+                                if frames.len() <= state.dyn_base {
                                     None
                                 } else {
                                     let owner = frames.last().map(|f| f.owner_depth()).unwrap();
-                                    if owner > calls.len() {
+                                    if owner > state.calls.len() {
                                         return Err(EvalError::custom(format!(
                                             "dynamic frame owner {owner} above activation depth {}",
-                                            calls.len()
+                                            state.calls.len()
                                         )));
                                     }
-                                    if owner != calls.len() {
+                                    if owner != state.calls.len() {
                                         None // caller activation: unwind it next
                                     } else {
-                                        let inner = match handlers.last() {
+                                        let inner = match state.handlers.last() {
                                             Some(handler) => frames.len() > handler.dyn_boundary,
                                             None => true,
                                         };
@@ -1725,52 +2099,19 @@ pub(crate) fn run_loop(
                             match step {
                                 DynStep::Continue => {}
                                 DynStep::RunCleanup(cleanup_fns) => {
-                                    let mut first_failure: Option<EvalError> = None;
-                                    for idx in cleanup_fns {
-                                        let closure =
-                                            make_function_value(&module, idx, &mut locals, &env);
-                                        match closure {
-                                            Ok(closure) => {
-                                                if let Err(e) =
-                                                    call_value(closure, Vec::new(), engine)
-                                                    && first_failure.is_none()
-                                                {
-                                                    first_failure = Some(e);
-                                                }
-                                            }
-                                            Err(e) => {
-                                                if first_failure.is_none() {
-                                                    first_failure = Some(e);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    error = match (error, first_failure) {
-                                        (cause, None) => cause,
-                                        (cause, Some(cleanup)) => {
-                                            let span = cause.span_context().clone();
-                                            EvalError::WithCleanupError {
-                                                cause: Box::new(cause),
-                                                cleanup: Box::new(cleanup),
-                                                span,
-                                            }
-                                        }
-                                    };
+                                    let first_failure = run_cleanup_fns(
+                                        &state.module,
+                                        cleanup_fns,
+                                        &mut state.locals,
+                                        &state.env,
+                                        engine,
+                                    );
+                                    error = combine_cleanup_failure(error, first_failure);
                                 }
                                 DynStep::RunThunk(after) => {
                                     let cleanup_failure =
                                         call_value(after, Vec::new(), engine).err();
-                                    error = match (error, cleanup_failure) {
-                                        (cause, None) => cause,
-                                        (cause, Some(cleanup)) => {
-                                            let span = cause.span_context().clone();
-                                            EvalError::WithCleanupError {
-                                                cause: Box::new(cause),
-                                                cleanup: Box::new(cleanup),
-                                                span,
-                                            }
-                                        }
-                                    };
+                                    error = combine_cleanup_failure(error, cleanup_failure);
                                 }
                                 DynStep::Transfer {
                                     target,
@@ -1780,14 +2121,14 @@ pub(crate) fn run_loop(
                                     error_depth,
                                     handler_depth,
                                 } => {
-                                    stack.truncate(stack_len);
-                                    env = restart_env;
-                                    error_envs.truncate(error_depth);
-                                    handlers.truncate(handler_depth);
+                                    state.stack.truncate(stack_len);
+                                    state.env = restart_env;
+                                    state.error_envs.truncate(error_depth);
+                                    state.handlers.truncate(handler_depth);
                                     for value in args {
-                                        stack.push(value);
+                                        state.stack.push(value);
                                     }
-                                    pc = target;
+                                    state.pc = target;
                                     caught = true;
                                     break;
                                 }
@@ -1798,10 +2139,10 @@ pub(crate) fn run_loop(
                         }
                         // Legacy try/catch tables of the current activation,
                         // interleaved with dynamic frames by push order.
-                        let Some(handler) = handlers.last() else {
+                        let Some(handler) = state.handlers.last() else {
                             // No boundaries left inside this activation:
                             // unwind to the caller and walk its frames.
-                            let Some(frame) = calls.pop() else {
+                            let Some(frame) = state.calls.pop() else {
                                 // Nothing left to unwind. A continuation
                                 // transfer addressed to THIS run resumes
                                 // here (WP-06); anything else escapes — a
@@ -1819,7 +2160,7 @@ pub(crate) fn run_loop(
                                     // is executing right now, whatever claim
                                     // this particular form's loop holds.
                                     let owned =
-                                        continuation.run_token == dyn_frames.run_token.get();
+                                        continuation.run_token == state.dyn_frames.run_token.get();
                                     if owned {
                                         // Multi-shot: the snapshot is cloned,
                                         // never consumed. The current frame's
@@ -1832,7 +2173,7 @@ pub(crate) fn run_loop(
                                         // `before` runs outermost-first as
                                         // the chain is reinstalled.
                                         let mut skip_before = winds_popped.clone();
-                                        for frame in dyn_frames.frames.borrow().iter() {
+                                        for frame in state.dyn_frames.frames.borrow().iter() {
                                             if let DynFrame::Wind { id, .. } = frame {
                                                 skip_before.push(*id);
                                             }
@@ -1841,21 +2182,24 @@ pub(crate) fn run_loop(
                                             continuation,
                                             value,
                                             engine,
-                                            &dyn_frames,
+                                            &state.dyn_frames,
                                             &skip_before,
                                         )?;
                                         winds_popped.clear();
-                                        resume_depth.push(guard);
-                                        calls = restored;
-                                        module = current.module.clone();
-                                        fn_index = current.fn_index;
-                                        locals = current.locals.clone();
-                                        env = current.env.clone();
-                                        stack = current.stack.clone();
-                                        handlers = current.handlers.clone();
-                                        error_envs = current.error_envs.clone();
-                                        source_id = current.source_id;
-                                        pc = current.pc;
+                                        state.resume_depth.push(guard);
+                                        state.calls = restored;
+                                        let _ = fn_record.take();
+                                        state.module = current.module.clone();
+                                        state.fn_index = current.fn_index;
+                                        state.locals = current.locals.clone();
+                                        state.env = current.env.clone();
+                                        state.stack = current.stack.clone();
+                                        state.handlers = current.handlers.clone();
+                                        state.error_envs = current.error_envs.clone();
+                                        state.source_id = current.source_id;
+                                        state.pc = current.pc;
+                                        module_ref = Arc::clone(&state.module);
+                                        fn_record = module_ref.functions.get(state.fn_index);
                                         caught = true;
                                         break;
                                     }
@@ -1865,16 +2209,19 @@ pub(crate) fn run_loop(
                                 }
                                 return Err(error);
                             };
-                            module = frame.module;
-                            fn_index = frame.fn_index;
-                            locals = frame.locals;
-                            env = frame.env;
-                            stack = frame.stack;
-                            handlers = frame.handlers;
-                            error_envs = frame.error_envs;
-                            source_id = frame.source_id;
-                            pc = frame.pc;
+                            let _ = fn_record.take();
+                            state.module = frame.module;
+                            state.fn_index = frame.fn_index;
+                            state.locals = frame.locals;
+                            state.env = frame.env;
+                            state.stack = frame.stack;
+                            state.handlers = frame.handlers;
+                            state.error_envs = frame.error_envs;
+                            state.source_id = frame.source_id;
+                            state.pc = frame.pc;
                             error_pc = frame.call_pc;
+                            module_ref = Arc::clone(&state.module);
+                            fn_record = module_ref.functions.get(state.fn_index);
                             break;
                         };
                         if matches!(
@@ -1882,7 +2229,7 @@ pub(crate) fn run_loop(
                             EvalError::RestartRequested { .. }
                                 | EvalError::ContinuationTransfer { .. }
                         ) {
-                            handlers.pop();
+                            state.handlers.pop();
                             continue;
                         }
                         let kind = crate::special::zos_forms::extract_error_type(&error);
@@ -1892,20 +2239,22 @@ pub(crate) fn run_loop(
                             .find(|(name, _)| *name == kind || *name == "any")
                             .map(|(_, target)| *target)
                         {
-                            let handler = handlers.pop().unwrap();
-                            stack.truncate(handler.stack_len);
-                            error_envs.truncate(handler.error_depth);
-                            error_envs.push(handler.env.clone());
-                            env = Gc::new(Env::new(Some(handler.env)));
-                            env.set("*error*".into(), Value::String(error.to_string()));
-                            pc = target;
+                            let handler = state.handlers.pop().unwrap();
+                            state.stack.truncate(handler.stack_len);
+                            state.error_envs.truncate(handler.error_depth);
+                            state.error_envs.push(handler.env.clone());
+                            state.env = Gc::new(Env::new(Some(handler.env)));
+                            state
+                                .env
+                                .set("*error*".into(), Value::String(error.to_string()));
+                            state.pc = target;
                             caught = true;
                             break;
                         }
-                        handlers.pop();
+                        state.handlers.pop();
                     }
                     if caught {
-                        *dyn_frames.dispatched.borrow_mut() = None;
+                        *state.dyn_frames.dispatched.borrow_mut() = None;
                         break;
                     }
                 }
@@ -2031,6 +2380,151 @@ pub(crate) fn make_function_value(
             captures,
         })),
     })))
+}
+
+/// Run an unwind-protect cleanup body list to completion (R2). Cleanups
+/// run on the normal-body exit AND the error-unwind path, all of them: a
+/// failing cleanup never skips the rest, and only the FIRST failure is
+/// reported (later failures are dropped — the same rule both paths have
+/// always applied). Each index is materialized into a zero-arg closure
+/// over the current frame's locals/env, exactly as the two former inline
+/// copies did.
+fn run_cleanup_fns(
+    module: &Arc<ModuleArtifact>,
+    cleanup_fns: Vec<usize>,
+    locals: &mut [LocalSlot],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Option<EvalError> {
+    let mut first_failure: Option<EvalError> = None;
+    for idx in cleanup_fns {
+        let result = make_function_value(module, idx, locals, env)
+            .and_then(|closure| call_value(closure, Vec::new(), engine));
+        if let Err(e) = result
+            && first_failure.is_none()
+        {
+            first_failure = Some(e);
+        }
+    }
+    first_failure
+}
+
+/// Merge a cleanup failure under its cause (R2): the cause stays the
+/// primary error, the cleanup failure rides along in `WithCleanupError`
+/// so handlers can still observe both.
+fn combine_cleanup_failure(cause: EvalError, cleanup: Option<EvalError>) -> EvalError {
+    match cleanup {
+        None => cause,
+        Some(cleanup) => {
+            let span = cause.span_context().clone();
+            EvalError::WithCleanupError {
+                cause: Box::new(cause),
+                cleanup: Box::new(cleanup),
+                span,
+            }
+        }
+    }
+}
+
+/// Extract a symbol operand from a stack value (R5). The condition
+/// system's four arms (WithHandlers clauses, Signal, InvokeRestart,
+/// FindRestart) share one typed rejection when the operand isn't a
+/// symbol.
+fn symbol_operand(value: &Value) -> Result<String, EvalError> {
+    match value {
+        Value::Symbol(s) => Ok(s.clone()),
+        other => Err(EvalError::type_error("symbol", other.value_type())),
+    }
+}
+
+/// Identity of an engine executor (R5): a `dyn EvalEngine` view's data
+/// pointer is stable for one executor's lifetime and equal across views
+/// of the same object — the property the dynamic-chain owner tag and the
+/// restart closure's ownership check both rely on. The executor must not
+/// move during a run.
+fn engine_identity(engine: &dyn EvalEngine) -> usize {
+    engine as *const dyn EvalEngine as *const u8 as usize
+}
+
+/// Observation reports for a compiled call (R5). Both ports report here:
+/// the event port names the callee, the teaching port names the CALLER's
+/// module — the redaction boundary an allowlist matches on — and renders
+/// the arguments under its caps, only once opted in. P-1 (PF-1): the
+/// callee name is materialized only when a port is listening — with no
+/// observer the call path used to pay a String clone per compiled call
+/// regardless.
+fn report_compiled_call(
+    engine: &dyn EvalEngine,
+    callee_name: Option<&str>,
+    tail: bool,
+    args: &[Value],
+    module_name: &str,
+    location: (usize, usize),
+    depth: usize,
+) {
+    let observation = engine.observation();
+    if !(observation.is_active() || observation.teaching_active()) {
+        return;
+    }
+    let callee = callee_name.unwrap_or("#<function>").to_string();
+    if observation.is_active() {
+        let kind = if tail {
+            crate::observer::EventKind::TailCall
+        } else {
+            crate::observer::EventKind::Call
+        };
+        observation.report(kind, || callee.clone(), None);
+    }
+    if observation.teaching_active() {
+        let mut truncated = false;
+        let rendered: Vec<String> = args
+            .iter()
+            .take(crate::observer::TEACH_MAX_ARGS)
+            .map(|arg| crate::observer::teach_render(arg, 0, &mut truncated))
+            .collect();
+        let truncated = truncated || args.len() > crate::observer::TEACH_MAX_ARGS;
+        let (line, col) = location;
+        observation.report_teaching_call(&mut crate::observer::TeachingCall {
+            sequence: 0,
+            name: callee,
+            module: module_name.to_string(),
+            line,
+            col,
+            depth,
+            tail,
+            args: rendered,
+            truncated,
+        });
+    }
+}
+
+/// Observation reports for a Return from a compiled frame (R5): the
+/// event port carries the value kind, the teaching port the caller-side
+/// location, mirroring `report_compiled_call`.
+fn report_return(
+    engine: &dyn EvalEngine,
+    value: &Value,
+    module_name: &str,
+    location: (usize, usize),
+    depth: usize,
+) {
+    let observation = engine.observation();
+    if observation.is_active() {
+        let kind = value.value_type().to_string();
+        observation.report(crate::observer::EventKind::Return, || kind, None);
+    }
+    if observation.teaching_active() {
+        let (line, col) = location;
+        let value_kind = value.value_type().to_string();
+        observation.report_teaching_return(&mut crate::observer::TeachingReturn {
+            sequence: 0,
+            module: module_name.to_string(),
+            line,
+            col,
+            depth,
+            value_kind,
+        });
+    }
 }
 
 /// Resolve the source span of an instruction, mirroring
@@ -2334,16 +2828,18 @@ fn resolve_slot_target(
     path: &mut Vec<(u64, u64)>,
 ) -> Result<SlotTarget, EvalError> {
     path.clear();
-    let mut cursor = Some(env.clone());
+    // P-1 (PF-6): walk the chain by reference and clone only the hit
+    // layer — one Gc pair per resolve instead of one per hop.
+    let mut cursor: Option<&Gc<Env>> = Some(env);
     while let Some(scope) = cursor {
         path.push((scope.id(), scope.generation()));
         if let Some(value) = scope.get(name) {
             return Ok(SlotTarget::Chain {
-                capture: scope,
+                capture: scope.clone(),
                 value,
             });
         }
-        cursor = scope.parent();
+        cursor = scope.parent_handle();
     }
     let root = engine.env();
     if let Some(value) = root.get(name) {
@@ -2366,14 +2862,17 @@ impl SlotEvidence {
     /// cached value: the capture point, or the engine root for beyond-chain
     /// captures.
     fn verify(&self, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<Gc<Env>> {
-        let mut cursor = Some(env.clone());
-        let mut holder: Option<Gc<Env>> = None;
+        // P-1 (PF-6): the walk borrows the chain (ids are never reused,
+        // so identity checks need no owned handles) and clones a handle
+        // only once at the success exit.
+        let mut cursor: Option<&Gc<Env>> = Some(env);
+        let mut holder: Option<&Gc<Env>> = None;
         for (id, generation) in &self.path {
             let scope = cursor?;
             if scope.id() != *id || scope.generation() != *generation {
                 return None;
             }
-            cursor = scope.parent();
+            cursor = scope.parent_handle();
             holder = Some(scope);
         }
         match &self.root {
@@ -2385,7 +2884,7 @@ impl SlotEvidence {
                     None
                 }
             }
-            None => holder,
+            None => holder.cloned(),
         }
     }
 }
