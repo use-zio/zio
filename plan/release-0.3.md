@@ -16,7 +16,7 @@
 
 | 切片 | 内容 | 文件 | 验收 | 状态 |
 |---|---|---|---|---|
-| L1 | 多 arity fn/defn + 解构（向量 `[a b & c :as all]`、map `:keys/:as`） | special/bindings.rs、special/mod.rs、eval.rs、vm/convert.rs、value.rs | A.3 三用例+嵌套解构；全量门绿；锚点 ±5% | pending |
+| L1 | 多 arity fn/defn + 解构 | patterns.rs 新建 + bindings/letloop + compiler.zio + evaluator.zio（两处偏差已申报） | 五门全绿：666/0、self-build 字节相等、锚点 +1.06%、A.3 转绿（2bdf4f3） | done |
 | L2 | 字符串 natives：str-upper/str-lower/str-capitalize/str-replace/str-index-of/subs/str-reverse（char 感知） | builtins/strings.rs | 每函数 3+ 用例；带 metadata | pending |
 | L3 | stdlib 整改：partial 修复（concat 前移）+ 序列一致性（first/rest/last/count nil 安全、nth 越界消息、take/drop/filter 向量入向量出、map 多集合）+ when-let/if-let 等宏 | libs/std/core.zio | B.4 用例全过；既有 stdlib 测试绿 | pending |
 | L4 | CL 兼容层 libs/std/cl.zio：defun/defvar/defparameter/labels/flet/dolist/prog1/ignore-errors/when-let/if-let（宏实现，文档标注语义差异点） | libs/std/cl.zio + require 注册 | 形状用例实跑；`;; doc:` 全覆盖带示例 | pending |
@@ -56,4 +56,4 @@
 ## 执行日志
 
 - 2026-11-11：审核完成（AUDIT.md）；release/0.3 worktree 建立（f9d3f51）；本计划落盘。watchdog automation-a924f97b 每 15 分钟巡检（/tmp/zio-03/STATE.md 双判活协议）。
-- 2026-11-11 凌晨：D1/D4 站点交互层落地并浏览器全验（4157370）——org 渲染管线（uniorg loader）、逐块编辑/执行/共享 Worker 会话/底部常驻 REPL；三个关键 bug 修复（doc-worker 改持久 eval、spawn readyPromise 误置空致每运行新开会话、wasm 陈旧包需 cache-buster+重建）；D3 函数地图落地（7d1f0b9，282 符号搜索/过滤/签名/文档实测）；D2 五篇语料落地（intro/tutorial/syntax/contribute/libraries，全部示例 CLI 实跑 EXIT:0，实跑纠正 cond 列表子句/with-handlers decline 语义/defpackage 形状等五处）；旧 mdx 语料退场（91f6b5f）。L1（多 arity+解构）子代理实现中。
+- 2026-11-11 凌晨：D1/D4 站点交互层落地并浏览器全验（4157370）——org 渲染管线（uniorg loader）、逐块编辑/执行/共享 Worker 会话/底部常驻 REPL；三个关键 bug 修复（doc-worker 改持久 eval、spawn readyPromise 误置空致每运行新开会话、wasm 陈旧包需 cache-buster+重建）；D3 函数地图落地（7d1f0b9，282 符号搜索/过滤/签名/文档实测）；D2 五篇语料落地（intro/tutorial/syntax/contribute/libraries，全部示例 CLI 实跑 EXIT:0，实跑纠正 cond 列表子句/with-handlers decline 语义/defpackage 形状等五处）；旧 mdx 语料退场（91f6b5f）。L1 完成（2bdf4f3，五门全绿，主会话独立复核 A.3 全过）。L2 派发。
