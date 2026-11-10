@@ -56,3 +56,4 @@
 ## 执行日志
 
 - 2026-11-11：审核完成（AUDIT.md）；release/0.3 worktree 建立（f9d3f51）；本计划落盘。watchdog automation-a924f97b 每 15 分钟巡检（/tmp/zio-03/STATE.md 双判活协议）。
+- 2026-11-11 凌晨：D1/D4 站点交互层落地并浏览器全验（4157370）——org 渲染管线（uniorg loader）、逐块编辑/执行/共享 Worker 会话/底部常驻 REPL；三个关键 bug 修复（doc-worker 改持久 eval、spawn readyPromise 误置空致每运行新开会话、wasm 陈旧包需 cache-buster+重建）；D3 函数地图落地（7d1f0b9，282 符号搜索/过滤/签名/文档实测）；D2 五篇语料落地（intro/tutorial/syntax/contribute/libraries，全部示例 CLI 实跑 EXIT:0，实跑纠正 cond 列表子句/with-handlers decline 语义/defpackage 形状等五处）；旧 mdx 语料退场（91f6b5f）。L1（多 arity+解构）子代理实现中。
