@@ -4,7 +4,7 @@
 
 > Historical plan (2026-10-07). The application half of this cutover (its source
 > tree, CLI/HTTP paths and torch worker) moved to the independent project
-> [use-zio/groiz](https://github.com/use-zio/groiz) and is no longer part of this
+> [lszio/groiz](https://github.com/lszio/groiz) and is no longer part of this
 > repository; those historical paths are described below without being current layout.
 
 **Goal:** Begin the approved language-first refactor with a working directory cutover, a domain-independent language CLI, and a language site whose playground is separate from the application.

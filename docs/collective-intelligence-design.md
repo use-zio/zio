@@ -21,7 +21,7 @@
 
 基线延续前一轮：Groiz `33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46`，Zio `acdbd48cca70cac6301172442a101a61623b8134` 加未提交设计草案。本轮为源码/合同检查，未重跑群体或网络测试。
 
-- Groiz 的 [coordinator](https://github.com/use-zio/groiz/blob/33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46/native/learning/src/coordinator.rs) 与 [population 合同](https://github.com/use-zio/groiz/blob/33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46/native/learning/tests/population_contract.rs)围绕一个 store、owner、共享预算和 worker attempt，可借鉴 lease、去重、失效与结果提交；它们没有单独证明多自主实例联结。
+- Groiz 的 [coordinator](https://github.com/lszio/groiz/blob/33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46/native/learning/src/coordinator.rs) 与 [population 合同](https://github.com/lszio/groiz/blob/33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46/native/learning/tests/population_contract.rs)围绕一个 store、owner、共享预算和 worker attempt，可借鉴 lease、去重、失效与结果提交；它们没有单独证明多自主实例联结。
 - [`population.zio`](../libs/learning/learn/population.zio)是分支保留/暂停的纯策略，不能直接视为网络发现、任务委派或讨论协议。
 - Loom 已有模型/工具会话与预算合同；[`acp.zio`](../libs/loom/acp.zio)有 JSON-RPC、会话和 transport 钩子，但其注释命名与仓库其他文档中的 ACP 名称并不一致，且默认 transport 存在缺绑定时降级路径。需要明确协议身份、锁定版本并真实互通，不能把自定义方法集自动称为标准兼容。
 - 前面的 MCP 设计提供语言工具入口；它不自动规定实例身份、任务所有权、讨论结束条件、共享预算或群体采用政策。
