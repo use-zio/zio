@@ -14,12 +14,12 @@ use crate::builtins;
 use crate::context::{EvalContext, EvalRuntime, ModuleLoader, ModuleRegistry};
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::io::IoHost;
 use crate::module::Module;
 use crate::sexp::Sexp;
 use crate::span::SourceMap;
 use crate::value::Value;
-use crate::gc::Gc;
 
 /// Directories a runtime may load modules from. Nothing outside these
 /// roots is reachable, and the ambient CWD / `ZIO_PATH` are never
@@ -224,9 +224,7 @@ impl LoadProfile {
 /// env (`ctx.compiler_env`), so user definitions can never shadow what
 /// the compiler needs (WP-02).
 pub fn base_env(ctx: &EvalContext) -> Gc<Env> {
-    ctx.env
-        .parent()
-        .unwrap_or_else(|| ctx.env.clone())
+    ctx.env.parent().unwrap_or_else(|| ctx.env.clone())
 }
 
 /// Load the embedded core standard library into `ctx`.

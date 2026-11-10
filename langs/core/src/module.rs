@@ -1,9 +1,9 @@
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::span::SourceId;
 use crate::value::Value;
 use std::path::{Path, PathBuf};
-use crate::gc::Gc;
 
 /// A loaded or declared module.
 ///

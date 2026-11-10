@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
-use zio_core::{bootstrap, bytecode, CapabilitySet, Session, SessionDefaults};
+use zio_core::{CapabilitySet, Session, SessionDefaults, bootstrap, bytecode};
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
@@ -79,10 +79,7 @@ fn arithmetic_is_exact_contagious_and_machine_semantics_unchanged() {
     assert_eq!(v[4].to_string(), "0");
 
     // Pure-i64 overflow is still a typed error — no silent widening.
-    let overflow = s.eval(
-        "overflow",
-        "(+ 9223372036854775807 1)",
-    );
+    let overflow = s.eval("overflow", "(+ 9223372036854775807 1)");
     assert!(
         overflow.error.is_some(),
         "machine overflow must keep its checked contract: {:?}",
@@ -92,7 +89,10 @@ fn arithmetic_is_exact_contagious_and_machine_semantics_unchanged() {
     let mixed = s.eval("mixed", "(+ 99999999999999999999999999 1.5)");
     assert!(mixed.error.is_some(), "bigint × float must be a type error");
     let mixed_cmp = s.eval("mixed-cmp", "(< 99999999999999999999999999 1.5)");
-    assert!(mixed_cmp.error.is_some(), "bigint × float ordering is refused");
+    assert!(
+        mixed_cmp.error.is_some(),
+        "bigint × float ordering is refused"
+    );
 }
 
 /// Division and remainder truncate toward zero, exactly like the machine
@@ -114,7 +114,11 @@ fn division_truncates_and_refuses_zero() {
     };
     assert_eq!(v[0].to_string(), "33333333333333333333333333", "truncated");
     assert_eq!(v[1].to_string(), "1", "10^26 - 1 leaves remainder 1 mod 7");
-    assert_eq!(v[2].to_string(), "-49999999999999999999999999", "toward zero");
+    assert_eq!(
+        v[2].to_string(),
+        "-49999999999999999999999999",
+        "toward zero"
+    );
     assert_eq!(v[3].to_string(), "0", "26 nines divide exactly by 3");
     let zero = s.eval("zero", "(/ 99999999999999999999999999 0)");
     assert!(zero.error.is_some());
@@ -177,7 +181,11 @@ fn eqv_and_equal_compare_exact_integers_numerically() {
     assert_eq!(v[0], Value::Boolean(true));
     assert_eq!(v[1], Value::Boolean(true));
     assert_eq!(v[2], Value::Boolean(true));
-    assert_eq!(v[3], Value::Boolean(false), "exact vs inexact stays distinct");
+    assert_eq!(
+        v[3],
+        Value::Boolean(false),
+        "exact vs inexact stays distinct"
+    );
     assert_eq!(v[4], Value::Boolean(true), "string eqv? unchanged");
 }
 
@@ -208,8 +216,12 @@ fn image_roundtrip_keeps_digits() {
     let io = Arc::new(BufferIoHost::default());
     let ctx = bootstrap::language_context_with_io(bootstrap::ModuleRoots::empty(), io)
         .expect("bootstrap");
-    let v = bytecode::run_source(&ctx, "save.zio", "(def big 123456789012345678901234567890) big")
-        .expect("run");
+    let v = bytecode::run_source(
+        &ctx,
+        "save.zio",
+        "(def big 123456789012345678901234567890) big",
+    )
+    .expect("run");
     let image = zio_core::image::save::save_named_image(
         &ctx,
         &[("big".into(), v)],

@@ -8,16 +8,15 @@
 //! dynamic extent — the `RestartRequested` transfer then unwinds to the
 //! binding restart-case, running `unwind-protect` cleanups on the way.
 
-
 use im::Vector;
 
 use crate::context::{EvalEngine, HandlerFrame, RestartFrame};
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body, parse_params};
 use crate::value::{Condition, Value};
-use crate::gc::Gc;
 
 /// RAII guard popping `count` handler frames on any exit path.
 struct PopHandlers<'e>(&'e dyn EvalEngine, usize);

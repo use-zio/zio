@@ -425,12 +425,14 @@ mod tests {
         let outer = Gc::new(Env::new(None));
         let params = vector!["a".to_string()];
         let args = vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)];
-        let env =
-            Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args).unwrap();
+        let env = Env::bind_variadic(&outer, &params, &Some("rest".to_string()), &args).unwrap();
         assert_eq!(env.get("a"), Some(Value::Integer(1)));
         assert_eq!(
             env.get("rest"),
-            Some(Value::List(Arc::new(vector![Value::Integer(2), Value::Integer(3)])))
+            Some(Value::List(Arc::new(vector![
+                Value::Integer(2),
+                Value::Integer(3)
+            ])))
         );
     }
 

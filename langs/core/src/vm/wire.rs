@@ -510,4 +510,3 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
         }
     })
 }
-

@@ -227,9 +227,10 @@ fn client_native_named_eval_is_not_replaced_by_intrinsic_dispatch() {
     let (ctx, _) = context();
     ctx.env.set(
         "client".into(),
-        Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new("eval", |args, _| {
-            Ok(args[0].clone())
-        }))),
+        Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new(
+            "eval",
+            |args, _| Ok(args[0].clone()),
+        ))),
     );
     assert_eq!(
         zio_core::interpreter::eval_source(&ctx, "client.zio", "(first (map client [42]))")
@@ -407,7 +408,11 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
     for (source, expected) in [
         (
             "[(do) ((fn [])) (count #{1 1 2})]",
-            Value::Vector(Arc::new(im::vector![Value::Nil, Value::Nil, Value::Integer(2)])),
+            Value::Vector(Arc::new(im::vector![
+                Value::Nil,
+                Value::Nil,
+                Value::Integer(2)
+            ])),
         ),
         (
             "(defmacro with-tmp (syntax-rules () ((_ x) (let [tmp 7] (+ tmp x)))))

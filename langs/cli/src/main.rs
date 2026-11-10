@@ -20,8 +20,8 @@ use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::io::CapturingIoHost;
 use zio_core::im::Vector;
+use zio_core::io::CapturingIoHost;
 use zio_core::value::Value;
 
 mod bundle;
@@ -442,7 +442,9 @@ impl AppLaunch {
 }
 
 fn string_vector(values: &[String]) -> Value {
-    Value::Vector(Arc::new(values.iter().map(|v| Value::String(v.clone())).collect()))
+    Value::Vector(Arc::new(
+        values.iter().map(|v| Value::String(v.clone())).collect(),
+    ))
 }
 
 /// Build the context an application runs in: language, plus exactly the

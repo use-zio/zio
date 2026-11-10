@@ -15,8 +15,8 @@ use std::sync::Arc;
 use crate::bytecode::{BindingCell, Closure};
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{Macro, NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{Macro, NativeFn, Value};
 
 pub use wire::{Header, Image, ModuleRecord, Node, ResourceRequirement};
 

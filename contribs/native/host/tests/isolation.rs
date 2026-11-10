@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use zio_core::gc::Gc;
 use zio_core::context::EvalContext;
 use zio_core::env::Env;
+use zio_core::gc::Gc;
 use zio_core::io::StdIoHost;
 use zio_core::value::Value;
 

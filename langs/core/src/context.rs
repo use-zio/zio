@@ -5,10 +5,10 @@ use im::Vector;
 
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::module::{Module, ModuleTable};
 use crate::sexp::Sexp;
 use crate::special::TailResult;
-use crate::gc::Gc;
 use crate::value::{Function, Value};
 
 /// One `(with-handlers)` clause: a condition name and its handler
@@ -274,8 +274,7 @@ pub struct EvalContext {
     /// slice 3, ADR-024 细则 3): the default target of one-argument
     /// `intern`. Not a name-resolution input — reading and value lookup
     /// stay spelling-based (细则 1 boundary). Absent until `in-package`.
-    pub current_package:
-        std::cell::RefCell<Option<Gc<crate::zos::package::Package>>>,
+    pub current_package: std::cell::RefCell<Option<Gc<crate::zos::package::Package>>>,
 }
 
 impl EvalContext {
@@ -288,9 +287,7 @@ impl EvalContext {
         // holds natives and stdlib) so the frontend resolves mechanism
         // names, while sitting outside the env user definitions land in.
         // A parentless env is its own base.
-        let base = env
-            .parent()
-            .unwrap_or_else(|| env.clone());
+        let base = env.parent().unwrap_or_else(|| env.clone());
         EvalContext {
             compiler_env: Gc::new(Env::new(Some(base))),
             env,

@@ -9,7 +9,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;

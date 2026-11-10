@@ -6,7 +6,6 @@
 //! invoking getters/printers, or running examples. Metadata never proves
 //! authorization; host grants are never asserted here.
 
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
@@ -540,10 +539,7 @@ fn module_exports_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
 
 /// `(language-capabilities)` → capability map; host I/O grants, pause,
 /// and GC are never asserted here.
-fn language_capabilities_fn(
-    args: &[Value],
-    _engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if !args.is_empty() {
         return Err(EvalError::wrong_arg_count(0, args.len()));
     }
@@ -610,11 +606,15 @@ pub fn register(env: &Gc<Env>) {
     );
     env.set(
         "help".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("help", help_fn).with_metadata(&HELP_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("help", help_fn).with_metadata(&HELP_META),
+        )),
     );
     env.set(
         "apropos".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META),
+        )),
     );
     env.set(
         "module-exports".into(),

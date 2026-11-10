@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 pub mod bytecode;
-mod vm;
 pub mod value;
+mod vm;
 #[doc(hidden)]
 pub mod im {
     pub use ::im::*;

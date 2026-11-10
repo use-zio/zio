@@ -86,9 +86,7 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => {
-                                out.extend(vs.iter().cloned())
-                            }
+                            Value::List(vs) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -110,9 +108,7 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => {
-                                out.extend(vs.iter().cloned())
-                            }
+                            Value::List(vs) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",

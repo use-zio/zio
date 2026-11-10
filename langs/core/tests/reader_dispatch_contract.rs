@@ -34,7 +34,9 @@ fn unknown_dispatch_is_a_typed_reader_error() {
         );
         // The four observable items: category, message, byte range, line/col.
         assert!(
-            error.to_string().contains(&format!("unknown dispatch: {source}")),
+            error
+                .to_string()
+                .contains(&format!("unknown dispatch: {source}")),
             "{source}: unexpected message: {error}"
         );
         let span = error
@@ -71,7 +73,11 @@ fn bare_hash_with_whitespace_or_eof_is_rejected() {
             .span()
             .unwrap_or_else(|| panic!("{source}: reader error must carry a span"));
         assert_eq!((span.line, span.col), (line, col), "{source}");
-        assert_eq!(span.end.0 - span.start.0, 1, "{source}: span must cover the #");
+        assert_eq!(
+            span.end.0 - span.start.0,
+            1,
+            "{source}: span must cover the #"
+        );
     }
 }
 
@@ -99,7 +105,10 @@ fn known_dispatch_still_reads() {
     assert_eq!(read("#\\newline").unwrap(), Sexp::Char('\n', None));
     assert_eq!(
         read("#(1 2)").unwrap(),
-        Sexp::Vector(vector![Sexp::Integer(1, None), Sexp::Integer(2, None)], None)
+        Sexp::Vector(
+            vector![Sexp::Integer(1, None), Sexp::Integer(2, None)],
+            None
+        )
     );
     assert_eq!(
         read("#{1 2}").unwrap(),
@@ -115,7 +124,10 @@ fn known_dispatch_still_reads() {
     assert_eq!(
         read("#'x").unwrap(),
         Sexp::List(
-            vector![Sexp::Symbol("quote".into(), None), Sexp::Symbol("x".into(), None)],
+            vector![
+                Sexp::Symbol("quote".into(), None),
+                Sexp::Symbol("x".into(), None)
+            ],
             None
         )
     );
@@ -196,7 +208,14 @@ fn meta_nodes(ctx: &zio_core::context::EvalContext, source: &str) -> Vec<Value> 
 fn meta_reader_agrees_with_native_reader_on_dispatch_forms() {
     let ctx = ctx();
     for source in [
-        "#\\a", "#\\space", "#(1 2)", "#{1 2}", "#'x", "a#b", "foo#", "[a#b #'c]",
+        "#\\a",
+        "#\\space",
+        "#(1 2)",
+        "#{1 2}",
+        "#'x",
+        "a#b",
+        "foo#",
+        "[a#b #'c]",
     ] {
         let actual = meta_nodes(&ctx, source);
         let expected = zio_core::reader::reader::read_program(source)

@@ -9,7 +9,6 @@
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;

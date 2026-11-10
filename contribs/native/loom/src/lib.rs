@@ -189,10 +189,7 @@ pub fn install(
     );
 }
 
-fn llm_complete_fn(
-    host: &Option<Arc<dyn ModelHost>>,
-    args: &[Value],
-) -> Result<Value, EvalError> {
+fn llm_complete_fn(host: &Option<Arc<dyn ModelHost>>, args: &[Value]) -> Result<Value, EvalError> {
     let Some(host) = host else {
         return Err(EvalError::custom(
             "capability-denied: llm host not installed (llm-complete)",

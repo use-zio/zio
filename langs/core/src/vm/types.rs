@@ -212,7 +212,10 @@ impl Drop for CompilationSourceGuard {
     }
 }
 
-pub(crate) fn compilation_provenance(name: &str, engine: &dyn EvalEngine) -> Option<Arc<SourceProvenance>> {
+pub(crate) fn compilation_provenance(
+    name: &str,
+    engine: &dyn EvalEngine,
+) -> Option<Arc<SourceProvenance>> {
     COMPILATION_SOURCE.with(|active| {
         let mut active = active.borrow_mut();
         let origin = active.as_mut()?;

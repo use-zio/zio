@@ -585,9 +585,12 @@ pub fn teach_render(value: &Value, depth: usize, truncated: &mut bool) -> String
         }
         Value::Symbol(s) => s.clone(),
         Value::Keyword(k) => k.clone(),
-        Value::List(items) | Value::Vector(items) => {
-            render_sequence(&format!("{}-of", value.value_type()), items, depth, truncated)
-        }
+        Value::List(items) | Value::Vector(items) => render_sequence(
+            &format!("{}-of", value.value_type()),
+            items,
+            depth,
+            truncated,
+        ),
         Value::Map(map) => {
             let mut pairs: Vec<(String, String)> = Vec::new();
             for (key, item) in map.iter() {

@@ -303,9 +303,7 @@ fn read_from_tokens(
                             return Ok((val, tokens.peek().is_some()));
                         }
                     }
-                    Some(other)
-                        if other.text.starts_with('"') || other.text == "\\" =>
-                    {
+                    Some(other) if other.text.starts_with('"') || other.text == "\\" => {
                         // `#"…"` keeps the existing string-dispatch
                         // rejection; a bare `\` keeps the character-
                         // dispatch token error.
@@ -380,8 +378,9 @@ fn read_from_tokens(
                     // ADR-034: only a known dispatch may start with `#`;
                     // the lexer atomized this token, so it is an unknown
                     // dispatch (`#car`, `#1`, …).
-                    return Err(ReaderError::UnknownDispatch(token.text.clone())
-                        .at(span_of(start, end)));
+                    return Err(
+                        ReaderError::UnknownDispatch(token.text.clone()).at(span_of(start, end))
+                    );
                 }
                 // Atom token — parse with position info
                 let span = Some(span_of(start, end));
@@ -467,11 +466,10 @@ fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderErro
                 Ok(i) => Ok(Sexp::Integer(i, span)),
                 // ADR-028 细则 (2026-11-07): out-of-range integer syntax is
                 // now an exact bigint literal — the value the program wrote.
-                Err(_) => num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
-                    .map_or_else(
-                        || Err(ReaderError::IntegerOutOfRange(token.to_string())),
-                        |b| Ok(Sexp::BigInt(b, span)),
-                    ),
+                Err(_) => num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix).map_or_else(
+                    || Err(ReaderError::IntegerOutOfRange(token.to_string())),
+                    |b| Ok(Sexp::BigInt(b, span)),
+                ),
             };
         }
         // ADR-037: `_1`, `1_`, `1__0`, `0x`, `0b2`, … were written as

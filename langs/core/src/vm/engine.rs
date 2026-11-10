@@ -51,7 +51,10 @@ pub fn call_value(
                 return Err(EvalError::wrong_arg_count(1, args.len()));
             }
             let delivered = args.first().cloned().unwrap_or(Value::Nil);
-            return Err(EvalError::continuation_transfer((**cont).clone(), delivered));
+            return Err(EvalError::continuation_transfer(
+                (**cont).clone(),
+                delivered,
+            ));
         }
         if let Value::Macro(m) = &func {
             if let Some(result) = engine.intercept_macro(m, &args) {
@@ -264,9 +267,9 @@ pub(crate) fn bind_locals(
             .map(|value| LocalSlot::Inline(BindingCell::Bound(value))),
     );
     if record.rest.is_some() {
-        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(Arc::new(
-            args.collect(),
-        )))));
+        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(
+            Arc::new(args.collect()),
+        ))));
     }
     locals.resize_with(size, || LocalSlot::Inline(BindingCell::Bound(Value::Nil)));
     Ok(())
@@ -535,7 +538,11 @@ impl VmDynamicState {
                 },
                 _ => return error,
             };
-            if self.dispatched.borrow().is_some_and(|previous| previous == condition.cell_id()) {
+            if self
+                .dispatched
+                .borrow()
+                .is_some_and(|previous| previous == condition.cell_id())
+            {
                 return error;
             }
             *self.dispatched.borrow_mut() = Some(condition.cell_id());
@@ -555,11 +562,7 @@ impl VmDynamicState {
                 {
                     clauses[clause].2 = false;
                 }
-                let result = call_value(
-                    handler,
-                    vec![Value::Condition(condition.clone())],
-                    engine,
-                );
+                let result = call_value(handler, vec![Value::Condition(condition.clone())], engine);
                 if let Some(DynFrame::WithHandlers { clauses, .. }) =
                     self.frames.borrow_mut().get_mut(frame)
                 {
@@ -885,9 +888,10 @@ pub(crate) fn run_loop(
                     })? = LocalSlot::Inline(BindingCell::Unbound { name, fallback });
                 }
                 Instruction::Global(slot_index) => {
-                    let slot = module.slots.get(slot_index as usize).ok_or_else(|| {
-                        EvalError::custom("global slot index out of range")
-                    })?;
+                    let slot = module
+                        .slots
+                        .get(slot_index as usize)
+                        .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
                     stack.push(slot.resolve(&env, engine)?);
                 }
                 Instruction::SetGlobal(name) => {
@@ -991,10 +995,8 @@ pub(crate) fn run_loop(
                             // under its caps, only once opted in.
                             {
                                 let observation = engine.observation();
-                                let callee_name = target
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| "#<function>".into());
+                                let callee_name =
+                                    target.name.clone().unwrap_or_else(|| "#<function>".into());
                                 if observation.is_active() {
                                     let kind = if tail {
                                         crate::observer::EventKind::TailCall
@@ -1012,8 +1014,8 @@ pub(crate) fn run_loop(
                                             crate::observer::teach_render(arg, 0, &mut truncated)
                                         })
                                         .collect();
-                                    let truncated = truncated
-                                        || args.len() > crate::observer::TEACH_MAX_ARGS;
+                                    let truncated =
+                                        truncated || args.len() > crate::observer::TEACH_MAX_ARGS;
                                     let (line, col) = record
                                         .debug
                                         .get(fault_pc)
@@ -1055,16 +1057,15 @@ pub(crate) fn run_loop(
                                     args,
                                     &mut next_locals,
                                 )?;
-                                let depth_guard =
-                                    match engine.observation().enter_depth() {
-                                        Ok(guard) => guard,
-                                        Err(()) => {
-                                            return Err(EvalError::stack_depth_exhausted(
-                                                engine.observation().depth_reached(),
-                                                engine.observation().depth_ceiling(),
-                                            ));
-                                        }
-                                    };
+                                let depth_guard = match engine.observation().enter_depth() {
+                                    Ok(guard) => guard,
+                                    Err(()) => {
+                                        return Err(EvalError::stack_depth_exhausted(
+                                            engine.observation().depth_reached(),
+                                            engine.observation().depth_ceiling(),
+                                        ));
+                                    }
+                                };
                                 calls.push(CallFrame {
                                     module: std::mem::replace(&mut module, next_module),
                                     fn_index,
@@ -1164,8 +1165,12 @@ pub(crate) fn run_loop(
                             observation.report(crate::observer::EventKind::Return, || kind, None);
                         }
                         if observation.teaching_active() {
-                            let (line, col) =
-                                record.debug.get(fault_pc).copied().flatten().unwrap_or((0, 0));
+                            let (line, col) = record
+                                .debug
+                                .get(fault_pc)
+                                .copied()
+                                .flatten()
+                                .unwrap_or((0, 0));
                             let module_name = module.name.clone();
                             let value_kind = value.value_type().to_string();
                             observation.report_teaching_return(
@@ -1803,7 +1808,9 @@ pub(crate) fn run_loop(
                                 // chain-owning loop translates a foreign
                                 // transfer into the typed rejection.
                                 if let EvalError::ContinuationTransfer {
-                                    continuation, value, ..
+                                    continuation,
+                                    value,
+                                    ..
                                 } = &error
                                 {
                                     // Token equality is the whole test: the
@@ -1831,7 +1838,10 @@ pub(crate) fn run_loop(
                                             }
                                         }
                                         let (restored, current, guard) = resume_continuation(
-                                            continuation, value, engine, &dyn_frames,
+                                            continuation,
+                                            value,
+                                            engine,
+                                            &dyn_frames,
                                             &skip_before,
                                         )?;
                                         winds_popped.clear();
@@ -1915,7 +1925,14 @@ fn resume_continuation<'a>(
     engine: &'a dyn EvalEngine,
     dyn_frames: &VmDynamicState,
     skip_before: &[u64],
-) -> Result<(Vec<CallFrame<'a>>, CapturedFrame, crate::observer::DepthGuard<'a>), EvalError> {
+) -> Result<
+    (
+        Vec<CallFrame<'a>>,
+        CapturedFrame,
+        crate::observer::DepthGuard<'a>,
+    ),
+    EvalError,
+> {
     // The chain is reinstalled progressively so a re-entered extent's
     // `before` hook runs with everything below it already live (WP-06
     // slice 2): outermost-first, and only for extents that were not live
@@ -2089,7 +2106,11 @@ pub(crate) fn snapshot_captures(
         .collect()
 }
 
-pub(crate) fn install_macro_function(name: String, value: Value, env: &Gc<Env>) -> Result<Value, EvalError> {
+pub(crate) fn install_macro_function(
+    name: String,
+    value: Value,
+    env: &Gc<Env>,
+) -> Result<Value, EvalError> {
     let Value::Function(function) = value else {
         return Err(EvalError::type_error("function", value.value_type()));
     };
@@ -2160,7 +2181,11 @@ pub(crate) fn install_module(
     Ok(result)
 }
 
-pub(crate) fn install_method(metadata: Value, body: Value, env: &Gc<Env>) -> Result<Value, EvalError> {
+pub(crate) fn install_method(
+    metadata: Value,
+    body: Value,
+    env: &Gc<Env>,
+) -> Result<Value, EvalError> {
     use crate::zos::gf::{Method, MethodQualifier, Specializer};
     let forms = metadata_forms(metadata)?;
     let Some(Sexp::Symbol(name, _)) = forms.first() else {
@@ -2395,10 +2420,7 @@ impl GlobalSlot {
         match resolve_slot_target(engine, &self.name, env, &mut path)? {
             SlotTarget::Chain { capture, value } => {
                 capture.set_slot_value(self.site, value.clone());
-                *self.evidence.borrow_mut() = Some(SlotEvidence {
-                    path,
-                    root: None,
-                });
+                *self.evidence.borrow_mut() = Some(SlotEvidence { path, root: None });
                 Ok(value)
             }
             SlotTarget::Root {
@@ -2436,4 +2458,3 @@ pub(crate) fn set_global(
     engine.env().set(name.to_string(), value);
     Ok(())
 }
-
