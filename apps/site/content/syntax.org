@@ -112,6 +112,37 @@
 counter
 #+END_SRC
 
+** 多 arity 子句
+
+=fn= / =defn= 的参数表可以是多个子句 =( [params] body… )…=：按源顺序首匹配——精确子句要求实参个数相等，=& rest= 子句要求不小于。零匹配发出条件 =no-matching-arity=（payload 为期望 arity 向量与实参个数），可被 =with-handlers= 捕获。
+
+#+BEGIN_SRC zio
+(defn pair ([x] [x x]) ([x y] [x y]))
+[(pair 1) (pair 1 2)]
+#+END_SRC
+
+#+BEGIN_SRC zio
+((fn ([& args] (count args)) ([x y] :two)) 1 2)
+#+END_SRC
+
+决策：=defmacro= 与 =defmethod= 保持严格单 arity 符号参数——多子句/解构参数显式拒绝。
+
+** 解构绑定
+
+=let= / =let*= 与 fn/defn 参数支持模式绑定，可任意嵌套：
+
+#+BEGIN_SRC zio
+(let [[a b & rest :as all] [1 2 3 4]]
+  [a b rest all])
+#+END_SRC
+
+#+BEGIN_SRC zio
+(let [{:keys [name] :as u} {:name "zio"}]
+  [name u])
+#+END_SRC
+
+向量模式语义：=rest= 恒为 list（与 =& rest= 一致）；元素不足报 =index out of bounds=；多余元素丢弃。map 模式当前支持 =:keys= 与 =:as=；=:strs= / =:syms= / =:or= 显式拒绝（留作后续）。=loop= 保持严格符号绑定（=recur= 不能重绑 pattern）。
+
 * 控制：if / do / cond / case / and / or / loop / recur
 
 =cond= 的每个子句是一个列表 =(测试 结果)=；=else= 子句兜底。

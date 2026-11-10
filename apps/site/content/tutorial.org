@@ -57,6 +57,40 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 (my-list 1 2 3)
 #+END_SRC
 
+** 多 arity
+
+=defn= 与 =fn= 接受多个子句：按实参数从上到下首匹配（精确子句匹配 =argc=n=，=& rest= 子句匹配 =argc>=n=）；零匹配报条件 =no-matching-arity=。
+
+#+BEGIN_SRC zio
+(defn abs2
+  ([x] (if (< x 0) (- x) x))
+  ([x y] (max (abs2 x) (abs2 y))))
+[(abs2 -5) (abs2 3 9)]
+#+END_SRC
+
+#+BEGIN_SRC zio
+(defn greet
+  ([name] (str "hi " name))
+  ([name & titles] (str "hi " name " " (count titles))))
+[(greet "Ada") (greet "Ada" :dr :prof)]
+#+END_SRC
+
+** 解构
+
+=let= 与 fn 参数都支持向量模式与 map 模式（可嵌套）：向量 =[a b & rest :as all]=（=rest= 是 list、不足报错、多余丢弃）；map ={:keys [x y] :as m}=（缺键绑 nil）。
+
+#+BEGIN_SRC zio
+(let [[a b & rest :as all] [1 2 3 4]]
+  [a b rest all])
+#+END_SRC
+
+#+BEGIN_SRC zio
+(let [{:keys [name] :as u} {:name "zio"}]
+  [name u])
+(let [[[a b] c] [[1 2] 3]]
+  (+ a b c))
+#+END_SRC
+
 * 数据结构
 
 列表 =('=)、向量 =[...]=、映射 ={...}=、集合 =#{...}=——字面量即数据。
