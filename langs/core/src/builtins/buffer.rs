@@ -2,12 +2,11 @@
 
 use std::sync::Arc;
 
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 
 pub fn bytes_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {

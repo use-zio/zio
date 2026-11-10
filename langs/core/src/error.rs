@@ -297,7 +297,11 @@ impl std::fmt::Display for EvalError {
                 expected,
                 got,
                 span: ctx,
-            } => with_loc(f, format_args!("type error: expected {expected}, got {got}"), ctx),
+            } => with_loc(
+                f,
+                format_args!("type error: expected {expected}, got {got}"),
+                ctx,
+            ),
             DivisionByZero { span: ctx } => with_loc(f, format_args!("division by zero"), ctx),
             InvalidForm(msg, ctx) => with_loc(f, format_args!("invalid form: {msg}"), ctx),
             MacroError(msg, ctx) => with_loc(f, format_args!("macro error: {msg}"), ctx),

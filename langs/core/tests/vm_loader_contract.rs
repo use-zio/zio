@@ -60,7 +60,10 @@ fn repl_shaped_form_stream_shares_one_context() {
     let (ctx, _io) = context();
     // The REPL feeds one form at a time; state must accumulate.
     // (def form returns the bound value, same as the AST path.)
-    assert_eq!(run_unit(&ctx, "r", "(def acc 10)").unwrap(), Value::Integer(10));
+    assert_eq!(
+        run_unit(&ctx, "r", "(def acc 10)").unwrap(),
+        Value::Integer(10)
+    );
     run_unit(&ctx, "r", "(defn bump [] (set! acc (+ acc 1)) acc)").unwrap();
     assert_eq!(run_unit(&ctx, "r", "(bump)").unwrap(), Value::Integer(11));
     assert_eq!(run_unit(&ctx, "r", "(bump)").unwrap(), Value::Integer(12));
@@ -81,7 +84,12 @@ fn macros_defined_in_an_earlier_unit_expand_in_a_later_one() {
 #[test]
 fn function_values_cross_units_stay_callable() {
     let (ctx, _io) = context();
-    run_unit(&ctx, "a", "(defn mk [k] (fn [x] (+ x k))) (def add10 (mk 10))").unwrap();
+    run_unit(
+        &ctx,
+        "a",
+        "(defn mk [k] (fn [x] (+ x k))) (def add10 (mk 10))",
+    )
+    .unwrap();
     let v = run_unit(&ctx, "b", "(add10 5)").unwrap();
     assert_eq!(v, Value::Integer(15));
 }
@@ -127,11 +135,11 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     )]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
-    let ctx =
-        bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
-    let module = bytecode::compile_source(&ctx, "load-shadowing", "(require :shadowing :refer [get])")
-        .and_then(|m| bytecode::execute_module(&ctx, &m))
-        .unwrap_or_else(|e| panic!("require with shadowing refer refused: {e:?}"));
+    let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
+    let module =
+        bytecode::compile_source(&ctx, "load-shadowing", "(require :shadowing :refer [get])")
+            .and_then(|m| bytecode::execute_module(&ctx, &m))
+            .unwrap_or_else(|e| panic!("require with shadowing refer refused: {e:?}"));
     let _ = module;
     // The user's own calls resolve to the user binding.
     let value = bytecode::compile_source(&ctx, "use-user-get", "(get \"k\" \"m\")")
@@ -140,24 +148,28 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     assert_eq!(value, Value::String("user-get:k:m".into()));
     // A later unit still compiles and runs: the compiler's own `(get s
     // :env)` calls resolved the native, not the 4-arity user binding.
-    let later = bytecode::compile_source(&ctx, "later-unit", "(defn later [] (map (fn [x] (* x 2)) [1 2 3])) (later)")
-        .and_then(|m| bytecode::execute_module(&ctx, &m))
-        .unwrap_or_else(|e| panic!("compilation after shadowing broke: {e:?}"));
+    let later = bytecode::compile_source(
+        &ctx,
+        "later-unit",
+        "(defn later [] (map (fn [x] (* x 2)) [1 2 3])) (later)",
+    )
+    .and_then(|m| bytecode::execute_module(&ctx, &m))
+    .unwrap_or_else(|e| panic!("compilation after shadowing broke: {e:?}"));
     assert_eq!(
         later,
-        Value::List(Arc::new(im::vector![Value::Integer(2), Value::Integer(4), Value::Integer(6)]))
+        Value::List(Arc::new(im::vector![
+            Value::Integer(2),
+            Value::Integer(4),
+            Value::Integer(6)
+        ]))
     );
 }
 
 #[test]
 fn top_level_def_of_a_frontend_global_keeps_later_units_compiling() {
     let (ctx, _io) = context();
-    let first = run_unit(
-        &ctx,
-        "def-get",
-        "(def get (fn [a] a)) (get :kept)",
-    )
-    .unwrap_or_else(|e| panic!("defining get refused: {e:?}"));
+    let first = run_unit(&ctx, "def-get", "(def get (fn [a] a)) (get :kept)")
+        .unwrap_or_else(|e| panic!("defining get refused: {e:?}"));
     assert_eq!(first.to_string(), ":kept");
     // The next unit compiles through the frontend whose internal `(get …)`
     // calls still resolve the native binding.
@@ -201,6 +213,9 @@ fn user_macros_stay_visible_to_the_compiler_across_shadowing() {
     .unwrap_or_else(|e| panic!("macro under shadowing failed: {e:?}"));
     assert_eq!(
         value,
-        Value::Vector(Arc::new(im::vector![Value::Integer(2), Value::Keyword("user-count".into())]))
+        Value::Vector(Arc::new(im::vector![
+            Value::Integer(2),
+            Value::Keyword("user-count".into())
+        ]))
     );
 }

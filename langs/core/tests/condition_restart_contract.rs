@@ -21,7 +21,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
     ctx.env.set(
         "log-cleanup!".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("log-cleanup!", move |args, _| {
-            let msg = match args.get(0) {
+            let msg = match args.first() {
                 Some(Value::String(s)) => s.clone(),
                 Some(other) => other.to_string(),
                 None => String::new(),

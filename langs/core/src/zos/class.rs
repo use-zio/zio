@@ -1,4 +1,3 @@
-
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::Value;
@@ -66,7 +65,9 @@ impl ClassRegistry {
             Value::Buffer(_) => self.find_by_name("Buffer").unwrap_or_else(|| top.clone()),
             Value::Future(_) => self.find_by_name("Future").unwrap_or_else(|| top.clone()),
             Value::Channel(_) => self.find_by_name("Channel").unwrap_or_else(|| top.clone()),
-            Value::Continuation(_) => self.find_by_name("Continuation").unwrap_or_else(|| top.clone()),
+            Value::Continuation(_) => self
+                .find_by_name("Continuation")
+                .unwrap_or_else(|| top.clone()),
         }
     }
 }

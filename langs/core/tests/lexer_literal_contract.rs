@@ -15,8 +15,8 @@ use zio_core::bytecode;
 use zio_core::error::{EvalError, ReaderError};
 use zio_core::im::vector;
 use zio_core::interpreter;
-use zio_core::reader::{read, read_program_with_source, read_with_source};
 use zio_core::reader::reader::read_program;
+use zio_core::reader::{read, read_program_with_source, read_with_source};
 use zio_core::sexp::Sexp;
 use zio_core::span::SourceId;
 use zio_core::value::Value;
@@ -116,8 +116,8 @@ fn literals_equal_their_decimal_equivalents_through_the_meta_evaluator() {
 #[test]
 fn malformed_integer_literals_are_typed_reader_errors() {
     for source in [
-        "1__0", "_1", "1_", "0x", "0X", "0b", "0B", "0x_ff", "0xff_", "0xff__ff", "-0x",
-        "0x1.5", "0b2", "0xg",
+        "1__0", "_1", "1_", "0x", "0X", "0b", "0B", "0x_ff", "0xff_", "0xff__ff", "-0x", "0x1.5",
+        "0b2", "0xg",
     ] {
         let error = read_error(source);
         assert!(
@@ -125,7 +125,9 @@ fn malformed_integer_literals_are_typed_reader_errors() {
             "{source}: unexpected category: {error:?}"
         );
         assert!(
-            error.to_string().contains(&format!("malformed number literal: {source}")),
+            error
+                .to_string()
+                .contains(&format!("malformed number literal: {source}")),
             "{source}: unexpected message: {error}"
         );
         let span = error
@@ -171,7 +173,11 @@ fn block_comments_are_whitespace_and_support_nesting() {
     assert_eq!(
         read("(+ 1 #| two |# 2)").unwrap(),
         Sexp::List(
-            vector![Sexp::Symbol("+".into(), None), Sexp::Integer(1, None), Sexp::Integer(2, None)],
+            vector![
+                Sexp::Symbol("+".into(), None),
+                Sexp::Integer(1, None),
+                Sexp::Integer(2, None)
+            ],
             None
         )
     );
@@ -181,7 +187,10 @@ fn block_comments_are_whitespace_and_support_nesting() {
         vec![Sexp::Integer(1, None), Sexp::Integer(2, None)]
     );
     // A line-comment marker inside a block comment is comment text.
-    assert_eq!(read("#| ; not a line comment |# 3").unwrap(), Sexp::Integer(3, None));
+    assert_eq!(
+        read("#| ; not a line comment |# 3").unwrap(),
+        Sexp::Integer(3, None)
+    );
     // The consumed comment leaves the following form's span untouched.
     let located = read_with_source("#| spaced |#  x", SourceId(3)).unwrap();
     let span = located.span().expect("located form should carry a span");
@@ -238,7 +247,10 @@ fn float_grammar_is_unchanged() {
     assert_eq!(read("1e3").unwrap(), Sexp::Float(1000.0, None));
     // ADR-037 does not extend `_` to floats: the token keeps its
     // pre-ADR reading (a symbol) rather than growing a new float form.
-    assert_eq!(read("1_000.5").unwrap(), Sexp::Symbol("1_000.5".into(), None));
+    assert_eq!(
+        read("1_000.5").unwrap(),
+        Sexp::Symbol("1_000.5".into(), None)
+    );
 }
 
 // ── dual-face agreement with the self-hosted reader ──────────────────
@@ -280,8 +292,8 @@ fn meta_reader_agrees_with_native_reader_on_new_literals() {
         "[0xff -0xff 1_000]",
     ] {
         let actual = meta_nodes(&ctx, source);
-        let expected = read_program(source)
-            .unwrap_or_else(|e| panic!("{source}: native read failed: {e}"));
+        let expected =
+            read_program(source).unwrap_or_else(|e| panic!("{source}: native read failed: {e}"));
         assert_eq!(
             actual,
             expected.into_iter().map(Value::from).collect::<Vec<_>>(),
@@ -293,7 +305,15 @@ fn meta_reader_agrees_with_native_reader_on_new_literals() {
 #[test]
 fn meta_reader_refuses_new_malformations_like_the_native_reader() {
     for source in [
-        "1__0", "_1", "1_", "0x", "0x_ff", "0b2", "-0x", "#| never closed", "(#| x",
+        "1__0",
+        "_1",
+        "1_",
+        "0x",
+        "0x_ff",
+        "0b2",
+        "-0x",
+        "#| never closed",
+        "(#| x",
         "#| #| nested |#",
     ] {
         let ctx = meta_context();

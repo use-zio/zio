@@ -1,6 +1,5 @@
 //! List, vector, and map collection builtins.
 
-
 use im::HashMap;
 use im::Vector;
 use im::vector;
@@ -8,9 +7,9 @@ use im::vector;
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::special::TailResult;
 use crate::value::{NativeFn, NativeMetadata, Value, is_truthy};
-use crate::gc::Gc;
 use std::sync::Arc;
 
 // ── Registration metadata (query service, ZIO-004) ─────────────────
@@ -363,7 +362,7 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 /// values; later pairs win, like put. An odd argument count is a typed
 /// rejection (ADR-036).
 pub fn hash_map(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         return Err(EvalError::custom(
             "hash-map requires an even number of key-value arguments",
         ));
@@ -595,19 +594,27 @@ pub fn register(env: &Gc<Env>) {
     // Sequence operations
     env.set(
         "map".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("map", map_fn).with_metadata(&MAP_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("map", map_fn).with_metadata(&MAP_META),
+        )),
     );
     env.set(
         "filter".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("filter", filter_fn).with_metadata(&FILTER_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("filter", filter_fn).with_metadata(&FILTER_META),
+        )),
     );
     env.set(
         "reduce".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("reduce", reduce_fn).with_metadata(&REDUCE_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("reduce", reduce_fn).with_metadata(&REDUCE_META),
+        )),
     );
     env.set(
         "apply".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META),
+        )),
     );
     env.set(
         "get".into(),

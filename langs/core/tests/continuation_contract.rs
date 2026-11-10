@@ -7,10 +7,10 @@
 //! re-entry, and owner binding (a continuation belongs to the run that
 //! captured it).
 
+use std::sync::Arc;
 use zio_core::gc;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
-use std::sync::Arc;
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
@@ -46,7 +46,10 @@ fn escape_then_resume_returns_through_callcc() {
     // value. The final form observes the delivered value.
     assert_eq!(
         out,
-        Value::Vector(Arc::new(zio_core::im::vector![Value::Integer(41), Value::Integer(42)]))
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Integer(41),
+            Value::Integer(42)
+        ]))
     );
 }
 
@@ -77,9 +80,17 @@ fn continuation_is_multi_shot() {
     // the call-cc expression — re-invocation delivers into that rest and
     // does NOT re-run pre-capture effects. Three invocations drive the
     // `result` chain 1 → 2 → 3; `bump` ran exactly once (at capture time).
-    assert_eq!(items[0], Value::Integer(3), "visited sees the last delivery");
+    assert_eq!(
+        items[0],
+        Value::Integer(3),
+        "visited sees the last delivery"
+    );
     assert_eq!(items[1], Value::Integer(3), "loop exits at 3");
-    assert_eq!(items[2], Value::Integer(1), "pre-capture effects do not re-run");
+    assert_eq!(
+        items[2],
+        Value::Integer(1),
+        "pre-capture effects do not re-run"
+    );
 }
 
 /// A continuation is a first-class value: it can be stored, returned from
@@ -208,8 +219,10 @@ fn reentry_spends_fuel_and_exhaustion_stops_resumed_execution() {
 
     // A resumed path that never terminates must hit the same ceiling: the
     // resumed "rest" runs a runaway recursion and the budget stops it.
-    let mut defaults = SessionDefaults::default();
-    defaults.fuel = Some(120_000);
+    let defaults = SessionDefaults {
+        fuel: Some(120_000),
+        ..SessionDefaults::default()
+    };
     let bounded = Session::new(CapabilitySet::empty(), defaults);
     let r = bounded.eval(
         "fuel-bound",
@@ -238,7 +251,10 @@ fn cross_run_invocation_is_rejected() {
     // is a continuation invoked after its run ended *within one program*:
     // capture, let the capture's run finish, then invoke from a nested
     // engine boundary (a native callback of a later run).
-    let first = s.eval("capture", r#"(do (def k nil) (def v (call-cc (fn [c] (do (set! k c) :done)))) v)"#);
+    let first = s.eval(
+        "capture",
+        r#"(do (def k nil) (def v (call-cc (fn [c] (do (set! k c) :done)))) v)"#,
+    );
     assert!(first.error.is_none());
     // A new run cannot see `k` (fresh context per run) — the contract here
     // is the isolation itself: the continuation value never crossed runs.
@@ -347,7 +363,11 @@ fn form_matrix_println_single_argument() {
              (println (+ 100 (call-cc (fn [k] (k 5)))))
              probe)"#,
     );
-    assert!(r.error.is_none(), "println argument resume failed: {:?}", r.error);
+    assert!(
+        r.error.is_none(),
+        "println argument resume failed: {:?}",
+        r.error
+    );
     assert_eq!(r.output, vec!["105".to_string()]);
     assert_eq!(r.value, Some(Value::Integer(105)));
 }
@@ -398,7 +418,11 @@ fn form_matrix_nested_inner_k_only() {
 #[test]
 fn form_matrix_escape_from_nested_pending_call() {
     let s = session();
-    let out = eval(&s, "escape-nested", r#"(+ 1 (call-cc (fn [k] (+ 2 (k 10)))))"#);
+    let out = eval(
+        &s,
+        "escape-nested",
+        r#"(+ 1 (call-cc (fn [k] (+ 2 (k 10)))))"#,
+    );
     assert_eq!(out, Value::Integer(11));
 }
 
@@ -456,10 +480,8 @@ fn form_matrix_multi_shot_in_argument_position() {
 /// way vm_condition_contract reaches the interpreter: its own eval_source.
 #[test]
 fn ast_surface_rejects_callcc_with_a_typed_error() {
-    let ctx = zio_core::bootstrap::language_context(
-        zio_core::bootstrap::ModuleRoots::empty(),
-    )
-    .expect("bootstrap");
+    let ctx = zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty())
+        .expect("bootstrap");
     let r = zio_core::interpreter::eval_source(&ctx, "ast.zio", "(call-cc (fn [c] c))");
     assert!(
         r.is_err(),

@@ -5,12 +5,12 @@ use im::Vector;
 use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::macros;
-use crate::observer::{TeachingCall, teach_render, TEACH_MAX_ARGS};
+use crate::observer::{TEACH_MAX_ARGS, TeachingCall, teach_render};
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_special_form};
 use crate::value::{Function, Value};
-use crate::gc::Gc;
 
 // ── EvalRuntime implementation for EvalContext ───────────────────
 
@@ -224,15 +224,14 @@ impl EvalEngine for EvalContext {
             return Ok(Value::Nil);
         }
         let captured = name.to_string();
-        Ok(Value::NativeFunction(Arc::new(crate::value::NativeFn::new(
-            format!("restart:{captured}"),
-            move |args, _| {
+        Ok(Value::NativeFunction(Arc::new(
+            crate::value::NativeFn::new(format!("restart:{captured}"), move |args, _| {
                 Err(EvalError::restart_requested(
                     &captured,
                     args.iter().cloned().collect(),
                 ))
-            },
-        ))))
+            }),
+        )))
     }
 }
 
@@ -245,11 +244,7 @@ pub fn eval(expr: &Sexp, ctx: &dyn EvalEngine) -> Result<Value, EvalError> {
 /// Evaluate against an explicit environment instead of the engine's root
 /// env — how bootstrap installs the stdlib into the base env and the
 /// frontend bundle into the private compiler env (WP-02).
-pub fn eval_in_env(
-    expr: &Sexp,
-    ctx: &dyn EvalEngine,
-    env: &Gc<Env>,
-) -> Result<Value, EvalError> {
+pub fn eval_in_env(expr: &Sexp, ctx: &dyn EvalEngine, env: &Gc<Env>) -> Result<Value, EvalError> {
     let mut result = eval_inner(expr, env, false, ctx)?;
     loop {
         match result {
@@ -322,9 +317,9 @@ fn eval_inner_observed(
         Sexp::Nil => Ok(TailResult::Value(Value::Nil)),
         Sexp::Boolean(b) => Ok(TailResult::Value(Value::Boolean(*b))),
         Sexp::Integer(i, _) => Ok(TailResult::Value(Value::Integer(*i))),
-        Sexp::BigInt(b, _) => {
-            Ok(TailResult::Value(Value::BigInt(std::sync::Arc::new(b.clone()))))
-        }
+        Sexp::BigInt(b, _) => Ok(TailResult::Value(Value::BigInt(std::sync::Arc::new(
+            b.clone(),
+        )))),
         Sexp::Float(f, _) => Ok(TailResult::Value(Value::Float(*f))),
         Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
         Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),
@@ -445,7 +440,7 @@ fn call_with_report(
                 ),
                 None => (0, 0, String::from("<unknown>")),
             };
-                observation.report_teaching_call(&mut TeachingCall {
+            observation.report_teaching_call(&mut TeachingCall {
                 sequence: 0,
                 name,
                 module,

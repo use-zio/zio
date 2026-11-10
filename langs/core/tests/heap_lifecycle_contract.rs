@@ -23,11 +23,7 @@ fn recursive_closure_cycle_is_collected() {
         "self-cycle",
         r#"(do (defn make [] (do (defn next [] (next)) next)) (make))"#,
     );
-    assert!(
-        result.error.is_none(),
-        "eval failed: {:?}",
-        result.error
-    );
+    assert!(result.error.is_none(), "eval failed: {:?}", result.error);
     drop(result);
     drop(s);
     gc::force_collect();
@@ -46,10 +42,7 @@ fn recursive_closure_cycle_is_collected() {
 #[test]
 fn rooted_cycles_survive_collection_until_the_root_goes() {
     let s = session();
-    let result = s.eval(
-        "cycle-root",
-        r#"(do (defn next [] (next)) next)"#,
-    );
+    let result = s.eval("cycle-root", r#"(do (defn next [] (next)) next)"#);
     assert!(result.error.is_none(), "eval failed: {:?}", result.error);
     let rooted = result.value.unwrap();
     assert!(matches!(rooted, Value::Function(_)));
@@ -80,7 +73,10 @@ fn shared_value_is_kept_while_any_root_holds_it() {
     let s = session();
     // Two handles to one function in a single run: a global binding and a
     // local alias. Both are roots while the run result is held.
-    let run = s.eval("shared", r#"(do (defn shared [x] x) [shared (fn [y] (shared y))])"#);
+    let run = s.eval(
+        "shared",
+        r#"(do (defn shared [x] x) [shared (fn [y] (shared y))])"#,
+    );
     assert!(run.error.is_none(), "{:?}", run.error);
     let pair = run.value.unwrap();
     let (v1, v2) = match &pair {
@@ -112,8 +108,10 @@ fn shared_value_is_kept_while_any_root_holds_it() {
 #[test]
 fn failed_and_cancelled_runs_leave_no_residual() {
     let _s = session();
-    let mut defaults = SessionDefaults::default();
-    defaults.fuel = Some(50);
+    let defaults = SessionDefaults {
+        fuel: Some(50),
+        ..SessionDefaults::default()
+    };
     let bounded = Session::new(CapabilitySet::empty(), defaults);
     let fuel_result = bounded.eval("fuel-starved", "(def loop (fn () (loop)) (loop))");
     assert!(
@@ -242,4 +240,3 @@ fn image_roots_survive_forced_collection() {
     let _ = std::fs::remove_file(&image_path);
     let _ = std::fs::remove_dir(&dir);
 }
-

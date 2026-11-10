@@ -1,15 +1,14 @@
 //! Arithmetic and comparison builtins.
 
-
 use num_traits::Signed;
-use num_traits::Zero;
 use num_traits::ToPrimitive;
+use num_traits::Zero;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 use std::sync::Arc;
 
 /// A numeric argument, kept in whichever type it was written as. The
@@ -87,12 +86,10 @@ pub fn add(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         (Num::Big(x), Num::Int(y)) => Ok(Num::Big(x + y)),
         (Num::Int(x), Num::Big(y)) => Ok(Num::Big(x + y)),
         // Exact/inexact boundary: never crossed silently (ADR-028 细则).
-        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
-            Err(EvalError::type_error(
-                "exact integer; bigint arithmetic does not mix with floats",
-                "float",
-            ))
-        }
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => Err(EvalError::type_error(
+            "exact integer; bigint arithmetic does not mix with floats",
+            "float",
+        )),
         (x, y) => Ok(Num::Float(x.as_f64() + y.as_f64())),
     })
 }
@@ -106,12 +103,10 @@ pub fn mul(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         (Num::Big(x), Num::Big(y)) => Ok(Num::Big(x * y)),
         (Num::Big(x), Num::Int(y)) => Ok(Num::Big(x * y)),
         (Num::Int(x), Num::Big(y)) => Ok(Num::Big(x * y)),
-        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
-            Err(EvalError::type_error(
-                "exact integer; bigint arithmetic does not mix with floats",
-                "float",
-            ))
-        }
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => Err(EvalError::type_error(
+            "exact integer; bigint arithmetic does not mix with floats",
+            "float",
+        )),
         (x, y) => Ok(Num::Float(x.as_f64() * y.as_f64())),
     })
 }
@@ -137,12 +132,10 @@ pub fn sub(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         (Num::Big(x), Num::Big(y)) => Ok(Num::Big(x - y)),
         (Num::Big(x), Num::Int(y)) => Ok(Num::Big(x - y)),
         (Num::Int(x), Num::Big(y)) => Ok(Num::Big(x - y)),
-        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
-            Err(EvalError::type_error(
-                "exact integer; bigint arithmetic does not mix with floats",
-                "float",
-            ))
-        }
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => Err(EvalError::type_error(
+            "exact integer; bigint arithmetic does not mix with floats",
+            "float",
+        )),
         (x, y) => Ok(Num::Float(x.as_f64() - y.as_f64())),
     })
 }
@@ -196,12 +189,10 @@ pub fn div(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
             }
             Ok(Num::Big(x / y))
         }
-        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => {
-            Err(EvalError::type_error(
-                "exact integer; bigint arithmetic does not mix with floats",
-                "float",
-            ))
-        }
+        (Num::Big(_), Num::Float(_)) | (Num::Float(_), Num::Big(_)) => Err(EvalError::type_error(
+            "exact integer; bigint arithmetic does not mix with floats",
+            "float",
+        )),
         (Num::Float(_), Num::Float(0.0)) => Err(EvalError::division_by_zero()),
         (x, y) => {
             let rhs = y.as_f64();
@@ -288,10 +279,8 @@ pub fn eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> 
         // 细则): the machine range is a representation detail, not a
         // value distinction. Everything else keeps the structural
         // equality the contract pins.
-        let numeric = match (first, other) {
-            (Value::Integer(_) | Value::BigInt(_), Value::Integer(_) | Value::BigInt(_)) => true,
-            _ => false,
-        };
+        let numeric = matches!(first, Value::Integer(_) | Value::BigInt(_))
+            && matches!(other, Value::Integer(_) | Value::BigInt(_));
         let differs = if numeric {
             compare(first, other)? != Order::Equal
         } else {
@@ -537,9 +526,9 @@ pub fn number_to_string(args: &[Value], _engine: &dyn EvalEngine) -> Result<Valu
         Value::Integer(i) if base == 10 => Ok(Value::String(i.to_string())),
         // Radix rendering goes through the bigint formatter, which
         // spells the sign for negative machine integers too.
-        Value::Integer(i) => {
-            Ok(Value::String(num_bigint::BigInt::from(*i).to_str_radix(base)))
-        }
+        Value::Integer(i) => Ok(Value::String(
+            num_bigint::BigInt::from(*i).to_str_radix(base),
+        )),
         Value::BigInt(b) => Ok(Value::String((**b).to_str_radix(base))),
         Value::Float(f) if base == 10 => Ok(Value::String(format!("{f}"))),
         Value::Float(_) => Err(EvalError::custom(
@@ -742,10 +731,22 @@ pub fn rand_int(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 
 pub fn register(env: &Gc<Env>) {
     // Arithmetic
-    env.set("+".into(), Value::NativeFunction(Arc::new(NativeFn::new("+", add))));
-    env.set("-".into(), Value::NativeFunction(Arc::new(NativeFn::new("-", sub))));
-    env.set("*".into(), Value::NativeFunction(Arc::new(NativeFn::new("*", mul))));
-    env.set("/".into(), Value::NativeFunction(Arc::new(NativeFn::new("/", div))));
+    env.set(
+        "+".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("+", add))),
+    );
+    env.set(
+        "-".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("-", sub))),
+    );
+    env.set(
+        "*".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("*", mul))),
+    );
+    env.set(
+        "/".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("/", div))),
+    );
     env.set(
         "mod".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("mod", mod_fn))),
@@ -768,12 +769,30 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Comparison
-    env.set("=".into(), Value::NativeFunction(Arc::new(NativeFn::new("=", eq))));
-    env.set("not=".into(), Value::NativeFunction(Arc::new(NativeFn::new("not=", neq))));
-    env.set("<".into(), Value::NativeFunction(Arc::new(NativeFn::new("<", lt))));
-    env.set(">".into(), Value::NativeFunction(Arc::new(NativeFn::new(">", gt))));
-    env.set("<=".into(), Value::NativeFunction(Arc::new(NativeFn::new("<=", le))));
-    env.set(">=".into(), Value::NativeFunction(Arc::new(NativeFn::new(">=", ge))));
+    env.set(
+        "=".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("=", eq))),
+    );
+    env.set(
+        "not=".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("not=", neq))),
+    );
+    env.set(
+        "<".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("<", lt))),
+    );
+    env.set(
+        ">".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new(">", gt))),
+    );
+    env.set(
+        "<=".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("<=", le))),
+    );
+    env.set(
+        ">=".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new(">=", ge))),
+    );
 
     // Number / string conversions
     env.set(

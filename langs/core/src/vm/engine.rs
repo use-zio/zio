@@ -51,7 +51,10 @@ pub fn call_value(
                 return Err(EvalError::wrong_arg_count(1, args.len()));
             }
             let delivered = args.first().cloned().unwrap_or(Value::Nil);
-            return Err(EvalError::continuation_transfer((**cont).clone(), delivered));
+            return Err(EvalError::continuation_transfer(
+                (**cont).clone(),
+                delivered,
+            ));
         }
         if let Value::Macro(m) = &func {
             if let Some(result) = engine.intercept_macro(m, &args) {
@@ -280,9 +283,9 @@ pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
             .map(|value| LocalSlot::Inline(BindingCell::Bound(value))),
     );
     if record.rest.is_some() {
-        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(Arc::new(
-            args.collect(),
-        )))));
+        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(
+            Arc::new(args.collect()),
+        ))));
     }
     locals.resize_with(size, || LocalSlot::Inline(BindingCell::Bound(Value::Nil)));
     Ok(())
@@ -551,7 +554,11 @@ impl VmDynamicState {
                 },
                 _ => return error,
             };
-            if self.dispatched.borrow().is_some_and(|previous| previous == condition.cell_id()) {
+            if self
+                .dispatched
+                .borrow()
+                .is_some_and(|previous| previous == condition.cell_id())
+            {
                 return error;
             }
             *self.dispatched.borrow_mut() = Some(condition.cell_id());
@@ -571,11 +578,7 @@ impl VmDynamicState {
                 {
                     clauses[clause].2 = false;
                 }
-                let result = call_value(
-                    handler,
-                    vec![Value::Condition(condition.clone())],
-                    engine,
-                );
+                let result = call_value(handler, vec![Value::Condition(condition.clone())], engine);
                 if let Some(DynFrame::WithHandlers { clauses, .. }) =
                     self.frames.borrow_mut().get_mut(frame)
                 {
@@ -728,49 +731,56 @@ fn exec_stack_ops<'a>(
     engine: &dyn EvalEngine,
 ) -> Result<Outcome<'a>, EvalError> {
     match instr {
-        Instruction::Const(i) => {
-            state.stack.push(indexed_constant(&state.module.constants, *i)?)
-        }
+        Instruction::Const(i) => state
+            .stack
+            .push(indexed_constant(&state.module.constants, *i)?),
         Instruction::Pop => {
             pop_stack(&mut state.stack)?;
         }
         Instruction::Dup => state.stack.push(
-            state.stack
+            state
+                .stack
                 .last()
                 .cloned()
                 .ok_or_else(|| EvalError::custom("dup on empty stack"))?,
         ),
         Instruction::Local(i) | Instruction::Capture(i) => {
             state.stack.push(
-                state.locals
+                state
+                    .locals
                     .get(*i)
                     .ok_or_else(|| EvalError::custom("local index out of range"))?
                     .read(engine)?,
             );
         }
         Instruction::Store(i) => {
-            let value = state.stack
+            let value = state
+                .stack
                 .last()
                 .cloned()
                 .ok_or_else(|| EvalError::custom("store on empty stack"))?;
-            state.locals
+            state
+                .locals
                 .get_mut(*i)
                 .ok_or_else(|| EvalError::custom("local index out of range"))?
                 .write(value);
         }
         Instruction::StoreCapture(i) | Instruction::SetLocal(i) => {
-            let value = state.stack
+            let value = state
+                .stack
                 .last()
                 .cloned()
                 .ok_or_else(|| EvalError::custom("store on empty stack"))?;
-            state.locals
+            state
+                .locals
                 .get_mut(*i)
                 .ok_or_else(|| EvalError::custom("local index out of range"))?
                 .assign_capture(value, engine)?;
         }
         Instruction::Bind(i) => {
             let value = pop_stack(&mut state.stack)?;
-            *state.locals
+            *state
+                .locals
                 .get_mut(*i)
                 .ok_or_else(|| EvalError::custom("local index out of range"))? =
                 LocalSlot::Inline(BindingCell::Bound(value));
@@ -784,12 +794,11 @@ fn exec_stack_ops<'a>(
                         ));
                     }
                     Some(BindingFallback::Cell(
-                        state.locals
+                        state
+                            .locals
                             .get_mut(*index)
                             .ok_or_else(|| {
-                                EvalError::invalid_form(
-                                    "declaration fallback index out of range",
-                                )
+                                EvalError::invalid_form("declaration fallback index out of range")
                             })?
                             .capture(),
                     ))
@@ -799,28 +808,34 @@ fn exec_stack_ops<'a>(
                 }
                 None => None,
             };
-            *state.locals.get_mut(*i).ok_or_else(|| {
-                EvalError::invalid_form("declaration index out of range")
-            })? = LocalSlot::Inline(BindingCell::Unbound {
-                name: name.clone(),
-                fallback,
-            });
+            *state
+                .locals
+                .get_mut(*i)
+                .ok_or_else(|| EvalError::invalid_form("declaration index out of range"))? =
+                LocalSlot::Inline(BindingCell::Unbound {
+                    name: name.clone(),
+                    fallback,
+                });
         }
         Instruction::Global(slot_index) => {
-            let slot = state.module.slots.get(*slot_index as usize).ok_or_else(|| {
-                EvalError::custom("global slot index out of range")
-            })?;
+            let slot = state
+                .module
+                .slots
+                .get(*slot_index as usize)
+                .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
             state.stack.push(slot.resolve(&state.env, engine)?);
         }
         Instruction::SetGlobal(name) => {
-            let value = state.stack
+            let value = state
+                .stack
                 .last()
                 .cloned()
                 .ok_or_else(|| EvalError::custom("set-global on empty stack"))?;
             set_global(engine, name, value, &state.env)?;
         }
         Instruction::Define(name) => {
-            let value = state.stack
+            let value = state
+                .stack
                 .last()
                 .cloned()
                 .ok_or_else(|| EvalError::custom("define on empty stack"))?;
@@ -838,7 +853,8 @@ fn exec_stack_ops<'a>(
             }
         }
         Instruction::Closure(index) => {
-            let target = state.module
+            let target = state
+                .module
                 .functions
                 .get(*index)
                 .ok_or_else(|| EvalError::custom("closure references missing function"))?;
@@ -856,7 +872,8 @@ fn exec_stack_ops<'a>(
             })));
         }
         Instruction::VectorN(n) => {
-            let start = state.stack
+            let start = state
+                .stack
                 .len()
                 .checked_sub(*n)
                 .ok_or_else(|| EvalError::custom("vector stack underflow"))?;
@@ -864,7 +881,8 @@ fn exec_stack_ops<'a>(
             state.stack.push(Value::Vector(Arc::new(items)));
         }
         Instruction::MapN(n) => {
-            let start = state.stack
+            let start = state
+                .stack
                 .len()
                 .checked_sub(2 * *n)
                 .ok_or_else(|| EvalError::custom("map stack underflow"))?;
@@ -895,10 +913,7 @@ fn exec_stack_ops<'a>(
                         Arc::make_mut(&mut items).extend(values.iter().cloned())
                     }
                     other => {
-                        return Err(EvalError::type_error(
-                            "sequential",
-                            other.value_type(),
-                        ));
+                        return Err(EvalError::type_error("sequential", other.value_type()));
                     }
                 }
             } else {
@@ -950,7 +965,8 @@ fn exec_call<'a>(
                     ));
                 }
             }
-            let start = state.stack
+            let start = state
+                .stack
                 .len()
                 .checked_sub(*n)
                 .ok_or_else(|| EvalError::custom("call stack underflow"))?;
@@ -990,15 +1006,16 @@ fn exec_call<'a>(
             // for the pop and the fallback paths.
             let arg_count = state.stack.len() - start;
             let compiled = match &state.stack[start - 1] {
-                Value::Function(f) => {
-                    f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone()))
-                }
+                Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
                 _ => None,
             };
             let compiled_target = match compiled.as_ref() {
-                Some((c, _)) => Some(c.module.functions.get(c.fn_index).ok_or_else(
-                    || EvalError::custom("closure references missing function"),
-                )?),
+                Some((c, _)) => Some(
+                    c.module
+                        .functions
+                        .get(c.fn_index)
+                        .ok_or_else(|| EvalError::custom("closure references missing function"))?,
+                ),
                 None => None,
             };
             if let Some(target) = compiled_target {
@@ -1181,7 +1198,12 @@ fn exec_call<'a>(
                 engine,
                 &value,
                 &state.module.name,
-                record.debug.get(state.fault_pc).copied().flatten().unwrap_or((0, 0)),
+                record
+                    .debug
+                    .get(state.fault_pc)
+                    .copied()
+                    .flatten()
+                    .unwrap_or((0, 0)),
                 state.calls.len(),
             );
             return Ok(Outcome::Return(value));
@@ -1212,12 +1234,14 @@ fn exec_dynamic<'a>(
             dyn_boundary: state.dyn_frames.frames.borrow().len(),
         }),
         Instruction::Unhandler => {
-            state.handlers
+            state
+                .handlers
                 .pop()
                 .ok_or_else(|| EvalError::custom("unbalanced handler"))?;
         }
         Instruction::ClearError => {
-            state.env = state.error_envs
+            state.env = state
+                .error_envs
                 .pop()
                 .ok_or_else(|| EvalError::custom("unbalanced catch"))?;
         }
@@ -1233,10 +1257,14 @@ fn exec_dynamic<'a>(
                 let name = symbol_operand(&pair[0])?;
                 clauses.push((name, pair[1].clone(), true));
             }
-            state.dyn_frames.frames.borrow_mut().push(DynFrame::WithHandlers {
-                clauses,
-                owner: state.calls.len(),
-            });
+            state
+                .dyn_frames
+                .frames
+                .borrow_mut()
+                .push(DynFrame::WithHandlers {
+                    clauses,
+                    owner: state.calls.len(),
+                });
         }
         Instruction::EndWithHandlers => {
             let mut frames = state.dyn_frames.frames.borrow_mut();
@@ -1257,14 +1285,18 @@ fn exec_dynamic<'a>(
             }
         }
         Instruction::RestartCase(table) => {
-            state.dyn_frames.frames.borrow_mut().push(DynFrame::RestartCase {
-                clauses: table.clone(),
-                stack_len: state.stack.len(),
-                owner: state.calls.len(),
-                env: state.env.clone(),
-                error_depth: state.error_envs.len(),
-                handler_depth: state.handlers.len(),
-            });
+            state
+                .dyn_frames
+                .frames
+                .borrow_mut()
+                .push(DynFrame::RestartCase {
+                    clauses: table.clone(),
+                    stack_len: state.stack.len(),
+                    owner: state.calls.len(),
+                    env: state.env.clone(),
+                    error_depth: state.error_envs.len(),
+                    handler_depth: state.handlers.len(),
+                });
         }
         Instruction::EndRestartCase => {
             let mut frames = state.dyn_frames.frames.borrow_mut();
@@ -1285,7 +1317,8 @@ fn exec_dynamic<'a>(
             }
         }
         Instruction::UnwindProtect(cleanup_fns) => {
-            state.dyn_frames
+            state
+                .dyn_frames
                 .frames
                 .borrow_mut()
                 .push(DynFrame::UnwindProtect {
@@ -1313,9 +1346,13 @@ fn exec_dynamic<'a>(
             drop(frames);
             // Cleanups run on the normal-body exit too, all of
             // them; a failing cleanup never skips the rest.
-            if let Some(e) =
-                run_cleanup_fns(&state.module, cleanup_fns, &mut state.locals, &state.env, engine)
-            {
+            if let Some(e) = run_cleanup_fns(
+                &state.module,
+                cleanup_fns,
+                &mut state.locals,
+                &state.env,
+                engine,
+            ) {
                 return Err(e);
             }
         }
@@ -1364,7 +1401,7 @@ fn exec_dynamic<'a>(
             call_value(after, Vec::new(), engine)?;
         }
         // See exec_stack_ops: the controller routes by family.
-        _ => unreachable!("instruction routed to the wrong family")
+        _ => unreachable!("instruction routed to the wrong family"),
     }
     Ok(Outcome::Continue)
 }
@@ -1434,42 +1471,46 @@ fn exec_condition<'a>(
                 // `chain`, not `state`: the loop state is `RunState`
                 // now, and the Weak must not shadow it.
                 let chain = Rc::downgrade(&state.dyn_frames);
-                state.stack.push(Value::NativeFunction(Arc::new(NativeFn::new(
-                    format!("restart:{captured}"),
-                    move |args, engine| {
-                        let active = chain.upgrade().filter(|chain| {
-                            VM_DYN_FRAMES.with(|slot| {
-                                slot.borrow().as_ref().is_some_and(|(identity, current)| {
-                                    *identity == engine_identity(engine)
-                                        && Rc::ptr_eq(current, chain)
+                state
+                    .stack
+                    .push(Value::NativeFunction(Arc::new(NativeFn::new(
+                        format!("restart:{captured}"),
+                        move |args, engine| {
+                            let active = chain.upgrade().filter(|chain| {
+                                VM_DYN_FRAMES.with(|slot| {
+                                    slot.borrow().as_ref().is_some_and(|(identity, current)| {
+                                        *identity == engine_identity(engine)
+                                            && Rc::ptr_eq(current, chain)
+                                    })
                                 })
-                            })
-                        });
-                        let found = active.as_ref().is_some_and(|chain| {
-                            chain.frames.borrow().iter().any(|frame| {
-                                matches!(frame, DynFrame::RestartCase { clauses, .. }
+                            });
+                            let found = active.as_ref().is_some_and(|chain| {
+                                chain.frames.borrow().iter().any(|frame| {
+                                    matches!(frame, DynFrame::RestartCase { clauses, .. }
                                 if clauses.iter().any(|(name, _, _)| name == &captured))
-                            })
-                        });
-                        if !found {
-                            return Err(EvalError::custom(format!(
-                                "no restart named '{captured}'"
-                            )));
-                        }
-                        Err(EvalError::restart_requested(
-                            &captured,
-                            args.iter().cloned().collect(),
-                        ))
-                    },
-                ))));
+                                })
+                            });
+                            if !found {
+                                return Err(EvalError::custom(format!(
+                                    "no restart named '{captured}'"
+                                )));
+                            }
+                            Err(EvalError::restart_requested(
+                                &captured,
+                                args.iter().cloned().collect(),
+                            ))
+                        },
+                    ))));
             }
         }
         Instruction::ConditionQ => {
             let value = pop_stack(&mut state.stack)?;
-            state.stack.push(Value::Boolean(matches!(value, Value::Condition(_))));
+            state
+                .stack
+                .push(Value::Boolean(matches!(value, Value::Condition(_))));
         }
         // See exec_stack_ops: the controller routes by family.
-        _ => unreachable!("instruction routed to the wrong family")
+        _ => unreachable!("instruction routed to the wrong family"),
     }
     Ok(Outcome::Continue)
 }
@@ -1485,17 +1526,23 @@ fn exec_module_meta<'a>(
     match instr {
         Instruction::Metadata(op) => {
             let payload = pop_stack(&mut state.stack)?;
-            state.stack.push(handle_metadata(engine, &state.env, op, payload)?);
+            state
+                .stack
+                .push(handle_metadata(engine, &state.env, op, payload)?);
         }
         Instruction::Macro(name) => {
             let value = pop_stack(&mut state.stack)?;
-            state.stack.push(install_macro_function(name.clone(), value, &state.env)?);
+            state
+                .stack
+                .push(install_macro_function(name.clone(), value, &state.env)?);
         }
         Instruction::MacroRules(name) => {
             let rules = pop_stack(&mut state.stack)?;
-            install_rules(&vec![Value::Symbol(name.clone()), rules], state.env.clone())?;
+            install_rules(&[Value::Symbol(name.clone()), rules], state.env.clone())?;
             state.stack.push(
-                state.env.get(name)
+                state
+                    .env
+                    .get(name)
                     .ok_or_else(|| EvalError::custom("installed macro missing"))?,
             );
         }
@@ -1503,12 +1550,16 @@ fn exec_module_meta<'a>(
             let exports = pop_stack(&mut state.stack)?;
             let name = pop_stack(&mut state.stack)?;
             let body = pop_stack(&mut state.stack)?;
-            state.stack.push(install_module(name, exports, body, &state.env, engine)?);
+            state
+                .stack
+                .push(install_module(name, exports, body, &state.env, engine)?);
         }
         Instruction::Method => {
             let metadata = pop_stack(&mut state.stack)?;
             let body = pop_stack(&mut state.stack)?;
-            state.stack.push(install_method(metadata, body, &state.env)?);
+            state
+                .stack
+                .push(install_method(metadata, body, &state.env)?);
         }
         Instruction::Class(n) => {
             let forms = metadata_forms(pop_stack(&mut state.stack)?)?;
@@ -1522,7 +1573,7 @@ fn exec_module_meta<'a>(
             );
         }
         // See exec_stack_ops: the controller routes by family.
-        _ => unreachable!("instruction routed to the wrong family")
+        _ => unreachable!("instruction routed to the wrong family"),
     }
     Ok(Outcome::Continue)
 }
@@ -1775,8 +1826,8 @@ pub(crate) fn run_loop<'a>(
                     next_form: 0,
                 }));
             }
-            let record = fn_record
-                .ok_or_else(|| EvalError::custom("function index out of range"))?;
+            let record =
+                fn_record.ok_or_else(|| EvalError::custom("function index out of range"))?;
             let instr = record
                 .code
                 .get(state.pc)
@@ -1894,7 +1945,9 @@ pub(crate) fn run_loop<'a>(
             // stack/handlers/error-envs and set fn_index/env/pc/source_id;
             // only the module switch remains, applied exactly where the
             // in-place assignment used to run.
-            Ok(Outcome::Tail { module: next_module }) => {
+            Ok(Outcome::Tail {
+                module: next_module,
+            }) => {
                 let _ = fn_record.take();
                 state.module = next_module;
                 module_ref = Arc::clone(&state.module);
@@ -1908,7 +1961,13 @@ pub(crate) fn run_loop<'a>(
             Err(mut error) => {
                 let mut error_pc = state.fault_pc;
                 loop {
-                    error = attach_instruction_span(error, &state.module, state.fn_index, error_pc, state.source_id);
+                    error = attach_instruction_span(
+                        error,
+                        &state.module,
+                        state.fn_index,
+                        error_pc,
+                        state.source_id,
+                    );
                     // Dispatch before unwinding; callbacks share this state,
                     // but a propagated condition must not run its handlers twice.
                     error = state.dyn_frames.dispatch(error, engine);
@@ -2090,7 +2149,9 @@ pub(crate) fn run_loop<'a>(
                                 // chain-owning loop translates a foreign
                                 // transfer into the typed rejection.
                                 if let EvalError::ContinuationTransfer {
-                                    continuation, value, ..
+                                    continuation,
+                                    value,
+                                    ..
                                 } = &error
                                 {
                                     // Token equality is the whole test: the
@@ -2118,7 +2179,10 @@ pub(crate) fn run_loop<'a>(
                                             }
                                         }
                                         let (restored, current, guard) = resume_continuation(
-                                            continuation, value, engine, &state.dyn_frames,
+                                            continuation,
+                                            value,
+                                            engine,
+                                            &state.dyn_frames,
                                             &skip_before,
                                         )?;
                                         winds_popped.clear();
@@ -2180,7 +2244,9 @@ pub(crate) fn run_loop<'a>(
                             state.error_envs.truncate(handler.error_depth);
                             state.error_envs.push(handler.env.clone());
                             state.env = Gc::new(Env::new(Some(handler.env)));
-                            state.env.set("*error*".into(), Value::String(error.to_string()));
+                            state
+                                .env
+                                .set("*error*".into(), Value::String(error.to_string()));
                             state.pc = target;
                             caught = true;
                             break;
@@ -2208,7 +2274,14 @@ fn resume_continuation<'a>(
     engine: &'a dyn EvalEngine,
     dyn_frames: &VmDynamicState,
     skip_before: &[u64],
-) -> Result<(Vec<CallFrame<'a>>, CapturedFrame, crate::observer::DepthGuard<'a>), EvalError> {
+) -> Result<
+    (
+        Vec<CallFrame<'a>>,
+        CapturedFrame,
+        crate::observer::DepthGuard<'a>,
+    ),
+    EvalError,
+> {
     // The chain is reinstalled progressively so a re-entered extent's
     // `before` hook runs with everything below it already live (WP-06
     // slice 2): outermost-first, and only for extents that were not live
@@ -2319,7 +2392,7 @@ pub(crate) fn make_function_value(
 fn run_cleanup_fns(
     module: &Arc<ModuleArtifact>,
     cleanup_fns: Vec<usize>,
-    locals: &mut Vec<LocalSlot>,
+    locals: &mut [LocalSlot],
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Option<EvalError> {
@@ -2527,7 +2600,11 @@ pub(crate) fn snapshot_captures(
         .collect()
 }
 
-pub(crate) fn install_macro_function(name: String, value: Value, env: &Gc<Env>) -> Result<Value, EvalError> {
+pub(crate) fn install_macro_function(
+    name: String,
+    value: Value,
+    env: &Gc<Env>,
+) -> Result<Value, EvalError> {
     let Value::Function(function) = value else {
         return Err(EvalError::type_error("function", value.value_type()));
     };
@@ -2598,7 +2675,11 @@ pub(crate) fn install_module(
     Ok(result)
 }
 
-pub(crate) fn install_method(metadata: Value, body: Value, env: &Gc<Env>) -> Result<Value, EvalError> {
+pub(crate) fn install_method(
+    metadata: Value,
+    body: Value,
+    env: &Gc<Env>,
+) -> Result<Value, EvalError> {
     use crate::zos::gf::{Method, MethodQualifier, Specializer};
     let forms = metadata_forms(metadata)?;
     let Some(Sexp::Symbol(name, _)) = forms.first() else {
@@ -2838,10 +2919,7 @@ impl GlobalSlot {
         match resolve_slot_target(engine, &self.name, env, &mut path)? {
             SlotTarget::Chain { capture, value } => {
                 capture.set_slot_value(self.site, value.clone());
-                *self.evidence.borrow_mut() = Some(SlotEvidence {
-                    path,
-                    root: None,
-                });
+                *self.evidence.borrow_mut() = Some(SlotEvidence { path, root: None });
                 Ok(value)
             }
             SlotTarget::Root {
@@ -2879,4 +2957,3 @@ pub(crate) fn set_global(
     engine.env().set(name.to_string(), value);
     Ok(())
 }
-

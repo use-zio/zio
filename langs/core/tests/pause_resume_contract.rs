@@ -50,11 +50,7 @@ fn pause_mid_run_then_resume_completes() {
     assert!(!r.output.is_empty() || true, "envelope is well formed");
     // Resume: the flag stays down, the loop runs out, the value surfaces.
     let done = s.resume(&info.token);
-    assert!(
-        done.error.is_none(),
-        "resume failed: {:?}",
-        done.error
-    );
+    assert!(done.error.is_none(), "resume failed: {:?}", done.error);
     assert_eq!(done.value, Some(Value::Integer(5_000_000)));
 }
 
@@ -151,7 +147,11 @@ fn stale_request_before_arming_is_consumed() {
     let _flag = pause_later(&s, Duration::from_millis(50));
     let r = s.eval("plain", "(+ 40 2)");
     assert_eq!(r.value, Some(Value::Integer(42)));
-    assert!(r.paused.is_none(), "a pre-arming request must not pause: {:?}", r.paused);
+    assert!(
+        r.paused.is_none(),
+        "a pre-arming request must not pause: {:?}",
+        r.paused
+    );
 }
 
 /// The capture gate is part of the request: with the execution gate
@@ -177,8 +177,10 @@ fn closed_execution_gate_blocks_capture() {
 /// rejection and the parked state is dropped with it.
 #[test]
 fn expired_token_is_rejected_and_the_state_is_dropped() {
-    let mut defaults = SessionDefaults::default();
-    defaults.pause_ttl = Some(Duration::from_millis(50));
+    let defaults = SessionDefaults {
+        pause_ttl: Some(Duration::from_millis(50)),
+        ..SessionDefaults::default()
+    };
     let s = Session::new(CapabilitySet::empty(), defaults);
     let _flag = pause_later(&s, Duration::from_millis(1000));
     let r = s.eval("loop", LONG_LOOP);
@@ -275,8 +277,10 @@ fn other_runs_work_while_a_run_is_parked() {
 /// deadline; the envelope reports `ttl_ms: None`.
 #[test]
 fn no_expiry_configured_means_no_expiry() {
-    let mut defaults = SessionDefaults::default();
-    defaults.pause_ttl = None;
+    let defaults = SessionDefaults {
+        pause_ttl: None,
+        ..SessionDefaults::default()
+    };
     let s = Session::new(CapabilitySet::empty(), defaults);
     let _flag = pause_later(&s, Duration::from_millis(1000));
     let r = s.eval("loop", LONG_LOOP);

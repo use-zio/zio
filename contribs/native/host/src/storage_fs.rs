@@ -189,8 +189,7 @@ impl Authority {
     /// `None` when no granted root covers it.
     fn covering_root<'a>(&'a self, path: &Path, write: bool) -> Option<&'a Root> {
         self.roots.iter().find(|r| {
-            (!write || r.writable)
-                && (path.starts_with(&r.path) || path.starts_with(&r.canonical))
+            (!write || r.writable) && (path.starts_with(&r.path) || path.starts_with(&r.canonical))
         })
     }
     pub fn writable(&self, path: &Path) -> Result<bool, EvalError> {

@@ -53,18 +53,53 @@ fn every_new_surface_name_resolves() {
     // `(fn? name)` covers functions, natives and macros alike: a name
     // outside the surface never resolves and fails the probe instead.
     let names = [
-        "abs", "min", "max", "not=", "gensym", "now-ms", "monotonic-ms",
-        "number->string", "string->number", "when", "unless", "every?",
-        "some", "reverse", "merge", "update", "update-in", "contains?",
+        "abs",
+        "min",
+        "max",
+        "not=",
+        "gensym",
+        "now-ms",
+        "monotonic-ms",
+        "number->string",
+        "string->number",
+        "when",
+        "unless",
+        "every?",
+        "some",
+        "reverse",
+        "merge",
+        "update",
+        "update-in",
+        "contains?",
         "format",
         // ADR-036 additions. `apply`/`sort` existed before this slice;
         // the existence check pins them too since their surface changed.
-        "hash-map", "bit-and", "bit-or", "bit-xor", "bit-not",
-        "bit-shift-left", "bit-shift-right", "rand", "rand-int",
-        "zip", "concat", "flatten", "partition", "group-by",
-        "frequencies", "interpose",
-        "char<?", "char<=?", "char>?", "char>=?",
-        "case", "letfn", "as->", "cond->", "cond->>", "dotimes",
+        "hash-map",
+        "bit-and",
+        "bit-or",
+        "bit-xor",
+        "bit-not",
+        "bit-shift-left",
+        "bit-shift-right",
+        "rand",
+        "rand-int",
+        "zip",
+        "concat",
+        "flatten",
+        "partition",
+        "group-by",
+        "frequencies",
+        "interpose",
+        "char<?",
+        "char<=?",
+        "char>?",
+        "char>=?",
+        "case",
+        "letfn",
+        "as->",
+        "cond->",
+        "cond->>",
+        "dotimes",
     ];
     for name in names {
         let src = format!("(fn? {name})");
@@ -89,10 +124,7 @@ fn abs_keeps_sign_and_refuses_overflow_like_other_arithmetic() {
     ]);
     // The checked rule: i64::MIN has no positive counterpart, so this is
     // an overflow refusal, not a silent negation.
-    expect_rejection(
-        "(abs -9223372036854775808)",
-        "integer overflow",
-    );
+    expect_rejection("(abs -9223372036854775808)", "integer overflow");
     expect_rejection("(abs \"7\")", "type error");
     expect_rejection("(abs :seven)", "type error");
 }
@@ -113,7 +145,10 @@ fn min_and_max_pick_by_the_existing_numeric_ordering() {
         ("(max 1 2.0)", "2"),
         ("(max 1.5 1)", "1.5"),
         // The 2^53 boundary must not round two distinct values together.
-        ("(max 9007199254740993 9007199254740992.0)", "9007199254740993"),
+        (
+            "(max 9007199254740993 9007199254740992.0)",
+            "9007199254740993",
+        ),
     ]);
     // Zero arguments: refused, not a nil result.
     let zero_args = |src: &str| match run(src) {
@@ -155,7 +190,10 @@ fn gensym_produces_unique_usable_symbol_names() {
         ("(= (gensym \"x\") (gensym \"x\"))", "false"),
         // Default prefix G__, explicit prefix honored.
         ("(str-starts-with? (str (gensym)) \"G__\")", "true"),
-        ("(str-starts-with? (str (gensym \"pre-\")) \"pre-\")", "true"),
+        (
+            "(str-starts-with? (str (gensym \"pre-\")) \"pre-\")",
+            "true",
+        ),
         // The whole point (defmacro without hygiene): the generated name
         // can carry a binding through a macro expansion.
         (
@@ -164,11 +202,10 @@ fn gensym_produces_unique_usable_symbol_names() {
         ),
     ]);
     expect_rejection("(gensym 5)", "type error");
-    let wrong_arity = match run("(gensym \"a\" \"b\")") {
+    match run("(gensym \"a\" \"b\")") {
         Err(EvalError::WrongArgCountRange { .. }) => {}
         other => panic!("(gensym \"a\" \"b\") must refuse two args, got {other:?}"),
     };
-    let _ = wrong_arity;
 }
 
 // ── time primitives ───────────────────────────────────────────────
@@ -209,8 +246,14 @@ fn number_and_string_convert_round_trip() {
         ("(= (string->number \"-1e3\") -1000.0)", "true"),
         // An exact integer beyond the machine range keeps the numeric
         // tower's own rule: it arrives as a bigint, still a number.
-        ("(= (string->number \"99999999999999999999\") 99999999999999999999)", "true"),
-        ("(integer? (string->number \"99999999999999999999\"))", "true"),
+        (
+            "(= (string->number \"99999999999999999999\") 99999999999999999999)",
+            "true",
+        ),
+        (
+            "(integer? (string->number \"99999999999999999999\"))",
+            "true",
+        ),
     ]);
     // Parse failures are typed rejections, not nil (ADR-035's difference
     // from Clojure's nil-returning parsers).
@@ -330,9 +373,15 @@ fn update_applies_f_at_a_key_and_refuses_missing_keys() {
 #[test]
 fn update_in_applies_f_along_a_path_and_refuses_missing_paths() {
     assert_values(&[
-        ("(= (update-in {:a {:b 1}} [:a :b] inc) {:a {:b 2}})", "true"),
+        (
+            "(= (update-in {:a {:b 1}} [:a :b] inc) {:a {:b 2}})",
+            "true",
+        ),
         ("(= (update-in {:a 1} [:a] + 5) {:a 6})", "true"),
-        ("(= (update-in {:a {:b {:c 1}}} [:a :b :c] dec) {:a {:b {:c 0}}})", "true"),
+        (
+            "(= (update-in {:a {:b {:c 1}}} [:a :b :c] dec) {:a {:b {:c 0}}})",
+            "true",
+        ),
     ]);
     expect_rejection("(update-in {} [:a :b] inc)", "key not found");
     expect_rejection("(update-in {:a {:b 1}} [:a :x] inc)", "key not found");
@@ -434,11 +483,10 @@ fn apply_spreads_the_last_collection_after_leading_arguments() {
     expect_rejection("(apply + 1 2)", "type error");
     expect_rejection("(apply + [1] 2)", "type error");
     // No function at all is refused, like min/max's zero-argument rule.
-    let no_fn = match run("(apply)") {
+    match run("(apply)") {
         Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
         other => panic!("(apply) must refuse zero arguments, got {other:?}"),
     };
-    let _ = no_fn;
 }
 
 // ── sort (optional comparator) ────────────────────────────────────
@@ -464,16 +512,19 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
     expect_rejection("(sort [\"b\" \"a\"])", "type error");
     expect_rejection("(sort 5)", "type error");
     expect_rejection("(sort < 5)", "type error");
-    let no_args = match run("(sort)") {
+    match run("(sort)") {
         Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
         other => panic!("(sort) must refuse zero arguments, got {other:?}"),
     };
-    let _ = no_args;
-    let too_many = match run("(sort < [1] 2)") {
-        Err(EvalError::WrongArgCountRange { min: 1, max: 2, got: 3, .. }) => {}
+    match run("(sort < [1] 2)") {
+        Err(EvalError::WrongArgCountRange {
+            min: 1,
+            max: 2,
+            got: 3,
+            ..
+        }) => {}
         other => panic!("(sort < [1] 2) must refuse three arguments, got {other:?}"),
     };
-    let _ = too_many;
 }
 
 // ── bit operations ────────────────────────────────────────────────
@@ -534,16 +585,23 @@ fn rand_and_rand_int_stay_in_range_and_refuse_bad_bounds() {
     expect_rejection("(rand :a)", "type error");
     expect_rejection("(rand-int 2.5)", "type error");
     expect_rejection("(rand-int \"5\")", "type error");
-    let missing = match run("(rand-int)") {
-        Err(EvalError::WrongArgCount { expected: 1, got: 0, .. }) => {}
+    match run("(rand-int)") {
+        Err(EvalError::WrongArgCount {
+            expected: 1,
+            got: 0,
+            ..
+        }) => {}
         other => panic!("(rand-int) must refuse zero arguments, got {other:?}"),
     };
-    let _ = missing;
-    let extra = match run("(rand 1 2)") {
-        Err(EvalError::WrongArgCountRange { min: 0, max: 1, got: 2, .. }) => {}
+    match run("(rand 1 2)") {
+        Err(EvalError::WrongArgCountRange {
+            min: 0,
+            max: 1,
+            got: 2,
+            ..
+        }) => {}
         other => panic!("(rand 1 2) must refuse two arguments, got {other:?}"),
     };
-    let _ = extra;
 }
 
 // ── zip ───────────────────────────────────────────────────────────
@@ -551,7 +609,10 @@ fn rand_and_rand_int_stay_in_range_and_refuse_bad_bounds() {
 #[test]
 fn zip_pairs_across_collections_taking_the_shortest() {
     assert_values(&[
-        ("(= (zip [1 2 3] [:a :b :c]) [[1 :a] [2 :b] [3 :c]])", "true"),
+        (
+            "(= (zip [1 2 3] [:a :b :c]) [[1 :a] [2 :b] [3 :c]])",
+            "true",
+        ),
         // The shortest collection decides the row count.
         ("(= (zip [1 2] [:a :b :c]) [[1 :a] [2 :b]])", "true"),
         ("(= (zip '(1 2) [:a :b]) [[1 :a] [2 :b]])", "true"),
@@ -618,7 +679,10 @@ fn partition_keeps_short_tail_blocks() {
 #[test]
 fn group_by_buckets_by_f_result() {
     assert_values(&[
-        ("(= (group-by odd? [1 2 3 4]) {true [1 3] false [2 4]})", "true"),
+        (
+            "(= (group-by odd? [1 2 3 4]) {true [1 3] false [2 4]})",
+            "true",
+        ),
         // Keywords are not callable in zio, so key extraction goes
         // through a function.
         (
@@ -628,7 +692,10 @@ fn group_by_buckets_by_f_result() {
         ("(= (group-by inc []) {})", "true"),
         ("(= (group-by inc nil) {})", "true"),
         // Bucket order follows the collection's order.
-        ("(= (group-by (fn [x] (mod x 2)) [1 2 3]) {1 [1 3] 0 [2]})", "true"),
+        (
+            "(= (group-by (fn [x] (mod x 2)) [1 2 3]) {1 [1 3] 0 [2]})",
+            "true",
+        ),
     ]);
     expect_rejection("(group-by 5 [1])", "function");
     expect_rejection("(group-by odd? 5)", "type error");
@@ -652,7 +719,10 @@ fn frequencies_counts_elements() {
 #[test]
 fn interpose_places_sep_between_elements() {
     assert_values(&[
-        ("(= (interpose \", \" [\"a\" \"b\" \"c\"]) [\"a\" \", \" \"b\" \", \" \"c\"])", "true"),
+        (
+            "(= (interpose \", \" [\"a\" \"b\" \"c\"]) [\"a\" \", \" \"b\" \", \" \"c\"])",
+            "true",
+        ),
         ("(= (interpose 0 [7]) [7])", "true"),
         ("(= (interpose 0 []) [])", "true"),
         ("(= (interpose 0 nil) [])", "true"),
@@ -679,16 +749,22 @@ fn char_comparisons_order_by_scalar() {
     ]);
     expect_rejection("(char<? \"a\" #\\b)", "type error");
     expect_rejection("(char<=? #\\a :b)", "type error");
-    let one_arg = match run("(char<? #\\a)") {
-        Err(EvalError::WrongArgCount { expected: 2, got: 1, .. }) => {}
+    match run("(char<? #\\a)") {
+        Err(EvalError::WrongArgCount {
+            expected: 2,
+            got: 1,
+            ..
+        }) => {}
         other => panic!("(char<? #\\a) must refuse one argument, got {other:?}"),
     };
-    let _ = one_arg;
-    let three_args = match run("(char>? #\\a #\\b #\\c)") {
-        Err(EvalError::WrongArgCount { expected: 2, got: 3, .. }) => {}
+    match run("(char>? #\\a #\\b #\\c)") {
+        Err(EvalError::WrongArgCount {
+            expected: 2,
+            got: 3,
+            ..
+        }) => {}
         other => panic!("three char>? args must be refused, got {other:?}"),
     };
-    let _ = three_args;
 }
 
 // ── case ──────────────────────────────────────────────────────────
@@ -743,11 +819,10 @@ fn as_threads_under_a_name() {
         // The name is visible inside each step's arguments too.
         ("(as-> [1 2] v (get v 0) (+ 100 v))", "101"),
     ]);
-    let missing_name = match run("(as-> 5)") {
+    match run("(as-> 5)") {
         Err(EvalError::WrongArgCountMin { min: 2, got: 1, .. }) => {}
         other => panic!("(as-> 5) must refuse one argument, got {other:?}"),
     };
-    let _ = missing_name;
 }
 
 // ── cond-> / cond->> ──────────────────────────────────────────────
@@ -759,7 +834,10 @@ fn cond_thread_applies_only_truthy_steps() {
         ("(cond-> 5 false inc true (+ 3))", "8"),
         // The form receives the threaded value as its first argument.
         ("(= (cond-> {} true (put :a 1)) {:a 1})", "true"),
-        ("(= (cond-> [1 2 3] true (vector-conj 4)) [1 2 3 4])", "true"),
+        (
+            "(= (cond-> [1 2 3] true (vector-conj 4)) [1 2 3 4])",
+            "true",
+        ),
         // Tests are evaluated as written, not threaded; a falsy test
         // skips only its own form.
         ("(cond-> 5 (= 5) inc false (error \"never\"))", "6"),
@@ -777,14 +855,23 @@ fn cond_thread_applies_only_truthy_steps() {
 fn dotimes_runs_n_times_with_index() {
     assert_values(&[
         // Accumulated through set! on a def'd var: 0+1+2+3.
-        ("(def dt-total 0) (dotimes [i 4] (set! dt-total (+ dt-total i))) dt-total", "6"),
+        (
+            "(def dt-total 0) (dotimes [i 4] (set! dt-total (+ dt-total i))) dt-total",
+            "6",
+        ),
         // Zero iterations never run the body.
         ("(dotimes [i 0] (error \"boom\"))", "nil"),
         // Exactly n iterations: the index reaches n-1 but never n.
-        ("(dotimes [i 3] (if (= i 3) (error \"past-the-end\")))", "nil"),
+        (
+            "(dotimes [i 3] (if (= i 3) (error \"past-the-end\")))",
+            "nil",
+        ),
     ]);
     // Reaching index 2 out of 10 proves order and count.
-    expect_rejection("(dotimes [i 10] (if (= i 2) (error \"reached-two\")))", "reached-two");
+    expect_rejection(
+        "(dotimes [i 10] (if (= i 2) (error \"reached-two\")))",
+        "reached-two",
+    );
     expect_rejection("(dotimes 5)", "dotimes");
     expect_rejection("(dotimes [i] 1)", "dotimes");
 }
@@ -798,8 +885,15 @@ fn dotimes_runs_n_times_with_index() {
 #[test]
 fn sicp_slice_surface_names_resolve() {
     let names = [
-        "range-list", "make-cell", "cell-get", "cell-set!", "delay",
-        "cons-stream", "force", "stream-car", "stream-cdr",
+        "range-list",
+        "make-cell",
+        "cell-get",
+        "cell-set!",
+        "delay",
+        "cons-stream",
+        "force",
+        "stream-car",
+        "stream-cdr",
     ];
     for name in names {
         let src = format!("(fn? {name})");
@@ -851,14 +945,26 @@ fn cells_read_write_and_isolate_a_private_slot() {
         ("(cell-get (make-cell nil))", "nil"),
         ("(cell-get (make-cell [1 2]))", "[1 2]"),
         // A write is visible to the next read.
-        ("(let [c (make-cell 1)] (cell-set! c 99) (cell-get c))", "99"),
+        (
+            "(let [c (make-cell 1)] (cell-set! c 99) (cell-get c))",
+            "99",
+        ),
         // cell-set! returns the written value, the same value set! yields.
         ("(let [c (make-cell 1)] (cell-set! c 9))", "9"),
         // Read-modify-write through the same cell.
-        ("(let [c (make-cell 0)] (cell-set! c (inc (cell-get c))) (cell-get c))", "1"),
+        (
+            "(let [c (make-cell 0)] (cell-set! c (inc (cell-get c))) (cell-get c))",
+            "1",
+        ),
         // Two cells are independent, even with equal contents.
-        ("(let [a (make-cell 1) b (make-cell 1)] (cell-set! a 5) (cell-get b))", "1"),
-        ("(let [a (make-cell 1) b (make-cell 1)] (cell-set! b 5) (cell-get a))", "1"),
+        (
+            "(let [a (make-cell 1) b (make-cell 1)] (cell-set! a 5) (cell-get b))",
+            "1",
+        ),
+        (
+            "(let [a (make-cell 1) b (make-cell 1)] (cell-set! b 5) (cell-get a))",
+            "1",
+        ),
         // The cell survives the scope that made it.
         ("(cell-get ((fn [] (make-cell 7))))", "7"),
         // Any value fits the box, functions included.
@@ -910,7 +1016,11 @@ fn delay_forces_exactly_once() {
     expect_rejection("(force 5)", "not a function");
     // delay takes exactly one expression (a fixed macro parameter).
     match run("(delay)") {
-        Err(EvalError::WrongArgCount { expected: 1, got: 0, .. }) => {}
+        Err(EvalError::WrongArgCount {
+            expected: 1,
+            got: 0,
+            ..
+        }) => {}
         other => panic!("(delay) must refuse zero args, got {other:?}"),
     }
 }
@@ -922,7 +1032,10 @@ fn cons_stream_is_lazy_in_the_tail() {
         ("(stream-car (cons-stream 1 (error \"boom\")))", "1"),
         ("(stream-car (cons-stream :a nil))", ":a"),
         // Forcing the tail walks to the next cell.
-        ("(stream-car (stream-cdr (cons-stream 1 (cons-stream 2 nil))))", "2"),
+        (
+            "(stream-car (stream-cdr (cons-stream 1 (cons-stream 2 nil))))",
+            "2",
+        ),
     ]);
     // Forcing the poison tail is what detonates it.
     expect_rejection("(stream-cdr (cons-stream 1 (error \"boom\")))", "boom");
@@ -932,7 +1045,11 @@ fn cons_stream_is_lazy_in_the_tail() {
         "1",
     )]);
     match run("(cons-stream 1)") {
-        Err(EvalError::WrongArgCount { expected: 2, got: 1, .. }) => {}
+        Err(EvalError::WrongArgCount {
+            expected: 2,
+            got: 1,
+            ..
+        }) => {}
         other => panic!("(cons-stream 1) must refuse one arg, got {other:?}"),
     }
 }
@@ -990,14 +1107,20 @@ fn sicp_slice_runs_on_the_compiled_vm_path() {
         ("(force (delay (+ 1 2)))", Value::Integer(3)),
         // Laziness survives the compiler: the tail is data, not code run
         // at expansion or compile time.
-        ("(stream-car (cons-stream 1 (error \"boom\")))", Value::Integer(1)),
+        (
+            "(stream-car (cons-stream 1 (error \"boom\")))",
+            Value::Integer(1),
+        ),
         (
             "(stream-car (stream-cdr (cons-stream 1 (cons-stream 2 nil))))",
             Value::Integer(2),
         ),
         ("(car (range-list 3))", Value::Integer(0)),
         ("(count (range-list 2 6))", Value::Integer(4)),
-        ("(let [c (make-cell 1)] (cell-set! c 41) (inc (cell-get c)))", Value::Integer(42)),
+        (
+            "(let [c (make-cell 1)] (cell-set! c 41) (inc (cell-get c)))",
+            Value::Integer(42),
+        ),
         ("(eqv? (make-cell 1) (make-cell 1))", Value::Boolean(false)),
         (
             "(defn sref [s n] (if (= n 0) (stream-car s) (sref (stream-cdr s) (dec n)))) \
@@ -1042,8 +1165,14 @@ fn sicp_slice_runs_on_the_compiled_vm_path() {
 #[test]
 fn adr036_macros_expand_and_execute_on_the_compiled_vm_path() {
     let cases: Vec<(&str, Value)> = vec![
-        ("(case 2 1 :one 2 :two (else :other))", Value::Keyword("two".into())),
-        ("(case 9 1 :one (else :default))", Value::Keyword("default".into())),
+        (
+            "(case 2 1 :one 2 :two (else :other))",
+            Value::Keyword("two".into()),
+        ),
+        (
+            "(case 9 1 :one (else :default))",
+            Value::Keyword("default".into()),
+        ),
         ("(letfn [(f [x] (* 2 x))] (f 21))", Value::Integer(42)),
         ("(as-> 5 x (+ x 1) (* x 2))", Value::Integer(12)),
         ("(cond-> 5 true inc false (* 10))", Value::Integer(6)),

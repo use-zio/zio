@@ -39,9 +39,10 @@ pub fn register(ctx: &EvalContext) {
     );
     register_into.set(
         "compiler/position".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/position", move |args, _| {
-            compiler_position(args)
-        }))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/position",
+            move |args, _| compiler_position(args),
+        ))),
     );
     register_into.set(
         "compiler/form".into(),
@@ -57,21 +58,24 @@ pub fn register(ctx: &EvalContext) {
     );
     register_into.set(
         "compiler/order-keys".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/order-keys", move |args, _| {
-            compiler_order_keys(args)
-        }))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/order-keys",
+            move |args, _| compiler_order_keys(args),
+        ))),
     );
     register_into.set(
         "compiler/float-bits".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/float-bits", move |args, _| {
-            Ok(Value::Integer(compiler_float_bits(args)?))
-        }))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/float-bits",
+            move |args, _| Ok(Value::Integer(compiler_float_bits(args)?)),
+        ))),
     );
     register_into.set(
         "compiler/fail".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/fail", move |args, engine| {
-            Err(compiler_fail(args, engine)?)
-        }))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/fail",
+            move |args, engine| Err(compiler_fail(args, engine)?),
+        ))),
     );
     // The install hooks resolve the target env from the calling engine at
     // call time (`engine.env()`): capturing the root env here would make
@@ -81,10 +85,13 @@ pub fn register(ctx: &EvalContext) {
     // root env is exactly the env the capture used to name.
     register_into.set(
         "compiler/install-rules".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/install-rules", |args, engine| {
-            install_rules(args, engine.env().clone())?;
-            Ok(Value::Nil)
-        }))),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/install-rules",
+            |args, engine| {
+                install_rules(args, engine.env().clone())?;
+                Ok(Value::Nil)
+            },
+        ))),
     );
     register_into.set(
         "compiler/install-macro".into(),
@@ -164,7 +171,9 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
         ctx,
     )?;
     let Value::Vector(forms) = forms else {
-        return Err(EvalError::custom("zi-read did not return a vector of forms"));
+        return Err(EvalError::custom(
+            "zi-read did not return a vector of forms",
+        ));
     };
     if forms.is_empty() {
         return Ok(Value::Nil);
@@ -305,7 +314,9 @@ pub fn resume_source(
         ctx,
     )?;
     let Value::Vector(forms) = forms else {
-        return Err(EvalError::custom("zi-read did not return a vector of forms"));
+        return Err(EvalError::custom(
+            "zi-read did not return a vector of forms",
+        ));
     };
     run_forms(
         ctx,
@@ -346,11 +357,7 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
     let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
         EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
     })?;
-    let compiled = call_value(
-        zio_compile,
-        vec![Value::String(name.into()), forms],
-        ctx,
-    )?;
+    let compiled = call_value(zio_compile, vec![Value::String(name.into()), forms], ctx)?;
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
     };
@@ -445,4 +452,3 @@ pub fn self_build(ctx: &EvalContext) -> Result<SelfBuild, EvalError> {
         equal,
     })
 }
-

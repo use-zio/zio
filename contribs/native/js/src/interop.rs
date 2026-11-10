@@ -9,11 +9,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::{BoundaryError, Engine, Handle, JsArg, JsOutcome};
+use std::sync::Arc;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::eval::apply;
 use zio_core::value::{NativeFn, Value};
-use std::sync::Arc;
 
 /// Live engines plus every handle handed to Zio. QuickJS contexts are
 /// single-threaded (`Rc`-backed, not `Send`), so this table is an `Rc`
@@ -189,10 +189,11 @@ pub fn register(ctx: Rc<EvalContext>) {
 /// table), so their native closures are `'static` but single-threaded.
 fn native(
     name: &str,
-    body: impl Fn(&[Value], &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError>
-    + 'static,
+    body: impl Fn(&[Value], &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError> + 'static,
 ) -> Value {
-    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| body(&args, engine))))
+    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+        body(&args, engine)
+    })))
 }
 
 fn expect(args: &[Value], minimum: usize) -> Result<(), EvalError> {

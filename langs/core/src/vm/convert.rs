@@ -767,9 +767,11 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(int_arg(1)? != 0),
         "integer" => Constant::Integer(int_arg(1)?),
-        "bigint" => Constant::BigInt(str_arg(1)?.parse().map_err(|e| {
-            EvalError::custom(format!("malformed bigint constant: {e}"))
-        })?),
+        "bigint" => Constant::BigInt(
+            str_arg(1)?
+                .parse()
+                .map_err(|e| EvalError::custom(format!("malformed bigint constant: {e}")))?,
+        ),
         "float" => Constant::FloatBits(int_arg(1)? as u64),
         "string" => Constant::String(str_arg(1)?),
         "symbol" => Constant::Symbol(str_arg(1)?),
@@ -789,7 +791,9 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     })
 }
 
-pub(crate) fn value_to_constant_map(map: &im::HashMap<Value, Value>) -> Result<Constant, EvalError> {
+pub(crate) fn value_to_constant_map(
+    map: &im::HashMap<Value, Value>,
+) -> Result<Constant, EvalError> {
     let kind = match map.get(&Value::Keyword("kind".into())) {
         Some(Value::Keyword(k)) => k.clone(),
         Some(other) => {
@@ -876,9 +880,11 @@ pub(crate) fn value_to_constant_map(map: &im::HashMap<Value, Value>) -> Result<C
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(bool_val("value")?),
         "integer" => Constant::Integer(int_val("value")?),
-        "bigint" => Constant::BigInt(str_val("value")?.parse().map_err(|e| {
-            EvalError::custom(format!("malformed bigint constant: {e}"))
-        })?),
+        "bigint" => Constant::BigInt(
+            str_val("value")?
+                .parse()
+                .map_err(|e| EvalError::custom(format!("malformed bigint constant: {e}")))?,
+        ),
         "float" => Constant::FloatBits(int_val("value")? as u64),
         "string" => Constant::String(str_val("value")?),
         "symbol" => Constant::Symbol(str_val("value")?),
@@ -960,7 +966,9 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
     );
     map.insert(
         Value::Keyword("constants".into()),
-        Value::Vector(Arc::new(a.constants.iter().map(constant_to_value_marker).collect())),
+        Value::Vector(Arc::new(
+            a.constants.iter().map(constant_to_value_marker).collect(),
+        )),
     );
     if let Some(source) = &a.source {
         map.insert(
@@ -984,7 +992,9 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
     }
     map.insert(
         Value::Keyword("params".into()),
-        Value::Vector(Arc::new(r.params.iter().map(|s| Value::String(s.clone())).collect())),
+        Value::Vector(Arc::new(
+            r.params.iter().map(|s| Value::String(s.clone())).collect(),
+        )),
     );
     map.insert(
         Value::Keyword("rest".into()),
@@ -1003,7 +1013,12 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
     );
     map.insert(
         Value::Keyword("code".into()),
-        Value::Vector(Arc::new(r.code.iter().map(|i| instruction_to_value(i, slots)).collect())),
+        Value::Vector(Arc::new(
+            r.code
+                .iter()
+                .map(|i| instruction_to_value(i, slots))
+                .collect(),
+        )),
     );
     map.insert(
         Value::Keyword("debug".into()),
@@ -1082,7 +1097,10 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Integer(*n as i64),
         ),
         Instruction::Return => v(Value::Keyword("return".into())),
-        Instruction::CallCC(resume) => vv(Value::Keyword("call-cc".into()), Value::Integer(*resume as i64)),
+        Instruction::CallCC(resume) => vv(
+            Value::Keyword("call-cc".into()),
+            Value::Integer(*resume as i64),
+        ),
         Instruction::VectorN(n) => vv(Value::Keyword("vector".into()), Value::Integer(*n as i64)),
         Instruction::MapN(n) => vv(Value::Keyword("map".into()), Value::Integer(*n as i64)),
         Instruction::QuasiConj(splice) => {
@@ -1128,7 +1146,9 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::EndRestartCase => v(Value::Keyword("end-restart-case".into())),
         Instruction::UnwindProtect(fns) => vv(
             Value::Keyword("unwind-protect".into()),
-            Value::Vector(Arc::new(fns.iter().map(|i| Value::Integer(*i as i64)).collect())),
+            Value::Vector(Arc::new(
+                fns.iter().map(|i| Value::Integer(*i as i64)).collect(),
+            )),
         ),
         Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
         Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
@@ -1199,14 +1219,18 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
             map.insert(kind_kw("kind"), kind_kw("list"));
             map.insert(
                 kind_kw("value"),
-                Value::Vector(Arc::new(idxs.iter().map(|i| Value::Integer(*i as i64)).collect())),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
             );
         }
         Constant::Vector(idxs) => {
             map.insert(kind_kw("kind"), kind_kw("vector"));
             map.insert(
                 kind_kw("value"),
-                Value::Vector(Arc::new(idxs.iter().map(|i| Value::Integer(*i as i64)).collect())),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
             );
         }
         Constant::Map(entries) => {
@@ -1229,4 +1253,3 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
     }
     Value::Map(map)
 }
-

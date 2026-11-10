@@ -2,8 +2,8 @@
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 use std::sync::Arc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
@@ -21,7 +21,7 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
             None => {
                 return Err(EvalError::custom(
                     "json-serialize: bigint beyond the 64-bit JSON profile; exchange it as a string",
-                ))
+                ));
             }
         },
         Value::Float(v) => Json::Number(
@@ -123,9 +123,9 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
             }
         }
         Json::String(v) => Value::String(v),
-        Json::Array(items) => {
-            Value::Vector(Arc::new(items.into_iter().map(from_json).collect::<Result<_, _>>()?))
-        }
+        Json::Array(items) => Value::Vector(Arc::new(
+            items.into_iter().map(from_json).collect::<Result<_, _>>()?,
+        )),
         Json::Object(items) => {
             // Reverse the tagged encoding. An object with exactly one
             // `$`-prefixed key is a tagged keyword or symbol; a real
@@ -148,10 +148,7 @@ pub fn from_json(value: serde_json::Value) -> Result<Value, EvalError> {
     })
 }
 
-pub fn json_stringify_fn(
-    args: &[Value],
-    _engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+pub fn json_stringify_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }

@@ -227,9 +227,10 @@ fn client_native_named_eval_is_not_replaced_by_intrinsic_dispatch() {
     let (ctx, _) = context();
     ctx.env.set(
         "client".into(),
-        Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new("eval", |args, _| {
-            Ok(args[0].clone())
-        }))),
+        Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new(
+            "eval",
+            |args, _| Ok(args[0].clone()),
+        ))),
     );
     assert_eq!(
         zio_core::interpreter::eval_source(&ctx, "client.zio", "(first (map client [42]))")
@@ -325,7 +326,7 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
                 engine
                     .intercept_native(
                         &eval,
-                        &vec![Value::List(Arc::new(im::vector![
+                        &[Value::List(Arc::new(im::vector![
                             Value::Symbol("+".into()),
                             Value::Integer(40),
                             Value::Integer(2)
@@ -407,7 +408,11 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
     for (source, expected) in [
         (
             "[(do) ((fn [])) (count #{1 1 2})]",
-            Value::Vector(Arc::new(im::vector![Value::Nil, Value::Nil, Value::Integer(2)])),
+            Value::Vector(Arc::new(im::vector![
+                Value::Nil,
+                Value::Nil,
+                Value::Integer(2)
+            ])),
         ),
         (
             "(defmacro with-tmp (syntax-rules () ((_ x) (let [tmp 7] (+ tmp x)))))
@@ -505,8 +510,7 @@ fn vm_only_control_forms_reject_with_identical_typed_errors_on_both_faces() {
         let (ast, _) = context();
         let expected = bootstrap::eval_source(&ast, "vm-only.zio", source).unwrap_err();
         let (meta, _) = context();
-        let actual =
-            zio_core::interpreter::eval_source(&meta, "vm-only.zio", source).unwrap_err();
+        let actual = zio_core::interpreter::eval_source(&meta, "vm-only.zio", source).unwrap_err();
         let (
             zio_core::error::EvalError::InvalidForm(expected_text, expected_context),
             zio_core::error::EvalError::InvalidForm(actual_text, actual_context),
@@ -526,12 +530,28 @@ fn vm_only_control_forms_reject_with_identical_typed_errors_on_both_faces() {
             actual_context.span.expect("meta span"),
         );
         assert_eq!(
-            (actual_span.start, actual_span.end, actual_span.line, actual_span.col),
-            (expected_span.start, expected_span.end, expected_span.line, expected_span.col),
+            (
+                actual_span.start,
+                actual_span.end,
+                actual_span.line,
+                actual_span.col
+            ),
+            (
+                expected_span.start,
+                expected_span.end,
+                expected_span.line,
+                expected_span.col
+            ),
             "{name}: span diverged between faces"
         );
-        assert_eq!(meta.source_map.source_name(actual_span.source_id), "vm-only.zio");
-        assert_eq!(ast.source_map.source_name(expected_span.source_id), "vm-only.zio");
+        assert_eq!(
+            meta.source_map.source_name(actual_span.source_id),
+            "vm-only.zio"
+        );
+        assert_eq!(
+            ast.source_map.source_name(expected_span.source_id),
+            "vm-only.zio"
+        );
     }
 }
 

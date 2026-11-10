@@ -6,9 +6,9 @@ use crate::context::EvalContext;
 #[cfg(feature = "wasm")]
 use crate::env::Env;
 #[cfg(feature = "wasm")]
-use crate::gc::Gc;
-#[cfg(feature = "wasm")]
 use crate::error::EvalError;
+#[cfg(feature = "wasm")]
+use crate::gc::Gc;
 #[cfg(feature = "wasm")]
 use std::sync::Arc;
 
@@ -291,9 +291,8 @@ pub(crate) fn resolve_js_symbol(name: &str) -> Option<Value> {
     if final_value.is_instance_of::<js_sys::Function>() {
         let function: js_sys::Function = final_value.dyn_into().unwrap();
         let qualified = name.to_string();
-        Some(Value::NativeFunction(NativeFn::new(
-            "js-bound-call",
-            move |args, _| {
+        Some(Value::NativeFunction(
+            NativeFn::new("js-bound-call", move |args, _| {
                 let call_args: js_sys::Array = args
                     .iter()
                     .map(value_to_js)
@@ -304,8 +303,9 @@ pub(crate) fn resolve_js_symbol(name: &str) -> Option<Value> {
                     .apply(&parent, &call_args)
                     .map(js_to_value)
                     .map_err(|err| EvalError::custom(format!("{qualified} call error: {err:?}")))
-            },
-        ).into()))
+            })
+            .into(),
+        ))
     } else {
         Some(js_to_value(final_value))
     }
@@ -333,148 +333,168 @@ fn register_js_builtins(env: &Gc<Env>) {
     // first-class handles so -> can chain into them.
     env.set(
         "js/eval".into(),
-        Value::NativeFunction(NativeFn::new("js/eval", |args, _| {
-            if args.len() != 1 {
-                return Err(EvalError::wrong_arg_count(1, args.len()));
-            }
-            let code = match &args[0] {
-                Value::String(s) => s,
-                other => return Err(EvalError::type_error("string", other.value_type())),
-            };
-            match js_sys::eval(code) {
-                Ok(val) => Ok(js_to_value(val)),
-                Err(err) => Err(EvalError::custom(format!("js/eval error: {err:?}"))),
-            }
-        }).into()),
+        Value::NativeFunction(
+            NativeFn::new("js/eval", |args, _| {
+                if args.len() != 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
+                let code = match &args[0] {
+                    Value::String(s) => s,
+                    other => return Err(EvalError::type_error("string", other.value_type())),
+                };
+                match js_sys::eval(code) {
+                    Ok(val) => Ok(js_to_value(val)),
+                    Err(err) => Err(EvalError::custom(format!("js/eval error: {err:?}"))),
+                }
+            })
+            .into(),
+        ),
     );
 
     // (js/prop obj name) — property read; objects stay first-class.
     env.set(
         "js/prop".into(),
-        Value::NativeFunction(NativeFn::new("js/prop", |args, _| {
-            if args.len() != 2 {
-                return Err(EvalError::wrong_arg_count(2, args.len()));
-            }
-            let target = js_handle(&args[0])?;
-            let name = match &args[1] {
-                Value::String(s) => JsValue::from_str(s),
-                other => {
-                    return Err(EvalError::type_error(
-                        "property name string",
-                        other.value_type(),
-                    ));
+        Value::NativeFunction(
+            NativeFn::new("js/prop", |args, _| {
+                if args.len() != 2 {
+                    return Err(EvalError::wrong_arg_count(2, args.len()));
                 }
-            };
-            js_sys::Reflect::get(&target, &name)
-                .map(js_to_value)
-                .map_err(|err| EvalError::custom(format!("js/prop error: {err:?}")))
-        }).into()),
+                let target = js_handle(&args[0])?;
+                let name = match &args[1] {
+                    Value::String(s) => JsValue::from_str(s),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "property name string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                js_sys::Reflect::get(&target, &name)
+                    .map(js_to_value)
+                    .map_err(|err| EvalError::custom(format!("js/prop error: {err:?}")))
+            })
+            .into(),
+        ),
     );
 
     // (js/set obj name value) — property write; returns true on success.
     env.set(
         "js/set".into(),
-        Value::NativeFunction(NativeFn::new("js/set", |args, _| {
-            if args.len() != 3 {
-                return Err(EvalError::wrong_arg_count(3, args.len()));
-            }
-            let target = js_handle(&args[0])?;
-            let name = match &args[1] {
-                Value::String(s) => JsValue::from_str(s),
-                other => {
-                    return Err(EvalError::type_error(
-                        "property name string",
-                        other.value_type(),
-                    ));
+        Value::NativeFunction(
+            NativeFn::new("js/set", |args, _| {
+                if args.len() != 3 {
+                    return Err(EvalError::wrong_arg_count(3, args.len()));
                 }
-            };
-            let payload = value_to_js(&args[2])?;
-            js_sys::Reflect::set(&target, &name, &payload)
-                .map(Value::Boolean)
-                .map_err(|err| EvalError::custom(format!("js/set error: {err:?}")))
-        }).into()),
+                let target = js_handle(&args[0])?;
+                let name = match &args[1] {
+                    Value::String(s) => JsValue::from_str(s),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "property name string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                let payload = value_to_js(&args[2])?;
+                js_sys::Reflect::set(&target, &name, &payload)
+                    .map(Value::Boolean)
+                    .map_err(|err| EvalError::custom(format!("js/set error: {err:?}")))
+            })
+            .into(),
+        ),
     );
 
     // (js/call obj method & args) — invoke a method on a JS object with
     // Zio-typed arguments; the result maps back through js_to_value.
     env.set(
         "js/call".into(),
-        Value::NativeFunction(NativeFn::new("js/call", |args, _| {
-            if args.len() < 2 {
-                return Err(EvalError::wrong_arg_count(2, args.len()));
-            }
-            let target = js_handle(&args[0])?;
-            let method = match &args[1] {
-                Value::String(s) => JsValue::from_str(s),
-                other => {
-                    return Err(EvalError::type_error(
-                        "method name string",
-                        other.value_type(),
-                    ));
+        Value::NativeFunction(
+            NativeFn::new("js/call", |args, _| {
+                if args.len() < 2 {
+                    return Err(EvalError::wrong_arg_count(2, args.len()));
                 }
-            };
-            let function: js_sys::Function = js_sys::Reflect::get(&target, &method)
-                .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))?
-                .dyn_into()
-                .map_err(|_| {
-                    EvalError::custom(format!(
-                        "js/call: {} is not a function",
-                        method.as_string().unwrap_or_default()
-                    ))
-                })?;
-            let call_args: js_sys::Array = args
-                .iter()
-                .skip(2)
-                .map(value_to_js)
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .collect();
-            function
-                .apply(&target, &call_args)
-                .map(js_to_value)
-                .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))
-        }).into()),
+                let target = js_handle(&args[0])?;
+                let method = match &args[1] {
+                    Value::String(s) => JsValue::from_str(s),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "method name string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                let function: js_sys::Function = js_sys::Reflect::get(&target, &method)
+                    .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))?
+                    .dyn_into()
+                    .map_err(|_| {
+                        EvalError::custom(format!(
+                            "js/call: {} is not a function",
+                            method.as_string().unwrap_or_default()
+                        ))
+                    })?;
+                let call_args: js_sys::Array = args
+                    .iter()
+                    .skip(2)
+                    .map(value_to_js)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .collect();
+                function
+                    .apply(&target, &call_args)
+                    .map(js_to_value)
+                    .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))
+            })
+            .into(),
+        ),
     );
 
     // (js/console-log msg)
     env.set(
         "js/console-log".into(),
-        Value::NativeFunction(NativeFn::new("js/console-log", |args, _| {
-            let msg = args
-                .iter()
-                .map(|v| format!("{v}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&msg));
-            Ok(Value::Nil)
-        }).into()),
+        Value::NativeFunction(
+            NativeFn::new("js/console-log", |args, _| {
+                let msg = args
+                    .iter()
+                    .map(|v| format!("{v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&msg));
+                Ok(Value::Nil)
+            })
+            .into(),
+        ),
     );
 
     // (js/dom-set-text selector text)
     env.set(
         "js/dom-set-text".into(),
-        Value::NativeFunction(NativeFn::new("js/dom-set-text", |args, _| {
-            if args.len() != 2 {
-                return Err(EvalError::wrong_arg_count(2, args.len()));
-            }
-            let sel = match &args[0] {
-                Value::String(s) => s,
-                other => return Err(EvalError::type_error("selector string", other.value_type())),
-            };
-            let text = match &args[1] {
-                Value::String(s) => s.clone(),
-                _ => format!("{}", args[1]),
-            };
-            if let Some(window) = web_sys::window() {
-                if let Some(doc) = window.document() {
-                    if let Ok(Some(el)) = doc.query_selector(sel) {
-                        el.set_text_content(Some(&text));
-                        return Ok(Value::Boolean(true));
+        Value::NativeFunction(
+            NativeFn::new("js/dom-set-text", |args, _| {
+                if args.len() != 2 {
+                    return Err(EvalError::wrong_arg_count(2, args.len()));
+                }
+                let sel = match &args[0] {
+                    Value::String(s) => s,
+                    other => {
+                        return Err(EvalError::type_error("selector string", other.value_type()));
+                    }
+                };
+                let text = match &args[1] {
+                    Value::String(s) => s.clone(),
+                    _ => format!("{}", args[1]),
+                };
+                if let Some(window) = web_sys::window() {
+                    if let Some(doc) = window.document() {
+                        if let Ok(Some(el)) = doc.query_selector(sel) {
+                            el.set_text_content(Some(&text));
+                            return Ok(Value::Boolean(true));
+                        }
                     }
                 }
-            }
-            Ok(Value::Boolean(false))
-        }).into()),
+                Ok(Value::Boolean(false))
+            })
+            .into(),
+        ),
     );
 }
 

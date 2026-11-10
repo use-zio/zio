@@ -1,13 +1,10 @@
 //! `crate::vm` behavioral tests (moved verbatim from the former
 //! monolithic `bytecode.rs`).
 
-
-
 use crate::context::EvalContext;
 use crate::value::Value;
 
 use super::*;
-
 
 #[cfg(test)]
 mod tests {
@@ -171,4 +168,3 @@ mod tests {
         );
     }
 }
-

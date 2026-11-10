@@ -2,12 +2,11 @@
 
 use std::sync::Arc;
 
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
 use crate::gc::Gc;
+use crate::value::{NativeFn, Value};
 
 fn unary_pred<P>(args: &[Value], pred: P) -> Result<Value, EvalError>
 where
@@ -489,8 +488,14 @@ mod tests {
     #[test]
     fn eq_compares_immediates_by_value() {
         assert!(is_eq(&Value::Nil, &Value::Nil));
-        assert!(is_eq(&Value::Symbol("a".into()), &Value::Symbol("a".into())));
-        assert!(is_eq(&Value::Keyword("k".into()), &Value::Keyword("k".into())));
+        assert!(is_eq(
+            &Value::Symbol("a".into()),
+            &Value::Symbol("a".into())
+        ));
+        assert!(is_eq(
+            &Value::Keyword("k".into()),
+            &Value::Keyword("k".into())
+        ));
         assert!(is_eq(&Value::Integer(7), &Value::Integer(7)));
         assert!(is_eq(&Value::Char('x'), &Value::Char('x')));
         assert!(!is_eq(&Value::Integer(1), &Value::Float(1.0)));
@@ -513,7 +518,10 @@ mod tests {
     #[test]
     fn eq_rejects_strings_and_collections() {
         // No exposed identity: equal contents are still not eq?.
-        assert!(!is_eq(&Value::String("a".into()), &Value::String("a".into())));
+        assert!(!is_eq(
+            &Value::String("a".into()),
+            &Value::String("a".into())
+        ));
         assert!(!is_eq(
             &Value::List(Arc::new(im::vector![Value::Integer(1)])),
             &Value::List(Arc::new(im::vector![Value::Integer(1)]))
@@ -522,8 +530,14 @@ mod tests {
 
     #[test]
     fn eqv_extends_eq_with_strings() {
-        assert!(is_eqv(&Value::String("a".into()), &Value::String("a".into())));
-        assert!(!is_eqv(&Value::String("a".into()), &Value::String("b".into())));
+        assert!(is_eqv(
+            &Value::String("a".into()),
+            &Value::String("a".into())
+        ));
+        assert!(!is_eqv(
+            &Value::String("a".into()),
+            &Value::String("b".into())
+        ));
         // Collections still need equal?.
         assert!(!is_eqv(
             &Value::Vector(Arc::new(im::vector![Value::Integer(1)])),
@@ -537,10 +551,19 @@ mod tests {
     #[test]
     fn equal_is_deep_and_total() {
         assert!(is_equal(
-            &Value::List(Arc::new(im::vector![Value::Integer(1), Value::String("s".into())])),
-            &Value::List(Arc::new(im::vector![Value::Integer(1), Value::String("s".into())]))
+            &Value::List(Arc::new(im::vector![
+                Value::Integer(1),
+                Value::String("s".into())
+            ])),
+            &Value::List(Arc::new(im::vector![
+                Value::Integer(1),
+                Value::String("s".into())
+            ]))
         ));
-        assert!(is_equal(&Value::String("a".into()), &Value::String("a".into())));
+        assert!(is_equal(
+            &Value::String("a".into()),
+            &Value::String("a".into())
+        ));
         assert!(!is_equal(&Value::Integer(1), &Value::Float(1.0)));
         assert!(!is_equal(
             &Value::List(Arc::new(im::vector![Value::Integer(1)])),

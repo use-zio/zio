@@ -11,8 +11,6 @@
 //!   per-form compile and execute in one call (bootstrap excluded).
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::builtins;
@@ -82,11 +80,21 @@ fn bench_arithmetic(c: &mut Criterion) {
     });
 
     c.bench_function("stage0_ast/loop_1k", |b| {
-        b.iter(|| black_box(eval_str(&ctx, "(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total i)) total))")))
+        b.iter(|| {
+            black_box(eval_str(
+                &ctx,
+                "(loop [i 0 total 0] (if (< i 1000) (recur (inc i) (+ total i)) total))",
+            ))
+        })
     });
 
     c.bench_function("stage0_ast/loop_10k", |b| {
-        b.iter(|| black_box(eval_str(&ctx, "(loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))")))
+        b.iter(|| {
+            black_box(eval_str(
+                &ctx,
+                "(loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))",
+            ))
+        })
     });
 }
 
@@ -226,7 +234,8 @@ fn bench_error_handling(c: &mut Criterion) {
 // (the AR-01 P2 defect this source replaced).
 const VM_SOURCE_SUM: &str = "(def total (loop [i 0 total 0] (if (< i 10000) (recur (inc i) (+ total i)) total))) (println total)";
 const VM_SOURCE_CALLS: &str = "(defn add [a b] (+ a b)) (defn drive [n] (if (zero? n) 0 (add (drive (- n 1)) 1))) (drive 500)";
-const VM_SOURCE_MACRO: &str = "(defmacro unless [test body] (list 'if test nil body)) (unless false 42)";
+const VM_SOURCE_MACRO: &str =
+    "(defmacro unless [test body] (list 'if test nil body)) (unless false 42)";
 
 fn bench_vm_compile(c: &mut Criterion) {
     let ctx = make_language_ctx();

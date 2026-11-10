@@ -171,8 +171,16 @@ fn loop_body_is_a_single_expression_on_the_compiled_path() {
         &[],
     );
     // Single-expression bodies, the documented form, keep compiling.
-    contract("(loop [i 0] (if (< i 3) (recur (+ i 1)) i))", Value::Integer(3), "");
-    contract("(loop [i 0] (do (println \"side\") (+ i 1)))", Value::Integer(1), "side\n");
+    contract(
+        "(loop [i 0] (if (< i 3) (recur (+ i 1)) i))",
+        Value::Integer(3),
+        "",
+    );
+    contract(
+        "(loop [i 0] (do (println \"side\") (+ i 1)))",
+        Value::Integer(1),
+        "side\n",
+    );
 }
 
 #[test]

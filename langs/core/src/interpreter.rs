@@ -12,13 +12,13 @@ use im::{HashMap, Vector, vector};
 use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
 use crate::error::{EvalError, ReaderError, SpanContext};
+use crate::gc::Gc;
 use crate::module::Module;
 use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, SourceMap, Span};
 use crate::special::TailResult;
 use crate::syntax::SyntaxNode;
 use crate::value::{Condition, Function, Macro, NativeFn, Value};
-use crate::gc::Gc;
 
 const SOURCES: [(&str, &str); 3] = [
     (
@@ -319,13 +319,15 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
     ] {
         let weak = Rc::downgrade(&state);
         let full_name = format!("interpreter/{name}");
-        let function =
-            Value::NativeFunction(Arc::new(NativeFn::new(full_name.clone(), move |args, engine| {
+        let function = Value::NativeFunction(Arc::new(NativeFn::new(
+            full_name.clone(),
+            move |args, engine| {
                 let state = weak
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
                 mechanism(&state, name, args.to_vec(), engine)
-            })));
+            },
+        )));
         // Mechanism natives register in the shared base env (WP-02): the
         // compiled frontend resolves them through its lexical chain, and
         // user code still reaches them through the root env's parent.
@@ -486,7 +488,9 @@ fn mechanism(
             Ok(map([
                 (
                     "params",
-                    Value::Vector(Arc::new(function.params.iter().cloned().map(Value::String).collect())),
+                    Value::Vector(Arc::new(
+                        function.params.iter().cloned().map(Value::String).collect(),
+                    )),
                 ),
                 ("env", state.retain_env(&function.env)),
                 ("body", Value::Vector(Arc::new(vector![body.to_value()]))),
@@ -584,7 +588,7 @@ fn mechanism(
                 vector_value(&args[1])?.iter().cloned().collect(),
                 engine,
             )
-                .and_then(|result| finish(result, engine));
+            .and_then(|result| finish(result, engine));
             Ok(state.envelope(result, fallback, engine))
         }
         "raise" => {
@@ -633,11 +637,7 @@ fn mechanism(
     }
 }
 
-fn environment(
-    state: &State,
-    args: &[Value],
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     minimum(args, 2)?;
     let op = keyword_text(&args[0])?;
     if op == "root" {
@@ -695,11 +695,7 @@ fn environment(
     }
 }
 
-fn condition(
-    state: &State,
-    args: &[Value],
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     minimum(args, 2)?;
     match keyword_text(&args[0])? {
         "make" => {
@@ -819,7 +815,9 @@ fn callable_info(
                 ("name", Value::String(mac.name.clone())),
                 (
                     "params",
-                    Value::Vector(Arc::new(mac.params.iter().cloned().map(Value::String).collect())),
+                    Value::Vector(Arc::new(
+                        mac.params.iter().cloned().map(Value::String).collect(),
+                    )),
                 ),
                 (
                     "rest",
@@ -868,7 +866,9 @@ fn callable_info(
         ("name", Value::String(name.into())),
         (
             "params",
-            Value::Vector(Arc::new(params.iter().cloned().map(Value::String).collect())),
+            Value::Vector(Arc::new(
+                params.iter().cloned().map(Value::String).collect(),
+            )),
         ),
         ("rest", rest.clone().map_or(Value::Nil, Value::String)),
         ("body", Value::Vector(Arc::new(vector![syntax.to_value()]))),
@@ -892,7 +892,10 @@ fn target_call(
             let descriptor = callable_info(state, &callable, engine.underlying)?;
             return state.implementation_call(
                 "zi-apply",
-                vec![descriptor, Value::Vector(Arc::new(args.into_iter().collect()))],
+                vec![
+                    descriptor,
+                    Value::Vector(Arc::new(args.into_iter().collect())),
+                ],
                 engine.underlying,
             );
         }
@@ -1121,11 +1124,7 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
     Ok(error)
 }
 
-fn module(
-    state: &State,
-    args: &[Value],
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     minimum(args, 2)?;
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
@@ -1202,7 +1201,9 @@ fn module(
                 ("exports", Value::Map(exports)),
                 (
                     "names",
-                    Value::Vector(Arc::new(module.exports.iter().cloned().map(Value::String).collect())),
+                    Value::Vector(Arc::new(
+                        module.exports.iter().cloned().map(Value::String).collect(),
+                    )),
                 ),
                 ("env", state.retain_env(&module.env)),
             ]))
@@ -1392,8 +1393,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                         "defpackage :{name} uses :{use_name}, but no package with that name is registered"
                     ))
                 })?;
-                crate::zos::package::Package::add_use(&pkg, &target)
-                    .map_err(EvalError::custom)?;
+                crate::zos::package::Package::add_use(&pkg, &target).map_err(EvalError::custom)?;
             }
             for sym in &exports {
                 pkg.intern(sym);
@@ -1413,7 +1413,6 @@ struct RootEngine<'a> {
     root: &'a Gc<Env>,
 }
 impl EvalRuntime for RootEngine<'_> {
-
     fn eval_expr(
         &self,
         expression: &Sexp,
@@ -1448,7 +1447,6 @@ struct MetaEngine<'a> {
     root: Gc<Env>,
 }
 impl EvalRuntime for MetaEngine<'_> {
-
     fn eval_expr(
         &self,
         expression: &Sexp,
@@ -1560,11 +1558,7 @@ impl EvalEngine for RootEngine<'_> {
     ) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_native(function, args)
     }
-    fn intercept_macro(
-        &self,
-        mac: &Gc<Macro>,
-        args: &[Value],
-    ) -> Option<Result<Value, EvalError>> {
+    fn intercept_macro(&self, mac: &Gc<Macro>, args: &[Value]) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_macro(mac, args)
     }
 }
@@ -1591,17 +1585,16 @@ impl EvalEngine for MetaEngine<'_> {
             .and_then(|descriptor| {
                 self.state.implementation_call(
                     "zi-apply",
-                    vec![descriptor, Value::Vector(Arc::new(args.iter().cloned().collect()))],
+                    vec![
+                        descriptor,
+                        Value::Vector(Arc::new(args.iter().cloned().collect())),
+                    ],
                     self.underlying,
                 )
             }),
         )
     }
-    fn intercept_macro(
-        &self,
-        mac: &Gc<Macro>,
-        args: &[Value],
-    ) -> Option<Result<Value, EvalError>> {
+    fn intercept_macro(&self, mac: &Gc<Macro>, args: &[Value]) -> Option<Result<Value, EvalError>> {
         Some((|| {
             let descriptor =
                 callable_info(self.state, &Value::Macro(mac.clone()), self.underlying)?;

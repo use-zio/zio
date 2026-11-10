@@ -165,7 +165,9 @@ impl GenericFunction {
         // Check cache first (separate lookup from insert to avoid borrow conflict)
         if !self.dispatch_cache.borrow().contains_key(&key) {
             let methods = self.find_applicable_methods(arg_classes);
-            self.dispatch_cache.borrow_mut().insert(key.clone(), methods);
+            self.dispatch_cache
+                .borrow_mut()
+                .insert(key.clone(), methods);
         }
 
         let methods = self.dispatch_cache.borrow().get(&key).unwrap().clone();
@@ -236,8 +238,7 @@ mod tests {
             cpl: vec!["String".into(), "TObject".into()],
         });
 
-        let gf =
-            GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
+        let gf = GenericFunction::new("render-3d".into(), vec!["x".into(), "y".into(), "z".into()]);
 
         let m1 = Gc::new(Method {
             specializers: vec![

@@ -4,16 +4,14 @@
 //! object callable, and what does calling it mean?" is delegated here, so
 //! GF dispatch and method-combination semantics stay inside the ZOS layer.
 
-
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::special::TailResult;
 use crate::value::{NativeFn, Value};
 use crate::zos::gf::{DispatchResult, GFObject, Method};
 use crate::zos::object::{Class, ClassRef, ZosObject};
-use crate::gc::Gc;
 use std::sync::Arc;
 
 /// Apply a ZOS heap object to already-evaluated arguments.

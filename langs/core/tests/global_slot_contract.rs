@@ -28,11 +28,7 @@ fn context() -> (zio_core::context::EvalContext, Arc<BufferIoHost>) {
 /// Compile once, so the slot caches are built; every execution re-decodes
 /// the artifact (per-form loader discipline), which is exactly where warm
 /// caches must re-verify against the live environment.
-fn compile_unit(
-    ctx: &zio_core::context::EvalContext,
-    name: &str,
-    source: &str,
-) -> Value {
+fn compile_unit(ctx: &zio_core::context::EvalContext, name: &str, source: &str) -> Value {
     bytecode::compile_source(ctx, name, source).expect("compile unit")
 }
 
@@ -53,9 +49,15 @@ fn user_def_overrides_a_cached_native_between_executions() {
     // shadows `get`; the next execution must adopt the user binding.
     assert_eq!(execute(&ctx, &unit).unwrap(), Value::Integer(1));
     run_unit(&ctx, "shadow", "(def get (fn [m k] :user-get))").unwrap();
-    assert_eq!(execute(&ctx, &unit).unwrap(), Value::Keyword("user-get".into()));
+    assert_eq!(
+        execute(&ctx, &unit).unwrap(),
+        Value::Keyword("user-get".into())
+    );
     // Repeated executions stay on the (re-cached) user binding.
-    assert_eq!(execute(&ctx, &unit).unwrap(), Value::Keyword("user-get".into()));
+    assert_eq!(
+        execute(&ctx, &unit).unwrap(),
+        Value::Keyword("user-get".into())
+    );
 }
 
 /// Warm-cache invalidation inside one execution. Every `(f)` re-uses the
@@ -139,15 +141,17 @@ fn require_refer_install_invalidates_cached_reads() {
     )]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
-    let ctx =
-        bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
+    let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
     io.clear_output();
 
     let unit = compile_unit(&ctx, "reads-pick", "(defn f [] (pick {:a 1})) (f)");
     // `pick` is not bound yet: the by-name path errors, and the cache must
     // keep taking that path (errors are never cached).
     let before = execute(&ctx, &unit).unwrap_err();
-    assert!(matches!(before, EvalError::SymbolNotFound(..)), "{before:?}");
+    assert!(
+        matches!(before, EvalError::SymbolNotFound(..)),
+        "{before:?}"
+    );
 
     // The refer installs `pick` into the user root; the same artifact now
     // resolves the module export.
@@ -207,7 +211,10 @@ fn unresolved_names_keep_taking_the_by_name_path() {
     assert!(execute(&ctx, &unit).is_err());
     assert!(execute(&ctx, &unit).is_err());
     run_unit(&ctx, "bind-late", "(def late-binding :now-bound)").unwrap();
-    assert_eq!(execute(&ctx, &unit).unwrap(), Value::Keyword("now-bound".into()));
+    assert_eq!(
+        execute(&ctx, &unit).unwrap(),
+        Value::Keyword("now-bound".into())
+    );
 }
 
 /// The wire round-trip rebuilds the slot table from names: a

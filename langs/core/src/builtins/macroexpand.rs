@@ -1,14 +1,12 @@
 //! Macroexpand and eval builtins — bridge runtime Values back to Sexp code.
 
-
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::macros;
 use crate::sexp::Sexp;
 use crate::value::{NativeFn, Value};
-use crate::gc::Gc;
 use std::sync::Arc;
 
 /// (eval form) — evaluate code-as-data at runtime.

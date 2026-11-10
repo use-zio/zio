@@ -53,7 +53,11 @@ fn execute(
     call(
         ctx,
         "host/db-execute",
-        vec![db.clone(), Value::String(sql.into()), Value::Vector(Arc::new(params))],
+        vec![
+            db.clone(),
+            Value::String(sql.into()),
+            Value::Vector(Arc::new(params)),
+        ],
     )
 }
 fn query(ctx: &EvalContext, db: &Value, sql: &str) -> Value {
@@ -63,7 +67,7 @@ fn query(ctx: &EvalContext, db: &Value, sql: &str) -> Value {
         vec![
             db.clone(),
             Value::String(sql.into()),
-            Value::Vector(Arc::new(Vector::new()))
+            Value::Vector(Arc::new(Vector::new())),
         ],
     )
     .unwrap()
@@ -217,12 +221,7 @@ fn exact_binary_atomic_io_and_symlink_authority() {
         vec![dir.path("nested/data.bin"), payload],
     )
     .unwrap();
-    let bytes = call(
-        &ctx,
-        "host/read-bytes",
-        vec![dir.path("nested/data.bin")],
-    )
-    .unwrap();
+    let bytes = call(&ctx, "host/read-bytes", vec![dir.path("nested/data.bin")]).unwrap();
     assert_eq!(
         values::with_bytes(&bytes, |b| b.to_vec()).unwrap(),
         [0, 255, 10, 0, 128]
@@ -329,7 +328,10 @@ fn scalar_and_ordered_json_encodings_preserve_exact_historical_bytes() {
         Value::Float(1.5)
     );
     let pairs = Value::Vector(Arc::new(vector![
-        Value::Vector(Arc::new(vector![Value::String("z".into()), Value::Integer(1)])),
+        Value::Vector(Arc::new(vector![
+            Value::String("z".into()),
+            Value::Integer(1)
+        ])),
         Value::Vector(Arc::new(vector![Value::String("a".into()), Value::Nil]))
     ]));
     let encoded = call(&ctx, "host/json-ordered", vec![pairs]).unwrap();

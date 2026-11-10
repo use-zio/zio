@@ -57,7 +57,9 @@ fn shape_with(kind: &str, params: &Vector<String>, rest: &Option<String>) -> Has
     map.insert(keyword("origin"), keyword("source"));
     map.insert(
         keyword("params"),
-        Value::Vector(Arc::new(params.iter().map(|p| Value::String(p.clone())).collect())),
+        Value::Vector(Arc::new(
+            params.iter().map(|p| Value::String(p.clone())).collect(),
+        )),
     );
     map.insert(
         keyword("rest"),
