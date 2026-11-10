@@ -3,6 +3,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
+use crate::special::patterns::{compose_body, dispatcher_function, expand_fn_params, is_clause_list};
 use crate::special::{TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
 
@@ -37,36 +38,33 @@ pub fn do_defn(
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    if args.len() < 3 {
-        return Err(EvalError::wrong_arg_count_min(3, args.len()));
-    }
-    let name = match &args[0] {
-        Sexp::Symbol(s, _) => s.clone(),
-        other => {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
             return Err(EvalError::invalid_form(format!(
                 "defn requires a symbol, got {}",
                 other.kind()
             )));
         }
+        None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
     };
-    let (params, rest_param) = parse_params(&args[1])?;
-    let body = if args.len() == 3 {
-        args[2].clone()
-    } else {
-        // A body with several forms is a *sequence*, and it has to say
-        // so. A bare list reads as a call whose head is the first
-        // expression, so `(defn f [] (println "a") (println "b"))`
-        // evaluated `(println "a")` as an application. `do` takes the
-        // forms as its own arguments, not wrapped in a list.
-        let mut do_form = im::Vector::new();
-        do_form.push_back(Sexp::Symbol("do".into(), None));
-        do_form.extend(args[2..].iter().cloned());
-        Sexp::List(do_form, None)
-    };
+    // Multi-arity clauses: `(defn name ([x] …) ([x y] …))`. The params
+    // slot is a list of clauses; the single-arity shape `(defn name [x]
+    // …)` is untouched.
+    if args.len() >= 2 && is_clause_list(&args[1]) {
+        let fn_val = dispatcher_function(&args[1..], env)?;
+        env.set(name, fn_val.clone());
+        return Ok(TailResult::Value(fn_val));
+    }
+    if args.len() < 3 {
+        return Err(EvalError::wrong_arg_count_min(3, args.len()));
+    }
+    let parsed = expand_fn_params(&args[1])?;
+    let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
 
     let fn_val = Value::Function(Gc::new(Function {
-        params,
-        rest_param,
+        params: parsed.params,
+        rest_param: parsed.rest_param,
         body,
         env: env.clone(),
         compiled: None,
@@ -81,23 +79,22 @@ pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("fn requires at least params"));
     }
-    let (params, rest_param) = parse_params(&args[0])?;
-    let body = if args.len() == 1 {
+    // Multi-arity clauses: `(fn ([x] …) ([x y] …))`. Every argument is a
+    // clause; `(fn ([x] A))` is a one-clause multi-arity function.
+    if is_clause_list(&args[0]) {
+        return dispatcher_function(args, env).map(TailResult::Value);
+    }
+    let parsed = expand_fn_params(&args[0])?;
+    let body_forms: Vec<Sexp> = if args.len() == 1 {
         // (fn []) with no body is allowed, body is nil
-        Sexp::Nil
-    } else if args.len() == 2 {
-        args[1].clone()
+        Vec::new()
     } else {
-        // Same as `defn`: a multi-expression body is a `do` sequence,
-        // with the forms as `do`'s own arguments.
-        let mut do_form = im::Vector::new();
-        do_form.push_back(Sexp::Symbol("do".into(), None));
-        do_form.extend(args[1..].iter().cloned());
-        Sexp::List(do_form, None)
+        args[1..].to_vec()
     };
+    let body = compose_body(&parsed.wrap, body_forms)?;
     Ok(TailResult::Value(Value::Function(Gc::new(Function {
-        params,
-        rest_param,
+        params: parsed.params,
+        rest_param: parsed.rest_param,
         body,
         env: env.clone(),
         compiled: None,

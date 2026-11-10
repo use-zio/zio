@@ -13,6 +13,7 @@ mod control;
 mod data;
 mod letloop;
 pub(crate) mod module_forms;
+pub(crate) mod patterns;
 pub(crate) mod zos_forms;
 /// Result of evaluating an expression, possibly a recur or tail call.
 /// Argument buffers are contiguous `Vec<Value>` (ADR-038): native calls
