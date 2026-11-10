@@ -1,0 +1,353 @@
+#+TITLE: 语法参考
+#+DESCRIPTION: Zio 全部语法形状：字面量与 reader、特殊形式逐一示例、相等语义与已知形状决策。每个示例都可以在共享会话里直接运行。
+#+ORDER: 3
+
+* Reader：字面量与记号
+
+** 数字
+
+#+BEGIN_SRC zio
+[42 -7 3.14 1.5e2]
+#+END_SRC
+
+进制与分隔符。
+
+#+BEGIN_SRC zio
+[0xff 0b101 1_000]
+#+END_SRC
+
+注意形状决策：=017= 读作*十进制 17*（没有八进制）；没有分数 =1/2=（=a/b= 是包限定名语法）；超 i64 的整数是精确 bigint。
+
+#+BEGIN_SRC zio
+[017 99999999999999999999999]
+#+END_SRC
+
+** 字符串与字符
+
+字符串转义当前支持 5 种：=\n \t \r \\ \"=。
+
+#+BEGIN_SRC zio
+"a\nb\tc\\d\"e"
+#+END_SRC
+
+字符字面量 =#\a=、=#\newline=、=#\space=。
+
+#+BEGIN_SRC zio
+[#\a #\newline (char->integer #\a)]
+#+END_SRC
+
+** 关键字与符号
+
+#+BEGIN_SRC zio
+[:foo :a/b (keyword "k")]
+#+END_SRC
+
+** 集合字面量
+
+#+BEGIN_SRC zio
+['(1 2 3) [4 5] {:a 1} #{6 7}]
+#+END_SRC
+
+形状决策：set 读入 =#{...}=，打印为 map 形状（set 即值为 true 的 map）。
+
+** 注释
+
+行注释 =；= 之后；块注释 =#| ... |#=。
+
+#+BEGIN_SRC zio
+#| 块注释
+   可跨行 |#
+(+ 1 2) ; 行注释
+#+END_SRC
+
+** 引用与准引用
+
+='x= 读作 =(quote x)=；=#'= 是函数引用糖；反引号 + =~= + =~@= 是准引用三件套（*不是* Clojure 的逗号记号）。
+
+#+BEGIN_SRC zio
+['x #'map `(a ~(+ 1 2))]
+#+END_SRC
+
+** 结构化注释即文档（ADR-025）
+
+紧邻定义的连续 =;;= 行成为符号文档；缩进 ≥2 空格的行成为示例块，help/describe-symbol/函数地图全部从它读取。
+
+#+BEGIN_SRC zio
+;; doc: (double x) — 返回 x 的两倍。
+;; doc:
+;; doc:   (double 21)
+;; doc:   ; 预期 42
+(defn double [x] (* x x))
+(describe-symbol (quote double))
+#+END_SRC
+
+* 绑定：def / defn / fn / let / set!
+
+#+BEGIN_SRC zio
+(def the-answer 42)
+(defn square [x] (* x x))
+(square the-answer)
+#+END_SRC
+
+=fn= 是匿名函数；=let= 向量绑定，顺序求值用 =let*=。
+
+#+BEGIN_SRC zio
+(let [x 2 y (* x 3)] (+ x y))
+(let* [a 1 b (inc a) c (inc b)] [a b c])
+#+END_SRC
+
+可变参数 =& rest=。
+
+#+BEGIN_SRC zio
+(defn greet [name & titles]
+  (str "hi " name " " (if (nil? titles) "" titles)))
+(greet "Ada" :dr)
+#+END_SRC
+
+=set!= 重绑定已存在的名字。
+
+#+BEGIN_SRC zio
+(def counter 0)
+(set! counter (+ counter 1))
+counter
+#+END_SRC
+
+* 控制：if / do / cond / case / and / or / loop / recur
+
+=cond= 的每个子句是一个列表 =(测试 结果)=；=else= 子句兜底。
+
+#+BEGIN_SRC zio
+(defn sign [n]
+  (cond
+    ((< n 0) :neg)
+    ((> n 0) :pos)
+    (else :zero)))
+[(sign -1) (sign 0) (sign 9)]
+#+END_SRC
+
+=case= 的测试值*不求值*，尾子句 =(else ...)= 是默认。
+
+#+BEGIN_SRC zio
+(defn size-name [n]
+  (case n 1 :small 2 :medium (else :large)))
+[(size-name 1) (size-name 3)]
+#+END_SRC
+
+=and= / =or= 短路。
+
+#+BEGIN_SRC zio
+[(and 1 2 3) (and 1 nil 3) (or nil false 7) (or)]
+#+END_SRC
+
+=do= 顺序求值取最后一个；=if= 无 else 分支时返回 nil。
+
+#+BEGIN_SRC zio
+[(do 1 2 3) (if false :then)]
+#+END_SRC
+
+=loop/recur= 不消耗栈；函数尾调用同理。
+
+#+BEGIN_SRC zio
+(loop [i 0 acc 1]
+  (if (= i 10)
+    acc
+    (recur (+ i 1) (* acc 2))))
+#+END_SRC
+
+* 宏：defmacro / macroexpand
+
+#+BEGIN_SRC zio
+(defmacro unless [test body]
+  (list 'if test nil body))
+(unless false :ran)
+#+END_SRC
+
+准引用让宏可读。
+
+#+BEGIN_SRC zio
+(defmacro my-when [test & body]
+  `(if ~test (do ~@body) nil))
+(my-when true 1 2 3)
+#+END_SRC
+
+=syntax-rules= 卫生宏：模式重命名，不捕获调用方名字。
+
+#+BEGIN_SRC zio
+(defmacro swap! (syntax-rules ()
+  ((swap! a b) (let [tmp a] (set! a b) (set! b tmp)))))
+(def p 1) (def q 2)
+(swap! p q)
+[p q]
+#+END_SRC
+
+展开可查：=macroexpand-1= / =macroexpand=。
+
+#+BEGIN_SRC zio
+(macroexpand-1 '(my-when false :x))
+#+END_SRC
+
+注意：编译面上，与特殊形式同名的 =defmacro= 会遮蔽特殊形式（AST/元循环面则拒绝）——不要给宏起特殊形式的名字。
+
+* 模块：module / require / export
+
+inline 模块：出口 + 顶层定义；限定名访问。
+
+#+BEGIN_SRC zio
+(module arith (export double inc)
+  (defn double [x] (* 2 x))
+  (defn inc [x] (+ x 1)))
+[(arith/double 21) (arith/inc 20)]
+#+END_SRC
+
+未出口的名字不可限定访问；=(module-exports (quote arith))= 查出口。
+
+#+BEGIN_SRC zio
+(module hidden (export ok)
+  (defn ok [] :yes)
+  (defn secret [] :no))
+(hidden/ok)
+#+END_SRC
+
+文件模块（需文件宿主）：文件名 = 模块名，顶层 =def=，=(export ...)= 声明出口。
+
+#+BEGIN_SRC zio :eval no
+(require :std.pipeline)
+(pipeline/map inc [1 2 3])
+#+END_SRC
+
+* 包：defpackage / in-package / intern
+
+#+BEGIN_SRC zio
+(defpackage :demo :export (:run))
+(find-package :demo)
+#+END_SRC
+
+#+BEGIN_SRC zio
+(in-package :demo)
+(current-package)
+(intern (quote helper))
+#+END_SRC
+
+* 对象：defclass / defgeneric / defmethod
+
+#+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 3 :y 4))
+[(slot-value p :x) (slot-value p :y) (class-of p)]
+#+END_SRC
+
+泛型函数按参数类型分派；=call-next-method= 链到下一个方法。
+
+#+BEGIN_SRC zio
+(defgeneric area (shape))
+(defmethod area ((s point)) (* (slot-value s :x) (slot-value s :y)))
+(area p)
+#+END_SRC
+
+* 条件系统：error! / with-handlers / restart
+
+=error!= 发信号（条件用符号命名）；=condition?= 检查。
+
+#+BEGIN_SRC zio
+(defn validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
+(validate 42)
+#+END_SRC
+
+=with-handlers= 的 handler **返回即 decline**——条件继续外传。
+
+#+BEGIN_SRC zio :eval no
+(with-handlers ((bad-age (fn [c] :declining-only)))
+  (validate -5))
+#+END_SRC
+
+恢复 = handler 内 =invoke-restart= + =restart-case= 声明策略。=find-restart= 探测可用 restart。
+
+#+BEGIN_SRC zio
+(with-handlers ((bad-age (fn [c] (invoke-restart 'use-value 0))))
+  (restart-case (validate -5)
+    (use-value (fallback) fallback)))
+#+END_SRC
+
+=try/catch= 是简化的兜底形状：错误串绑定在 =*error*=。
+
+#+BEGIN_SRC zio
+(try (validate -1) (catch error (println *error*)))
+#+END_SRC
+
+形状决策：=(catch e ...)= 会把 =e= 当类型名而永不匹配——第一位置必须是条件类型名。
+
+=unwind-protect= 保证清理段运行。
+
+#+BEGIN_SRC zio
+(unwind-protect
+  :body
+  (println "cleanup ran"))
+#+END_SRC
+
+* 续体：call-cc / dynamic-wind
+
+=call-cc= 全位置可用（顶层/尾位置/实参位/初始化位），可多次调用。
+
+#+BEGIN_SRC zio
+(+ 100 (call-cc (fn [k] (k 5))))
+#+END_SRC
+
+逃逸即跳过剩余计算。
+
+#+BEGIN_SRC zio
+(call-cc (fn [k] (k :escaped) :unreached))
+#+END_SRC
+
+续体的作用域是当前顶层 form——跨 form 调用是已知的 0.3 边界（详见语言参考）。
+
+=dynamic-wind= 包装进出钩子；逃逸跑 after，续体重入装 before。
+
+#+BEGIN_SRC zio
+(def trace [])
+(dynamic-wind
+  (fn [] (set! trace (conj trace :in)))
+  (fn [] (set! trace (conj trace :body)) :body-result)
+  (fn [] (set! trace (conj trace :out))))
+trace
+#+END_SRC
+
+* 相等与谓词
+
+三档相等：=eq?=（身份）＝=eqv?=（含数值等价）＝=equal?=（结构）。
+
+#+BEGIN_SRC zio
+[(eq? :a :a) (eqv? 1 1) (equal? [1 2] [1 2]) (= 1 1.0)]
+#+END_SRC
+
+类型谓词族：=nil? boolean? number? integer? float? bigint? string? symbol? keyword? list? vector? map? fn? char?=。
+
+#+BEGIN_SRC zio
+[(integer? 1) (integer? 1.5) (bigint? 99999999999999999999999) (keyword? :k) (fn? square)]
+#+END_SRC
+
+* 数值
+
+整数/浮点/bigint；截断 =mod=；checked 双机器整数；位运算与随机。
+
+#+BEGIN_SRC zio
+[(mod 7 2) (bit-and 12 10) (bit-shift-left 1 4) (rand-int 10)]
+#+END_SRC
+
+形状决策：=mod= 是截断语义（对齐 C/CL 的 rem，而非 Scheme 的取整 mod）。
+
+* 已知形状决策速查（详细见语言参考）
+
+| 形状 | 决策 |
+|---|---|
+| 准引用记号 | =~= / =~@=，不是 Clojure 的 =,= / =,@= |
+| =017= | 十进制（无八进制） |
+| 分数 | 无 =1/2= 字面量（=/= 参与限定名） |
+| 点对 | 无——=cons= 的 cdr 必须是 list |
+| set 打印 | =#{1 2}= 打印为 map 形状 |
+| cond/case 子句 | cond 列表子句；case 尾 =(else ...)= |
+| catch 变量 | =(catch <type> ...)= + =*error*= |
+| 文档通道 | =;; doc:= 注释（ADR-025），无 docstring 形状 |
+| 特殊形式 help | =help= / =describe-symbol= / =apropos= 探索（部分对象元数据 0.3 补齐） |
