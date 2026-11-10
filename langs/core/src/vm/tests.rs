@@ -115,16 +115,60 @@ mod tests {
     }
 
     #[test]
-    fn fuel_charged_per_instruction() {
+    fn fuel_charged_on_the_same_engine() {
         // Compilation is charged on the same engine as execution (the
         // stage-0 frontend runs interpreted), so the ceiling here covers
         // the frontend's work for a small unit; `fuel_is_charged` above
-        // already proves a long loop blows a tight ceiling.
+        // already proves a long loop blows a tight ceiling. (Renamed from
+        // `fuel_charged_per_instruction` by the P-4 contract revision: the
+        // VM dispatch loop meters fuel in blocks of FUEL_BLOCK, so the
+        // per-instruction granularity the old name pinned is no longer the
+        // observable — see plan/audit-remediation.md P-4.)
         let c = ctx();
         c.set_step_ceiling(1_000_000);
         let v = run_source(&c, "t", "(defn id [x] x) (id 7)").unwrap();
         assert!(c.steps_spent() > 0);
         assert_eq!(v, Value::Integer(7));
+    }
+
+    #[test]
+    fn fuel_refusal_lands_on_a_block_boundary() {
+        // P-4 block charging: the dispatch loop spends FUEL_BLOCK
+        // instructions per charge, so a refused run's meter lands on a
+        // whole block past the ceiling — not on the exact per-instruction
+        // refusal point (ceiling + 1) a per-instruction meter produces.
+        // The ceiling is still a ceiling: the run is refused, within one
+        // block of slack past the instruction-level point, and cancel and
+        // deadline share the same block-latency bound. Compilation runs on
+        // a separate engine so the meter below counts VM instructions only.
+        let compile_ctx = ctx();
+        let module = compile_source(
+            &compile_ctx,
+            "t",
+            "(defn loop1 [n] (if (= n 0) 42 (loop1 (- n 1)))) (loop1 1000)",
+        )
+        .unwrap();
+        let c = ctx();
+        let ceiling = 100u64;
+        c.set_step_ceiling(ceiling);
+        assert!(
+            execute_module(&c, &module).is_err(),
+            "the ceiling must still refuse the run"
+        );
+        let spent = c.steps_spent();
+        assert_eq!(
+            spent % FUEL_BLOCK,
+            0,
+            "a refused run meters whole blocks: {spent}"
+        );
+        assert!(
+            spent > ceiling,
+            "refusal lands past the per-instruction point: {spent} vs {ceiling}"
+        );
+        assert!(
+            spent <= ceiling + FUEL_BLOCK,
+            "refusal stays within one block of the ceiling: {spent} vs {ceiling}"
+        );
     }
 }
 

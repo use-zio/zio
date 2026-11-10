@@ -150,24 +150,24 @@ pub trait ModuleRegistry {
 /// ADR-005 split: embedders can implement `EvalRuntime` alone when modules
 /// are not needed; CLI and ZOS scenarios implement all three traits.
 pub trait EvalEngine: EvalRuntime + ModuleRegistry {
-    /// One VM dispatch step (AR-09): the per-instruction fuel charge and
-    /// the pause poll fused into a single virtual call. The compiled
-    /// dispatch loop pays one dynamic dispatch per instruction; this
-    /// keeps the observer-visible sequence identical — the charge still
-    /// strictly precedes the poll, a refused charge still stops before
-    /// any pause capture, and `true` means exactly "an armed pause
-    /// request reports `capture_ready()`" — while costing one vtable hop
-    /// instead of the `spend(1)`-then-`pause_request()` pair. The `bool`
-    /// replaces the `Option<Arc>` handle: the dispatch loop only ever
-    /// asked whether a capture is due, never kept the request.
+    /// Whether an armed pause request is due for capture right now
+    /// (WP-06 slice 3, ADR-032) — the per-instruction poll half of the
+    /// dispatch checkpoint, split out of the AR-09 fused `tick` by the
+    /// P-4 block charging revision: the fuel charge moved to block
+    /// granularity in the dispatch loop (charged through `spend` at
+    /// every `FUEL_BLOCK`-th instruction), while the pause poll stays
+    /// per-instruction so the freeze capture point is unchanged. At a
+    /// block boundary the charge still strictly precedes the poll, so a
+    /// refused charge still stops before any pause capture; between
+    /// boundaries no charge is due and the poll alone is the checkpoint.
+    /// The `bool` replaces the `Option<Arc>` handle: the dispatch loop
+    /// only ever asked whether a capture is due, never kept the request.
     ///
-    /// Default: exactly the two calls it replaces, so engines that do not
-    /// override keep their behavior bit-for-bit.
-    fn tick(&self) -> Result<bool, EvalError> {
-        self.spend(1)?;
-        Ok(self
-            .pause_request()
-            .is_some_and(|request| request.capture_ready()))
+    /// Default: exactly the poll sequence the fused tick ran, so engines
+    /// that do not override observe the same readiness signal.
+    fn pause_due(&self) -> bool {
+        self.pause_request()
+            .is_some_and(|request| request.capture_ready())
     }
 
     /// The private compiler environment (WP-02): where the self-hosted

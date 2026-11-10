@@ -348,24 +348,32 @@ impl Observation {
             .is_some_and(|request| request.capture_ready())
     }
 
-    /// Steps spent so far.
+    /// Steps spent so far. Mid-run reads can lag the executed instruction
+    /// count by less than the VM dispatch loop's fuel block (`FUEL_BLOCK`,
+    /// P-4): the loop meters in blocks and flushes the pending tail at run
+    /// boundaries and pause captures, so those two reading points are
+    /// exact.
     pub fn fuel_spent(&self) -> u64 {
         self.fuel.load(Ordering::Relaxed)
     }
 
     /// Spend one step. `false` means the charge is refused — ceiling
     /// spent or wall-clock deadline expired: the caller must stop. One
-    /// relaxed atomic add per evaluated node — the check is one branch
-    /// on top of work the evaluator already does.
+    /// relaxed atomic add per charged unit — the check is one branch on
+    /// top of work the evaluator already does. The AST evaluator charges
+    /// per node; the VM dispatch loop charges per block (`FUEL_BLOCK`,
+    /// P-4) through [`Self::spend_fuel_by`].
     pub fn spend_fuel(&self) -> bool {
         self.spend_fuel_by(1)
     }
 
-    /// Spend `units` steps in one charge. A compiled loop spends per
-    /// instruction, and paying an atomic per instruction there would
-    /// make the accounting more expensive than the work. `false` means
-    /// the charge is refused — ceiling spent or deadline expired — and
-    /// the caller must stop.
+    /// Spend `units` steps in one charge. The VM dispatch loop spends a
+    /// whole block per charge (P-4): paying an atomic per instruction
+    /// there would make the accounting more expensive than the work, so
+    /// cancel, deadline, and ceiling refusal are honoured at block
+    /// boundaries — their latency, and the meter's lag, is bounded by one
+    /// block. `false` means the charge is refused — ceiling spent,
+    /// deadline expired, or cancel requested — and the caller must stop.
     pub fn spend_fuel_by(&self, units: u64) -> bool {
         // Cancellation first: it is a request to stop now, not a budget
         // that the program may outlast. One relaxed load when armed.

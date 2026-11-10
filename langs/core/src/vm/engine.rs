@@ -1527,6 +1527,17 @@ fn exec_module_meta<'a>(
     Ok(Outcome::Continue)
 }
 
+/// The dispatch loop's fuel block (P-4, PF-2): the per-instruction fuel
+/// charge is metered in blocks of this many instructions — one atomic
+/// RMW and one `spend` call per block instead of per instruction. The
+/// ceiling is still a ceiling: every path charges, refusal still happens
+/// (at a block boundary, at most `FUEL_BLOCK - 1` instructions past the
+/// per-instruction point), and cancel/deadline are honoured inside the
+/// same charge, so their latency is bounded by one block too. The pause
+/// poll is NOT block-batched — it stays per-instruction (ADR-032 freeze
+/// semantics). Contract revision: plan/audit-remediation.md P-4.
+pub const FUEL_BLOCK: u64 = 16;
+
 pub(crate) fn run_loop<'a>(
     module: Arc<ModuleArtifact>,
     fn_index: usize,
@@ -1693,13 +1704,28 @@ pub(crate) fn run_loop<'a>(
     // through `state` would pin it (R6; see `RunState`).
     let mut module_ref: Arc<ModuleArtifact> = Arc::clone(&state.module);
     let mut fn_record: Option<&FunctionRecord> = module_ref.functions.get(state.fn_index);
+    // P-4 block charging (PF-2): fuel for the instructions executed since
+    // the last block charge, spent in one `spend` at every block boundary.
+    // Flushed best-effort at the two exits where a reader can observe the
+    // meter exactly — the outermost return and the pause capture — so run
+    // boundaries and pause time read the executed count, not a block-lagged
+    // one; error unwinds keep whole blocks. Contract revision:
+    // plan/audit-remediation.md P-4.
+    let mut fuel_block: u64 = 0;
     loop {
         state.fault_pc = state.pc;
         let result = (|| -> Result<Outcome<'a>, EvalError> {
-            // One dispatch tick (AR-09): the fuel charge and the pause
-            // poll fused into a single virtual call — the charge still
-            // precedes the poll, so refusal and capture order are exactly
-            // the spend(1)-then-pause_request sequence this replaces.
+            // Fuel charge and pause poll, split by P-4 (the AR-09 fused
+            // tick is gone): the charge runs at block boundaries — every
+            // FUEL_BLOCK-th dispatch, one atomic RMW instead of one per
+            // instruction — and strictly precedes the poll, so a refused
+            // charge still stops before any pause capture. The poll runs
+            // every instruction: the pause capture point is unchanged
+            // (ADR-032 freeze semantics), and between boundaries the poll
+            // is the whole checkpoint — one Option branch plus two flag
+            // reads when armed. Cancel and deadline are honoured inside
+            // the same block charge, so their latency is bounded by one
+            // block too (revision note, P-4 item 2).
             //
             // Pause safe point (WP-06 slice 3, ADR-032): only the
             // outermost loop captures — an inner loop's caller state lives
@@ -1707,7 +1733,20 @@ pub(crate) fn run_loop<'a>(
             // execution phase (the per-form loader closes the gate around
             // compilation). The capture is a freeze: the live chain drains
             // into the snapshot, nothing unwinds, nothing runs.
-            if engine.tick()? && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
+            fuel_block += 1;
+            if fuel_block == FUEL_BLOCK {
+                fuel_block = 0;
+                engine.spend(FUEL_BLOCK)?;
+            }
+            if engine.pause_due() && RUN_LOOP_DEPTH.with(|d| d.get() == 1) {
+                // Freeze-adjacent flush: meter the executed tail before the
+                // capture, so the paused run's budget reading is exact and
+                // the resume continues it without a gap. Best-effort: the
+                // capture decision stands even if the charge is refused —
+                // snapshot semantics win over meter precision (ADR-032).
+                let pending = fuel_block;
+                fuel_block = 0;
+                let _ = engine.spend(pending);
                 let continuation = Continuation {
                     run_token: state.dyn_frames.run_token.get(),
                     frames: state.calls.iter().map(CapturedFrame::of).collect(),
@@ -1795,6 +1834,12 @@ pub(crate) fn run_loop<'a>(
         match result {
             Ok(Outcome::Return(value)) => {
                 let Some(frame) = state.calls.pop() else {
+                    // Outermost return: flush the pending tail so the run
+                    // boundary's fuel_spent() is exact, not block-lagged.
+                    // Best-effort: a completed run must not fail at the
+                    // exit ramp — the charge still records when the
+                    // ceiling is spent (only cancel/deadline skip it).
+                    let _ = engine.spend(fuel_block);
                     return Ok(value);
                 };
                 let _ = fn_record.take();
