@@ -33,7 +33,7 @@ Zio 是 Lisp 家族的通用编程语言。程序由 S 表达式组成：调用�
 
 * 完整的 Lisp 传统
 
-Zio 吸收 Scheme、Common Lisp 与 Clojure 的长处：卫生宏（syntax-rules）、条件系统与 restart、完整 call/cc 续体、ZOS 多分派对象协议，以及持久化数据结构。逐项见[[file:syntax.org][语法参考]]与[[file:language-reference.org][语言参考]]。
+Zio 吸收 Scheme、Common Lisp 与 Clojure 的长处：卫生宏（syntax-rules）、条件系统与 restart、完整 call/cc 续体、ZOS 多分派对象协议，以及持久化数据结构。逐项见[[/syntax/][语法参考]]与[[/language-reference/][语言参考]]。
 
 #+BEGIN_SRC zio
 (call-cc (fn [k] (k :escaped) :unreached))
@@ -41,7 +41,7 @@ Zio 吸收 Scheme、Common Lisp 与 Clojure 的长处：卫生宏（syntax-rules
 
 * 下一步
 
-- [[file:tutorial.org][教程]] —— 从值到宏与续体的渐进路线。
-- [[file:syntax.org][语法参考]] —— 全部语法形状，每条可执行。
-- [[file:sicp-guide.org][SICP 指南]] —— 用 Zio 走一遍《计算机程序的构造和解释》。
-- [[file:functions.org][函数地图]] —— 搜索全部函数，看示例、直接运行。
+- [[/tutorial/][教程]] —— 从值到宏与续体的渐进路线。
+- [[/syntax/][语法参考]] —— 全部语法形状，每条可执行。
+- [[/sicp-guide/][SICP 指南]] —— 用 Zio 走一遍《计算机程序的构造和解释》。
+- [[/reference/functions/][函数地图]] —— 搜索全部函数，看示例、直接运行。
