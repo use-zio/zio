@@ -1,0 +1,48 @@
+#+TITLE: 内置库
+#+DESCRIPTION: zio 仓库自带的领域中立库：std、numa、rill 与 interop 边界。每个库的完整符号参考由源码注释生成，可在函数地图搜索。
+#+ORDER: 8
+
+* 概览
+
+zio 仓库只收领域中立的内置包；建立在语言之上的领域程序（loom、groiz）是独立仓库，不在本站范围内。
+
+| 库 | 内容 | 参考页 |
+|---|---|---|
+| =std= | 数据流水线 DSL、持久化集合、datalog 查询、实体模型、协议系统 | [[/reference/std-core/][std-core]] |
+| =numa= | 数值策略、张量客户端、向量相似度索引 | [[/reference/numa-numeric/][numeric]] · [[/reference/numa-tensor/][tensor]] · [[/reference/numa-vector/][vector]] |
+| =rill= | 数据驱动的命令行解析器 | [[/reference/rill-cli/][rill-cli]] |
+| =interop= | JS 宿主边界（浏览器/Node） | [[/reference/interop-js/][interop-js]] |
+
+全部符号在[[/reference/functions/][函数地图]]可搜索；加载对应模块后即可运行。
+
+* std：数据与抽象
+
+=pipeline= —— S 表达式流水线声明，宏展开为普通 filter/map/count 调用；DSL 不拥有引擎、数据类型或副作用权限。
+
+=persistent= —— 基于 im::Vector / im::HashMap 的不可变集合操作。实验状态：全部函数可运行，map 迭代顺序未定义。
+
+=datalog= —— 确定性 set-of-datoms 查询引擎；事务用 =[e a v]= 或 =[e a v :db/add|:db/retract]=，add 幂等、retract 精确删除，不隐含基数/schema 策略。
+
+=entity= —— 实体模型（身份 + 元数据）；=defentity= / =make-entity= / =entity-id= 在 native 与 browser 会话都可用。
+
+=protocol= —— Clojure 风格协议，构建在 ZOS 泛型函数上：=defprotocol= 声明，=extend-type= 扩展。
+
+* numa：数值计算
+
+=numeric= —— 坐标向量与行主序矩阵上的纯数值策略；张量内核在独立的宿主接口之后。
+
+=tensor= —— 通用 CPU 张量客户端；显式的调用方引用名只在后端句柄内部识别张量，不授予宿主权限；操作走 =zio.tensor.state/1= 与 RPC v1 后端合同。
+
+=vector= —— 经验记录上的向量相似度索引；相似度只是提示，不是等价性证明，也不承载权限或正确性。
+
+* rill：命令行
+
+=cli= —— 数据驱动的命令解析器：spec 键 =:name :summary :options :commands :command-order :positionals=，选项支持类型/短名/必填/默认/取值范围。
+
+* interop：宿主边界
+
+=js= —— 原生 JavaScript 引擎的 zio 包装：原始类型跨值、对象跨不透明句柄；边界的每条规则在此重新导出，让 zio 代码读作一个面。
+
+* 加载方式
+
+文件模块：=(require :numa.numeric)= 形式的限定名按 share 根解析；浏览器会话的模块集以镜像为准。参考页列出每个文件的出口符号；在 Playground 里可以现场加载试验。
