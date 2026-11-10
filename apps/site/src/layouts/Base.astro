@@ -123,10 +123,20 @@ const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
   </main>
 
   <!-- Sitewide doc enhancement: rainbow-paren lisp highlighting, paren-pair
-       click/jump, mermaid fences, table scroll wrappers (scripts/doc-rich.js). -->
+       click/jump, mermaid fences, table scroll wrappers (scripts/doc-rich.js).
+       zio-blocks: org 语料代码块逐块编辑/执行（共享会话）；
+       zio-repl-bottom: 底部常驻 REPL（与代码块共享同一引擎实例）。 -->
   <script>
     import '../scripts/doc-rich.js';
     import '../scripts/doc-execution';
+    import { initZioBlocks } from '../scripts/zio-blocks';
+    import '../scripts/zio-repl-bottom';
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => initZioBlocks(), { once: true });
+    } else {
+      initZioBlocks();
+    }
   </script>
 
   <footer>

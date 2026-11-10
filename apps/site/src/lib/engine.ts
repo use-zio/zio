@@ -15,8 +15,15 @@ export async function loadEngine(): Promise<ZioSession> {
   // domain root (concatenating gives '//wasm/…', which the browser reads as
   // protocol-relative and resolves to a bogus host), and it carries NO
   // trailing slash when `base` is a subpath (concatenating gives '/sitewasm').
+  //
+  // The wasm bundle is rebuilt with the engine on every commit, so the URL
+  // carries the build commit as a cache-buster: a stale cached bundle would
+  // silently run old language code (the 0.3 编程会话不持久 bug came from
+  // exactly this).
   const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-  const mod = await import(/* @vite-ignore */ `${base}/wasm/zio_core.js`);
-  await mod.default();
+  const commit = (import.meta.env.ZIO_BUILD_INFO as { commit?: string | null })?.commit;
+  const bust = commit ? `?v=${commit.slice(0, 12)}` : '?v=dev';
+  const mod = await import(/* @vite-ignore */ `${base}/wasm/zio_core.js${bust}`);
+  await mod.default(`${base}/wasm/zio_core_bg.wasm${bust}`);
   return new mod.ZioSession();
 }
