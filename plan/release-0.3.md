@@ -18,8 +18,8 @@
 |---|---|---|---|---|
 | L1 | 多 arity fn/defn + 解构 | patterns.rs 新建 + bindings/letloop + compiler.zio + evaluator.zio（两处偏差已申报） | 五门全绿：666/0、self-build 字节相等、锚点 +1.06%、A.3 转绿（2bdf4f3） | done |
 | L2 | 字符串 natives ×7 全带 metadata | strings.rs +576、合同 31 用例 | 五门全绿：697/0、self-build 相等、锚点 +0.95%（ecbb5de） | done |
-| L3 | stdlib 整改：partial 修复（concat 前移）+ 序列一致性（first/rest/last/count nil 安全、nth 越界消息、take/drop/filter 向量入向量出、map 多集合）+ when-let/if-let 等宏 | libs/std/core.zio | B.4 用例全过；既有 stdlib 测试绿 | pending |
-| L4 | CL 兼容层 libs/std/cl.zio：defun/defvar/defparameter/labels/flet/dolist/prog1/ignore-errors/when-let/if-let（宏实现，文档标注语义差异点） | libs/std/cl.zio + require 注册 | 形状用例实跑；`;; doc:` 全覆盖带示例 | pending |
+| L3 | stdlib 整改：partial 根治 + nil 安全 + 类型一致性 + multi-map + str-join + when-let/if-let | core.zio(assets/std) + collections.rs + 合同 25 用例 | 五门全绿：755/0、self-build 相等、锚点 −1.36%（55eba8c） | done |
+| L4 | CL 兼容层 cl.zio 12 形状（require :std.cl）+ 差异点文档化 | libs/std/cl.zio + 合同 33 用例三面 | 五门全绿：755/0、CLI 实跑 57+8（cf38545） | done |
 | L5 | 语义修复：set! 未绑定类型化拒绝；catch 三元形状 `(catch type e body…)`；宏展开错误 span 回落调用处 | special/data.rs、zos_forms.rs、macros.rs/eval.rs | D.1 复现脚本 span 合法；S10 用例 | pending |
 | L6 | 续体跨 form 类型化拒绝（"continuation escaped its run"） | langs/cli/src/main.rs + vm | D.2 脚本改显式错误；单帧 call-cc 不回归 | pending |
 | L7 | native 元数据 132 全覆盖 + 特殊形式文档表（37 签名+doc）+ (doc)/(exports) 原语 + apropos 覆盖模块符号 + def/模块级文档提取 | builtins/*.rs、special/mod.rs、query.rs、query_metadata.rs | `(apropos "" 0 100)` documentation 全 :available；四类对象 help 全通 | pending |
@@ -56,4 +56,4 @@
 ## 执行日志
 
 - 2026-11-11：审核完成（AUDIT.md）；release/0.3 worktree 建立（f9d3f51）；本计划落盘。watchdog automation-a924f97b 每 15 分钟巡检（/tmp/zio-03/STATE.md 双判活协议）。
-- 2026-11-11 凌晨：D1/D4 站点交互层落地并浏览器全验（4157370）——org 渲染管线（uniorg loader）、逐块编辑/执行/共享 Worker 会话/底部常驻 REPL；三个关键 bug 修复（doc-worker 改持久 eval、spawn readyPromise 误置空致每运行新开会话、wasm 陈旧包需 cache-buster+重建）；D3 函数地图落地（7d1f0b9，282 符号搜索/过滤/签名/文档实测）；D2 五篇语料落地（intro/tutorial/syntax/contribute/libraries，全部示例 CLI 实跑 EXIT:0，实跑纠正 cond 列表子句/with-handlers decline 语义/defpackage 形状等五处）；旧 mdx 语料退场（91f6b5f）。L1 完成（2bdf4f3，五门全绿，主会话独立复核 A.3 全过）。L2 完成（ecbb5de，五门全绿，主会话复核 unicode 边界）。L3+L4 派发。
+- 2026-11-11 凌晨：D1/D4 站点交互层落地并浏览器全验（4157370）——org 渲染管线（uniorg loader）、逐块编辑/执行/共享 Worker 会话/底部常驻 REPL；三个关键 bug 修复（doc-worker 改持久 eval、spawn readyPromise 误置空致每运行新开会话、wasm 陈旧包需 cache-buster+重建）；D3 函数地图落地（7d1f0b9，282 符号搜索/过滤/签名/文档实测）；D2 五篇语料落地（intro/tutorial/syntax/contribute/libraries，全部示例 CLI 实跑 EXIT:0，实跑纠正 cond 列表子句/with-handlers decline 语义/defpackage 形状等五处）；旧 mdx 语料退场（91f6b5f）。L1 完成（2bdf4f3，五门全绿，主会话独立复核 A.3 全过）。L2 完成（ecbb5de，五门全绿，主会话复核 unicode 边界）。L3+L4 完成（55eba8c/cf38545，五门全绿，主会话复核 partial/nil/cl 全链）。L5+L6 派发。
