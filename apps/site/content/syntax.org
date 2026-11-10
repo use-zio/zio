@@ -342,12 +342,12 @@ trace
 
 | 形状 | 决策 |
 |---|---|
-| 准引用记号 | =~= / =~@=，不是 Clojure 的 =,= / =,@= |
-| =017= | 十进制（无八进制） |
-| 分数 | 无 =1/2= 字面量（=/= 参与限定名） |
-| 点对 | 无——=cons= 的 cdr 必须是 list |
-| set 打印 | =#{1 2}= 打印为 map 形状 |
-| cond/case 子句 | cond 列表子句；case 尾 =(else ...)= |
-| catch 变量 | =(catch <type> ...)= + =*error*= |
-| 文档通道 | =;; doc:= 注释（ADR-025），无 docstring 形状 |
-| 特殊形式 help | =help= / =describe-symbol= / =apropos= 探索（部分对象元数据 0.3 补齐） |
+| 准引用记号 | tilde 记号 ~ 与 ~@，不是 Clojure 的逗号 , 与 ,@ |
+| 八进制 | 017 读作十进制 17；无八进制字面量 |
+| 分数 | 无 1/2 字面量（/ 参与包限定名） |
+| 点对 | 无——cons 的 cdr 必须是 list |
+| set 打印 | #{1 2} 打印为 map 形状 |
+| cond/case 子句 | cond 列表子句；case 尾 (else ...) |
+| catch 变量 | (catch type ...) 加 *error* 绑定 |
+| 文档通道 | ;; doc: 注释（ADR-025），无 docstring 形状 |
+| 特殊形式 help | help / describe-symbol / apropos 探索（部分对象元数据 0.3 补齐） |

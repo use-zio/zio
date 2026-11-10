@@ -167,7 +167,7 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 
 * 错误、handler 与 restart
 
-=error!= 发出条件信号（条件以符号命名）；=with-handlers= 按条件名分派 handler。这里的语义是严格的 CL 风格：**handler 返回值只是 decline——条件继续外传**；真正的恢复由 restart 承担：handler 里 =invoke-restart=，外层 =restart-case= 提供恢复策略。
+=error!= 发出条件信号（条件以符号命名）；=with-handlers= 按条件名分派 handler。这里的语义是严格的 CL 风格：handler 的返回值只是 decline，条件继续外传；真正的恢复由 restart 承担——handler 里调用 =invoke-restart=，外层 =restart-case= 提供恢复策略。
 
 #+BEGIN_SRC zio
 (defn validate [n]
