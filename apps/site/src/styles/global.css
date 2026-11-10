@@ -1409,3 +1409,34 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
   .zio-repl-panel { right: 12px; left: 12px; width: auto; }
   .zio-repl-dock { right: 12px; bottom: 12px; }
 }
+
+/* ===== 函数地图 ===== */
+.fm-controls { display: flex; flex-wrap: wrap; gap: var(--zt-space-3); align-items: center; margin: var(--zt-space-5) 0; }
+.fm-controls input[type="search"] {
+  flex: 1 1 240px; padding: 9px 14px;
+  border: 1px solid var(--border-color); border-radius: var(--zt-radius-full);
+  background: var(--bg-surface); color: var(--text-primary); font-size: var(--zt-fs-body);
+}
+.fm-controls input[type="search"]:focus-visible { outline: 2px solid var(--focus-ring); }
+.fm-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.fm-chip {
+  border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-secondary);
+  border-radius: var(--zt-radius-full); padding: 6px 14px; font-size: var(--zt-fs-caption); cursor: pointer;
+}
+.fm-chip[aria-pressed="true"] { background: var(--accent-primary); border-color: var(--accent-primary); color: #fff; font-weight: 600; }
+.fm-count { font-size: var(--zt-fs-caption); color: var(--text-secondary); white-space: nowrap; }
+.fm-list { display: grid; gap: var(--zt-space-4); }
+.fm-card {
+  border: 1px solid var(--border-color); border-radius: var(--zt-radius-md);
+  background: var(--bg-surface); padding: var(--zt-space-4) var(--zt-space-5);
+}
+.fm-card-head { display: flex; align-items: baseline; gap: var(--zt-space-3); flex-wrap: wrap; }
+.fm-name { font-size: 1.02rem; font-weight: 700; color: var(--accent-primary); }
+.fm-kind, .fm-origin {
+  font-size: var(--zt-fs-caption); color: var(--text-secondary);
+  border: 1px solid var(--border-color); border-radius: var(--zt-radius-full); padding: 1px 9px;
+}
+.fm-signature { font-family: var(--zt-font-mono); font-size: var(--zt-fs-code); color: var(--text-primary); margin-top: 6px; }
+.fm-doc { color: var(--text-secondary); font-size: var(--zt-fs-body); margin-top: 8px; white-space: pre-line; }
+.fm-source { font-size: var(--zt-fs-caption); color: var(--text-secondary); margin-top: 8px; opacity: 0.75; }
+.fm-note { font-size: var(--zt-fs-caption); color: var(--text-secondary); padding: 0 10px; }

@@ -71,6 +71,8 @@ async function execute(block: Block) {
 
 function enhance(pre: HTMLElement) {
   if (pre.closest('[data-zio-signature], #doc-execution, .zio-repl-panel')) return;
+  if (pre.dataset.zioEnhanced === '1') return; // 幂等:函数地图重渲染会再次扫描
+  pre.dataset.zioEnhanced = '1';
   const code = pre.querySelector('code');
   if (!code) return;
 
@@ -143,4 +145,9 @@ export function initZioBlocks() {
   document
     .querySelectorAll<HTMLElement>('pre[data-zio-block]')
     .forEach(enhance);
+}
+
+// 函数地图页在客户端重渲染示例块后调用(window 挂载,见 Base.astro)。
+if (typeof window !== 'undefined') {
+  (window as unknown as { initZioBlocks: () => void }).initZioBlocks = initZioBlocks;
 }

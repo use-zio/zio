@@ -18,16 +18,18 @@ const { title, description } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 // Four document responsibilities remain separate in navigation as in the repository.
 const links = [
+  { href: `${base}/intro/`, label: '入门' },
   { href: `${base}/docs/`, label: '语言设计' },
   { href: `${base}/book/`, label: '语法手册' },
   { href: `${base}/blog/`, label: '设计阐述' },
   { href: `${base}/plan/`, label: '实施计划' },
   { href: `${base}/playground/`, label: '在线运行' },
-  { href: `${base}/libraries/`, label: '库' },
+  { href: `${base}/reference/functions/`, label: '函数地图' },
 ];
 const footerLinks = [
   { href: `${base}/syntax/`, label: '语法' },
-  { href: `${base}/reference/`, label: 'API 参考' },
+  { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/reference/functions/`, label: '函数地图' },
   { href: `${base}/contribute/`, label: '如何贡献' },
   { href: 'https://github.com/use-zio/zio', label: '源码' },
 ];
@@ -39,7 +41,7 @@ const AREA_PREFIXES: Record<string, string[]> = {
   [`${base}/blog/`]: ['/blog'],
   [`${base}/plan/`]: ['/plan', '/roadmap', '/contribute'],
   [`${base}/playground/`]: ['/playground'],
-  [`${base}/libraries/`]: ['/libraries', '/reference'],
+  [`${base}/reference/functions/`]: ['/reference'],
 };
 const stripBase = (p: string) => (base === '' ? p : p.startsWith(base) ? p.slice(base.length) : p);
 const path = stripBase(current).replace(/\/$/, '') || '/';
