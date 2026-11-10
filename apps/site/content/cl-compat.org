@@ -1,0 +1,107 @@
+#+TITLE: Common Lisp 形状兼容层
+#+DESCRIPTION: libs/std/cl.zio——以 defun、defvar、labels、dolist 等 Common Lisp 形状写 zio。每个形状的语义差异点都如实标注；全部示例可运行。
+#+ORDER: 9
+
+* 定位与加载
+
+cl.zio 是 CL *形状* 兼容层：名字和求值习惯对齐 Common Lisp，底层是 zio 的 defn/letfn/条件系统。它不是完整 CL——语义差异逐项写在每个形状的文档里，不做清单见文末。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+(defn double [x] (* x 2))
+(println (double 21))
+#+END_SRC
+
+注意：本页示例每次运行都需要先 =(require :std.cl)=（同一会话内 require 幂等）。文件模块的加载需要文件宿主授权根；浏览器会话里若模块不可用，形状清单见[[/syntax/][语法参考]]对应原形状。
+
+* defun
+
+形状是 defun，参数仍用 zio 向量 =(defun name [x y] body…)=——CL 括号参数表 =(x y)= 会被类型化拒绝。多子句请直接用 zio 原生形状（见[[/tutorial/][教程]]多 arity 节）。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+(defun sq [x] (* x x))
+(sq 9)
+#+END_SRC
+
+* defvar / defparameter / defconstant
+
+三者对应 CL 的三种顶层定义习惯：=defvar= *已绑定不重置*（value 不求值）；=defparameter= 与 =defconstant= 总是重置。注意 defvar 的"非 nil 才绑定"与 Clojure 的"false 也绑定"不同——这里对齐的是 CL 习惯。名字用符号（关键字拒绝）。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+(defvar counter 0)
+(defvar counter 99)
+(defparameter flag :yes)
+(defconstant limit 100)
+[counter flag limit]
+#+END_SRC
+
+* labels / flet
+
+本地函数绑定，顺序建立（flet ⊂ labels 语义，zio 的 letfn 不承载二分）。**与 CL 的关键差异**：无自递归与相互递归承诺——绑定的函数体内不能调用自己；递归请用顶层 =defn= 或 =loop/recur=。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+(labels ((scale [n] (* n 10))
+         (twice [n] (scale (scale n))))
+  (twice 4))
+#+END_SRC
+
+* dolist
+
+#+BEGIN_SRC zio
+(require :std.cl)
+(def seen [])
+(dolist [x [1 2 3]]
+  (set! seen (conj seen (* x x))))
+seen
+#+END_SRC
+
+* prog1 / prog2
+
+返回第一个/第二个表达式的值，其余只求值不返回。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+[(prog1 (+ 1 2) :after) (prog2 :before (+ 1 2) :after)]
+#+END_SRC
+
+* ignore-errors
+
+错误时返回 nil（内部用 =try/catch= 展开——zio 的 =with-handlers= 返回即 decline，不可用于捕获语义），成功返回值。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+[(ignore-errors (error "boom")) (ignore-errors (+ 1 2))]
+#+END_SRC
+
+* when-let / if-let
+
+绑定表达式非 nil 才执行（zio 的 when-let/if-let 由 stdlib 提供，cl.zio re-export）。
+
+#+BEGIN_SRC zio
+(require :std.cl)
+[(if-let [x nil] :then :else) (when-let [y 42] (* y 2))]
+#+END_SRC
+
+* 不做清单（有意排除）
+
+| 形状 | 原因 |
+|---|---|
+| setf 泛化位置 setter | zio 是 =set!= + slot；泛化 place 需大改 |
+| optional / :key 参数 | 仅有 =& rest=；手写分发可模拟，建议明写 |
+| tagbody / go | 与条件系统/递归风格冲突 |
+| return-from | 无块机制；用 call-cc 逃逸（见[[/tutorial/][教程]]） |
+| 多值 | 无 multiple-value 机制 |
+
+* 语义差异速查
+
+| 形状 | 与 CL 的差异 |
+|---|---|
+| defun | 参数是 zio 向量 =[x y]=，非 =(x y)=；多子句走 zio 原生 |
+| defvar | 非 nil 才绑定（对齐 CL，异于 Clojure false） |
+| defconstant | 名字必须符号；不实施 CL 不可变性 |
+| labels/flet | 无自递归/相互递归承诺 |
+| dolist | 返回 nil（无 :result 形式） |
+| ignore-errors | 错误返回 nil，不返回 error 对象 |

@@ -297,6 +297,30 @@ arith/double 21
 (current-package)
 #+END_SRC
 
+* 字符串与实用宏
+
+字符串工具按字符（而非字节）处理 unicode。
+
+#+BEGIN_SRC zio
+[(str-upper "zio lisp") (str-replace "a-b-c" "-" "+") (subs "zio-lisp" 4)]
+#+END_SRC
+
+序列函数对 nil 安全（对齐 Clojure），向量进向量出：
+
+#+BEGIN_SRC zio
+[(first nil) (count nil) (map + [1 2] [3 4]) (take 2 [1 2 3])]
+#+END_SRC
+
+=when-let= / =if-let= 把"求值一次并判空"变成绑定：
+
+#+BEGIN_SRC zio
+(if-let [user (get {:name "Ada"} :name)]
+  (str "hello " user)
+  :anonymous)
+#+END_SRC
+
+写过 Common Lisp？=defun= / =defvar= / =labels= / =dolist= 这些形状在 =std.cl= 里直接可用——见[[/cl-compat/][CL 兼容层]]。
+
 * 探索语言
 
 help / describe-symbol / apropos 是语言内的一等探索通道——你（或 agent）用它查任何符号。
