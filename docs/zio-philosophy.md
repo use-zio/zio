@@ -23,7 +23,7 @@ Experimental ZOS 子集，以及 `langs/core/src/bytecode.rs` 的字节码运行
 四层目录保持 `langs/`、`libs/`、`contribs/`、`apps/`：语言与工具链在
 `langs/`，Zio 库在 `libs/`，可信宿主与外部引擎适配在 `contribs/`，站点在
 `apps/site/`。Numa 持计算，Rill 持 CLI 组合，Loom 持 harness 组合；
-短名不等于已注册包 ID。Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），
+短名不等于已注册包 ID。Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），
 不在本仓库，也不是语言完整发行的必需组成。
 目录与现状见[架构](zio-architecture.md)，历史切换证据见
 [目录计划](superpowers/plans/2026-10-07-language-first-layout.md)。

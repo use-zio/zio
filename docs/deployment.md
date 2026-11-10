@@ -2,7 +2,7 @@
 
 本文记录部署契约：每个环境一个 Dokploy Compose 栈、一个 `site` 服务
 （`Dockerfile`：bun 构建 Astro 静态站点 → nginx 托管）。
-Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库，
+Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库，
 其运行与部署不在此栈内。
 
 ## 环境

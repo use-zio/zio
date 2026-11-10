@@ -5,10 +5,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/use-zio/zio.git"
+    "url": "git+https://github.com/lszio/zio.git"
   },
-  "homepage": "https://github.com/use-zio/zio#readme",
-  "bugs": "https://github.com/use-zio/zio/issues",
+  "homepage": "https://github.com/lszio/zio#readme",
+  "bugs": "https://github.com/lszio/zio/issues",
   "keywords": [
     "zio",
     "lisp",

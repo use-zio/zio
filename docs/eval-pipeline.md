@@ -87,7 +87,7 @@ ZIR、bytecode VM 与 JIT 尚未实现；其批准设计和状态见
 计划增加可关闭的执行观测：开启时关联程序版本、源码/表达式、分支与能力
 调用；关闭时不构造轨迹对象，不把学习策略或模型协议放入核心。
 
-Zio 库目标采用 Zio 实现并归入 `libs/`：Numa 持计算，Rill 持 CLI 组合，Loom 持 harness 组合。现有 Rust 通用传输/宿主合同位于 `contribs/native/loom/`，不是 Zio 库本体；普通语言 CLI 位于 `langs/cli/`，不装配 LLM replay。Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），不在本仓库，语言仓库不承载其业务；语言介绍、文档与 playground 位于 `apps/site/`。历史目录切换不证明功能交付；L02 首轮便携工具链自举另有真实验收，完整库、Tree-sitter、LSP 和发行分别核对[特性矩阵](feature-matrix.md)。当前合同见[架构](zio-architecture.md)与[批准目录计划](superpowers/plans/2026-10-07-language-first-layout.md)。短名不等于已注册包 ID。
+Zio 库目标采用 Zio 实现并归入 `libs/`：Numa 持计算，Rill 持 CLI 组合，Loom 持 harness 组合。现有 Rust 通用传输/宿主合同位于 `contribs/native/loom/`，不是 Zio 库本体；普通语言 CLI 位于 `langs/cli/`，不装配 LLM replay。Groiz 是独立项目（[lszio/groiz](https://github.com/lszio/groiz)），不在本仓库，语言仓库不承载其业务；语言介绍、文档与 playground 位于 `apps/site/`。历史目录切换不证明功能交付；L02 首轮便携工具链自举另有真实验收，完整库、Tree-sitter、LSP 和发行分别核对[特性矩阵](feature-matrix.md)。当前合同见[架构](zio-architecture.md)与[批准目录计划](superpowers/plans/2026-10-07-language-first-layout.md)。短名不等于已注册包 ID。
 
 ---
 

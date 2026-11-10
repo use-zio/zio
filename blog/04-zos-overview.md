@@ -12,7 +12,7 @@
 
 > **2026-10-05 命名同步**：Numa（计算）、Rill（CLI 组合）、Loom（Agent
 > harness）是按需安装、独立版本发布的官方库，不是 Zio/ZOS 内置特性。
-> Grove 是独立项目（use-zio/groiz），不在本仓库；它消费语言与三库，持学习
+> Grove 是独立项目（lszio/groiz），不在本仓库；它消费语言与三库，持学习
 > 目标、实验、反馈、检查点、独立评价、人工批准、逻辑演化与 Web；核心无
 > 反向依赖。三库新增能力仍 Planned。
 > 当前 Rust `loom` adapter 位于 `contribs/native/loom/`，`zio-cli` 是未来消费 Rill 的可执行宿主；

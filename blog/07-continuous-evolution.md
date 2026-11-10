@@ -30,7 +30,7 @@ Zio 当前静止镜像也有自己的边界：它保存支持的对象图，不�
 
 权重是训练已经学到的参数。继续训练时，优化器可能还保存“过去的梯度怎样变化”，采样器知道“数据读到了哪里”，随机数生成器也有自己的状态。
 
-只加载权重可以开始一次新的训练，但不一定延续原来的训练轨迹。Groiz 的 CPU worker 就区分权重初始化和学习续接，保存参数、Adam 状态、CPU RNG 和 step，并检查可训练参数集合是否兼容。具体依据见[固定提交的 worker 源码](https://github.com/use-zio/groiz/blob/33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46/workers/torch/worker.py#L263)；本轮未重跑训练。
+只加载权重可以开始一次新的训练，但不一定延续原来的训练轨迹。Groiz 的 CPU worker 就区分权重初始化和学习续接，保存参数、Adam 状态、CPU RNG 和 step，并检查可训练参数集合是否兼容。具体依据见[固定提交的 worker 源码](https://github.com/lszio/groiz/blob/33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46/workers/torch/worker.py#L263)；本轮未重跑训练。
 
 模型类型也要讲清楚：能够通过 API 调用某个大模型，不等于持有权重或能训练它。小模型训练、adapter 微调、蒸馏与完整模型训练应分别声明支持范围。
 

@@ -19,9 +19,9 @@
 - [语言架构](../docs/zio-architecture.md)：ZOS 留在核心，Zio 编译器自举（Planned）与 Zio 应用开发分别验收。
 - 官方 Zio 库：Numa（计算）、Rill（CLI 组合）、Loom（Agent harness），按需安装、独立版本发布。
 
-Grove 的真实模型调用、隔离执行证据、反馈候选、独立评估和人工发布闭环仍是 Planned（独立项目 use-zio/groiz）；本教程的 REPL、宏与对象示例不代表该闭环已经交付。
+Grove 的真实模型调用、隔离执行证据、反馈候选、独立评估和人工发布闭环仍是 Planned（独立项目 lszio/groiz）；本教程的 REPL、宏与对象示例不代表该闭环已经交付。
 
-三库按需安装、独立版本发布，不是 Zio 语言内置特性；Grove 是独立项目（use-zio/groiz），
+三库按需安装、独立版本发布，不是 Zio 语言内置特性；Grove 是独立项目（lszio/groiz），
 不在本仓库，消费语言与库，核心无反向依赖，三库新增能力仍为 Planned。当前 Rust `loom` adapter 位于 `contribs/native/loom/`，
 `zio-cli` 是未来消费 Rill 的可执行宿主；教程代码、包名和命令不改名。
 正式短名不指定注册包 ID，未来目录/逻辑命名空间见[术语表](../docs/glossary.md)，

@@ -42,4 +42,4 @@ the self-hosting compiler frontend — but runs on its own host surface
 separately as [`@lszio/zio-core`](https://www.npmjs.com/package/@lszio/zio-core).
 
 Documentation and the language reference live in the
-[Zio repository](https://github.com/use-zio/zio).
+[Zio repository](https://github.com/lszio/zio).
