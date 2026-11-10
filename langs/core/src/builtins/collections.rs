@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 static MAP_META: NativeMetadata = NativeMetadata {
     params: &["f", "coll"],
-    rest: None,
-    doc: "(map f coll) — apply f to each element of a list or vector and return a list holding the results, in order. Example: (map inc [1 2 3]) => (2 3 4).",
+    rest: Some("coll ..."),
+    doc: "(map f coll coll ...) — apply f to the elements of one or more collections, position by position, and return a list holding the results, in order. Two or more collections walk together and stop at the shortest one (Clojure truncation). Example: (map inc [1 2 3]) => (2 3 4); (map + [1 2] [3 4]) => (4 6).",
 };
 
 static FILTER_META: NativeMetadata = NativeMetadata {
@@ -33,6 +33,12 @@ static REDUCE_META: NativeMetadata = NativeMetadata {
     params: &["f", "init", "coll"],
     rest: None,
     doc: "(reduce f init coll) — fold f over a list or vector, starting from init: (f ... (f (f init x1) x2) ...). Example: (reduce + 0 [1 2 3]) => 6.",
+};
+
+static COUNT_META: NativeMetadata = NativeMetadata {
+    params: &["coll"],
+    rest: None,
+    doc: "(count coll) — the number of elements of a list, vector, or map, the number of characters of a string; 0 for nil, the empty sequence. Example: (count [1 2 3]) => 3; (count nil) => 0.",
 };
 
 static APPLY_META: NativeMetadata = NativeMetadata {
@@ -189,19 +195,25 @@ pub fn list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
 // ── Sequence Operations ────────────────────────────────────────────
 
 pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
+    if args.len() < 2 {
+        return Err(EvalError::wrong_arg_count_min(2, args.len()));
     }
     let func = args[0].clone();
-    let coll = args[1].clone();
-    let items = match &coll {
-        Value::List(v) => v,
-        Value::Vector(v) => v,
-        other => return Err(EvalError::type_error("sequential", other.value_type())),
-    };
+    // Multi-collection map (Clojure semantics): walk every collection
+    // position by position, stopping at the shortest. A single
+    // collection is the one-collection row of the same walk.
+    let colls: Vec<Vector<Value>> = args[1..]
+        .iter()
+        .map(|c| match c {
+            Value::List(v) | Value::Vector(v) => Ok((**v).clone()),
+            other => Err(EvalError::type_error("sequential", other.value_type())),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let shortest = colls.iter().map(|c| c.len()).min().unwrap_or(0);
     let mut result = Vector::new();
-    for item in items.iter() {
-        let mut r = crate::eval::apply(func.clone(), vec![item.clone()], engine)?;
+    for i in 0..shortest {
+        let row: Vec<Value> = colls.iter().map(|c| c[i].clone()).collect();
+        let mut r = crate::eval::apply(func.clone(), row, engine)?;
         let v = loop {
             match r {
                 TailResult::Value(v) => break v,
@@ -350,6 +362,8 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         Value::List(v) | Value::Vector(v) => v.len() as i64,
         Value::Map(m) => m.len() as i64,
         Value::String(s) => s.chars().count() as i64,
+        // nil is the empty sequence (aligned with Clojure); count sees 0.
+        Value::Nil => 0,
         other => return Err(EvalError::type_error("countable", other.value_type())),
     };
     Ok(Value::Integer(result))
@@ -622,7 +636,9 @@ pub fn register(env: &Gc<Env>) {
     );
     env.set(
         "count".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("count", count_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("count", count_fn).with_metadata(&COUNT_META),
+        )),
     );
 
     // ── Map operations ─────────────────────────────────────────────────
