@@ -3,6 +3,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
+use crate::special::patterns;
 use crate::special::{TailResult, eval_last_body, parse_bindings};
 use crate::value::Value;
 
@@ -39,6 +40,16 @@ fn do_let_inner(
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("let requires bindings"));
+    }
+    // Destructuring patterns desugar to a symbol-only binding vector plus
+    // manufactured extraction bindings (`%`-prefixed temps feeding `get`/
+    // `slice`/`into`); the expanded form re-enters this same sequential
+    // path, so `let` and `let*` share one semantics with the compiled and
+    // meta faces. Symbol-only bindings (every existing source) never pay
+    // for the check beyond the name-slot scan.
+    if patterns::has_pattern_bindings(&args[0])? {
+        let expanded = patterns::expand_let_form(&args[0], &args[1..])?;
+        return engine.eval_expr(&expanded, env, tail);
     }
     let (names, inits) = parse_bindings(&args[0])?;
     let body_exprs = &args[1..];

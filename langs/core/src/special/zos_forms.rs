@@ -500,6 +500,72 @@ pub fn do_defpackage(
     Ok(TailResult::Value(Value::Package(pkg)))
 }
 
+/// Condition types the legacy `catch` can match. `extract_error_type`
+/// produces exactly these names, so a clause naming anything else was a
+/// handler that could never fire — a silent dead clause until 0.3 L5,
+/// which rejects it at parse time instead.
+pub(crate) const CATCH_CONDITION_TYPES: [&str; 6] = [
+    "any",
+    "error",
+    "symbol-not-found",
+    "type-error",
+    "wrong-arg-count",
+    "division-by-zero",
+];
+
+fn is_known_condition_type(name: &str) -> bool {
+    CATCH_CONDITION_TYPES.contains(&name)
+}
+
+/// One parsed catch clause: `(type, binding, handler)`.
+/// - `(catch type body...)` — two-element shape; `*error*` carries the
+///   message string (historical, kept for compatibility).
+/// - `(catch type e body...)` — three-element shape (0.3 L5): `e` binds
+///   the error object — a map with `:type` and `:message` — and `*error*`
+///   still carries the message string. The three-element parse requires
+///   the first position to name a condition type and the second to be a
+///   plain symbol, so `(catch any (log v) retry)` — a two-element clause
+///   whose handler happens to start with a call — keeps its meaning.
+type ParsedCatch = (String, Option<String>, Vec<Sexp>);
+
+fn parse_catch_clause(list: &im::Vector<Sexp>) -> Result<ParsedCatch, EvalError> {
+    if list.len() <= 1 {
+        // (catch) — matches anything, empty handler: the historical shape.
+        return Ok(("any".into(), None, Vec::new()));
+    }
+    let type_name = match &list[1] {
+        Sexp::Symbol(s, _) => s.clone(),
+        Sexp::Keyword(k, _) => k.clone(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "catch condition type must be a symbol or keyword, got {}",
+                other.kind()
+            )));
+        }
+    };
+    if !is_known_condition_type(&type_name) {
+        // The `(catch e body...)` trap: a binding name in the type
+        // position can never match (extract_error_type never produces
+        // it), so the handler was dead code and the error propagated
+        // uncaught. Say so instead of failing silently.
+        return Err(EvalError::invalid_form(format!(
+            "unknown condition type `{type_name}` in catch — known types: {}; \
+             to bind the error object write (catch <type> <binding> body...)",
+            CATCH_CONDITION_TYPES.join(", ")
+        )));
+    }
+    // Three-element shape: a known type, a plain symbol in the binding
+    // position, and at least one body form after it.
+    if list.len() >= 4 {
+        if let Sexp::Symbol(binding, _) = &list[2] {
+            let handler: Vec<Sexp> = list.iter().skip(3).cloned().collect();
+            return Ok((type_name, Some(binding.clone()), handler));
+        }
+    }
+    let handler: Vec<Sexp> = list.iter().skip(2).cloned().collect();
+    Ok((type_name, None, handler))
+}
+
 /// (try body (catch type handler-body))
 /// Simple condition handling: evaluate body, catch type signals.
 pub fn do_try(
@@ -517,7 +583,7 @@ pub fn do_try(
 
     // Separate body from catch clauses
     let mut body_end = body_exprs.len();
-    let mut catch_clauses: Vec<(String, Vec<Sexp>)> = Vec::new();
+    let mut catch_clauses: Vec<ParsedCatch> = Vec::new();
 
     for i in (0..body_exprs.len()).rev() {
         if let Sexp::List(list, _) = &body_exprs[i] {
@@ -525,16 +591,7 @@ pub fn do_try(
                 if let Sexp::Symbol(s, _) = &list[0] {
                     if s == "catch" {
                         body_end = i;
-                        let type_name = if list.len() > 1 {
-                            match &list[1] {
-                                Sexp::Keyword(k, _) | Sexp::Symbol(k, _) => k.clone(),
-                                _ => "any".into(),
-                            }
-                        } else {
-                            "any".into()
-                        };
-                        let handler: Vec<Sexp> = list.iter().skip(2).cloned().collect();
-                        catch_clauses.push((type_name, handler));
+                        catch_clauses.push(parse_catch_clause(list)?);
                         continue;
                     }
                 }
@@ -552,10 +609,13 @@ pub fn do_try(
         Err(e @ EvalError::RestartRequested { .. }) => Err(e),
         Err(e) => {
             let error_type = extract_error_type(&e);
-            for (catch_type, handler) in &catch_clauses {
+            for (catch_type, binding, handler) in &catch_clauses {
                 if catch_type == "any" || catch_type == error_type {
                     let catch_env = Gc::new(Env::new(Some(env.clone())));
                     catch_env.set("*error*".into(), Value::String(e.to_string()));
+                    if let Some(name) = binding {
+                        catch_env.set(name.clone(), error_object(&e));
+                    }
                     // The handler runs in the CALLER's tail position, not in
                     // one of its own. Hardcoding `true` made a handler whose
                     // last form is a call return a `TailCall` the caller then
@@ -567,6 +627,22 @@ pub fn do_try(
             Err(e)
         }
     }
+}
+
+/// The error object bound by the three-element catch shape: an inspectable
+/// map (`:type` condition category, `:message` rendered error). The message
+/// matches what `*error*` carries as a string.
+fn error_object(e: &EvalError) -> Value {
+    let mut object = im::HashMap::new();
+    object.insert(
+        Value::Keyword("type".into()),
+        Value::String(extract_error_type(e).to_string()),
+    );
+    object.insert(
+        Value::Keyword("message".into()),
+        Value::String(e.to_string()),
+    );
+    Value::Map(object)
 }
 
 /// Extract a simplified error type name from an EvalError.

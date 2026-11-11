@@ -3,19 +3,21 @@ import { glob } from 'astro/loaders';
 import { z } from 'astro/zod';
 import { fileURLToPath } from 'node:url';
 import { zioLibDocs } from './lib/zio-lib-docs.mjs';
+import { orgLoader } from './lib/org-loader.mjs';
 
-// Subpages live as plain .mdx files outside src/ (content/), so product
-// docs stay editable without touching a component.
+// Subpages live as plain .org files outside src/ (content/), so product
+// docs stay editable without touching a component. Rendering (uniorg →
+// HTML + zio block markers + heading TOC) happens once in the loader.
 const pages = defineCollection({
-  loader: glob({
-    pattern: '**/*.mdx',
+  loader: orgLoader({
     base: fileURLToPath(new URL('../content/', import.meta.url)),
-    generateId: ({ entry }) => entry.replace(/\.mdx$/, '').replace(/\/index$/, ''),
   }),
   schema: z.object({
     title: z.string(),
     description: z.string(),
     order: z.number().default(0),
+    html: z.string(),
+    headings: z.array(z.object({ depth: z.number(), text: z.string(), id: z.string() })),
   }),
 });
 

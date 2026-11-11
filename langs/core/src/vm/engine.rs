@@ -1649,11 +1649,16 @@ pub(crate) fn run_loop<'a>(
                 match std::mem::replace(&mut self.0, DynChainClaim::Shared) {
                     // The chain outlives its creating loop when the executor
                     // stays: run_source executes one top-level form per
-                    // run_loop, and a continuation captured in one form must
-                    // stay invocable in the next (same engine = same run).
-                    // The chain is empty here (all frames drained), so
-                    // leaving the slot in place retains nothing. A different
-                    // executor's next entry takes the Borrowed path below.
+                    // run_loop, and re-fetching the chain per form keeps the
+                    // loop machinery (depth base, dyn frames) off a fresh
+                    // allocation. The chain is empty here (all frames
+                    // drained), so leaving the slot in place retains
+                    // nothing. Run IDENTITY does not outlive the loop: the
+                    // outermost entry mints a fresh run token per form, so
+                    // continuations from an exited form are typed
+                    // rejections, not silent splices (0.3 L6, audit D.2).
+                    // A different executor's next entry takes the Borrowed
+                    // path below.
                     DynChainClaim::Owner => {}
                     DynChainClaim::Shared => {}
                     DynChainClaim::Borrowed(previous) => *slot.borrow_mut() = previous,
@@ -1662,6 +1667,25 @@ pub(crate) fn run_loop<'a>(
         }
     }
     let _dyn_chain = DynChainGuard(dyn_chain);
+    // Run identity (WP-06 owner binding; 0.3 L6, audit D.2): each OUTERMOST
+    // run_loop activation is one run. `run_source` executes one top-level
+    // form per loop, so a continuation captured in a form carries that
+    // form's token, and invoking it from a later form — its capturing loop
+    // having exited — lands here with a stale token and is rejected with a
+    // typed error at the unwind boundary ("continuation escaped its run").
+    // Nested loops (compiled closures, native HOF callbacks) enter with
+    // depth > 0 and keep the chain's token: same-run transfers, in every
+    // syntactic position the form matrix pins, keep working. A resumed run
+    // (pause/resume, ADR-032) reinstalls its snapshot's token instead of
+    // minting: the paused run's identity continues, so continuations
+    // captured before the pause are still valid on the resumed path.
+    if RUN_LOOP_DEPTH.with(|d| d.get() == 0) {
+        let token = match resume_from {
+            Some(snapshot) => snapshot.run_token,
+            None => RUN_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        };
+        dyn_frames.run_token.set(token);
+    }
     RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
     let _loop_depth = LoopDepthGuard;
     let dyn_base = dyn_frames.frames.borrow().len();
@@ -1701,7 +1725,14 @@ pub(crate) fn run_loop<'a>(
         for frame in snapshot.dyn_frames.iter() {
             state.dyn_frames.frames.borrow_mut().push(frame.clone());
         }
-        for captured in snapshot.frames.iter().rev() {
+        // The snapshot is bottom-first (`state.calls` order, immediate
+        // caller last) — push in snapshot order. A `.rev()` here inverted
+        // every multi-frame resume: the replay's Returns unwound callers in
+        // the wrong sequence, so end-dynamic-wind's owner-depth check
+        // paired extents with the wrong frames. Single-frame snapshots
+        // (the pause/resume tests) could not see it; same-form wind
+        // re-entry exposed it (0.3 L6 tracer evidence).
+        for captured in snapshot.frames.iter() {
             let guard = engine.observation().enter_depth().map_err(|()| {
                 EvalError::stack_depth_exhausted(
                     engine.observation().depth_reached(),
@@ -2154,11 +2185,14 @@ pub(crate) fn run_loop<'a>(
                                     ..
                                 } = &error
                                 {
-                                    // Token equality is the whole test: the
-                                    // token is minted once per dynamic chain,
-                                    // so a matching token means the same run
-                                    // is executing right now, whatever claim
-                                    // this particular form's loop holds.
+                                    // Token equality is the whole test: each
+                                    // outermost loop minted a fresh token at
+                                    // entry (0.3 L6), so a matching token
+                                    // means the capturing run is the one
+                                    // executing right now; a stale token
+                                    // means the capturing form's loop has
+                                    // exited and the transfer is a typed
+                                    // rejection below.
                                     let owned =
                                         continuation.run_token == state.dyn_frames.run_token.get();
                                     if owned {
@@ -2204,7 +2238,7 @@ pub(crate) fn run_loop<'a>(
                                         break;
                                     }
                                     return Err(EvalError::custom(
-                                        "continuation invoked outside its owning run (that run has ended)",
+                                        "continuation escaped its run",
                                     ));
                                 }
                                 return Err(error);
@@ -2297,7 +2331,12 @@ fn resume_continuation<'a>(
     }
     *dyn_frames.dispatched.borrow_mut() = None;
     let mut restored: Vec<CallFrame<'a>> = Vec::with_capacity(continuation.frames.len());
-    for captured in continuation.frames.iter().rev() {
+    // Snapshot order, no reversal: bottom-first in, bottom-first out — the
+    // immediate caller stays the LAST element so each replayed Return pops
+    // its own caller. The former `.rev()` inverted multi-frame resumes and
+    // mis-paired end-dynamic-wind's owner-depth checks (0.3 L6 tracer
+    // evidence; single-frame snapshots masked it).
+    for captured in continuation.frames.iter() {
         let guard = engine.observation().enter_depth().map_err(|()| {
             EvalError::stack_depth_exhausted(
                 engine.observation().depth_reached(),
@@ -2953,7 +2992,11 @@ pub(crate) fn set_global(
     if engine.env().set_global(name, value.clone()) {
         return Ok(());
     }
-    // Define-as-set: bind in the root env.
-    engine.env().set(name.to_string(), value);
-    Ok(())
+    // 0.3 L5 (audit semantic fix 1): `set!` on an undefined variable is a
+    // typed rejection, not a silent root binding. `def` defines; `set!`
+    // mutates — the define-as-set fallback let `(set! fresh 7)` manufacture
+    // a binding the rest of the program would then read as pre-existing.
+    Err(EvalError::custom(format!(
+        "cannot set! undefined variable: {name}"
+    )))
 }

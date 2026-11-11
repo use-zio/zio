@@ -10,20 +10,21 @@ const scenes = [
   { task: '数据处理', body: '集合操作、流水线与数据规则，整理结构化信息。', href: '/libraries/std/', label: '标准库' },
   { task: '浏览器交互', body: '通过 JavaScript 互操作访问页面对象，即刻可试。', href: '/playground/', label: '在线运行' },
   { task: '数值计算', body: '向量与张量计算；原生操作的能力边界见文档。', href: '/libraries/numa/', label: 'Numa 数值库' },
-  { task: 'Agent 编排', body: '组织模型调用、工具和会话；需相应宿主支持。', href: '/libraries/loom/', label: 'Loom 会话库' },
-  { task: '学习与评估', body: '学习策略库：评估、迭代与快照管理的接口。', href: '/libraries/learning/', label: 'Learning 库' },
+  { task: '查函数写代码', body: '函数地图搜索全部符号，看示例、直接在页面里运行。', href: '/reference/functions/', label: '函数地图' },
+  { task: 'Agent 编排', body: '组织模型调用、工具和会话；loom 是独立仓库，见其文档。', href: 'https://github.com/use-zio/loom', label: 'Loom 会话库' },
 ];
 const features = [
   { name: '表达式组成程序', href: '/syntax/', body: '统一的 S 表达式描述计算：调用、条件与绑定自然组合。' },
-  { name: '函数与数据', href: '/syntax/', body: '函数可传递可返回；列表、向量、映射与集合组织数据流。' },
-  { name: '代码即数据', href: '/book/language-reference/#宏macroexpand-与-eval', body: '引用保留结构，宏在求值前变换表达式。' },
+  { name: '函数与数据', href: '/tutorial/', body: '函数可传递可返回；列表、向量、映射与集合组织数据流。' },
+  { name: '代码即数据', href: '/syntax/', body: '引用与准引用保留结构，宏在求值前变换表达式。' },
   { name: '对象与多分派', href: '/docs/zos-spec/', body: '类描述对象，通用函数按参数类型选择方法。' },
-  { name: '原生与浏览器', href: '/playground/', body: '命令行跑脚本，浏览器里在线运行；宿主能力各有边界。' },
+  { name: '完整续体与条件系统', href: '/language-reference/', body: 'call/cc、dynamic-wind、restart 与清理语义，SICP 级控制流。' },
+  { name: 'Common Lisp 形状', href: '/cl-compat/', body: 'defun、defvar、labels 等 CL 形状在 zio 里直接可用。' },
 ];
 const steps = [
-  { n: 1, title: '认识 Zio', body: '了解 Lisp 的表达式、函数、数据与宏，五分钟建立直觉。', href: '/intro/', cta: '开始阅读 →' },
-  { n: 2, title: '练习语法', body: '绑定、调用、条件与顺序求值；每段示例可复制。', href: '/syntax/', cta: '语法入门 →' },
-  { n: 3, title: '运行你的程序', body: '浏览器里就是真实的 Zio——修改示例，立即执行。', href: '/playground/', cta: '在线运行 →' },
+  { n: 1, title: '认识 Zio', body: '五分钟建立直觉；页面上的每段代码都能改了就跑。', href: '/intro/', cta: '开始阅读 →' },
+  { n: 2, title: '跟着教程写', body: '从值与函数到宏与续体的渐进路线，示例共享一个会话。', href: '/tutorial/', cta: '进入教程 →' },
+  { n: 3, title: '查语法与函数', body: '语法参考覆盖全部形状；函数地图可搜索、可运行、可测。', href: '/reference/functions/', cta: '函数地图 →' },
 ];
 ---
 <Base title="Zio — 通用 Lisp 编程语言" description="Zio 是 Lisp 家族的通用编程语言。从表达式、函数与数据开始，探索库与使用场景，在浏览器在线运行代码。">

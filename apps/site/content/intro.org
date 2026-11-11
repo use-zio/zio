@@ -1,0 +1,47 @@
+#+TITLE: 认识 Zio
+#+DESCRIPTION: 五分钟建立对 Zio 的直觉：表达式、函数、数据与宏——页面上的每段代码都可以直接编辑运行。
+#+ORDER: 1
+
+* 一个表达式开始
+
+Zio 是 Lisp 家族的通用编程语言。程序由 S 表达式组成：调用、条件与绑定自然嵌套。右边的代码块是*真实运行*的 Zio（浏览器内 WASM 引擎），修改任意一行再点「运行」，输出就在代码块下方。
+
+#+BEGIN_SRC zio
+(+ 1 (* 2 3))
+#+END_SRC
+
+* 函数与数据
+
+函数是一等值：可以传递、返回、组合。列表、向量、映射与集合组织数据流。
+
+#+BEGIN_SRC zio
+(defn square [x] (* x x))
+(defn sum-of-squares [xs]
+  (reduce + 0 (map square xs)))
+(sum-of-squares [1 2 3 4])
+#+END_SRC
+
+* 代码即数据
+
+引用保留结构，宏在求值前变换表达式。同像性让 Zio 像描述数据一样描述程序。
+
+#+BEGIN_SRC zio
+(defmacro unless [test body]
+  (list 'if test nil body))
+(unless false :ran)
+#+END_SRC
+
+* 完整的 Lisp 传统
+
+Zio 吸收 Scheme、Common Lisp 与 Clojure 的长处：卫生宏（syntax-rules）、条件系统与 restart、完整 call/cc 续体、ZOS 多分派对象协议，以及持久化数据结构。逐项见[[/syntax/][语法参考]]与[[/language-reference/][语言参考]]。
+
+#+BEGIN_SRC zio
+(call-cc (fn [k] (k :escaped) :unreached))
+#+END_SRC
+
+* 下一步
+
+- [[/tutorial/][教程]] —— 从值到宏与续体的渐进路线。
+- [[/syntax/][语法参考]] —— 全部语法形状，每条可执行。
+- [[/sicp-guide/][SICP 指南]] —— 用 Zio 走一遍《计算机程序的构造和解释》。
+- [[/reference/functions/][函数地图]] —— 搜索全部函数，看示例、直接运行。

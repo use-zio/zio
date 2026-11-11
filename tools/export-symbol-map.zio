@@ -1,0 +1,33 @@
+;; ── 符号地图导出 ─────────────────────────────────────────────
+;; 分页扫描 (apropos "") 的全部 root 可见符号（native / stdlib 源码 /
+;; 宏 / 特殊形式），逐项投影为纯字符串字段的 JSON 记录（keyword 直接
+;; json-stringify 会编码成 {"$keyword":…}，故先经 name 转字符串）。
+;; Node 侧 apps/site/scripts/build-symbol-map.mjs 落盘为站点数据。
+;; L7 之后 native 元数据补齐，本脚本零改动即可受益。
+
+(defn kw->str [v] (if (nil? v) nil (name v)))
+
+(defn sym->entry [s]
+  {:name (get s :name)
+   :kind (kw->str (get s :kind))
+   :origin (kw->str (get s :origin))
+   :module (get s :module)
+   :doc (get s :doc)
+   :params (get s :params)
+   :rest (get s :rest)
+   :examples (get s :examples)
+   :source (let [src (get s :source)]
+             (if (nil? src)
+               nil
+               {:name (get src :name) :line (get src :line)}))})
+
+(defn fetch-all [offset acc]
+  (let [r (apropos "" offset 100)]
+    (let [items (get r :items)
+          next (get r :next-offset)
+          all (concat acc items)]
+      (if (nil? next)
+        all
+        (fetch-all next all)))))
+
+(println (json-stringify (map sym->entry (fetch-all 0 []))))

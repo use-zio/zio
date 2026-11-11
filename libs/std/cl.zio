@@ -1,0 +1,180 @@
+;; ── zio.cl — Common Lisp shape compatibility layer ─────────────
+;; CL-shaped names for the zio reader: defun/defvar/defparameter/
+;; defconstant/labels/flet/dolist/prog1/prog2/ignore-errors, plus the
+;; core when-let/if-let re-exported so one require covers the set.
+;;
+;; This is a SHAPE compatibility layer, not Common Lisp: the reader is
+;; zio's, the evaluation model is zio's, and each doc below states the
+;; CL difference that matters for that form. Load with
+;;
+;;   (require :std.cl)
+;;
+;; resolving std/cl.zio inside a granted module root (--lib-dir or
+;; ZIO_PATH pointing at the directory that contains std/).
+;;
+;; NOT implemented, by design (zio has no mechanism for them):
+;; - setf (zio assigns with def/set!; no generalized places),
+;; - &optional / &key / &rest parameter syntax (zio parameters are a
+;;   vector with the & rest marker),
+;; - tagbody/go (no go tags),
+;; - return-from (no named-block mechanism; use functions or loop/recur),
+;; - multiple values (zio functions return one value).
+
+;; doc: (defun name [params] body...) — define a function, exactly
+;; doc: defn under the CL-shaped name. THE ONE SHAPE DIFFERENCE THAT
+;; doc: BITES: parameters are a zio VECTOR [x y], not a CL paren list
+;; doc: (x y) — the reader here is zio's, so a list-shaped parameter
+;; doc: form is refused with a message pointing at the vector shape.
+;; doc:
+;; doc:   (defun square [x] (* x x))
+;; doc:   ; (square 4) → 16
+;; doc:   (defun bad (x) x)
+;; doc:   ; 拒绝: parameters must be a zio vector
+(defmacro defun [name params & body]
+  (if (not (vector? params))
+    (error "cl defun: parameters must be a zio vector [x y], not a CL list (x y)")
+    (cons 'defn (cons name (cons params body)))))
+
+;; doc: (defvar name value) → value — CL defvar semantics: name is left
+;; doc: untouched when it is already bound; value is only evaluated and
+;; doc: assigned when name is unbound. The expansion inlines a
+;; doc: describe-symbol status check (all core names, resolvable at the
+;; doc: call site) and evaluates name's CURRENT value on the bound path,
+;; doc: so value is never even run then. Unlike CL there is no
+;; doc: documentation-string slot.
+;; doc:
+;; doc:   (defvar tuned 10)
+;; doc:   ; 预期 10 (第一次: 未绑定 → 绑定为 10)
+;; doc:   (def tuned 99)
+;; doc:   (defvar tuned 10)
+;; doc:   ; 预期 99 (已绑定 → 不重置)
+(defmacro defvar [name value]
+  (list 'def name
+        (list 'if (list '= (list 'get (list 'describe-symbol (list 'quote name)) ':status)
+                        ':found)
+              name
+              value)))
+
+;; doc: (defparameter name value) → value — CL defparameter semantics:
+;; doc: ALWAYS evaluates value and rebinds name, bound or not (the
+;; doc: counterpart of defvar's keep-if-bound).
+;; doc:
+;; doc:   (defparameter tuned 10)
+;; doc:   (def tuned 99)
+;; doc:   (defparameter tuned 10)
+;; doc:   ; 预期 10 (总是重置)
+(defmacro defparameter [name value]
+  (list 'def name value))
+
+;; doc: (defconstant name value) → value — always rebinds, like
+;; doc: defparameter. CL declares the name immutable and eql across
+;; doc: evaluations; zio enforces neither (no immutable-binding
+;; doc: mechanism), so this is the naming shape only — a declared
+;; doc: difference, not an enforcement.
+;; doc:
+;; doc:   (defconstant limit 100)
+;; doc:   ; 预期 100
+(defmacro defconstant [name value]
+  (list 'def name value))
+
+;; doc: (labels ((f [x] body...) ...) body...) — local functions, one
+;; doc: spec per name, expanding to zio's letfn. Binding is SEQUENTIAL
+;; doc: (earlier names visible to later specs, let-style); zio promises
+;; doc: no mutual reference beyond what let gives, so CL's labels
+;; doc: recursion/mutual-recursion guarantee is NOT carried here — use
+;; doc: top-level defun for self-reference. The specs argument must be
+;; doc: a list.
+;; doc:
+;; doc:   (labels ((double [x] (* x 2)))
+;; doc:     (double 21))
+;; doc:   ; 预期 42
+(defmacro labels [specs & body]
+  (if (not (list? specs))
+    (error "cl labels: bindings must be a list of (name [params] body...) specs")
+    (cons 'letfn (cons specs body))))
+
+;; doc: (flet ((f [x] body...) ...) body...) — the same shape as labels
+;; doc: in zio (letfn expansion, sequential binding). CL distinguishes
+;; doc: flet (no recursion) from labels (recursion); zio promises
+;; doc: neither, so both spellings map to the one local-function shape.
+;; doc: The specs argument must be a list.
+;; doc:
+;; doc:   (flet ((shout [s] (str s "!")))
+;; doc:     (shout "hey"))
+;; doc:   ; 预期 "hey!"
+(defmacro flet [specs & body]
+  (if (not (list? specs))
+    (error "cl flet: bindings must be a list of (name [params] body...) specs")
+    (cons 'letfn (cons specs body))))
+
+;; doc: (dolist [x coll] body...) — run body once per element of coll
+;; doc: with x bound to it, in order; returns nil. The binding must be a
+;; doc: two-element vector ([x coll]), following dotimes' shape. CL's
+;; doc: (dolist (x coll) ...) uses a paren list and an optional result
+;; doc: form — the result form is not carried (dolist is nil-valued
+;; doc: here); a non-vector or wrong-arity binding is refused.
+;; doc:
+;; doc:   (dolist [x [1 2 3]] (println x))
+;; doc:   ; 打印 1 2 3，返回 nil
+(defmacro dolist [binding & body]
+  (if (or (not (vector? binding)) (not= (count binding) 2))
+    (error "cl dolist requires a two-element [x coll] vector binding")
+    (let* [x (nth binding 0)
+           c (gensym)
+           i (gensym)]
+      ;; Walk by index against count: an element that IS nil must not
+      ;; end the walk, so the loop condition never tests the element.
+      (list 'let (vector c (nth binding 1))
+            (list 'loop (vector i 0)
+                  (list 'if (list '< i (list 'count c))
+                        (list 'let (vector x (list 'nth c i))
+                              (cons 'do (core--snoc body (list 'recur (list '+ i 1)))))
+                        nil))))))
+
+;; doc: (prog1 expr body...) → expr's value — evaluates expr FIRST, then
+;; doc: body left to right, and returns expr's value. expr is evaluated
+;; doc: exactly once (a gensym'd slot).
+;; doc:
+;; doc:   (prog1 :first (println "side"))
+;; doc:   ; 打印 side，预期 :first
+(defmacro prog1 [expr & body]
+  (let [g (gensym)]
+    (list 'let (vector g expr)
+          (cons 'do (core--snoc body g)))))
+
+;; doc: (prog2 expr1 expr2 body...) → expr2's value — evaluates expr1
+;; doc: for effect, then expr2, then body, returning expr2's value.
+;; doc:
+;; doc:   (prog2 (println "one") :second (println "three"))
+;; doc:   ; 打印 one three，预期 :second
+(defmacro prog2 [first-expr second-expr & body]
+  (list 'do first-expr (cons 'prog1 (cons second-expr body))))
+
+;; doc: (ignore-errors body...) → body's value, or nil on ANY error —
+;; doc: CL ignore-errors shape. zio's with-handlers declines when its
+;; doc: handler returns a value, so the working shape here is the
+;; doc: try/catch expansion: (try (do body...) (catch any nil)). The
+;; doc: error object is NOT returned — the handler discards it (zio
+;; doc: binds the error message string to *error* inside a catch, but
+;; doc: ignore-errors returns nil exactly like CL) — and the error is
+;; doc: swallowed: no condition escapes.
+;; doc:
+;; doc:   (ignore-errors (error "boom"))
+;; doc:   ; 预期 nil
+;; doc:   (ignore-errors 1 2)
+;; doc:   ; 预期 2
+(defmacro ignore-errors [& body]
+  (list 'try (cons 'do body) (list 'catch 'any nil)))
+
+;; ── Re-exports from core ─────────────────────────────────────
+;; when-let/if-let live in the bootstrap core (they are stdlib, not CL
+;; only); binding them here under the module's own env lets std.cl
+;; export the pair, so one require covers the whole CL-shaped set.
+
+(def when-let when-let)
+(def if-let if-let)
+
+;; ── Module export marker ─────────────────────────────────────
+(export defun defvar defparameter defconstant
+        labels flet dolist prog1 prog2 ignore-errors
+        when-let if-let)

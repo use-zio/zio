@@ -442,7 +442,12 @@ fn remaining_public_forms_keep_ast_values_and_effects() {
             ])),
         ),
         (
-            "(let [x 1] (let [] (set! missing 42) missing))",
+            // 0.3 L5: set! mutates a bound name — `def` defines first.
+            // Setting an UNDEFINED variable is now a typed rejection
+            // ("cannot set! undefined variable"), pinned in
+            // semantic_contract.rs on both faces; the old define-as-set
+            // row here manufactured a binding silently.
+            "(do (def missing nil) (let [x 1] (let [] (set! missing 42) missing)))",
             Value::Integer(42),
         ),
     ] {

@@ -160,42 +160,90 @@
 
 ;; ── Sequence ─────────────────────────────────────────────────
 
-;; doc: (first coll) — first element: car of a list, index 0 of a vector.
+;; doc: (first coll) — first element: car of a list, index 0 of a vector;
+;; doc: nil for nil, the empty sequence (aligned with Clojure).
+;; doc:
+;; doc:   (first [1 2 3])
+;; doc:   ; 预期 1
+;; doc:   (first nil)
+;; doc:   ; 预期 nil
 (defn first [coll]
-  (if (list? coll) (car coll) (get coll 0)))
+  (if (nil? coll)
+    nil
+    (if (list? coll) (car coll) (get coll 0))))
 
 ;; doc: (second coll) — second element of coll, nil when absent.
 (defn second [coll]
   (first (rest coll)))
 
 ;; doc: (rest coll) — coll without its first element: cdr of a list,
-;; doc: otherwise a slice from index 1 to the end.
+;; doc: otherwise a slice from index 1 to the end; nil for nil (the
+;; doc: empty sequence, aligned with Clojure).
+;; doc:
+;; doc:   (rest [1 2 3])
+;; doc:   ; 预期 [2 3]
+;; doc:   (rest nil)
+;; doc:   ; 预期 nil
 (defn rest [coll]
-  (if (list? coll) (cdr coll) (slice coll 1 (count coll))))
+  (if (nil? coll)
+    nil
+    (if (list? coll) (cdr coll) (slice coll 1 (count coll)))))
 
 ;; doc: (last coll) — last element: index count-1 of a vector, otherwise
-;; doc: the final element via list traversal.
+;; doc: the final element via list traversal; nil for nil and for an
+;; doc: empty collection (aligned with Clojure).
+;; doc:
+;; doc:   (last [1 2 3])
+;; doc:   ; 预期 3
+;; doc:   (last nil)
+;; doc:   ; 预期 nil
 (defn last [coll]
-  (if (vector? coll)
-    (get coll (dec (count coll)))
-    (if (nil? (cdr coll))
-      (car coll)
-      (last (cdr coll)))))
+  (if (or (nil? coll) (= (count coll) 0))
+    nil
+    (if (vector? coll)
+      (get coll (dec (count coll)))
+      (if (nil? (cdr coll))
+        (car coll)
+        (last (cdr coll))))))
 
-;; doc: (nth coll n) — n-th element of coll (0-based), nil when coll is nil.
-;; doc: Errors implicitly when n exceeds the collection length.
+;; doc: (nth coll n) — n-th element of coll (0-based); nil when coll is
+;; doc: nil, and nil when a LIST has no element at n (the historical walk
+;; doc: behavior, kept for compatibility). A vector index beyond the
+;; doc: length, or a negative index on any collection, is a typed error
+;; doc: carrying the real index and the real length.
+;; doc:
+;; doc:   (nth [1 2 3] 1)
+;; doc:   ; 预期 2
+;; doc:   (nth [1 2] 5)
+;; doc:   ; 预期 index out of bounds: index 5 but length is 2
 (defn nth [coll n]
   (if (nil? coll)
     nil
-    (if (= n 0) (first coll) (nth (rest coll) (dec n)))))
+    (if (or (not (integer? n)) (< n 0))
+      (error (str "nth requires a non-negative integer index, got " n))
+      (if (vector? coll)
+        (if (>= n (count coll))
+          (error (str "index out of bounds: index " n " but length is " (count coll)))
+          (get coll n))
+        (if (= n 0)
+          (first coll)
+          (nth (rest coll) (dec n)))))))
 
 ;; ── Higher-order ─────────────────────────────────────────────
 
 ;; doc: (partial f & args) — function that calls f with args prepended to
-;; doc: the arguments it receives.
+;; doc: the arguments it receives. zio apply spreads its LAST argument, so
+;; doc: the prepended args and the call-time args are concatenated into
+;; doc: one vector first — a plain list wrap here would hand f the vector
+;; doc: itself as a positional argument.
+;; doc:
+;; doc:   ((partial + 1) 2)
+;; doc:   ; 预期 3
+;; doc:   ((partial list 1) 2 3)
+;; doc:   ; 预期 (1 2 3)
 (defn partial [f & args]
   (fn [& more-args]
-    (apply f (apply list (apply list args more-args)))))
+    (apply f (concat args more-args))))
 
 ;; doc: (every? f coll) → boolean — true when f is truthy for every
 ;; doc: element of coll; an empty collection (or nil) is true.
@@ -234,19 +282,59 @@
 
 ;; ── Sequence Operations ──────────────────────────────────────
 
-;; doc: (take n coll) — first n elements of coll as a list; nil when coll
-;; doc: is nil or n is 0.
+;; doc: (take n coll) — the first n elements of coll, in a NEW collection
+;; doc: of coll's own kind: vector in → vector out, list in → list out,
+;; doc: nil in → nil. This kind rule holds for take, drop and filter
+;; doc: alike. n beyond the length stops at the length.
+;; doc:
+;; doc:   (take 2 [1 2 3])
+;; doc:   ; 预期 [1 2]
+;; doc:   (take 2 '(1 2 3))
+;; doc:   ; 预期 (1 2)
 (defn take [n coll]
-  (if (or (nil? coll) (= n 0))
+  (if (nil? coll)
     nil
-    (cons (first coll) (take (dec n) (rest coll)))))
+    (if (or (<= n 0) (= (count coll) 0))
+      (if (list? coll) nil [])
+      (loop [i 0 acc []]
+        (if (or (>= i n) (>= i (count coll)))
+          (if (list? coll) (apply list acc) acc)
+          (recur (+ i 1) (vector-conj acc (get coll i))))))))
 
-;; doc: (drop n coll) — coll without its first n elements; coll unchanged
-;; doc: when coll is nil or n is 0.
+;; doc: (drop n coll) — coll without its first n elements; kind follows
+;; doc: the same rule as take (vector in → vector out, list in → list
+;; doc: out, nil in → nil); an exhausted list ends at nil, the empty
+;; doc: list.
+;; doc:
+;; doc:   (drop 2 [1 2 3])
+;; doc:   ; 预期 [3]
+;; doc:   (drop 2 '(1 2 3))
+;; doc:   ; 预期 (3)
 (defn drop [n coll]
   (if (or (nil? coll) (= n 0))
     coll
     (drop (dec n) (rest coll))))
+
+;; doc: (filter pred coll) — the elements of coll for which pred is
+;; doc: truthy, preserving order, in a collection of coll's own kind:
+;; doc: vector in → vector out, list in → list out, nil in → nil (the
+;; doc: same kind rule as take/drop). pred is invoked through apply, so
+;; doc: a macro value in the pred slot is the same typed refusal the
+;; doc: other higher-order natives give, not an expansion.
+;; doc:
+;; doc:   (filter even? [1 2 3 4])
+;; doc:   ; 预期 [2 4]
+;; doc:   (filter odd? '(1 2 3))
+;; doc:   ; 预期 (1 3)
+(defn filter [pred coll]
+  (if (nil? coll)
+    nil
+    (loop [c coll acc []]
+      (if (or (nil? c) (= (count c) 0))
+        (if (list? coll) (apply list acc) acc)
+        (let [x (first c)]
+          (recur (rest c)
+                 (if (apply pred [x]) (vector-conj acc x) acc)))))))
 
 ;; doc: (range-list end) or (range-list start end) → list — the range
 ;; doc: sequence as a list, so car/cdr accept it: the list counterpart
@@ -538,6 +626,50 @@
                   (cons 'do (core--snoc body (list 'recur (list '+ i 1) g)))
                   nil)))))
 
+;; doc: (when-let [name expr] & body) — evaluates expr once; when the
+;; doc: value is non-nil, binds it to name and evaluates body, returning
+;; doc: the last body value; nil otherwise. The binding must be a
+;; doc: two-element vector; the name slot accepts a destructuring
+;; doc: pattern. Unlike Clojure, a false value is non-nil here and so
+;; doc: binds (zio's boundary: the check is nil, not truthiness).
+;; doc:
+;; doc:   (when-let [x 5] (* x 2))
+;; doc:   ; 预期 10
+;; doc:   (when-let [x nil] :ran)
+;; doc:   ; 预期 nil
+(defmacro when-let [binding & body]
+  (if (or (not (vector? binding)) (not= (count binding) 2))
+    (error "when-let requires a two-element [name expr] vector binding")
+    (let [g (gensym)]
+      (list 'let (vector g (nth binding 1))
+            (list 'if (list 'not (list 'nil? g))
+                  (list 'let (vector (nth binding 0) g) (cons 'do body))
+                  nil)))))
+
+;; doc: (if-let [name expr] then else?) — evaluates expr once; non-nil
+;; doc: binds it to name and evaluates then; otherwise evaluates else,
+;; doc: or nil when the else branch is absent. The binding must be a
+;; doc: two-element vector; the name slot accepts a destructuring
+;; doc: pattern. Same non-nil boundary as when-let.
+;; doc:
+;; doc:   (if-let [x 5] :yes :no)
+;; doc:   ; 预期 :yes
+;; doc:   (if-let [x nil] :yes :no)
+;; doc:   ; 预期 :no
+(defmacro if-let [binding & then-else]
+  (if (or (not (vector? binding)) (not= (count binding) 2))
+    (error "if-let requires a two-element [name expr] vector binding")
+    (if (or (empty? then-else) (> (count then-else) 2))
+      (error "if-let requires a then branch and an optional else branch")
+      (let* [g (gensym)
+             then (first then-else)
+             more (rest then-else)
+             else (if (nil? more) nil (first more))]
+        (list 'let (vector g (nth binding 1))
+              (list 'if (list 'not (list 'nil? g))
+                    (list 'let (vector (nth binding 0) g) then)
+                    else))))))
+
 ;; ── Formatting ───────────────────────────────────────────────
 ;; (format fmt & args) renders `{}` positional placeholders and `{{`/`}}`
 ;; literal braces (ADR-035). The helpers walk the format string as a
@@ -601,6 +733,44 @@
         (apply str (core--format-render chars 0 args))
         (error (str "format wants " wanted " argument(s), got " (count args)))))
     (error "format requires a string format")))
+
+;; ── String joining ───────────────────────────────────────────
+;; str-join spans two call shapes: (str-join sep coll) over a list or
+;; vector, and the variadic (str-join sep item ...) kept for
+;; compatibility with earlier releases. A single list/vector argument
+;; selects the collection shape; everything else is the variadic one.
+;; This stdlib definition shadows the raw native, whose variadic shape
+;; rendered a collection argument as its printed form instead of
+;; joining it.
+
+;; doc: (core--join-from items sep) → string — items joined with sep,
+;; doc: each rendered with str. Internal helper for str-join.
+(defn core--join-from [items sep]
+  (loop [c items acc "" first? true]
+    (if (or (nil? c) (= (count c) 0))
+      acc
+      (if first?
+        (recur (rest c) (str (first c)) false)
+        (recur (rest c) (str acc sep (first c)) false)))))
+
+;; doc: (str-join sep coll) / (str-join sep item ...) → string — join
+;; doc: with sep. A two-argument call whose second argument is a list or
+;; doc: vector joins that collection's elements (each rendered with
+;; doc: str); any other call shape is variadic over the arguments after
+;; doc: sep, the pre-0.3 form, kept for compatibility. A non-string sep
+;; doc: is a typed refusal.
+;; doc:
+;; doc:   (str-join "-" ["a" "b"])
+;; doc:   ; 预期 "a-b"
+;; doc:   (str-join "-" "a" "b")
+;; doc:   ; 预期 "a-b"
+(defn str-join [sep & parts]
+  (if (not (string? sep))
+    (error "str-join requires a string separator")
+    (if (and (= (count parts) 1)
+             (or (list? (first parts)) (vector? (first parts))))
+      (core--join-from (first parts) sep)
+      (core--join-from parts sep))))
 
 ;; ── Mutable cells ─────────────────────────────────────────────
 ;; ADR-041. A cell is a first-class single-threaded value box: the

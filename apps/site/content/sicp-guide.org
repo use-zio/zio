@@ -1,0 +1,334 @@
+#+TITLE: SICP 指南
+#+DESCRIPTION: 用《计算机程序的构造和解释》的七大核心思想逐一检验 zio：高阶抽象、数据导向、符号数据、环境模型、流、元循环求值器与非确定性求值。每个演示都可在共享会话里直接运行。
+#+ORDER: 7
+
+* 为什么用 SICP 检验一门语言
+
+SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手段**——一门语言是否"完备"，就看这些思想能否在它上面自然表达。zios 审核用它做了七项检验（S1–S7），全部程序实跑通过；本页给出每个思想的核心演示，完整推导与对照见[[/book/sicp-guide/][语法手册的完整章节]]。
+
+* S1 高阶抽象：sum、compose、不动点
+
+=sum= 把"对区间求和"抽象成接收 =term= 与 =next= 的函数；=compose= / =repeated= 返回"过程的过程"——SICP 1.3 的核心动作在 zio 里逐字成立。
+
+#+BEGIN_SRC zio
+;; zio 的 cons:cdr 位置必须是列表(Clojure 式正规表)
+(println (cons 1 (list 2 3)))
+(println (car (cons 1 (list 2 3))))
+(println (cdr (cons 1 (list 2 3))))
+
+;; SICP 式 pair 用二元正规表模拟:car 取首,cadr 取第二
+(defn make-pair [a b] (list a b))
+(defn pair-first [p] (car p))
+(defn pair-second [p] (car (cdr p)))
+(def p (make-pair :n 42))
+(println (pair-first p) (pair-second p))
+
+;; 陷阱一:点对文本读作三元素列表,不是点对
+(println '(1 . 2))
+(println (count '(1 . 2)))
+
+;; 陷阱二:'() 是列表值,不是 nil;SICP 式 pair? 要同时排除两种"空"
+(defn pair? [x] (and (list? x) (not (nil? x)) (not= 0 (count x))))
+(println (pair? (list 1 2)) (pair? '()) (pair? nil))
+(println (nil? '()) (nil? nil) (eq? '() nil))
+
+#+END_SRC
+
+* S2 数据抽象与数据导向
+
+数据的多重表示、按类型分派（SICP 2.1/2.4）在 zio 用"标签 + 字典"即可表达；点对与可变 pair 的绕道（闭包 cell、流 = [head memo-thunk] 二元表）见书稿对照章。
+
+* S3 符号数据：求导器
+
+=quote= 让"表达式"成为可操作的数据。=deriv= 对引用的表达式递归求导，构造函数顺便化简——第三行与教材 d/dx(x·y·(x+3)) 的化简结果逐字符一致。
+
+#+BEGIN_SRC zio
+;; SICP 1.3 —— 高阶过程:sum 抽象、一等过程、不动点
+(defn sum [term a next b]
+  (if (> a b) 0 (+ (term a) (sum term (next a) next b))))
+(defn inc [n] (+ n 1))
+(println (sum (fn [x] x) 1 inc 10))
+
+(defn pi-term [x] (/ 1.0 (* x (+ x 2))))
+(println (* 8.0 (sum pi-term 1 (fn [x] (+ x 4)) 10000)))
+
+;; 一等过程:compose 与 repeated 返回"过程的过程"
+(defn compose [f g] (fn [x] (f (g x))))
+(println ((compose inc (fn [x] (* x x))) 6))
+(defn repeated [f n]
+  (fn [x]
+    (loop [i 0 acc x]
+      (if (= i n) acc (recur (+ i 1) (f acc))))))
+(println ((repeated inc 3) 5))
+
+;; 1.3.3 不动点:求 x ↦ 1 + 1/x 的不动点(黄金比)
+(def tolerance 0.00001)
+(defn fixed-point [f guess]
+  (let [next (f guess)]
+    (if (< (abs (- guess next)) tolerance) next
+        (fixed-point f next))))
+(println (fixed-point (fn [x] (+ 1.0 (/ 1.0 x))) 1.0))
+
+;; x ↦ 1000/x 直接迭代会震荡,用平均阻尼抑制(1.3.4 的技巧)
+(defn average-damp [f] (fn [x] (/ (+ x (f x)) 2.0)))
+(println (fixed-point (average-damp (fn [x] (/ 1000.0 x))) 10.0))
+
+#+END_SRC
+
+* S4 状态与环境模型
+
+=make-withdraw= 的两次调用产生*独立*的 =balance=——每次调用新 frame，闭包捕获各自的绑定；消息传递版 =make-account= 再加一层。
+
+#+BEGIN_SRC zio
+;; SICP 2.1/2.4 —— 有理数数据抽象 + 数据导向操作表
+(defn cadr2 [x] (car (cdr x)))
+(defn gcd [a b] (if (= b 0) a (gcd b (mod a b))))
+
+;; 2.1.1 有理数:构造时约分并把符号放进分子
+(defn make-rat [n d]
+  (let [g (gcd (abs n) (abs d))]
+    (if (< d 0) (list (- (/ n g)) (- (/ d g))) (list (/ n g) (/ d g)))))
+(defn numer [x] (car x))
+(defn denom [x] (cadr2 x))
+(defn add-rat [x y]
+  (make-rat (+ (* (numer x) (denom y)) (* (numer y) (denom x)))
+            (* (denom x) (denom y))))
+(defn print-rat [x] (println (numer x) "/" (denom x)))
+(print-rat (add-rat (make-rat 1 2) (make-rat 1 3)))
+(print-rat (make-rat -1 2))
+(print-rat (add-rat (make-rat 1 2) (make-rat -1 2)))
+
+;; 2.4.3 数据导向:二维操作表(操作 × 类型),install 包注册方法
+(def *op-table* {})
+(defn put-op [op type item]
+  (set! *op-table* (assoc *op-table* op (assoc (get *op-table* op {}) type item))))
+(defn get-op [op type] (get (get *op-table* op {}) type nil))
+(defn attach-tag [tag c] (cons tag c))
+(defn type-tag [d] (car d))
+(defn contents [d] (cdr d))
+(defn apply-generic [op & args]
+  (let [proc (get-op op (type-tag (first args)))]
+    (if proc (apply proc args) "no method for this type")))
+
+(defn install-rectangular-package []
+  (put-op 'real-part 'rectangular (fn [z] (car (contents z))))
+  (put-op 'imag-part 'rectangular (fn [z] (cadr2 (contents z))))
+  'done)
+(defn install-polar-package []
+  (put-op 'real-part 'polar (fn [z] "m*cos(a)"))
+  (put-op 'magnitude 'polar (fn [z] (car (contents z))))
+  'done)
+(install-rectangular-package)
+(install-polar-package)
+
+(defn make-from-real-imag [r i] (attach-tag 'rectangular (list r i)))
+(defn make-from-mag-ang [m a] (attach-tag 'polar (list m a)))
+(println (apply-generic 'real-part (make-from-real-imag 3 4)))
+(println (apply-generic 'magnitude (make-from-mag-ang 5.0 0.0)))
+(println (apply-generic 'imag-part (make-from-mag-ang 5.0 0.0)))
+
+#+END_SRC
+
+* S5 流与素数筛
+
+zio 急切求值，但 =delay= 宏 + =memo-proc= 手写承诺，=cons-stream= 让 cdr 位置变承诺——SICP 3.5 的全部流装备可用。0.3 也提供 ADR-041 原语（=cons-stream= / =stream-car= / =stream-cdr= 直接可用），教学版用于展示机制本身。
+
+#+BEGIN_SRC zio
+;; SICP 2.3.2 —— 符号数据:对"引用的表达式"求导
+(defn pair? [x] (and (list? x) (not (nil? x)) (not= 0 (count x))))
+(defn variable? [e] (symbol? e))
+(defn same-variable? [v1 v2] (and (symbol? v1) (symbol? v2) (eq? v1 v2)))
+(defn sum? [e] (and (pair? e) (eq? (car e) '+)))
+(defn addend [e] (car (cdr e)))
+(defn augend [e] (car (cdr (cdr e))))
+(defn product? [e] (and (pair? e) (eq? (car e) '*)))
+(defn multiplier [e] (car (cdr e)))
+(defn multiplicand [e] (car (cdr (cdr e))))
+
+;; 构造函数顺便化简(2.3.2 的 a.~d. 规则)
+(defn make-sum [a1 a2]
+  (cond ((and (number? a1) (= a1 0)) a2)
+        ((and (number? a2) (= a2 0)) a1)
+        (else (list '+ a1 a2))))
+(defn make-product [m1 m2]
+  (cond ((or (and (number? m1) (= m1 0)) (and (number? m2) (= m2 0))) 0)
+        ((and (number? m1) (= m1 1)) m2)
+        ((and (number? m2) (= m2 1)) m1)
+        (else (list '* m1 m2))))
+
+(defn deriv [exp var]
+  (cond ((number? exp) 0)
+        ((variable? exp) (if (same-variable? exp var) 1 0))
+        ((sum? exp) (make-sum (deriv (addend exp) var) (deriv (augend exp) var)))
+        ((product? exp) (make-sum
+                         (make-product (deriv (multiplier exp) var) (multiplicand exp))
+                         (make-product (multiplier exp) (deriv (multiplicand exp) var))))
+        (else "unknown expression type")))
+
+(println (deriv '(+ x 3) 'x))
+(println (deriv '(* x y) 'x))
+(println (deriv '(* (* x y) (+ x 3)) 'x))
+;; SICP 3.1/3.3 —— 状态、赋值与环境模型
+(defn make-withdraw [balance]
+  (fn [amount]
+    (if (>= balance amount)
+      (do (set! balance (- balance amount)) balance)
+      "Insufficient funds")))
+(def w1 (make-withdraw 100))
+(println (w1 30))
+(println (w1 80))
+(def w2 (make-withdraw 100))
+(println (w2 50))
+
+;; 消息传递:dispatch 按 m 选出内部过程,内部过程共享 balance
+(defn make-account [balance]
+  (let [withdraw (fn [amount]
+                   (if (>= balance amount)
+                     (do (set! balance (- balance amount)) balance)
+                     "Insufficient funds"))
+        deposit (fn [amount]
+                  (set! balance (+ balance amount))
+                  balance)
+        dispatch (fn [m]
+                   (cond ((eq? m 'withdraw) withdraw)
+                         ((eq? m 'deposit) deposit)
+                         (else "unknown request")))]
+    dispatch))
+(def acc (make-account 100))
+(println ((acc 'withdraw) 40))
+(println ((acc 'deposit) 25))
+(println ((acc 'withdraw) 100))
+
+;; 3.1.3 闭包共享内部状态:累加器
+(defn make-accumulator [total]
+  (fn [n] (set! total (+ total n)) total))
+(def a1 (make-accumulator 10))
+(println (a1 5) (a1 10))
+
+;; 3.3.3 局部表:闭包捕获可变映射 = 对象的内部状态
+(defn make-table []
+  (let [local-table {}]
+    (fn [m]
+      (cond ((eq? m 'lookup) (fn [k] (get local-table k nil)))
+            ((eq? m 'insert!) (fn [k v] (set! local-table (assoc local-table k v)) 'ok))
+            (else "unknown")))))
+(def tbl (make-table))
+((tbl 'insert!) :key1 42)
+(println ((tbl 'lookup) :key1))
+(println ((tbl 'lookup) :missing))
+
+#+END_SRC
+
+=stream-ref primes 99= 的 541 是第 100 个素数，与教材一致。
+
+* S6 元循环求值器（重点）
+
+SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语义核心。环境模型——frame 是闭包捕获的可变映射，沿 parent 链查找与赋值：
+
+#+BEGIN_SRC zio
+;; SICP 3.5 —— 在急切求值的 zio 上手写惰性流
+(defn memo-proc [p]
+  (let [ran? false result nil]
+    (fn []
+      (if ran? result
+        (do (set! result (p)) (set! ran? true) result)))))
+(defmacro delay [expr] (list 'memo-proc (list 'fn '[] expr)))
+(defmacro cons-stream [a b] (list 'list a (list 'memo-proc (list 'fn '[] b))))
+(defn stream-car [s] (car s))
+(defn stream-cdr [s] ((car (cdr s))))
+
+(defn stream-ref [s n]
+  (if (= n 0) (stream-car s) (stream-ref (stream-cdr s) (- n 1))))
+(defn stream-map [f s]
+  (if (nil? s) nil
+      (cons-stream (f (stream-car s)) (stream-map f (stream-cdr s)))))
+(defn stream-filter [p s]
+  (cond ((nil? s) nil)
+        ((p (stream-car s)) (cons-stream (stream-car s) (stream-filter p (stream-cdr s))))
+        (else (stream-filter p (stream-cdr s)))))
+
+;; 3.5.1 正整数流与素数筛(3.5.2)
+(defn int-gen [n] (cons-stream n (int-gen (+ n 1))))
+(def integers (int-gen 1))
+(println (stream-ref integers 0) (stream-ref integers 999))
+(defn sieve [s]
+  (cons-stream (stream-car s)
+               (sieve (stream-filter (fn [x] (not= 0 (mod x (stream-car s)))) (stream-cdr s)))))
+(def primes (sieve (int-gen 2)))
+(println (stream-ref primes 0) (stream-ref primes 9) (stream-ref primes 99))
+
+;; 3.5.2 隐式定义的 fibs
+(defn fib-gen [a b] (cons-stream a (fib-gen b (+ a b))))
+(def fibs (fib-gen 0 1))
+(println (stream-ref fibs 10))
+
+;; 逐元素相加:整数流加上自己右移一位 = 2,4,6,...
+(defn add-streams [s1 s2]
+  (cons-stream (+ (stream-car s1) (stream-car s2))
+               (add-streams (stream-cdr s1) (stream-cdr s2))))
+(println (stream-ref (add-streams integers (stream-cdr integers)) 5))
+
+#+END_SRC
+
+完整版（eval/apply 闭环：quote/if/fn/def/set!/do/cond + 调用，fact 10 = 3628800 在被解释语言里闭环）120 行，见[[/book/sicp-guide/][书稿 S6 节]]。
+
+* S7 非确定性求值：CPS 版 amb
+
+call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，见语言参考），正式路径是显式 CPS：每个选择点把"成功续体"与"失败续体"作为普通函数参数传递——这正是 SICP 4.3.3 分析式求值器的思想，不需要底层跳转。
+
+#+BEGIN_SRC zio
+;; SICP 4.3 —— 非确定性求值:显式 CPS 续体传递(不经 call-cc)
+(defn range-l [a b] (if (> a b) nil (cons a (range-l (+ a 1) b))))
+
+;; amb:给 succeed 当前候选;若被拒绝,沿 fail 续体回溯到其余候选
+(defn amb-cps [choices succeed fail]
+  (if (nil? choices)
+    (fail)
+    ((succeed (car choices)) (fn [] (amb-cps (cdr choices) succeed fail)))))
+(defn require-cps [p succ fail] (if p (succ) (fail)))
+
+;; 第一解:1..20 内的勾股三元组 a² + b² = c²
+(defn solve-c [a b fail-b]
+  (amb-cps (range-l 1 20)
+           (fn [c]
+             (fn [fail-c]
+               (require-cps (= (+ (* a a) (* b b)) (* c c)) (fn [] [a b c]) fail-c)))
+           fail-b))
+(defn solve-b [a fail-a]
+  (amb-cps (range-l 1 20)
+           (fn [b] (fn [fail-b] (solve-c a b fail-b)))
+           fail-a))
+(defn solve []
+  (amb-cps (range-l 1 20)
+           (fn [a] (fn [fail-a] (solve-b a fail-a)))
+           (fn [] "no solution")))
+(println (solve))
+
+;; 穷举全部解:成功后不返回,继续调用 fail-c 走完整个搜索树
+(def *solutions* 0)
+(defn all-c [a b fail-b]
+  (amb-cps (range-l 1 20)
+           (fn [c]
+             (fn [fail-c]
+               (require-cps (= (+ (* a a) (* b b)) (* c c))
+                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (fail-c)))
+                            fail-c)))
+           fail-b))
+(defn all-b [a fail-a]
+  (amb-cps (range-l 1 20)
+           (fn [b] (fn [fail-b] (all-c a b fail-b)))
+           fail-a))
+(defn solve-all []
+  (amb-cps (range-l 1 20)
+           (fn [a] (fn [fail-a] (all-b a fail-a)))
+           (fn [] "counting done")))
+(println (solve-all) "solutions=" *solutions*)
+
+#+END_SRC
+
+* 学习路径
+
+1. 先读[[/intro/][入门]]与[[/tutorial/][教程]]建立基本直觉；
+2. 用本页 S1–S7 逐个把玩——所有块共享一个会话，可以把 S5 的流喂给 S6 的元循环求值器；
+3. 语义边界与两处已知异常（跨 form 续体、amb 嵌套）见[[/language-reference/][语言参考]]；
+4. 想读完整推导与章节对照表，去[[/book/sicp-guide/][语法手册的完整章节]]。
