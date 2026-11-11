@@ -1189,3 +1189,31 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 **代价**：groiz 需要第二个子模块（loom）与双 share 授予；loom 仓库需自建 workspace/CI/发行面（WP-11 范围相应收缩）；candidate 候选执行面的 read-only 授予从单根变多根（`make-execute-binding` 增 `:app-shares`）。
 
 **约束**：不改 require 名（包系统正式化 WP-08 再统一命名）；不动执行语义；`libs/` 不再新增领域包；zio 仓库 `apps/` 只留 site。验收硬门：全 workspace --all-features 测试零失败 + self-build 字节相等 + loom 仓库合同测试绿。
+
+## ADR-044：Lisp-2 双命名空间与 defun 主面——函数槽、#'、双形态参数与永久别名
+
+**背景**：表面现状实证（2026-11-11 探针，0.3 引擎）：`(let [f 42] (f 1))` 报 "not a function: integer 42"——词法变量遮蔽头位调用，单命名空间（Clojure/Scheme 式 Lisp-1）；`(map f [1 2 3])` 裸符号值传递调用成功；`#'f` 打印为 `f` 且 `(map #'f …)` 报错——`#'` 仅为 `(quote f)` 糖且无有效消费者；docs 零处声明 Lisp-2。另有两套参数语法并存：fn/defn 向量参数（L1 多 arity＋解构）与 ZOS `defgeneric`/`defmethod` 括号参数。面积：bootstrap 资产 ≈267 处 defn（compiler 58／evaluator 76／core 66／expand 24／reader 28／analyze 15）、libs ≈95 处、语料/book/测试 35 文件。用户目标函数「核心强大、可扩展」，2026-11-11 确认：T1（本 ADR）先于 T2（ADR-043 effects），defun 双形态融合，defn 永久别名，0.3（defn 面）照旧发布。排序理由：handle clause 形状在最终表面上只定义一次；两条线同动 eval/engine/调用解析，分波避免纠缠；语言身份是地基。
+
+**决定**：
+
+1. **双命名空间**：绑定环境分变量槽与函数槽。`defun`／`defgeneric`／`defmethod` 写函数槽；`defn`／`fn`／`def`／`defvar`／`let` 等写变量槽（值绑定）。
+2. **头位解析序**（头位为符号时）：词法函数绑定（flet/labels；macrolet 待办）→ 全局函数槽 → 值命名空间回退 → `undefined function: f` 类型化错误。头位为 `(lambda …)` 形式或其他表达式 → 按值求值调用（较 CL 宽，显式声明）。值回退保住 Lisp-1 别名面：现有代码零破坏；阴影规则双面并存是设计——**defun 名**：词法变量绑定不遮蔽，`(let [f 42] (f 1))` 调用函数（Lisp-2 性质，与探针 1 现状相反）；**defn 名**：保持今日 Lisp-1 行为（let 遮蔽生效）。
+3. **`#'x` → `(function x)`**：取函数槽，解析序同头位（词法函数绑定优先）；`#'(lambda …)` 即 lambda 值；旧 quote 糖语义作废（现无有效消费者）。新增 `funcall`；`apply` 适配函数对象。值通道不变：defun 只写函数槽，`(map f …)` 对 defun 名报 `unbound variable: f`（错误消息附 `#'f` 提示）；defn 名裸符号值传递照旧。
+4. **defun 双参数形态**（名字后首个元素为括号列表或向量，语法不相交、解析零歧义）：
+
+   | 形态 | 写法 | 血统 | 内部归宿 |
+   | --- | --- | --- | --- |
+   | 括号（CL） | `(defun f (x y &optional (z 1) &rest r) …)` | Common Lisp | 新绑定机制：`&optional`（含 initform）／`&rest`／`&key` |
+   | 向量（case-lambda） | `(defun f ([x] …) ([x y] …))` | Scheme R7RS / Clojure | 复用 L1 三面同构解糖（确定性 % 前缀名），多 arity 机制零废弃 |
+
+   每个 defun 二选一，混装解析期类型化拒绝；关键词不交叉（括号内 `&rest`，向量内 `&`，误用类型化拒绝附映射表）；解构（`{:keys}`／`[a b & r :as all]`）仅属于向量形态；docstring 头位不收（`;; doc:` 保持单一文档来源，CL docstring 位置留待办）。
+5. **错误分型**：括号形态 `too-many-args`／`missing-required-arg`；向量形态 `no-matching-arity`；`&key` 未声明键 `invalid-keyword-arg`。四类消息三面（Rust 特殊形式／evaluator.zio／compiler.zio）同串。
+6. **ZOS 边界**：按 arity 分行为＝defun（本质是糖，解糖为单函数）；按类型分派＝`defgeneric`/`defmethod`（CLOS 路径，保持严格括号语法，不接受向量形态）。ZOS 是既有 ADR-006/013 的开放协议，本 ADR 不改其语义。
+7. **别名政策（永久）**：defn/defvar 等为 core 内置永久别名，文档声明「defun 是主面，defn 是 Clojure 风格别名」。flet/labels 为函数命名空间词法绑定（labels 自递归修复——现 letfn 顺序绑定语义的无自递归边界随函数槽一并解决）；let/letfn/when-let 等保持现有形状为值绑定。B4 中 defvar（已绑定不重置）／defparameter（重置）／defconstant（名须符号）以 CL 语义进核心，cl.zio 的 documented divergences 随吸收消除。
+8. **命名规范**：存量 stdlib API 不批量改名（「吸收而非兼容」——不追求与 CL 兼容）；新表面 API 跟随所属形态的语法血统；cl.zio 12 形状作为 B4 吸收地图。
+
+**理由**：探针实证当前是 Lisp-1，与「以 CL 为主要参照」的定位矛盾且 docs 零记录——本 ADR 补上身份缺口。case-lambda 是 R7RS 标准：吸收 CL lambda-list ∪ Scheme case-lambda 正是「吸收方言优秀设计、统一语义多种表达」纲领的操作化。值回退解析序使迁移成本最小化：bootstrap ≈267 处 defn、站点 35 文件语料、loom/groiz 全部零改动继续有效，行为翻转只发生在 defun 名上。ZOS 已是括号参数，defun 主面统一表面；arity（糖）／类型（真 CLOS）分派边界清晰。T1 先于 T2 保证 ADR-043 的 handle clause 只定义一次。
+
+**代价**：教学面两套参数语法并存，docs 须给三行决策规则（要解构→向量形态；要默认值／关键词→括号形态；要按类型分派→defmethod）。头位解析多一级函数槽查找：ADR-039 编译期槽缓存适配，运行时回退序实测锚点（±2% 门兜底）。`#'` 语义翻转：现无有效消费者，语料 grep 兜底，迁移成本≈0。`(let [f 42] (f 1))` 对 defun 名的行为翻转是 breaking：0.4 语义级大版本声明＋迁移指南。合同矩阵面扩大（defun/defn 双面 × 参数形态 × 控制交互）。
+
+**约束**：合同先行——`lisp2_contract` 矩阵先于实现（阴影规则 defun/defn 双面探针、`#'` 双向、头位解析序全分支、undefined function vs unbound variable 分型、funcall/apply×函数对象、defun×call-cc、defun×dynamic-wind、defun×let）；defun 参数形态矩阵覆盖实参位／initializer 位／嵌套 defun（P1 教训：尾位置自测全绿是盲区）。五门照旧：release 构建／定向合同／全量 `--workspace --all-features` 0 失败／self-build 字节相等／锚点 ±2%。不进入本 ADR：CL package 系统、setf 泛化位置、reader 宏自定义、macrolet（待办）、存量 API 批量改名、defgeneric 向量形态。实施切片与台账见 [plan/0.4-campaign.md](../plan/0.4-campaign.md)（T1＝B0~B6）。
