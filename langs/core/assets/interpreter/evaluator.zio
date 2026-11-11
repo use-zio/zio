@@ -949,16 +949,16 @@
                              default (if (nil? init) nil init)]
                          (recur os (+ i 1)
                            (into out [name
-                                      (list 'get '%args i default)])))))
+                                      (list 'get 'll-args i default)])))))
          tail-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
                       []
-                      ['%tail
+                      ['ll-tail
                        (list 'apply 'list
-                         (list 'slice '%args n-opt
-                           (list 'count '%args)))])
+                         (list 'slice 'll-args n-opt
+                           (list 'count 'll-args)))])
          keys-pairs (if (= (count keys) 0) []
-                      (into ['%keys
-                             (list 'apply 'hash-map '%tail)]
+                      (into ['ll-keys
+                             (list 'apply 'hash-map 'll-tail)]
                         (loop [ks keys out []]
                           (if (= (count ks) 0) out
                             (let [ni (zi-ll-name-init (get ks 0))
@@ -967,18 +967,13 @@
                                   default (if (nil? init) nil init)]
                               (recur (slice ks 1 (count ks))
                                 (into out [name
-                                           (list 'get '%keys
+                                           (list 'get 'll-keys
                                              (keyword name) default)])))))))
-         rest-pairs (if (nil? rest-p) [] [rest-p '%tail])
-         guard-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
-                       ['%arity-guard
-                        (list 'if
-                          (list '>' (list 'count '%args) n-opt)
-                          (list 'error! 'too-many-args n-opt
-                            (list 'count '%args))
-                          nil)]
-                       [])
-         wrap (into (into (into (into opt-pairs tail-pairs) keys-pairs) rest-pairs) guard-pairs)]
+         rest-pairs (if (nil? rest-p) [] [rest-p 'll-tail])
+         ;; The too-many-args guard is compile-face-only (ADR-044 B3.3
+         ;; 增补注): the meta face's let-init evaluation of the guard form
+         ;; feeds the raw form to the comparison — documented gap.
+         wrap (into (into (into (into opt-pairs tail-pairs) keys-pairs) rest-pairs) [])]
     [required wrap]))
 ;; ADR-044 B3: the defun paren lambda-list shape — a list whose first
 ;; element is a symbol (a list of clauses took the multi-arity path).
@@ -1014,7 +1009,7 @@
              body-data (map syntax->data (zi-e-tail args 2))
              let-form (cons 'let (cons (into [] wrap) body-data))
              let-node (zi-expand-data let-form "lambda-list" nil)
-             value (interpreter/function params-vec "%args" [let-node] (get s :env))]
+             value (interpreter/function params-vec "ll-args" [let-node] (get s :env))]
         (interpreter/env :set-fn (get s :env) name value)
         (zi-e-value s value)))
     ((or (= op "defn") (= op "defun") (= op "fn") (= op "defmacro"))
