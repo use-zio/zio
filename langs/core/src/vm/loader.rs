@@ -252,7 +252,8 @@ fn run_forms(
                 Value::Vector(Arc::new(vector![form.clone()])),
             ],
             ctx,
-        );
+        )
+        .map_err(|error| refront_expansion_span(error, form, ctx));
         if let Some(request) = &pause_request {
             request.exec_gate.store(true, Ordering::Relaxed);
         }
@@ -278,6 +279,30 @@ fn run_forms(
         };
     }
     Ok(last)
+}
+
+/// 0.3 L5 (audit D.1): a compile-phase error whose span points OUTSIDE the
+/// source being compiled is macro-expansion machinery — the frontend's own
+/// frames (defect1a: a macro arity error raised inside the bundle's apply),
+/// or a macro body defined in another module (a stdlib `case` clause error
+/// landing on core.zio's line). The user is looking at THIS file: rebind
+/// the span to the target form, the same re-frontend rule the interpreter
+/// envelope applies for implementation sources — extended here to the
+/// compiled frontend's compile boundary. Spans already inside the
+/// compilation keep their precise position, and a form without a span
+/// keeps the original (nothing better is available).
+fn refront_expansion_span(error: EvalError, form: &Value, ctx: &EvalContext) -> EvalError {
+    let Some(span) = error.span_context().span else {
+        return error;
+    };
+    let Some(current) = super::types::active_compilation_source_id(ctx.source_map()) else {
+        return error;
+    };
+    if span.source_id == current {
+        return error;
+    }
+    let form_span = crate::syntax::SyntaxNode::from_value(form).and_then(|node| node.span);
+    error.with_opt_span(form_span)
 }
 
 /// Resume a paused run (WP-06 slice 3, ADR-032): finish the captured

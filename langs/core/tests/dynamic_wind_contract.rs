@@ -105,21 +105,27 @@ fn error_escape_runs_exit_hooks_innermost_first() {
 /// escape); a later invocation from outside re-enters the extent — its
 /// `before` runs — and the rest of the form completes with the exit hook
 /// running again.
+///
+/// 0.3 L6 (audit D.2): capture and invocation share ONE form — each
+/// top-level form is its own run, and a cross-form invoke is a typed
+/// rejection now. The `if` gate doubles as the re-invoke guard: after the
+/// resume, `r` is `:resumed`, so the replayed rest skips the call.
 #[test]
 fn continuation_escape_and_reentry() {
     let s = session();
     let out = eval(
         &s,
         "reentry",
-        r#"(def trace nil)
-           (def note (fn [x] (set! trace (conj trace x)) nil))
-           (def saved nil)
-           (def r (dynamic-wind
-                    (fn [] (note :before))
-                    (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
-                    (fn [] (note :after))))
-           (if (= r :body) (saved :resumed) nil)
-           trace"#,
+        r#"(do
+             (def trace nil)
+             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def saved nil)
+             (def r (dynamic-wind
+                      (fn [] (note :before))
+                      (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
+                      (fn [] (note :after))))
+             (if (= r :body) (saved :resumed) nil)
+             trace)"#,
     );
     assert_eq!(
         out,
@@ -135,25 +141,31 @@ fn continuation_escape_and_reentry() {
 
 /// Nested extents re-enter outermost-first: the continuation captured in
 /// the inner wind re-establishes both extents from the outside in.
+///
+/// 0.3 L6: same-form shape (the cross-form invoke would be a typed
+/// rejection). The `resumed?` cell fires the invoke exactly once — the
+/// resume replays the rest of this form, and an ungated call would loop.
 #[test]
 fn nested_reentry_runs_entry_hooks_outermost_first() {
     let s = session();
     let out = eval(
         &s,
         "nested-reentry",
-        r#"(def trace nil)
-           (def note (fn [x] (set! trace (conj trace x)) nil))
-           (def saved nil)
-           (dynamic-wind
-             (fn [] (note :in-outer))
-             (fn []
-               (dynamic-wind
-                 (fn [] (note :in-inner))
-                 (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
-                 (fn [] (note :out-inner))))
-             (fn [] (note :out-outer)))
-           (saved :resumed)
-           trace"#,
+        r#"(do
+             (def trace nil)
+             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def saved nil)
+             (def resumed? false)
+             (dynamic-wind
+               (fn [] (note :in-outer))
+               (fn []
+                 (dynamic-wind
+                   (fn [] (note :in-inner))
+                   (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
+                   (fn [] (note :out-inner))))
+               (fn [] (note :out-outer)))
+             (if (not resumed?) (do (set! resumed? true) (saved :resumed)) nil)
+             trace)"#,
     );
     assert_eq!(
         out,
@@ -201,22 +213,27 @@ fn same_extent_invocation_re_runs_neither_hook() {
 
 /// Multi-shot: each invocation from outside re-enters the extent fresh,
 /// running `before` and `after` again.
+///
+/// 0.3 L6: same-form shape. The stage checks gate the re-invokes — after
+/// each resume the replayed rest sees the advanced stage, so the chain
+/// terminates at :third.
 #[test]
 fn multi_shot_reentry_re_establishes_the_extent_each_time() {
     let s = session();
     let out = eval(
         &s,
         "multi-shot",
-        r#"(def trace nil)
-           (def note (fn [x] (set! trace (conj trace x)) nil))
-           (def k nil)
-           (def stage (dynamic-wind
-                        (fn [] (note :in))
-                        (fn [] (call-cc (fn [c] (do (set! k c) :first))))
-                        (fn [] (note :out))))
-           (if (= stage :first) (k :second) nil)
-           (if (= stage :second) (k :third) nil)
-           [stage (count trace)]"#,
+        r#"(do
+             (def trace nil)
+             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def k nil)
+             (def stage (dynamic-wind
+                          (fn [] (note :in))
+                          (fn [] (call-cc (fn [c] (do (set! k c) :first))))
+                          (fn [] (note :out))))
+             (if (= stage :first) (k :second) nil)
+             (if (= stage :second) (k :third) nil)
+             [stage (count trace)])"#,
     );
     let v = items(&out);
     assert_eq!(v[0], Value::Keyword("third".into()));
@@ -227,23 +244,28 @@ fn multi_shot_reentry_re_establishes_the_extent_each_time() {
 /// the wind's `before`, then the body's rest (wind `after`), then the
 /// unwind-protect's cleanup (re-entry is a fresh activation of that
 /// extent too, per the slice-1 model).
+///
+/// 0.3 L6: same-form shape with a fire-once gate (`resumed?`) — the
+/// resume replays the rest of this form, and an ungated call would loop.
 #[test]
 fn unwind_protect_and_wind_re_establish_together() {
     let s = session();
     let out = eval(
         &s,
         "interplay",
-        r#"(def trace nil)
-           (def note (fn [x] (set! trace (conj trace x)) nil))
-           (def k nil)
-           (def r (unwind-protect
-                    (dynamic-wind
-                      (fn [] (note :wind-in))
-                      (fn [] (call-cc (fn [c] (do (set! k c) :body))))
-                      (fn [] (note :wind-out)))
-                    (note :cleanup)))
-           (k :resumed)
-           trace"#,
+        r#"(do
+             (def trace nil)
+             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def k nil)
+             (def resumed? false)
+             (def r (unwind-protect
+                      (dynamic-wind
+                        (fn [] (note :wind-in))
+                        (fn [] (call-cc (fn [c] (do (set! k c) :body))))
+                        (fn [] (note :wind-out)))
+                      (note :cleanup)))
+             (if (not resumed?) (do (set! resumed? true) (k :resumed)) nil)
+             trace)"#,
     );
     assert_eq!(
         out,
@@ -262,23 +284,26 @@ fn unwind_protect_and_wind_re_establish_together() {
 /// The captured continuation keeps its wind hooks alive across a forced
 /// collection: the extent re-establishes and the hooks are still the
 /// original closures.
+///
+/// 0.3 L6: same-form shape; the stage check gates the re-invoke.
 #[test]
 fn rooted_extent_survives_collection_and_re_enters() {
     let s = session();
     let out = eval(
         &s,
         "gc-roots",
-        r#"(def trace nil)
-           (def note (fn [x] (set! trace (conj trace x)) nil))
-           (def k nil)
-           (def stage (dynamic-wind
-                        (fn [] (note :in))
-                        (fn [] (call-cc (fn [c] (do (set! k c) :first))))
-                        (fn [] (note :out))))
-           (if (= stage :first)
-             (do (gc-collect) (k :second))
-             nil)
-           stage"#,
+        r#"(do
+             (def trace nil)
+             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def k nil)
+             (def stage (dynamic-wind
+                          (fn [] (note :in))
+                          (fn [] (call-cc (fn [c] (do (set! k c) :first))))
+                          (fn [] (note :out))))
+             (if (= stage :first)
+               (do (gc-collect) (k :second))
+               nil)
+             stage)"#,
     );
     assert_eq!(
         out,

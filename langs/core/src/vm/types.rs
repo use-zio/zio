@@ -212,6 +212,25 @@ impl Drop for CompilationSourceGuard {
     }
 }
 
+/// The source id of the compilation unit running on this thread, when it
+/// belongs to `map`. 0.3 L5 (audit D.1): a compile-phase error whose span
+/// points at some OTHER registration is macro-expansion machinery — the
+/// frontend's own frames, or a macro body defined in another module — and
+/// the per-form loader rebinds it to the target form.
+pub(crate) fn active_compilation_source_id(
+    map: &Arc<crate::span::SourceMap>,
+) -> Option<crate::span::SourceId> {
+    COMPILATION_SOURCE.with(|active| {
+        let active = active.borrow();
+        let origin = active.as_ref()?;
+        if Arc::ptr_eq(&origin.map, map) {
+            Some(origin.id)
+        } else {
+            None
+        }
+    })
+}
+
 pub(crate) fn compilation_provenance(
     name: &str,
     engine: &dyn EvalEngine,

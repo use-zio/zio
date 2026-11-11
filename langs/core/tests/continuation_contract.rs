@@ -25,6 +25,15 @@ fn eval(s: &Session, name: &str, src: &str) -> Value {
 /// The escape use: `(call-cc (fn [k] ...))` delivers a callable continuation;
 /// invoking it resumes at the capture point with the delivered value, and
 /// the expression result reflects the second path.
+///
+/// 0.3 L6 (audit D.2): the invocation lives in the SAME form as the
+/// capture. Per-form execution gives each top-level form its own run; a
+/// continuation captures the rest of *its own form*, and invoking it from
+/// a LATER form is a typed rejection (`cross_form_invocation_is_a_typed_
+/// rejection` below) — the pre-L6 splice-back (rewind the capture form's
+/// rest, then resume after the invoking form) was silent misdirection the
+/// audit could not distinguish from a plain function return. Wrap
+/// escape-and-resume patterns in one `do` when they span statements.
 #[test]
 fn escape_then_resume_returns_through_callcc() {
     let s = session();
@@ -33,23 +42,72 @@ fn escape_then_resume_returns_through_callcc() {
     let out = eval(
         &s,
         "escape",
-        r#"(def saved nil)
-           (def r (call-cc (fn [k] (do (set! saved k) 1))))
-           (if (= r 1) (saved 41) (+ 1 r))
-           [r (+ 1 r)]
+        r#"(do
+             (def saved nil)
+             (def r (call-cc (fn [k] (do (set! saved k) 1))))
+             (if (= r 1) (saved 41) (+ 1 r))
+             [r (+ 1 r)])
 "#,
     );
-    // Cross-form semantics (per-form execution, the run_source contract):
-    // the continuation captures the rest of *its own form*; invoking it
-    // from a later form runs that rest there — the delivered 41 becomes
-    // both `r` (visible to every later form) and the invoking form's
-    // value. The final form observes the delivered value.
+    // Same-form rest semantics: the delivered 41 rewinds to the capture
+    // point, `r` re-binds to it, the `if` re-selects the else branch, and
+    // the vector form observes both.
     assert_eq!(
         out,
         Value::Vector(Arc::new(zio_core::im::vector![
             Value::Integer(41),
             Value::Integer(42)
         ]))
+    );
+}
+
+/// 0.3 L6 (audit D.2, defect2.zio shape): a continuation invoked from a
+/// LATER top-level form than the one that captured it is a typed
+/// rejection — never a silent splice, never a plain function return.
+#[test]
+fn cross_form_invocation_is_a_typed_rejection() {
+    let s = session();
+    let r = s.eval(
+        "cross-form",
+        r#"(def saved nil)
+           (def probe (call-cc (fn [c] (do (set! saved c) :first))))
+           (if (= probe :first) (saved :resumed) nil)
+           probe
+"#,
+    );
+    let error = r
+        .error
+        .as_ref()
+        .expect("cross-form invocation must be a typed rejection");
+    let message = format!("{error}");
+    assert!(
+        message.contains("continuation escaped its run"),
+        "rejection must name the escape: {message}"
+    );
+}
+
+/// The rejection is not about HOW the continuation is reached: invoking it
+/// through an intermediary function from a later form is the same escape.
+#[test]
+fn cross_form_invocation_through_a_function_is_rejected() {
+    let s = session();
+    let r = s.eval(
+        "cross-form-fn",
+        r#"(def saved nil)
+           (def probe (call-cc (fn [c] (do (set! saved c) :first))))
+           (def deliver (fn [v] (saved v)))
+           (if (= probe :first) (deliver :resumed) nil)
+           probe
+"#,
+    );
+    let error = r
+        .error
+        .as_ref()
+        .expect("cross-form invocation through a fn must be rejected");
+    let message = format!("{error}");
+    assert!(
+        message.contains("continuation escaped its run"),
+        "rejection must name the escape: {message}"
     );
 }
 
