@@ -1192,11 +1192,11 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 
 ## ADR-044：Lisp-2 双命名空间与 defun 主面——函数槽、#'、双形态参数与永久别名
 
-**背景**：表面现状实证（2026-11-11 探针，0.3 引擎）：`(let [f 42] (f 1))` 报 "not a function: integer 42"——词法变量遮蔽头位调用，单命名空间（Clojure/Scheme 式 Lisp-1）；`(map f [1 2 3])` 裸符号值传递调用成功；`#'f` 打印为 `f` 且 `(map #'f …)` 报错——`#'` 仅为 `(quote f)` 糖且无有效消费者；docs 零处声明 Lisp-2。另有两套参数语法并存：fn/defn 向量参数（L1 多 arity＋解构）与 ZOS `defgeneric`/`defmethod` 括号参数。面积：bootstrap 资产 ≈267 处 defn（compiler 58／evaluator 76／core 66／expand 24／reader 28／analyze 15）、libs ≈95 处、语料/book/测试 35 文件。用户目标函数「核心强大、可扩展」，2026-11-11 确认：T1（本 ADR）先于 T2（ADR-043 effects），defun 双形态融合，defn 永久别名，0.3（defn 面）照旧发布。排序理由：handle clause 形状在最终表面上只定义一次；两条线同动 eval/engine/调用解析，分波避免纠缠；语言身份是地基。
+**背景**：表面现状实证（2026-11-11 探针，0.3 引擎）：`(let [f 42] (f 1))` 报 "not a function: integer 42"——词法变量遮蔽头位调用，单命名空间（Clojure/Scheme 式 Lisp-1）；`(map f [1 2 3])` 裸符号值传递调用成功；`#'f` 打印为 `f` 且 `(map #'f …)` 报错——`#'` 仅为 `(quote f)` 糖且无有效消费者；docs 零处声明 Lisp-2。另有两套参数语法并存：fn/defn 向量参数（L1 多 arity＋解构）与 ZOS `defgeneric`/`defmethod` 括号参数。面积（B0 审计实测，plan/history/2026-11-11-surface-audit-b0.md）：bootstrap 资产 313 处 `(defn `（evaluator 100／compiler 82／core 65／reader 28／expand 23／analyze 14）、libs 94 处、langs/core/tests 23 文件 175 处、语料 19 文件；`#'` 全仓实际消费仅 syntax.org 1 处示例。用户目标函数「核心强大、可扩展」，2026-11-11 确认：T1（本 ADR）先于 T2（ADR-043 effects），defun 双形态融合，defn 永久别名，0.3（defn 面）照旧发布。排序理由：handle clause 形状在最终表面上只定义一次；两条线同动 eval/engine/调用解析，分波避免纠缠；语言身份是地基。
 
 **决定**：
 
-1. **双命名空间**：绑定环境分变量槽与函数槽。`defun`／`defgeneric`／`defmethod` 写函数槽；`defn`／`fn`／`def`／`defvar`／`let` 等写变量槽（值绑定）。
+1. **双命名空间**：绑定环境分变量槽与函数槽。`defun`／`defgeneric`／`defmethod` 写函数槽；`defmacro` 亦写函数槽（宏＝函数槽条目带 macro 标记，头位命中即展开——B0 实证现状宏为 env 值绑定且编译面宏优先于用户 defn，分域后该行为自然成立）；`defn`／`fn`／`def`／`defvar`／`let` 等写变量槽（值绑定）。
 2. **头位解析序**（头位为符号时）：词法函数绑定（flet/labels；macrolet 待办）→ 全局函数槽 → 值命名空间回退 → `undefined function: f` 类型化错误。头位为 `(lambda …)` 形式或其他表达式 → 按值求值调用（较 CL 宽，显式声明）。值回退保住 Lisp-1 别名面：现有代码零破坏；阴影规则双面并存是设计——**defun 名**：词法变量绑定不遮蔽，`(let [f 42] (f 1))` 调用函数（Lisp-2 性质，与探针 1 现状相反）；**defn 名**：保持今日 Lisp-1 行为（let 遮蔽生效）。
 3. **`#'x` → `(function x)`**：取函数槽，解析序同头位（词法函数绑定优先）；`#'(lambda …)` 即 lambda 值；旧 quote 糖语义作废（现无有效消费者）。新增 `funcall`；`apply` 适配函数对象。值通道不变：defun 只写函数槽，`(map f …)` 对 defun 名报 `unbound variable: f`（错误消息附 `#'f` 提示）；defn 名裸符号值传递照旧。
 4. **defun 双参数形态**（名字后首个元素为括号列表或向量，语法不相交、解析零歧义）：
@@ -1206,10 +1206,10 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
    | 括号（CL） | `(defun f (x y &optional (z 1) &rest r) …)` | Common Lisp | 新绑定机制：`&optional`（含 initform）／`&rest`／`&key` |
    | 向量（case-lambda） | `(defun f ([x] …) ([x y] …))` | Scheme R7RS / Clojure | 复用 L1 三面同构解糖（确定性 % 前缀名），多 arity 机制零废弃 |
 
-   每个 defun 二选一，混装解析期类型化拒绝；关键词不交叉（括号内 `&rest`，向量内 `&`，误用类型化拒绝附映射表）；解构（`{:keys}`／`[a b & r :as all]`）仅属于向量形态；docstring 头位不收（`;; doc:` 保持单一文档来源，CL docstring 位置留待办）。
+   每个 defun 二选一，判别沿用 `fn` 既有规则（B0 实证 `(fn (x y) …)` 列表参数与 `(fn ((x) …) ((x y) …))` 列表子句均已可用，compiler.zio `zc-multi-clause?`）：名字后首元素为**向量** → case-lambda 向量子句；为**列表且首元素为顺序集合** → case-lambda 列表子句（复用 L1 解糖）；为**列表且首元素为符号** → 单一 CL lambda-list（`&optional`／`&rest`／`&key` 新机制）。三态语法不相交、解析零歧义；关键词不交叉（括号 lambda-list 内 `&rest`，向量/子句内 `&`，误用类型化拒绝附映射表）；解构（`{:keys}`／`[a b & r :as all]`）仅属于向量/子句形态；docstring 头位不收（`;; doc:` 保持单一文档来源，CL docstring 位置留待办）。
 5. **错误分型**：括号形态 `too-many-args`／`missing-required-arg`；向量形态 `no-matching-arity`；`&key` 未声明键 `invalid-keyword-arg`。四类消息三面（Rust 特殊形式／evaluator.zio／compiler.zio）同串。
 6. **ZOS 边界**：按 arity 分行为＝defun（本质是糖，解糖为单函数）；按类型分派＝`defgeneric`/`defmethod`（CLOS 路径，保持严格括号语法，不接受向量形态）。ZOS 是既有 ADR-006/013 的开放协议，本 ADR 不改其语义。
-7. **别名政策（永久）**：defn/defvar 等为 core 内置永久别名，文档声明「defun 是主面，defn 是 Clojure 风格别名」。flet/labels 为函数命名空间词法绑定（labels 自递归修复——现 letfn 顺序绑定语义的无自递归边界随函数槽一并解决）；let/letfn/when-let 等保持现有形状为值绑定。B4 中 defvar（已绑定不重置）／defparameter（重置）／defconstant（名须符号）以 CL 语义进核心，cl.zio 的 documented divergences 随吸收消除。
+7. **别名政策（永久）**：defn/defvar 等为 core 内置永久别名，文档声明「defun 是主面，defn 是 Clojure 风格别名」。flet/labels 为函数命名空间词法绑定（labels 自递归修复——现 letfn 顺序绑定语义的无自递归边界随函数槽一并解决）；let/letfn/when-let 等保持现有形状为值绑定。B4 中 defvar（已绑定不重置）／defparameter（重置）／defconstant（名须符号）以 CL 语义进核心，cl.zio 的 documented divergences 随吸收消除；**cl.zio 现役 defun 宏（类型化拒绝括号参数）必须在核心 defun 落地同片退役**——编译面同名宏会遮蔽核心特殊形式（B0 p6 实证机制），不删则主面失效。
 8. **命名规范**：存量 stdlib API 不批量改名（「吸收而非兼容」——不追求与 CL 兼容）；新表面 API 跟随所属形态的语法血统；cl.zio 12 形状作为 B4 吸收地图。
 
 **理由**：探针实证当前是 Lisp-1，与「以 CL 为主要参照」的定位矛盾且 docs 零记录——本 ADR 补上身份缺口。case-lambda 是 R7RS 标准：吸收 CL lambda-list ∪ Scheme case-lambda 正是「吸收方言优秀设计、统一语义多种表达」纲领的操作化。值回退解析序使迁移成本最小化：bootstrap ≈267 处 defn、站点 35 文件语料、loom/groiz 全部零改动继续有效，行为翻转只发生在 defun 名上。ZOS 已是括号参数，defun 主面统一表面；arity（糖）／类型（真 CLOS）分派边界清晰。T1 先于 T2 保证 ADR-043 的 handle clause 只定义一次。
