@@ -272,3 +272,101 @@ pub fn do_function(
         None => Err(EvalError::wrong_arg_count_min(1, args.len())),
     }
 }
+
+// ── flet / labels (ADR-044 B3.2) ──────────────────────────────────
+
+/// Shared body of `flet` / `labels`: `((name params body…) & more-specs)`
+/// specs, each closure bound into a fresh child scope's FUNCTION slot so
+/// head-position calls resolve through the chain walk. `recursive`
+/// selects labels semantics — every closure captures the child scope, so
+/// self and mutual references see the (by-then-bound) slots; flet
+/// closures capture the outer scope and see neither.
+fn do_flet_labels(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+    recursive: bool,
+) -> Result<TailResult, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::invalid_form("flet/labels requires specs"));
+    }
+    let specs = match &args[0] {
+        Sexp::List(l, _) => l.clone(),
+        Sexp::Vector(v, _) => v.clone(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "flet/labels specs must be a list, got {}",
+                other.kind()
+            )));
+        }
+    };
+    let scope = Gc::new(Env::new(Some(env.clone())));
+    let closure_env = if recursive {
+        scope.clone()
+    } else {
+        env.clone()
+    };
+    for spec in specs.iter() {
+        let forms = match spec {
+            Sexp::List(l, _) => l.clone(),
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "flet/labels spec must be a list, got {}",
+                    other.kind()
+                )));
+            }
+        };
+        if forms.len() < 2 {
+            return Err(EvalError::wrong_arg_count_min(2, forms.len()));
+        }
+        let name = match &forms[0] {
+            Sexp::Symbol(s, _) => s.clone(),
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "flet/labels spec requires a symbol name, got {}",
+                    other.kind()
+                )));
+            }
+        };
+        // Vector params only in B3 (the paren lambda-list belongs to
+        // defun); destructuring rides the fn machinery.
+        let parsed = expand_fn_params(&forms[1])?;
+        let body = compose_body(&parsed.wrap, forms.iter().skip(2).cloned().collect())?;
+        let fn_val = Value::Function(Gc::new(Function {
+            params: parsed.params,
+            rest_param: parsed.rest_param,
+            body,
+            env: closure_env.clone(),
+            compiled: None,
+        }));
+        scope.set_fn(name, fn_val);
+    }
+    let body_forms: Vec<Sexp> = args[1..].to_vec();
+    let mut last = Value::Nil;
+    for form in &body_forms {
+        last = crate::eval::eval_in_env(form, engine, &scope)?;
+    }
+    Ok(TailResult::Value(last))
+}
+
+/// `(flet ((name params body…) & more) body…)` — function-slot lexical
+/// bindings with flet semantics: closures capture the OUTER scope, so a
+/// body head-call to a sibling (or itself) is not resolved here.
+pub fn do_flet(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    do_flet_labels(args, env, engine, false)
+}
+
+/// `(labels ((name params body…) & more) body…)` — labels semantics:
+/// closures capture the labels scope, so self and mutual head-calls
+/// resolve through the scope's function slots at call time.
+pub fn do_labels(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    do_flet_labels(args, env, engine, true)
+}

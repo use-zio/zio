@@ -908,6 +908,30 @@
             ;; first element is sequential already took the clause path.)
             (zc-emit (zc-defun-paren s name raw-params-form (zc-tail args 2)) [:define-fn (str name)])
             (zc-emit (zc-defn-single s name raw-params-form (zc-tail args 2)) [:define-fn (str name)])))))))
+;; ADR-044 B3.2: flet/labels — reserve every name first (slots exist
+;; before any closure compiles), then compile each closure in the shared
+;; scope and store it; the body compiles last in tail position. Both
+;; forms share the reserve-all semantics: self and mutual head-calls
+;; resolve through the local slots (documented divergence from CL flet
+;; isolation — the superset; see ADR-044).
+(defn zc-flet-labels [s specs body-forms]
+  (let* [names (loop [i 0 out []]
+                 (if (= i (count specs)) out
+                   (let [name (compiler/datum (get (get specs i) 0))]
+                     (zc-check s (symbol? name) "flet/labels spec requires a symbol name")
+                     (recur (+ i 1) (conj out name)))))
+         reserved (loop [st s i 0]
+                    (if (= i (count names)) st
+                      (recur (zc-reserve st (get names i)) (+ i 1))))]
+    (loop [st reserved i 0]
+      (if (= i (count specs))
+        (zc-sequence st body-forms true)
+        (let* [spec (get specs i)
+               name (get names i)
+               binding (get (get st :owned) name (get (get st :forward) name nil))
+               compiled (zc-function-mode st (str name) (get spec 1) (zc-tail spec 2) 1)]
+          (recur (zc-emit (zc-own compiled name binding) [:store (get binding 1)])
+            (+ i 1)))))))
 ;; ADR-044: (function x) — a symbol reads through the function namespace
 ;; (the global-fn slot's runtime walk falls back to values); a (lambda …)
 ;; expression compiles to its value; anything else is a typed rejection.
@@ -984,6 +1008,12 @@
               ((= op 'def) (do (zc-check located (= (count args) 2) "def requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
               ((= op 'defn) (zc-defn located args))
               ((= op 'defun) (zc-defun located args))
+              ((or (= op 'flet) (= op 'labels))
+                (do
+                  (zc-check located (>= (count args) 1) "flet/labels requires specs")
+                  (let [specs (compiler/datum (get args 0))]
+                    (zc-check located (zc-seq-datum? specs) "flet/labels specs must be sequential")
+                    (put (zc-flet-labels located specs (zc-tail args 1)) :position (get located :position)))))
               ((= op 'function) (zc-function-form located args))
               ((= op 'set!) (zc-set located args))
               ((= op 'let) (zc-let located args tail op))
