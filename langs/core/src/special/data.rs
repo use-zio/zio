@@ -137,8 +137,10 @@ fn quasi(
 // ── set! ──────────────────────────────────────────────────────────
 
 /// (set! symbol expr) — mutate the binding of `symbol` in the nearest scope
-/// where it is defined, or create a new binding in the current scope if none
-/// exists.
+/// where it is defined. Setting an UNDEFINED variable is a typed error
+/// (Scheme semantics, 0.3 L5): `def` defines, `set!` mutates — the old
+/// define-as-set fallback silently created a binding that `(set! fresh 7)`
+/// then read back as if it had always been there.
 pub fn do_set(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -157,8 +159,10 @@ pub fn do_set(
         }
     };
     let val = engine.eval_expr(&args[1], env, false)?.into_value();
-    if !env.set_global(&name, val.clone()) {
-        env.set(name, val.clone());
+    if !env.set_global(&name, val.clone()) && !engine.env().set_global(&name, val.clone()) {
+        return Err(EvalError::custom(format!(
+            "cannot set! undefined variable: {name}"
+        )));
     }
     Ok(TailResult::Value(val))
 }
