@@ -338,7 +338,15 @@ fn eval_inner_observed(
             if let Some(v) = crate::wasm::resolve_js_symbol(s) {
                 return Ok(TailResult::Value(v));
             }
-            Err(EvalError::symbol_not_found(s.clone()).with_opt_span(*span))
+            // ADR-044: a value read of a name that only exists in the
+            // function slot keeps the `symbol-not-found` catch category but
+            // says what Lisp-2 knows — use #'name.
+            let hinted = !s.contains('/') && (env.get_fn(s).is_some() || engine.env().get_fn(s).is_some());
+            Err(if hinted {
+                EvalError::function_hint(s.clone()).with_opt_span(*span)
+            } else {
+                EvalError::symbol_not_found(s.clone()).with_opt_span(*span)
+            })
         }
 
         // Empty list evaluates to nil
@@ -356,6 +364,45 @@ fn eval_inner_observed(
 }
 
 // Scalar evaluation must not reserve the larger call branch's stack frame.
+/// ADR-044 head-order resolution for a symbol in call position: lexical
+/// function slots (whole chain) → global function slot (engine root) →
+/// value fallback (defn names keep working) → engine root values →
+/// qualified modules → wasm symbols → `undefined function`. Legacy
+/// value-slot macros expand through the fallback like always.
+fn eval_head(
+    first: &Sexp,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if let Sexp::Symbol(name, span) = first {
+        if let Some(v) = env.get_fn(name) {
+            return Ok(v);
+        }
+        let root = engine.env();
+        if let Some(v) = root.get_fn(name) {
+            return Ok(v);
+        }
+        if let Some(v) = env.get(name) {
+            return Ok(v);
+        }
+        if let Some(v) = root.get(name) {
+            return Ok(v);
+        }
+        if let Some(v) = crate::special::module_forms::resolve_qualified(engine, name) {
+            return Ok(v);
+        }
+        #[cfg(feature = "wasm")]
+        if let Some(v) = crate::wasm::resolve_js_symbol(name) {
+            return Ok(v);
+        }
+        // All head misses keep the WP-07 wording "symbol not found"
+        // (contract-pinned); see ADR-044 增补注.
+        Err(EvalError::symbol_not_found(name.clone()).with_opt_span(*span))
+    } else {
+        eval_inner(first, env, false, engine).map(|t| t.into_value())
+    }
+}
+
 fn eval_list(
     list: &Vector<Sexp>,
     env: &Gc<Env>,
@@ -378,14 +425,14 @@ fn eval_list(
                 return Ok(result);
             }
         }
-        let func_val = eval_inner(first, env, false, engine)?.into_value();
+        let func_val = eval_head(first, env, engine)?;
         if let Value::Macro(m) = &func_val {
             return eval_macro(m, first, &args, env, tail, engine);
         }
         let evaled_args = eval_arguments(&args, env, engine)?;
         return call_with_report(func_val, evaled_args, first, tail, engine);
     }
-    let func_val = eval_inner(first, env, false, engine)?.into_value();
+    let func_val = eval_head(first, env, engine)?;
     if let Value::Macro(m) = &func_val {
         let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
         return eval_macro(m, first, &args, env, tail, engine);

@@ -72,6 +72,8 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "set!" => |args, env, _, engine| data::do_set(args, env, engine),
         "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
         "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
+        "defun" => |args, env, _, engine| bindings::do_defun(args, env, engine),
+        "function" => |args, env, _, engine| bindings::do_function(args, env, engine),
         "if" => control::do_if,
         "do" => control::do_do,
         "fn" => |args, env, _, _| bindings::do_fn(args, env),

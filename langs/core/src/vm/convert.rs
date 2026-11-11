@@ -314,7 +314,7 @@ pub(crate) fn validate_function(
                     return Err(index_err("closure function", *index));
                 }
             }
-            Instruction::Global(index) => {
+            Instruction::Global(index) | Instruction::GlobalFn(index) => {
                 let index = *index as usize;
                 if index >= slot_count {
                     return Err(index_err("global slot", index));
@@ -559,10 +559,15 @@ pub(crate) fn value_to_instruction(
         }
         "global" => {
             let name = str_arg(1)?;
-            Instruction::Global(alloc_global_slot(slots, &name)?)
+            Instruction::Global(alloc_global_slot(slots, &name, SlotNs::Value)?)
+        }
+        "global-fn" => {
+            let name = str_arg(1)?;
+            Instruction::GlobalFn(alloc_global_slot(slots, &name, SlotNs::Fn)?)
         }
         "set-global" => Instruction::SetGlobal(str_arg(1)?),
         "define" => Instruction::Define(str_arg(1)?),
+        "define-fn" => Instruction::DefineFn(str_arg(1)?),
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
         "jump-true" => Instruction::JumpTrue(int_arg(1)?),
@@ -1076,11 +1081,16 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("global".into()),
             Value::String(slot_name(*index)),
         ),
+        Instruction::GlobalFn(index) => vv(
+            Value::Keyword("global-fn".into()),
+            Value::String(slot_name(*index)),
+        ),
         Instruction::SetGlobal(s) => vv(
             Value::Keyword("set-global".into()),
             Value::String(s.clone()),
         ),
         Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
+        Instruction::DefineFn(s) => vv(Value::Keyword("define-fn".into()), Value::String(s.clone())),
         Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
         Instruction::JumpFalse(n) => vv(
             Value::Keyword("jump-false".into()),

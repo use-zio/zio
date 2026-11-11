@@ -276,12 +276,14 @@
                         (recur after (cons (zi-r-frame :list "}" token
                           [(zi-r-node :symbol "set" [] nil)]) stack) forms))
                       ((= dispatch "'")
+                        ;; ADR-044: #' reads as (function expr) — the
+                        ;; function-namespace reference, not a quote.
                         (let [following (zi-r-field (get tokens after nil) :text nil)]
                           (if (nil? following)
                             (interpreter/reader-error :quote nil (zi-r-span token source-id (get token :end)))
                             (if (zi-r-close? following)
                               (interpreter/reader-error :quote nil (zi-r-span token source-id (get token :end)))
-                              (recur after (cons {:kind :quote :name "quote" :token token} stack) forms)))))
+                              (recur after (cons {:kind :quote :name "function" :token token} stack) forms)))))
                       ((str-starts-with? dispatch "\\")
                         (let [delivered (zi-r-deliver (zi-r-character token payload source-id)
                                           stack forms tokens after eof source-id)]

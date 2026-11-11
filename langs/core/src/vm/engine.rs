@@ -841,6 +841,22 @@ fn exec_stack_ops<'a>(
                 .ok_or_else(|| EvalError::custom("define on empty stack"))?;
             state.env.set(name.clone(), value);
         }
+        Instruction::DefineFn(name) => {
+            let value = state
+                .stack
+                .last()
+                .cloned()
+                .ok_or_else(|| EvalError::custom("define-fn on empty stack"))?;
+            state.env.set_fn(name.clone(), value);
+        }
+        Instruction::GlobalFn(slot_index) => {
+            let slot = state
+                .module
+                .slots
+                .get(*slot_index as usize)
+                .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
+            state.stack.push(slot.resolve(&state.env, engine)?);
+        }
         Instruction::Jump(target) => state.pc = *target,
         Instruction::JumpFalse(target) => {
             if !crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
@@ -1876,8 +1892,10 @@ pub(crate) fn run_loop<'a>(
                 | Instruction::Bind(_)
                 | Instruction::Declare(_, _, _)
                 | Instruction::Global(_)
+                | Instruction::GlobalFn(_)
                 | Instruction::SetGlobal(_)
                 | Instruction::Define(_)
+                | Instruction::DefineFn(_)
                 | Instruction::Jump(_)
                 | Instruction::JumpFalse(_)
                 | Instruction::JumpTrue(_)
@@ -2655,6 +2673,9 @@ pub(crate) fn install_macro_function(
         env: function.env.clone(),
         compiled: function.compiled.clone(),
     }));
+    // ADR-044: macros dual-install (function slot for head order, value
+    // slot for the legacy compile-time :lookup channel).
+    env.set_fn(name.clone(), value.clone());
     env.set(name, value.clone());
     Ok(value)
 }
@@ -2777,6 +2798,8 @@ pub(crate) fn attach_instruction_span(
 ) -> EvalError {
     let context = match &error {
         EvalError::SymbolNotFound(_, span)
+        | EvalError::UndefinedFunction(_, span)
+        | EvalError::FunctionHint(_, span)
         | EvalError::InvalidForm(_, span)
         | EvalError::MacroError(_, span)
         | EvalError::Custom(_, span) => span,
@@ -2865,13 +2888,51 @@ fn resolve_slot_target(
     name: &str,
     env: &Gc<Env>,
     path: &mut Vec<(u64, u64)>,
+    ns: SlotNs,
+    skip_fns_walk: bool,
 ) -> Result<SlotTarget, EvalError> {
     path.clear();
-    // P-1 (PF-6): walk the chain by reference and clone only the hit
-    // layer — one Gc pair per resolve instead of one per hop.
+    let root = engine.env();
+    // ADR-044: while the fn-slot epoch is unchanged since the site's last
+    // capture, no set_fn happened anywhere — the fns walks cannot newly
+    // hit and are skipped (the value walk below covers the fallback that
+    // makes defn names callable in head position).
+    let walk_fns = ns == SlotNs::Fn && !skip_fns_walk;
+    // The evidence path must cover every env the resolution walked. When
+    // the fns walk ran it pushed the chain; when it was skipped (epoch
+    // unchanged), the value walk must push instead — otherwise the path
+    // stays empty and the cache can never verify.
+    let push_value_path = ns == SlotNs::Value || !walk_fns;
+    if walk_fns {
+        // ADR-044 head order: function slots across the whole lexical
+        // chain, then the global function slot (engine root), THEN the
+        // value fallback (defn names stay callable in head position).
+        let mut cursor: Option<&Gc<Env>> = Some(env);
+        while let Some(scope) = cursor {
+            path.push((scope.id(), scope.generation()));
+            if let Some(value) = scope.get_fn(name) {
+                return Ok(SlotTarget::Chain {
+                    capture: scope.clone(),
+                    value,
+                });
+            }
+            cursor = scope.parent_handle();
+        }
+        if let Some(value) = root.get_fn(name) {
+            return Ok(SlotTarget::Root {
+                root: (root.id(), root.generation()),
+                root_env: root.clone(),
+                value,
+            });
+        }
+    }
+    // Value fallback (both namespaces reach here; Fn only after the
+    // function-slot walks missed).
     let mut cursor: Option<&Gc<Env>> = Some(env);
     while let Some(scope) = cursor {
-        path.push((scope.id(), scope.generation()));
+        if push_value_path {
+            path.push((scope.id(), scope.generation()));
+        }
         if let Some(value) = scope.get(name) {
             return Ok(SlotTarget::Chain {
                 capture: scope.clone(),
@@ -2880,7 +2941,6 @@ fn resolve_slot_target(
         }
         cursor = scope.parent_handle();
     }
-    let root = engine.env();
     if let Some(value) = root.get(name) {
         return Ok(SlotTarget::Root {
             root: (root.id(), root.generation()),
@@ -2891,7 +2951,22 @@ fn resolve_slot_target(
     if let Some(value) = crate::special::module_forms::resolve_qualified(engine, name) {
         return Ok(SlotTarget::Uncached(value));
     }
-    Err(EvalError::symbol_not_found(name))
+    match ns {
+        // All resolution misses keep the WP-07 wording "symbol not found"
+        // (modules.rs and the toolchain contracts pin it; the Lisp-2
+        // semantics live in the resolution ORDER, not the message text —
+        // ADR-044 增补注).
+        SlotNs::Fn => Err(EvalError::symbol_not_found(name)),
+        // ADR-044: a value read of a defun name gets the #' hint (same
+        // symbol-not-found category).
+        SlotNs::Value => {
+            if !name.contains('/') && (env.get_fn(name).is_some() || root.get_fn(name).is_some()) {
+                Err(EvalError::function_hint(name))
+            } else {
+                Err(EvalError::symbol_not_found(name))
+            }
+        }
+    }
 }
 
 impl SlotEvidence {
@@ -2951,14 +3026,24 @@ impl GlobalSlot {
         // re-capturing over and over (direct-mapped displacement, or a def
         // churn heavy in generations) pays no allocation — the fallback
         // path costs the same as the pre-slot by-name lookup.
-        let mut path = match self.evidence.borrow_mut().take() {
-            Some(evidence) => evidence.path,
-            None => Vec::new(),
+        // ADR-044: the fn-slot epoch rides on the evidence — a re-resolve
+        // with an unchanged epoch skips the fns walks entirely.
+        let (mut path, last_fn_epoch) = match self.evidence.borrow_mut().take() {
+            Some(evidence) => (evidence.path, Some(evidence.fn_epoch)),
+            None => (Vec::new(), None),
         };
-        match resolve_slot_target(engine, &self.name, env, &mut path)? {
+        let skip_fns_walk = match last_fn_epoch {
+            Some(epoch) => epoch == crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+            None => false,
+        };
+        match resolve_slot_target(engine, &self.name, env, &mut path, self.ns, skip_fns_walk)? {
             SlotTarget::Chain { capture, value } => {
                 capture.set_slot_value(self.site, value.clone());
-                *self.evidence.borrow_mut() = Some(SlotEvidence { path, root: None });
+                *self.evidence.borrow_mut() = Some(SlotEvidence {
+                    path,
+                    root: None,
+                    fn_epoch: crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+                });
                 Ok(value)
             }
             SlotTarget::Root {
@@ -2970,6 +3055,7 @@ impl GlobalSlot {
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: Some(root),
+                    fn_epoch: crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
                 });
                 Ok(value)
             }

@@ -235,6 +235,10 @@ pub fn do_defgeneric(
     };
 
     let gf = GenericFunction::new(name.clone(), lambda_list);
+    // B2 keeps generics in the value namespace: the head-position value
+    // fallback calls them, and defmethod's internal lookup reads the
+    // value slot. Moving ZOS to the function slot (with its lookup chain)
+    // is a B3+ decision.
     env.set(name, Value::object(Box::new(GFObject::new(gf))));
     Ok(TailResult::Value(Value::Nil))
 }
@@ -648,7 +652,7 @@ fn error_object(e: &EvalError) -> Value {
 /// Extract a simplified error type name from an EvalError.
 pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
     match e {
-        EvalError::SymbolNotFound(..) => "symbol-not-found",
+        EvalError::SymbolNotFound(..) | EvalError::UndefinedFunction(..) | EvalError::FunctionHint(..) => "symbol-not-found",
         EvalError::TypeError { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }

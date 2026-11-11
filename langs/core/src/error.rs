@@ -122,6 +122,15 @@ impl std::fmt::Display for SpanContext {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvalError {
     SymbolNotFound(String, SpanContext),
+    /// ADR-044 Lisp-2: a head-position / `(function x)` resolution found
+    /// no function-slot binding AND no value fallback. Same catchable
+    /// category as `SymbolNotFound` (`symbol-not-found`), but the message
+    /// says what Lisp-2 knows: the name names no function.
+    UndefinedFunction(String, SpanContext),
+    /// ADR-044: a name was read in VALUE position that only exists in the
+    /// function slot (a `defun`). Same `symbol-not-found` catch category;
+    /// the message carries the `#'` hint the migration guide points at.
+    FunctionHint(String, SpanContext),
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -253,6 +262,16 @@ impl std::fmt::Display for EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(s, ctx) => with_loc(f, format_args!("symbol not found: {s}"), ctx),
+            UndefinedFunction(s, ctx) => {
+                with_loc(f, format_args!("undefined function: {s}"), ctx)
+            }
+            FunctionHint(s, ctx) => with_loc(
+                f,
+                format_args!(
+                    "unbound variable: {s} ({s} names a function; use #'{s} to reference it)",
+                ),
+                ctx,
+            ),
             NotAFunction { value, span: ctx } => {
                 with_loc(f, format_args!("not a function: {value}"), ctx)
             }
@@ -381,6 +400,19 @@ impl EvalError {
 
     pub fn symbol_not_found(name: impl Into<String>) -> Self {
         EvalError::SymbolNotFound(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: head / `(function x)` resolution exhausted the function
+    /// slot and the value fallback. Catchable as `symbol-not-found`.
+    pub fn undefined_function(name: impl Into<String>) -> Self {
+        EvalError::UndefinedFunction(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: value-namespace read of a name that only exists in the
+    /// function slot. Catchable as `symbol-not-found`, message carries
+    /// the `#'name` hint.
+    pub fn function_hint(name: impl Into<String>) -> Self {
+        EvalError::FunctionHint(name.into(), SpanContext::DUMMY)
     }
 
     pub fn invalid_form(msg: impl Into<String>) -> Self {
@@ -553,6 +585,8 @@ impl EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(_, c)
+            | UndefinedFunction(_, c)
+            | FunctionHint(_, c)
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
@@ -603,6 +637,8 @@ impl EvalError {
         let ctx = SpanContext { span: Some(span) };
         match self {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
+            Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
+            Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -693,6 +729,8 @@ impl EvalError {
     pub fn with_fallback_span(self, span: Option<Span>) -> Self {
         let context = match &self {
             Self::SymbolNotFound(_, context)
+            | Self::UndefinedFunction(_, context)
+            | Self::FunctionHint(_, context)
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,

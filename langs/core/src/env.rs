@@ -13,6 +13,13 @@ use im::Vector;
 /// freed-and-reallocated collision.
 static ENV_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Global function-slot epoch (ADR-044): bumped by every `set_fn`. Fn-slot
+/// call sites cache the epoch at capture; while it is unchanged, no fn
+/// binding exists anywhere that the walks could newly find, so the fns
+/// pass can be skipped and the site resolves through the value walk at the
+/// pre-Lisp-2 cost.
+pub(crate) static FN_EPOCH: AtomicU64 = AtomicU64::new(1);
+
 /// Direct-mapped breadth of an env's slot-value store (ADR-039): the number
 /// of distinct call sites one env can hold cached resolutions for before a
 /// capture replaces another's entry. A displaced site simply falls back to
@@ -41,6 +48,16 @@ unsafe impl Trace for SlotValueEntry {
 
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
+    /// Function-slot bindings (ADR-044 Lisp-2): written by `defun` /
+    /// `defgeneric` / `defmethod` / `defmacro`, read by head-position
+    /// resolution and `(function x)` — always BEFORE the value namespace
+    /// (two-pass: the whole chain's function slots, then the whole
+    /// chain's values, so a lexical value binding never shadows a global
+    /// function). Same Gc-traced value storage as `data`. Boxed and
+    /// lazily allocated: frame envs allocate thousands of times per run
+    /// and almost none of them ever binds a function — the field costs
+    /// one pointer until the first `set_fn`.
+    fns: RefCell<Option<Box<HashMap<String, Value>>>>,
     /// Import ledger (WP-07 slice 1, ADR-024 细则): binding name → source
     /// module display name for bindings installed by `require`. Plain data,
     /// never language values, so the `Trace` impl ignores it. A local
@@ -125,6 +142,7 @@ impl std::fmt::Debug for EnvDebug<'_> {
 unsafe impl Trace for Env {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.data.trace(visit);
+        self.fns.trace(visit);
         self.outer.trace(visit);
         self.slot_values.trace(visit);
     }
@@ -134,6 +152,7 @@ impl Env {
     pub fn new(outer: Option<Gc<Env>>) -> Self {
         Self {
             data: RefCell::new(HashMap::new()),
+            fns: RefCell::new(None),
             imports: RefCell::new(HashMap::new()),
             required: RefCell::new(HashSet::new()),
             outer,
@@ -292,6 +311,68 @@ impl Env {
             return outer.get(key);
         }
         None
+    }
+
+    /// Install a function-slot binding (ADR-044): `defun`/`defgeneric`/
+    /// `defmethod`/`defmacro`. Bumps the generation like every other
+    /// resolution-affecting mutation (ADR-039).
+    pub fn set_fn(&self, key: String, value: Value) {
+        self.fns
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .insert(key, value);
+        self.bump();
+        FN_EPOCH.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Two-pass head-order read (ADR-044): this scope's function slot,
+    /// then the rest of the chain's function slots.
+    pub fn get_fn(&self, key: &str) -> Option<Value> {
+        {
+            let fns = self.fns.borrow();
+            // None (never bound here) and is_empty() both skip without
+            // hashing the key — the overwhelming common case on frame envs.
+            if let Some(fns) = fns.as_ref() {
+                if !fns.is_empty() {
+                    if let Some(value) = fns.get(key) {
+                        return Some(value.clone());
+                    }
+                }
+            }
+        }
+        if let Some(outer) = &self.outer {
+            return outer.get_fn(key);
+        }
+        None
+    }
+
+    /// Read only this scope's function slot.
+    pub fn get_fn_owned(&self, key: &str) -> Option<Value> {
+        self.fns
+            .borrow()
+            .as_ref()
+            .and_then(|fns| fns.get(key).cloned())
+    }
+
+    /// Snapshot of this scope's own function-slot bindings, unordered.
+    /// Image encoding sorts for determinism.
+    pub(crate) fn owned_fn_bindings(&self) -> Vec<(String, Value)> {
+        match self.fns.borrow().as_ref() {
+            Some(fns) => fns
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Restore a function-slot binding during image decode (validated when
+    /// the image was written; no conflict rules on restore).
+    pub fn restore_fn(&self, key: String, value: Value) {
+        self.fns
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .insert(key, value);
     }
 
     /// Read only this scope, never an inherited capability or binding.

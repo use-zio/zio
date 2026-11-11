@@ -64,10 +64,14 @@ pub(crate) enum WireInstruction {
     Declare(usize, String, Option<BindingSource>),
     #[serde(rename = "global")]
     Global(String),
+    #[serde(rename = "global-fn")]
+    GlobalFn(String),
     #[serde(rename = "set-global")]
     SetGlobal(String),
     #[serde(rename = "define")]
     Define(String),
+    #[serde(rename = "define-fn")]
+    DefineFn(String),
     #[serde(rename = "jump")]
     Jump(usize),
     #[serde(rename = "jump-false")]
@@ -346,8 +350,15 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
                 .map(|slot| slot.name.clone())
                 .unwrap_or_default(),
         ),
+        Instruction::GlobalFn(index) => WireInstruction::GlobalFn(
+            slots
+                .get(*index as usize)
+                .map(|slot| slot.name.clone())
+                .unwrap_or_default(),
+        ),
         Instruction::SetGlobal(s) => WireInstruction::SetGlobal(s.clone()),
         Instruction::Define(s) => WireInstruction::Define(s.clone()),
+        Instruction::DefineFn(s) => WireInstruction::DefineFn(s.clone()),
         Instruction::Jump(n) => WireInstruction::Jump(*n),
         Instruction::JumpFalse(n) => WireInstruction::JumpFalse(*n),
         Instruction::JumpTrue(n) => WireInstruction::JumpTrue(*n),
@@ -403,9 +414,15 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::Declare(index, name, fallback) => {
             Instruction::Declare(*index, name.clone(), fallback.clone())
         }
-        WireInstruction::Global(s) => Instruction::Global(alloc_global_slot(slots, s)?),
+        WireInstruction::Global(s) => {
+            Instruction::Global(alloc_global_slot(slots, s, SlotNs::Value)?)
+        }
+        WireInstruction::GlobalFn(s) => {
+            Instruction::GlobalFn(alloc_global_slot(slots, s, SlotNs::Fn)?)
+        }
         WireInstruction::SetGlobal(s) => Instruction::SetGlobal(s.clone()),
         WireInstruction::Define(s) => Instruction::Define(s.clone()),
+        WireInstruction::DefineFn(s) => Instruction::DefineFn(s.clone()),
         WireInstruction::Jump(n) => Instruction::Jump(*n),
         WireInstruction::JumpFalse(n) => Instruction::JumpFalse(*n),
         WireInstruction::JumpTrue(n) => Instruction::JumpTrue(*n),
@@ -543,8 +560,10 @@ mod tests {
             Instruction::Bind(0),
             Instruction::Declare(1, "probe-declare".into(), Some(BindingSource::Local(0))),
             Instruction::Global(0),
+            Instruction::GlobalFn(1),
             Instruction::SetGlobal("probe-global".into()),
             Instruction::Define("probe-define".into()),
+            Instruction::DefineFn("probe-define-fn".into()),
             Instruction::Jump(0),
             Instruction::JumpFalse(0),
             Instruction::JumpTrue(0),
@@ -614,8 +633,10 @@ mod tests {
             "bind",
             "declare",
             "global",
+            "global-fn",
             "set-global",
             "define",
+            "define-fn",
             "jump",
             "jump-false",
             "jump-true",
@@ -654,9 +675,9 @@ mod tests {
 
     #[test]
     fn wire_roundtrips_every_instruction_variant() {
-        /// Pin of `Instruction`'s variant count (audit S-4 said 45; the
-        /// enum carries 46 — counted from `types.rs` at this pin).
-        const VARIANT_COUNT: usize = 46;
+        /// Pin of `Instruction`'s variant count (B2/ADR-044 added
+        /// GlobalFn + DefineFn; the enum carries 48).
+        const VARIANT_COUNT: usize = 48;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(
@@ -692,7 +713,8 @@ mod tests {
             constants: Box::new([Constant::Integer(42)]),
             entry_name: Some("all-ops".into()),
             source: None,
-            slots: vec![GlobalSlot::new("probe-global".into())],
+            slots: vec![GlobalSlot::new("probe-global".into(), SlotNs::Value),
+                        GlobalSlot::new("probe-global-fn".into(), SlotNs::Fn)],
         };
 
         let wire = artifact.to_wire().unwrap();
@@ -750,9 +772,12 @@ mod tests {
             format!("{:?}", Constant::Integer(42))
         );
 
-        // The decode re-allocated exactly one global slot carrying the
-        // wire-visible name (ADR-039).
-        assert_eq!(decoded.slots.len(), 1);
+        // The decode re-allocated exactly the two global slots (ADR-039 +
+        // ADR-044: one Value site, one Fn site), carrying the wire-visible
+        // names and namespaces.
+        assert_eq!(decoded.slots.len(), 2);
         assert_eq!(decoded.slots[0].name, "probe-global");
+        assert_eq!(decoded.slots[1].name, "probe-global-fn");
+        assert_eq!(decoded.slots[1].ns, SlotNs::Fn);
     }
 }

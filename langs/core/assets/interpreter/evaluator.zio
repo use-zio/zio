@@ -918,7 +918,7 @@
       (let [name (zi-e-symbol s (get args 0) op)
             f (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))]
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
-    ((or (= op "defn") (= op "fn") (= op "defmacro"))
+    ((or (= op "defn") (= op "defun") (= op "fn") (= op "defmacro"))
       ;; Multi-arity clauses: the params slot is a list of clauses
       ;; `([params] body…)`. Single-arity shapes (including list params
       ;; with a symbol head) are untouched; defmacro keeps the strict
@@ -936,7 +936,12 @@
             (zi-e-min s (if (= op "defmacro") 2 3) (count args))))
         (if multi
           (let [value (zi-e-dispatcher s (zi-e-tail args index))]
-            (if named (interpreter/env :set (get s :env) name value) nil)
+            (if named
+              (if (= op "defmacro")
+                (do (interpreter/env :set-fn (get s :env) name value)
+                    (interpreter/env :set (get s :env) name value))
+                (interpreter/env :set (get s :env) name value))
+              nil)
             (zi-e-value s value))
           (let [rules (and (= op "defmacro") (= (zi-e-head (get args index)) "syntax-rules"))
                 parsed (if rules [[] "_args"]
@@ -951,8 +956,26 @@
             (let [value (if (= op "defmacro")
                           (interpreter/macro name (get parsed 0) (get parsed 1) body (get s :env))
                           (interpreter/function (get parsed 0) (get parsed 1) body (get s :env)))]
-              (if named (interpreter/env :set (get s :env) name value) nil)
+              (if named
+                (if (= op "defmacro")
+                  (do (interpreter/env :set-fn (get s :env) name value)
+                      (interpreter/env :set (get s :env) name value))
+                  (interpreter/env (if (= op "defun") :set-fn :set) (get s :env) name value))
+                nil)
               (zi-e-value s value))))))
+    ((= op "function")
+      ;; ADR-044: (function x) — symbol reads the function namespace
+      ;; (head order, value fallback included); (lambda …) evaluates.
+      (zi-e-arity s 1 (count args))
+      (let [x (get args 0)]
+        (if (= (get x :kind nil) :symbol)
+          (zi-e-value s (interpreter/env :get-callable (get s :env) (get x :value)))
+          (if (= (get x :kind nil) :list)
+            (let [head (zi-e-head x)]
+              (if (= head "fn")
+                (zi-e-node (zi-e-push s (zi-e-frame s :eval)) x (get s :env) false)
+                (zi-e-fail s :invalid-form "function requires a symbol or a (fn …) expression")))
+            (zi-e-fail s :invalid-form "function requires a symbol or a (fn …) expression")))))
     ((= op "if")
       (if (and (>= (count args) 2) (<= (count args) 3)) true (zi-e-fail s :arity [2 (count args)]))
       (zi-e-node (zi-e-push s (put (put (zi-e-frame s :if) :then (get args 1))
@@ -998,7 +1021,18 @@
   (let [node (get s :node) kind (get node :kind)]
     (cond
       ((= kind :nil) (zi-e-value s nil))
-      ((= kind :symbol) (zi-e-value s (interpreter/env :get (get s :env) (get node :value))))
+      ((= kind :symbol)
+        ;; ADR-044: a symbol under a :call-head frame resolves in head
+        ;; order (function slots first, value fallback); everywhere else
+        ;; it stays a plain value read. The stack may be empty — get on
+        ;; nil is a typed error, so every hop is guarded.
+        (let* [stack (get s :stack nil)
+               top (if (nil? stack) nil (get stack 0 nil))
+               op (if (nil? top) nil (get top :op nil))]
+          (zi-e-value s
+            (if (= op :call-head)
+              (interpreter/env :get-callable (get s :env) (get node :value))
+              (interpreter/env :get (get s :env) (get node :value))))))
       ((= kind :vector) (zi-e-many s (get node :children) {:op :vector}))
       ((= kind :map) (zi-e-many s (get node :children) {:op :map}))
       ((= kind :list)
@@ -1016,7 +1050,7 @@
   (loop [current node]
     (let [name (zi-e-head current)]
       (if name
-        (let [binding (interpreter/env :lookup 0 name)
+        (let [binding (interpreter/env :lookup-callable 0 name)
               descriptor (if (get binding 0) (interpreter/callable-info (get binding 1)) nil)]
           (if (= (zi-e-get descriptor :kind) :macro)
             (let [expanded (zi-expand descriptor (zi-e-tail (get current :children) 1) current)]

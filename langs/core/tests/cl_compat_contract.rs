@@ -99,11 +99,11 @@ fn assert_faces_error(probe: &str, needle: &str) {
 #[test]
 fn require_loads_the_module_and_exports_cover_the_set() {
     assert_faces_value(
-        "(count (filter some? [(some? defun) (some? defvar) (some? defparameter)
+        "(count (filter some? [(some? defvar) (some? defparameter)
                                (some? defconstant) (some? labels) (some? flet)
                                (some? dolist) (some? prog1) (some? prog2)
                                (some? ignore-errors) (some? when-let) (some? if-let)]))",
-        "12",
+        "11",
     );
 }
 
@@ -111,12 +111,12 @@ fn require_loads_the_module_and_exports_cover_the_set() {
 fn require_alias_map_exposes_the_exports() {
     // Macro values are inspected, not invoked, through the alias map —
     // a compound head is not a macro call site in zio.
-    assert_faces_value("(require :std.cl :as cl) (some? (get cl :defun))", "true");
+    assert_faces_value("(require :std.cl :as cl) (some? (get cl :defvar))", "true");
 }
 
 #[test]
 fn require_qualified_fallback_exposes_the_exports() {
-    assert_faces_value("(require :std.cl) (some? std.cl/defun)", "true");
+    assert_faces_value("(require :std.cl) (some? std.cl/defvar)", "true");
 }
 
 // ── defun ────────────────────────────────────────────────────────────
@@ -132,8 +132,11 @@ fn defun_takes_a_rest_parameter_like_defn() {
 }
 
 #[test]
-fn defun_refuses_cl_paren_list_parameters() {
-    assert_faces_error("(defun bad (x) x)", "zio vector");
+fn defun_paren_parameters_work_through_the_core_form() {
+    // 0.4 fusion (ADR-044): defun is a core special form whose paren
+    // lambda-list is legal — the old cl.zio vector-coercion refusal is
+    // retired with the macro.
+    assert_faces_value("(defun bad (x) x) (bad 7)", "7");
 }
 
 // ── defvar / defparameter / defconstant ──────────────────────────────

@@ -789,6 +789,53 @@
                  binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
                  compiled (zc-defn-single reserved name (get args 1) (zc-tail args 2))]
             (zc-emit (zc-own compiled name binding) [:store (get binding 1)])))))))
+(defn zc-defun [s args]
+  ;; ADR-044: defun writes the FUNCTION namespace. B2 carries the vector
+  ;; shapes (single + L1 clause-list multi-arity, same machinery as defn);
+  ;; the CL lambda-list paren form lands in B3. Definitions are global
+  ;; (CL defun semantics) and top-level only for now — a nested defun is
+  ;; a typed rejection, not a silent local.
+  (zc-check s (= (get s :depth) 0) "defun is top-level only")
+  (if (if (> (count args) 1) (zc-multi-clause? (get args 1)) false)
+    (let [name (compiler/datum (get args 0))]
+      (zc-check s (symbol? name) "defun requires a symbol")
+      (let [clauses (into (vector (get args 1)) (zc-tail args 2))]
+        (zc-emit (zc-dispatch-function s (str name) clauses 1) [:define-fn (str name)])))
+    (do
+      (zc-check s (> (count args) 2) "defun requires name, params and body")
+      (let [name (compiler/datum (get args 0))]
+        (zc-check s (symbol? name) "defun requires a symbol")
+        (zc-emit (zc-defn-single s name (get args 1) (zc-tail args 2)) [:define-fn (str name)])))))
+;; ADR-044: (function x) — a symbol reads through the function namespace
+;; (the global-fn slot's runtime walk falls back to values); a (lambda …)
+;; expression compiles to its value; anything else is a typed rejection.
+(defn zc-function-form [s args]
+  (zc-check s (= (count args) 1) "function requires one argument")
+  (let [x (compiler/form (get args 0))]
+    (if (symbol? x)
+      (zc-emit s [:global-fn (str x)])
+      (if (if (list? x) (= (compiler/form (get x 0 nil)) 'fn) false)
+        (zc-expr s (get args 0) false)
+        (zc-fail s "function requires a symbol or a (fn …) expression")))))
+;; ADR-044: a symbol in head position resolves in the function namespace
+;; first — the global-fn slot's runtime walk falls back to values, so
+;; defn names, locals and builtins keep calling exactly as before.
+;; Non-symbol heads evaluate as values.
+(defn zc-head [s raw]
+  (let [form (compiler/form raw)]
+    (if (symbol? form)
+      ;; A compile-time local binding with no global defun of the same
+      ;; name keeps the Lisp-1 local call (frame slots are invisible to
+      ;; the runtime env walk — the split keeps both faces identical).
+      ;; A local shadowed by a global defun resolves to the defun
+      ;; (Lisp-2); everything else is a global-fn site.
+      (if (get (get s :env) form nil)
+        (let [fn-hit (interpreter/env :lookup-fn 0 (str form))]
+          (if (get fn-hit 0)
+            (zc-emit s [:global-fn (str form)])
+            (zc-load s form)))
+        (zc-emit s [:global-fn (str form)]))
+      (zc-expr s raw false))))
 ;; One-step expansion through the real Zi expander. The descriptor comes
 ;; from the live environment, so compiled procedural macros, interpreted
 ;; macro bodies and syntax-rules all expand through zi-expand itself.
@@ -834,6 +881,8 @@
               ((= op 'fn) (zc-function located (get args 0) (zc-tail args 1)))
               ((= op 'def) (do (zc-check located (= (count args) 2) "def requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
               ((= op 'defn) (zc-defn located args))
+              ((= op 'defun) (zc-defun located args))
+              ((= op 'function) (zc-function-form located args))
               ((= op 'set!) (zc-set located args))
               ((= op 'let) (zc-let located args tail op))
               ((= op 'let*) (zc-let located args tail op))
@@ -862,7 +911,7 @@
               ((= op 'defclass) (zc-class located args))
               ((= op 'defmethod) (zc-method located args))
               ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))
-              (else (zc-emit (put (zc-many (zc-expr located (get x 0) false) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
+              (else (zc-emit (put (zc-many (zc-head located (get x 0)) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
       (else (zc-constant located x)))))
 (defn zio--compile [name forms]
   (let* [state {:name name :source-name name :position nil :code [] :debug [] :locals 0 :env {}

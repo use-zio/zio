@@ -160,6 +160,109 @@ pub fn do_defmacro(
         env: env.clone(),
         compiled: None,
     }));
+    // ADR-044: macros are dual-installed — the function slot serves
+    // head-order resolution and `(function name)`; the value slot keeps
+    // every legacy macro channel (compile-time :lookup, macroexpand
+    // natives, image round-trips) working unchanged.
+    env.set_fn(name.clone(), macro_val.clone());
     env.set(name, macro_val.clone());
     Ok(TailResult::Value(macro_val))
+}
+
+// ── defun (ADR-044 Lisp-2) ────────────────────────────────────────
+
+/// `(defun name [params] body…)` — writes the FUNCTION slot (the head
+/// namespace). B2 ships the vector form (single arity plus the L1
+/// clause-list multi-arity, same machinery as `defn`); the CL lambda-list
+/// paren form (`&optional`/`&rest`/`&key`) lands in B3. The head-position
+/// value of a defun is not a value-namespace binding: read it with
+/// `#'name` / `(function name)`.
+pub fn do_defun(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    _engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defun requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
+    };
+    if args.len() >= 2 && is_clause_list(&args[1]) {
+        let fn_val = dispatcher_function(&args[1..], env)?;
+        env.set_fn(name, fn_val.clone());
+        return Ok(TailResult::Value(fn_val));
+    }
+    if args.len() < 3 {
+        return Err(EvalError::wrong_arg_count_min(3, args.len()));
+    }
+    let parsed = expand_fn_params(&args[1])?;
+    let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
+    let fn_val = Value::Function(Gc::new(Function {
+        params: parsed.params,
+        rest_param: parsed.rest_param,
+        body,
+        env: env.clone(),
+        compiled: None,
+    }));
+    env.set_fn(name, fn_val.clone());
+    Ok(TailResult::Value(fn_val))
+}
+
+// ── function (ADR-044) ────────────────────────────────────────────
+
+/// `(function x)` / `#'x` — the function-namespace read, resolved in head
+/// order: function-slot chain, then the value fallback (defn names stay
+/// referable), then qualified modules, then the engine root beyond the
+/// lexical chain. `(function (lambda …))` evaluates the lambda.
+pub fn do_function(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    match args.first() {
+        Some(Sexp::Symbol(s, _)) => {
+            if let Some(value) = env.get_fn(s) {
+                return Ok(TailResult::Value(value));
+            }
+            if let Some(value) = env.get(s) {
+                return Ok(TailResult::Value(value));
+            }
+            if let Some(value) =
+                crate::special::module_forms::resolve_qualified(engine, s)
+            {
+                return Ok(TailResult::Value(value));
+            }
+            let root = engine.env();
+            if let Some(value) = root.get_fn(s) {
+                return Ok(TailResult::Value(value));
+            }
+            if let Some(value) = root.get(s) {
+                return Ok(TailResult::Value(value));
+            }
+            // WP-07 wording pinned across contracts (ADR-044 增补注):
+            // all resolution misses read "symbol not found".
+            Err(EvalError::symbol_not_found(s.clone()))
+        }
+        Some(expr @ Sexp::List(list, _)) => {
+            // Only an anonymous function form is a function expression;
+            // anything else would silently compile as a call.
+            if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == "fn") {
+                crate::eval::eval_in_env(expr, engine, env).map(TailResult::Value)
+            } else {
+                Err(EvalError::invalid_form(
+                    "function requires a symbol or a (fn …) expression",
+                ))
+            }
+        }
+        Some(other) => Err(EvalError::invalid_form(format!(
+            "function requires a symbol or a lambda expression, got {}",
+            other.kind()
+        ))),
+        None => Err(EvalError::wrong_arg_count_min(1, args.len())),
+    }
 }

@@ -1,5 +1,5 @@
 ;; ── zio.cl — Common Lisp shape compatibility layer ─────────────
-;; CL-shaped names for the zio reader: defun/defvar/defparameter/
+;; CL-shaped names for the zio reader: defvar/defparameter/
 ;; defconstant/labels/flet/dolist/prog1/prog2/ignore-errors, plus the
 ;; core when-let/if-let re-exported so one require covers the set.
 ;;
@@ -20,21 +20,10 @@
 ;; - return-from (no named-block mechanism; use functions or loop/recur),
 ;; - multiple values (zio functions return one value).
 
-;; doc: (defun name [params] body...) — define a function, exactly
-;; doc: defn under the CL-shaped name. THE ONE SHAPE DIFFERENCE THAT
-;; doc: BITES: parameters are a zio VECTOR [x y], not a CL paren list
-;; doc: (x y) — the reader here is zio's, so a list-shaped parameter
-;; doc: form is refused with a message pointing at the vector shape.
+;; doc: defun is now a CORE special form (0.4 ADR-044): the vector form
+;; doc: [x y] and the CL paren form (x y &optional …) both work without
+;; doc: any require, so this module no longer wraps it.
 ;; doc:
-;; doc:   (defun square [x] (* x x))
-;; doc:   ; (square 4) → 16
-;; doc:   (defun bad (x) x)
-;; doc:   ; 拒绝: parameters must be a zio vector
-(defmacro defun [name params & body]
-  (if (not (vector? params))
-    (error "cl defun: parameters must be a zio vector [x y], not a CL list (x y)")
-    (cons 'defn (cons name (cons params body)))))
-
 ;; doc: (defvar name value) → value — CL defvar semantics: name is left
 ;; doc: untouched when it is already bound; value is only evaluated and
 ;; doc: assigned when name is unbound. The expansion inlines a
@@ -175,6 +164,6 @@
 (def if-let if-let)
 
 ;; ── Module export marker ─────────────────────────────────────
-(export defun defvar defparameter defconstant
+(export defvar defparameter defconstant
         labels flet dolist prog1 prog2 ignore-errors
         when-let if-let)

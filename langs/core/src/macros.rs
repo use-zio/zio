@@ -59,7 +59,9 @@ pub fn try_expand_by_name(
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Option<Sexp>, EvalError> {
-    if let Some(Value::Macro(m)) = env.get(name) {
+    // ADR-044: macros live in the function slot (AST-face defmacro);
+    // legacy value-slot macros still expand through the fallback.
+    if let Some(Value::Macro(m)) = env.get_fn(name).or_else(|| env.get(name)) {
         apply_macro(&m, args, env, engine).map(Some)
     } else {
         Ok(None)

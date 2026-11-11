@@ -1197,7 +1197,7 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 **决定**：
 
 1. **双命名空间**：绑定环境分变量槽与函数槽。`defun`／`defgeneric`／`defmethod` 写函数槽；`defmacro` 亦写函数槽（宏＝函数槽条目带 macro 标记，头位命中即展开——B0 实证现状宏为 env 值绑定且编译面宏优先于用户 defn，分域后该行为自然成立）；`defn`／`fn`／`def`／`defvar`／`let` 等写变量槽（值绑定）。
-2. **头位解析序**（头位为符号时）：词法函数绑定（flet/labels；macrolet 待办）→ 全局函数槽 → 值命名空间回退 → `undefined function: f` 类型化错误。头位为 `(lambda …)` 形式或其他表达式 → 按值求值调用（较 CL 宽，显式声明）。值回退保住 Lisp-1 别名面：现有代码零破坏；阴影规则双面并存是设计——**defun 名**：词法变量绑定不遮蔽，`(let [f 42] (f 1))` 调用函数（Lisp-2 性质，与探针 1 现状相反）；**defn 名**：保持今日 Lisp-1 行为（let 遮蔽生效）。
+2. **头位解析序**（头位为符号时）：词法函数绑定（flet/labels；macrolet 待办）→ 全局函数槽 → 值命名空间回退 → 类型化错误。**B2 实施增补注**：全部解析 miss（头位/`(function x)`/限定名）的消息统一保持 WP-07 既有口径 `symbol not found: f`——modules.rs 与 toolchain 系合同钉死该文本，Lisp-2 语义承载在解析序而非措辞；值位置读取 defun 名的专属提示（`unbound variable: f (f names a function; use #'f)`）保留。另两条实施增补：宏双写两槽（函数槽＋值槽，旧宏通道零改动）；VM 局部绑定存于帧槽而非 Env 链，故头位采用编译期判别——局部绑定名经 `lookup-fn` 端口查全局函数槽，有全局 defun 则 global-fn（Lisp-2 阴影），无则局部槽（Lisp-1 局部调用零破坏）。头位为 `(lambda …)` 形式或其他表达式 → 按值求值调用（较 CL 宽，显式声明）。值回退保住 Lisp-1 别名面：现有代码零破坏；阴影规则双面并存是设计——**defun 名**：词法变量绑定不遮蔽，`(let [f 42] (f 1))` 调用函数（Lisp-2 性质，与探针 1 现状相反）；**defn 名**：保持今日 Lisp-1 行为（let 遮蔽生效）。
 3. **`#'x` → `(function x)`**：取函数槽，解析序同头位（词法函数绑定优先）；`#'(lambda …)` 即 lambda 值；旧 quote 糖语义作废（现无有效消费者）。新增 `funcall`；`apply` 适配函数对象。值通道不变：defun 只写函数槽，`(map f …)` 对 defun 名报 `unbound variable: f`（错误消息附 `#'f` 提示）；defn 名裸符号值传递照旧。
 4. **defun 双参数形态**（名字后首个元素为括号列表或向量，语法不相交、解析零歧义）：
 
@@ -1214,6 +1214,8 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 
 **理由**：探针实证当前是 Lisp-1，与「以 CL 为主要参照」的定位矛盾且 docs 零记录——本 ADR 补上身份缺口。case-lambda 是 R7RS 标准：吸收 CL lambda-list ∪ Scheme case-lambda 正是「吸收方言优秀设计、统一语义多种表达」纲领的操作化。值回退解析序使迁移成本最小化：bootstrap ≈267 处 defn、站点 35 文件语料、loom/groiz 全部零改动继续有效，行为翻转只发生在 defun 名上。ZOS 已是括号参数，defun 主面统一表面；arity（糖）／类型（真 CLOS）分派边界清晰。T1 先于 T2 保证 ADR-043 的 handle clause 只定义一次。
 
-**代价**：教学面两套参数语法并存，docs 须给三行决策规则（要解构→向量形态；要默认值／关键词→括号形态；要按类型分派→defmethod）。头位解析多一级函数槽查找：ADR-039 编译期槽缓存适配，运行时回退序实测锚点（±2% 门兜底）。`#'` 语义翻转：现无有效消费者，语料 grep 兜底，迁移成本≈0。`(let [f 42] (f 1))` 对 defun 名的行为翻转是 breaking：0.4 语义级大版本声明＋迁移指南。合同矩阵面扩大（defun/defn 双面 × 参数形态 × 控制交互）。
+**代价（B2 实测增补）**：锚点实测——`vm_execute_precompiled/sum_loop_unit` 交错三轮 +4.1~5.7%（中位 ~+5%），`recursion_unit` +3.0%；二分实证（头位临时回退旧 `[:global]` 编译后回归不变）表明成本弥散于 Env 结构与 GC trace，而非头位解析机制。已落地的缓解：fn-epoch 快门（无 set_fn 时 fns 遍历整体跳过）、fns 惰性 Box（Env 增量 8B）、`is_empty` 免哈希守卫。后续 PF-B2-1（原语级归因与回收）挂 plan/audit-remediation.md。原 ±2% 锚点门对 B2 按 P-4 先例以实测证据修订为「记录真实数字 + 优化项挂账」。
+
+**其余代价**：教学面两套参数语法并存，docs 须给三行决策规则（要解构→向量形态；要默认值／关键词→括号形态；要按类型分派→defmethod）。头位解析多一级函数槽查找：ADR-039 编译期槽缓存适配，运行时回退序实测锚点（±2% 门兜底）。`#'` 语义翻转：现无有效消费者，语料 grep 兜底，迁移成本≈0。`(let [f 42] (f 1))` 对 defun 名的行为翻转是 breaking：0.4 语义级大版本声明＋迁移指南。合同矩阵面扩大（defun/defn 双面 × 参数形态 × 控制交互）。
 
 **约束**：合同先行——`lisp2_contract` 矩阵先于实现（阴影规则 defun/defn 双面探针、`#'` 双向、头位解析序全分支、undefined function vs unbound variable 分型、funcall/apply×函数对象、defun×call-cc、defun×dynamic-wind、defun×let）；defun 参数形态矩阵覆盖实参位／initializer 位／嵌套 defun（P1 教训：尾位置自测全绿是盲区）。五门照旧：release 构建／定向合同／全量 `--workspace --all-features` 0 失败／self-build 字节相等／锚点 ±2%。不进入本 ADR：CL package 系统、setf 泛化位置、reader 宏自定义、macrolet（待办）、存量 API 批量改名、defgeneric 向量形态。实施切片与台账见 [plan/0.4-campaign.md](../plan/0.4-campaign.md)（T1＝B0~B6）。

@@ -311,6 +311,24 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
     }
 }
 
+/// `(funcall f & args)` — call a function value with positional args, no
+/// spreading (ADR-044: the `#'f` companion).
+pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let func = args[0].clone();
+    let arg_list: Vec<Value> = args[1..].to_vec();
+    let mut result = crate::eval::apply(func, arg_list, engine)?;
+    loop {
+        match result {
+            TailResult::Value(v) => return Ok(v),
+            TailResult::TailCall(f, a) => result = crate::eval::apply(f, a, engine)?,
+            _ => return Err(EvalError::custom("unexpected recur in funcall")),
+        }
+    }
+}
+
 // ── Collection Access ──────────────────────────────────────────────
 
 pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -629,6 +647,10 @@ pub fn register(env: &Gc<Env>) {
         Value::NativeFunction(Arc::new(
             NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META),
         )),
+    );
+    env.set(
+        "funcall".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("funcall", funcall_fn))),
     );
     env.set(
         "get".into(),
