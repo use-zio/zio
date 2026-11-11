@@ -905,6 +905,88 @@
    :origin {:kind :generated :by "evaluator" :call-site nil}})
 ;; doc: Special forms are selected by literal head exactly as in the language;
 ;; ordinary function aliases remain ordinary calls, including and/or values.
+;; ADR-044 B3: CL lambda-list desugar, data level — the same shape the
+;; Rust special form and the compiler build (strings byte-identical).
+(defn zi-ll-split [s items]
+  (loop [items items i 0 required [] optionals [] rest-param nil keys [] section :required]
+    (if (= i (count items))
+      [required optionals rest-param keys]
+      (let [x (get items i)]
+        (cond
+          ((and (symbol? x) (= x '&optional)) (recur items (+ i 1) required optionals rest-param keys :optional))
+          ((and (symbol? x) (= x '&rest)) (recur items (+ i 1) required optionals rest-param keys :rest))
+          ((and (symbol? x) (= x '&key)) (recur items (+ i 1) required optionals rest-param keys :key))
+          ((and (symbol? x) (str-starts-with? (str x) "&"))
+            (zi-e-fail s :invalid-form (str "unknown lambda-list keyword " (str x) " (supported: &optional &rest &key)")))
+          ((= section :required)
+            (if (symbol? x)
+              (recur items (+ i 1) (conj required x) optionals rest-param keys section)
+              (zi-e-fail s :invalid-form "lambda-list parameter must be a symbol or (name initform), got non-symbol")))
+          ((= section :optional)
+            (recur items (+ i 1) required (conj optionals x) rest-param keys section))
+          ((= section :rest)
+            (if (and (symbol? x) (nil? rest-param))
+              (recur items (+ i 1) required optionals x keys section)
+              (zi-e-fail s :invalid-form "lambda-list accepts at most one &rest parameter")))
+          (else
+            (recur items (+ i 1) required optionals rest-param (conj keys x) section)))))))
+(defn zi-ll-name-init [x]
+  (if (list? x)
+    [(get x 0) (get x 1 nil)]
+    [x nil]))
+(defn zi-ll-desugar [s raw]
+  (let* [split (zi-ll-split s raw)
+         required (get split 0)
+         optionals (get split 1)
+         rest-p (get split 2)
+         keys (get split 3)
+         n-opt (count optionals)
+         opt-pairs (loop [os optionals i 0 out []]
+                     (if (= i (count os)) out
+                       (let [ni (zi-ll-name-init (get os i))
+                             name (get ni 0)
+                             init (get ni 1)
+                             default (if (nil? init) nil init)]
+                         (recur os (+ i 1)
+                           (into out [name
+                                      (list 'get '%args i default)])))))
+         tail-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
+                      []
+                      ['%tail
+                       (list 'apply 'list
+                         (list 'slice '%args n-opt
+                           (list 'count '%args)))])
+         keys-pairs (if (= (count keys) 0) []
+                      (into ['%keys
+                             (list 'apply 'hash-map '%tail)]
+                        (loop [ks keys out []]
+                          (if (= (count ks) 0) out
+                            (let [ni (zi-ll-name-init (get ks 0))
+                                  name (get ni 0)
+                                  init (get ni 1)
+                                  default (if (nil? init) nil init)]
+                              (recur (slice ks 1 (count ks))
+                                (into out [name
+                                           (list 'get '%keys
+                                             (keyword name) default)])))))))
+         rest-pairs (if (nil? rest-p) [] [rest-p '%tail])
+         guard-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
+                       ['%arity-guard
+                        (list 'if
+                          (list '>' (list 'count '%args) n-opt)
+                          (list 'error! 'too-many-args n-opt
+                            (list 'count '%args))
+                          nil)]
+                       [])
+         wrap (into (into (into (into opt-pairs tail-pairs) keys-pairs) rest-pairs) guard-pairs)]
+    [required wrap]))
+;; ADR-044 B3: the defun paren lambda-list shape — a list whose first
+;; element is a symbol (a list of clauses took the multi-arity path).
+(defn zi-e-ll-paren? [s node]
+  (let [pd (syntax->data node)]
+    (if (list? pd)
+      (if (> (count pd) 0) (symbol? (get pd 0)) false)
+      false)))
 (defn zi-e-special [s op args]
   (cond
     ((= op "quote")
@@ -918,6 +1000,20 @@
       (let [name (zi-e-symbol s (get args 0) op)
             f (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))]
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
+    ((and (= op "defun") (>= (count args) 1) (zi-e-ll-paren? s (get args 1)))
+      ;; ADR-044 B3: CL lambda-list — desugar to the same vector+%args
+      ;; machinery, the body wrapped in the extraction let.
+      (zi-e-min s 3 (count args))
+      (let* [name (zi-e-symbol s (get args 0) op)
+             ll (zi-ll-desugar s (syntax->data (get args 1)))
+             required (get ll 0)
+             wrap (get ll 1)
+             params-vec (map str required)
+             body-data (map syntax->data (zi-e-tail args 2))
+             let-form (cons 'let (cons wrap body-data))
+             value (interpreter/function params-vec "%args" [let-form] (get s :env))]
+        (interpreter/env :set-fn (get s :env) name value)
+        (zi-e-value s value)))
     ((or (= op "defn") (= op "defun") (= op "fn") (= op "defmacro"))
       ;; Multi-arity clauses: the params slot is a list of clauses
       ;; `([params] body…)`. Single-arity shapes (including list params

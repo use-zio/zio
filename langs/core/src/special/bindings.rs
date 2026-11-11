@@ -200,7 +200,13 @@ pub fn do_defun(
     if args.len() < 3 {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
-    let parsed = expand_fn_params(&args[1])?;
+    // ADR-044 B3: a paren single lambda-list is CL syntax (&optional /
+    // &rest / &key); a vector is the zio shape. Both desugar into the
+    // same FnParams machinery.
+    let parsed = match &args[1] {
+        Sexp::List(..) => crate::special::patterns::expand_lambda_list(&args[1])?,
+        _ => expand_fn_params(&args[1])?,
+    };
     let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
     let fn_val = Value::Function(Gc::new(Function {
         params: parsed.params,

@@ -628,3 +628,207 @@ mod tests {
         assert_eq!(pairs.len(), 4);
     }
 }
+
+// ── CL lambda-list (defun paren form, ADR-044 B3) ──────────────────
+
+/// Parse a CL lambda-list — `(a b &optional (z 1) &rest r &key (k 42))` —
+/// into the same `FnParams` shape as vector params: the required symbols
+/// become fixed params, a synthetic `%args` rest captures everything
+/// beyond them, and the wrap extracts optionals / keys / the named rest
+/// from `%args` with plain `get` / `apply list` / `slice` forms. Destructuring
+/// is a vector-form-only feature (ADR-044); paren params must be plain
+/// symbols or `(name initform)` pairs under `&optional` / `&key`.
+///
+/// Semantics pinned here (CL, no supplied-p):
+/// - an optional binds its initform only when the positional slot is
+///   MISSING — `get` on a list returns an explicit nil, so `(f nil)`
+///   binds nil, not the default;
+/// - `&rest r` binds the whole tail after the optionals as a LIST;
+/// - `&key` parses the same tail as keyword/value pairs — `r` (when
+///   present) and the keys therefore see identical argument tails.
+pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
+    let items = match param_sexp {
+        Sexp::List(l, _) => l.clone(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "defun paren params must be a list, got {}",
+                other.kind()
+            )));
+        }
+    };
+    #[derive(PartialEq)]
+    enum Section {
+        Required,
+        Optional,
+        Rest,
+        Key,
+    }
+    let mut section = Section::Required;
+    let mut required: Vector<String> = Vector::new();
+    let mut optionals: Vec<(String, Option<Sexp>)> = Vec::new();
+    let mut rest_param: Option<String> = None;
+    let mut keys: Vec<(String, Option<Sexp>)> = Vec::new();
+    for item in items.iter() {
+        match item {
+            Sexp::Symbol(s, _) if s == "&optional" => section = Section::Optional,
+            Sexp::Symbol(s, _) if s == "&rest" => section = Section::Rest,
+            Sexp::Symbol(s, _) if s == "&key" => section = Section::Key,
+            Sexp::Symbol(s, _) if s.starts_with('&') => {
+                return Err(EvalError::invalid_form(format!(
+                    "unknown lambda-list keyword {s} (supported: &optional &rest &key)"
+                )));
+            }
+            Sexp::Symbol(s, _) => match section {
+                Section::Required => required.push_back(s.clone()),
+                Section::Optional => optionals.push((s.clone(), None)),
+                Section::Rest => {
+                    if rest_param.is_some() {
+                        return Err(EvalError::invalid_form(
+                            "lambda-list accepts at most one &rest parameter",
+                        ));
+                    }
+                    rest_param = Some(s.clone());
+                }
+                Section::Key => keys.push((s.clone(), None)),
+            },
+            Sexp::List(l, _) => {
+                let name = match l.get(0) {
+                    Some(Sexp::Symbol(s, _)) => s.clone(),
+                    _ => {
+                        return Err(EvalError::invalid_form(
+                            "lambda-list (name initform) requires a symbol name",
+                        ));
+                    }
+                };
+                let init = l.get(1).cloned();
+                match section {
+                    Section::Optional => optionals.push((name, init)),
+                    Section::Key => keys.push((name, init)),
+                    _ => {
+                        return Err(EvalError::invalid_form(
+                            "only &optional and &key accept (name initform)",
+                        ));
+                    }
+                }
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "lambda-list parameter must be a symbol or (name initform), got {}",
+                    other.kind()
+                )));
+            }
+        }
+    }
+
+    // Fixed params + the synthetic rest that sees everything beyond them.
+    let mut params = required;
+    params.push_back("&".into());
+    params.push_back("%args".into());
+
+    // The wrap: extraction bindings over %args, in dependency order.
+    let mut pairs: Pairs = Vec::new();
+    let sym = |name: &str| Sexp::Symbol(name.to_string(), None);
+    let list1 = |head: &str, arg: Sexp| Sexp::List(Vector::from(vec![sym(head), arg]), None);
+    for (index, (name, init)) in optionals.iter().enumerate() {
+        let default = init.clone().unwrap_or(Sexp::Nil);
+        pairs.push((
+            name.clone(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("get"),
+                    sym("%args"),
+                    Sexp::Integer(index as i64, None),
+                    default,
+                ]),
+                None,
+            ),
+        ));
+    }
+    let tail_start = optionals.len() as i64;
+    if rest_param.is_some() || !keys.is_empty() {
+        pairs.push((
+            "%tail".into(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("apply"),
+                    sym("list"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("slice"),
+                            sym("%args"),
+                            Sexp::Integer(tail_start, None),
+                            list1("count", sym("%args")),
+                        ]),
+                        None,
+                    ),
+                ]),
+                None,
+            ),
+        ));
+    }
+    if !keys.is_empty() {
+                pairs.push((
+            "%keys".into(),
+            Sexp::List(Vector::from(vec![sym("apply"), sym("hash-map"), sym("%tail")]), None),
+        ));
+    }
+    if let Some(r) = &rest_param {
+        pairs.push((r.clone(), sym("%tail")));
+    }
+    for (name, init) in &keys {
+        let default = init.clone().unwrap_or(Sexp::Nil);
+        pairs.push((
+            name.clone(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("get"),
+                    sym("%keys"),
+                    Sexp::Keyword(name.clone(), None),
+                    default,
+                ]),
+                None,
+            ),
+        ));
+    }
+    // Fixed-arity guard: with no &rest and no &key, extra arguments are a
+    // typed rejection (CL too-many-args), raised before the body runs.
+    if rest_param.is_none() && keys.is_empty() {
+        pairs.push((
+            "%arity-guard".into(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("if"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym(">"),
+                            list1("count", sym("%args")),
+                            Sexp::Integer(optionals.len() as i64, None),
+                        ]),
+                        None,
+                    ),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("error!"),
+                            sym("too-many-args"),
+                            Sexp::Integer(optionals.len() as i64, None),
+                            list1("count", sym("%args")),
+                        ]),
+                        None,
+                    ),
+                    Sexp::Nil,
+                ]),
+                None,
+            ),
+        ));
+    }
+    let wrap = if pairs.is_empty() {
+        None
+    } else {
+        Some(bindings_vector(pairs))
+    };
+    Ok(FnParams {
+        params,
+        rest_param: Some("%args".into()),
+        wrap,
+    })
+}

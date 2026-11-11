@@ -789,6 +789,100 @@
                  binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
                  compiled (zc-defn-single reserved name (get args 1) (zc-tail args 2))]
             (zc-emit (zc-own compiled name binding) [:store (get binding 1)])))))))
+;; ADR-044 B3: CL lambda-list desugar — the same shape the Rust special
+;; form builds: required params + a synthetic %args rest, with the wrap
+;; let extracting optionals / keys / the named rest from %args. Error
+;; strings are byte-identical to the Rust face (lisp2/defun contracts).
+(defn zc-ll-split [items]
+  (loop [items items i 0 required [] optionals [] rest-param nil keys [] section :required]
+    (if (= i (count items))
+      [required optionals rest-param keys]
+      (let [x (get items i)]
+        (cond
+          ((and (symbol? x) (= x '&optional)) (recur items (+ i 1) required optionals rest-param keys :optional))
+          ((and (symbol? x) (= x '&rest)) (recur items (+ i 1) required optionals rest-param keys :rest))
+          ((and (symbol? x) (= x '&key)) (recur items (+ i 1) required optionals rest-param keys :key))
+          ((and (symbol? x) (str-starts-with? (str x) "&"))
+            (zc-fail x (str "unknown lambda-list keyword " (str x) " (supported: &optional &rest &key)")))
+          ((= section :required)
+            (if (symbol? x)
+              (recur items (+ i 1) (conj required x) optionals rest-param keys section)
+              (zc-fail x "lambda-list parameter must be a symbol or (name initform), got non-symbol")))
+          ((= section :optional)
+            (recur items (+ i 1) required (conj optionals x) rest-param keys section))
+          ((= section :rest)
+            (if (and (symbol? x) (nil? rest-param))
+              (recur items (+ i 1) required optionals x keys section)
+              (zc-fail x "lambda-list accepts at most one &rest parameter")))
+          (else
+            (recur items (+ i 1) required optionals rest-param (conj keys x) section)))))))
+(defn zc-ll-name-init [x]
+  ;; (name initform) → [name init] ; bare symbol → [name nil]
+  (if (list? x)
+    [(compiler/datum (get x 0)) (get x 1 nil)]
+    [(compiler/datum x) nil]))
+(defn zc-ll-desugar [s raw]
+  (let* [items (compiler/datum raw)
+         split (zc-ll-split items)
+         required (get split 0)
+         optionals (get split 1)
+         rest-p (get split 2)
+         keys (get split 3)
+         n-opt (count optionals)
+         params (into (into [] required) '[& %args])
+         ;; wrap pairs in dependency order: optionals, %tail, %keys, rest, keys, guard
+         opt-pairs (loop [os optionals i 0 out []]
+                     (if (= i (count os)) out
+                       (let [ni (zc-ll-name-init (get os i))
+                             name (get ni 0)
+                             init (get ni 1)
+                             default (if (nil? init) nil init)]
+                         (recur os (+ i 1)
+                           (into out [(symbol name)
+                                      (list (symbol "get") (symbol "%args") i default)])))))
+         tail-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
+                      []
+                      [(symbol "%tail")
+                       (list (symbol "apply") (symbol "list")
+                         (list (symbol "slice") (symbol "%args") n-opt
+                           (list (symbol "count") (symbol "%args"))))])
+         keys-pairs (if (= (count keys) 0) []
+                      (into [(symbol "%keys")
+                             (list (symbol "apply") (symbol "hash-map") (symbol "%tail"))]
+                        (loop [ks keys out []]
+                          (if (= (count ks) 0) out
+                            (let [ni (zc-ll-name-init (get ks 0))
+                                  name (get ni 0)
+                                  init (get ni 1)
+                                  default (if (nil? init) nil init)]
+                              (recur (slice ks 1 (count ks))
+                                (into out [(symbol name)
+                                           (list (symbol "get") (symbol "%keys")
+                                             (keyword name) default)])))))))
+         rest-pairs (if (nil? rest-p) [] [(symbol rest-p) (symbol "%tail")])
+         guard-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
+                       [(symbol "%arity-guard")
+                        (list (symbol "if")
+                          (list (symbol ">") (list (symbol "count") (symbol "%args")) n-opt)
+                          (list (symbol "error!") (symbol "too-many-args") n-opt
+                            (list (symbol "count") (symbol "%args")))
+                          nil)]
+                       [])
+         wrap (into (into (into (into opt-pairs tail-pairs) keys-pairs) rest-pairs) guard-pairs)]
+    [params wrap]))
+;; ADR-044 B3: defun with the paren lambda-list compiles to the vector
+;; machinery: required + & %args, body wrapped in the extraction let.
+(defn zc-defun-paren [s name raw-params body-forms]
+  (let* [desugared (zc-ll-desugar s raw-params)
+         params (get desugared 0)
+         wrap (get desugared 1)
+         body1 (if (= (count wrap) 0)
+                 body-forms
+                 ;; (let <wrap> <body…>) as a single leading form — the
+                 ;; wrap is a flat [name init …] vector, the body forms
+                 ;; convert to a list for the cons chain.
+                 [(cons 'let (cons wrap (apply list body-forms)))])]
+    (zc-defn-single s name params body1)))
 (defn zc-defun [s args]
   ;; ADR-044: defun writes the FUNCTION namespace. B2 carries the vector
   ;; shapes (single + L1 clause-list multi-arity, same machinery as defn);
@@ -805,7 +899,15 @@
       (zc-check s (> (count args) 2) "defun requires name, params and body")
       (let [name (compiler/datum (get args 0))]
         (zc-check s (symbol? name) "defun requires a symbol")
-        (zc-emit (zc-defn-single s name (get args 1) (zc-tail args 2)) [:define-fn (str name)])))))
+        (let [raw-params-form (get args 1)
+              ;; The child form arrives as a node map — datum-normalize
+              ;; before the shape test (zc-params does the same).
+              raw-params (compiler/datum raw-params-form)]
+          (if (list? raw-params)
+            ;; Paren single lambda-list — the CL shape. (A list whose
+            ;; first element is sequential already took the clause path.)
+            (zc-emit (zc-defun-paren s name raw-params-form (zc-tail args 2)) [:define-fn (str name)])
+            (zc-emit (zc-defn-single s name raw-params-form (zc-tail args 2)) [:define-fn (str name)])))))))
 ;; ADR-044: (function x) — a symbol reads through the function namespace
 ;; (the global-fn slot's runtime walk falls back to values); a (lambda …)
 ;; expression compiles to its value; anything else is a typed rejection.
