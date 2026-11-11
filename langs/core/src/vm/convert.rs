@@ -568,6 +568,7 @@ pub(crate) fn value_to_instruction(
         "set-global" => Instruction::SetGlobal(str_arg(1)?),
         "define" => Instruction::Define(str_arg(1)?),
         "define-fn" => Instruction::DefineFn(str_arg(1)?),
+        "define-if-unbound" => Instruction::DefineIfUnbound(str_arg(1)?),
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
         "jump-true" => Instruction::JumpTrue(int_arg(1)?),
@@ -1091,6 +1092,7 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         ),
         Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
         Instruction::DefineFn(s) => vv(Value::Keyword("define-fn".into()), Value::String(s.clone())),
+        Instruction::DefineIfUnbound(s) => vv(Value::Keyword("define-if-unbound".into()), Value::String(s.clone())),
         Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
         Instruction::JumpFalse(n) => vv(
             Value::Keyword("jump-false".into()),

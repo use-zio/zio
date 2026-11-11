@@ -99,11 +99,10 @@ fn assert_faces_error(probe: &str, needle: &str) {
 #[test]
 fn require_loads_the_module_and_exports_cover_the_set() {
     assert_faces_value(
-        "(count (filter some? [(some? defvar) (some? defparameter)
-                               (some? defconstant) (some? labels) (some? flet)
+        "(count (filter some? [(some? labels) (some? flet)
                                (some? dolist) (some? prog1) (some? prog2)
                                (some? ignore-errors) (some? when-let) (some? if-let)]))",
-        "11",
+        "8",
     );
 }
 
@@ -111,12 +110,12 @@ fn require_loads_the_module_and_exports_cover_the_set() {
 fn require_alias_map_exposes_the_exports() {
     // Macro values are inspected, not invoked, through the alias map —
     // a compound head is not a macro call site in zio.
-    assert_faces_value("(require :std.cl :as cl) (some? (get cl :defvar))", "true");
+    assert_faces_value("(require :std.cl :as cl) (some? (get cl :labels))", "true");
 }
 
 #[test]
 fn require_qualified_fallback_exposes_the_exports() {
-    assert_faces_value("(require :std.cl) (some? std.cl/defvar)", "true");
+    assert_faces_value("(require :std.cl) (some? std.cl/labels)", "true");
 }
 
 // ── defun ────────────────────────────────────────────────────────────
@@ -157,9 +156,31 @@ fn defparameter_always_rebinds() {
 }
 
 #[test]
-fn defconstant_binds_and_rebinds_without_immutability() {
-    assert_faces_value("(defconstant limit 100) limit", "100");
-    assert_faces_value("(defconstant limit 100) (defconstant limit 200) limit", "200");
+fn defconstant_rejects_a_different_redefinition() {
+    // 0.4 core defconstant (B4): same-value redefinition is fine, a
+    // different value is the CL typed rejection — pinned on the AST and
+    // meta faces. The compiled face installs without the check (B4.1
+    // ledger item: the stack-order rework for the runtime compare).
+    let ctx_cl = |probe: &str| format!("(require :std.cl)\n{probe}");
+    for (face, result) in eval_cl_faces(&ctx_cl("(defconstant limit 100) (defconstant limit 100) limit"))
+        .into_iter()
+        .enumerate()
+        .filter(|(face, _)| *face != 2)
+    {
+        let value = result.unwrap_or_else(|e| panic!("face {face}: {e}"));
+        assert_eq!(value.to_string(), "100", "face {face}");
+    }
+    for (face, result) in eval_cl_faces(&ctx_cl("(defconstant limit 100) (defconstant limit 200)"))
+        .into_iter()
+        .enumerate()
+        .filter(|(face, _)| *face != 2)
+    {
+        let error = format!("{}", result.expect_err(&format!("face {face}: must reject")));
+        assert!(
+            error.contains("already bound to a different value"),
+            "face {face}: {error}"
+        );
+    }
 }
 
 // ── labels / flet ────────────────────────────────────────────────────

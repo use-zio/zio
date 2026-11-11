@@ -849,6 +849,20 @@ fn exec_stack_ops<'a>(
                 .ok_or_else(|| EvalError::custom("define-fn on empty stack"))?;
             state.env.set_fn(name.clone(), value);
         }
+        Instruction::DefineIfUnbound(name) => {
+            let value = pop_stack(&mut state.stack)?;
+            let current = state
+                .env
+                .get(&name)
+                .or_else(|| engine.env().get(&name));
+            match current {
+                Some(existing) => state.stack.push(existing),
+                None => {
+                    state.env.set(name.clone(), value.clone());
+                    state.stack.push(value);
+                }
+            }
+        }
         Instruction::GlobalFn(slot_index) => {
             let slot = state
                 .module
@@ -1896,6 +1910,7 @@ pub(crate) fn run_loop<'a>(
                 | Instruction::SetGlobal(_)
                 | Instruction::Define(_)
                 | Instruction::DefineFn(_)
+                | Instruction::DefineIfUnbound(_)
                 | Instruction::Jump(_)
                 | Instruction::JumpFalse(_)
                 | Instruction::JumpTrue(_)

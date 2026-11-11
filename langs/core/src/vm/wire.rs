@@ -72,6 +72,8 @@ pub(crate) enum WireInstruction {
     Define(String),
     #[serde(rename = "define-fn")]
     DefineFn(String),
+    #[serde(rename = "define-if-unbound")]
+    DefineIfUnbound(String),
     #[serde(rename = "jump")]
     Jump(usize),
     #[serde(rename = "jump-false")]
@@ -359,6 +361,7 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::SetGlobal(s) => WireInstruction::SetGlobal(s.clone()),
         Instruction::Define(s) => WireInstruction::Define(s.clone()),
         Instruction::DefineFn(s) => WireInstruction::DefineFn(s.clone()),
+        Instruction::DefineIfUnbound(s) => WireInstruction::DefineIfUnbound(s.clone()),
         Instruction::Jump(n) => WireInstruction::Jump(*n),
         Instruction::JumpFalse(n) => WireInstruction::JumpFalse(*n),
         Instruction::JumpTrue(n) => WireInstruction::JumpTrue(*n),
@@ -423,6 +426,7 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::SetGlobal(s) => Instruction::SetGlobal(s.clone()),
         WireInstruction::Define(s) => Instruction::Define(s.clone()),
         WireInstruction::DefineFn(s) => Instruction::DefineFn(s.clone()),
+        WireInstruction::DefineIfUnbound(s) => Instruction::DefineIfUnbound(s.clone()),
         WireInstruction::Jump(n) => Instruction::Jump(*n),
         WireInstruction::JumpFalse(n) => Instruction::JumpFalse(*n),
         WireInstruction::JumpTrue(n) => Instruction::JumpTrue(*n),
@@ -564,6 +568,7 @@ mod tests {
             Instruction::SetGlobal("probe-global".into()),
             Instruction::Define("probe-define".into()),
             Instruction::DefineFn("probe-define-fn".into()),
+            Instruction::DefineIfUnbound("probe-define-if-unbound".into()),
             Instruction::Jump(0),
             Instruction::JumpFalse(0),
             Instruction::JumpTrue(0),
@@ -637,6 +642,7 @@ mod tests {
             "set-global",
             "define",
             "define-fn",
+            "define-if-unbound",
             "jump",
             "jump-false",
             "jump-true",
@@ -677,7 +683,7 @@ mod tests {
     fn wire_roundtrips_every_instruction_variant() {
         /// Pin of `Instruction`'s variant count (B2/ADR-044 added
         /// GlobalFn + DefineFn; the enum carries 48).
-        const VARIANT_COUNT: usize = 48;
+        const VARIANT_COUNT: usize = 49;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(

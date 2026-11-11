@@ -995,6 +995,27 @@
       (let [name (zi-e-symbol s (get args 0) op)
             f (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))]
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
+    ((or (= op "defvar") (= op "defparameter") (= op "defconstant"))
+      ;; ADR-044 B4: CL global-definition semantics. defvar keeps an
+      ;; existing binding (the init never runs); defparameter always
+      ;; rebinds; defconstant rejects a different redefinition. The init
+      ;; evaluation is async (the state machine) — the unbound paths
+      ;; delegate to the ordinary def form's node.
+      (zi-e-arity s 2 (count args))
+      (let [name (zi-e-symbol s (get args 0) op)
+            owned (interpreter/env :owned (get s :env) name)]
+        (if (= (get owned 0) true)
+          (if (= op "defvar")
+            (zi-e-value s (get owned 1))
+            (if (= op "defconstant")
+              (if (not (= (get owned 1) (syntax->data (get args 1))))
+                (zi-e-fail s :invalid-form (str "defconstant " name " already bound to a different value"))
+                (zi-e-value s (get owned 1)))
+              (zi-e-node (zi-e-push s (put (put (zi-e-frame s :set) :name name)
+                :operation :set)) (get args 1) (get s :env) false)))
+          (let [def-form (list 'def (symbol name) (syntax->data (get args 1)))
+                node (zi-expand-data def-form "def-global" nil)]
+            (zi-e-node (put s :loop nil) node 0 false)))))
     ((and (= op "defun") (>= (count args) 1) (zi-e-ll-paren? s (get args 1)))
       ;; ADR-044 B3: CL lambda-list — desugar at the data level into the
       ;; vector+%args machinery, the body wrapped in the extraction let;

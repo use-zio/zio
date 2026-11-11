@@ -1008,6 +1008,9 @@
               ((= op 'def) (do (zc-check located (= (count args) 2) "def requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
               ((= op 'defn) (zc-defn located args))
               ((= op 'defun) (zc-defun located args))
+              ((= op 'defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
+              ((= op 'defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-def located nm (get args 1)))))
+              ((= op 'defvar) (do (zc-check located (= (count args) 2) "defvar requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defvar requires a symbol name") (zc-emit (zc-expr located (get args 1) false) [:define-if-unbound (str nm)]))))
               ((or (= op 'flet) (= op 'labels))
                 (do
                   (zc-check located (>= (count args) 1) "flet/labels requires specs")

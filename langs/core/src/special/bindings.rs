@@ -370,3 +370,97 @@ pub fn do_labels(
 ) -> Result<TailResult, EvalError> {
     do_flet_labels(args, env, engine, true)
 }
+
+// ── defvar / defparameter / defconstant (ADR-044 B4) ──────────────
+
+/// `(defvar name value)` — CL semantics: an already-bound name keeps its
+/// value (the init is never evaluated); a fresh name binds.
+pub fn do_defvar(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defvar requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(2, args.len())),
+    };
+    if args.len() > 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    // The bound test is scope-chain-wide (the defvar CL contract reads
+    // "dynamic/present bindings", not just this frame).
+    if env.get(&name).is_some() {
+        let current = env.get(&name).expect("checked");
+        return Ok(TailResult::Value(current));
+    }
+    if args.len() == 1 {
+        return Ok(TailResult::Value(Value::Nil));
+    }
+    let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    env.set(name, value.clone());
+    Ok(TailResult::Value(value))
+}
+
+/// `(defparameter name value)` — always evaluates and (re)binds.
+pub fn do_defparameter(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defparameter requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(2, args.len())),
+    };
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    env.set(name, value.clone());
+    Ok(TailResult::Value(value))
+}
+
+/// `(defconstant name value)` — binds an immutable-by-convention global;
+/// the name must be a symbol and redefinition with a different value is
+/// a typed rejection.
+pub fn do_defconstant(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defconstant requires a symbol name, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(2, args.len())),
+    };
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    if let Some(existing) = env.get(&name) {
+        if existing != value {
+            return Err(EvalError::invalid_form(format!(
+                "defconstant {name} already bound to a different value"
+            )));
+        }
+        return Ok(TailResult::Value(value));
+    }
+    env.set(name, value.clone());
+    Ok(TailResult::Value(value))
+}

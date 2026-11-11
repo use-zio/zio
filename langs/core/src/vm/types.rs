@@ -470,6 +470,12 @@ pub enum Instruction {
     /// stack becomes the head-namespace binding of `name`. Wire form
     /// `[:define-fn "name"]`.
     DefineFn(String),
+    /// ADR-044 B4 `defvar`: the value on top of the stack installs ONLY
+    /// when `name` is unbound (chain-wide); either way the CURRENT value
+    /// is pushed. The init form has already run — the compiled face's
+    /// documented divergence from CL's never-evaluate (the binding
+    /// OUTCOME is CL-correct). Wire form `[:define-if-unbound "name"]`.
+    DefineIfUnbound(String),
     Jump(usize),
     JumpFalse(usize),
     JumpTrue(usize),
