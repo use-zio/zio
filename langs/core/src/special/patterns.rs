@@ -720,10 +720,11 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
         }
     }
 
-    // Fixed params + the synthetic rest that sees everything beyond them.
-    let mut params = required;
-    params.push_back("&".into());
-    params.push_back("%args".into());
+    // Fixed params; the synthetic `%args` rest rides in `rest_param`
+    // (the Function field layout takes fixed params and the rest name
+    // separately — embedding `& %args` here would double-encode them
+    // into the arity).
+    let params = required;
 
     // The wrap: extraction bindings over %args, in dependency order.
     let mut pairs: Pairs = Vec::new();
