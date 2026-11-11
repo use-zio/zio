@@ -1001,17 +1001,20 @@
             f (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))]
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
     ((and (= op "defun") (>= (count args) 1) (zi-e-ll-paren? s (get args 1)))
-      ;; ADR-044 B3: CL lambda-list — desugar to the same vector+%args
-      ;; machinery, the body wrapped in the extraction let.
+      ;; ADR-044 B3: CL lambda-list — desugar at the data level into the
+      ;; vector+%args machinery, the body wrapped in the extraction let;
+      ;; the let converts to a syntax node for the function port. The
+      ;; value dual-binds: the function slot (head-order contract) here.
       (zi-e-min s 3 (count args))
       (let* [name (zi-e-symbol s (get args 0) op)
              ll (zi-ll-desugar s (syntax->data (get args 1)))
              required (get ll 0)
              wrap (get ll 1)
-             params-vec (map str required)
+             params-vec (into [] (map str required))
              body-data (map syntax->data (zi-e-tail args 2))
-             let-form (cons 'let (cons wrap body-data))
-             value (interpreter/function params-vec "%args" [let-form] (get s :env))]
+             let-form (cons 'let (cons (into [] wrap) body-data))
+             let-node (zi-expand-data let-form "lambda-list" nil)
+             value (interpreter/function params-vec "%args" [let-node] (get s :env))]
         (interpreter/env :set-fn (get s :env) name value)
         (zi-e-value s value)))
     ((or (= op "defn") (= op "defun") (= op "fn") (= op "defmacro"))
