@@ -32,7 +32,7 @@ fn isolation_boundaries_hold_for_both_engines() {
         let mut short = limits.clone();
         short.max_steps = 2000;
         for source in [
-            "(defn forever [] (forever)) (forever)",
+            "(defun forever [] (forever)) (forever)",
             "(loop [] (recur))",
             "(defmacro forever [] (forever)) (forever)",
             "(map (fn [x] (loop [] (recur))) [1])",
@@ -48,7 +48,7 @@ fn isolation_boundaries_hold_for_both_engines() {
         assert_eq!(field(&output, "output"), &Value::String("éé\n".into()));
         assert_eq!(field(&output, "output-truncated"), &Value::Boolean(true));
 
-        let modules = FrozenModules::from([("helper".into(), b"(defn answer [] 42) (export answer)".to_vec())]);
+        let modules = FrozenModules::from([("helper".into(), b"(defun answer [] 42) (export answer)".to_vec())]);
         let dependency = run("(require :helper) (answer)", engine, limits.clone(), modules);
         assert_eq!(field(&dependency, "result"), &Value::Integer(42));
         let cycles = FrozenModules::from([
@@ -82,7 +82,7 @@ fn strict_input_and_limit_refusals_never_run_candidate() {
 
 #[test]
 fn entry_input_is_data_and_candidate_status_is_only_a_result() {
-    let result = evaluate("(defn main [input] {:status \"completed\" :answer (+ (get input \"n\") 1)})", "entry.zio", Some("main"), Some(crate::values::from_json(serde_json::json!({"n": 41})).unwrap()), ExecutionLimits::default(), FrozenModules::new()).unwrap();
+    let result = evaluate("(defun main [input] {:status \"completed\" :answer (+ (get input \"n\") 1)})", "entry.zio", Some("main"), Some(crate::values::from_json(serde_json::json!({"n": 41})).unwrap()), ExecutionLimits::default(), FrozenModules::new()).unwrap();
     assert_eq!(field(&result, "status"), &Value::String("completed".into()));
     assert_eq!(crate::values::to_json(field(&result, "result")).unwrap(), serde_json::json!({"status":"completed","answer":42}));
     assert!(matches!(field(&result, "traces"), Value::Vector(events) if events.iter().any(|event| crate::values::get(event, "kind") == Some(&Value::String("call".into())))));

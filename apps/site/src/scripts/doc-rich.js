@@ -15,7 +15,7 @@ const LISP_LANGS = new Set(['zio', 'lisp', 'clojure']);
 
 // Special forms and core macros a reader should recognize at a glance.
 const KEYWORDS = new Set([
-  'def', 'defn', 'defmacro', 'defstruct', 'defprotocol', 'defentity',
+  'def', 'defun', 'defn', 'defmacro', 'defstruct', 'defprotocol', 'defentity',
   'defclass', 'defgeneric', 'defmethod', 'defpackage', 'defmulti',
   'fn', 'let', 'let*', 'loop', 'recur', 'if', 'cond', 'do', 'try',
   'quote', 'quasiquote', 'unquote', 'unquote-splicing', 'set!',

@@ -3,6 +3,31 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.4.0 — 2026-11-13
+
+主题：语义级大版本——**Lisp-2 双命名空间与 defun 主面**（ADR-044）、CL 极性进核心、defun 双参数形态。迁移一句话：**defn 用户零动作**（defn 是永久别名，行为逐位不变）；新代码库级函数定义用 defun。
+
+### 语言
+
+- **Lisp-2 双命名空间（ADR-044）**：绑定环境分函数槽与值槽。头位解析序＝词法函数绑定（flet/labels）→ 全局函数槽 → 值回退 → 类型化拒绝。**defun 名**（新主面）：词法变量绑定不遮蔽头位调用（`(let [f 42] (f 1))` 仍调函数——Lisp-2 性质）；裸值引用类型化拒绝并提示 `#'`。**defn 名**：Lisp-1 行为逐位保留（let 遮蔽头位、裸名可作值传递）。
+- **`#'x` / `(function x)`**：函数槽读，defn 名经值回退仍可引用；`#'(fn …)` 是 lambda 值。新增 `funcall`（调用函数值）与 `function?`（判别）。
+- **defun 双参数形态**（语法不相交二选一）：向量形态可写多个子句（case-lambda，按 arity 首匹配，零匹配发 `no-matching-arity`）；括号形态支持 `&optional`（initform）／`&rest`／`&key`（CL lambda-list 核心解糖）。错误分型四类，三面同串。
+- **flet / labels**：函数命名空间词法绑定——槽位全部预留后闭包才编译，labels 绑定体内可自递归与相互递归。
+- **defvar / defparameter / defconstant 进核心**（CL 极性）：已绑定不重置／每次重置／名须符号。cl.zio 同名宏退役（核心原生接管，形状差异逐项吸收）；cl.zio 保留 labels/flet/dolist/prog1/ignore-errors/when-let/if-let。
+- **宏双写两槽**：defmacro 同时安装函数槽与值槽——头位/`#'` 通道与全部旧值通道均可用。
+- **and/or 双身份**：头位调用是 Rust 特殊形式（短路求值）；`#'and` 值调用走 core.zio defun（全参求值、不短路）——`(and a b)` 短路与 `(apply #'and …)` 两种身份语义分立。
+- **特殊形式表 37 → 44**：新增 defun/flet/labels/defvar/defparameter/defconstant/function。
+
+### 自举与语料
+
+- bootstrap 资产（compiler/evaluator/core/expand/reader/analyze）313 处 defn → defun 翻面，self-build 字节相等；库内 HOF 实参位自引用全部 `#'` 化。
+- 站点语料、book（sicp-guide 全部示例、syntax-reference）机械迁移完成；syntax-reference 补齐 Lisp-2/双形态/defvar 家族/flet/labels/function 文档。
+
+### 已知边界（如实声明）
+
+- 编译面 defconstant 无异值重定义检查（B4.1 挂账）；编译面 defvar 的 initform 在已绑定时仍求值（文档化分歧）。
+- 元循环面 flet/labels 臂待补（编译面完整）；VM 面 catch 三元 e 绑定在 slot-resolve 错误路径失效、AST 面 make-instance 不可用——均为 0.3 预存在缺陷（plan/audit-remediation.md）。
+
 ## 0.3.0 — 2026-11-11
 
 主题：语法完备、特性覆盖、开发可用——落地页交互式文档与函数地图随本版发布。

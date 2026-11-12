@@ -495,7 +495,7 @@ fn run_candidate(
     ctx.attach_observer(Arc::clone(&observer));
 
     // Load the language standard library. It defines safe helpers
-    // (defn, reduce, get-in, …); it does not define slurp / load /
+    // (defun, defn, reduce, get-in, …); it does not define slurp / load /
     // spit / recv! / etc., which live in `builtins::io` and
     // `builtins::concurrency`.
     if let Err(error) = bootstrap::bootstrap_source_in(
@@ -531,7 +531,7 @@ fn run_candidate(
     };
 
     // If an entry point was named, defer lookup until after the
-    // candidate runs — `defn` lives in the body. The run loop
+    // candidate runs — `defn`/`defun` lives in the body. The run loop
     // populates the env, and the entry resolves when the loop
     // completes.
 

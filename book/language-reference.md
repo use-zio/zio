@@ -99,20 +99,28 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 `eq?
 
 绑定参数也可使用列表，但建议用向量；要求偶数个 name／init 项，name 为符号，不承诺解构语法。
 
-`(def name expr)` 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。`defn` 在当前作用域中定义命名函数。`(set! name expr)` 更新最近的已有绑定；若整条环境链没有该名称，则在当前作用域创建绑定，返回新值——Scheme／CL 对 `set!` 未绑定名均报错，创建绑定是 zio 的当前规则。闭包读取和更新的是所捕获的绑定。
+`(def name expr)` 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。`(set! name expr)` 更新最近的已有绑定；若整条环境链没有该名称，则在当前作用域创建绑定，返回新值——Scheme／CL 对 `set!` 未绑定名均报错，创建绑定是 zio 的当前规则。闭包读取和更新的是所捕获的绑定。
 
-同一局部作用域的后续 def／defn 可被先前闭包引用，但**预留不等于已执行**：定义之前有外层同名绑定时读外层值；没有则报告未绑定符号，而非返回伪造的 nil。quasiquote 中匹配深度的 unquote／splicing 会执行，内部定义参与当前作用域；未激活的模板数据不会建立绑定。
+**双命名空间（Lisp-2，ADR-044）**：每个环境分**值槽**与**函数槽**。`(defun name …)` 写函数槽——库级命名函数的主面；`(defn name …)` 是 defun 的永久别名，写值槽（Clojure 风格）。头位为符号时按序解析：词法函数绑定（flet/labels）→ 全局函数槽 → 值槽回退 → 类型化拒绝。两个后果：**defun 名**的头位调用无视词法值绑定（`(let [f 42] (f 1))` 调用函数而非整数），裸值引用报 `unbound variable` 并提示 `#'f`；**defn 名**保持 Lisp-1 行为（let 遮蔽头位生效、裸名可作值传给 map/reduce）。函数值引用用 `#'name` 或 `(function name)`，调用用 `(funcall f …)`，判别用 `function?`。
+
+同一局部作用域的后续 def／defn／defun 可被先前闭包引用，但**预留不等于已执行**：定义之前有外层同名绑定时读外层值；没有则报告未绑定符号，而非返回伪造的 nil。quasiquote 中匹配深度的 unquote／splicing 会执行，内部定义参与当前作用域；未激活的模板数据不会建立绑定。
+
+**CL 极性三式**：`(defvar name expr)` 已绑定时不重置（已绑定则 initform 仍被求值但结果弃用——编译面的文档化分歧）；`(defparameter name expr)` 每次求值并重置；`(defconstant name expr)` 名须为符号。三者均写值槽，顶层语义与 def 的会话保留规则一致。
 
 ## 函数、rest 与尾位置
 
 ```lisp
 (fn [x] (+ x 1))
-(defn make-adder [k] (fn [x] (+ x k)))
-(defn collect [first & remaining] [first remaining])
+(defun make-adder [k] (fn [x] (+ x k)))
+(defun collect [first & remaining] [first remaining])
 (collect 1 2 3)                ;; 预期 [1 (2 3)]
 ```
 
-参数为符号列表／向量；`& rest-name` 收集多余参数为**列表**，包括空列表。固定参数要求精确个数；rest 函数至少需要固定参数个数。`fn`／`defn` 多个 body 表达式按 `do` 顺序执行；无 body 的 `fn` 返回 `nil`。函数是一等值，可传给 `map`、`reduce`、`apply` 等库函数；库函数签名另见库参考。
+参数为符号列表／向量；`& rest-name` 收集多余参数为**列表**，包括空列表。固定参数要求精确个数；rest 函数至少需要固定参数个数。`fn`／`defn`／`defun` 多个 body 表达式按 `do` 顺序执行；无 body 的 `fn` 返回 `nil`。函数是一等值，可传给 `map`、`reduce`、`apply` 等库函数；库函数签名另见库参考。
+
+**defun 双参数形态**（名字后首个元素判别，语法不相交）：**向量** `[a b]` → 单一向量参数表，或多个向量子句 `([a] body…) ([a b] body…)`＝case-lambda 多 arity（按源序首匹配，零匹配报类型化 `no-matching-arity` 含期望 arity 集）；**括号且首元素为符号** `(a &optional b &rest r)` → CL lambda-list：`&optional` 带 initform（未给实参时求值）、`&rest` 收集余参、`&key` 关键词实参（未声明的键报 `invalid-keyword-arg`）。向量形态支持解构（`{:keys …}`／`[a b & r :as all]`），括号形态不支持。`fn` 的子句/列表参数规则与 defun 向量形态一致。
+
+**局部函数绑定**：`(flet ([name fn]…) body…)` 槽位全部预留后闭包才编译（先引后定义可读外层同名值）；`(labels ([name fn]…) body…)` 绑定体内可自递归与相互递归。两者与 let 的区别：绑定进入**函数槽**——头位调用走函数解析序，同名值绑定不遮蔽。
 
 函数 body 的最后表达式、`do`／`let` 最后表达式、所选 `if`／`cond` 分支最后表达式以及 `and`／`or` 最后操作数可承接调用者尾位置。普通实参、测试条件和 initializer 不是尾位置。尾调用及其结果必须按语言控制流处理，而不是暴露内部控制标记。
 
@@ -161,7 +169,7 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 `eq?
 
 ```lisp
 (module :demo.math :export [double]
-  (defn double [x] (* 2 x)))
+  (defun double [x] (* 2 x)))
 (require :demo.math :as math :refer [double])
 (double 3)
 ((get math :double) 3)
@@ -180,7 +188,7 @@ require 接受点分隔模块名（符号或关键字），已加载模块复用
 
 一个 `require` 携带一个规格；引号包裹或不包裹的列表／向量规格与平铺写法等价，引号包裹的裸符号不是规格。`:refer [names...]` 只导入声明导出的指定绑定；**不写 :refer 时默认导入全部 exports，即使写了 :as**；`:refer []` 显式导入零个名称。`:as alias` 额外建立关键字到导出值的映射，使用 `(get alias :name)`；不要把 alias 当作 `alias/name` 命名空间——限定名与别名是两条独立通道。
 
-**导入冲突是类型化错误**（ADR-024 细则）：导入的名字命中本作用域已有 owned 绑定时报 `import conflict`——来源是其他模块的导入或本地定义都算冲突，require 不静默改写既有代码可见的名字；需要换名用 `:as` 或收窄 `:refer`。两个例外：重新 require 同一模块是幂等刷新；本作用域的 `def`／`defn`／`defmacro` 在导入之后建立的定义**取代**该导入，且此后的 re-require 跳过它（不覆盖本地定义）。导入显式遮蔽继承名（如内建）是正常词法遮蔽，不算冲突。冲突判定按每个环境的导入台账，随镜像编码与恢复保留。
+**导入冲突是类型化错误**（ADR-024 细则）：导入的名字命中本作用域已有 owned 绑定时报 `import conflict`——来源是其他模块的导入或本地定义都算冲突，require 不静默改写既有代码可见的名字；需要换名用 `:as` 或收窄 `:refer`。两个例外：重新 require 同一模块是幂等刷新；本作用域的 `def`／`defn`／`defun`／`defmacro` 在导入之后建立的定义**取代**该导入，且此后的 re-require 跳过它（不覆盖本地定义）。导入显式遮蔽继承名（如内建）是正常词法遮蔽，不算冲突。冲突判定按每个环境的导入台账，随镜像编码与恢复保留。
 
 `:refer` 导入的是**导入时的值快照**——模块重新注册后已导入的名字不变，需要新值用限定访问或重新 require。限定名 `module.name/name` 在普通环境查找失败后从已加载模块的公开绑定解析，是**活的**（每次求值重新解析，重注册立即可见），不负责隐式加载文件；未导出名对两种通道都不可见。模块 body 求值期间（注册完成之前）require 该模块——包括自引用——是类型化的循环错误；文件模块的循环加载按宿主 root 的路径栈拒绝。
 
