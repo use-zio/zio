@@ -2,13 +2,13 @@
 ;; Source syntax retains its spans; code manufactured from plain data has none.
 (def zi--hygiene-counter 0)
 
-(defn zi--expand-error [message span]
+(defun zi--expand-error [message span]
   (interpreter/error :macro message span))
 
-(defn zi--expand-node [kind value children origin]
+(defun zi--expand-node [kind value children origin]
   {:kind kind :value value :children children :span nil :origin origin})
 
-(defn zi--expand-data-node [data by call-span]
+(defun zi--expand-data-node [data by call-span]
   (let* [kind (type data)
          origin {:kind :generated :by by :call-site nil}]
     (cond
@@ -41,7 +41,7 @@
                   (else (name kind)))
             " value") call-span)))))
 
-(defn zi--expand-data-items [items by call-span]
+(defun zi--expand-data-items [items by call-span]
   (loop [i 0 out []]
     (if (= i (count items)) out
       (recur (+ i 1)
@@ -49,12 +49,12 @@
 
 ;; doc: Convert data-only values to validated syntax, without fabricating spans.
 ;; call-span locates conversion errors, never the generated node itself.
-(defn zi-expand-data [data by call-span]
+(defun zi-expand-data [data by call-span]
   (let [node (zi--expand-data-node data by call-span)]
     (syntax->data node)
     node))
 
-(defn zi--expand-origin [node origin]
+(defun zi--expand-origin [node origin]
   (let [children (get node :children)]
     (put (put node :origin origin) :children
       (loop [i 0 out []]
@@ -62,16 +62,16 @@
           (recur (+ i 1)
             (vector-conj out (zi--expand-origin (get children i) origin))))))))
 
-(defn zi--expand-symbol? [node text]
+(defun zi--expand-symbol? [node text]
   (if (nil? node) false
     (if (= (get node :kind) :symbol) (= (get node :value) text) false)))
 
-(defn zi--expand-member? [items value]
+(defun zi--expand-member? [items value]
   (loop [i 0]
     (if (= i (count items)) false
       (if (= (get items i) value) true (recur (+ i 1))))))
 
-(defn zi--expand-binding [bindings text last?]
+(defun zi--expand-binding [bindings text last?]
   (loop [i 0 found nil]
     (if (= i (count bindings)) found
       (let [pair (get bindings i)]
@@ -81,7 +81,7 @@
 
 ;; Bindings stay ordered: repeated variables constrain outside ellipsis and
 ;; accumulate inside it, just as the current Rust syntax-rules subset does.
-(defn zi--expand-match-items [patterns args literals bindings root? repeat? prefix]
+(defun zi--expand-match-items [patterns args literals bindings root? repeat? prefix]
   (loop [i 0 state bindings]
     (if (= i (count args)) state
       (let* [repeated (if repeat? (>= i prefix) false)
@@ -90,7 +90,7 @@
              next (zi--expand-match pattern (get args i) literals state head repeated)]
         (if (nil? next) nil (recur (+ i 1) next))))))
 
-(defn zi--expand-match [pattern arg literals bindings root? repeated?]
+(defun zi--expand-match [pattern arg literals bindings root? repeated?]
   (let* [kind (get pattern :kind)
          arg-kind (get arg :kind)
          text (get pattern :value)]
@@ -124,7 +124,7 @@
             (zi--expand-match-items ps xs literals bindings false false (count ps)) nil)))
       (else (if (= (syntax->data pattern) (syntax->data arg)) bindings nil)))))
 
-(defn zi--expand-rename [node renames]
+(defun zi--expand-rename [node renames]
   (let* [text (get node :value)
          existing (get renames text nil)]
     (if existing [(put node :value existing) renames]
@@ -133,7 +133,7 @@
         (let [renamed (str text "__hyg_" zi--hygiene-counter)]
           [(put node :value renamed) (put renames text renamed)])))))
 
-(defn zi--expand-binder [node bindings literals renames scope]
+(defun zi--expand-binder [node bindings literals renames scope]
   (let* [text (get node :value)
          variable (if (= text "_") false
                     (if (zi--expand-member? literals text) false
@@ -144,13 +144,13 @@
       (let [result (zi--expand-template node bindings literals renames scope)]
         [(get result 0) (get result 1) scope]))))
 
-(defn zi--expand-template-items [items start bindings literals renames scope]
+(defun zi--expand-template-items [items start bindings literals renames scope]
   (loop [i start names renames out []]
     (if (= i (count items)) [out names]
       (let [result (zi--expand-template (get items i) bindings literals names scope)]
         (recur (+ i 1) (get result 1) (vector-conj out (get result 0)))))))
 
-(defn zi--expand-binders [items pairs? bindings literals renames scope]
+(defun zi--expand-binders [items pairs? bindings literals renames scope]
   (loop [i 0 names renames inner scope out []]
     (if (= i (count items)) [out names inner]
       (if (if pairs? (= (mod i 2) 0) true)
@@ -159,7 +159,7 @@
         (let [result (zi--expand-template (get items i) bindings literals names inner)]
           (recur (+ i 1) (get result 1) inner (vector-conj out (get result 0))))))))
 
-(defn zi--expand-binding-form [node index pairs? bindings literals renames scope leading]
+(defun zi--expand-binding-form [node index pairs? bindings literals renames scope leading]
   (let* [items (get node :children)
          binder (get items index)
          result
@@ -173,7 +173,7 @@
        (reduce vector-conj (vector-conj leading (get result 0)) (get body 0)))
      (get body 1)]))
 
-(defn zi--expand-template-repeat [pattern bindings literals renames]
+(defun zi--expand-template-repeat [pattern bindings literals renames]
   (if (= (get pattern :kind) :symbol)
     (loop [i 0 names renames out []]
       (if (= i (count bindings)) [out names]
@@ -186,7 +186,7 @@
             (recur (+ i 1) names out)))))
     [[] renames]))
 
-(defn zi--expand-template-list [node bindings literals renames scope]
+(defun zi--expand-template-list [node bindings literals renames scope]
   (let* [items (get node :children)
          head (get items 0 nil)
          op (if (nil? head) nil
@@ -215,7 +215,7 @@
 
 ;; Sexp identity excludes provenance, and nil/boolean have no span slot.
 ;; Other variants retain their spans, including nested map keys.
-(defn zi--expand-key [node]
+(defun zi--expand-key [node]
   (let* [kind (get node :kind)
          span (get node :span)
          children (get node :children)]
@@ -238,7 +238,7 @@
 
 ;; Map substitution can turn two keys into the same syntax key. Like the
 ;; Rust template map insertion, the later entry replaces the earlier one.
-(defn zi--expand-map-items [items]
+(defun zi--expand-map-items [items]
   (loop [i 0 out []]
     (if (= i (count items)) out
       (let* [key (get items i)
@@ -251,7 +251,7 @@
           (if replaced out
             (vector-conj (vector-conj out key) (get items (+ i 1)))))))))
 
-(defn zi--expand-template [node bindings literals renames scope]
+(defun zi--expand-template [node bindings literals renames scope]
   (let* [kind (get node :kind) text (get node :value)]
     (cond
       ((= kind :symbol)
@@ -269,7 +269,7 @@
            (get r 1)]))
       (else [node renames]))))
 
-(defn zi--expand-rules [rules args]
+(defun zi--expand-rules [rules args]
   (let* [items (get rules :children)
          span (get rules :span)]
     (if (< (count items) 3)
@@ -304,7 +304,7 @@
 ;; doc: Expand exactly one macro call using its definition environment. Procedural
 ;; bodies enter zi-apply at runtime, allowing reader/expand/evaluator load order.
 ;; The returned tree records the macro call-site without replacing definition spans.
-(defn zi-expand [descriptor args-nodes call-node]
+(defun zi-expand [descriptor args-nodes call-node]
   (let* [body (get descriptor :body)
          first-body (get body 0 nil)
          rule? (if (and (= (count body) 1) (= (get first-body :kind nil) :list))

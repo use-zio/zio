@@ -110,10 +110,13 @@ impl State {
             "zi-expand",
             "zi-expand-data",
         ] {
-            if !matches!(
-                self.implementation.get_owned(name),
-                Some(Value::Function(_))
-            ) {
+            // B5 (ADR-044): bundle functions live in the function slot —
+            // head order, with the value fallback for pre-flip layouts.
+            let bound = self
+                .implementation
+                .get_fn(name)
+                .or_else(|| self.implementation.get_owned(name));
+            if !matches!(bound, Some(Value::Function(_))) {
                 return Err(EvalError::invalid_form(format!(
                     "interpreter implementation missing {name}"
                 )));
@@ -151,9 +154,12 @@ impl State {
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         self.install(engine)?;
+        // B5 (ADR-044): bundle functions live in the function slot — head
+        // order, with the value fallback for pre-flip layouts.
         let function = self
             .implementation
-            .get_owned(name)
+            .get_fn(name)
+            .or_else(|| self.implementation.get_owned(name))
             .ok_or_else(|| EvalError::symbol_not_found(name))?;
         finish(crate::eval::apply(function, args, engine)?, engine)
     }

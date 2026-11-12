@@ -155,7 +155,13 @@ impl EvalEngine for EvalContext {
         // current cells bound under their names in this engine's private
         // compiler env. No registry holds them between runs (WP-05).
         ["zi-read-one", "zi-e-step"].iter().any(|name| {
-            matches!(self.compiler_env.get_owned(name), Some(Value::Function(candidate))
+            // B5 (ADR-044): bundle functions live in the function slot —
+            // head order, with the value fallback for pre-flip layouts.
+            let candidate = self
+                .compiler_env
+                .get_fn(name)
+                .or_else(|| self.compiler_env.get_owned(name));
+            matches!(candidate, Some(Value::Function(candidate))
                 if candidate.cell_id() == function.cell_id())
         })
     }

@@ -158,9 +158,15 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
         .register(name.to_string(), source.to_string());
     // The frontend lives in the private compiler env (WP-02): user
     // definitions in the root env cannot reach it.
-    let zi_read = ctx.compiler_env.get("zi-read").ok_or_else(|| {
-        EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
-    })?;
+    // B5 (ADR-044): bundle functions live in the function slot — head
+    // order (fns first, value fallback for the pre-flip layout).
+    let zi_read = ctx
+        .compiler_env
+        .get_fn("zi-read")
+        .or_else(|| ctx.compiler_env.get("zi-read"))
+        .ok_or_else(|| {
+            EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
+        })?;
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
     let forms = call_value(
         zi_read,
@@ -213,9 +219,13 @@ fn run_forms(
     start_form: usize,
     resume: Option<crate::vm::engine::Continuation>,
 ) -> Result<Value, EvalError> {
-    let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
-        EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
-    })?;
+    let zio_compile = ctx
+        .compiler_env
+        .get_fn("zio--compile")
+        .or_else(|| ctx.compiler_env.get("zio--compile"))
+        .ok_or_else(|| {
+            EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
+        })?;
     let pause_request = ctx.observation().pause_request();
     let mut last = Value::Nil;
     if let Some(continuation) = resume {
@@ -319,9 +329,13 @@ pub fn resume_source(
         source_text,
         next_form,
     } = paused;
-    let zi_read = ctx.compiler_env.get("zi-read").ok_or_else(|| {
-        EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
-    })?;
+    let zi_read = ctx
+        .compiler_env
+        .get_fn("zi-read")
+        .or_else(|| ctx.compiler_env.get("zi-read"))
+        .ok_or_else(|| {
+            EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
+        })?;
     // Register the source text again: register always mints a fresh id,
     // so the remaining forms' spans attribute to a live entry rather than
     // guessing the paused run's id. The captured continuation keeps its
@@ -362,9 +376,13 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
     let source_id = ctx
         .source_map()
         .register(name.to_string(), source.to_string());
-    let zi_read = ctx.compiler_env.get("zi-read").ok_or_else(|| {
-        EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
-    })?;
+    let zi_read = ctx
+        .compiler_env
+        .get_fn("zi-read")
+        .or_else(|| ctx.compiler_env.get("zi-read"))
+        .ok_or_else(|| {
+            EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
+        })?;
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
     let forms = call_value(
         zi_read,
@@ -379,9 +397,13 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
             "zi-read did not return a vector of forms",
         ));
     }
-    let zio_compile = ctx.compiler_env.get("zio--compile").ok_or_else(|| {
-        EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
-    })?;
+    let zio_compile = ctx
+        .compiler_env
+        .get_fn("zio--compile")
+        .or_else(|| ctx.compiler_env.get("zio--compile"))
+        .ok_or_else(|| {
+            EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
+        })?;
     let compiled = call_value(zio_compile, vec![Value::String(name.into()), forms], ctx)?;
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
@@ -448,7 +470,9 @@ pub fn self_build(ctx: &EvalContext) -> Result<SelfBuild, EvalError> {
     let source = compiler_source();
     // Stage 0: ensure the interpreted frontend is installed (language
     // contexts already bootstrap it; other callers get it here).
-    if ctx.compiler_env.get("zio--compile").is_none() {
+    if ctx.compiler_env.get_fn("zio--compile").is_none()
+        && ctx.compiler_env.get("zio--compile").is_none()
+    {
         bootstrap_compiler(ctx)?;
     }
     // Stage 1: the interpreted frontend compiles the bundle.

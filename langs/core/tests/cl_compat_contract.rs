@@ -99,7 +99,7 @@ fn assert_faces_error(probe: &str, needle: &str) {
 #[test]
 fn require_loads_the_module_and_exports_cover_the_set() {
     assert_faces_value(
-        "(count (filter some? [(some? labels) (some? flet)
+        "(count (filter #'some? [(some? labels) (some? flet)
                                (some? dolist) (some? prog1) (some? prog2)
                                (some? ignore-errors) (some? when-let) (some? if-let)]))",
         "8",

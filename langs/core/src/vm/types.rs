@@ -94,6 +94,10 @@ pub(crate) struct SlotEvidence {
     /// The fn-slot epoch at capture (ADR-044): while unchanged, the fns
     /// walks cannot newly hit and are skipped on re-resolve.
     pub(crate) fn_epoch: u64,
+    /// Whether THIS capture's value came from the fns walk: a fns-sourced
+    /// capture must re-walk fns on every re-resolve (the value walk would
+    /// miss it — the wind-contract `not` regression).
+    pub(crate) from_fns: bool,
 }
 
 /// Identity source for global call-site slots; ids are never reused, so a

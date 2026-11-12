@@ -2905,7 +2905,7 @@ fn resolve_slot_target(
     path: &mut Vec<(u64, u64)>,
     ns: SlotNs,
     skip_fns_walk: bool,
-) -> Result<SlotTarget, EvalError> {
+) -> Result<(SlotTarget, bool), EvalError> {
     path.clear();
     let root = engine.env();
     // ADR-044: while the fn-slot epoch is unchanged since the site's last
@@ -2926,19 +2926,25 @@ fn resolve_slot_target(
         while let Some(scope) = cursor {
             path.push((scope.id(), scope.generation()));
             if let Some(value) = scope.get_fn(name) {
-                return Ok(SlotTarget::Chain {
-                    capture: scope.clone(),
-                    value,
-                });
+                return Ok((
+                    SlotTarget::Chain {
+                        capture: scope.clone(),
+                        value,
+                    },
+                    true,
+                ));
             }
             cursor = scope.parent_handle();
         }
         if let Some(value) = root.get_fn(name) {
-            return Ok(SlotTarget::Root {
-                root: (root.id(), root.generation()),
-                root_env: root.clone(),
-                value,
-            });
+            return Ok((
+                SlotTarget::Root {
+                    root: (root.id(), root.generation()),
+                    root_env: root.clone(),
+                    value,
+                },
+                true,
+            ));
         }
     }
     // Value fallback (both namespaces reach here; Fn only after the
@@ -2949,22 +2955,28 @@ fn resolve_slot_target(
             path.push((scope.id(), scope.generation()));
         }
         if let Some(value) = scope.get(name) {
-            return Ok(SlotTarget::Chain {
-                capture: scope.clone(),
-                value,
-            });
+            return Ok((
+                SlotTarget::Chain {
+                    capture: scope.clone(),
+                    value,
+                },
+                false,
+            ));
         }
         cursor = scope.parent_handle();
     }
     if let Some(value) = root.get(name) {
-        return Ok(SlotTarget::Root {
-            root: (root.id(), root.generation()),
-            root_env: root.clone(),
-            value,
-        });
+        return Ok((
+            SlotTarget::Root {
+                root: (root.id(), root.generation()),
+                root_env: root.clone(),
+                value,
+            },
+            false,
+        ));
     }
     if let Some(value) = crate::special::module_forms::resolve_qualified(engine, name) {
-        return Ok(SlotTarget::Uncached(value));
+        return Ok((SlotTarget::Uncached(value), false));
     }
     match ns {
         // All resolution misses keep the WP-07 wording "symbol not found"
@@ -3043,21 +3055,27 @@ impl GlobalSlot {
         // path costs the same as the pre-slot by-name lookup.
         // ADR-044: the fn-slot epoch rides on the evidence — a re-resolve
         // with an unchanged epoch skips the fns walks entirely.
-        let (mut path, last_fn_epoch) = match self.evidence.borrow_mut().take() {
-            Some(evidence) => (evidence.path, Some(evidence.fn_epoch)),
-            None => (Vec::new(), None),
+        let (mut path, last_fn_epoch, last_from_fns) = match self.evidence.borrow_mut().take() {
+            Some(evidence) => (evidence.path, Some(evidence.fn_epoch), evidence.from_fns),
+            None => (Vec::new(), None, false),
         };
         let skip_fns_walk = match last_fn_epoch {
-            Some(epoch) => epoch == crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+            Some(epoch) => {
+                epoch == crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+                    && !last_from_fns
+            }
             None => false,
         };
-        match resolve_slot_target(engine, &self.name, env, &mut path, self.ns, skip_fns_walk)? {
+        let (target, from_fns) =
+            resolve_slot_target(engine, &self.name, env, &mut path, self.ns, skip_fns_walk)?;
+        match target {
             SlotTarget::Chain { capture, value } => {
                 capture.set_slot_value(self.site, value.clone());
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: None,
                     fn_epoch: crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+                    from_fns,
                 });
                 Ok(value)
             }
@@ -3071,6 +3089,7 @@ impl GlobalSlot {
                     path,
                     root: Some(root),
                     fn_epoch: crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+                    from_fns,
                 });
                 Ok(value)
             }

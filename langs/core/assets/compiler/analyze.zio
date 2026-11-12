@@ -3,13 +3,13 @@
 ;; reservations or globals — and which positions are tail positions. Code
 ;; selection and emission stay in compiler.zio; the state map and the
 ;; native syntax/error projections are shared between both files.
-(defn zc-alloc [s name]
+(defun zc-alloc [s name]
   (let* [i (get s :locals) binding [:local i]]
     (put (put (put s :locals (+ i 1)) :env (put (get s :env) name binding))
       :owned (put (get s :owned) name binding))))
 ;; Reservations are captured, but ordinary expressions retain the outer lookup
 ;; until the definition executes. Declare creates a fresh, genuinely unbound cell.
-(defn zc-reserve [s name]
+(defun zc-reserve [s name]
   (if (get (get s :owned) name nil) s
     (if (get (get s :forward) name nil) s
       (let* [i (get s :locals)
@@ -17,22 +17,22 @@
              reserved (put (put s :locals (+ i 1)) :forward
                         (put (get s :forward) name [:local i]))]
         (zc-emit reserved [:declare i (str name) fallback])))))
-(defn zc-visible [s]
+(defun zc-visible [s]
   (reduce (fn [env name] (put env name (get (get s :forward) name)))
     (get s :env) (zc-order (get s :forward))))
-(defn zc-own [s name binding]
+(defun zc-own [s name binding]
   (put (put s :env (put (get s :env) name binding))
     :owned (put (get s :owned) name binding)))
-(defn zc-load [s name]
+(defun zc-load [s name]
   (let [binding (get (get s :env) name nil)]
     (if binding (zc-emit s binding) (zc-emit s [:global (str name)]))))
-(defn zc-scope [s outer]
+(defun zc-scope [s outer]
   (put (put (put (put (put s :env (get outer :env)) :owned (get outer :owned))
     :forward (get outer :forward)) :depth (get outer :depth)) :loop (get outer :loop)))
 ;; Capture policy: every name visible where the function is declared becomes
 ;; a capture of the child function, rebound there as a :capture slot. The
 ;; fourth element is the capture base parameters are allocated above.
-(defn zc-capture-plan [s]
+(defun zc-capture-plan [s]
   (let* [visible (zc-visible s)
          captured (zc-order visible)
          bindings (loop [i 0 env {}]
@@ -41,13 +41,13 @@
     [visible captured bindings (count captured)]))
 ;; Tail policy: recur must sit in tail position inside its own loop. Both
 ;; facts are compile-time, checked before any argument code is emitted.
-(defn zc-recur-frame [s tail]
+(defun zc-recur-frame [s tail]
   (if tail nil
     (compiler/fail (get s :source-name) (get s :position) :recur-not-tail "recur must be in tail position"))
   (let [frame (get s :loop)]
     (if frame frame
       (compiler/fail (get s :source-name) (get s :position) :recur-without-loop "recur requires a loop"))))
-(defn zc-wrapper [raw]
+(defun zc-wrapper [raw]
   (let [x (compiler/form raw)]
     (if (if (list? x) (= (count x) 2) false)
       (let [op (compiler/form (get x 0))]
@@ -57,7 +57,7 @@
       nil)))
 ;; Inspect syntax without expanding macros ahead of their declaration phase.
 ;; New lexical scopes and quoted data cannot define names in this scope.
-(defn zc-reserve-form [s raw]
+(defun zc-reserve-form [s raw]
   (let [x (compiler/form raw)]
     (cond
       ((vector? x) (zc-reserve-forms s x))
@@ -88,11 +88,11 @@
                 (if (> (count x) 1) (zc-reserve-form s (zc-get x 1)) s))
               (else (zc-reserve-forms s x))))))
       (else s))))
-(defn zc-reserve-forms [s forms]
+(defun zc-reserve-forms [s forms]
   (if (= (get s :depth) 0) s
-    (reduce zc-reserve-form s forms)))
+    (reduce #'zc-reserve-form s forms)))
 ;; Only matching-depth unquotes execute in the enclosing lexical scope.
-(defn zc-reserve-quasi [s raw depth]
+(defun zc-reserve-quasi [s raw depth]
   (let* [x (compiler/form raw) wrapped (zc-wrapper raw)]
     (if wrapped
       (let [op (get wrapped 0) inner (get wrapped 1)]
@@ -109,7 +109,7 @@
               (zc-reserve-quasi (zc-reserve-quasi state key depth) (get x key) depth))
             s (zc-order x)))
         (else s)))))
-(defn zc-params [s input]
+(defun zc-params [s input]
   (let [raw (compiler/datum input)]
     (zc-check s (if (vector? raw) true (list? raw)) "function parameters must be sequential")
     (loop [i 0 names [] rest nil]
@@ -122,7 +122,7 @@
               (zc-check s (symbol? (get raw (+ i 1))) "rest parameter must be a symbol")
               [names (str (get raw (+ i 1)))])
             (recur (+ i 1) (vector-conj names (str p)) rest)))))))
-(defn zc-bindings [s input sequential outer]
+(defun zc-bindings [s input sequential outer]
   (let [bindings (compiler/form input)]
     (zc-check s (if (vector? bindings) true (list? bindings)) "bindings must be sequential")
     (zc-check s (= (mod (count bindings) 2) 0) "bindings must have even length")
