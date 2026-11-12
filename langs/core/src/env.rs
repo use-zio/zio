@@ -234,7 +234,7 @@ impl Env {
             Some(from) => Err(EvalError::custom(format!(
                 "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
             ))),
-            None if self.data.borrow().contains_key(&key) => {
+            None if self.data.borrow().contains_key(&key) || self.get_fn_owned(&key).is_some() => {
                 if re_import {
                     Ok(false)
                 } else {
@@ -382,12 +382,24 @@ impl Env {
 
     /// Snapshot of this scope's own bindings, unordered. Image encoding
     /// sorts for determinism; evaluation order never depends on it.
+    /// B5 (ADR-044): function-slot bindings are part of the scope's
+    /// surface too — defun names are root-visible symbols (apropos, the
+    /// symbol map, image encoding all enumerate them). A name bound in
+    /// BOTH slots appears twice; consumers key by name and the closest
+    /// scope wins, so the duplication is benign there.
     pub(crate) fn owned_bindings(&self) -> Vec<(String, Value)> {
-        self.data
+        let mut out: Vec<(String, Value)> = self
+            .data
             .borrow()
             .iter()
             .map(|(name, value)| (name.clone(), value.clone()))
-            .collect()
+            .collect();
+        if let Some(fns) = self.fns.borrow().as_ref() {
+            for (name, value) in fns.iter() {
+                out.push((name.clone(), value.clone()));
+            }
+        }
+        out
     }
 
     /// The enclosing scope, when this is not the root.
@@ -409,13 +421,20 @@ impl Env {
     pub fn delete_owned(&self, key: &str) -> Option<Value> {
         self.imports.borrow_mut().remove(key);
         let removed = self.data.borrow_mut().remove(key);
-        // An actual undefine changes what the name resolves to (the
-        // binding vanishes from this scope); removing only an import
-        // mark does not affect lookup.
-        if removed.is_some() {
+        // B5 (ADR-044): an undefine clears BOTH slots — a defun binding
+        // vanishes with the name, not just a def one. The install path
+        // of the compiled compiler bundle relies on this: the deleted
+        // stage-0 helper must not survive in the function slot and lend
+        // itself to a renamed-away artifact.
+        let removed_fn = self
+            .fns
+            .borrow_mut()
+            .as_mut()
+            .and_then(|fns| fns.remove(key));
+        if removed.is_some() || removed_fn.is_some() {
             self.bump();
         }
-        removed
+        removed.or(removed_fn)
     }
 
     /// Bind parameters to arguments in a new child environment.

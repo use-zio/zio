@@ -104,7 +104,7 @@
     (if (= (count ks) 1)
       (update m (first ks) (fn [v] (apply f (cons v args))))
       (update m (first ks)
-        (fn [v] (apply update-in (cons v (cons (rest ks) (cons f args)))))))))
+        (fn [v] (apply #'update-in (cons v (cons (rest ks) (cons f args)))))))))
 
 ;; doc: (contains? coll key) → boolean — true when a map holds key (a
 ;; doc: map-backed set holds it as a member) or a vector index is in
@@ -134,7 +134,7 @@
     (if (first args)
       (if (= (count args) 1)
         (first args)
-        (apply and (rest args)))
+        (apply #'and (rest args)))
       false)))
 
 ;; doc: (or & args) — first truthy argument, else nil; returns nil with no
@@ -144,7 +144,7 @@
     nil
     (if (first args)
       (first args)
-      (apply or (rest args)))))
+      (apply #'or (rest args)))))
 
 ;; doc: (when test & body) — evaluates body when test is truthy and
 ;; doc: returns its last value; nil otherwise. The body is not evaluated
@@ -370,7 +370,7 @@
           (list (first from))
           (cons (first from) result)))
       ;; For vectors, append each element of from
-      (reduce vector-conj to from))))
+      (reduce #'vector-conj to from))))
 
 ;; ── Zipping and grouping ─────────────────────────────────────
 ;; Multi-collection walkers (ADR-036). All of them return vectors and

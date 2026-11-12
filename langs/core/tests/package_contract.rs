@@ -131,6 +131,44 @@ fn import_conflict_with_local_definition_is_typed() {
     );
 }
 
+/// B5 (ADR-044): a defun member lives in the function slot — exporting
+/// and reaching it (qualified head, get-on-module) must work as for def
+/// members. Pins the module face of the dual-namespace flip.
+#[test]
+fn defun_export_resolves_through_both_channels() {
+    let s = session();
+    let value = eval(
+        &s,
+        "defun-export",
+        r#"(module :demo.syntax :export [double]
+             (defun double [x] (* 2 x)))
+           (require :demo.syntax :as math)
+           [(demo.syntax/double 5)
+            ((get math :double) 4)]"#,
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("10"), "qualified head call: {text}");
+    assert!(text.contains("8"), "get-on-module channel: {text}");
+}
+
+/// The import-conflict ledger counts a local defun as a definition:
+/// requiring a module whose export collides with it is a typed conflict.
+#[test]
+fn import_conflict_with_local_defun_is_typed() {
+    let s = session();
+    let err = eval_err(
+        &s,
+        "local-defun",
+        r#"(defun v [x] x)
+           (module :p :export [v] (def v 1))
+           (require :p)"#,
+    );
+    assert!(
+        err.contains("import conflict") && err.contains("already defined in this scope"),
+        "defun member must count as a local definition: {err}"
+    );
+}
+
 /// Re-requiring the same module refreshes its own imports — idempotent,
 /// not a conflict.
 #[test]

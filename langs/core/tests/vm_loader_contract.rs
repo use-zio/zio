@@ -191,8 +191,10 @@ fn compiler_private_helpers_are_not_user_visible() {
         "compiler helper leaked into user lookup: {error:?}"
     );
     // The frontend still resolves them, in its own env.
-    assert!(ctx.compiler_env.get("zc-emit").is_some());
-    assert!(ctx.compiler_env.get("zio--compile").is_some());
+    // B5 (ADR-044): bundle functions live in the function slot — head
+    // order with the value slot as the pre-flip fallback.
+    assert!(ctx.compiler_env.get_fn("zc-emit").is_some());
+    assert!(ctx.compiler_env.get_fn("zio--compile").is_some());
 }
 
 #[test]

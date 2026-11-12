@@ -390,6 +390,7 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         UndefinedFunction(name, span) | FunctionHint(name, span) => {
             (ErrorPayload::Symbol(name.clone()), span)
         }
+        UnhandledEffect(op, span) => (ErrorPayload::Symbol(op.clone()), span),
         NotAFunction { value, span } => (ErrorPayload::NotFunction(value.clone()), span),
         WrongArgCount {
             expected,

@@ -42,7 +42,10 @@ impl Module {
 
     pub fn validate_exports(&self) -> Result<(), EvalError> {
         for name in &self.exports {
-            if self.env.get_owned(name).is_none() {
+            // B5 (ADR-044): defun members live in the function slot — an
+            // owned export is a function-slot or value-slot binding of
+            // this module env.
+            if self.env.get_fn_owned(name).is_none() && self.env.get_owned(name).is_none() {
                 return Err(EvalError::custom(format!(
                     "module {} export {name} is not an owned binding",
                     self.display_name()
@@ -54,7 +57,9 @@ impl Module {
 
     pub fn exported(&self, name: &str) -> Option<Value> {
         if self.exports.iter().any(|export| export == name) {
-            self.env.get_owned(name)
+            self.env
+                .get_fn_owned(name)
+                .or_else(|| self.env.get_owned(name))
         } else {
             None
         }
