@@ -627,6 +627,85 @@
          closed (zc-emit called [:end-dynamic-wind])]
     closed))
 
+;; (handle body ((op pat... resume) body...) ...) — ADR-043 S1: effect
+;; handler scope. Compiler contract: `[:effect-handler n][:closure body]
+;; [:call 0][:end-effect-handler]` — the body runs in its own frame so
+;; its Return is the handle value, and the perform-time captures key off
+;; that frame's depth (the VM's EffectHandler arm asserts the shape).
+;; Clause bodies compile as closures over the handle form's scope; each
+;; clause receives the effect args (pattern params) plus the resume
+;; continuation as its last parameter. The [:call 0] is deliberately
+;; non-tail: [:end-effect-handler] must follow it.
+(defun zc-handle [s args tail]
+  (zc-check s (>= (count args) 2) "handle requires a body and at least one clause")
+  (let* [clause-loop (loop [i 1 state s entries []]
+                       (if (>= i (count args)) [state entries]
+                         (let [clause (compiler/form (get args i))]
+                           (zc-check state (if (list? clause) (> (count clause) 1) false)
+                             "handle clause must be ((op pat... resume) body...)")
+                           (let [head (compiler/form (get clause 0))]
+                             (zc-check state (if (list? head) (> (count head) 1) false)
+                               "handle clause head must be (op pat... resume)")
+                             (let [op (compiler/datum (get head 0))]
+                               (zc-check state (symbol? op) "handle clause op must be a symbol")
+                               (let [params-form (slice (into [] head) 1 (count head))
+                                     body-forms (into [] (slice (into [] clause) 1 (count clause)))
+                                     registered (zc-register-function state nil params-form body-forms (get state :depth) false)]
+                                 (recur (+ i 1)
+                                   (first registered)
+                                   (vector-conj entries [op (second registered)]))))))))
+         with-clauses (first clause-loop)
+         entries (second clause-loop)
+         ;; The body closure ends with a deliver-pending site: a resumed
+         ;; slice lands there to hand the body value to the parked resume
+         ;; target (LIFO). The no-perform normal path hits it with an
+         ;; empty pending stack — DeliverPending is a no-op there — and
+         ;; falls through to the Return. The marker also compiles the
+         ;; body NON-tail: a tail call would replace the frame and jump
+         ;; past the delivery site.
+         body-registered (zc-register-function with-clauses nil []
+                           [(list 'zio--body-end (get args 0))]
+                           (get with-clauses :depth) false)
+         body-state (first body-registered)
+         body-index (second body-registered)
+         pushed (loop [j 0 state body-state]
+                  (if (>= j (count entries)) state
+                    (let [pair (get entries j)]
+                      (recur (+ j 1)
+                        (zc-emit (zc-constant state (first pair)) [:closure (second pair)])))))
+         opened (zc-emit pushed [:effect-handler (count entries)])
+         called (zc-emit (zc-emit opened [:closure body-index]) [:call 0])]
+    (zc-emit called [:end-effect-handler])))
+
+;; Pending topology (ADR-043 S1): TWO deliver-pending sites per handle —
+;; site 1 right after each [:perform] (the clause Return lands there and
+;; hands the clause value to the LIFO pending top), site 2 at the end of
+;; the body closure (a resumed slice lands there and hands the body
+;; value to the LIFO pending top). One pending_exit is parked per
+;; perform and one caller-rest target per resume call, so the visit
+;; count always matches the pending count; the empty-pending case is the
+;; no-perform normal path, where DeliverPending is a no-op and the
+;; body's Return flows out normally.
+
+;; (perform (op arg...)) — ADR-043 S1: raise a computational effect. The
+;; op symbol is interned as a constant and pushed first (callee-first
+;; layout, mirroring [:call]); args evaluate left-to-right; [:perform n]
+;; pops n args then the op. Never a tail jump — the clause call follows.
+(defun zc-perform [s args tail]
+  (zc-check s (= (count args) 1) "perform requires one call-shaped form")
+  (let [call (compiler/form (get args 0))]
+    (zc-check s (if (list? call) (> (count call) 0) false)
+      "perform requires a call-shaped (op arg...) form")
+    (let [op (compiler/datum (get call 0))]
+      (zc-check s (symbol? op) "perform op must be a symbol")
+      (let [with-op (zc-constant s op)
+            with-args (zc-many with-op (zc-tail (into [] call) 1))
+            performed (zc-emit with-args [:perform (- (count call) 1)])]
+        ;; [:deliver-pending] follows the perform: it is reached only by a
+        ;; resumed slice (the clause's caller frame and the slice's current
+        ;; both land here) — the no-handler path raises before it, and the
+        ;; dispatch path transfers away from it.
+        (zc-emit performed [:deliver-pending])))))
 ;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
 ;; with it; the delivered value of a later (k v) becomes the value of this
 ;; call-cc expression. The compiler emits callee-first, so f's closure is
@@ -1036,6 +1115,13 @@
               ((= op 'condition?) (zc-condition-q located args))
               ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
+              ((= op 'handle) (zc-handle located args tail))
+              ((= op 'perform) (zc-perform located args tail))
+              ;; zio--body-end: private marker for the handle body
+              ;; closure (ADR-043 S1) — compiles its forms non-tail and
+              ;; appends the slice-completion delivery site.
+              ((= op 'zio--body-end)
+                (zc-emit (zc-sequence located args false) [:deliver-pending]))
               ((= op 'signal-condition!) (zc-signal located args))
               ((= op 'error!) (zc-signal located args))
               ((= op 'module) (zc-module located args))

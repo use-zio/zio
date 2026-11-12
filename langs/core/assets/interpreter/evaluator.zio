@@ -1131,6 +1131,9 @@
     ((or (= op "call-cc") (= op "dynamic-wind"))
       (zi-e-fail s :invalid-form
         (str op " requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only")))
+    ((or (= op "handle") (= op "perform"))
+      (zi-e-fail s :invalid-form
+        (str op " requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only")))
     (else (zi-e-condition-special s op args))))
 (defun zi-e-evaluate [s]
   (let [node (get s :node) kind (get node :kind)]
@@ -1191,7 +1194,7 @@
         (if (string? (get args 0)) true (zi-e-type s "string" (zi-e-value-type (get args 0))))
         (if (= name "read-string")
           (let [id (interpreter/register-source (get args 0) "<read-string>")
-                result (interpreter/reader-protect zi-read-one [(get args 0) id] (zi-e-span s))]
+                result (interpreter/reader-protect #'zi-read-one [(get args 0) id] (zi-e-span s))]
             (if (get result :ok) (zi-e-value s (syntax->data (get result :value)))
               (zi-e-unwind s result)))
           (let [source-name (get args 1)]

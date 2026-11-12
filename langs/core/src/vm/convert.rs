@@ -602,6 +602,24 @@ pub(crate) fn value_to_instruction(
         "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
         "dynamic-wind" if items.len() == 1 => Instruction::DynamicWind,
         "end-dynamic-wind" if items.len() == 1 => Instruction::EndDynamicWind,
+        "effect-handler" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::EffectHandler(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "effect-handler requires one non-negative clause count",
+                ))
+            }
+        },
+        "perform" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::Perform(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "perform requires one non-negative arg count",
+                ))
+            }
+        },
+        "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
+        "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
         "signal" => match (items.len(), arg(1)?) {
             (2, Value::Integer(n)) if n >= 0 => Instruction::Signal(n as usize),
             _ => {
@@ -1165,6 +1183,16 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
         Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
         Instruction::EndDynamicWind => v(Value::Keyword("end-dynamic-wind".into())),
+        Instruction::EffectHandler(n) => vv(
+            Value::Keyword("effect-handler".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::Perform(n) => vv(
+            Value::Keyword("perform".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
+        Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
         Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),
         Instruction::InvokeRestart(n) => vv(
             Value::Keyword("invoke-restart".into()),

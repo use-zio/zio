@@ -560,6 +560,30 @@ pub enum Instruction {
     Module,
     Method,
     Class(usize),
+    /// `(handle body ((op pat... resume) body2...) ...)` — effect handler
+    /// scope (ADR-043 S1). Pops `2n` stack values: op symbol then clause
+    /// closure per clause, pushed in source order; opens a
+    /// `DynFrame::EffectHandler`. The body follows; on normal completion
+    /// `EndEffectHandler` pops the frame and the body value is the handle
+    /// value. Closed by `EndEffectHandler` or by perform unwinding.
+    EffectHandler(usize),
+    /// `(perform (op arg...))` — raise a computational effect (ADR-043
+    /// S1). Pops `n` args then the op symbol (op evaluated first, args
+    /// left-to-right); dispatches to the nearest dynamic EffectHandler
+    /// clause matching `op`: captures the delimited continuation from the
+    /// perform point to the handler's boundary and invokes the clause
+    /// closure with the pattern arguments plus the resume continuation.
+    /// No matching clause raises `UnhandledEffect`.
+    Perform(usize),
+    /// Close the innermost `DynFrame::EffectHandler` opened by
+    /// `EffectHandler` (normal body completion).
+    EndEffectHandler,
+    /// Deliver the body value of a resumed effect continuation to the
+    /// pending resume target (ADR-043 S1 call-style resume). Reached only
+    /// by a delimited slice captured at `Perform`: pops the body value
+    /// and transfers into the pending continuation captured at the
+    /// resume call site.
+    DeliverPending,
 }
 
 #[derive(Debug, Clone)]

@@ -122,6 +122,19 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
                 "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
             ))
         },
+        // perform / handle are VM-only control forms (ADR-043 S1, same
+        // rule as call-cc/dynamic-wind): delimited continuations are
+        // frame-machine mechanism, not a second AST semantic surface.
+        "perform" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "handle" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
         _ => return None,
     })
 }

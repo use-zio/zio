@@ -301,6 +301,11 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
             other => return Err(EvalError::type_error("list or vector", other.value_type())),
         }
     }
+    // Same split as funcall: only a continuation callee transfers through
+    // call_value; macro values keep apply's non-expanding rejection.
+    if matches!(func, Value::Continuation(_)) {
+        return crate::vm::engine::call_value(func, arg_list, engine);
+    }
     let mut result = crate::eval::apply(func, arg_list, engine)?;
     loop {
         match result {
@@ -319,6 +324,15 @@ pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
     }
     let func = args[0].clone();
     let arg_list: Vec<Value> = args[1..].to_vec();
+    // A continuation callee is a control transfer, not an AST rejection —
+    // funcall is the documented way to invoke a captured `resume`
+    // (ADR-043 S1) and the WP-06 continuation contract — so it routes
+    // through call_value. Everything else keeps the apply semantics,
+    // which REJECT macro values in argument position without expanding
+    // them (meta_interpreter_contract pins that rule).
+    if matches!(func, Value::Continuation(_)) {
+        return crate::vm::engine::call_value(func, arg_list, engine);
+    }
     let mut result = crate::eval::apply(func, arg_list, engine)?;
     loop {
         match result {

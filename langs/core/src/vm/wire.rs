@@ -120,6 +120,14 @@ pub(crate) enum WireInstruction {
     DynamicWind,
     #[serde(rename = "end-dynamic-wind")]
     EndDynamicWind,
+    #[serde(rename = "effect-handler")]
+    EffectHandler(usize),
+    #[serde(rename = "perform")]
+    Perform(usize),
+    #[serde(rename = "end-effect-handler")]
+    EndEffectHandler,
+    #[serde(rename = "deliver-pending")]
+    DeliverPending,
     #[serde(rename = "signal")]
     Signal(usize),
     #[serde(rename = "invoke-restart")]
@@ -387,6 +395,10 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::EndUnwindProtect => WireInstruction::EndUnwindProtect,
         Instruction::DynamicWind => WireInstruction::DynamicWind,
         Instruction::EndDynamicWind => WireInstruction::EndDynamicWind,
+        Instruction::EffectHandler(n) => WireInstruction::EffectHandler(*n),
+        Instruction::Perform(n) => WireInstruction::Perform(*n),
+        Instruction::EndEffectHandler => WireInstruction::EndEffectHandler,
+        Instruction::DeliverPending => WireInstruction::DeliverPending,
         Instruction::Signal(n) => WireInstruction::Signal(*n),
         Instruction::InvokeRestart(n) => WireInstruction::InvokeRestart(*n),
         Instruction::FindRestart => WireInstruction::FindRestart,
@@ -462,6 +474,10 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::EndUnwindProtect => Instruction::EndUnwindProtect,
         WireInstruction::DynamicWind => Instruction::DynamicWind,
         WireInstruction::EndDynamicWind => Instruction::EndDynamicWind,
+        WireInstruction::EffectHandler(n) => Instruction::EffectHandler(*n),
+        WireInstruction::Perform(n) => Instruction::Perform(*n),
+        WireInstruction::EndEffectHandler => Instruction::EndEffectHandler,
+        WireInstruction::DeliverPending => Instruction::DeliverPending,
         WireInstruction::Signal(n) => Instruction::Signal(*n),
         WireInstruction::InvokeRestart(n) => Instruction::InvokeRestart(*n),
         WireInstruction::FindRestart => Instruction::FindRestart,
@@ -592,6 +608,10 @@ mod tests {
             Instruction::EndUnwindProtect,
             Instruction::DynamicWind,
             Instruction::EndDynamicWind,
+            Instruction::EffectHandler(0),
+            Instruction::Perform(1),
+            Instruction::EndEffectHandler,
+            Instruction::DeliverPending,
             Instruction::Signal(1),
             Instruction::InvokeRestart(1),
             Instruction::FindRestart,
@@ -666,6 +686,10 @@ mod tests {
             "end-unwind-protect",
             "dynamic-wind",
             "end-dynamic-wind",
+            "effect-handler",
+            "perform",
+            "end-effect-handler",
+            "deliver-pending",
             "signal",
             "invoke-restart",
             "find-restart",
@@ -682,8 +706,10 @@ mod tests {
     #[test]
     fn wire_roundtrips_every_instruction_variant() {
         /// Pin of `Instruction`'s variant count (B2/ADR-044 added
-        /// GlobalFn + DefineFn; the enum carries 48).
-        const VARIANT_COUNT: usize = 49;
+        /// GlobalFn + DefineFn; B4 added DefineIfUnbound at 49; T2-S1
+        /// ADR-043 added EffectHandler/Perform/EndEffectHandler/
+        /// DeliverPending).
+        const VARIANT_COUNT: usize = 53;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(

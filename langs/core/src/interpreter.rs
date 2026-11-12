@@ -1698,6 +1698,7 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         EvalError::SymbolNotFound(_, context)
         | EvalError::UndefinedFunction(_, context)
         | EvalError::FunctionHint(_, context)
+        | EvalError::UnhandledEffect(_, context)
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)
         | EvalError::Custom(_, context)

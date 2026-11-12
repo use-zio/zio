@@ -131,6 +131,10 @@ pub enum EvalError {
     /// function slot (a `defun`). Same `symbol-not-found` catch category;
     /// the message carries the `#'` hint the migration guide points at.
     FunctionHint(String, SpanContext),
+    /// ADR-043 S1: a `perform` found no dynamic handler clause for its op.
+    /// Catchable as `unhandled-effect` (and by `any`); the message names
+    /// the effect op.
+    UnhandledEffect(String, SpanContext),
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -213,6 +217,10 @@ pub enum EvalError {
     ContinuationTransfer {
         continuation: Box<crate::vm::engine::Continuation>,
         value: Box<Value>,
+        /// ADR-043 S1: present when the invoked continuation is a
+        /// delimited effect slice — the resume caller's continuation,
+        /// parked by the owning loop and consumed by `DeliverPending`.
+        pending: Option<Box<crate::vm::engine::Continuation>>,
         span: SpanContext,
     },
     /// Host-initiated pause reached its capture checkpoint (WP-06 slice 3,
@@ -272,6 +280,9 @@ impl std::fmt::Display for EvalError {
                 ),
                 ctx,
             ),
+            UnhandledEffect(op, ctx) => {
+                with_loc(f, format_args!("unhandled effect: {op}"), ctx)
+            }
             NotAFunction { value, span: ctx } => {
                 with_loc(f, format_args!("not a function: {value}"), ctx)
             }
@@ -557,8 +568,32 @@ impl EvalError {
         EvalError::ContinuationTransfer {
             continuation: Box::new(continuation),
             value: Box::new(value),
+            pending: None,
             span: SpanContext::DUMMY,
         }
+    }
+
+    /// ADR-043 S1: a delimited-slice invoke carries the caller's
+    /// continuation as the pending resume target — `DeliverPending`
+    /// transfers the slice's body value into it (call-style resume).
+    pub(crate) fn continuation_transfer_pending(
+        continuation: crate::vm::engine::Continuation,
+        value: Value,
+        pending: crate::vm::engine::Continuation,
+    ) -> Self {
+        EvalError::ContinuationTransfer {
+            continuation: Box::new(continuation),
+            value: Box::new(value),
+            pending: Some(Box::new(pending)),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-043 S1: no dynamic handler clause matched the performed op.
+    /// Raised from the VM dispatch arm, which carries no span context —
+    /// the same convention as the other exec-arm refusals.
+    pub(crate) fn unhandled_effect(op: &str) -> Self {
+        EvalError::UnhandledEffect(op.to_string(), SpanContext::DUMMY)
     }
 
     /// Internal control transfer for a host pause (WP-06 slice 3).
@@ -587,6 +622,7 @@ impl EvalError {
             SymbolNotFound(_, c)
             | UndefinedFunction(_, c)
             | FunctionHint(_, c)
+            | UnhandledEffect(_, c)
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
@@ -639,6 +675,7 @@ impl EvalError {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
             Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
             Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
+            Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -691,10 +728,12 @@ impl EvalError {
             Self::ContinuationTransfer {
                 continuation,
                 value,
+                pending,
                 ..
             } => Self::ContinuationTransfer {
                 continuation,
                 value,
+                pending,
                 span: ctx,
             },
             Self::Paused { state, .. } => Self::Paused { state, span: ctx },
@@ -731,6 +770,7 @@ impl EvalError {
             Self::SymbolNotFound(_, context)
             | Self::UndefinedFunction(_, context)
             | Self::FunctionHint(_, context)
+            | Self::UnhandledEffect(_, context)
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,
