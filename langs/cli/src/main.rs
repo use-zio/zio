@@ -749,7 +749,10 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
         bytecode::install_compiled_compiler(&stage_ctx, &portable)?;
         for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
             // The frontend installs into the private compiler env (WP-02).
-            if !matches!(stage_ctx.compiler_env.get(name),
+            // B5 (ADR-044): defun helpers land in the function slot — head
+            // order with the value slot as the pre-flip fallback.
+            if !matches!(stage_ctx.compiler_env.get_fn(name)
+                .or_else(|| stage_ctx.compiler_env.get(name)),
                 Some(Value::Function(function)) if function.compiled.is_some())
             {
                 return Err(EvalError::custom(format!(

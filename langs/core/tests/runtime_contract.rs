@@ -610,7 +610,7 @@ fn threading_threads_first_and_last_arguments() {
         // A bare form is called with the threaded value.
         ("(-> [1 2 3] rest (first))", "2"),
         // ->> threads as the last argument.
-        ("(->> [1 2 3] (map inc) (reduce + 0))", "9"),
+        ("(->> [1 2 3] (map #'inc) (reduce + 0))", "9"),
         ("(->> 10 (- 3))", "-7"),
         // Zero forms is identity.
         ("(-> 7)", "7"),

@@ -185,20 +185,20 @@ fn drop_of_list_returns_list() {
 
 #[test]
 fn filter_of_vector_returns_vector() {
-    assert_faces_value("(filter even? [1 2 3 4])", "[2 4]");
-    assert_faces_value("(vector? (filter even? [1 2 3 4]))", "true");
+    assert_faces_value("(filter #'even? [1 2 3 4])", "[2 4]");
+    assert_faces_value("(vector? (filter #'even? [1 2 3 4]))", "true");
 }
 
 #[test]
 fn filter_of_list_returns_list() {
-    assert_faces_value("(filter odd? '(1 2 3))", "(1 3)");
-    assert_faces_value("(list? (filter odd? '(1 2 3)))", "true");
+    assert_faces_value("(filter #'odd? '(1 2 3))", "(1 3)");
+    assert_faces_value("(list? (filter #'odd? '(1 2 3)))", "true");
 }
 
 #[test]
 fn filter_edges() {
-    assert_faces_value("(filter even? [])", "[]");
-    assert_faces_value("(filter even? nil)", "nil");
+    assert_faces_value("(filter #'even? [])", "[]");
+    assert_faces_value("(filter #'even? nil)", "nil");
 }
 
 // ── multi-collection map ─────────────────────────────────────────────
@@ -219,7 +219,7 @@ fn map_stops_at_the_shortest_collection() {
 fn map_three_collections_and_single_collection_compat() {
     assert_faces_value_outside_meta("(map list [1 2] '(3 4) [5 6])", "((1 3 5) (2 4 6))");
     // single-collection map keeps the list result on every face
-    assert_faces_value("(map inc [1 2 3])", "(2 3 4)");
+    assert_faces_value("(map #'inc [1 2 3])", "(2 3 4)");
 }
 
 // ── str-join: collection shape + variadic compat ─────────────────────
