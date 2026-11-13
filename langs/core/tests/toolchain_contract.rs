@@ -393,7 +393,7 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         UnhandledEffect(op, span) => (ErrorPayload::Symbol(op.clone()), span),
         // Never surfaces through an envelope: the scheduler driver
         // converts the park before any error boundary sees it.
-        ParkEffect { span, .. } => (ErrorPayload::Custom, span),
+        ParkEffect(parked) => (ErrorPayload::Custom, &parked.span),
         NotAFunction { value, span } => (ErrorPayload::NotFunction(value.clone()), span),
         WrongArgCount {
             expected,

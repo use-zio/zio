@@ -11,7 +11,6 @@
 //! Minimal contract (ADR-043): spawn / now / is-cancelled, cooperative
 //! scheduling, no Tokio binding, zio types stay on the host side.
 
-use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
 
@@ -80,7 +79,10 @@ fn yield_lets_other_spawned_fibers_interleave() {
         assert!(text.contains(token), "{text}");
     }
     let pos = |t: &str| text.find(t).expect(t);
-    assert!(pos("a1") < pos("b1") && pos("b1") < pos("a2") && pos("a2") < pos("b2"), "{text}");
+    assert!(
+        pos("a1") < pos("b1") && pos("b1") < pos("a2") && pos("a2") < pos("b2"),
+        "{text}"
+    );
 }
 
 // ── 3. registered vs unregistered ops (domain split intact) ─────────────
@@ -156,7 +158,10 @@ fn cancel_token_flips_is_cancelled_and_stops_the_fiber() {
     );
     // The cancelled token reads true; a fresh token reads false.
     let text = format!("{value:?}");
-    assert!(text.contains("false") && text.to_lowercase().contains("true"), "{text}");
+    assert!(
+        text.contains("false") && text.to_lowercase().contains("true"),
+        "{text}"
+    );
 }
 
 // ── 8. fiber results and errors surface at the scheduler boundary ───────
@@ -196,7 +201,10 @@ fn dynamic_wind_extent_survives_the_park_and_resumes_inside() {
         assert!(text.contains(token), "{text}");
     }
     let pos = |t: &str| text.find(t).expect(t);
-    assert!(pos("enter") < pos("body") && pos("body") < pos("after"), "{text}");
+    assert!(
+        pos("enter") < pos("body") && pos("body") < pos("after"),
+        "{text}"
+    );
 }
 
 // ── 10. T2-S3: the scope tree (ADR-043 decision 8) ──────────────────────
@@ -253,7 +261,10 @@ fn fibre_inside_a_cancelled_scope_is_harvested() {
     );
     assert_text(&value, "enter");
     let text = format!("{value:?}");
-    assert!(!text.contains("never"), "the harvested fiber never resumes: {text}");
+    assert!(
+        !text.contains("never"),
+        "the harvested fiber never resumes: {text}"
+    );
 }
 
 #[test]
@@ -303,7 +314,9 @@ fn handle_does_not_grant_uninjected_capabilities() {
         (Some(error), _) => {
             let text = format!("{error}");
             assert!(
-                text.contains("capability") || text.contains("permission") || text.contains("not granted"),
+                text.contains("capability")
+                    || text.contains("permission")
+                    || text.contains("not granted"),
                 "the IO refusal must survive inside the handler: {text}"
             );
         }

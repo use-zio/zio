@@ -714,9 +714,7 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 .or_else(|| root.get_fn(name))
                 .or_else(|| env.get(name))
                 .or_else(|| root.get(name))
-                .or_else(|| {
-                    crate::special::module_forms::resolve_qualified(engine, name)
-                });
+                .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
             if op == "lookup-callable" {
                 Ok(Value::Vector(Arc::new(vector![
                     Value::Boolean(value.is_some()),
@@ -1699,12 +1697,12 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::UndefinedFunction(_, context)
         | EvalError::FunctionHint(_, context)
         | EvalError::UnhandledEffect(_, context)
-        | EvalError::ParkEffect { span: context, .. }
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)
         | EvalError::Custom(_, context)
         | EvalError::ContinuationTransfer { span: context, .. }
         | EvalError::Paused { span: context, .. } => context,
+        EvalError::ParkEffect(p) => &mut p.span,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }

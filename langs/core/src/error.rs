@@ -139,15 +139,11 @@ pub enum EvalError {
     /// fiber PARKS. Freeze semantics (ADR-032): no cleanups run, extents
     /// survive; the driver resumes the delimited slice with the op's
     /// resolution value. Not an error surface: the scheduler driver
-    /// converts it before any envelope reports it.
-    ParkEffect {
-        slice: Box<crate::vm::engine::Continuation>,
-        op: String,
-        /// The wake deadline for timed ops (sleep); None for yield.
-        deadline: Option<std::time::Instant>,
-        args: Vector<Value>,
-        span: SpanContext,
-    },
+    /// converts it before any envelope reports it. The payload is boxed:
+    /// the park rides the error channel through every
+    /// `Result<_, EvalError>` return in the engine, so the variant must
+    /// not tax them with its size (clippy result_large_err).
+    ParkEffect(Box<ParkedEffect>),
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -266,6 +262,21 @@ pub enum EvalError {
     Custom(String, SpanContext),
 }
 
+/// The payload of [`EvalError::ParkEffect`] (ADR-043 S2), boxed out of
+/// the enum: the park rides the error channel through every
+/// `Result<_, EvalError>` return, and the variant's op/deadline/args
+/// fields would otherwise push the enum past the large-variant
+/// threshold for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedEffect {
+    pub slice: Box<crate::vm::engine::Continuation>,
+    pub op: String,
+    /// The wake deadline for timed ops (sleep); None for yield.
+    pub deadline: Option<std::time::Instant>,
+    pub args: Vector<Value>,
+    pub span: SpanContext,
+}
+
 /// Shared tail of every `EvalError::Display` arm that reports a span:
 /// format `head`, then the span location suffix. Output is byte-identical
 /// to the previous per-arm `write!(f, "…{}", ctx.location())` concatenation
@@ -283,9 +294,7 @@ impl std::fmt::Display for EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(s, ctx) => with_loc(f, format_args!("symbol not found: {s}"), ctx),
-            UndefinedFunction(s, ctx) => {
-                with_loc(f, format_args!("undefined function: {s}"), ctx)
-            }
+            UndefinedFunction(s, ctx) => with_loc(f, format_args!("undefined function: {s}"), ctx),
             FunctionHint(s, ctx) => with_loc(
                 f,
                 format_args!(
@@ -293,12 +302,10 @@ impl std::fmt::Display for EvalError {
                 ),
                 ctx,
             ),
-            UnhandledEffect(op, ctx) => {
-                with_loc(f, format_args!("unhandled effect: {op}"), ctx)
-            }
+            UnhandledEffect(op, ctx) => with_loc(f, format_args!("unhandled effect: {op}"), ctx),
             // Never surfaces: the scheduler driver converts the park
             // before any envelope reports it (ADR-043 S2).
-            ParkEffect { .. } => write!(f, "fiber parked on a scheduler effect"),
+            ParkEffect(..) => write!(f, "fiber parked on a scheduler effect"),
             NotAFunction { value, span: ctx } => {
                 with_loc(f, format_args!("not a function: {value}"), ctx)
             }
@@ -620,13 +627,13 @@ impl EvalError {
         deadline: Option<std::time::Instant>,
         args: Vector<Value>,
     ) -> Self {
-        EvalError::ParkEffect {
+        EvalError::ParkEffect(Box::new(ParkedEffect {
             slice: Box::new(slice),
             op,
             deadline,
             args,
             span: SpanContext::DUMMY,
-        }
+        }))
     }
 
     /// Internal control transfer for a host pause (WP-06 slice 3).
@@ -656,11 +663,11 @@ impl EvalError {
             | UndefinedFunction(_, c)
             | FunctionHint(_, c)
             | UnhandledEffect(_, c)
-            | ParkEffect { span: c, .. }
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
             | Custom(_, c) => c,
+            ParkEffect(p) => &p.span,
             NotAFunction { span, .. }
             | WrongArgCount { span, .. }
             | WrongArgCountMin { span, .. }
@@ -710,7 +717,7 @@ impl EvalError {
             Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
             Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
             Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
-            Self::ParkEffect { span: _, .. } => {
+            Self::ParkEffect(_) => {
                 // A park crosses no user-visible span boundary; the driver
                 // rebuilds the fiber from the snapshot. Keep the frozen
                 // shape verbatim.
@@ -811,10 +818,10 @@ impl EvalError {
             | Self::UndefinedFunction(_, context)
             | Self::FunctionHint(_, context)
             | Self::UnhandledEffect(_, context)
-            | Self::ParkEffect { span: context, .. }
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,
+            Self::ParkEffect(p) => &p.span,
             Self::NotAFunction { span, .. }
             | Self::WrongArgCount { span, .. }
             | Self::WrongArgCountMin { span, .. }

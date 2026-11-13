@@ -362,7 +362,10 @@ fn update_applies_f_at_a_key_and_refuses_missing_keys() {
         ("(= (update {:a 1} :a #'inc) {:a 2})", "true"),
         ("(= (update {:a 1} :a #'+ 10) {:a 11})", "true"),
         // f receives extra arguments after the current value.
-        ("(= (update {:a [1]} :a #'vector-conj 2) {:a [1 2]})", "true"),
+        (
+            "(= (update {:a [1]} :a #'vector-conj 2) {:a [1 2]})",
+            "true",
+        ),
     ]);
     // Missing key: the `get` missing-key precedent, a typed refusal —
     // not a nil handed to f (ADR-035's difference from Clojure).

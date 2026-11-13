@@ -128,7 +128,12 @@ type Pairs = Vec<(String, Sexp)>;
 
 /// Expand one destructuring `pattern` bound to the value of `temp`.
 /// Emits flat sequential (name, init) pairs into `pairs`.
-fn destructure(pattern: &Sexp, temp: &str, pairs: &mut Pairs, temps: &mut Temps) -> Result<(), EvalError> {
+fn destructure(
+    pattern: &Sexp,
+    temp: &str,
+    pairs: &mut Pairs,
+    temps: &mut Temps,
+) -> Result<(), EvalError> {
     match pattern {
         Sexp::Symbol(s, _) => {
             pairs.push((s.clone(), sym(temp)));
@@ -145,7 +150,12 @@ fn destructure(pattern: &Sexp, temp: &str, pairs: &mut Pairs, temps: &mut Temps)
 
 /// Bind `pattern` to `init` (an already-built form). Nested patterns get
 /// their own temp bound to `init` first.
-fn bind_element(pattern: &Sexp, init: Sexp, pairs: &mut Pairs, temps: &mut Temps) -> Result<(), EvalError> {
+fn bind_element(
+    pattern: &Sexp,
+    init: Sexp,
+    pairs: &mut Pairs,
+    temps: &mut Temps,
+) -> Result<(), EvalError> {
     match pattern {
         Sexp::Symbol(s, _) => {
             pairs.push((s.clone(), init));
@@ -557,78 +567,6 @@ pub fn expand_let_form(binding_sexp: &Sexp, body: &[Sexp]) -> Result<Sexp, EvalE
     Ok(list(let_form))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::builtins;
-    use crate::context::EvalContext;
-    use crate::eval;
-    use crate::testing::{test_read_tokens, test_tokenize};
-
-    fn make_ctx() -> EvalContext {
-        let env = Gc::new(Env::new(None));
-        builtins::setup_env(&env);
-        EvalContext::new(env)
-    }
-
-    fn parse(s: &str) -> Sexp {
-        let tokens = test_tokenize(s);
-        let mut tokens = tokens.into_iter().peekable();
-        let (sexp, _) = test_read_tokens(&mut tokens).unwrap();
-        sexp
-    }
-
-    fn run(src: &str) -> Result<Value, EvalError> {
-        let ctx = make_ctx();
-        let forms = crate::reader::reader::read_program_with_source(src, crate::span::SourceId(0))
-            .map_err(|e| EvalError::custom(format!("{e}")))?;
-        let mut last = Value::Nil;
-        for form in &forms {
-            last = eval::eval(form, &ctx)?;
-        }
-        Ok(last)
-    }
-
-    #[test]
-    fn test_let_vector_destructure() {
-        assert_eq!(
-            run("(let [[a b] [1 2]] (+ a b))").unwrap(),
-            Value::Integer(3)
-        );
-    }
-
-    #[test]
-    fn test_let_rest_and_as() {
-        assert_eq!(
-            run("(let [[a & c :as all] [1 2 3 4]] (get c 0))").unwrap(),
-            Value::Integer(2)
-        );
-    }
-
-    #[test]
-    fn test_let_map_keys() {
-        assert_eq!(
-            run("(let [{:keys [x]} {:x 1}] x)").unwrap(),
-            Value::Integer(1)
-        );
-    }
-
-    #[test]
-    fn test_recur_shape_replica() {
-        // The exact loop/recur shape of compiler.zio's zc-map-destructure
-        // (a defn whose loop recur carries an inner loop as an argument,
-        // reached through let/cond chains). This runs on the same face the
-        // bootstrap compiler executes on.
-        let src = r#"(do (defn bind2 [pairs target init] (vector-conj (vector-conj pairs target) init)) (defn require2 [ok msg] (if ok true (error! (quote probe) msg))) (defn md [x temp pairs] (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let [k (get ks i)] (cond ((= k :keys) (let [names (get x k)] (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let [nm (get names j)] (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
-        let value = run(src).unwrap();
-        let pairs = match value {
-            Value::Vector(items) => items,
-            other => panic!("expected vector, got {other}"),
-        };
-        assert_eq!(pairs.len(), 4);
-    }
-}
-
 // ── CL lambda-list (defun paren form, ADR-044 B3) ──────────────────
 
 /// Parse a CL lambda-list — `(a b &optional (z 1) &rest r &key (k 42))` —
@@ -768,9 +706,12 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
         ));
     }
     if !keys.is_empty() {
-                pairs.push((
+        pairs.push((
             "%keys".into(),
-            Sexp::List(Vector::from(vec![sym("apply"), sym("hash-map"), sym("%tail")]), None),
+            Sexp::List(
+                Vector::from(vec![sym("apply"), sym("hash-map"), sym("%tail")]),
+                None,
+            ),
         ));
     }
     if let Some(r) = &rest_param {
@@ -832,4 +773,76 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
         rest_param: Some("%args".into()),
         wrap,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtins;
+    use crate::context::EvalContext;
+    use crate::eval;
+    use crate::testing::{test_read_tokens, test_tokenize};
+
+    fn make_ctx() -> EvalContext {
+        let env = Gc::new(Env::new(None));
+        builtins::setup_env(&env);
+        EvalContext::new(env)
+    }
+
+    fn parse(s: &str) -> Sexp {
+        let tokens = test_tokenize(s);
+        let mut tokens = tokens.into_iter().peekable();
+        let (sexp, _) = test_read_tokens(&mut tokens).unwrap();
+        sexp
+    }
+
+    fn run(src: &str) -> Result<Value, EvalError> {
+        let ctx = make_ctx();
+        let forms = crate::reader::reader::read_program_with_source(src, crate::span::SourceId(0))
+            .map_err(|e| EvalError::custom(format!("{e}")))?;
+        let mut last = Value::Nil;
+        for form in &forms {
+            last = eval::eval(form, &ctx)?;
+        }
+        Ok(last)
+    }
+
+    #[test]
+    fn test_let_vector_destructure() {
+        assert_eq!(
+            run("(let [[a b] [1 2]] (+ a b))").unwrap(),
+            Value::Integer(3)
+        );
+    }
+
+    #[test]
+    fn test_let_rest_and_as() {
+        assert_eq!(
+            run("(let [[a & c :as all] [1 2 3 4]] (get c 0))").unwrap(),
+            Value::Integer(2)
+        );
+    }
+
+    #[test]
+    fn test_let_map_keys() {
+        assert_eq!(
+            run("(let [{:keys [x]} {:x 1}] x)").unwrap(),
+            Value::Integer(1)
+        );
+    }
+
+    #[test]
+    fn test_recur_shape_replica() {
+        // The exact loop/recur shape of compiler.zio's zc-map-destructure
+        // (a defn whose loop recur carries an inner loop as an argument,
+        // reached through let/cond chains). This runs on the same face the
+        // bootstrap compiler executes on.
+        let src = r#"(do (defn bind2 [pairs target init] (vector-conj (vector-conj pairs target) init)) (defn require2 [ok msg] (if ok true (error! (quote probe) msg))) (defn md [x temp pairs] (loop [ks (keys x) i 0 p pairs] (if (= i (count ks)) p (let [k (get ks i)] (cond ((= k :keys) (let [names (get x k)] (require2 (vector? names) "keys must be a vector") (recur ks (+ i 1) (loop [j 0 pp p] (if (= j (count names)) pp (let [nm (get names j)] (require2 (symbol? nm) "keys entries must be symbols") (recur (+ j 1) (bind2 pp nm (list (symbol "get") temp (keyword (str nm)) nil))))))))) (else p)))))) (md (quote {:keys [a b]}) "%t0" []))"#;
+        let value = run(src).unwrap();
+        let pairs = match value {
+            Value::Vector(items) => items,
+            other => panic!("expected vector, got {other}"),
+        };
+        assert_eq!(pairs.len(), 4);
+    }
 }

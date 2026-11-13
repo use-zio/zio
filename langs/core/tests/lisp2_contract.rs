@@ -24,7 +24,6 @@
 //! 9. Cross-form defun: a later top-level form calls an earlier defun
 //!    through the VM's global slot path.
 
-use std::sync::Arc;
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
@@ -92,13 +91,19 @@ fn defun_value_position_is_a_typed_rejection_with_hint() {
     )
     .unwrap_or_else(|e| panic!("bootstrap: {e}"));
     let bootstrap_text = format!("{bootstrap_value}");
-    assert!(bootstrap_text.contains("#'g"), "hint missing: {bootstrap_text}");
+    assert!(
+        bootstrap_text.contains("#'g"),
+        "hint missing: {bootstrap_text}"
+    );
     let vm_value = vm_eval(
         "l2-hint",
         "(defun g [x] x)\n(try (map g [1 2 3]) (catch any \"hint-marker\"))",
     )
     .unwrap_or_else(|e| panic!("vm: {e}"));
-    assert!(format!("{vm_value:?}").contains("hint-marker"), "{vm_value:?}");
+    assert!(
+        format!("{vm_value:?}").contains("hint-marker"),
+        "{vm_value:?}"
+    );
 }
 
 // ── 2. defn: the Lisp-1 alias face is preserved ─────────────────────────
@@ -215,7 +220,10 @@ fn function_predicate_discriminates() {
     ] {
         let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
         let text = format!("{value:?}");
-        assert!(text.contains("true") && text.to_lowercase().contains("false"), "{face}: {text}");
+        assert!(
+            text.contains("true") && text.to_lowercase().contains("false"),
+            "{face}: {text}"
+        );
     }
 }
 

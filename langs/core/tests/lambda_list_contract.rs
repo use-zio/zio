@@ -6,7 +6,6 @@
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::interpreter;
 use zio_core::value::Value;
-use zio_core::{CapabilitySet, Session, SessionDefaults};
 
 /// B3.4 known divergence (ledger): the Session::eval whole-unit compile
 /// flow diverges from the per-form CLI compile on paren lambda-lists
@@ -18,13 +17,11 @@ fn faces(probe: &str) -> Vec<(&'static str, Result<Value, String>)> {
     vec![
         (
             "ast",
-            bootstrap::eval_source(&ctx, "ll-ast", probe)
-                .map_err(|e| format!("{e}")),
+            bootstrap::eval_source(&ctx, "ll-ast", probe).map_err(|e| format!("{e}")),
         ),
         (
             "meta",
-            interpreter::eval_source(&ctx, "ll-meta", probe)
-                .map_err(|e| format!("{e}")),
+            interpreter::eval_source(&ctx, "ll-meta", probe).map_err(|e| format!("{e}")),
         ),
         // ("vm", …) — B3.4: the Session::eval flow divergence, see the
         // ledger note; the CLI production path is covered by the corpus
@@ -36,7 +33,10 @@ fn faces_value(probe: &str, needle: &str) {
     for (face, result) in faces(probe) {
         let value = result.unwrap_or_else(|e| panic!("{face}: {probe} failed: {e}"));
         let text = format!("{value}");
-        assert!(text.contains(needle), "{face}: {probe} -> {text} (missing {needle:?})");
+        assert!(
+            text.contains(needle),
+            "{face}: {probe} -> {text} (missing {needle:?})"
+        );
     }
 }
 
@@ -67,10 +67,7 @@ fn optional_binds_initform_only_when_missing() {
 
 #[test]
 fn optional_without_initform_binds_nil() {
-    faces_value(
-        "(do (defun f (a &optional b) (list a b)) (f 1))",
-        "(1 nil)",
-    );
+    faces_value("(do (defun f (a &optional b) (list a b)) (f 1))", "(1 nil)");
 }
 
 // ── &rest ───────────────────────────────────────────────────────────
@@ -92,10 +89,7 @@ fn key_reads_keyword_pairs_with_defaults() {
         "(do (defun k (a &key (b 5)) (list a b)) (k 1 :b 9))",
         "(1 9)",
     );
-    faces_value(
-        "(do (defun k (a &key (b 5)) (list a b)) (k 1))",
-        "(1 5)",
-    );
+    faces_value("(do (defun k (a &key (b 5)) (list a b)) (k 1))", "(1 5)");
 }
 
 // ── combinations ────────────────────────────────────────────────────

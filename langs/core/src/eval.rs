@@ -347,7 +347,8 @@ fn eval_inner_observed(
             // ADR-044: a value read of a name that only exists in the
             // function slot keeps the `symbol-not-found` catch category but
             // says what Lisp-2 knows — use #'name.
-            let hinted = !s.contains('/') && (env.get_fn(s).is_some() || engine.env().get_fn(s).is_some());
+            let hinted =
+                !s.contains('/') && (env.get_fn(s).is_some() || engine.env().get_fn(s).is_some());
             Err(if hinted {
                 EvalError::function_hint(s.clone()).with_opt_span(*span)
             } else {
@@ -375,11 +376,7 @@ fn eval_inner_observed(
 /// value fallback (defn names keep working) → engine root values →
 /// qualified modules → wasm symbols → `undefined function`. Legacy
 /// value-slot macros expand through the fallback like always.
-fn eval_head(
-    first: &Sexp,
-    env: &Gc<Env>,
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if let Sexp::Symbol(name, span) = first {
         if let Some(v) = env.get_fn(name) {
             return Ok(v);

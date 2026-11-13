@@ -652,7 +652,9 @@ fn error_object(e: &EvalError) -> Value {
 /// Extract a simplified error type name from an EvalError.
 pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
     match e {
-        EvalError::SymbolNotFound(..) | EvalError::UndefinedFunction(..) | EvalError::FunctionHint(..) => "symbol-not-found",
+        EvalError::SymbolNotFound(..)
+        | EvalError::UndefinedFunction(..)
+        | EvalError::FunctionHint(..) => "symbol-not-found",
         EvalError::TypeError { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }

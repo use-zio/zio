@@ -404,7 +404,9 @@ unsafe impl crate::gc::Trace for DynFrame {
                 before.trace(visit);
                 after.trace(visit);
             }
-            DynFrame::EffectHandler { clauses, env, exit, .. } => {
+            DynFrame::EffectHandler {
+                clauses, env, exit, ..
+            } => {
                 for (_, clause) in clauses {
                     clause.trace(visit);
                 }
@@ -909,10 +911,7 @@ fn exec_stack_ops<'a>(
         }
         Instruction::DefineIfUnbound(name) => {
             let value = pop_stack(&mut state.stack)?;
-            let current = state
-                .env
-                .get(&name)
-                .or_else(|| engine.env().get(&name));
+            let current = state.env.get(&name).or_else(|| engine.env().get(&name));
             match current {
                 Some(existing) => state.stack.push(existing),
                 None => {
@@ -1561,7 +1560,9 @@ fn exec_dynamic<'a>(
                 let frames = state.dyn_frames.frames.borrow();
                 for (i, frame) in frames.iter().enumerate().rev() {
                     if let DynFrame::EffectHandler {
-                        clauses, body_depth, ..
+                        clauses,
+                        body_depth,
+                        ..
                     } = frame
                     {
                         if let Some((_, clause)) =
@@ -1591,8 +1592,9 @@ fn exec_dynamic<'a>(
                                 Value::Integer(n) if *n >= 0 => Some(*n as u64),
                                 _ => None,
                             });
-                            ms.map(|ms| std::time::Instant::now()
-                                + std::time::Duration::from_millis(ms))
+                            ms.map(|ms| {
+                                std::time::Instant::now() + std::time::Duration::from_millis(ms)
+                            })
                         }
                         _ => None,
                     };
@@ -1634,19 +1636,18 @@ fn exec_dynamic<'a>(
             // exit never changes for the body extent.
             let stored_exit: Option<Continuation> = {
                 let frames = state.dyn_frames.frames.borrow();
-                frames
-                    .get(handler_idx)
-                    .and_then(|f| match f {
-                        DynFrame::EffectHandler { exit, .. } => exit.as_ref().map(|e| (**e).clone()),
-                        _ => None,
-                    })
+                frames.get(handler_idx).and_then(|f| match f {
+                    DynFrame::EffectHandler { exit, .. } => exit.as_ref().map(|e| (**e).clone()),
+                    _ => None,
+                })
             };
             let pending_exit = match stored_exit {
                 Some(exit) => exit,
                 None => {
                     let holder = body_depth - 1;
                     let dyn_chain = state.dyn_frames.frames.borrow();
-                    let exit_dyn: Vec<DynFrame> = dyn_chain.iter().take(handler_idx + 1).cloned().collect();
+                    let exit_dyn: Vec<DynFrame> =
+                        dyn_chain.iter().take(handler_idx + 1).cloned().collect();
                     drop(dyn_chain);
                     let exit_current = {
                         // S1 boundary (WP-06 nested-loop capture): a perform
@@ -1747,10 +1748,7 @@ fn exec_dynamic<'a>(
             call_args.push(resume);
             let arg_count = call_args.len();
             let compiled = match &clause_fn {
-                Value::Function(f) => f
-                    .compiled
-                    .as_ref()
-                    .map(|c| (Arc::clone(c), f.env.clone())),
+                Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
                 _ => None,
             };
             if let Some((closure, callee_env)) = compiled {
@@ -1795,7 +1793,7 @@ fn exec_dynamic<'a>(
             // dispatch cannot build — a typed rejection, not a fallback.
             return Err(EvalError::invalid_form(
                 "handle clause must be a compiled function",
-            ))
+            ));
         }
         Instruction::DeliverPending => {
             // ADR-043 S1: a delivery site. With a parked target (LIFO):
@@ -2517,7 +2515,7 @@ pub(crate) fn run_loop<'a>(
                     // anything. The scheduler driver reinstalls the slice
                     // on wake.
                     if let Err(error) = match &error {
-                        EvalError::ParkEffect { .. } => Err(std::mem::replace(
+                        EvalError::ParkEffect(..) => Err(std::mem::replace(
                             &mut error,
                             EvalError::custom("park placeholder"),
                         )),
@@ -2785,9 +2783,7 @@ pub(crate) fn run_loop<'a>(
                                         caught = true;
                                         break;
                                     }
-                                    return Err(EvalError::custom(
-                                        "continuation escaped its run",
-                                    ));
+                                    return Err(EvalError::custom("continuation escaped its run"));
                                 }
                                 return Err(error);
                             };
@@ -3338,13 +3334,13 @@ pub(crate) fn attach_instruction_span(
 ) -> EvalError {
     let context = match &error {
         EvalError::SymbolNotFound(_, span)
-        | EvalError::ParkEffect { span, .. }
         | EvalError::UndefinedFunction(_, span)
         | EvalError::FunctionHint(_, span)
         | EvalError::UnhandledEffect(_, span)
         | EvalError::InvalidForm(_, span)
         | EvalError::MacroError(_, span)
         | EvalError::Custom(_, span) => span,
+        EvalError::ParkEffect(p) => &p.span,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }

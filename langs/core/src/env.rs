@@ -56,7 +56,10 @@ pub struct Env {
     /// function). Same Gc-traced value storage as `data`. Boxed and
     /// lazily allocated: frame envs allocate thousands of times per run
     /// and almost none of them ever binds a function — the field costs
-    /// one pointer until the first `set_fn`.
+    /// one pointer until the first `set_fn` (a plain `Option<HashMap>`
+    /// would tax every frame env with the map's size; B2 measured the
+    /// effect on the anchor chain, ADR-044).
+    #[allow(clippy::box_collection)]
     fns: RefCell<Option<Box<HashMap<String, Value>>>>,
     /// Import ledger (WP-07 slice 1, ADR-024 细则): binding name → source
     /// module display name for bindings installed by `require`. Plain data,

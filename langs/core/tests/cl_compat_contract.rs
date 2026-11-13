@@ -31,8 +31,8 @@ use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::io::BufferIoHost;
 use zio_core::interpreter;
+use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
 
 const CL_MODULE_SOURCE: &str = include_str!("../../../libs/std/cl.zio");
@@ -127,7 +127,10 @@ fn defun_defines_a_function() {
 
 #[test]
 fn defun_takes_a_rest_parameter_like_defn() {
-    assert_faces_value("(defun join [sep & xs] (apply str (interpose sep xs))) (join \"-\" 1 2 3)", "\"1-2-3\"");
+    assert_faces_value(
+        "(defun join [sep & xs] (apply str (interpose sep xs))) (join \"-\" 1 2 3)",
+        "\"1-2-3\"",
+    );
 }
 
 #[test]
@@ -162,10 +165,12 @@ fn defconstant_rejects_a_different_redefinition() {
     // meta faces. The compiled face installs without the check (B4.1
     // ledger item: the stack-order rework for the runtime compare).
     let ctx_cl = |probe: &str| format!("(require :std.cl)\n{probe}");
-    for (face, result) in eval_cl_faces(&ctx_cl("(defconstant limit 100) (defconstant limit 100) limit"))
-        .into_iter()
-        .enumerate()
-        .filter(|(face, _)| *face != 2)
+    for (face, result) in eval_cl_faces(&ctx_cl(
+        "(defconstant limit 100) (defconstant limit 100) limit",
+    ))
+    .into_iter()
+    .enumerate()
+    .filter(|(face, _)| *face != 2)
     {
         let value = result.unwrap_or_else(|e| panic!("face {face}: {e}"));
         assert_eq!(value.to_string(), "100", "face {face}");
@@ -175,7 +180,10 @@ fn defconstant_rejects_a_different_redefinition() {
         .enumerate()
         .filter(|(face, _)| *face != 2)
     {
-        let error = format!("{}", result.expect_err(&format!("face {face}: must reject")));
+        let error = format!(
+            "{}",
+            result.expect_err(&format!("face {face}: must reject"))
+        );
         assert!(
             error.contains("already bound to a different value"),
             "face {face}: {error}"
@@ -192,7 +200,10 @@ fn labels_binds_local_functions() {
 
 #[test]
 fn flet_binds_local_functions() {
-    assert_faces_value("(flet ((shout [s] (str s \"!\"))) (shout \"hey\"))", "\"hey!\"");
+    assert_faces_value(
+        "(flet ((shout [s] (str s \"!\"))) (shout \"hey\"))",
+        "\"hey!\"",
+    );
 }
 
 #[test]

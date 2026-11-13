@@ -745,8 +745,10 @@ mod tests {
             constants: Box::new([Constant::Integer(42)]),
             entry_name: Some("all-ops".into()),
             source: None,
-            slots: vec![GlobalSlot::new("probe-global".into(), SlotNs::Value),
-                        GlobalSlot::new("probe-global-fn".into(), SlotNs::Fn)],
+            slots: vec![
+                GlobalSlot::new("probe-global".into(), SlotNs::Value),
+                GlobalSlot::new("probe-global-fn".into(), SlotNs::Fn),
+            ],
         };
 
         let wire = artifact.to_wire().unwrap();

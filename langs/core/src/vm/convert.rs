@@ -607,7 +607,7 @@ pub(crate) fn value_to_instruction(
             _ => {
                 return Err(EvalError::invalid_form(
                     "effect-handler requires one non-negative clause count",
-                ))
+                ));
             }
         },
         "perform" => match (items.len(), arg(1)?) {
@@ -615,7 +615,7 @@ pub(crate) fn value_to_instruction(
             _ => {
                 return Err(EvalError::invalid_form(
                     "perform requires one non-negative arg count",
-                ))
+                ));
             }
         },
         "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
@@ -1109,8 +1109,13 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::String(s.clone()),
         ),
         Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
-        Instruction::DefineFn(s) => vv(Value::Keyword("define-fn".into()), Value::String(s.clone())),
-        Instruction::DefineIfUnbound(s) => vv(Value::Keyword("define-if-unbound".into()), Value::String(s.clone())),
+        Instruction::DefineFn(s) => {
+            vv(Value::Keyword("define-fn".into()), Value::String(s.clone()))
+        }
+        Instruction::DefineIfUnbound(s) => vv(
+            Value::Keyword("define-if-unbound".into()),
+            Value::String(s.clone()),
+        ),
         Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
         Instruction::JumpFalse(n) => vv(
             Value::Keyword("jump-false".into()),
@@ -1187,10 +1192,7 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("effect-handler".into()),
             Value::Integer(*n as i64),
         ),
-        Instruction::Perform(n) => vv(
-            Value::Keyword("perform".into()),
-            Value::Integer(*n as i64),
-        ),
+        Instruction::Perform(n) => vv(Value::Keyword("perform".into()), Value::Integer(*n as i64)),
         Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
         Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
         Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),

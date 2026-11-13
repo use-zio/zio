@@ -20,8 +20,8 @@ use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::io::BufferIoHost;
 use zio_core::interpreter;
+use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
 
 fn context() -> (EvalContext, Arc<BufferIoHost>) {
@@ -98,20 +98,14 @@ fn rest_clause_collects_the_tail_as_a_list() {
         "[(1 (2 3)) (1 ())]",
     );
     // A rest clause with no fixed parameters accepts any count.
-    assert_faces_value(
-        "(do (defn h [& more] (count more)) [(h) (h 1 2)])",
-        "[0 2]",
-    );
+    assert_faces_value("(do (defn h [& more] (count more)) [(h) (h 1 2)])", "[0 2]");
 }
 
 #[test]
 fn clauses_are_tried_in_source_order() {
     // An earlier rest clause shadows a later exact clause at the same
     // call: first match in source order wins, like cond.
-    assert_faces_value(
-        "(do (defn dup ([x] :one) ([x] :two)) (dup 9))",
-        ":one",
-    );
+    assert_faces_value("(do (defn dup ([x] :one) ([x] :two)) (dup 9))", ":one");
     assert_faces_value(
         "(do (defn g ([a & more] :variadic) ([a b c] :three)) (g 1 2 3))",
         ":variadic",
@@ -161,10 +155,7 @@ fn tail_calls_through_the_dispatcher_do_not_grow_the_stack() {
 #[test]
 fn dispatcher_clauses_capture_the_definition_scope() {
     // The clause functions close over the fn's captured environment.
-    assert_faces_value(
-        "(((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3)",
-        "8",
-    );
+    assert_faces_value("(((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3)", "8");
     assert_faces_value(
         "(((fn [k] (fn ([x] (+ x k)) ([x y] (+ x y k)))) 5) 3 4)",
         "12",

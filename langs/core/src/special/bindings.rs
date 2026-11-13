@@ -3,7 +3,9 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
-use crate::special::patterns::{compose_body, dispatcher_function, expand_fn_params, is_clause_list};
+use crate::special::patterns::{
+    compose_body, dispatcher_function, expand_fn_params, is_clause_list,
+};
 use crate::special::{TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
 
@@ -238,9 +240,7 @@ pub fn do_function(
             if let Some(value) = env.get(s) {
                 return Ok(TailResult::Value(value));
             }
-            if let Some(value) =
-                crate::special::module_forms::resolve_qualified(engine, s)
-            {
+            if let Some(value) = crate::special::module_forms::resolve_qualified(engine, s) {
                 return Ok(TailResult::Value(value));
             }
             let root = engine.env();

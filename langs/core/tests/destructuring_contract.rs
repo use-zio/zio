@@ -28,8 +28,8 @@ use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::io::BufferIoHost;
 use zio_core::interpreter;
+use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
 
 fn context() -> (EvalContext, Arc<BufferIoHost>) {
@@ -98,7 +98,10 @@ fn rest_collects_a_list_even_from_a_vector() {
 
 #[test]
 fn short_collections_are_refused_with_the_typed_index_error() {
-    assert_faces_error("(let [[a b] [1]] a)", "index out of bounds: index 1 but length is 1");
+    assert_faces_error(
+        "(let [[a b] [1]] a)",
+        "index out of bounds: index 1 but length is 1",
+    );
     assert_faces_error(
         "((fn [[a b]] a) [1])",
         "index out of bounds: index 1 but length is 1",

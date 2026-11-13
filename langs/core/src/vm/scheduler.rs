@@ -96,16 +96,9 @@ impl SchedulerState {
         for scope in &subtree {
             self.cancelled_scopes.insert(*scope);
         }
-        self.fibers.retain(|_, fiber| {
-            fiber
-                .scope
-                .map(|s| !subtree.contains(&s))
-                .unwrap_or(true)
-        });
-        self.ready.retain(|fid| {
-            self.fibers
-                .contains_key(fid)
-        });
+        self.fibers
+            .retain(|_, fiber| fiber.scope.map(|s| !subtree.contains(&s)).unwrap_or(true));
+        self.ready.retain(|fid| self.fibers.contains_key(fid));
         self.timers.retain(|(_, fid)| self.fibers.contains_key(fid));
     }
 
@@ -194,15 +187,14 @@ pub(crate) fn scope_exit_current() {
 /// Whether the current fiber's scheduler resolves `op`. The Perform arm's
 /// no-handler path consults this before raising UnhandledEffect.
 pub(crate) fn resolves_current(op: &str) -> bool {
-    with_current(|sched| {
-        sched
-            .map(|s| s.borrow().is_registered(op))
-            .unwrap_or(false)
-    })
+    with_current(|sched| sched.map(|s| s.borrow().is_registered(op)).unwrap_or(false))
 }
 
-/// The outcome of one fiber activation step.
-enum Step {
+/// The outcome of one fiber activation step. Internal to the driver:
+/// consumed immediately by `run_quiescent`, so the size skew between
+/// the two variants costs nothing (no long-lived collection of Steps).
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Step {
     /// The fiber ran to completion.
     Completed,
     /// The fiber parked: resume it later via `snapshot` (the delivered
@@ -231,14 +223,20 @@ pub(crate) fn run_fiber(
         let snapshot = engine::resume_snapshot_with(snapshot, Value::Nil);
         engine::run_loop_resumed(engine, &snapshot).map(|_| ())
     } else {
-        Err(EvalError::custom("scheduler fiber has neither entry nor snapshot"))
+        Err(EvalError::custom(
+            "scheduler fiber has neither entry nor snapshot",
+        ))
     };
     CURRENT.with(|slot| *slot.borrow_mut() = previous);
     match result {
         Ok(()) => Ok(Step::Completed),
-        Err(EvalError::ParkEffect {
-            slice, op, deadline, ..
-        }) => {
+        Err(EvalError::ParkEffect(parked)) => {
+            let crate::error::ParkedEffect {
+                slice,
+                op,
+                deadline,
+                ..
+            } = *parked;
             // T2-S3: stamp the parked fiber with the scope it entered, so
             // a scope cancellation can harvest it before its wake.
             let scope = CURRENT_SCOPE.with(|slot| *slot.borrow_mut());

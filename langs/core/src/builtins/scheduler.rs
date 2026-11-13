@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::error::EvalError;
 use crate::value::Value;
-use crate::vm::scheduler::{run_quiescent, Fiber, SchedulerState};
+use crate::vm::scheduler::{Fiber, SchedulerState, run_quiescent};
 
 thread_local! {
     static REGISTRY: RefCell<HashMap<u64, Rc<RefCell<SchedulerState>>>> =
@@ -24,7 +24,12 @@ thread_local! {
 fn scheduler_handle(value: &Value) -> Result<Rc<RefCell<SchedulerState>>, EvalError> {
     let id = match value {
         Value::Integer(n) if *n > 0 => *n as u64,
-        other => return Err(EvalError::type_error("scheduler handle", other.value_type())),
+        other => {
+            return Err(EvalError::type_error(
+                "scheduler handle",
+                other.value_type(),
+            ));
+        }
     };
     REGISTRY.with(|reg| {
         reg.borrow()
@@ -34,7 +39,10 @@ fn scheduler_handle(value: &Value) -> Result<Rc<RefCell<SchedulerState>>, EvalEr
     })
 }
 
-fn scheduler_new(_args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scheduler_new(
+    _args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     let id = NEXT_ID.with(|n| {
         let mut next = n.borrow_mut();
         let id = *next;
@@ -48,7 +56,10 @@ fn scheduler_new(_args: &[Value], _engine: &dyn crate::context::EvalEngine) -> R
     Ok(Value::Integer(id as i64))
 }
 
-fn scheduler_spawn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scheduler_spawn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -74,7 +85,10 @@ fn scheduler_spawn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> 
     Ok(Value::Integer(id as i64))
 }
 
-fn scheduler_run(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scheduler_run(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -83,7 +97,10 @@ fn scheduler_run(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Res
     Ok(Value::Integer(completed as i64))
 }
 
-fn scheduler_token(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scheduler_token(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -92,7 +109,10 @@ fn scheduler_token(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> 
     Ok(Value::Integer(token as i64))
 }
 
-fn scheduler_cancel(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scheduler_cancel(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -105,7 +125,10 @@ fn scheduler_cancel(args: &[Value], _engine: &dyn crate::context::EvalEngine) ->
     Ok(Value::Nil)
 }
 
-fn scheduler_cancelled(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scheduler_cancelled(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -129,7 +152,10 @@ fn scope_new(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result
     Ok(Value::Integer(sched.borrow_mut().scope_new(parent) as i64))
 }
 
-fn scope_cancel(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scope_cancel(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -142,7 +168,10 @@ fn scope_cancel(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Res
     Ok(Value::Nil)
 }
 
-fn scope_cancelled(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scope_cancelled(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -154,7 +183,10 @@ fn scope_cancelled(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> 
     Ok(Value::Boolean(sched.borrow().scope_cancelled(id)))
 }
 
-fn scope_enter(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scope_enter(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -167,7 +199,10 @@ fn scope_enter(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Resu
     Ok(Value::Nil)
 }
 
-fn scope_exit(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn scope_exit(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
