@@ -27,6 +27,9 @@ use crate::vm::engine::{self, Continuation};
 
 /// One parked or queued fiber activation.
 pub(crate) struct Fiber {
+    /// T2-S3: the scope this fiber entered (0 = none). Recorded at park
+    /// time from the CURRENT_SCOPE publication; harvested with its scope.
+    pub(crate) scope: Option<u64>,
     /// The delimited continuation captured at the perform point (parked
     /// fibers), or `None` for a not-yet-started spawned fiber whose entry
     /// function sits in `entry`.
@@ -47,11 +50,78 @@ pub struct SchedulerState {
     pub(crate) timers: Vec<(Instant, u64)>,
     /// Ops the scheduler resolves when no zio handle matches.
     pub(crate) registered: HashSet<String>,
-    /// Cancelled tokens (S2 minimal; S3 grows these into a Scope tree).
+    /// Cancelled tokens (S2 minimal; S3's scopes grow on top).
     pub(crate) cancelled: HashSet<u64>,
+    /// T2-S3: the scope tree — scope id → parent id (0 = the root).
+    pub(crate) scopes: HashMap<u64, u64>,
+    /// Cancelled scopes: every scope in a cancelled subtree.
+    pub(crate) cancelled_scopes: HashSet<u64>,
+    pub(crate) next_scope: u64,
     pub(crate) next_token: u64,
     /// Fibers that reached completion during the last `run!`.
     pub(crate) completed_last_run: usize,
+}
+
+impl SchedulerState {
+    /// T2-S3: open a scope under `parent` (0 = the root).
+    pub(crate) fn scope_new(&mut self, parent: u64) -> u64 {
+        self.next_scope += 1;
+        let id = self.next_scope;
+        self.scopes.insert(id, parent);
+        id
+    }
+
+    /// T2-S3: the subtree rooted at `id` (inclusive).
+    fn subtree(&self, id: u64) -> Vec<u64> {
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() {
+            let current = out[i];
+            i += 1;
+            for (child, parent) in self.scopes.iter() {
+                if *parent == current && !out.contains(child) {
+                    out.push(*child);
+                }
+            }
+        }
+        out
+    }
+
+    /// T2-S3: cancel a scope — mark the subtree and harvest every fiber
+    /// parked or queued inside it (their resume never happens; the
+    /// cancellation unwind runs through the fiber's winds on the NEXT
+    /// activation the scope governs, and parked snapshots are dropped).
+    pub(crate) fn scope_cancel(&mut self, id: u64) {
+        let subtree = self.subtree(id);
+        for scope in &subtree {
+            self.cancelled_scopes.insert(*scope);
+        }
+        self.fibers.retain(|_, fiber| {
+            fiber
+                .scope
+                .map(|s| !subtree.contains(&s))
+                .unwrap_or(true)
+        });
+        self.ready.retain(|fid| {
+            self.fibers
+                .contains_key(fid)
+        });
+        self.timers.retain(|(_, fid)| self.fibers.contains_key(fid));
+    }
+
+    /// T2-S3: exit a scope — detach its subtree from the tree. The
+    /// detached scopes read as fresh units afterwards.
+    pub(crate) fn scope_exit(&mut self, id: u64) {
+        let subtree = self.subtree(id);
+        for scope in &subtree {
+            self.scopes.remove(scope);
+            self.cancelled_scopes.remove(scope);
+        }
+    }
+
+    pub(crate) fn scope_cancelled(&self, id: u64) -> bool {
+        self.cancelled_scopes.contains(&id)
+    }
 }
 
 impl SchedulerState {
@@ -104,6 +174,23 @@ pub(crate) fn scoped<R>(sched: &Rc<RefCell<SchedulerState>>, f: impl FnOnce() ->
     result
 }
 
+thread_local! {
+    /// T2-S3: the scope the current fiber has entered (via scope-enter!).
+    /// The park capture reads it to stamp the parked Fiber with its scope
+    /// so a scope cancellation can harvest the fiber.
+    static CURRENT_SCOPE: RefCell<Option<u64>> = const { RefCell::new(None) };
+}
+
+/// T2-S3: record the scope the current fiber entered.
+pub(crate) fn scope_enter(id: u64) {
+    CURRENT_SCOPE.with(|slot| *slot.borrow_mut() = Some(id));
+}
+
+/// T2-S3: clear the current scope on exit.
+pub(crate) fn scope_exit_current() {
+    CURRENT_SCOPE.with(|slot| *slot.borrow_mut() = None);
+}
+
 /// Whether the current fiber's scheduler resolves `op`. The Perform arm's
 /// no-handler path consults this before raising UnhandledEffect.
 pub(crate) fn resolves_current(op: &str) -> bool {
@@ -124,6 +211,7 @@ enum Step {
         snapshot: Continuation,
         op: String,
         deadline: Option<Instant>,
+        scope: Option<u64>,
     },
 }
 
@@ -150,11 +238,17 @@ pub(crate) fn run_fiber(
         Ok(()) => Ok(Step::Completed),
         Err(EvalError::ParkEffect {
             slice, op, deadline, ..
-        }) => Ok(Step::Parked {
-            snapshot: *slice,
-            op,
-            deadline,
-        }),
+        }) => {
+            // T2-S3: stamp the parked fiber with the scope it entered, so
+            // a scope cancellation can harvest it before its wake.
+            let scope = CURRENT_SCOPE.with(|slot| *slot.borrow_mut());
+            Ok(Step::Parked {
+                snapshot: *slice,
+                op,
+                deadline,
+                scope,
+            })
+        }
         Err(other) => Err(other),
     }
 }
@@ -182,6 +276,7 @@ pub(crate) fn run_quiescent(
                     snapshot,
                     op,
                     deadline,
+                    scope,
                 } => {
                     let id = {
                         let mut s = sched.borrow_mut();
@@ -194,6 +289,7 @@ pub(crate) fn run_quiescent(
                             snapshot: Some(snapshot),
                             entry: None,
                             op,
+                            scope,
                         },
                         deadline,
                     );
@@ -230,6 +326,7 @@ pub(crate) fn run_quiescent(
                     snapshot,
                     op,
                     deadline,
+                    scope,
                 } => {
                     let id = {
                         let mut s = sched.borrow_mut();
@@ -242,6 +339,7 @@ pub(crate) fn run_quiescent(
                             snapshot: Some(snapshot),
                             entry: None,
                             op,
+                            scope,
                         },
                         deadline,
                     );

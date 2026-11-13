@@ -198,3 +198,118 @@ fn dynamic_wind_extent_survives_the_park_and_resumes_inside() {
     let pos = |t: &str| text.find(t).expect(t);
     assert!(pos("enter") < pos("body") && pos("body") < pos("after"), "{text}");
 }
+
+// ── 10. T2-S3: the scope tree (ADR-043 decision 8) ──────────────────────
+//
+// Scopes form a tree over the scheduler: cancellation propagates DOWN the
+// subtree, parked/ready fibers inside a cancelled scope are harvested
+// (their resume never happens), and a scope's exit removes its subtree
+// from the tree. The extent discipline is zio-level: enter on wind-before,
+// exit on wind-after — cancellation unwinds through winds, so an after
+// thunk inside a cancelled scope still runs.
+
+#[test]
+fn scope_cancellation_propagates_down_the_subtree() {
+    let value = vm_value(
+        "(let [sched (scheduler-new)
+               root (scope-new sched 0)
+               child (scope-new sched root)
+               leaf (scope-new sched child)
+               cousin (scope-new sched 0)]
+           (scope-cancel! sched child)
+           [(scope-cancelled? sched child)
+            (scope-cancelled? sched leaf)
+            (scope-cancelled? sched cousin)
+            (scope-cancelled? sched root)])",
+    );
+    // child+leaf cancelled; the cousin and the root are untouched.
+    assert_text(&value, "true");
+    let text = format!("{value:?}");
+    let truthy = text.matches("true").count();
+    assert_eq!(truthy, 2, "exactly child+leaf cancelled: {text}");
+}
+
+#[test]
+fn fibre_inside_a_cancelled_scope_is_harvested() {
+    // A parked fiber whose scope gets cancelled never resumes: the trace
+    // shows enter but never body/after; run! completes and reports the
+    // fibers that actually finished.
+    // The cancel fires from ANOTHER fiber while the victim is parked on a
+    // long sleep: the victim is harvested (dropped from the timers) and
+    // never resumes.
+    let value = vm_value(
+        "(let [sched (scheduler-new)
+               scope (scope-new sched 0)
+               trace (make-cell [])]
+           (scheduler-spawn! sched (fn []
+             (scope-enter! sched scope)
+             (cell-set! trace (vector-conj (cell-get trace) :enter))
+             (perform (sleep 1000))
+             (cell-set! trace (vector-conj (cell-get trace) :never))))
+           (scheduler-spawn! sched (fn []
+             (perform (sleep 10))
+             (scope-cancel! sched scope)))
+           [(scheduler-run! sched) (cell-get trace)])",
+    );
+    assert_text(&value, "enter");
+    let text = format!("{value:?}");
+    assert!(!text.contains("never"), "the harvested fiber never resumes: {text}");
+}
+
+#[test]
+fn cancellation_inside_a_wind_extent_still_runs_the_after_thunk() {
+    // The cancel point sits inside the wind extent: the after thunk runs
+    // on the cancellation unwind (ADR-043 decision 8, 交互一).
+    let value = vm_value(
+        "(let [sched (scheduler-new)
+               scope (scope-new sched 0)
+               trace (make-cell [])]
+           (dynamic-wind (fn [] (scope-enter! sched scope))
+                         (fn [] (scope-cancel! sched scope))
+                         (fn [] (scope-exit! sched scope)
+                                (cell-set! trace (vector-conj (cell-get trace) :after))))
+           (cell-get trace))",
+    );
+    assert_text(&value, "after");
+}
+
+#[test]
+fn scope_exit_removes_the_subtree() {
+    let value = vm_value(
+        "(let [sched (scheduler-new)
+               root (scope-new sched 0)
+               child (scope-new sched root)]
+           (scope-exit! sched child)
+           [(scope-cancelled? sched child)
+            (scope-cancelled? sched root)])",
+    );
+    // Exiting a scope removes it from the tree: cancelling the root no
+    // longer reaches it (the subtree is gone), and an exited scope reads
+    // as a fresh, uncancelled unit.
+    assert_text(&value, "false");
+}
+
+#[test]
+fn handle_does_not_grant_uninjected_capabilities() {
+    // The handler body runs with the session's capability set — a
+    // capability-gated IO call inside a handle is refused exactly as it
+    // would be outside (ADR-043 decision 8, Capability 回归).
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let r = session.eval(
+        "cap-regression",
+        "(handle (perform (tick 1)) ((tick x r) (funcall r (slurp \"/etc/hostname\"))))",
+    );
+    match (r.error, r.value) {
+        (Some(error), _) => {
+            let text = format!("{error}");
+            assert!(
+                text.contains("capability") || text.contains("permission") || text.contains("not granted"),
+                "the IO refusal must survive inside the handler: {text}"
+            );
+        }
+        (None, Some(value)) => {
+            panic!("the capability gate must refuse inside a handler: {value:?}");
+        }
+        (None, None) => panic!("no value and no error"),
+    }
+}

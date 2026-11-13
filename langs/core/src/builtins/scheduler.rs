@@ -67,6 +67,7 @@ fn scheduler_spawn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> 
             snapshot: None,
             entry: Some(args[1].clone()),
             op: String::new(),
+            scope: None,
         },
     );
     state.ready.push_back(id);
@@ -116,6 +117,70 @@ fn scheduler_cancelled(args: &[Value], _engine: &dyn crate::context::EvalEngine)
     Ok(Value::Boolean(sched.borrow().cancelled.contains(&token)))
 }
 
+fn scope_new(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let parent = match &args[1] {
+        Value::Integer(n) => *n as u64,
+        other => return Err(EvalError::type_error("scope id", other.value_type())),
+    };
+    Ok(Value::Integer(sched.borrow_mut().scope_new(parent) as i64))
+}
+
+fn scope_cancel(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let id = match &args[1] {
+        Value::Integer(n) => *n as u64,
+        other => return Err(EvalError::type_error("scope id", other.value_type())),
+    };
+    sched.borrow_mut().scope_cancel(id);
+    Ok(Value::Nil)
+}
+
+fn scope_cancelled(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let id = match &args[1] {
+        Value::Integer(n) => *n as u64,
+        other => return Err(EvalError::type_error("scope id", other.value_type())),
+    };
+    Ok(Value::Boolean(sched.borrow().scope_cancelled(id)))
+}
+
+fn scope_enter(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    scheduler_handle(&args[0])?;
+    let id = match &args[1] {
+        Value::Integer(n) => *n as u64,
+        other => return Err(EvalError::type_error("scope id", other.value_type())),
+    };
+    crate::vm::scheduler::scope_enter(id);
+    Ok(Value::Nil)
+}
+
+fn scope_exit(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let sched = scheduler_handle(&args[0])?;
+    let id = match &args[1] {
+        Value::Integer(n) => *n as u64,
+        other => return Err(EvalError::type_error("scope id", other.value_type())),
+    };
+    sched.borrow_mut().scope_exit(id);
+    crate::vm::scheduler::scope_exit_current();
+    Ok(Value::Nil)
+}
+
 pub fn register(env: &Gc<Env>) {
     fn install(
         env: &Gc<Env>,
@@ -133,6 +198,11 @@ pub fn register(env: &Gc<Env>) {
     install(env, "scheduler-token", scheduler_token);
     install(env, "scheduler-cancel!", scheduler_cancel);
     install(env, "scheduler-cancelled?", scheduler_cancelled);
+    install(env, "scope-new", scope_new);
+    install(env, "scope-cancel!", scope_cancel);
+    install(env, "scope-cancelled?", scope_cancelled);
+    install(env, "scope-enter!", scope_enter);
+    install(env, "scope-exit!", scope_exit);
 }
 
 use crate::env::Env;
