@@ -135,6 +135,19 @@ pub enum EvalError {
     /// Catchable as `unhandled-effect` (and by `any`); the message names
     /// the effect op.
     UnhandledEffect(String, SpanContext),
+    /// ADR-043 S2: a registered scheduler op with no zio handler — the
+    /// fiber PARKS. Freeze semantics (ADR-032): no cleanups run, extents
+    /// survive; the driver resumes the delimited slice with the op's
+    /// resolution value. Not an error surface: the scheduler driver
+    /// converts it before any envelope reports it.
+    ParkEffect {
+        slice: Box<crate::vm::engine::Continuation>,
+        op: String,
+        /// The wake deadline for timed ops (sleep); None for yield.
+        deadline: Option<std::time::Instant>,
+        args: Vector<Value>,
+        span: SpanContext,
+    },
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -283,6 +296,9 @@ impl std::fmt::Display for EvalError {
             UnhandledEffect(op, ctx) => {
                 with_loc(f, format_args!("unhandled effect: {op}"), ctx)
             }
+            // Never surfaces: the scheduler driver converts the park
+            // before any envelope reports it (ADR-043 S2).
+            ParkEffect { .. } => write!(f, "fiber parked on a scheduler effect"),
             NotAFunction { value, span: ctx } => {
                 with_loc(f, format_args!("not a function: {value}"), ctx)
             }
@@ -596,6 +612,23 @@ impl EvalError {
         EvalError::UnhandledEffect(op.to_string(), SpanContext::DUMMY)
     }
 
+    /// ADR-043 S2: park the fiber on a scheduler-resolved op. Freeze
+    /// semantics — the unwind must not run cleanups.
+    pub(crate) fn park_effect(
+        slice: crate::vm::engine::Continuation,
+        op: String,
+        deadline: Option<std::time::Instant>,
+        args: Vector<Value>,
+    ) -> Self {
+        EvalError::ParkEffect {
+            slice: Box::new(slice),
+            op,
+            deadline,
+            args,
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// Internal control transfer for a host pause (WP-06 slice 3).
     pub(crate) fn paused(state: crate::vm::engine::PausedRunState) -> Self {
         EvalError::Paused {
@@ -623,6 +656,7 @@ impl EvalError {
             | UndefinedFunction(_, c)
             | FunctionHint(_, c)
             | UnhandledEffect(_, c)
+            | ParkEffect { span: c, .. }
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
@@ -676,6 +710,12 @@ impl EvalError {
             Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
             Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
             Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
+            Self::ParkEffect { span: _, .. } => {
+                // A park crosses no user-visible span boundary; the driver
+                // rebuilds the fiber from the snapshot. Keep the frozen
+                // shape verbatim.
+                self
+            }
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -771,6 +811,7 @@ impl EvalError {
             | Self::UndefinedFunction(_, context)
             | Self::FunctionHint(_, context)
             | Self::UnhandledEffect(_, context)
+            | Self::ParkEffect { span: context, .. }
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,

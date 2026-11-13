@@ -1699,6 +1699,7 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::UndefinedFunction(_, context)
         | EvalError::FunctionHint(_, context)
         | EvalError::UnhandledEffect(_, context)
+        | EvalError::ParkEffect { span: context, .. }
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)
         | EvalError::Custom(_, context)

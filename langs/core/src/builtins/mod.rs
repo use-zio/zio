@@ -14,6 +14,7 @@ pub mod numeric;
 pub mod package;
 pub mod predicates;
 pub mod query;
+pub(crate) mod scheduler;
 mod query_metadata;
 pub mod strings;
 pub mod symbols;
@@ -83,6 +84,7 @@ pub fn setup_env(env: &Gc<Env>) {
     // Structured query service (ZIO-004): read-only bindings that describe
     // root-visible names, special forms, loaded modules, and capabilities.
     query::register(env);
+    scheduler::register(env);
 
     // Error signaling (implemented with the condition-system form handler)
     env.set(

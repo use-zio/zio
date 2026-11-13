@@ -14,6 +14,7 @@ mod convert;
 pub(crate) mod engine;
 mod frontend;
 mod loader;
+pub(crate) mod scheduler;
 #[cfg(test)]
 mod tests;
 mod types;

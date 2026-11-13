@@ -1574,6 +1574,54 @@ fn exec_dynamic<'a>(
                 }
             }
             let Some((clause_fn, body_depth, handler_idx)) = matched else {
+                // ADR-043 S2: no zio handler — a registered scheduler op
+                // parks the fiber (freeze). The slice is captured here so
+                // the wake resumes the perform point with the op's value.
+                let sched_resolves = crate::vm::scheduler::resolves_current(&op);
+                if sched_resolves {
+                    // The park slice captures the WHOLE fiber (skip 0):
+                    // there is no handle boundary here — the fiber itself
+                    // is the delimiter, and the wake reinstates everything
+                    // from the bottom.
+                    let holder = 0usize;
+                    let deadline = match op.as_str() {
+                        "sleep" => {
+                            // The single argument is the duration in ms.
+                            let ms = args.first().and_then(|v| match v {
+                                Value::Integer(n) if *n >= 0 => Some(*n as u64),
+                                _ => None,
+                            });
+                            ms.map(|ms| std::time::Instant::now()
+                                + std::time::Duration::from_millis(ms))
+                        }
+                        _ => None,
+                    };
+                    let slice = Continuation {
+                        run_token: state.dyn_frames.run_token.get(),
+                        frames: state
+                            .calls
+                            .iter()
+                            .skip(holder)
+                            .map(CapturedFrame::of)
+                            .collect(),
+                        current: CapturedFrame {
+                            module: state.module.clone(),
+                            fn_index: state.fn_index,
+                            locals: state.locals.clone(),
+                            env: state.env.clone(),
+                            stack: state.stack.clone(),
+                            handlers: state.handlers.clone(),
+                            error_envs: state.error_envs.clone(),
+                            source_id: state.source_id,
+                            pc: state.pc + 1,
+                            call_pc: state.fault_pc,
+                        },
+                        dyn_frames: state.dyn_frames.frames.borrow().clone(),
+                        delimited: true,
+                    };
+                    let park_args: im::Vector<Value> = args.into_iter().collect();
+                    return Err(EvalError::park_effect(slice, op, deadline, park_args));
+                }
                 return Err(EvalError::unhandled_effect(&op));
             };
             // 1. The handle-exit continuation (pending target). Captured
@@ -2133,7 +2181,16 @@ pub(crate) fn run_loop<'a>(
     }
     RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
     let _loop_depth = LoopDepthGuard;
-    let dyn_base = dyn_frames.frames.borrow().len();
+    // A resumed snapshot (WP-06 slice 3 / ADR-032 / ADR-043 S2) owns the
+    // WHOLE reinstated chain: the fiber's dynamic frames were captured in
+    // the snapshot and are reinstated below, so they must sit ABOVE this
+    // loop's unwind boundary — otherwise an EndDynamicWind inside the
+    // resumed extent reads its own frame as caller-owned and refuses.
+    let dyn_base = if resume_from.is_some() {
+        0
+    } else {
+        dyn_frames.frames.borrow().len()
+    };
     let source_id = if resume_from.is_some() {
         // The snapshot carries the capturing frame's registered source id;
         // binding the module again would mint a second id for the same
@@ -2453,6 +2510,21 @@ pub(crate) fn run_loop<'a>(
                         error_pc,
                         state.source_id,
                     );
+                    // ADR-043 S2: a park is a FREEZE (ADR-032 shape) — no
+                    // condition dispatch, no cleanups, no wind thunks. The
+                    // fiber's whole resumable state rides in the error's
+                    // snapshot; the unwind machinery must not touch
+                    // anything. The scheduler driver reinstalls the slice
+                    // on wake.
+                    if let Err(error) = match &error {
+                        EvalError::ParkEffect { .. } => Err(std::mem::replace(
+                            &mut error,
+                            EvalError::custom("park placeholder"),
+                        )),
+                        _ => Ok(()),
+                    } {
+                        return Err(error);
+                    }
                     // Dispatch before unwinding; callbacks share this state,
                     // but a propagated condition must not run its handlers twice.
                     error = state.dyn_frames.dispatch(error, engine);
@@ -2842,6 +2914,16 @@ fn resume_continuation<'a>(
         )
     })?;
     Ok((restored, current, guard))
+}
+
+/// Clone a captured continuation with `value` pushed as the delivered
+/// result at the resume point (ADR-043 S2: the scheduler wake delivers
+/// the op's resolution where the perform's operands were). Multi-shot:
+/// the original snapshot is left intact.
+pub(crate) fn resume_snapshot_with(cont: &Continuation, value: Value) -> Continuation {
+    let mut copy = cont.clone();
+    copy.current.stack.push(value);
+    copy
 }
 
 /// Resume a paused run (WP-06 slice 3, ADR-032): reinstall the snapshot's
@@ -3256,6 +3338,7 @@ pub(crate) fn attach_instruction_span(
 ) -> EvalError {
     let context = match &error {
         EvalError::SymbolNotFound(_, span)
+        | EvalError::ParkEffect { span, .. }
         | EvalError::UndefinedFunction(_, span)
         | EvalError::FunctionHint(_, span)
         | EvalError::UnhandledEffect(_, span)

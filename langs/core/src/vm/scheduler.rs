@@ -1,0 +1,269 @@
+//! 0.4 T2-S2 (ADR-043 decision 7): the fiber Scheduler.
+//!
+//! A cooperative scheduler at the host boundary: fibers are compiled
+//! function activations that park on registered effect ops (sleep, yield)
+//! through the `ParkEffect` freeze channel and get resumed by the driver
+//! loop — either when their deadline fires (`sleep`) or when their turn
+//! comes in the ready queue (`yield`, spawned fibers). The state lives in
+//! a `Rc<RefCell<_>>` behind native objects; the CURRENT fiber's
+//! scheduler is published through a thread-local for the duration of its
+//! activation (cooperative, same-thread by ADR-014), which is how the
+//! Perform arm reaches it without threading a scheduler through every
+//! call frame.
+//!
+//! zio types never leak to a host executor: the driver runs on the
+//! caller's thread, `run!` blocks until quiescent, and there is no
+//! preemption (S2 is the minimal contract; ADR-014's mailbox receive is
+//! later refinement).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::time::Instant;
+
+use crate::error::EvalError;
+use crate::value::Value;
+use crate::vm::engine::{self, Continuation};
+
+/// One parked or queued fiber activation.
+pub(crate) struct Fiber {
+    /// The delimited continuation captured at the perform point (parked
+    /// fibers), or `None` for a not-yet-started spawned fiber whose entry
+    /// function sits in `entry`.
+    pub(crate) snapshot: Option<Continuation>,
+    /// The entry function of a spawned fiber (before its first turn).
+    pub(crate) entry: Option<Value>,
+    /// The op this fiber parked on (`sleep` / `yield` / registered ops).
+    pub(crate) op: String,
+}
+
+#[derive(Default)]
+pub struct SchedulerState {
+    pub(crate) fibers: HashMap<u64, Fiber>,
+    /// Fibers ready for their next turn (yield round-robin, spawn order).
+    pub(crate) ready: VecDeque<u64>,
+    /// (deadline, fiber id), min-first via manual selection — the S2
+    /// contract sleeps in milliseconds; a heap is premature here.
+    pub(crate) timers: Vec<(Instant, u64)>,
+    /// Ops the scheduler resolves when no zio handle matches.
+    pub(crate) registered: HashSet<String>,
+    /// Cancelled tokens (S2 minimal; S3 grows these into a Scope tree).
+    pub(crate) cancelled: HashSet<u64>,
+    pub(crate) next_token: u64,
+    /// Fibers that reached completion during the last `run!`.
+    pub(crate) completed_last_run: usize,
+}
+
+impl SchedulerState {
+    pub(crate) fn new() -> Self {
+        let mut registered = HashSet::new();
+        registered.insert("sleep".to_string());
+        registered.insert("yield".to_string());
+        SchedulerState {
+            registered,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn is_registered(&self, op: &str) -> bool {
+        self.registered.contains(op)
+    }
+
+    pub(crate) fn park(&mut self, id: u64, fiber: Fiber, deadline: Option<Instant>) {
+        self.fibers.insert(id, fiber);
+        if let Some(at) = deadline {
+            self.timers.push((at, id));
+        }
+        // Yield and re-queued fibers are pushed by the driver, not here.
+    }
+
+    pub(crate) fn new_token(&mut self) -> u64 {
+        self.next_token += 1;
+        self.next_token
+    }
+}
+
+thread_local! {
+    /// The scheduler of the fiber currently executing on this thread.
+    /// Published by the driver around each activation; the Perform arm
+    /// reads it through `current_scheduler()` on the no-handler path.
+    static CURRENT: RefCell<Option<Rc<RefCell<SchedulerState>>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with the current fiber's scheduler, if one is published.
+pub(crate) fn with_current<R>(f: impl FnOnce(Option<&Rc<RefCell<SchedulerState>>>) -> R) -> R {
+    CURRENT.with(|slot| f(slot.borrow().as_ref()))
+}
+
+/// Publish `sched` for the duration of `f` (the driver's per-activation
+/// scope), restoring whatever was there before.
+pub(crate) fn scoped<R>(sched: &Rc<RefCell<SchedulerState>>, f: impl FnOnce() -> R) -> R {
+    let previous = CURRENT.with(|slot| slot.borrow_mut().replace(Rc::clone(sched)));
+    let result = f();
+    CURRENT.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
+/// Whether the current fiber's scheduler resolves `op`. The Perform arm's
+/// no-handler path consults this before raising UnhandledEffect.
+pub(crate) fn resolves_current(op: &str) -> bool {
+    with_current(|sched| {
+        sched
+            .map(|s| s.borrow().is_registered(op))
+            .unwrap_or(false)
+    })
+}
+
+/// The outcome of one fiber activation step.
+enum Step {
+    /// The fiber ran to completion.
+    Completed,
+    /// The fiber parked: resume it later via `snapshot` (the delivered
+    /// value becomes the perform's value), after `deadline` for `sleep`.
+    Parked {
+        snapshot: Continuation,
+        op: String,
+        deadline: Option<Instant>,
+    },
+}
+
+/// Drive one fiber to completion or its next park, given a resumption
+/// (snapshot) or an entry. Public to the natives module.
+pub(crate) fn run_fiber(
+    engine: &dyn crate::context::EvalEngine,
+    sched: &Rc<RefCell<SchedulerState>>,
+    fiber: Fiber,
+) -> Result<Step, EvalError> {
+    // Publish the scheduler for the activation: the Perform arm's
+    // no-handler path resolves ops through it.
+    let previous = CURRENT.with(|slot| slot.borrow_mut().replace(Rc::clone(sched)));
+    let result = if let Some(entry) = fiber.entry {
+        engine::call_value(entry, Vec::new(), engine).map(|_| ())
+    } else if let Some(snapshot) = &fiber.snapshot {
+        let snapshot = engine::resume_snapshot_with(snapshot, Value::Nil);
+        engine::run_loop_resumed(engine, &snapshot).map(|_| ())
+    } else {
+        Err(EvalError::custom("scheduler fiber has neither entry nor snapshot"))
+    };
+    CURRENT.with(|slot| *slot.borrow_mut() = previous);
+    match result {
+        Ok(()) => Ok(Step::Completed),
+        Err(EvalError::ParkEffect {
+            slice, op, deadline, ..
+        }) => Ok(Step::Parked {
+            snapshot: *slice,
+            op,
+            deadline,
+        }),
+        Err(other) => Err(other),
+    }
+}
+
+/// The driver: run every ready fiber and every due timer to quiescence.
+/// Blocking on future timers is bounded by the timers themselves (S2's
+/// sleep is milliseconds). Returns the number of fibers that completed.
+pub(crate) fn run_quiescent(
+    engine: &dyn crate::context::EvalEngine,
+    sched: &Rc<RefCell<SchedulerState>>,
+) -> Result<usize, EvalError> {
+    let mut completed = 0usize;
+    loop {
+        // 1. A ready fiber (spawn order, or a yielded fiber's next turn).
+        let next_ready = sched.borrow_mut().ready.pop_front();
+        if let Some(id) = next_ready {
+            let fiber = sched
+                .borrow_mut()
+                .fibers
+                .remove(&id)
+                .ok_or_else(|| EvalError::custom("scheduler fiber missing"))?;
+            match run_fiber(engine, sched, fiber)? {
+                Step::Completed => completed += 1,
+                Step::Parked {
+                    snapshot,
+                    op,
+                    deadline,
+                } => {
+                    let id = {
+                        let mut s = sched.borrow_mut();
+                        s.next_token += 1;
+                        s.next_token
+                    };
+                    sched.borrow_mut().park(
+                        id,
+                        Fiber {
+                            snapshot: Some(snapshot),
+                            entry: None,
+                            op,
+                        },
+                        deadline,
+                    );
+                    if deadline.is_none() {
+                        // yield: back of the queue for its next turn.
+                        sched.borrow_mut().ready.push_back(id);
+                    }
+                }
+            }
+            continue;
+        }
+        // 2. A due timer; block until the earliest one fires when nothing
+        // else is runnable.
+        let now = Instant::now();
+        let due = {
+            let mut s = sched.borrow_mut();
+            let idx = s
+                .timers
+                .iter()
+                .enumerate()
+                .find(|(_, (at, _))| *at <= now)
+                .map(|(i, _)| i);
+            idx.map(|i| s.timers.swap_remove(i).1)
+        };
+        if let Some(id) = due {
+            let fiber = sched
+                .borrow_mut()
+                .fibers
+                .remove(&id)
+                .ok_or_else(|| EvalError::custom("scheduler fiber missing"))?;
+            match run_fiber(engine, sched, fiber)? {
+                Step::Completed => completed += 1,
+                Step::Parked {
+                    snapshot,
+                    op,
+                    deadline,
+                } => {
+                    let id = {
+                        let mut s = sched.borrow_mut();
+                        s.next_token += 1;
+                        s.next_token
+                    };
+                    sched.borrow_mut().park(
+                        id,
+                        Fiber {
+                            snapshot: Some(snapshot),
+                            entry: None,
+                            op,
+                        },
+                        deadline,
+                    );
+                    if deadline.is_none() {
+                        sched.borrow_mut().ready.push_back(id);
+                    }
+                }
+            }
+            continue;
+        }
+        // 3. Nothing runnable now — wait for the earliest timer, if any.
+        let earliest = sched.borrow().timers.iter().map(|(at, _)| *at).min();
+        match earliest {
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+            }
+            None => break,
+        }
+    }
+    sched.borrow_mut().completed_last_run = completed;
+    Ok(completed)
+}
