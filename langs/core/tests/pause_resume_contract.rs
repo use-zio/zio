@@ -117,16 +117,31 @@ fn pause_mid_run_then_resume_completes() {
 #[test]
 fn resume_keeps_effects_output_and_budget() {
     let s = session();
-    let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
-    let r = s.eval(
-        "effects",
-        r#"(println "before pause")
+    let program = r#"(println "before pause")
            (def i (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n)))
            (println "after resume")
-           i"#,
-    );
-    let info = r.paused.expect("must pause inside the loop");
-    armer.disarm();
+           i"#;
+    // The preservation pins below need the pause to land AFTER the
+    // sentinel print. A request stored while the unit still compiles
+    // pauses at the first instruction — before the sentinel (the
+    // compile-phase window on a loaded CI runner; the capture gate
+    // blocks capturing during the compile, but the stored flag then
+    // fires at execution start). Re-roll the eval until an attempt
+    // actually lands with pre-pause output in the envelope.
+    let (r, info) = {
+        let mut landed = None;
+        for _ in 0..8 {
+            let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+            let attempt = s.eval("effects", program);
+            let info = attempt.paused.clone().expect("must pause inside the loop");
+            armer.disarm();
+            if attempt.output.iter().any(|l| l.contains("before pause")) {
+                landed = Some((attempt, info));
+                break;
+            }
+        }
+        landed.expect("no attempt landed the pause after the sentinel")
+    };
     assert!(
         r.output.iter().any(|l| l.contains("before pause")),
         "pre-pause output is in the pause envelope: {:?}",
