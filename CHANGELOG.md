@@ -5,7 +5,7 @@
 
 ## 0.4.0 — 2026-11-13
 
-主题：语义级大版本——**Lisp-2 双命名空间与 defun 主面**（ADR-044）、CL 极性进核心、defun 双参数形态。迁移一句话：**defn 用户零动作**（defn 是永久别名，行为逐位不变）；新代码库级函数定义用 defun。
+主题：语义级大版本——**Lisp-2 双命名空间与 defun 主面**（ADR-044）、**perform/handle 计算效应与 VM Fiber 调度器**（ADR-043）、CL 极性进核心、defun 双参数形态。迁移一句话：**defn 用户零动作**（defn 是永久别名，行为逐位不变）；新代码库级函数定义用 defun。
 
 ### 语言
 
@@ -18,13 +18,26 @@
 - **and/or 双身份**：头位调用是 Rust 特殊形式（短路求值）；`#'and` 值调用走 core.zio defun（全参求值、不短路）——`(and a b)` 短路与 `(apply #'and …)` 两种身份语义分立。
 - **特殊形式表 37 → 44**：新增 defun/flet/labels/defvar/defparameter/defconstant/function。
 
+### 效应与调度（ADR-043）
+
+- **perform / handle 计算效应**：`(perform (op args…))` 沿动态前缀查找 `(handle body ((op pat… resume) …))` 子句，模式匹配成功后 handler 体继续，`resume` 是普通可调用（funcall 即续行其余 body）；未处理效应类型化拒绝（unhandled-effect 域）。挂起点按 ADR-032 冻结形状处理——不跑 cleanup、动态 extent 不弃置，恢复点续行。多 pending 按完成序 LIFO 交付；perform 零挂起 fast path 锚点无回退。
+- **VM Fiber 调度器**：`(scheduler-new)` → `scheduler-spawn!` / `scheduler-run!`（协作式驱动到 quiescent，返回完成 fiber 数）。注册效应（内建 sleep/yield）无 handler 命中时 fiber 级 park——sleep 按到期唤醒、yield 轮转让出；未注册 op 仍类型化拒绝，handle 命中时调度器不参与（两链独立）。同线程纪律（ADR-014），zio 类型不外泄宿主执行器，不绑 Tokio。
+- **Scope/取消树**：`(scope-new sched parent)` 成树，`scope-cancel!` 沿子树标记取消并**收割** parked/ready fiber（其恢复永不发生）；`scope-exit!` 脱离子树（退出后读作新鲜单元）；`scope-enter!`/`scope-exit!` 与 dynamic-wind 语义对接——取消点在 wind extent 内时 after-thunk 必跑。
+- **字节码合同 49 → 53**：EffectHandler / Perform / EndEffectHandler / DeliverPending 四指令进 VM 与 serde 序列化（三件套：rename + 探针 + 变体数断言）。
+- `funcall` / `apply` 对 Continuation 值走续体 transfer；宏值作 HOF 实参仍类型化拒绝（不受续体通道影响）。
+
 ### 自举与语料
 
 - bootstrap 资产（compiler/evaluator/core/expand/reader/analyze）313 处 defn → defun 翻面，self-build 字节相等；库内 HOF 实参位自引用全部 `#'` 化。
 - 站点语料、book（sicp-guide 全部示例、syntax-reference）机械迁移完成；syntax-reference 补齐 Lisp-2/双形态/defvar 家族/flet/labels/function 文档。
 
+### 性能
+
+- 0.4 全程主锚点 vm_execute 三项（sum_loop / recursion / macro）全部为改善（终树：−2.05% / −1.95% / −5.97%，±2% 门内）；perform 零挂起 fast path（S1 引入的 DynFrame::EffectHandler + pending 检查）无回退。
+
 ### 已知边界（如实声明）
 
+- perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝，S3+ 检讨；活动子句内 pause 丢弃 pending_resumes（对齐挂账）。
 - 编译面 defconstant 无异值重定义检查（B4.1 挂账）；编译面 defvar 的 initform 在已绑定时仍求值（文档化分歧）。
 - 元循环面 flet/labels 臂待补（编译面完整）；VM 面 catch 三元 e 绑定在 slot-resolve 错误路径失效、AST 面 make-instance 不可用——均为 0.3 预存在缺陷（plan/audit-remediation.md）。
 
