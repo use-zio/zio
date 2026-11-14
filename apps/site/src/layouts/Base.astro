@@ -243,6 +243,12 @@ const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
       });
     })();
   </script>
-  <script is:inline>ztTheme.apply(ztTheme.get());</script>
+  <script is:inline>
+    ztTheme.apply(ztTheme.get());
+    // 头部 ◐ 按钮:循环 system → light → dark。cycle 由本页 ztTheme 提供,
+    // 这里是全站唯一的点击绑定(漏绑会让主题按钮整站失灵)。
+    var __themeBtn = document.getElementById('themeBtn');
+    if (__themeBtn) __themeBtn.addEventListener('click', function () { ztTheme.cycle(); });
+  </script>
 </body>
 </html>

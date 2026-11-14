@@ -1578,10 +1578,13 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 }
 .fm-chip[aria-pressed="true"] { background: var(--accent-primary); border-color: var(--accent-primary); color: #fff; font-weight: 600; }
 .fm-count { font-size: var(--zt-fs-caption); color: var(--text-secondary); white-space: nowrap; }
-.fm-list { display: grid; gap: var(--zt-space-4); }
+/* minmax(0,1fr)：卡片列宽锁到容器宽度——示例 pre 的长行与长符号名
+   （如 core--format-scan）会撑大 grid 的 min-content，把页面顶出横向滚动 */
+.fm-list { display: grid; gap: var(--zt-space-4); grid-template-columns: minmax(0, 1fr); }
 .fm-card {
   border: 1px solid var(--border-color); border-radius: var(--zt-radius-md);
   background: var(--bg-surface); padding: var(--zt-space-4) var(--zt-space-5);
+  min-width: 0; overflow-wrap: break-word;
 }
 .fm-card-head { display: flex; align-items: baseline; gap: var(--zt-space-3); flex-wrap: wrap; }
 .fm-name { font-size: 1.02rem; font-weight: 700; color: var(--accent-primary); }

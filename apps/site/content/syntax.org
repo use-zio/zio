@@ -30,7 +30,7 @@
 "a\nb\tc\\d\"e"
 #+END_SRC
 
-字符字面量 =#\a=、=#\newline=、=#\space=。
+字符字面量： =#\a=, =#\newline=, =#\space= 等。
 
 #+BEGIN_SRC zio
 [#\a #\newline (char->integer #\a)]

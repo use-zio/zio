@@ -158,6 +158,97 @@ function textOf(node) {
   return out;
 }
 
+// ── CJK 邻接的 org verbatim 补刀 ─────────────────────────────────────
+// uniorg 严格跟随 org 边界规则，把 CJK 字符视作 word constituent，于是
+// 语料里「；=let= 建立」「中文=标记=相邻」这类紧贴 CJK 的 =xxx= 不会被
+// 转换，页面上逐字泄漏 = 号（org 原生行为对 CJK 写作同样如此）。
+// 两条修法都在 hast 层、与 uniorg 自身产物同形状：
+//   1) 文本节点：把 CJK 邻接的 =xxx= 补转成 <code.inline-verbatim>；
+//   2) uniorg 偶发把「=a]=（=b」跨段并成一个 verbatim，残留内部
+//      「=…(含 CJK)…=」时按对拆回 code / 原文 / code 三段。
+// 规则：内容跨行 / 相邻 == 不算；内容允许含单个 =（=argc=n= 这类）。
+// 接受条件（三选一）：内容含 CJK 汉字、开口 = 紧贴 CJK 字符/标点、
+// 闭口 = 后紧贴 CJK 字符/标点 —— 纯 ASCII 的 x=3，y=4 不误伤。
+// pre/code（代码块与 verbatim 内容）内部一律不再做文本补转。
+const CJK_IDEOGRAPH = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+const CJK_CHAR = /[\u3000-\u303f\uff01-\uff5e\u2018\u2019\u201c\u201d\u3400-\u4dbf\u4e00-\u9fff]/;
+
+function verbatimCodeEl(value) {
+  return {
+    type: 'element',
+    tagName: 'code',
+    properties: { className: ['inline-verbatim'] },
+    children: [{ type: 'text', value }],
+  };
+}
+
+// 拆 inline-verbatim 内残留的跨段 =…= 对；无残留时返回 [el] 原样。
+function respanVerbatim(el) {
+  const kids = el.children ?? [];
+  if (!(kids.length === 1 && kids[0].type === 'text')) return [el];
+  const value = kids[0].value;
+  const m = value.match(/^(.+?)=([^=\n]*[\u3000-\u303f\uff01-\uff5e\u2018-\u201d\u3400-\u4dbf\u4e00-\u9fff][^=\n]*)=([^=].*)$/);
+  if (!m) return [el];
+  return [
+    ...respanVerbatim(verbatimCodeEl(m[1])),
+    { type: 'text', value: m[2] },
+    ...respanVerbatim(verbatimCodeEl(m[3])),
+  ];
+}
+
+function splitCJKVerbatim(value) {
+  const pieces = [];
+  let last = 0;
+  // 闭口 = 必须后跟边界（空白 / CJK 字符或标点 / 行尾）——与 org 的 post
+  // 边界规则一致，=argc>=n=） 才会取 n 后那个 = 收口而不是提前截断。
+  const re = /=((?:[^=\n=]|=(?![=\n]))*?)=(?=$|[\s\u3000-\u303f\uff01-\uff5e\u2018-\u201d\u3400-\u4dbf\u4e00-\u9fff])/g;
+  for (let m; (m = re.exec(value)) !== null; re.lastIndex = m.index + m[0].length) {
+    const pre = m.index > 0 ? value[m.index - 1] : '';
+    const post = value[m.index + m[0].length] ?? '';
+    const content = m[1];
+    if (!content || pre === '=' || post === '=') continue;
+    if (!CJK_IDEOGRAPH.test(content) && !CJK_CHAR.test(pre) && !CJK_CHAR.test(post)) continue;
+    if (last < m.index) pieces.push({ type: 'text', value: value.slice(last, m.index) });
+    pieces.push(verbatimCodeEl(content));
+    last = m.index + m[0].length;
+  }
+  if (pieces.length === 0) return null;
+  if (last < value.length) pieces.push({ type: 'text', value: value.slice(last) });
+  return pieces;
+}
+
+function rehypeCJKVerbatim() {
+  return (tree) => {
+    const walk = (node, inCode) => {
+      const next = [];
+      for (const child of node.children ?? []) {
+        if (child.type === 'text' && !inCode) {
+          const pieces = splitCJKVerbatim(child.value);
+          if (pieces) {
+            next.push(...pieces);
+            continue;
+          }
+        }
+        if (child.type === 'element') {
+          const isVerbatim = child.tagName === 'code'
+            && (child.properties?.className ?? []).includes('inline-verbatim');
+          if (!inCode && isVerbatim) {
+            const pieces = respanVerbatim(child);
+            if (pieces.length > 1) {
+              next.push(...pieces);
+              continue;
+            }
+          }
+          walk(child, inCode || child.tagName === 'pre' || child.tagName === 'code');
+        }
+        next.push(child);
+      }
+      node.children = next;
+    };
+    walk(tree, false);
+  };
+}
+
 // Metadata keywords arrive as orgast 'keyword' nodes; these three are pulled
 // out before conversion so they never leak into the page body. Everything
 // else (notably #+HTML:, used for literal anchors in adrs) stays for uniorg.
@@ -180,6 +271,7 @@ export function renderOrg(source, { filePath } = {}) {
   const file = unified()
     .use(uniorgParse)
     .use(uniorg2hast)
+    .use(rehypeCJKVerbatim)
     .use(rehypeRepositoryLinks, { fileDir })
     .use(rehypeZioDoc, { headings })
     .use(rehypeWrapTables)

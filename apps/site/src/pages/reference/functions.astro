@@ -169,7 +169,8 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
     interface SymbolEntry {
       name: string; kind: string; origin?: string; doc?: string | null;
-      params?: string[] | null; rest?: string | null; examples?: string[];
+      params?: string[] | null; rest?: string | null;
+      examples?: (string | { text?: string; source?: string | null })[];
       source?: { name?: string; line?: number } | null; module?: string | null;
       category?: string | null;
     }
@@ -206,7 +207,10 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
         pre.setAttribute('data-zio-block', '');
         pre.setAttribute('data-language', 'zio');
         const code = document.createElement('code');
-        code.textContent = example;
+        // 引擎导出的示例是 {source, text} 形状(旧导出曾是纯字符串),取 text。
+        const exampleText =
+          typeof example === 'string' ? example : ((example as { text?: string } | null)?.text ?? '');
+        code.textContent = exampleText;
         pre.appendChild(code);
         wrap.appendChild(pre);
       }
