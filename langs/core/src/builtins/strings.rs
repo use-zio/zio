@@ -155,42 +155,142 @@ static STR_UPPER_META: NativeMetadata = NativeMetadata {
     params: &["s"],
     rest: None,
     doc: "(str-upper s) — return s with every character mapped to its Unicode uppercase form. Iteration is by character (Unicode scalar value), never by byte, so multi-byte text keeps its shape. Example: (str-upper \"héllo\") => \"HÉLLO\". A non-string argument is a typed rejection.",
+    category: "strings",
 };
 
 static STR_LOWER_META: NativeMetadata = NativeMetadata {
     params: &["s"],
     rest: None,
     doc: "(str-lower s) — return s with every character mapped to its Unicode lowercase form. Iteration is by character (Unicode scalar value), never by byte. Example: (str-lower \"HÉLLO\") => \"héllo\". A non-string argument is a typed rejection.",
+    category: "strings",
 };
 
 static STR_CAPITALIZE_META: NativeMetadata = NativeMetadata {
     params: &["s"],
     rest: None,
     doc: "(str-capitalize s) — return s with only its first character uppercased; every following character is left unchanged (not lowercased). The empty string maps to itself. Examples: (str-capitalize \"hello world\") => \"Hello world\"; (str-capitalize \"eXpanded\") => \"EXpanded\". A non-string argument is a typed rejection.",
+    category: "strings",
 };
 
 static STR_REPLACE_META: NativeMetadata = NativeMetadata {
     params: &["s", "from", "to"],
     rest: None,
     doc: "(str-replace s from to) — return s with every occurrence of from replaced by to, scanning left to right without overlaps; an absent from returns s unchanged. The search string must not be empty — (str-replace \"a\" \"\" \"x\") is a typed rejection — while an empty to deletes occurrences. Example: (str-replace \"hello world\" \"o\" \"0\") => \"hell0 w0rld\". A non-string argument is a typed rejection.",
+    category: "strings",
 };
 
 static STR_INDEX_OF_META: NativeMetadata = NativeMetadata {
     params: &["s", "needle"],
     rest: None,
     doc: "(str-index-of s needle) — return the character index (not the byte offset) of the first occurrence of needle in s, or -1 when needle does not occur. Indexes count characters, so (str-index-of \"你好世界\" \"世\") => 2. An empty needle matches at index 0. Example: (str-index-of \"hello\" \"l\") => 2. A non-string argument is a typed rejection.",
+    category: "strings",
 };
 
 static SUBS_META: NativeMetadata = NativeMetadata {
     params: &["s", "start", "end?"],
     rest: None,
     doc: "(subs s start end?) — return the substring of s from character index start up to (excluding) character index end; with two arguments end defaults to the character length of s. Indexes count characters, not bytes: (subs \"你好世界\" 1 3) => \"好世\". start equal to the length yields the empty string; a bound beyond the length is the typed index-out-of-bounds error carrying the length; a negative bound or end before start is rejected. Examples: (subs \"hello\" 1 3) => \"el\"; (subs \"hello\" 2) => \"llo\". A non-string or non-integer argument is a typed rejection.",
+    category: "strings",
 };
 
 static STR_REVERSE_META: NativeMetadata = NativeMetadata {
     params: &["s"],
     rest: None,
     doc: "(str-reverse s) — return s with its characters in reverse order. Reversal is by character (Unicode scalar value), never by byte, so multi-byte text comes back intact: (str-reverse \"你好\") => \"好你\". Combining marks are not grapheme-clustered — a decomposed accented character reverses as separate scalars. Example: (str-reverse \"hello\") => \"olleh\". A non-string argument is a typed rejection.",
+    category: "strings",
+};
+
+static CHAR_TO_STRING_META: NativeMetadata = NativeMetadata {
+    params: &["c"],
+    rest: None,
+    doc: "(char->string c) — 返回只含字符 c 的单字符字符串。
+ADR-033 的显式 char→string 转换；str 对所有值返回可读形式（如 \"#\\a\"），
+需要原始标量的机器编码走这里。非字符参数按类型拒绝。
+
+  (char->string #\\a)
+  ;; => \"a\"",
+    category: "strings",
+};
+
+static STRING_TO_CHAR_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    doc: "(string->char s) — 返回单字符字符串 s 中的那个标量字符。
+空串与多字符字符串按类型拒绝（ADR-033）；码点整数转字符用 integer->char。
+
+  (string->char \"a\")
+  ;; => #\\a",
+    category: "strings",
+};
+
+static STR_JOIN_META: NativeMetadata = NativeMetadata {
+    params: &["sep"],
+    rest: Some("part ..."),
+    doc: "(str-join sep part ...) — 用分隔符 sep 把各部分连接成一个字符串。
+sep 必须是字符串；其余部分中的字符串原样参与，其他值按其可读形式
+（Display）转为字符串。至少要有一个参数。
+
+  (str-join \", \" \"a\" \"b\")
+  ;; => \"a, b\"
+  (str-join \"-\" 1 :x)
+  ;; => \"1-:x\"",
+    category: "strings",
+};
+
+static STR_SPLIT_META: NativeMetadata = NativeMetadata {
+    params: &["sep", "s"],
+    rest: None,
+    doc: "(str-split sep s) — 用分隔符 sep 切分字符串 s，返回片段组成的向量。
+sep 与 s 都必须是字符串；sep 不会按正则解释，就是字面子串。
+相邻分隔符产生空片段。
+
+  (str-split \",\" \"a,b,c\")
+  ;; => [\"a\" \"b\" \"c\"]",
+    category: "strings",
+};
+
+static STR_TRIM_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    doc: "(str-trim s) — 去掉字符串 s 首尾的空白字符，返回新字符串。
+参数必须是字符串。
+
+  (str-trim \"  hi  \")
+  ;; => \"hi\"",
+    category: "strings",
+};
+
+static STR_CONTAINS_META: NativeMetadata = NativeMetadata {
+    params: &["haystack", "needle"],
+    rest: None,
+    doc: "(str-contains? haystack needle) — 返回 needle 是否为 haystack 的子串。
+两个参数都必须是字符串；按字符序列判断，不做大小写折叠。
+
+  (str-contains? \"hello\" \"ell\")
+  ;; => true",
+    category: "strings",
+};
+
+static STR_STARTS_WITH_META: NativeMetadata = NativeMetadata {
+    params: &["s", "prefix"],
+    rest: None,
+    doc: "(str-starts-with? s prefix) — 返回字符串 s 是否以 prefix 开头。
+两个参数都必须是字符串；空 prefix 恒为 true。
+
+  (str-starts-with? \"hello\" \"he\")
+  ;; => true",
+    category: "strings",
+};
+
+static STR_ENDS_WITH_META: NativeMetadata = NativeMetadata {
+    params: &["s", "suffix"],
+    rest: None,
+    doc: "(str-ends-with? s suffix) — 返回字符串 s 是否以 suffix 结尾。
+两个参数都必须是字符串；空 suffix 恒为 true。
+
+  (str-ends-with? \"hello\" \"lo\")
+  ;; => true",
+    category: "strings",
 };
 
 /// (str-upper s) → string — the Unicode uppercase form of s, per char.
@@ -349,35 +449,51 @@ pub fn str_reverse(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
 pub fn register(env: &Gc<Env>) {
     env.set(
         "char->string".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char->string", char_to_string))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char->string", char_to_string).with_metadata(&CHAR_TO_STRING_META),
+        )),
     );
     env.set(
         "string->char".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("string->char", string_to_char))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("string->char", string_to_char).with_metadata(&STRING_TO_CHAR_META),
+        )),
     );
     env.set(
         "str-join".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str-join", str_join))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str-join", str_join).with_metadata(&STR_JOIN_META),
+        )),
     );
     env.set(
         "str-split".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str-split", str_split))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str-split", str_split).with_metadata(&STR_SPLIT_META),
+        )),
     );
     env.set(
         "str-trim".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str-trim", str_trim))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str-trim", str_trim).with_metadata(&STR_TRIM_META),
+        )),
     );
     env.set(
         "str-contains?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str-contains?", str_contains))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str-contains?", str_contains).with_metadata(&STR_CONTAINS_META),
+        )),
     );
     env.set(
         "str-starts-with?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str-starts-with?", str_starts_with))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str-starts-with?", str_starts_with).with_metadata(&STR_STARTS_WITH_META),
+        )),
     );
     env.set(
         "str-ends-with?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str-ends-with?", str_ends_with))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str-ends-with?", str_ends_with).with_metadata(&STR_ENDS_WITH_META),
+        )),
     );
 
     // 0.3 L2: char-aware string operations (metadata-annotated batch —

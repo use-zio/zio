@@ -22,7 +22,7 @@
 | L4 | CL 兼容层 cl.zio 12 形状（require :std.cl）+ 差异点文档化 | libs/std/cl.zio + 合同 33 用例三面 | 五门全绿：755/0、CLI 实跑 57+8（cf38545） | done |
 | L5 | 语义修复：set! 未绑定拒绝（双面）、catch 双形状（类型位绑定名拒绝）、宏 span 回落调用处 | special/data.rs、zos_forms.rs + semantic_contract 12 项 | 五门全绿：769/0、self-build 相等、锚点 −0.03%（c27a758） | done |
 | L6 | 续体跨 form 类型化拒绝：每 form 铸 run token + 恢复入口重装 snapshot token；顺带修复 WP-06 resume 帧序 .rev() 倒装遗留缺陷 | vm/engine.rs、loader.rs、types.rs + continuation 24/dynamic_wind 12 重定位 | 五门全绿：769/0、ADR-032 恒等延续全绿（5e4af20） | done |
-| L7 | native 元数据 132 全覆盖 + 特殊形式文档表（37 签名+doc）+ (doc)/(exports) 原语 + apropos 覆盖模块符号 + def/模块级文档提取 | builtins/*.rs、special/mod.rs、query.rs、query_metadata.rs | `(apropos "" 0 100)` documentation 全 :available；四类对象 help 全通 | pending |
+| L7 | native 元数据 132 全覆盖 + 特殊形式文档表（37 签名+doc）+ (doc)/(exports) 原语 + apropos 覆盖模块符号 + def/模块级文档提取 | builtins/*.rs、special/mod.rs、query.rs、query_metadata.rs | `(apropos "" 0 100)` documentation 全 :available；四类对象 help 全通 | done（0.5-dev 补账 c1ad7f9：152+33 native 全元数据、44 特殊形式文档表、`(doc)` 原语、describe Lisp-2 函数槽修复 + defun 文档提取修复；zio-core 767/0 全绿，RUST_MIN_STACK 与 CI 同参） |
 | L8 | 性能基线更新：bench.sh 基线记录刷新（sum_10M 1337ms/fib_30 ~670ms）+ criterion 锚点台账更新 | plan/benchmarks.md | 无回归记录 | pending |
 
 **不做（0.3 明确排除）**：`~`→`,` unquote 改记号、ratio/点对、setf、optional/:key 参数、tagbody/go、`#tag`、docstring 形状（ADR-025 单一来源保持）、amb 跨帧异常修复（保持 book 已知声明 + CPS 前置）、`017` 八进制语义（文档化）。

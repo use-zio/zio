@@ -8,6 +8,14 @@ let output = '';
 let truncated = false;
 let recording = false;
 
+// Engine-side capture API (rebuilt wasm only; feature-detected per session):
+// eval_capture(code) -> { value, output, error } — output is println/print
+// captured by the engine, error marks failure. Absent on the current wasm
+// bundle, so every call site falls back to plain eval().
+type EvalCaptureSession = ZioSession & {
+  eval_capture?(code: string): { value: string; output: string; error: boolean };
+};
+
 function errorMessage(error: unknown) {
   let text = String(error);
   // wasm-bindgen JsValue errors stringify with an "Error: " prefix; strip it
@@ -32,18 +40,60 @@ console.info = capture;
 console.warn = capture;
 console.error = capture;
 
+// Merge the engine's println capture with whatever reached the hijacked
+// console (js/console-log from user code). When the wasm forwards println!
+// to console.log, the two captures repeat the same lines — drop console
+// lines the engine output already covers; otherwise concatenate both.
+function mergeOutputs(engineOutput: string, consoleOutput: string): string {
+  const a = (engineOutput ?? '').replace(/\n$/, '');
+  const b = (consoleOutput ?? '').replace(/\n$/, '');
+  if (!a) return b;
+  if (!b) return a;
+  const aLines = a.split('\n');
+  const seen = new Set(aLines);
+  const extra = b.split('\n').filter((line) => !seen.has(line));
+  return extra.length === 0 ? a : [...aLines, ...extra].join('\n');
+}
+
+// Silent clamp: consumers render "[输出已截断]" from the truncated flag, so
+// the marker must not be embedded in the output text itself.
+function clamp(text: string): { text: string; truncated: boolean } {
+  if (text.length <= outputLimit) return { text, truncated: false };
+  return { text: text.slice(0, outputLimit), truncated: true };
+}
+
 loadEngine().then((engine) => {
-  const session = engine as ZioSession;
+  const session = engine as EvalCaptureSession;
+  const evalCapture = typeof session.eval_capture === 'function' ? session.eval_capture.bind(session) : null;
   globalThis.onmessage = (event: MessageEvent<{ source: string }>) => {
     if (typeof event.data?.source !== 'string') return;
     output = '';
     truncated = false;
     recording = true;
     try {
-      // session.eval is the persistent REPL surface (one Env across calls) —
-      // definitions made in a doc block are visible in the bottom REPL and
-      // vice versa. eval reports failures as an "Error: …" string rather
-      // than throwing, so the failure path is a prefix check.
+      if (evalCapture) {
+        // Preferred path: engine-side capture returns value/output/error in
+        // one call. console capture still runs (js/console-log) and is merged
+        // into the output the same way the consumers render it.
+        const result = evalCapture(event.data.source);
+        const merged = mergeOutputs(result?.output ?? '', output);
+        const out = clamp(merged);
+        const error = result?.error === true;
+        const rawValue = typeof result?.value === 'string' ? result.value : String(result?.value ?? '');
+        if (error) {
+          const message = rawValue.startsWith('Error:') ? rawValue.slice(7).trimStart() : rawValue;
+          send({ type: 'error', message: message.slice(0, outputLimit), output: out.text, truncated: out.truncated || truncated });
+        } else {
+          const clippedValue = clamp(rawValue);
+          send({ type: 'result', value: clippedValue.text, output: out.text, truncated: out.truncated || clippedValue.truncated || truncated });
+        }
+        return;
+      }
+      // Fallback (current wasm): session.eval is the persistent REPL surface
+      // (one Env across calls) — definitions made in a doc block are visible
+      // in the bottom REPL and vice versa. eval reports failures as an
+      // "Error: …" string rather than throwing, so the failure path is a
+      // prefix check.
       const value = session.eval(event.data.source);
       if (typeof value === 'string' && value.startsWith('Error:')) {
         send({ type: 'error', message: value.slice(7).trimStart().slice(0, outputLimit), output, truncated });

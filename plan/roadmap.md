@@ -1,6 +1,6 @@
 # Zio 实现路线图
 
-本页维护依赖与选包顺序；语言是什么由 [docs](../docs/README.md) 定义，实施事实由[基线](implementation-baseline.md)和[矩阵](feature-matrix.md)记录。下列阶段没有日历估时、完成百分比或全平台一次交付承诺。旧路线图、旧规格与验收在 `history/`，不再按旧勾选直接执行。
+本页维护依赖与选包顺序；语言是什么由 [docs](/docs/) 定义，实施事实由[基线](implementation-baseline.md)和[矩阵](feature-matrix.md)记录。下列阶段没有日历估时、完成百分比或全平台一次交付承诺。旧路线图、旧规格与验收在 `history/`，不再按旧勾选直接执行。
 
 ## 七项目标不缩水
 

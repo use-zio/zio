@@ -40,9 +40,9 @@ cargo run -p zio-cli -- hello.zio
 
 | 目录 | 回答的问题 | 入口 |
 | --- | --- | --- |
-| [`docs/`](docs/README.md) | 语言是什么，遵守什么合同，为什么作出这些架构决定？ | [语言地图](docs/language-map.md) · [架构](docs/zio-architecture.md) · [ADRs](docs/adrs.md) |
-| [`book/`](book/README.md) | 怎样读写 Zio 程序？ | [语法速查](book/syntax-reference.md) · [详细语言参考](book/language-reference.md) |
-| [`blog/`](blog/INDEX.md) | 关键设计的动机、替代方案与代价是什么？ | [设计阐述索引](blog/INDEX.md) |
+| [`docs/design/`](docs/design/index.org) | 语言是什么，遵守什么合同，为什么作出这些架构决定？ | [语言地图](docs/design/language-map.org) · [架构](docs/design/zio-architecture.org) · [ADRs](docs/design/adrs.org) |
+| [`docs/manual/`](docs/manual/index.org) | 怎样读写 Zio 程序？ | [语法速查](docs/manual/syntax-reference.org) · [详细语言参考](docs/manual/language-reference.org) |
+| [`docs/blog/`](docs/blog/index.org) | 关键设计的动机、替代方案与代价是什么？ | [设计阐述索引](docs/blog/index.org) |
 | [`plan/`](plan/README.md) | 实现在哪里，接下来做什么，如何验证？ | [实现基线](plan/implementation-baseline.md) · [路线图](plan/roadmap.md) · [工作包](plan/work-packages.md) · [基准方案](plan/benchmarks.md) |
 
 设计与决策不维护完成率、测试数或发布进度；这些只在 `plan/` 中记录。旧规格、实现教程和验收记录保存在 [`plan/history/`](plan/history/README.md)，不能作为当前规范或本轮验收。

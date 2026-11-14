@@ -13,7 +13,26 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::{NativeFn, Value};
+use crate::value::{NativeFn, NativeMetadata, Value};
+
+// ── Registration metadata (L7 第二批) ───────────────────────────────
+// doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
+// 约定见 docs/libdoc-convention.md。
+
+static GENSYM_META: NativeMetadata = NativeMetadata {
+    params: &["prefix?"],
+    rest: None,
+    doc: "(gensym prefix?) — 返回一个进程内唯一的新符号 prefixN（默认前缀 G__）。
+可选前缀必须是字符串；进程级计数保证同进程内两次调用绝不重名（ADR-035）。
+结果是普通符号——WP-07 只有一套符号身份系统，不宣称 CL 式 uninterned。
+参数超过 1 个按参数个数拒绝。
+
+  (gensym)
+  ;; => G__1
+  (gensym \"tmp-\")
+  ;; => tmp-2（示意）",
+    category: "symbols",
+};
 use std::sync::Arc;
 
 /// Starts at 1 so the first generated name reads as a real counter value
@@ -39,6 +58,8 @@ pub fn gensym(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
 pub fn register(env: &Gc<Env>) {
     env.set(
         "gensym".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("gensym", gensym))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("gensym", gensym).with_metadata(&GENSYM_META),
+        )),
     );
 }

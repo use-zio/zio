@@ -18,7 +18,7 @@ use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, SourceMap, Span};
 use crate::special::TailResult;
 use crate::syntax::SyntaxNode;
-use crate::value::{Condition, Function, Macro, NativeFn, Value};
+use crate::value::{Condition, Function, Macro, NativeFn, NativeMetadata, Value};
 
 const SOURCES: [(&str, &str); 3] = [
     (
@@ -252,6 +252,182 @@ impl Drop for Entry<'_> {
     }
 }
 
+// ─── Mechanism metadata (L7) ────────────────────────────────────────────
+// 自举解释器的机制原语文档。这些是内部面 API（implementation 域与
+// compiled frontend 的管道），doc 明确标注用途与协议边界。
+
+macro_rules! imeta {
+    ($id:ident, $params:expr, $rest:expr, $doc:expr) => {
+        static $id: NativeMetadata = NativeMetadata {
+            params: $params,
+            rest: $rest,
+            doc: $doc,
+            category: "internal",
+        };
+    };
+}
+
+imeta!(
+    CHARS_META,
+    &["s"],
+    None,
+    "interpreter/chars (s) — 逐 Unicode 标量拆分字符串为记录向量，每项含 text/byte/line/col/space（行列按 UTF-8 推进）。自举 reader 的字符级定位依赖它。"
+);
+imeta!(
+    BYTE_COUNT_META,
+    &["s"],
+    None,
+    "interpreter/byte-count (s) — 返回字符串 UTF-8 编码的字节长度。\n  ;; => (interpreter/byte-count \"你好\") => 6"
+);
+imeta!(
+    SCALAR_META,
+    &["kind", "text"],
+    None,
+    "interpreter/scalar (kind text) — 按 kind 把文本解析为标量：integer/float/integer-text/float-text/integer-syntax/float-syntax/integer-literal 等。\n  超出机器范围的整数语法按 ADR-028 返回精确 BigInt；非法形状返回 Nil，数字形但分组成违例的返回 :malformed（ADR-037）。"
+);
+imeta!(
+    REGISTER_SOURCE_META,
+    &["source", "name"],
+    None,
+    "interpreter/register-source (source name) — 把 source 以 name 注册进 source_map，返回 source id 整数。"
+);
+imeta!(
+    READER_ERROR_META,
+    &["kind", "detail", "position"],
+    None,
+    "interpreter/reader-error (kind detail position) — 以指定 kind 构造 reader 错误并抛出。\n  kind ∈ eof/token/dispatch/odd-map/quote/string/number/malformed-number/unterminated-block-comment；raw-reader 模式下降级为普通错误文本。"
+);
+imeta!(
+    ENV_META,
+    &["op"],
+    Some("args"),
+    "interpreter/env (op & args) — 关键字分发的环境机制操作：root/new/get/owned/lookup/lookup-fn/lookup-callable/get-callable/set 等。\n  环境句柄是不透明整数，只能由本族原语产生，勿手工构造。"
+);
+imeta!(
+    CALLABLE_INFO_META,
+    &["callable"],
+    None,
+    "interpreter/callable-info (callable) — 返回 callable 的结构信息 map：kind/name/params/rest/env/body；编译宏附 compiled-callable。"
+);
+imeta!(
+    FUTURE_INFO_META,
+    &["function"],
+    None,
+    "interpreter/future-info (function) — 返回函数的结构 {params env body}（body 为语法节点向量）。"
+);
+imeta!(
+    VECTOR_SWAP_META,
+    &["v", "i", "j"],
+    None,
+    "interpreter/vector-swap (v i j) — 返回 i/j 两元素交换后的新向量；越界报错，i=j 时返回原样拷贝。"
+);
+imeta!(
+    PROTECT_META,
+    &["function", "args", "position"],
+    None,
+    "interpreter/protect (function args position) — 调用解释器实现域函数，结果包成 [ok? value] 信封；非实现域函数（含用户函数）一律拒绝。"
+);
+imeta!(
+    READER_PROTECT_META,
+    &["function", "args", "position"],
+    None,
+    "interpreter/reader-protect (function args position) — 同 protect 的信封调用，但期间进入 raw-reader 模式（错误不带跨位装帧）。"
+);
+imeta!(
+    RAISE_META,
+    &["handle"],
+    None,
+    "interpreter/raise (handle) — 取回已存储的错误句柄并重新抛出（与 protect 信封协议配套）。"
+);
+imeta!(
+    ERROR_META,
+    &["kind", "detail", "position"],
+    None,
+    "interpreter/error (kind detail position) — 构造带类型与可选跨度的错误并抛出。"
+);
+imeta!(
+    CONDITION_META,
+    &["op"],
+    Some("args"),
+    "interpreter/condition (op & args) — 关键字分发的条件机制：make/predicate/name/uncaught/restart/callable 等。"
+);
+imeta!(
+    MODULE_META,
+    &["op"],
+    Some("args"),
+    "interpreter/module (op & args) — 关键字分发的模块机制：push-exports/add-export/take-exports/register/require 等。"
+);
+imeta!(
+    ZOS_META,
+    &["op"],
+    Some("args"),
+    "interpreter/zos (op & args) — 关键字分发的 ZOS（CLOS 面）机制：class/generic/method/next/package 等；方法限定符与特化符在此校验。"
+);
+imeta!(
+    SOURCE_META,
+    &["path"],
+    None,
+    "interpreter/source (path) — 读取路径源码并注册 source_map，返回 {source source-id}；相对路径依次尝试当前源目录与 cwd。"
+);
+imeta!(
+    FUNCTION_META,
+    &["params", "rest", "body", "env"],
+    None,
+    "interpreter/function (params rest body env) — 由结构（参数表/rest 名/body 语法节点/env 句柄）构造普通函数对象，自举编译器建函数用。"
+);
+imeta!(
+    MACRO_META,
+    &["name", "params", "rest", "body", "env"],
+    None,
+    "interpreter/macro (name params rest body env) — 由结构构造宏对象。"
+);
+imeta!(
+    CALL_META,
+    &["callable", "args", "env", "position"],
+    None,
+    "interpreter/call (callable args env position) — 在指定 env 句柄上下文（MetaEngine）中调用 callable，position 为错误兜底 span。"
+);
+
+fn interp_meta(name: &str) -> &'static NativeMetadata {
+    match name {
+        "chars" => &CHARS_META,
+        "byte-count" => &BYTE_COUNT_META,
+        "scalar" => &SCALAR_META,
+        "register-source" => &REGISTER_SOURCE_META,
+        "reader-error" => &READER_ERROR_META,
+        "env" => &ENV_META,
+        "callable-info" => &CALLABLE_INFO_META,
+        "future-info" => &FUTURE_INFO_META,
+        "vector-swap" => &VECTOR_SWAP_META,
+        "protect" => &PROTECT_META,
+        "reader-protect" => &READER_PROTECT_META,
+        "raise" => &RAISE_META,
+        "error" => &ERROR_META,
+        "condition" => &CONDITION_META,
+        "module" => &MODULE_META,
+        "zos" => &ZOS_META,
+        "source" => &SOURCE_META,
+        "function" => &FUNCTION_META,
+        "macro" => &MACRO_META,
+        "call" => &CALL_META,
+        _ => &CALL_META, // 注册列表固定，此臂仅为穷尽性
+    }
+}
+
+const ZIO_META_READ_META: NativeMetadata = NativeMetadata {
+    params: &["source", "name"],
+    rest: None,
+    doc: "zio-meta-read (source name) — 元面入口：经源定义的 reader 把 source 读为严格语法节点向量（不求值）；先安装解释器实现。",
+    category: "meta",
+};
+
+const ZIO_META_EVAL_META: NativeMetadata = NativeMetadata {
+    params: &["source", "name"],
+    rest: None,
+    doc: "zio-meta-eval (source name) — 元面入口：经源定义的 reader+evaluator 求值 source，永不走 Rust 目标 eval。",
+    category: "meta",
+};
+
 /// Register lazy public entries and storage/capability primitives in this context.
 pub fn register(ctx: &EvalContext) {
     // The mechanism natives live in the shared base env (WP-02); the
@@ -325,15 +501,15 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
     ] {
         let weak = Rc::downgrade(&state);
         let full_name = format!("interpreter/{name}");
-        let function = Value::NativeFunction(Arc::new(NativeFn::new(
-            full_name.clone(),
-            move |args, engine| {
+        let function = Value::NativeFunction(Arc::new(
+            NativeFn::new(full_name.clone(), move |args, engine| {
                 let state = weak
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
                 mechanism(&state, name, args.to_vec(), engine)
-            },
-        )));
+            })
+            .with_metadata(interp_meta(name)),
+        ));
         // Mechanism natives register in the shared base env (WP-02): the
         // compiled frontend resolves them through its lexical chain, and
         // user code still reaches them through the root env's parent.
@@ -342,27 +518,35 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
     }
     for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
         let state = state.clone();
+        let meta = if evaluate {
+            &ZIO_META_EVAL_META
+        } else {
+            &ZIO_META_READ_META
+        };
         crate::bootstrap::base_env(ctx).set(
             name.into(),
-            Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
-                arity(&args, 2)?;
-                let source = string(&args[0])?;
-                let name = string(&args[1])?;
-                let _entry = Entry::enter(&state);
-                state.install(engine)?;
-                let id = engine.source_map().register(name.into(), source.into());
-                let nodes = state.implementation_call(
-                    "zi-read",
-                    vec![Value::String(source.into()), Value::Integer(id.0 as i64)],
-                    engine,
-                )?;
-                validate_nodes(&nodes, engine)?;
-                if evaluate {
-                    state.implementation_call("zi-eval", vec![nodes, Value::Integer(0)], engine)
-                } else {
-                    Ok(nodes)
-                }
-            }))),
+            Value::NativeFunction(Arc::new(
+                NativeFn::new(name, move |args, engine| {
+                    arity(&args, 2)?;
+                    let source = string(&args[0])?;
+                    let name = string(&args[1])?;
+                    let _entry = Entry::enter(&state);
+                    state.install(engine)?;
+                    let id = engine.source_map().register(name.into(), source.into());
+                    let nodes = state.implementation_call(
+                        "zi-read",
+                        vec![Value::String(source.into()), Value::Integer(id.0 as i64)],
+                        engine,
+                    )?;
+                    validate_nodes(&nodes, engine)?;
+                    if evaluate {
+                        state.implementation_call("zi-eval", vec![nodes, Value::Integer(0)], engine)
+                    } else {
+                        Ok(nodes)
+                    }
+                })
+                .with_metadata(meta),
+            )),
         );
     }
 }

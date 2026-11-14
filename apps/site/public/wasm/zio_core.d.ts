@@ -15,6 +15,15 @@ export class ZioSession {
      * `Error: ...` string on failure. State persists across calls.
      */
     eval(code: string): string;
+    /**
+     * Evaluate like `eval`, but return a JS record
+     * `{ value: string, output: string, error: boolean }`: `value` is the
+     * same last-value repr (or `Error: ...` string), `output` is the text
+     * print/println emitted during *this* evaluation (println separates
+     * lines with `\n`), and `error` marks an Error result. The console
+     * mirror keeps running, so `eval` consumers are unaffected.
+     */
+    eval_capture(code: string): any;
     eval_json(source: string, name: string): string;
     eval_source(source: string, name: string): string;
     constructor();
@@ -43,6 +52,7 @@ export interface InitOutput {
     readonly parse_zio: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly ziosession_add_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ziosession_eval: (a: number, b: number, c: number, d: number) => void;
+    readonly ziosession_eval_capture: (a: number, b: number, c: number) => number;
     readonly ziosession_eval_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ziosession_eval_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ziosession_new: (a: number) => void;

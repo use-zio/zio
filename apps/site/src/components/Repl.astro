@@ -31,9 +31,8 @@ const { variant = 'hero' } = Astro.props;
     <button type="button" class="preset-btn repl-clear" id="repl-clear">清空输出</button>
   </div>
   <form id="repl-form" class="repl-editor">
-    <label for="repl-input">Zio 源码（多行；Ctrl / ⌘ + Enter 执行，Tab 缩进）</label>
-    <textarea id="repl-input" rows={variant === 'studio' ? 12 : 6} spellcheck="false">(defun square [x] (* x x))
-(square 7)</textarea>
+    <label>Zio 源码（多行；Enter 执行，Shift+Enter 换行，Tab 缩进）</label>
+    <div id="repl-editor-host" aria-label="Zio 源码编辑器"></div>
     <div class="repl-actions">
       <button id="repl-run" type="submit" class="btn btn-primary" disabled>引擎加载中…</button>
       <span class="repl-hint">同一会话保留你定义的函数与数据</span>

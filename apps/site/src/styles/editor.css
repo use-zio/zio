@@ -1,0 +1,155 @@
+/* CodeMirror 6 theme for the shared zio editor (zio-editor.ts).
+   All colors resolve from the global zt-* design tokens, so
+   html[data-theme="dark|light"] switches propagate with zero JS re-render.
+   Specificity note: CodeMirror mounts its base theme as runtime <style>
+   rules prefixed with a generated class on .cm-editor (≈0,2,0), which land
+   later in the head than this static stylesheet — every override here is
+   therefore scoped under `.zio-editor .cm-editor …` to win on specificity
+   instead of order. */
+
+.zio-editor {
+  --zio-editor-min-rows: 6;
+  --zio-editor-max-rows: 24;
+  border: 1px solid var(--border-default);
+  border-radius: var(--zt-radius-md);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  transition: border-color var(--zt-motion-fast) var(--zt-ease);
+}
+.zio-editor:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* Hero/studio REPL host keeps the legacy dashed-free inset surface; doc
+   block edit mode keeps the dashed "editing" affordance of the old
+   textarea.zio-block-editor. */
+.zio-editor.zio-block-editor-host {
+  border-style: dashed;
+  background: var(--bg-surface);
+  min-height: 3.2em;
+}
+.zio-editor.zio-doc-execution-editor {
+  background: var(--bg-inset);
+  border-color: var(--border-highlight);
+}
+.zio-editor.zio-editor-compact {
+  --zio-editor-min-rows: 1;
+  --zio-editor-max-rows: 6;
+}
+
+.zio-editor .cm-editor {
+  outline: none;
+  font-size: var(--zt-fs-code);
+  background: transparent;
+  border-radius: inherit;
+  min-height: calc(var(--zio-editor-min-rows) * 1.6em);
+  max-height: calc(var(--zio-editor-max-rows) * 1.6em);
+}
+.zio-editor .cm-editor.cm-focused { outline: none; }
+.zio-editor .cm-scroller {
+  font-family: var(--zt-font-mono);
+  font-size: inherit;
+  line-height: 1.6;
+  overflow: auto;
+}
+.zio-editor .cm-content {
+  color: var(--text-primary);
+  caret-color: var(--accent-primary);
+  padding: var(--zt-space-2) 0;
+}
+.zio-editor .cm-line {
+  padding: 0 var(--zt-space-3);
+}
+.zio-editor .cm-cursor,
+.zio-editor .cm-dropCursor {
+  border-left-color: var(--accent-primary);
+  border-left-width: 2px;
+}
+.zio-editor .cm-editor .cm-selectionBackground,
+.zio-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  border-radius: 3px;
+}
+.zio-editor .cm-placeholder {
+  color: var(--text-tertiary);
+}
+.zio-editor .cm-matchingBracket,
+.zio-editor .cm-nonmatchingBracket {
+  color: inherit;
+  background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+  outline: none;
+}
+
+/* ── Completion popup (rendered inside view.dom, so scoping holds) ── */
+.zio-editor .cm-tooltip.cm-tooltip-autocomplete {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--zt-radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--zt-shadow-lg);
+  overflow: hidden;
+  padding: 4px;
+  font-family: var(--zt-font-mono);
+}
+.zio-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+  font-family: var(--zt-font-mono);
+  font-size: var(--zt-fs-code);
+  line-height: 1.45;
+  max-height: 15.5em;
+  min-width: 220px;
+}
+.zio-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+  color: var(--text-primary);
+  padding: 3px 10px 3px 4px;
+  border-radius: var(--zt-radius-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zio-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--accent-subtle);
+  color: var(--text-primary);
+}
+.zio-editor .cm-completionIcon {
+  opacity: .9;
+  width: 1.4em;
+}
+.zio-editor .cm-completionIcon::before { color: var(--text-tertiary); }
+.zio-editor li[aria-selected] .cm-completionIcon::before { color: var(--accent-primary); }
+.zio-editor .cm-completionDetail {
+  color: var(--text-tertiary);
+  font-style: normal;
+  margin-left: 12px;
+  font-size: var(--zt-fs-caption);
+}
+.zio-editor .cm-completionInfo {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--zt-radius-sm);
+  box-shadow: var(--zt-shadow-md);
+  padding: 10px 12px;
+  margin: 4px;
+  max-width: min(360px, 70vw);
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-sans, var(--zt-font-sans));
+  font-size: var(--zt-fs-caption);
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+/* No matching option at all → CM keeps an empty popup; hide it. */
+.zio-editor .cm-tooltip.cm-tooltip-autocomplete > ul:empty { display: none; }
+
+/* ── Host-context sizing ─────────────────────────────────────────── */
+/* Bottom dock REPL: entry row is a flex row (input + 执行 button). */
+.zio-repl-entry .zio-editor {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-canvas);
+  border-radius: var(--zt-radius-sm);
+}
+/* Doc execution panel editor mirrors the old textarea metrics. */
+.zio-editor.zio-doc-execution-editor .cm-editor {
+  min-height: calc(var(--zio-editor-min-rows, 8) * 1.6em);
+}

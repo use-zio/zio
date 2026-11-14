@@ -4,13 +4,15 @@
 // block is usable in the next — the same semantics as an org :session.
 
 import { run } from './zio-session';
+import { createZioEditor, type ZioEditorHandle } from './zio-editor';
 
 const RUN_LABEL = '运行';
 
 interface Block {
   pre: HTMLElement;
   code: HTMLElement;
-  textarea: HTMLTextAreaElement | null;
+  editor: ZioEditorHandle | null;
+  editorHost: HTMLElement | null;
   output: HTMLElement;
   status: HTMLElement;
   runBtn: HTMLButtonElement;
@@ -20,7 +22,7 @@ interface Block {
 const blocks: Block[] = [];
 
 function codeOf(block: Block): string {
-  return block.textarea ? block.textarea.value : (block.code.textContent ?? '');
+  return block.editor ? block.editor.getValue() : (block.code.textContent ?? '');
 }
 
 function showOutput(block: Block, text: string, isError: boolean) {
@@ -107,35 +109,40 @@ function enhance(pre: HTMLElement) {
   pre.after(output);
   pre.before(toolbar);
 
-  const block: Block = { pre, code, textarea: null, output, status, runBtn, editBtn };
+  const block: Block = { pre, code, editor: null, editorHost: null, output, status, runBtn, editBtn };
   blocks.push(block);
 
   editBtn.addEventListener('click', () => {
-    if (block.textarea) {
-      const value = block.textarea.value;
-      block.textarea.remove();
-      block.textarea = null;
+    if (block.editor && block.editorHost) {
+      const value = block.editor.getValue();
+      block.editor.destroy();
+      block.editor = null;
+      block.editorHost.remove();
+      block.editorHost = null;
       code.textContent = value;
       pre.hidden = false;
       editBtn.textContent = '编辑';
       return;
     }
-    const area = document.createElement('textarea');
-    area.className = 'zio-block-editor';
-    area.value = code.textContent ?? '';
-    area.spellcheck = false;
-    area.rows = Math.min(24, Math.max(3, area.value.split('\n').length));
-    area.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        execute(block);
-      }
-    });
+    const value = code.textContent ?? '';
+    // 编辑态:CM 编辑器替代原 textarea.zio-block-editor(虚线边框编辑面)。
+    // 普通回车换行,Ctrl / ⌘ + Enter 运行(与旧 textarea 一致)。
+    const host = document.createElement('div');
+    host.className = 'zio-block-editor-host';
+    const rows = Math.min(24, Math.max(3, value.split('\n').length));
     pre.hidden = true;
-    pre.after(area);
-    block.textarea = area;
+    pre.after(host);
+    block.editor = createZioEditor(host, {
+      value,
+      lineWrapping: true,
+      minRows: rows,
+      maxRows: 24,
+      ariaLabel: '编辑 Zio 代码块（Ctrl / ⌘ + Enter 运行）',
+      onCtrlEnter: () => execute(block),
+    });
+    block.editorHost = host;
     editBtn.textContent = '完成';
-    area.focus();
+    block.editor.focus();
   });
 
   runBtn.addEventListener('click', () => execute(block));

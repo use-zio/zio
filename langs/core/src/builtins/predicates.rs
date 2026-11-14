@@ -6,7 +6,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::{NativeFn, Value};
+use crate::value::{NativeFn, NativeMetadata, Value};
 
 fn unary_pred<P>(args: &[Value], pred: P) -> Result<Value, EvalError>
 where
@@ -360,136 +360,498 @@ pub fn equal(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErro
     Ok(Value::Boolean(true))
 }
 
+// ── Registration metadata (docs/libdoc-convention.md) ───────────────
+
+const NIL_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(nil? x) — x 为 nil 时为 true。
+一元谓词；false 不是 nil。
+  (nil? nil)
+  ;; => true",
+};
+
+const BOOLEAN_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(boolean? x) — x 为布尔值时为 true。
+  (boolean? false)
+  ;; => true",
+};
+
+const NUMBER_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(number? x) — x 是数字（机器整数、bigint 或浮点）时为 true。
+  (number? 1.5)
+  ;; => true",
+};
+
+const INTEGER_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(integer? x) — x 是精确整数（机器整数或 bigint）时为 true。
+与 number? 不互换：浮点 1.0 不是整数；float? 只认浮点。分开是因为两者可互换会把 1.0 经 i64 往返而悄悄改变算术。
+  (integer? 3)
+  ;; => true
+
+  (integer? 3.0)
+  ;; => false",
+};
+
+const FLOAT_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(float? x) — x 是浮点实数时为 true。
+精确整数不是浮点。
+  (float? 1.5)
+  ;; => true",
+};
+
+const BIGINT_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(bigint? x) — x 是任意精度整数表示时为 true。
+与 integer? 的差别：integer? 同时接受机器整数与 bigint，bigint? 只认任意精度表示（超出机器范围的字面量或 bigint 运算结果）。
+  (bigint? 100000000000000000000)
+  ;; => true",
+};
+
+const STRING_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(string? x) — x 是字符串时为 true。
+  (string? \"hi\")
+  ;; => true",
+};
+
+const SYMBOL_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(symbol? x) — x 是符号时为 true。
+关键字不是符号。
+  (symbol? 'abc)
+  ;; => true",
+};
+
+const KEYWORD_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(keyword? x) — x 是关键字时为 true。
+  (keyword? :abc)
+  ;; => true",
+};
+
+const LIST_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(list? x) — x 是列表时为 true。
+向量不是列表。
+  (list? '(1 2))
+  ;; => true",
+};
+
+const VECTOR_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(vector? x) — x 是向量时为 true。
+列表不是向量。
+  (vector? [1 2])
+  ;; => true",
+};
+
+const MAP_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(map? x) — x 是映射时为 true。
+  (map? {:a 1})
+  ;; => true",
+};
+
+const FN_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(fn? x) — x 可作为函数调用（源函数、native 函数或宏）时为 true。
+历史读法包含宏；只认函数值时用 function?（ADR-044）。
+  (fn? map)
+  ;; => true",
+};
+
+const FUNCTION_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(function? x) — x 是函数值（源函数或 native 函数）时为 true。
+宏不是函数值——CL functionp 语义去掉宏情形（ADR-044）。
+  (function? (fn [x] x))
+  ;; => true",
+};
+
+const CHAR_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(char? x) — x 是字符时为 true。
+  (char? #\\a)
+  ;; => true",
+};
+
+const CHAR_TO_INTEGER_META: NativeMetadata = NativeMetadata {
+    params: &["c"],
+    rest: None,
+    category: "predicates",
+    doc: "(char->integer c) — 返回字符 c 的 Unicode 码点。
+  (char->integer #\\a)
+  ;; => 97",
+};
+
+const INTEGER_TO_CHAR_META: NativeMetadata = NativeMetadata {
+    params: &["n"],
+    rest: None,
+    category: "predicates",
+    doc: "(integer->char n) — 返回码点 n 对应的字符。
+n 不是合法 Unicode 码点（含代理区）时是类型化拒绝。
+  (integer->char 97)
+  ;; => #\\a",
+};
+
+const CHAR_EQ_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(char=? a b) — 两字符是同一码点时为 true。
+两边都必须是字符，否则类型错误。
+  (char=? #\\a #\\a)
+  ;; => true",
+};
+
+const CHAR_LT_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(char<? a b) — a 的码点小于 b 时为 true。
+顺序是 Unicode 标量序，与 char->integer 一致（ADR-036）。
+  (char<? #\\a #\\b)
+  ;; => true",
+};
+
+const CHAR_LE_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(char<=? a b) — a 的码点不大于 b 时为 true。
+顺序是 Unicode 标量序（ADR-036）。
+  (char<=? #\\a #\\a)
+  ;; => true",
+};
+
+const CHAR_GT_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(char>? a b) — a 的码点大于 b 时为 true。
+顺序是 Unicode 标量序（ADR-036）。
+  (char>? #\\b #\\a)
+  ;; => true",
+};
+
+const CHAR_GE_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(char>=? a b) — a 的码点不小于 b 时为 true。
+顺序是 Unicode 标量序（ADR-036）。
+  (char>=? #\\b #\\b)
+  ;; => true",
+};
+
+const TYPE_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(type x) — 返回 x 的类型关键字。
+整数与 bigint 同为 :integer；可调用值区分 :fn（含宏）与 :native-fn；结构与值类型的完整清单见 value_type。
+  (type 1)
+  ;; => :integer
+
+  (type \"s\")
+  ;; => :string",
+};
+
+const EQ_Q_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(eq? a b) — 同一性相等：立即量按值，引用类型按身份。
+符号与关键字按名字比较；字符串与集合没有暴露的身份，永远不为 eq?（用 eqv?/equal?）；恰好两个参数。
+  (eq? 'a 'a)
+  ;; => true
+
+  (eq? \"a\" \"a\")
+  ;; => false",
+};
+
+const EQV_Q_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(eqv? a b) — eq? 加上字符串内容相等。
+集合仍排除：不同实例为 false，结构比较用 equal?。
+  (eqv? \"a\" \"a\")
+  ;; => true",
+};
+
+const EQUAL_Q_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: Some("more"),
+    category: "predicates",
+    doc: "(equal? a b more...) — 深结构相等，全部参数为真时 true。
+语义与 = 相同（浮点按位、函数按身份）；至少两个参数。
+  (equal? [1 \"s\"] [1 \"s\"])
+  ;; => true",
+};
+
+const STR_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("items"),
+    category: "predicates",
+    doc: "(str items...) — 把参数连接成一个字符串，字符串不加引号。
+零参数返回空串；非字符串按显示形式渲染。
+  (str \"a\" 1 :k)
+  ;; => \"a1:k\"",
+};
+
+const KEYWORD_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(keyword x) — 把字符串或符号转换为关键字。
+关键字原样返回；其他类型拒绝。
+  (keyword \"abc\")
+  ;; => :abc",
+};
+
+const SYMBOL_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(symbol x) — 把字符串或关键字转换为符号。
+符号原样返回；其他类型拒绝。
+  (symbol \"abc\")
+  ;; => abc",
+};
+
+const NAME_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(name x) — 返回关键字或符号的裸文本（去掉冒号），字符串原样返回。
+记录查询以关键字命名而存储以字符串为键时靠它对齐。
+  (name :memory/id)
+  ;; => \"memory/id\"",
+};
+
 pub fn register(env: &Gc<Env>) {
     // Type predicates
     env.set(
         "nil?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("nil?", is_nil))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("nil?", is_nil).with_metadata(&NIL_Q_META),
+        )),
     );
     env.set(
         "boolean?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("boolean?", is_boolean))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("boolean?", is_boolean).with_metadata(&BOOLEAN_Q_META),
+        )),
     );
     env.set(
         "number?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("number?", is_number))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("number?", is_number).with_metadata(&NUMBER_Q_META),
+        )),
     );
     env.set(
         "integer?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("integer?", is_integer))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("integer?", is_integer).with_metadata(&INTEGER_Q_META),
+        )),
     );
     env.set(
         "float?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("float?", is_float))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("float?", is_float).with_metadata(&FLOAT_Q_META),
+        )),
     );
     env.set(
         "bigint?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bigint?", is_bigint))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bigint?", is_bigint).with_metadata(&BIGINT_Q_META),
+        )),
     );
     env.set(
         "string?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("string?", is_string))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("string?", is_string).with_metadata(&STRING_Q_META),
+        )),
     );
     env.set(
         "symbol?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("symbol?", is_symbol))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("symbol?", is_symbol).with_metadata(&SYMBOL_Q_META),
+        )),
     );
     env.set(
         "keyword?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("keyword?", is_keyword))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("keyword?", is_keyword).with_metadata(&KEYWORD_Q_META),
+        )),
     );
     env.set(
         "list?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("list?", is_list))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("list?", is_list).with_metadata(&LIST_Q_META),
+        )),
     );
     env.set(
         "vector?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("vector?", is_vector))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("vector?", is_vector).with_metadata(&VECTOR_Q_META),
+        )),
     );
     env.set(
         "map?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("map?", is_map))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("map?", is_map).with_metadata(&MAP_Q_META),
+        )),
     );
     env.set(
         "fn?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("fn?", is_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("fn?", is_fn).with_metadata(&FN_Q_META),
+        )),
     );
     env.set(
         "function?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("function?", is_function_value))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("function?", is_function_value).with_metadata(&FUNCTION_Q_META),
+        )),
     );
     env.set(
         "char?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char?", is_char))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char?", is_char).with_metadata(&CHAR_Q_META),
+        )),
     );
 
     // Characters
     env.set(
         "char->integer".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char->integer", char_to_integer))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char->integer", char_to_integer).with_metadata(&CHAR_TO_INTEGER_META),
+        )),
     );
     env.set(
         "integer->char".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("integer->char", integer_to_char))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("integer->char", integer_to_char).with_metadata(&INTEGER_TO_CHAR_META),
+        )),
     );
     env.set(
         "char=?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char=?", char_eq))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char=?", char_eq).with_metadata(&CHAR_EQ_META),
+        )),
     );
     // Character comparison (ADR-036)
     env.set(
         "char<?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char<?", char_lt))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char<?", char_lt).with_metadata(&CHAR_LT_META),
+        )),
     );
     env.set(
         "char<=?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char<=?", char_le))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char<=?", char_le).with_metadata(&CHAR_LE_META),
+        )),
     );
     env.set(
         "char>?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char>?", char_gt))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char>?", char_gt).with_metadata(&CHAR_GT_META),
+        )),
     );
     env.set(
         "char>=?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("char>=?", char_ge))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("char>=?", char_ge).with_metadata(&CHAR_GE_META),
+        )),
     );
 
     // Reflection
     env.set(
         "type".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("type", type_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("type", type_fn).with_metadata(&TYPE_META),
+        )),
     );
 
     // Equivalence
     env.set(
         "eq?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("eq?", eq))),
+        Value::NativeFunction(Arc::new(NativeFn::new("eq?", eq).with_metadata(&EQ_Q_META))),
     );
     env.set(
         "eqv?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("eqv?", eqv))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("eqv?", eqv).with_metadata(&EQV_Q_META),
+        )),
     );
     env.set(
         "equal?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("equal?", equal))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("equal?", equal).with_metadata(&EQUAL_Q_META),
+        )),
     );
 
     // Conversion
     env.set(
         "str".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("str", str_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("str", str_fn).with_metadata(&STR_META),
+        )),
     );
     env.set(
         "keyword".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("keyword", keyword_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("keyword", keyword_fn).with_metadata(&KEYWORD_META),
+        )),
     );
     env.set(
         "name".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("name", name_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("name", name_fn).with_metadata(&NAME_META),
+        )),
     );
     env.set(
         "symbol".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("symbol", symbol_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("symbol", symbol_fn).with_metadata(&SYMBOL_META),
+        )),
     );
 }
 

@@ -8,7 +8,7 @@
 use crate::context::EvalEngine;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::Value;
+use crate::value::{NativeMetadata, Value};
 use im::Vector;
 
 use crate::zos::package::{Package, SymbolStatus};
@@ -29,6 +29,135 @@ fn expect_symbol_name(arg: &Value) -> Result<String, EvalError> {
         other => Err(EvalError::type_error("symbol", other.value_type())),
     }
 }
+
+// ── Registration metadata (L7 第二批) ───────────────────────────────
+// doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
+// 约定见 docs/libdoc-convention.md。声明走 defpackage 特殊形式；
+// 这批 native 覆盖查找与程序化组合（WP-07 slice 2，ADR-024 细则 2）。
+
+static FIND_PACKAGE_META: NativeMetadata = NativeMetadata {
+    params: &["name"],
+    rest: None,
+    doc: "(find-package name) — 返回已注册的名为 name 的包，未注册时返回 nil。
+name 接受符号或 keyword（keyword 去掉冒号作为名字）；参数个数恰好一个。
+
+  (find-package :zlisp)
+  ;; => 包值或 nil",
+    category: "package",
+};
+
+static PACKAGE_NAME_META: NativeMetadata = NativeMetadata {
+    params: &["pkg"],
+    rest: None,
+    doc: "(package-name pkg) — 返回包 pkg 的名字，形式为 keyword。
+第一个参数必须是包对象。
+
+  (package-name (find-package :zlisp))
+  ;; => :zlisp",
+    category: "package",
+};
+
+static PACKAGE_EXPORTS_META: NativeMetadata = NativeMetadata {
+    params: &["pkg"],
+    rest: None,
+    doc: "(package-exports pkg) — 返回包 pkg 拥有且已导出的符号，按名称排序的向量。
+第一个参数必须是包对象。
+
+  (package-exports pkg)
+  ;; => 按名称排序的符号向量",
+    category: "package",
+};
+
+static PACKAGE_USES_META: NativeMetadata = NativeMetadata {
+    params: &["pkg"],
+    rest: None,
+    doc: "(package-uses pkg) — 返回包 pkg 直接使用的包，按声明顺序排列的向量。
+只含直接 use 列表，不含传递使用；第一个参数必须是包对象。
+
+  (package-uses pkg)
+  ;; => 使用的包组成的向量",
+    category: "package",
+};
+
+static PACKAGE_LOOKUP_META: NativeMetadata = NativeMetadata {
+    params: &["pkg", "sym"],
+    rest: None,
+    doc: "(package-lookup pkg sym) — 返回名字 sym 在包 pkg 中的可见性状态。
+结果为 :external、:internal、:inherited 之一；不可见时返回 nil；
+继承名歧义是指出各来源的类型化错误。sym 接受符号或 keyword。
+
+  (package-lookup pkg 'car)
+  ;; => :external 或 :internal 或 :inherited 或 nil",
+    category: "package",
+};
+
+static INTERN_META: NativeMetadata = NativeMetadata {
+    params: &["pkg-or-sym", "sym?"],
+    rest: None,
+    doc: "(intern pkg sym) / (intern sym) — 把名字 sym 作为自有符号 intern 进包，返回该符号名。
+两参形式 intern 到 pkg；单参形式 intern 到当前包（细则 3），
+没有当前包时是指向 in-package 的类型化错误。intern 幂等；
+sym 接受符号或 keyword。
+
+  (intern pkg 'mysym)
+  ;; => mysym",
+    category: "package",
+};
+
+static PACKAGE_EXPORT_META: NativeMetadata = NativeMetadata {
+    params: &["pkg", "sym"],
+    rest: None,
+    doc: "(package-export pkg sym) — 把包 pkg 的自有符号 sym 标记为导出，返回 nil。
+导出未在本包 intern 的名字是类型化错误；sym 接受符号或 keyword。
+
+  (package-export pkg 'mysym)
+  ;; => nil",
+    category: "package",
+};
+
+static PACKAGE_USE_META: NativeMetadata = NativeMetadata {
+    params: &["pkg", "used"],
+    rest: None,
+    doc: "(package-use pkg used) — 把包 used 加进包 pkg 的 use 列表，返回 nil。
+幂等；自用（pkg 与 used 相同）是类型化错误。两个参数都必须是包对象。
+
+  (package-use pkg other)
+  ;; => nil",
+    category: "package",
+};
+
+static IN_PACKAGE_META: NativeMetadata = NativeMetadata {
+    params: &["name"],
+    rest: None,
+    doc: "(in-package name) — 把当前包动态上下文切换到已注册的包 name，返回该包值。
+name 接受符号或 keyword；未注册的名字报错（细则 3）。
+
+  (in-package :zlisp)
+  ;; => :zlisp 对应的包",
+    category: "package",
+};
+
+static CURRENT_PACKAGE_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: None,
+    doc: "(current-package) — 返回当前包，未设置时返回 nil。
+不支持参数（细则 3）。
+
+  (current-package)
+  ;; => 包值或 nil",
+    category: "package",
+};
+
+static PACKAGE_P_META: NativeMetadata = NativeMetadata {
+    params: &["v"],
+    rest: None,
+    doc: "(package? v) — 返回 v 是否为包对象。
+恰好一个参数；任何其他类型返回 false。
+
+  (package? (find-package :zlisp))
+  ;; => true",
+    category: "package",
+};
 
 /// (find-package :name) — the registered package or nil.
 fn find_package_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -177,23 +306,25 @@ fn package_p_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 
 pub fn register(env: &Gc<Env>) {
     use crate::value::NativeFn;
-    let bind = |name: &str, f: fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>| {
+    let bind = |name: &str,
+                f: fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>,
+                meta: &'static NativeMetadata| {
         env.set(
             name.to_string(),
-            Value::NativeFunction(Arc::new(NativeFn::new(name, f))),
+            Value::NativeFunction(Arc::new(NativeFn::new(name, f).with_metadata(meta))),
         );
     };
-    bind("find-package", find_package_fn);
-    bind("package-name", package_name_fn);
-    bind("package-exports", package_exports_fn);
-    bind("package-uses", package_uses_fn);
-    bind("package-lookup", package_lookup_fn);
-    bind("intern", intern_fn);
-    bind("package-export", package_export_fn);
-    bind("package-use", package_use_fn);
-    bind("in-package", in_package_fn);
-    bind("current-package", current_package_fn);
-    bind("package?", package_p_fn);
+    bind("find-package", find_package_fn, &FIND_PACKAGE_META);
+    bind("package-name", package_name_fn, &PACKAGE_NAME_META);
+    bind("package-exports", package_exports_fn, &PACKAGE_EXPORTS_META);
+    bind("package-uses", package_uses_fn, &PACKAGE_USES_META);
+    bind("package-lookup", package_lookup_fn, &PACKAGE_LOOKUP_META);
+    bind("intern", intern_fn, &INTERN_META);
+    bind("package-export", package_export_fn, &PACKAGE_EXPORT_META);
+    bind("package-use", package_use_fn, &PACKAGE_USE_META);
+    bind("in-package", in_package_fn, &IN_PACKAGE_META);
+    bind("current-package", current_package_fn, &CURRENT_PACKAGE_META);
+    bind("package?", package_p_fn, &PACKAGE_P_META);
 }
 
 use crate::env::Env;

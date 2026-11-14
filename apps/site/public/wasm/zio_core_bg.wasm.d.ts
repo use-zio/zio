@@ -6,6 +6,7 @@ export const eval_zio: (a: number, b: number, c: number) => void;
 export const parse_zio: (a: number, b: number, c: number, d: number, e: number) => void;
 export const ziosession_add_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const ziosession_eval: (a: number, b: number, c: number, d: number) => void;
+export const ziosession_eval_capture: (a: number, b: number, c: number) => number;
 export const ziosession_eval_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const ziosession_eval_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const ziosession_new: (a: number) => void;
