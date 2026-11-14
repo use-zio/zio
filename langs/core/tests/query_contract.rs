@@ -696,3 +696,27 @@ fn every_root_native_and_special_form_is_documented() {
         "undocumented callables (expect only domains another agent still owes): {undocumented:?}"
     );
 }
+
+#[test]
+fn defun_bindings_resolve_through_the_function_slot_with_source_docs() {
+    // ADR-044: `defun` installs into the function slot. The query service
+    // must resolve it in the interpreter's callable order (function slot
+    // first, value fallback) — a value-slot-only lookup misses the whole
+    // defun surface, stdlib included — and `;; doc:` extraction must
+    // recognize `defun` definition heads.
+    let ctx = context();
+    let description = run(&ctx, "(describe-symbol 'assoc)");
+    assert_eq!(field(&description, "status"), &keyword("found"));
+    assert_eq!(field(&description, "kind"), &keyword("function"));
+    assert_eq!(field(&description, "documentation"), &keyword("available"));
+    assert!(matches!(field(&description, "doc"), Value::String(doc) if doc.contains("assoc")));
+
+    // A defun defined in the session is describable with its source doc too.
+    let defined = run(
+        &ctx,
+        ";; doc: (square x) — the square of x.\n(defun square [x] (* x x))\n(describe-symbol 'square)",
+    );
+    assert_eq!(field(&defined, "status"), &keyword("found"));
+    assert_eq!(field(&defined, "documentation"), &keyword("available"));
+    assert!(matches!(field(&defined, "doc"), Value::String(doc) if doc.contains("square")));
+}

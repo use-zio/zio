@@ -12,6 +12,7 @@
    :kind (kw->str (get s :kind))
    :origin (kw->str (get s :origin))
    :module (get s :module)
+   :category (kw->str (get s :category nil))
    :doc (get s :doc)
    :params (get s :params)
    :rest (get s :rest)

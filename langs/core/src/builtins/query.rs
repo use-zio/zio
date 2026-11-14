@@ -437,7 +437,11 @@ fn describe_named(engine: &dyn EvalEngine, name: &str) -> HashMap<Value, Value> 
     if is_special_form(name) {
         return special_form_description(name);
     }
-    if let Some(value) = engine.env().get(name) {
+    // ADR-044 Lisp-2: `defun` installs into the function slot, so a
+    // value-slot lookup alone misses the whole stdlib surface. The
+    // callable head order matches the interpreter's `lookup-callable`:
+    // function slot first, then the value fallback.
+    if let Some(value) = engine.env().get_fn(name).or_else(|| engine.env().get(name)) {
         return binding_description(engine, name, None, &value);
     }
     // Qualified `module/name` resolves only explicit exports of an

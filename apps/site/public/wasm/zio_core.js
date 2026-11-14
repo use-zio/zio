@@ -62,6 +62,22 @@ export class ZioSession {
         }
     }
     /**
+     * Evaluate like `eval`, but return a JS record
+     * `{ value: string, output: string, error: boolean }`: `value` is the
+     * same last-value repr (or `Error: ...` string), `output` is the text
+     * print/println emitted during *this* evaluation (println separates
+     * lines with `\n`), and `error` marks an Error result. The console
+     * mirror keeps running, so `eval` consumers are unaffected.
+     * @param {string} code
+     * @returns {any}
+     */
+    eval_capture(code) {
+        const ptr0 = passStringToWasm0(code, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ziosession_eval_capture(this.__wbg_ptr, ptr0, len0);
+        return takeObject(ret);
+    }
+    /**
      * @param {string} source
      * @param {string} name
      * @returns {string}

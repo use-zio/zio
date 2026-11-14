@@ -330,7 +330,8 @@ fn collect_definitions(sexp: &Sexp, out: &mut Vec<(Span, Option<String>)>) {
     }
 }
 
-/// The defined name of a `defn`/`defmacro` form; anonymous `fn` has none.
+/// The defined name of a `defn`/`defun`/`defmacro` form; anonymous `fn` has none.
+/// `defun` (ADR-044) is the primary face — the whole stdlib uses it.
 fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
     let Sexp::List(items, _) = sexp else {
         return None;
@@ -339,7 +340,7 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
         return None;
     };
     match head.as_str() {
-        "defn" | "defmacro" => match items.get(1) {
+        "defn" | "defun" | "defmacro" => match items.get(1) {
             Some(Sexp::Symbol(name, _)) => Some(Some(name.clone())),
             _ => Some(None),
         },

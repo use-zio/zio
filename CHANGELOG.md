@@ -3,6 +3,16 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 未发布（0.5-dev）
+
+### 查询与文档（L7 真正落地，勘误见 0.3.0 节）
+
+- **native 元数据全覆盖**：152 个 root native + 33 个内部面 callable（`compiler/*`、`interpreter/*`、`read-syntax`、`syntax->data`、`zio-meta-*`）全部携带 `params`/`rest`/`doc`/`category`；`(apropos "" …)` 全量 `documentation: available` 由合同测试钉死。
+- **特殊形式文档表**：44 个特殊形式全部附真实签名与文档。
+- **`(doc 'sym)` 原语**：打印符号文档（native/源码函数/宏/特殊形式均可查）。
+- **Lisp-2 查询修复**：`describe-symbol`/`help`/`(doc)` 按 ADR-044 callable 次序解析（函数槽优先、值回退）——修复后 stdlib 的 defun 面可查询；文档提取的 `definition_name` 补认 `defun` 头（0.4 主面此前全部漏提取）。
+- **wasm `eval_capture`**：`ZioSession.eval_capture(code) → {value, output, error}`——`println`/`print` 输出可被宿主捕获，浏览器 REPL 面板不再把 help 文本写进 DevTools console；`eval()` 行为不变。
+
 ## 0.4.0 — 2026-11-13
 
 主题：语义级大版本——**Lisp-2 双命名空间与 defun 主面**（ADR-044）、**perform/handle 计算效应与 VM Fiber 调度器**（ADR-043）、CL 极性进核心、defun 双参数形态。迁移一句话：**defn 用户零动作**（defn 是永久别名，行为逐位不变）；新代码库级函数定义用 defun。
@@ -56,6 +66,8 @@
 - **续体边界显式化**：跨顶层 form 调用续体从静默错误行为改为类型化错误（"continuation escaped its run"）；单 form 内 call-cc 语义不变。（L6）
 
 ### 探索与文档（开发可用）
+
+> 勘误（0.5-dev）：本节为骨架期提前写入，L7 实际未随 0.3 交付（台账 plan/release-0.3.md 状态 pending）；真正落地见上方「未发布（0.5-dev）」节。
 
 - **native 元数据全覆盖**：132 个 native 全部携带签名与文档，`help` 对所有 root 可见符号可用。（L7）
 - **特殊形式文档表**：37 个特殊形式在注册表附签名与一句话文档。（L7）
