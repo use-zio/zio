@@ -45,7 +45,7 @@ test('archives expose missing provenance; CI metadata restores it without Git', 
 
 test('alpha builds are not presented as stable releases', (t) => {
   const root = fixture(t);
-  for (const [version, prerelease] of [['0.2.2', true], ['0.2.3', false], ['0.3.0-alpha.1', true]]) {
+  for (const [version, prerelease] of [['0.4.0', false], ['0.4.1', false], ['0.5.0-alpha.1', true]]) {
     writeFileSync(join(root, 'Cargo.toml'), `[workspace.package]\nversion = "${version}"\n`);
     const env = { ZIO_BUILD_COMMIT: 'a'.repeat(40), ZIO_BUILD_TAG: `v${version}`, ZIO_BUILD_DIRTY: 'false' };
     const tagged = getBuildInfo(root, env);
