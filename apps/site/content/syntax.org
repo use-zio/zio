@@ -77,15 +77,15 @@
 ;; doc:
 ;; doc:   (double 21)
 ;; doc:   ; 预期 42
-(defn double [x] (* x x))
+(defun double [x] (* x x))
 (describe-symbol (quote double))
 #+END_SRC
 
-* 绑定：def / defn / fn / let / set!
+* 绑定：def / defun / fn / let / set!
 
 #+BEGIN_SRC zio
 (def the-answer 42)
-(defn square [x] (* x x))
+(defun square [x] (* x x))
 (square the-answer)
 #+END_SRC
 
@@ -99,7 +99,7 @@
 可变参数 =& rest=。
 
 #+BEGIN_SRC zio
-(defn greet [name & titles]
+(defun greet [name & titles]
   (str "hi " name " " (if (nil? titles) "" titles)))
 (greet "Ada" :dr)
 #+END_SRC
@@ -114,10 +114,10 @@ counter
 
 ** 多 arity 子句
 
-=fn= / =defn= 的参数表可以是多个子句 =( [params] body… )…=：按源顺序首匹配——精确子句要求实参个数相等，=& rest= 子句要求不小于。零匹配发出条件 =no-matching-arity=（payload 为期望 arity 向量与实参个数），可被 =with-handlers= 捕获。
+=fn= / =defun= 的参数表可以是多个子句 =( [params] body… )…=：按源顺序首匹配——精确子句要求实参个数相等，=& rest= 子句要求不小于。零匹配发出条件 =no-matching-arity=（payload 为期望 arity 向量与实参个数），可被 =with-handlers= 捕获。
 
 #+BEGIN_SRC zio
-(defn pair ([x] [x x]) ([x y] [x y]))
+(defun pair ([x] [x x]) ([x y] [x y]))
 [(pair 1) (pair 1 2)]
 #+END_SRC
 
@@ -129,7 +129,7 @@ counter
 
 ** 解构绑定
 
-=let= / =let*= 与 fn/defn 参数支持模式绑定，可任意嵌套：
+=let= / =let*= 与 fn/defun 参数支持模式绑定，可任意嵌套：
 
 #+BEGIN_SRC zio
 (let [[a b & rest :as all] [1 2 3 4]]
@@ -148,7 +148,7 @@ counter
 =cond= 的每个子句是一个列表 =(测试 结果)=；=else= 子句兜底。
 
 #+BEGIN_SRC zio
-(defn sign [n]
+(defun sign [n]
   (cond
     ((< n 0) :neg)
     ((> n 0) :pos)
@@ -159,7 +159,7 @@ counter
 =case= 的测试值*不求值*，尾子句 =(else ...)= 是默认。
 
 #+BEGIN_SRC zio
-(defn size-name [n]
+(defun size-name [n]
   (case n 1 :small 2 :medium (else :large)))
 [(size-name 1) (size-name 3)]
 #+END_SRC
@@ -225,8 +225,8 @@ inline 模块：出口 + 顶层定义；限定名访问。
 
 #+BEGIN_SRC zio
 (module arith (export double inc)
-  (defn double [x] (* 2 x))
-  (defn inc [x] (+ x 1)))
+  (defun double [x] (* 2 x))
+  (defun inc [x] (+ x 1)))
 [(arith/double 21) (arith/inc 20)]
 #+END_SRC
 
@@ -234,8 +234,8 @@ inline 模块：出口 + 顶层定义；限定名访问。
 
 #+BEGIN_SRC zio
 (module hidden (export ok)
-  (defn ok [] :yes)
-  (defn secret [] :no))
+  (defun ok [] :yes)
+  (defun secret [] :no))
 (hidden/ok)
 #+END_SRC
 
@@ -280,7 +280,7 @@ inline 模块：出口 + 顶层定义；限定名访问。
 =error!= 发信号（条件用符号命名）；=condition?= 检查。
 
 #+BEGIN_SRC zio
-(defn validate [n]
+(defun validate [n]
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))

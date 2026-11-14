@@ -335,6 +335,24 @@ impl Encoder {
             bindings.insert(name, encoded);
         }
         let mut payload = serde_json::json!({ "bindings": bindings });
+        // ADR-044: function-slot bindings ride along with the value
+        // bindings so a defun survives image save/restore. Empty maps are
+        // omitted to keep the fixed-point artifacts byte-stable.
+        let fn_bindings = env.owned_fn_bindings();
+        if !fn_bindings.is_empty() {
+            let mut fns = serde_json::Map::new();
+            let mut sorted = fn_bindings;
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, bound) in sorted {
+                let encoded = self.value(&bound, &format!("{path}#fn.{name}"))?;
+                let encoded = match encoded {
+                    Encoded::Inline(payload) => payload,
+                    Encoded::Ref(id) => serde_json::json!({ "$ref": id }),
+                };
+                fns.insert(name, encoded);
+            }
+            payload["fns"] = serde_json::Value::Object(fns);
+        }
         // Import ledger (WP-07 slice 1, ADR-024 细则): provenance of
         // required bindings, so a restored env keeps its conflict rules.
         let imports = env.import_ledger();

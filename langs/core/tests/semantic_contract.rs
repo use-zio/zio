@@ -23,8 +23,7 @@ use zio_core::{CapabilitySet, Session, SessionDefaults};
 
 fn bootstrap_eval(name: &str, src: &str) -> Result<Value, String> {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
-    bootstrap::eval_source(&ctx, name, src)
-        .map_err(|error| format!("{error}"))
+    bootstrap::eval_source(&ctx, name, src).map_err(|error| format!("{error}"))
 }
 
 fn session() -> Session {
@@ -36,7 +35,10 @@ fn session() -> Session {
 #[test]
 fn set_undefined_is_a_typed_rejection_on_both_faces() {
     for (face, error) in [
-        ("bootstrap", bootstrap_eval("set-fresh", "(set! fresh 7)").unwrap_err()),
+        (
+            "bootstrap",
+            bootstrap_eval("set-fresh", "(set! fresh 7)").unwrap_err(),
+        ),
         ("vm", {
             let s = session();
             let r = s.eval("set-fresh", "(set! fresh 7)");
@@ -87,11 +89,8 @@ fn set_inner_scope_mutates_nearest_binding() {
 
 #[test]
 fn two_element_catch_binds_error_string() {
-    let value = bootstrap_eval(
-        "catch-two",
-        r#"(try (error "boom") (catch error *error*))"#,
-    )
-    .expect("two-element catch keeps *error*");
+    let value = bootstrap_eval("catch-two", r#"(try (error "boom") (catch error *error*))"#)
+        .expect("two-element catch keeps *error*");
     assert_eq!(
         value,
         Value::String("\"boom\" at line 1, col 6".into()),
@@ -130,11 +129,8 @@ fn catch_with_a_binding_name_in_the_type_position_is_rejected() {
     // type position, where it could never match — the handler was dead
     // code and the error propagated uncaught. Now a typed error at parse
     // time, naming the known condition types and the three-element shape.
-    let error = bootstrap_eval(
-        "catch-trap",
-        r#"(try (error "boom") (catch e :never))"#,
-    )
-    .unwrap_err();
+    let error =
+        bootstrap_eval("catch-trap", r#"(try (error "boom") (catch e :never))"#).unwrap_err();
     assert!(
         error.contains("unknown condition type `e` in catch"),
         "{error}"
@@ -231,10 +227,7 @@ fn stdlib_macro_error_span_lands_on_the_calling_form() {
     // core.zio's macro body reported core.zio's own line. The span must
     // fall back to the calling form in the user's file.
     let s = session();
-    let r = s.eval(
-        "case-clause",
-        "(def x 1)\n(case x\n  (a))",
-    );
+    let r = s.eval("case-clause", "(def x 1)\n(case x\n  (a))");
     let error = r.error.expect("isolated case clause must fail");
     let message = format!("{error}");
     assert!(

@@ -2,7 +2,7 @@
 //! — `str-upper`, `str-lower`, `str-capitalize`, `str-replace`,
 //! `str-index-of`, `subs`, `str-reverse` — on all three semantic faces
 //! (Rust natives, the self-hosted meta evaluator, the compiled frontend
-//! + VM; the native bodies are shared Rust code, the faces prove the
+//! and VM; the native bodies are shared Rust code, the faces prove the
 //! bindings are reachable and error-identical everywhere).
 //!
 //! Pinned semantics:
@@ -33,8 +33,8 @@ use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::io::BufferIoHost;
 use zio_core::interpreter;
+use zio_core::io::BufferIoHost;
 use zio_core::value::Value;
 
 fn context() -> (EvalContext, Arc<BufferIoHost>) {
@@ -141,7 +141,10 @@ fn str_capitalize_rejects_non_strings() {
 
 #[test]
 fn str_replace_replaces_every_occurrence() {
-    assert_faces_value("(str-replace \"hello world\" \"o\" \"0\")", "\"hell0 w0rld\"");
+    assert_faces_value(
+        "(str-replace \"hello world\" \"o\" \"0\")",
+        "\"hell0 w0rld\"",
+    );
     assert_faces_value("(str-replace \"aaa\" \"aa\" \"b\")", "\"ba\"");
     assert_faces_value("(str-replace \"aaa\" \"a\" \"\")", "\"\"");
 }
@@ -149,7 +152,10 @@ fn str_replace_replaces_every_occurrence() {
 #[test]
 fn str_replace_is_char_aware() {
     assert_faces_value("(str-replace \"你好世界\" \"世界\" \"zio\")", "\"你好zio\"");
-    assert_faces_value("(str-replace \"héllo héllo\" \"é\" \"e\")", "\"hello hello\"");
+    assert_faces_value(
+        "(str-replace \"héllo héllo\" \"é\" \"e\")",
+        "\"hello hello\"",
+    );
 }
 
 #[test]
@@ -222,9 +228,18 @@ fn subs_start_at_length_is_empty() {
 
 #[test]
 fn subs_out_of_bounds_is_the_typed_error_with_the_length() {
-    assert_faces_error("(subs \"abc\" 5)", "index out of bounds: index 5 but length is 3");
-    assert_faces_error("(subs \"abc\" 1 5)", "index out of bounds: index 5 but length is 3");
-    assert_faces_error("(subs \"你好\" 3)", "index out of bounds: index 3 but length is 2");
+    assert_faces_error(
+        "(subs \"abc\" 5)",
+        "index out of bounds: index 5 but length is 3",
+    );
+    assert_faces_error(
+        "(subs \"abc\" 1 5)",
+        "index out of bounds: index 5 but length is 3",
+    );
+    assert_faces_error(
+        "(subs \"你好\" 3)",
+        "index out of bounds: index 3 but length is 2",
+    );
 }
 
 #[test]
@@ -264,12 +279,15 @@ fn str_reverse_rejects_non_strings() {
 
 #[test]
 fn composes_with_existing_string_predicates() {
-    assert_faces_value("(str-contains? (str-upper \"hello world\") \"WORLD\")", "true");
     assert_faces_value(
-        "(str-contains? (str-reverse \"hello\") \"lle\")",
+        "(str-contains? (str-upper \"hello world\") \"WORLD\")",
         "true",
     );
-    assert_faces_value("(str-index-of (str-replace \"banana\" \"a\" \"o\") \"n\")", "2");
+    assert_faces_value("(str-contains? (str-reverse \"hello\") \"lle\")", "true");
+    assert_faces_value(
+        "(str-index-of (str-replace \"banana\" \"a\" \"o\") \"n\")",
+        "2",
+    );
     assert_faces_value(
         "(str-starts-with? (str-capitalize \"hello\") \"He\")",
         "true",

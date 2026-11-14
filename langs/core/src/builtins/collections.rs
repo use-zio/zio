@@ -301,12 +301,44 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
             other => return Err(EvalError::type_error("list or vector", other.value_type())),
         }
     }
+    // Same split as funcall: only a continuation callee transfers through
+    // call_value; macro values keep apply's non-expanding rejection.
+    if matches!(func, Value::Continuation(_)) {
+        return crate::vm::engine::call_value(func, arg_list, engine);
+    }
     let mut result = crate::eval::apply(func, arg_list, engine)?;
     loop {
         match result {
             TailResult::Value(v) => return Ok(v),
             TailResult::TailCall(f, a) => result = crate::eval::apply(f, a, engine)?,
             _ => return Err(EvalError::custom("unexpected recur in apply")),
+        }
+    }
+}
+
+/// `(funcall f & args)` — call a function value with positional args, no
+/// spreading (ADR-044: the `#'f` companion).
+pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let func = args[0].clone();
+    let arg_list: Vec<Value> = args[1..].to_vec();
+    // A continuation callee is a control transfer, not an AST rejection —
+    // funcall is the documented way to invoke a captured `resume`
+    // (ADR-043 S1) and the WP-06 continuation contract — so it routes
+    // through call_value. Everything else keeps the apply semantics,
+    // which REJECT macro values in argument position without expanding
+    // them (meta_interpreter_contract pins that rule).
+    if matches!(func, Value::Continuation(_)) {
+        return crate::vm::engine::call_value(func, arg_list, engine);
+    }
+    let mut result = crate::eval::apply(func, arg_list, engine)?;
+    loop {
+        match result {
+            TailResult::Value(v) => return Ok(v),
+            TailResult::TailCall(f, a) => result = crate::eval::apply(f, a, engine)?,
+            _ => return Err(EvalError::custom("unexpected recur in funcall")),
         }
     }
 }
@@ -629,6 +661,10 @@ pub fn register(env: &Gc<Env>) {
         Value::NativeFunction(Arc::new(
             NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META),
         )),
+    );
+    env.set(
+        "funcall".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("funcall", funcall_fn))),
     );
     env.set(
         "get".into(),

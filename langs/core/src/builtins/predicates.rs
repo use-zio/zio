@@ -85,6 +85,15 @@ pub fn is_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErro
     })
 }
 
+/// ADR-044: callable function values. A macro is not a function value
+/// (`fn?` keeps its legacy macro-inclusive reading; this predicate means
+/// what CL's `functionp` means minus the macro case).
+pub fn is_function_value(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    unary_pred(&args, |v| {
+        matches!(v, Value::Function(_) | Value::NativeFunction(_))
+    })
+}
+
 pub fn is_char(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| matches!(v, Value::Char(_)))
 }
@@ -404,6 +413,10 @@ pub fn register(env: &Gc<Env>) {
     env.set(
         "fn?".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("fn?", is_fn))),
+    );
+    env.set(
+        "function?".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("function?", is_function_value))),
     );
     env.set(
         "char?".into(),

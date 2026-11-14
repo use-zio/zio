@@ -231,3 +231,15 @@ R2 → R4 → D-2 → D-6 →（以上文件互斥可混批）→ R3 → R5 → 
 | `stage0_ast/try_catch_no_error` | 735 ns |
 
 - 已知测量边界：本机跨会话漂移 ±5%（compile 轴首窗 +0.9%→复测 −5.1% 实证）；AST 轴 countdown/map/gf 系噪声带 ±4-6%；疑似回归以 90s 冷却后单锚点复测为准（本轮三次复测均证伪为噪声）。
+
+
+## B2 性能跟进（2026-11-12，0.4 战役）
+
+- **PF-B2-1（待办）**：ADR-044 B2 落地后 `vm_execute_precompiled/sum_loop_unit` 交错三轮实测 +4.1~5.7%（0.3 同窗口对照）、`recursion_unit` +3.0%。二分实证：头位临时回退旧 `[:global]` 编译后回归不变——成本弥散于 Env 结构增字段、GC trace 新字段与证据链 churn，非头位解析机制。已落地缓解 = fn-epoch 快门 / fns 惰性 Box / `is_empty` 免哈希守卫。后续方向：Env 布局回收（fns 并入 data 的 tag 化 BindingCell）、GC trace 分支优化、证据链 per-site 常量化。
+- **预存在缺陷两枚（B2 审计发现，0.3 同败，归属待排）**：VM 面 catch 三元绑定 `e` 在 slot-resolve 错误路径失效（`(try (undef 1) (catch symbol-not-found e …))` → `symbol not found: e`）；AST 面 `make-instance` 不可用（VM 面正常）。
+
+## T2 已知边界（2026-11-13，0.4 战役 S1~S3 关账时如实记录）
+
+- **PF-T2-1（待办）**：perform 在 dynamic-wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口——嵌套 run_loop 的捕获边界（嵌套调用不共享外层 pending 通道），实现为类型化拒绝（"perform outside a handle body" 同域文案），不留未定义行为。S3 复检维持拒绝语义；后续若做「嵌套 run_loop pending 上浮」可解除，须单独论证（对照 WP-06 跨 form 续体先例）。
+- **PF-T2-2（待办）**：活动 handle 子句内 session pause 丢弃 pending_resumes——暂停快照不含交付通道状态，恢复后子句内续体仍可调但 scheduler 交付序不保。对齐动作：pending_resumes 进 pause 快照或类型化拒绝二选一，随 ADR-032×ADR-043 对齐专项裁决。
+- 复现入口：`langs/core/tests/effect_contract.rs`（wind thunk 边界探针）与 `scheduler_contract.rs`（收割/Capability 回归）；两枚 0.3 预存在缺陷见上节 B2 记录，仍归属待排。

@@ -465,31 +465,56 @@ fn pause_and_resume_round_trip_over_the_wire() {
             },
         }),
     );
-    // Sleep past the worker's context bootstrap: a pause armed earlier is
-    // consumed as stale (the request targets the run).
-    std::thread::sleep(Duration::from_millis(1000));
+    // The pause must land inside the run, but the worker's context
+    // bootstrap races the request: a flag store that lands during
+    // bootstrap is consumed as stale by the run-start boundary (the
+    // request targets the run, ADR-032). A loaded CI runner can push
+    // the bootstrap past any fixed sleep, so re-request periodically:
+    // the first store that lands after the boundary pauses the run, and
+    // stores against a parked run are harmless (the resume boundary
+    // clears the shared flag before continuing).
     let started = Instant::now();
-    server.send(
-        11,
-        "tools/call",
-        json!({
-            "name": "pause",
-            "arguments": { "session_id": session_id, "run_id": burn_run_id },
-        }),
-    );
+    let pause_args = json!({
+        "name": "pause",
+        "arguments": { "session_id": session_id, "run_id": burn_run_id },
+    });
+    const PAUSE_IDS: std::ops::Range<u64> = 11..31;
+    // The first request waits for the worker to mark the run in flight
+    // (spawn_eval only queues; in_flight is set when the eval starts).
+    std::thread::sleep(Duration::from_millis(250));
+    server.send(11, "tools/call", pause_args.clone());
+    for id in PAUSE_IDS.clone().skip(1) {
+        std::thread::sleep(Duration::from_millis(250));
+        server.send(id, "tools/call", pause_args.clone());
+    }
 
     let mut eval_response = None;
     let mut pause_response = None;
+    let mut pause_seen = 0usize;
     while eval_response.is_none() || pause_response.is_none() {
         let response = server.response("pause-round-trip");
         match response["id"].as_u64() {
             Some(10) => eval_response = Some(response),
-            Some(11) => pause_response = Some(response),
+            Some(id) if PAUSE_IDS.contains(&id) => {
+                pause_seen += 1;
+                if id == 11 {
+                    pause_response = Some(response);
+                }
+            }
+            other => panic!("unexpected response id: {other:?}"),
+        }
+    }
+    // Drain the pause responses not consumed above (a parked run answers
+    // ok:true or "not in flight"; both are inert).
+    for _ in 0..(PAUSE_IDS.count() - pause_seen) {
+        let response = server.response("pause-round-trip");
+        match response["id"].as_u64() {
+            Some(id) if PAUSE_IDS.contains(&id) => {}
             other => panic!("unexpected response id: {other:?}"),
         }
     }
     assert!(
-        started.elapsed() < Duration::from_secs(10),
+        started.elapsed() < Duration::from_secs(15),
         "pause must freeze the run promptly, took {:?}",
         started.elapsed()
     );

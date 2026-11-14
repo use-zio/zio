@@ -6,7 +6,7 @@ let engine = null;
 
 const presets = {
   basics: {
-    lines: ['(defn square [x] (* x x))', '(square 7)'],
+    lines: ['(defun square [x] (* x x))', '(square 7)'],
   },
   jseval: {
     lines: [

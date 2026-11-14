@@ -1,26 +1,26 @@
 ;; Portable stack compiler. Reader and expansion are Zio; native hooks provide
 ;; value/source projections and VM mechanisms. Binding policy lives in analyze.zio.
 ;; State is persistent; local/capture indexes are selected here, never by the VM.
-(defn zc-get [v i] (get v i nil))
-(defn zc-tail [v n] (slice v n (count v)))
-(defn zc-vset [v i x]
+(defun zc-get [v i] (get v i nil))
+(defun zc-tail [v n] (slice v n (count v)))
+(defun zc-vset [v i x]
   (loop [j 0 out []]
     (if (= j (count v)) out
       (recur (+ j 1) (vector-conj out (if (= j i) x (get v j)))))))
-(defn zc-fail [s message] (compiler/fail (get s :source-name) (get s :position) :invalid-form message))
-(defn zc-check [s ok message] (if ok s (zc-fail s message)))
-(defn zc-order [m] (compiler/order-keys m))
+(defun zc-fail [s message] (compiler/fail (get s :source-name) (get s :position) :invalid-form message))
+(defun zc-check [s ok message] (if ok s (zc-fail s message)))
+(defun zc-order [m] (compiler/order-keys m))
 ;; Strict syntax provenance: a form carries its own span first, and a
 ;; macro-generated node carries the call site of the expansion that made
 ;; it. Positions fall back in that order and no further.
-(defn zc-position [raw]
+(defun zc-position [raw]
   (let [direct (compiler/position raw)]
     (if direct direct
       (let [origin (if (map? raw) (get raw :origin nil) nil)
             site (if origin (get origin :call-site nil) nil)]
         (if (if site (get site :line nil) false)
           [(get site :line) (get site :col)] nil)))))
-(defn zc-emit [s instruction]
+(defun zc-emit [s instruction]
   (put (put s :code (vector-conj (get s :code) instruction))
     :debug (vector-conj (get s :debug) (get s :position))))
 ;; A constant crosses the wire as a tagged record, not a bare literal: the
@@ -28,7 +28,7 @@
 ;; keyword does not come back as a string. Composite literals are interned
 ;; into the module's own table and referenced by index, so the wire form
 ;; never carries a nested value and cannot grow without bound.
-(defn zc-intern [s table x]
+(defun zc-intern [s table x]
   (cond
     ((vector? x)
       (let [r (zc-intern-seq s table x)]
@@ -40,31 +40,31 @@
       (let [r (zc-intern-pairs s table x)]
         (zc-intern-tag (first r) table {:kind :map :value (second r)})))
     (else (zc-intern-tag s table (zc-const-tag s x)))))
-(defn zc-intern-tag [s table tag]
+(defun zc-intern-tag [s table tag]
   (let [at (zc-const-find table tag)]
     (if at
       [s at]
       (let [i (count (get s :constants))]
         [(put s :constants (vector-conj (get s :constants) tag)) i]))))
-(defn zc-const-find [table tag]
+(defun zc-const-find [table tag]
   (loop [i 0]
     (if (>= i (count table)) nil
       (if (= (first (get table i)) tag)
         (second (get table i))
         (recur (+ i 1))))))
-(defn zc-intern-seq [s table x]
+(defun zc-intern-seq [s table x]
   (loop [i 0 state s indices []]
     (if (>= i (count x)) [state indices]
       (let [r (zc-intern state table (nth x i))]
         (recur (+ i 1) (first r) (vector-conj indices (second r)))))))
-(defn zc-intern-pairs [s table x]
+(defun zc-intern-pairs [s table x]
   (loop [ks (zc-order x) state s pairs []]
     (if (= (count ks) 0) [state pairs]
       (let [k (first ks)
             rk (zc-intern state table k)
             rv (zc-intern (first rk) table (get x k))]
         (recur (rest ks) (first rv) (vector-conj pairs [(second rk) (second rv)]))))))
-(defn zc-const-tag [s x]
+(defun zc-const-tag [s x]
   (cond
     ((nil? x) {:kind :nil})
     ((boolean? x) {:kind :boolean :value x})
@@ -82,24 +82,24 @@
     ;; the readable form "#\a" and corrupt every compiled char to #.
     ((char? x) {:kind :char :value (char->string x)})
     (else (zc-fail s (str "unsupported constant: " (str x))))))
-(defn zc-constant [s x]
+(defun zc-constant [s x]
   (let [r (zc-intern s [] x)]
     (zc-emit (first r) [:const (second r)])))
-(defn zc-patch [s i instruction] (put s :code (zc-vset (get s :code) i instruction)))
-(defn zc-sequence [s forms tail]
+(defun zc-patch [s i instruction] (put s :code (zc-vset (get s :code) i instruction)))
+(defun zc-sequence [s forms tail]
   (if (= (count forms) 0) (zc-constant s nil)
     (loop [i 0 state (zc-reserve-forms s forms)]
       (let* [last (= (+ i 1) (count forms))
              next (zc-expr state (get forms i) (if last tail false))]
         (if last next (recur (+ i 1) (zc-emit next [:pop])))))))
-(defn zc-many [s forms]
+(defun zc-many [s forms]
   (loop [i 0 state s]
     (if (= i (count forms)) state
       (recur (+ i 1) (zc-expr state (get forms i) false)))))
-(defn zc-record [s]
+(defun zc-record [s]
   {:name (get s :name) :params (get s :params) :rest (get s :rest) :locals (get s :locals)
    :captures (get s :captures) :code (get s :code) :debug (get s :debug)})
-(defn zc-register-function [s name raw body depth shared-scope]
+(defun zc-register-function [s name raw body depth shared-scope]
   (let* [parsed (zc-params s raw)
          params (get parsed 0) rest (get parsed 1)
          plan (zc-capture-plan s)
@@ -136,7 +136,7 @@
                       result (zc-order (get compiled :owned)))
                     result)]
     [restored index]))
-(defn zc-function-mode [s name raw body depth]
+(defun zc-function-mode [s name raw body depth]
   (let [registered (zc-register-function s name raw body depth false)]
     (zc-emit (first registered) [:closure (second registered)])))
 ;; ── 0.3 L1: multi-arity dispatch + destructuring desugar ─────────────
@@ -145,33 +145,33 @@
 ;; Manufactured names carry the reserved `%` prefix (never gensym'd: the
 ;; self-build fixed point needs byte-stable artifacts). Dispatch reads
 ;; the base-env primitives count/=/>=/get/slice/into/vector/error!.
-(defn zc-seq-datum? [x] (or (vector? x) (list? x)))
-(defn zc-pattern-datum? [x] (or (vector? x) (map? x)))
-(defn zc-require [s ok message] (if ok true (zc-fail s message)))
+(defun zc-seq-datum? [x] (or (vector? x) (list? x)))
+(defun zc-pattern-datum? [x] (or (vector? x) (map? x)))
+(defun zc-require [s ok message] (if ok true (zc-fail s message)))
 ;; The params slot is a list whose first element is sequential — the
 ;; clause-list shape. `(fn (a b) …)` (list params, symbol head) and
 ;; `(fn [])` stay on the single-arity path.
-(defn zc-multi-clause? [raw]
+(defun zc-multi-clause? [raw]
   (let [x (compiler/datum raw)]
     (if (list? x)
       (if (> (count x) 0) (zc-seq-datum? (get x 0)) false)
       false)))
-(defn zc-bind-pair [pairs target init-form]
+(defun zc-bind-pair [pairs target init-form]
   (vector-conj (vector-conj pairs target) init-form))
-(defn zc-get-form [coll i] (list (symbol "get") coll i))
-(defn zc-count-form [coll] (list (symbol "count") coll))
+(defun zc-get-form [coll i] (list (symbol "get") coll i))
+(defun zc-count-form [coll] (list (symbol "count") coll))
 ;; `(apply list (slice coll n (count coll)))` — the remaining tail as a
 ;; list, the same shape `fn`/`defn` bind for `& rest`. (An empty-list
 ;; literal reads as `nil`, so `into` cannot take one as its target.)
-(defn zc-tail-list-form [coll n]
+(defun zc-tail-list-form [coll n]
   (list (symbol "apply") (symbol "list")
     (list (symbol "slice") coll n (zc-count-form coll))))
 ;; The dispatcher's rest argument: `%args` is already a list on every
 ;; face, so the slice preserves it.
-(defn zc-slice-form [coll n]
+(defun zc-slice-form [coll n]
   (list (symbol "slice") coll n (zc-count-form coll)))
-(defn zc-get-nil-form [coll key] (list (symbol "get") coll key nil))
-(defn zc-bind-element [s pattern init-form pairs g]
+(defun zc-get-nil-form [coll key] (list (symbol "get") coll key nil))
+(defun zc-bind-element [s pattern init-form pairs g]
   (let [x (compiler/datum pattern)]
     (cond
       ((symbol? x) [(zc-bind-pair pairs x init-form) g])
@@ -185,7 +185,7 @@
 ;; keys (three-argument `get`); rest tails are always lists.
 ;; (zc-vector-split s x) → [fixed rest-pat as-name]: the vector pattern's
 ;; fixed elements, optional `& rest` pattern, optional `:as` symbol.
-(defn zc-vector-split [s x]
+(defun zc-vector-split [s x]
   (loop [i 0 fixed [] rest nil as-name nil]
     (if (= i (count x)) [fixed rest as-name]
       (let [el (get x i)]
@@ -203,7 +203,7 @@
 ;; (zc-vector-destructure s x temp pairs g) → [pairs g]: fixed elements
 ;; read by index (short collections refuse, bare `get`), the rest tail is
 ;; always a list, `:as` rebinds the whole value.
-(defn zc-vector-destructure [s x temp pairs g]
+(defun zc-vector-destructure [s x temp pairs g]
   (let [split (zc-vector-split s x)
         fixed (get split 0)
         rest-pat (get split 1)
@@ -221,7 +221,7 @@
           (recur (+ j 1) (get out 0) (get out 1)))))))
 ;; (zc-keys-pairs s names temp p) → pairs: one :keys entry per symbol,
 ;; read by keyword (missing keys bind nil via three-argument `get`).
-(defn zc-keys-pairs [s names temp p]
+(defun zc-keys-pairs [s names temp p]
   (loop [j 0 pp p]
     (if (= j (count names)) pp
       (let [nm (get names j)]
@@ -230,7 +230,7 @@
           (zc-get-nil-form (symbol temp) (keyword (str nm)))))))))
 ;; (zc-map-destructure s x temp pairs) → pairs: :keys names read by
 ;; keyword (missing keys bind nil), :as rebinds the whole map.
-(defn zc-map-destructure [s x temp pairs]
+(defun zc-map-destructure [s x temp pairs]
   (loop [ks (zc-order x) i 0 p pairs]
     (if (= i (count ks)) p
       (let [k (get ks i)]
@@ -248,14 +248,14 @@
           (else (zc-fail s "map destructuring keys must be :keys or :as")))))))
 ;; (zc-destructure s pattern temp pairs g) → [pairs g]; `pattern` is a
 ;; raw form, `temp` the symbol holding its value.
-(defn zc-destructure [s pattern temp pairs g]
+(defun zc-destructure [s pattern temp pairs g]
   (let [x (compiler/datum pattern)]
     (cond
       ((symbol? x) [(zc-bind-pair pairs x (symbol temp)) g])
       ((vector? x) (zc-vector-destructure s x temp pairs g))
       ((map? x) [(zc-map-destructure s x temp pairs) g])
       (else (zc-fail s "destructuring pattern must be a symbol, vector, or map")))))
-(defn zc-has-pattern-bindings? [raw]
+(defun zc-has-pattern-bindings? [raw]
   (let [x (compiler/datum raw)]
     (if (if (zc-seq-datum? x) (= (mod (count x) 2) 0) false)
       (loop [i 0]
@@ -265,7 +265,7 @@
 ;; (zc-expand-let-bindings s raw) → a symbol-only bindings vector when
 ;; any name slot destructures; `raw` itself otherwise (the byte-stable
 ;; path every existing source takes).
-(defn zc-expand-let-bindings [s raw]
+(defun zc-expand-let-bindings [s raw]
   (if (zc-has-pattern-bindings? raw)
     (let [x (compiler/datum raw)
           out (loop [i 0 p [] g 0]
@@ -282,7 +282,7 @@
                       (else (zc-fail s "binding name must be a symbol"))))))]
       (apply vector (get out 0)))
     raw))
-(defn zc-has-pattern-params? [raw]
+(defun zc-has-pattern-params? [raw]
   (let [x (compiler/datum raw)]
     (if (zc-seq-datum? x)
       (loop [i 0]
@@ -292,7 +292,7 @@
 ;; (zc-expand-params s raw) → [params-form rest-symbol wrap-or-nil];
 ;; patterns are renamed to `%`-temps and their extraction pairs returned
 ;; for the body's `let` wrap.
-(defn zc-expand-params [s raw]
+(defun zc-expand-params [s raw]
   (let [x (compiler/datum raw)]
     (zc-require s (zc-seq-datum? x) "function parameters must be sequential")
     (loop [i 0 params [] rest-sym nil seen false wrap [] g 0]
@@ -312,7 +312,7 @@
                     out (zc-destructure s p t wrap (+ g 1))]
                 (recur (+ i 1) params1 (if seen t rest-sym) seen (get out 0) (get out 1))))
             (else (zc-fail s "param name must be a symbol"))))))))
-(defn zc-compose-body [wrap forms]
+(defun zc-compose-body [wrap forms]
   (let [forms (if (vector? forms) (apply list forms) forms)
         body (cond
                ((= (count forms) 0) nil)
@@ -321,7 +321,7 @@
     (if (nil? wrap) body
       (list (symbol "let") wrap body))))
 ;; One dispatch clause: [test-form call-form fixed-count].
-(defn zc-dispatch-clause [s clause]
+(defun zc-dispatch-clause [s clause]
   (let [x (compiler/datum clause)]
     (zc-require s (list? x) "multi-arity clause must be a list")
     (zc-require s (> (count x) 0) "multi-arity clause requires a parameter vector")
@@ -352,7 +352,7 @@
                        (list (symbol ">=") (zc-count-form (symbol "%args")) n)
                        (list (symbol "=") (zc-count-form (symbol "%args")) n))]
       [test-form call-form n])))
-(defn zc-dispatch-cond [s clauses]
+(defun zc-dispatch-cond [s clauses]
   (loop [i 0 tests [] arities []]
     (if (= i (count clauses))
       (let [err (list (symbol "error!")
@@ -365,30 +365,30 @@
         (recur (+ i 1)
           (vector-conj tests (list (get out 0) (get out 1)))
           (vector-conj arities (get out 2)))))))
-(defn zc-dispatch-function [s name clauses depth]
+(defun zc-dispatch-function [s name clauses depth]
   (let* [params-form (vector (symbol "&") (symbol "%args"))
          cond-form (zc-dispatch-cond s clauses)
          registered (zc-register-function s name params-form (vector cond-form) depth false)]
     (zc-emit (get registered 0) [:closure (get registered 1)])))
-(defn zc-pattern-function [s name raw body depth]
+(defun zc-pattern-function [s name raw body depth]
   (let* [expanded (zc-expand-params s raw)
          body1 (zc-compose-body (get expanded 2) body)]
     (zc-function-mode s name (get expanded 0) (vector body1) depth)))
-(defn zc-defn-single [s name raw-params body-forms]
+(defun zc-defn-single [s name raw-params body-forms]
   (if (zc-has-pattern-params? raw-params)
     (let* [expanded (zc-expand-params s raw-params)
            body1 (zc-compose-body (get expanded 2) body-forms)]
       (zc-function-mode s (str name) (get expanded 0) (vector body1) 1))
     (zc-function-mode s (str name) raw-params body-forms 1)))
-(defn zc-function [s raw body]
+(defun zc-function [s raw body]
   (cond
     ((zc-multi-clause? raw)
       (zc-dispatch-function s nil (into (vector raw) (apply list body)) 1))
     ((zc-has-pattern-params? raw)
       (zc-pattern-function s nil raw body 1))
     (else (zc-function-mode s nil raw body 1))))
-(defn zc-named-function [s name raw body] (zc-function-mode s name raw body 1))
-(defn zc-if [s args tail]
+(defun zc-named-function [s name raw body] (zc-function-mode s name raw body 1))
+(defun zc-if [s args tail]
   (zc-check s (if (= (count args) 2) true (= (count args) 3)) "if requires two or three arguments")
   (let* [test (zc-expr s (get args 0) false)
          false-index (count (get test :code))
@@ -398,7 +398,7 @@
          no-index (count (get before-no :code))
          no (zc-expr before-no (zc-get args 2) tail)]
     (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))])))
-(defn zc-short [s args tail mode]
+(defun zc-short [s args tail mode]
   (if (= (count args) 0) (zc-constant s (if (= mode 'and) true nil))
     (if (= (count args) 1) (zc-expr s (get args 0) tail)
       (let* [first (zc-emit (zc-expr s (get args 0) false) [:dup])
@@ -406,7 +406,7 @@
              branch (if (= mode 'and) :jump-false :jump-true)
              next (zc-short (zc-emit (zc-emit first [branch 0]) [:pop]) (zc-tail args 1) tail mode)]
         (zc-patch next index [branch (count (get next :code))])))))
-(defn zc-cond [s args tail]
+(defun zc-cond [s args tail]
   ;; Lower clauses iteratively: rebuilding nested cond/if forms makes the
   ;; bootstrap compiler consume the Rust stack in proportion to clause count.
   (loop [i 0 state s exits []]
@@ -427,7 +427,7 @@
                  next (zc-emit selected [:jump 0])
                  patched (zc-patch next false-index [:jump-false (count (get next :code))])]
             (recur (+ i 1) patched (vector-conj exits exit-index))))))))
-(defn zc-let [s args tail mode]
+(defun zc-let [s args tail mode]
   (zc-check s (> (count args) 1) "let/loop requires bindings and body")
   ;; Loop bodies are a single expression on the AST faces (letloop.rs,
   ;; evaluator.zio); the compiled path honors the same contract, so the
@@ -451,7 +451,7 @@
          inner (put state :loop (if (= mode 'loop) loop-frame (get s :loop)))
          compiled (zc-sequence inner (zc-tail args 1) (if (= mode 'loop) true tail))]
     (zc-scope compiled s)))
-(defn zc-recur [s args tail]
+(defun zc-recur [s args tail]
   (let [frame (zc-recur-frame s tail)]
     (zc-check s (= (count args) (count (get frame :slots))) "recur argument count mismatch")
     (let* [evaluated (zc-many s args)
@@ -474,7 +474,7 @@
                  (if (< i 0) state
                    (recur (- i 1) (zc-emit state [:bind (get (get frame :slots) i)]))))
                [:jump (get frame :start)]))))
-(defn zc-def [s name expression]
+(defun zc-def [s name expression]
   (zc-check s (symbol? name) "definition requires a symbol")
   (if (= (get s :depth) 0)
     (zc-emit (zc-expr s expression false) [:define (str name)])
@@ -482,7 +482,7 @@
            binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
            evaluated (zc-expr reserved expression false)]
       (zc-emit (zc-own evaluated name binding) [:store (get binding 1)]))))
-(defn zc-set [s args]
+(defun zc-set [s args]
   (zc-check s (= (count args) 2) "set! requires name and value")
   (let [name (compiler/datum (get args 0))]
     (zc-check s (symbol? name) "set! requires a symbol")
@@ -491,7 +491,7 @@
       (if binding
         (zc-emit evaluated [(if (= (get binding 0) :local) :set-local :store-capture) (get binding 1)])
         (zc-emit evaluated [:set-global (str name)])))))
-(defn zc-macro [s args]
+(defun zc-macro [s args]
   (zc-check s (> (count args) 1) "defmacro requires name and body")
   (let [name (compiler/datum (get args 0)) second (compiler/form (get args 1))]
     (zc-check s (symbol? name) "macro name must be a symbol")
@@ -510,7 +510,7 @@
                        :constants (get compiled :constants)}]
         (compiler/install-macro name artifact)
         (zc-emit compiled [:macro (str name)])))))
-(defn zc-try [s args tail]
+(defun zc-try [s args tail]
   (zc-check s (> (count args) 0) "try requires a body")
   (let* [split (loop [i (count args)]
                 (if (= i 0) i
@@ -543,7 +543,7 @@
          result (get handlers 0) end (count (get result :code))
          patched (reduce (fn [state i] (zc-patch state i [:jump end])) result (get handlers 2))]
     (zc-patch (zc-patch patched handler-index [:handler (get handlers 1)]) jump-index [:jump end])))
-(defn zc-metadata [s op args]
+(defun zc-metadata [s op args]
   (zc-emit (zc-constant s (compiler/datum (apply list args))) [:metadata (compiler/name op)]))
 
 ;; ── condition / restart / cleanup lowering (contract §2–§5) ───────────
@@ -552,30 +552,30 @@
 ;; cleanups) before jumping back. Handler functions are ordinary compiled
 ;; closures; restart clause bodies run in this function with their params
 ;; bound to freshly allocated slots.
-(defn zc-dyn-open [s kind] (put s :dyn (vector-conj (get s :dyn []) kind)))
-(defn zc-dyn-close [s] (put s :dyn (slice (get s :dyn) 0 (- (count (get s :dyn)) 1))))
+(defun zc-dyn-open [s kind] (put s :dyn (vector-conj (get s :dyn []) kind)))
+(defun zc-dyn-close [s] (put s :dyn (slice (get s :dyn) 0 (- (count (get s :dyn)) 1))))
 ;; A call in tail position may only become a tail call when no dynamic
 ;; scope is active: with-handlers/restart-case/unwind-protect frames are
 ;; popped by End* instructions emitted after the call, and a tail call
 ;; would skip them, leaking the frames past this function's return. The
 ;; value is equivalent either way; only frame reuse differs.
-(defn zc-call-op [s tail]
+(defun zc-call-op [s tail]
   (if (if tail (= (count (get s :dyn [])) 0) false) :tail-call :call))
 
-(defn zc-signal [s args]
+(defun zc-signal [s args]
   (zc-check s (> (count args) 0) "condition name required: (signal-condition! <name> <payload>...)")
   (zc-emit (put (zc-many s args) :position (zc-position (get args 0))) [:signal (- (count args) 1)]))
-(defn zc-invoke-restart [s args]
+(defun zc-invoke-restart [s args]
   (zc-check s (> (count args) 0) "invoke-restart requires a name")
   (zc-emit (put (zc-many s args) :position (get s :position)) [:invoke-restart (- (count args) 1)]))
-(defn zc-find-restart [s args]
+(defun zc-find-restart [s args]
   (zc-check s (= (count args) 1) "find-restart requires one argument")
   (zc-emit (put (zc-expr s (get args 0) false) :position (get s :position)) [:find-restart]))
-(defn zc-condition-q [s args]
+(defun zc-condition-q [s args]
   (zc-check s (= (count args) 1) "condition? requires one argument")
   (zc-emit (zc-expr s (get args 0) false) [:condition?]))
 
-(defn zc-with-handlers [s args tail]
+(defun zc-with-handlers [s args tail]
   (zc-check s (> (count args) 0) "with-handlers requires clauses and a body")
   (let* [clauses (compiler/form (get args 0))
          checked (zc-check s (list? clauses) "with-handlers clauses must be a list")
@@ -593,7 +593,7 @@
          closed (zc-emit body-state [:end-with-handlers])]
     (zc-dyn-close closed)))
 
-(defn zc-unwind-protect [s args tail]
+(defun zc-unwind-protect [s args tail]
   (zc-check s (> (count args) 0) "unwind-protect requires a body")
   (let* [prepared (zc-reserve-forms s args)
          registered (loop [i 1 state prepared fns []]
@@ -617,7 +617,7 @@
 ;; return. No :dyn scope is opened — the Begin/End window contains exactly
 ;; one instruction, so no recur can jump out of it, and an enclosing loop's
 ;; tail decisions are unaffected.
-(defn zc-dynamic-wind [s args tail]
+(defun zc-dynamic-wind [s args tail]
   (zc-check s (= (count args) 3) "dynamic-wind requires before, thunk, and after")
   (let* [b (zc-expr s (get args 0) false)
          t (zc-expr b (get args 1) false)
@@ -627,6 +627,85 @@
          closed (zc-emit called [:end-dynamic-wind])]
     closed))
 
+;; (handle body ((op pat... resume) body...) ...) — ADR-043 S1: effect
+;; handler scope. Compiler contract: `[:effect-handler n][:closure body]
+;; [:call 0][:end-effect-handler]` — the body runs in its own frame so
+;; its Return is the handle value, and the perform-time captures key off
+;; that frame's depth (the VM's EffectHandler arm asserts the shape).
+;; Clause bodies compile as closures over the handle form's scope; each
+;; clause receives the effect args (pattern params) plus the resume
+;; continuation as its last parameter. The [:call 0] is deliberately
+;; non-tail: [:end-effect-handler] must follow it.
+(defun zc-handle [s args tail]
+  (zc-check s (>= (count args) 2) "handle requires a body and at least one clause")
+  (let* [clause-loop (loop [i 1 state s entries []]
+                       (if (>= i (count args)) [state entries]
+                         (let [clause (compiler/form (get args i))]
+                           (zc-check state (if (list? clause) (> (count clause) 1) false)
+                             "handle clause must be ((op pat... resume) body...)")
+                           (let [head (compiler/form (get clause 0))]
+                             (zc-check state (if (list? head) (> (count head) 1) false)
+                               "handle clause head must be (op pat... resume)")
+                             (let [op (compiler/datum (get head 0))]
+                               (zc-check state (symbol? op) "handle clause op must be a symbol")
+                               (let [params-form (slice (into [] head) 1 (count head))
+                                     body-forms (into [] (slice (into [] clause) 1 (count clause)))
+                                     registered (zc-register-function state nil params-form body-forms (get state :depth) false)]
+                                 (recur (+ i 1)
+                                   (first registered)
+                                   (vector-conj entries [op (second registered)]))))))))
+         with-clauses (first clause-loop)
+         entries (second clause-loop)
+         ;; The body closure ends with a deliver-pending site: a resumed
+         ;; slice lands there to hand the body value to the parked resume
+         ;; target (LIFO). The no-perform normal path hits it with an
+         ;; empty pending stack — DeliverPending is a no-op there — and
+         ;; falls through to the Return. The marker also compiles the
+         ;; body NON-tail: a tail call would replace the frame and jump
+         ;; past the delivery site.
+         body-registered (zc-register-function with-clauses nil []
+                           [(list 'zio--body-end (get args 0))]
+                           (get with-clauses :depth) false)
+         body-state (first body-registered)
+         body-index (second body-registered)
+         pushed (loop [j 0 state body-state]
+                  (if (>= j (count entries)) state
+                    (let [pair (get entries j)]
+                      (recur (+ j 1)
+                        (zc-emit (zc-constant state (first pair)) [:closure (second pair)])))))
+         opened (zc-emit pushed [:effect-handler (count entries)])
+         called (zc-emit (zc-emit opened [:closure body-index]) [:call 0])]
+    (zc-emit called [:end-effect-handler])))
+
+;; Pending topology (ADR-043 S1): TWO deliver-pending sites per handle —
+;; site 1 right after each [:perform] (the clause Return lands there and
+;; hands the clause value to the LIFO pending top), site 2 at the end of
+;; the body closure (a resumed slice lands there and hands the body
+;; value to the LIFO pending top). One pending_exit is parked per
+;; perform and one caller-rest target per resume call, so the visit
+;; count always matches the pending count; the empty-pending case is the
+;; no-perform normal path, where DeliverPending is a no-op and the
+;; body's Return flows out normally.
+
+;; (perform (op arg...)) — ADR-043 S1: raise a computational effect. The
+;; op symbol is interned as a constant and pushed first (callee-first
+;; layout, mirroring [:call]); args evaluate left-to-right; [:perform n]
+;; pops n args then the op. Never a tail jump — the clause call follows.
+(defun zc-perform [s args tail]
+  (zc-check s (= (count args) 1) "perform requires one call-shaped form")
+  (let [call (compiler/form (get args 0))]
+    (zc-check s (if (list? call) (> (count call) 0) false)
+      "perform requires a call-shaped (op arg...) form")
+    (let [op (compiler/datum (get call 0))]
+      (zc-check s (symbol? op) "perform op must be a symbol")
+      (let [with-op (zc-constant s op)
+            with-args (zc-many with-op (zc-tail (into [] call) 1))
+            performed (zc-emit with-args [:perform (- (count call) 1)])]
+        ;; [:deliver-pending] follows the perform: it is reached only by a
+        ;; resumed slice (the clause's caller frame and the slice's current
+        ;; both land here) — the no-handler path raises before it, and the
+        ;; dispatch path transfers away from it.
+        (zc-emit performed [:deliver-pending])))))
 ;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
 ;; with it; the delivered value of a later (k v) becomes the value of this
 ;; call-cc expression. The compiler emits callee-first, so f's closure is
@@ -641,7 +720,7 @@
 ;; shape (delivered value in the callee's place) in every position —
 ;; tail, top-level, argument, let initializer (see continuation_contract
 ;; form matrix).
-(defn zc-call-cc [s args tail]
+(defun zc-call-cc [s args tail]
   (zc-check s (= (count args) 1) "call-cc requires one function argument")
   (let* [fn-state (zc-expr s (get args 0) false)
          index (count (get fn-state :code))
@@ -650,7 +729,7 @@
          resume (count (get called :code))]
     (zc-patch called index [:call-cc resume])))
 
-(defn zc-restart-case [s args tail]
+(defun zc-restart-case [s args tail]
   (zc-check s (> (count args) 0) "restart-case requires a body")
   (let* [validated (loop [i 1 state s]
                      (if (>= i (count args)) state
@@ -711,14 +790,14 @@
          entries (map (fn [e] [(compiler/name (get e 0)) (get e 1) (get e 2)]) (get clauses 1))]
     (zc-patch patched table-index [:restart-case entries])))
 
-(defn zc-module [s args]
+(defun zc-module [s args]
   (zc-check s (> (count args) 0) "module requires a name")
   (let* [explicit (= (compiler/datum (zc-get args 1)) :export)
          exports (if explicit (compiler/datum (get args 2)) [])
          start (if explicit 3 1)
          compiled (zc-function-mode s nil [] (zc-tail args start) 0)]
     (zc-emit (zc-constant (zc-constant compiled (compiler/datum (get args 0))) exports) [:module])))
-(defn zc-method [s args]
+(defun zc-method [s args]
   (zc-check s (> (count args) 2) "defmethod requires name, specializers and body")
   (let* [qualified (keyword? (compiler/datum (get args 1)))
          index (if qualified 2 1)
@@ -727,10 +806,10 @@
          compiled (zc-function-mode s nil params (zc-tail args (+ index 1)) 1)
          metadata (slice args 0 (+ index 1))]
     (zc-emit (zc-constant compiled (compiler/datum (apply list metadata))) [:method])))
-(defn zc-class [s args]
+(defun zc-class [s args]
   (zc-check s (> (count args) 2) "defclass requires name, supers and slots")
   (zc-emit (zc-constant s (compiler/datum (apply list args))) [:class 0]))
-(defn zc-quasi-seq [s items depth as-list]
+(defun zc-quasi-seq [s items depth as-list]
   (let [compiled
         (loop [i 0 state (zc-emit s [:vector 0])]
           (if (= i (count items)) state
@@ -742,7 +821,7 @@
                                (zc-quasi state raw depth))]
               (recur (+ i 1) (zc-emit evaluated [:quasi-conj splice])))))]
     (if as-list (zc-emit compiled [:quasi-list]) compiled)))
-(defn zc-quasi [s raw depth]
+(defun zc-quasi [s raw depth]
   (let* [position (zc-position raw)
          located (if position (put s :position position) s)
          x (compiler/form raw)
@@ -766,8 +845,8 @@
                               (zc-quasi (zc-quasi state k depth) (get x k) depth)) located ks)
               [:map (count ks)])))
         (else (zc-constant located (compiler/datum raw)))))))
-(defn zc-defn [s args]
-  ;; Multi-arity clauses: `(defn name ([x] …) ([x y] …))`. The params
+(defun zc-defn [s args]
+  ;; Multi-arity clauses: `(defun name ([x] …) ([x y] …))`. The params
   ;; slot is a list of clauses; the single-arity shapes are untouched.
   (if (if (> (count args) 1) (zc-multi-clause? (get args 1)) false)
     (let [name (compiler/datum (get args 0))]
@@ -789,10 +868,183 @@
                  binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
                  compiled (zc-defn-single reserved name (get args 1) (zc-tail args 2))]
             (zc-emit (zc-own compiled name binding) [:store (get binding 1)])))))))
+;; ADR-044 B3: CL lambda-list desugar — the same shape the Rust special
+;; form builds: required params + a synthetic %args rest, with the wrap
+;; let extracting optionals / keys / the named rest from %args. Error
+;; strings are byte-identical to the Rust face (lisp2/defun contracts).
+(defun zc-ll-split [items]
+  (loop [items items i 0 required [] optionals [] rest-param nil keys [] section :required]
+    (if (= i (count items))
+      [required optionals rest-param keys]
+      (let [x (get items i)]
+        (cond
+          ((and (symbol? x) (= x '&optional)) (recur items (+ i 1) required optionals rest-param keys :optional))
+          ((and (symbol? x) (= x '&rest)) (recur items (+ i 1) required optionals rest-param keys :rest))
+          ((and (symbol? x) (= x '&key)) (recur items (+ i 1) required optionals rest-param keys :key))
+          ((and (symbol? x) (str-starts-with? (str x) "&"))
+            (zc-fail x (str "unknown lambda-list keyword " (str x) " (supported: &optional &rest &key)")))
+          ((= section :required)
+            (if (symbol? x)
+              (recur items (+ i 1) (conj required x) optionals rest-param keys section)
+              (zc-fail x "lambda-list parameter must be a symbol or (name initform), got non-symbol")))
+          ((= section :optional)
+            (recur items (+ i 1) required (conj optionals x) rest-param keys section))
+          ((= section :rest)
+            (if (and (symbol? x) (nil? rest-param))
+              (recur items (+ i 1) required optionals x keys section)
+              (zc-fail x "lambda-list accepts at most one &rest parameter")))
+          (else
+            (recur items (+ i 1) required optionals rest-param (conj keys x) section)))))))
+(defun zc-ll-name-init [x]
+  ;; (name initform) → [name init] ; bare symbol → [name nil]
+  (if (list? x)
+    [(compiler/datum (get x 0)) (get x 1 nil)]
+    [(compiler/datum x) nil]))
+(defun zc-ll-desugar [s raw]
+  (let* [items (compiler/datum raw)
+         split (zc-ll-split items)
+         required (get split 0)
+         optionals (get split 1)
+         rest-p (get split 2)
+         keys (get split 3)
+         n-opt (count optionals)
+         params (into (into [] required) '[& %args])
+         ;; wrap pairs in dependency order: optionals, %tail, %keys, rest, keys, guard
+         opt-pairs (loop [os optionals i 0 out []]
+                     (if (= i (count os)) out
+                       (let [ni (zc-ll-name-init (get os i))
+                             name (get ni 0)
+                             init (get ni 1)
+                             default (if (nil? init) nil init)]
+                         (recur os (+ i 1)
+                           (into out [(symbol name)
+                                      (list (symbol "get") (symbol "%args") i default)])))))
+         tail-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
+                      []
+                      [(symbol "%tail")
+                       (list (symbol "apply") (symbol "list")
+                         (list (symbol "slice") (symbol "%args") n-opt
+                           (list (symbol "count") (symbol "%args"))))])
+         keys-pairs (if (= (count keys) 0) []
+                      (into [(symbol "%keys")
+                             (list (symbol "apply") (symbol "hash-map") (symbol "%tail"))]
+                        (loop [ks keys out []]
+                          (if (= (count ks) 0) out
+                            (let [ni (zc-ll-name-init (get ks 0))
+                                  name (get ni 0)
+                                  init (get ni 1)
+                                  default (if (nil? init) nil init)]
+                              (recur (slice ks 1 (count ks))
+                                (into out [(symbol name)
+                                           (list (symbol "get") (symbol "%keys")
+                                             (keyword name) default)])))))))
+         rest-pairs (if (nil? rest-p) [] [(symbol rest-p) (symbol "%tail")])
+         guard-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
+                       [(symbol "%arity-guard")
+                        (list (symbol "if")
+                          (list (symbol ">") (list (symbol "count") (symbol "%args")) n-opt)
+                          (list (symbol "error!") (symbol "too-many-args") n-opt
+                            (list (symbol "count") (symbol "%args")))
+                          nil)]
+                       [])
+         wrap (into (into (into (into opt-pairs tail-pairs) keys-pairs) rest-pairs) guard-pairs)]
+    [params wrap]))
+;; ADR-044 B3: defun with the paren lambda-list compiles to the vector
+;; machinery: required + & %args, body wrapped in the extraction let.
+(defun zc-defun-paren [s name raw-params body-forms]
+  (let* [desugared (zc-ll-desugar s raw-params)
+         params (get desugared 0)
+         wrap (get desugared 1)
+         body1 (if (= (count wrap) 0)
+                 body-forms
+                 ;; (let <wrap> <body…>) as a single leading form — the
+                 ;; wrap is a flat [name init …] vector, the body forms
+                 ;; convert to a list for the cons chain.
+                 [(cons 'let (cons wrap (apply list body-forms)))])]
+    (zc-defn-single s name params body1)))
+(defun zc-defun [s args]
+  ;; ADR-044: defun writes the FUNCTION namespace. B2 carries the vector
+  ;; shapes (single + L1 clause-list multi-arity, same machinery as defn);
+  ;; the CL lambda-list paren form lands in B3. Definitions are global
+  ;; (CL defun semantics) and top-level only for now — a nested defun is
+  ;; a typed rejection, not a silent local.
+  (zc-check s (= (get s :depth) 0) "defun is top-level only")
+  (if (if (> (count args) 1) (zc-multi-clause? (get args 1)) false)
+    (let [name (compiler/datum (get args 0))]
+      (zc-check s (symbol? name) "defun requires a symbol")
+      (let [clauses (into (vector (get args 1)) (zc-tail args 2))]
+        (zc-emit (zc-dispatch-function s (str name) clauses 1) [:define-fn (str name)])))
+    (do
+      (zc-check s (> (count args) 2) "defun requires name, params and body")
+      (let [name (compiler/datum (get args 0))]
+        (zc-check s (symbol? name) "defun requires a symbol")
+        (let [raw-params-form (get args 1)
+              ;; The child form arrives as a node map — datum-normalize
+              ;; before the shape test (zc-params does the same).
+              raw-params (compiler/datum raw-params-form)]
+          (if (list? raw-params)
+            ;; Paren single lambda-list — the CL shape. (A list whose
+            ;; first element is sequential already took the clause path.)
+            (zc-emit (zc-defun-paren s name raw-params-form (zc-tail args 2)) [:define-fn (str name)])
+            (zc-emit (zc-defn-single s name raw-params-form (zc-tail args 2)) [:define-fn (str name)])))))))
+;; ADR-044 B3.2: flet/labels — reserve every name first (slots exist
+;; before any closure compiles), then compile each closure in the shared
+;; scope and store it; the body compiles last in tail position. Both
+;; forms share the reserve-all semantics: self and mutual head-calls
+;; resolve through the local slots (documented divergence from CL flet
+;; isolation — the superset; see ADR-044).
+(defun zc-flet-labels [s specs body-forms]
+  (let* [names (loop [i 0 out []]
+                 (if (= i (count specs)) out
+                   (let [name (compiler/datum (get (get specs i) 0))]
+                     (zc-check s (symbol? name) "flet/labels spec requires a symbol name")
+                     (recur (+ i 1) (conj out name)))))
+         reserved (loop [st s i 0]
+                    (if (= i (count names)) st
+                      (recur (zc-reserve st (get names i)) (+ i 1))))]
+    (loop [st reserved i 0]
+      (if (= i (count specs))
+        (zc-sequence st body-forms true)
+        (let* [spec (get specs i)
+               name (get names i)
+               binding (get (get st :owned) name (get (get st :forward) name nil))
+               compiled (zc-function-mode st (str name) (get spec 1) (zc-tail spec 2) 1)]
+          (recur (zc-emit (zc-own compiled name binding) [:store (get binding 1)])
+            (+ i 1)))))))
+;; ADR-044: (function x) — a symbol reads through the function namespace
+;; (the global-fn slot's runtime walk falls back to values); a (lambda …)
+;; expression compiles to its value; anything else is a typed rejection.
+(defun zc-function-form [s args]
+  (zc-check s (= (count args) 1) "function requires one argument")
+  (let [x (compiler/form (get args 0))]
+    (if (symbol? x)
+      (zc-emit s [:global-fn (str x)])
+      (if (if (list? x) (= (compiler/form (get x 0 nil)) 'fn) false)
+        (zc-expr s (get args 0) false)
+        (zc-fail s "function requires a symbol or a (fn …) expression")))))
+;; ADR-044: a symbol in head position resolves in the function namespace
+;; first — the global-fn slot's runtime walk falls back to values, so
+;; defn names, locals and builtins keep calling exactly as before.
+;; Non-symbol heads evaluate as values.
+(defun zc-head [s raw]
+  (let [form (compiler/form raw)]
+    (if (symbol? form)
+      ;; A compile-time local binding with no global defun of the same
+      ;; name keeps the Lisp-1 local call (frame slots are invisible to
+      ;; the runtime env walk — the split keeps both faces identical).
+      ;; A local shadowed by a global defun resolves to the defun
+      ;; (Lisp-2); everything else is a global-fn site.
+      (if (get (get s :env) form nil)
+        (let [fn-hit (interpreter/env :lookup-fn 0 (str form))]
+          (if (get fn-hit 0)
+            (zc-emit s [:global-fn (str form)])
+            (zc-load s form)))
+        (zc-emit s [:global-fn (str form)]))
+      (zc-expr s raw false))))
 ;; One-step expansion through the real Zi expander. The descriptor comes
 ;; from the live environment, so compiled procedural macros, interpreted
 ;; macro bodies and syntax-rules all expand through zi-expand itself.
-(defn zc-expand-once [x]
+(defun zc-expand-once [x]
   (if (map? x)
     (let [children (get x :children nil)]
       (if (if (vector? children) (> (count children) 0) false)
@@ -806,13 +1058,13 @@
             x))
         x))
     x))
-(defn zc-expand [s x]
+(defun zc-expand [s x]
   (loop [current x n 0]
     (do
       (zc-check s (< n 1024) "macro expansion limit exceeded")
       (let [next (zc-expand-once current)]
         (if (= next current) current (recur next (+ n 1)))))))
-(defn zc-expr [s raw tail]
+(defun zc-expr [s raw tail]
   (let* [position (zc-position raw)
          located (if position (put s :position position) s)
          form (compiler/form raw)
@@ -834,6 +1086,17 @@
               ((= op 'fn) (zc-function located (get args 0) (zc-tail args 1)))
               ((= op 'def) (do (zc-check located (= (count args) 2) "def requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
               ((= op 'defn) (zc-defn located args))
+              ((= op 'defun) (zc-defun located args))
+              ((= op 'defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
+              ((= op 'defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-def located nm (get args 1)))))
+              ((= op 'defvar) (do (zc-check located (= (count args) 2) "defvar requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defvar requires a symbol name") (zc-emit (zc-expr located (get args 1) false) [:define-if-unbound (str nm)]))))
+              ((or (= op 'flet) (= op 'labels))
+                (do
+                  (zc-check located (>= (count args) 1) "flet/labels requires specs")
+                  (let [specs (compiler/datum (get args 0))]
+                    (zc-check located (zc-seq-datum? specs) "flet/labels specs must be sequential")
+                    (put (zc-flet-labels located specs (zc-tail args 1)) :position (get located :position)))))
+              ((= op 'function) (zc-function-form located args))
               ((= op 'set!) (zc-set located args))
               ((= op 'let) (zc-let located args tail op))
               ((= op 'let*) (zc-let located args tail op))
@@ -852,6 +1115,13 @@
               ((= op 'condition?) (zc-condition-q located args))
               ((= op 'call-cc) (zc-call-cc located args tail))
               ((= op 'dynamic-wind) (zc-dynamic-wind located args tail))
+              ((= op 'handle) (zc-handle located args tail))
+              ((= op 'perform) (zc-perform located args tail))
+              ;; zio--body-end: private marker for the handle body
+              ;; closure (ADR-043 S1) — compiles its forms non-tail and
+              ;; appends the slice-completion delivery site.
+              ((= op 'zio--body-end)
+                (zc-emit (zc-sequence located args false) [:deliver-pending]))
               ((= op 'signal-condition!) (zc-signal located args))
               ((= op 'error!) (zc-signal located args))
               ((= op 'module) (zc-module located args))
@@ -862,9 +1132,9 @@
               ((= op 'defclass) (zc-class located args))
               ((= op 'defmethod) (zc-method located args))
               ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))
-              (else (zc-emit (put (zc-many (zc-expr located (get x 0) false) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
+              (else (zc-emit (put (zc-many (zc-head located (get x 0)) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
       (else (zc-constant located x)))))
-(defn zio--compile [name forms]
+(defun zio--compile [name forms]
   (let* [state {:name name :source-name name :position nil :code [] :debug [] :locals 0 :env {}
                :owned {} :forward {} :depth 0 :loop nil :params [] :rest nil :captures []
                :functions [nil] :constants []}

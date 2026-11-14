@@ -262,7 +262,7 @@ fn read_from_tokens(
                         }
                     }
                     Some(tok) if tok.text == "'" => {
-                        // #'x → (quote x) — dispatch quote sugar
+                        // #'x → (function x) — ADR-044 function reference
                         if tokens.peek().is_none()
                             || tokens
                                 .peek()
@@ -273,7 +273,9 @@ fn read_from_tokens(
                         let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
                         let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                         let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
-                        let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
+                        // ADR-044: #' reads as (function expr) — the
+                        // function-namespace reference, not a quote.
+                        let sym = Sexp::Symbol("function".into(), Some(span_of(start, start)));
                         let quoted =
                             Sexp::List(vector![sym, inner], Some(span_of(start, inner_span.end)));
                         if let Some(parent) = stack.last_mut() {

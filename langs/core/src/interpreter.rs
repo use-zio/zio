@@ -110,10 +110,13 @@ impl State {
             "zi-expand",
             "zi-expand-data",
         ] {
-            if !matches!(
-                self.implementation.get_owned(name),
-                Some(Value::Function(_))
-            ) {
+            // B5 (ADR-044): bundle functions live in the function slot —
+            // head order, with the value fallback for pre-flip layouts.
+            let bound = self
+                .implementation
+                .get_fn(name)
+                .or_else(|| self.implementation.get_owned(name));
+            if !matches!(bound, Some(Value::Function(_))) {
                 return Err(EvalError::invalid_form(format!(
                     "interpreter implementation missing {name}"
                 )));
@@ -151,9 +154,12 @@ impl State {
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         self.install(engine)?;
+        // B5 (ADR-044): bundle functions live in the function slot — head
+        // order, with the value fallback for pre-flip layouts.
         let function = self
             .implementation
-            .get_owned(name)
+            .get_fn(name)
+            .or_else(|| self.implementation.get_owned(name))
             .ok_or_else(|| EvalError::symbol_not_found(name))?;
         finish(crate::eval::apply(function, args, engine)?, engine)
     }
@@ -681,12 +687,56 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 value.unwrap_or(Value::Nil)
             ])))
         }
+        // ADR-044: function-slot-only lookup ([exists, value]) — the
+        // compiler's compile-time test for "is there a global defun of
+        // this name" decides local-slot vs global-fn emission for local
+        // heads.
+        "lookup-fn" => {
+            arity(args, 3)?;
+            let name = string(&args[2])?;
+            let root = engine.env();
+            let value = env.get_fn(name).or_else(|| root.get_fn(name));
+            Ok(Value::Vector(Arc::new(vector![
+                Value::Boolean(value.is_some()),
+                value.unwrap_or(Value::Nil)
+            ])))
+        }
+        // ADR-044: head-order lookup for the self-hosted faces — function
+        // slots across the lexical chain, then the engine root's function
+        // slot, then the value fallback (defn names), then engine root
+        // values, then qualified modules.
+        "lookup-callable" | "get-callable" => {
+            arity(args, 3)?;
+            let name = string(&args[2])?;
+            let root = engine.env();
+            let value = env
+                .get_fn(name)
+                .or_else(|| root.get_fn(name))
+                .or_else(|| env.get(name))
+                .or_else(|| root.get(name))
+                .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
+            if op == "lookup-callable" {
+                Ok(Value::Vector(Arc::new(vector![
+                    Value::Boolean(value.is_some()),
+                    value.unwrap_or(Value::Nil)
+                ])))
+            } else {
+                value.ok_or_else(|| EvalError::undefined_function(name))
+            }
+        }
         "set" | "update" => {
             arity(args, 4)?;
             let name = string(&args[2])?;
             if op == "set" || !env.set_global(name, args[3].clone()) {
                 env.set(name.into(), args[3].clone());
             }
+            Ok(args[3].clone())
+        }
+        // ADR-044: install a function-slot binding (self-hosted defun).
+        "set-fn" => {
+            arity(args, 4)?;
+            let name = string(&args[2])?;
+            env.set_fn(name.into(), args[3].clone());
             Ok(args[3].clone())
         }
         _ => Err(EvalError::invalid_form(
@@ -1644,11 +1694,15 @@ fn finish(mut result: TailResult, engine: &dyn EvalEngine) -> Result<Value, Eval
 fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
     match error {
         EvalError::SymbolNotFound(_, context)
+        | EvalError::UndefinedFunction(_, context)
+        | EvalError::FunctionHint(_, context)
+        | EvalError::UnhandledEffect(_, context)
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)
         | EvalError::Custom(_, context)
         | EvalError::ContinuationTransfer { span: context, .. }
         | EvalError::Paused { span: context, .. } => context,
+        EvalError::ParkEffect(p) => &mut p.span,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }

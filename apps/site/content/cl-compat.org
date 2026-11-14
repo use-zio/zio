@@ -4,11 +4,11 @@
 
 * 定位与加载
 
-cl.zio 是 CL *形状* 兼容层：名字和求值习惯对齐 Common Lisp，底层是 zio 的 defn/letfn/条件系统。它不是完整 CL——语义差异逐项写在每个形状的文档里，不做清单见文末。
+cl.zio 是 CL *形状* 兼容层：名字和求值习惯对齐 Common Lisp，底层是 zio 的 defun/letfn/条件系统。它不是完整 CL——语义差异逐项写在每个形状的文档里，不做清单见文末。
 
 #+BEGIN_SRC zio
 (require :std.cl)
-(defn double [x] (* x 2))
+(defun double [x] (* x 2))
 (println (double 21))
 #+END_SRC
 
@@ -39,7 +39,7 @@ cl.zio 是 CL *形状* 兼容层：名字和求值习惯对齐 Common Lisp，底
 
 * labels / flet
 
-本地函数绑定，顺序建立（flet ⊂ labels 语义，zio 的 letfn 不承载二分）。**与 CL 的关键差异**：无自递归与相互递归承诺——绑定的函数体内不能调用自己；递归请用顶层 =defn= 或 =loop/recur=。
+本地函数绑定，顺序建立（flet ⊂ labels 语义，zio 的 letfn 不承载二分）。**与 CL 的关键差异**：无自递归与相互递归承诺——绑定的函数体内不能调用自己；递归请用顶层 =defun= 或 =loop/recur=。
 
 #+BEGIN_SRC zio
 (require :std.cl)

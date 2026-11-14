@@ -4,7 +4,7 @@
 ;; declared module, the reader/compiler (for the dynamic eval) and the
 ;; runtime itself.
 
-(module tools :export [square] (defn square [x] (* x x)))
+(module tools :export [square] (defun square [x] (* x x)))
 (require :tools :refer [square])
 
 ;; 49 — plain top-level execution.

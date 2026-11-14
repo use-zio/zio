@@ -162,20 +162,23 @@ fn require_refer_install_invalidates_cached_reads() {
     );
 }
 
-/// A slot captured against the base env must not survive a *root* env def
-/// of the same name, and vice versa: the two scopes are distinct entries
-/// in the resolution chain, and each carries its own generation.
+/// A slot captured against the base env must not survive a *root* env
+/// definition of the same name, and vice versa: the two scopes are
+/// distinct entries in the resolution chain, and each carries its own
+/// generation. B5 (ADR-044): `inc` is a core defun (function slot), so
+/// the shadow is a root DEFUN — a value `def` does not shadow a head
+/// position under Lisp-2 (the two-pass order).
 #[test]
 fn chain_depth_resolution_stays_distinct_per_scope() {
     let (ctx, _io) = context();
-    // `inc` lives in the base env; the artifact warms a two-env chain
-    // (root -> base). A root def of `inc` must shadow it.
+    // `inc` lives in the root function slot; the artifact warms a two-env
+    // chain. A root defun of `inc` must shadow it.
     let unit = compile_unit(&ctx, "reads-inc", "(defn f [n] (inc n)) [(f 1) (f 1)]");
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Vector(Arc::new(im::vector![Value::Integer(2), Value::Integer(2)]))
     );
-    run_unit(&ctx, "shadow-inc", "(def inc (fn [n] (- n 1)))").unwrap();
+    run_unit(&ctx, "shadow-inc", "(defun inc [n] (- n 1))").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Vector(Arc::new(im::vector![Value::Integer(0), Value::Integer(0)]))

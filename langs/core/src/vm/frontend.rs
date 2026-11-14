@@ -375,7 +375,13 @@ pub fn install_compiled_compiler(ctx: &EvalContext, module: &Value) -> Result<()
         record_bundle_source(ctx.source_map(), id);
     }
     for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
-        match ctx.compiler_env.get_owned(name) {
+        // B5 (ADR-044): defun lands in the function slot — check it first
+        // and keep the value slot as the pre-flip fallback layout.
+        let installed = ctx
+            .compiler_env
+            .get_fn_owned(name)
+            .or_else(|| ctx.compiler_env.get_owned(name));
+        match installed {
             Some(Value::Function(function)) if function.compiled.is_some() => {}
             _ => {
                 return Err(EvalError::custom(format!(

@@ -122,6 +122,28 @@ impl std::fmt::Display for SpanContext {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvalError {
     SymbolNotFound(String, SpanContext),
+    /// ADR-044 Lisp-2: a head-position / `(function x)` resolution found
+    /// no function-slot binding AND no value fallback. Same catchable
+    /// category as `SymbolNotFound` (`symbol-not-found`), but the message
+    /// says what Lisp-2 knows: the name names no function.
+    UndefinedFunction(String, SpanContext),
+    /// ADR-044: a name was read in VALUE position that only exists in the
+    /// function slot (a `defun`). Same `symbol-not-found` catch category;
+    /// the message carries the `#'` hint the migration guide points at.
+    FunctionHint(String, SpanContext),
+    /// ADR-043 S1: a `perform` found no dynamic handler clause for its op.
+    /// Catchable as `unhandled-effect` (and by `any`); the message names
+    /// the effect op.
+    UnhandledEffect(String, SpanContext),
+    /// ADR-043 S2: a registered scheduler op with no zio handler — the
+    /// fiber PARKS. Freeze semantics (ADR-032): no cleanups run, extents
+    /// survive; the driver resumes the delimited slice with the op's
+    /// resolution value. Not an error surface: the scheduler driver
+    /// converts it before any envelope reports it. The payload is boxed:
+    /// the park rides the error channel through every
+    /// `Result<_, EvalError>` return in the engine, so the variant must
+    /// not tax them with its size (clippy result_large_err).
+    ParkEffect(Box<ParkedEffect>),
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -204,6 +226,10 @@ pub enum EvalError {
     ContinuationTransfer {
         continuation: Box<crate::vm::engine::Continuation>,
         value: Box<Value>,
+        /// ADR-043 S1: present when the invoked continuation is a
+        /// delimited effect slice — the resume caller's continuation,
+        /// parked by the owning loop and consumed by `DeliverPending`.
+        pending: Option<Box<crate::vm::engine::Continuation>>,
         span: SpanContext,
     },
     /// Host-initiated pause reached its capture checkpoint (WP-06 slice 3,
@@ -236,6 +262,21 @@ pub enum EvalError {
     Custom(String, SpanContext),
 }
 
+/// The payload of [`EvalError::ParkEffect`] (ADR-043 S2), boxed out of
+/// the enum: the park rides the error channel through every
+/// `Result<_, EvalError>` return, and the variant's op/deadline/args
+/// fields would otherwise push the enum past the large-variant
+/// threshold for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedEffect {
+    pub slice: Box<crate::vm::engine::Continuation>,
+    pub op: String,
+    /// The wake deadline for timed ops (sleep); None for yield.
+    pub deadline: Option<std::time::Instant>,
+    pub args: Vector<Value>,
+    pub span: SpanContext,
+}
+
 /// Shared tail of every `EvalError::Display` arm that reports a span:
 /// format `head`, then the span location suffix. Output is byte-identical
 /// to the previous per-arm `write!(f, "…{}", ctx.location())` concatenation
@@ -253,6 +294,18 @@ impl std::fmt::Display for EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(s, ctx) => with_loc(f, format_args!("symbol not found: {s}"), ctx),
+            UndefinedFunction(s, ctx) => with_loc(f, format_args!("undefined function: {s}"), ctx),
+            FunctionHint(s, ctx) => with_loc(
+                f,
+                format_args!(
+                    "unbound variable: {s} ({s} names a function; use #'{s} to reference it)",
+                ),
+                ctx,
+            ),
+            UnhandledEffect(op, ctx) => with_loc(f, format_args!("unhandled effect: {op}"), ctx),
+            // Never surfaces: the scheduler driver converts the park
+            // before any envelope reports it (ADR-043 S2).
+            ParkEffect(..) => write!(f, "fiber parked on a scheduler effect"),
             NotAFunction { value, span: ctx } => {
                 with_loc(f, format_args!("not a function: {value}"), ctx)
             }
@@ -381,6 +434,19 @@ impl EvalError {
 
     pub fn symbol_not_found(name: impl Into<String>) -> Self {
         EvalError::SymbolNotFound(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: head / `(function x)` resolution exhausted the function
+    /// slot and the value fallback. Catchable as `symbol-not-found`.
+    pub fn undefined_function(name: impl Into<String>) -> Self {
+        EvalError::UndefinedFunction(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: value-namespace read of a name that only exists in the
+    /// function slot. Catchable as `symbol-not-found`, message carries
+    /// the `#'name` hint.
+    pub fn function_hint(name: impl Into<String>) -> Self {
+        EvalError::FunctionHint(name.into(), SpanContext::DUMMY)
     }
 
     pub fn invalid_form(msg: impl Into<String>) -> Self {
@@ -525,8 +591,49 @@ impl EvalError {
         EvalError::ContinuationTransfer {
             continuation: Box::new(continuation),
             value: Box::new(value),
+            pending: None,
             span: SpanContext::DUMMY,
         }
+    }
+
+    /// ADR-043 S1: a delimited-slice invoke carries the caller's
+    /// continuation as the pending resume target — `DeliverPending`
+    /// transfers the slice's body value into it (call-style resume).
+    pub(crate) fn continuation_transfer_pending(
+        continuation: crate::vm::engine::Continuation,
+        value: Value,
+        pending: crate::vm::engine::Continuation,
+    ) -> Self {
+        EvalError::ContinuationTransfer {
+            continuation: Box::new(continuation),
+            value: Box::new(value),
+            pending: Some(Box::new(pending)),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-043 S1: no dynamic handler clause matched the performed op.
+    /// Raised from the VM dispatch arm, which carries no span context —
+    /// the same convention as the other exec-arm refusals.
+    pub(crate) fn unhandled_effect(op: &str) -> Self {
+        EvalError::UnhandledEffect(op.to_string(), SpanContext::DUMMY)
+    }
+
+    /// ADR-043 S2: park the fiber on a scheduler-resolved op. Freeze
+    /// semantics — the unwind must not run cleanups.
+    pub(crate) fn park_effect(
+        slice: crate::vm::engine::Continuation,
+        op: String,
+        deadline: Option<std::time::Instant>,
+        args: Vector<Value>,
+    ) -> Self {
+        EvalError::ParkEffect(Box::new(ParkedEffect {
+            slice: Box::new(slice),
+            op,
+            deadline,
+            args,
+            span: SpanContext::DUMMY,
+        }))
     }
 
     /// Internal control transfer for a host pause (WP-06 slice 3).
@@ -553,10 +660,14 @@ impl EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(_, c)
+            | UndefinedFunction(_, c)
+            | FunctionHint(_, c)
+            | UnhandledEffect(_, c)
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
             | Custom(_, c) => c,
+            ParkEffect(p) => &p.span,
             NotAFunction { span, .. }
             | WrongArgCount { span, .. }
             | WrongArgCountMin { span, .. }
@@ -603,6 +714,15 @@ impl EvalError {
         let ctx = SpanContext { span: Some(span) };
         match self {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
+            Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
+            Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
+            Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
+            Self::ParkEffect(_) => {
+                // A park crosses no user-visible span boundary; the driver
+                // rebuilds the fiber from the snapshot. Keep the frozen
+                // shape verbatim.
+                self
+            }
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -655,10 +775,12 @@ impl EvalError {
             Self::ContinuationTransfer {
                 continuation,
                 value,
+                pending,
                 ..
             } => Self::ContinuationTransfer {
                 continuation,
                 value,
+                pending,
                 span: ctx,
             },
             Self::Paused { state, .. } => Self::Paused { state, span: ctx },
@@ -693,9 +815,13 @@ impl EvalError {
     pub fn with_fallback_span(self, span: Option<Span>) -> Self {
         let context = match &self {
             Self::SymbolNotFound(_, context)
+            | Self::UndefinedFunction(_, context)
+            | Self::FunctionHint(_, context)
+            | Self::UnhandledEffect(_, context)
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,
+            Self::ParkEffect(p) => &p.span,
             Self::NotAFunction { span, .. }
             | Self::WrongArgCount { span, .. }
             | Self::WrongArgCountMin { span, .. }

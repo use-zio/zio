@@ -102,7 +102,7 @@ fn every_new_surface_name_resolves() {
         "dotimes",
     ];
     for name in names {
-        let src = format!("(fn? {name})");
+        let src = format!("(fn? #'{name})");
         let value = run(&src).unwrap_or_else(|e| panic!("{name} must resolve: {e}"));
         assert_eq!(value, Value::Boolean(true), "{name} must be callable");
     }
@@ -301,22 +301,22 @@ fn when_and_unless_take_exactly_one_branch() {
 #[test]
 fn every_q_and_some_walk_the_collection() {
     assert_values(&[
-        ("(every? pos? [1 2])", "true"),
-        ("(every? pos? [1 -2])", "false"),
-        ("(every? pos? [])", "true"),
-        ("(every? pos? '())", "true"),
-        ("(every? pos? nil)", "true"),
-        ("(every? pos? [1 2 3] )", "true"),
+        ("(every? #'pos? [1 2])", "true"),
+        ("(every? #'pos? [1 -2])", "false"),
+        ("(every? #'pos? [])", "true"),
+        ("(every? #'pos? '())", "true"),
+        ("(every? #'pos? nil)", "true"),
+        ("(every? #'pos? [1 2 3] )", "true"),
         // some returns the first truthy result of f, not the element.
-        ("(some even? [1 2 3])", "true"),
+        ("(some #'even? [1 2 3])", "true"),
         ("(some (fn [x] (if (even? x) (* 10 x))) [1 2 3])", "20"),
         ("(some nil? [nil])", "true"),
         ("(some nil? [1 2])", "nil"),
-        ("(some pos? [])", "nil"),
-        ("(some pos? nil)", "nil"),
+        ("(some #'pos? [])", "nil"),
+        ("(some #'pos? nil)", "nil"),
     ]);
-    expect_rejection("(every? pos? 5)", "type error");
-    expect_rejection("(some pos? 5)", "type error");
+    expect_rejection("(every? #'pos? 5)", "type error");
+    expect_rejection("(some #'pos? 5)", "type error");
     expect_rejection("(every? 5 [1])", "function");
 }
 
@@ -359,37 +359,40 @@ fn merge_overlays_maps_left_to_right_and_refuses_non_maps() {
 #[test]
 fn update_applies_f_at_a_key_and_refuses_missing_keys() {
     assert_values(&[
-        ("(= (update {:a 1} :a inc) {:a 2})", "true"),
-        ("(= (update {:a 1} :a + 10) {:a 11})", "true"),
+        ("(= (update {:a 1} :a #'inc) {:a 2})", "true"),
+        ("(= (update {:a 1} :a #'+ 10) {:a 11})", "true"),
         // f receives extra arguments after the current value.
-        ("(= (update {:a [1]} :a vector-conj 2) {:a [1 2]})", "true"),
+        (
+            "(= (update {:a [1]} :a #'vector-conj 2) {:a [1 2]})",
+            "true",
+        ),
     ]);
     // Missing key: the `get` missing-key precedent, a typed refusal —
     // not a nil handed to f (ADR-035's difference from Clojure).
-    expect_rejection("(update {} :a inc)", "key not found");
-    expect_rejection("(update 5 :a inc)", "map");
+    expect_rejection("(update {} :a #'inc)", "key not found");
+    expect_rejection("(update 5 :a #'inc)", "map");
 }
 
 #[test]
 fn update_in_applies_f_along_a_path_and_refuses_missing_paths() {
     assert_values(&[
         (
-            "(= (update-in {:a {:b 1}} [:a :b] inc) {:a {:b 2}})",
+            "(= (update-in {:a {:b 1}} [:a :b] #'inc) {:a {:b 2}})",
             "true",
         ),
-        ("(= (update-in {:a 1} [:a] + 5) {:a 6})", "true"),
+        ("(= (update-in {:a 1} [:a] #'+ 5) {:a 6})", "true"),
         (
-            "(= (update-in {:a {:b {:c 1}}} [:a :b :c] dec) {:a {:b {:c 0}}})",
+            "(= (update-in {:a {:b {:c 1}}} [:a :b :c] #'dec) {:a {:b {:c 0}}})",
             "true",
         ),
     ]);
-    expect_rejection("(update-in {} [:a :b] inc)", "key not found");
-    expect_rejection("(update-in {:a {:b 1}} [:a :x] inc)", "key not found");
-    expect_rejection("(update-in {:a 1} [] inc)", "path");
-    expect_rejection("(update-in {:a 1} :a inc)", "path");
+    expect_rejection("(update-in {} [:a :b] #'inc)", "key not found");
+    expect_rejection("(update-in {:a {:b 1}} [:a :x] #'inc)", "key not found");
+    expect_rejection("(update-in {:a 1} [] #'inc)", "path");
+    expect_rejection("(update-in {:a 1} :a #'inc)", "path");
     // A non-map at an intermediate level is the same refusal as a
     // missing key: the path does not exist.
-    expect_rejection("(update-in {:a 5} [:a :b] inc)", "map");
+    expect_rejection("(update-in {:a 5} [:a :b] #'inc)", "map");
 }
 
 // ── contains? ─────────────────────────────────────────────────────
@@ -680,7 +683,7 @@ fn partition_keeps_short_tail_blocks() {
 fn group_by_buckets_by_f_result() {
     assert_values(&[
         (
-            "(= (group-by odd? [1 2 3 4]) {true [1 3] false [2 4]})",
+            "(= (group-by #'odd? [1 2 3 4]) {true [1 3] false [2 4]})",
             "true",
         ),
         // Keywords are not callable in zio, so key extraction goes
@@ -689,8 +692,8 @@ fn group_by_buckets_by_f_result() {
             "(= (group-by (fn [m] (get m :k)) [{:k :a} {:k :b} {:k :a}]) {:a [{:k :a} {:k :a}] :b [{:k :b}]})",
             "true",
         ),
-        ("(= (group-by inc []) {})", "true"),
-        ("(= (group-by inc nil) {})", "true"),
+        ("(= (group-by #'inc []) {})", "true"),
+        ("(= (group-by #'inc nil) {})", "true"),
         // Bucket order follows the collection's order.
         (
             "(= (group-by (fn [x] (mod x 2)) [1 2 3]) {1 [1 3] 0 [2]})",
@@ -698,7 +701,7 @@ fn group_by_buckets_by_f_result() {
         ),
     ]);
     expect_rejection("(group-by 5 [1])", "function");
-    expect_rejection("(group-by odd? 5)", "type error");
+    expect_rejection("(group-by #'odd? 5)", "type error");
 }
 
 // ── frequencies ───────────────────────────────────────────────────
@@ -842,8 +845,8 @@ fn cond_thread_applies_only_truthy_steps() {
         // skips only its own form.
         ("(cond-> 5 (= 5) inc false (error \"never\"))", "6"),
         ("(cond->> 5 true (+ 1) false (* 2))", "6"),
-        ("(= (cond->> [1 2 3] true (map inc)) '(2 3 4))", "true"),
-        ("(reduce + 0 (cond->> [1 2 3] true (map inc)))", "9"),
+        ("(= (cond->> [1 2 3] true (map #'inc)) '(2 3 4))", "true"),
+        ("(reduce + 0 (cond->> [1 2 3] true (map #'inc)))", "9"),
         // No truthy steps: the expression itself.
         ("(cond-> 5 false inc)", "5"),
     ]);
@@ -896,7 +899,7 @@ fn sicp_slice_surface_names_resolve() {
         "stream-cdr",
     ];
     for name in names {
-        let src = format!("(fn? {name})");
+        let src = format!("(fn? #'{name})");
         let value = run(&src).unwrap_or_else(|e| panic!("{name} must resolve: {e}"));
         assert_eq!(value, Value::Boolean(true), "{name} must be callable");
     }
@@ -968,7 +971,7 @@ fn cells_read_write_and_isolate_a_private_slot() {
         // The cell survives the scope that made it.
         ("(cell-get ((fn [] (make-cell 7))))", "7"),
         // Any value fits the box, functions included.
-        ("(let [c (make-cell inc)] ((cell-get c) 41))", "42"),
+        ("(let [c (make-cell #'inc)] ((cell-get c) 41))", "42"),
     ]);
 }
 
@@ -1177,7 +1180,7 @@ fn adr036_macros_expand_and_execute_on_the_compiled_vm_path() {
         ("(as-> 5 x (+ x 1) (* x 2))", Value::Integer(12)),
         ("(cond-> 5 true inc false (* 10))", Value::Integer(6)),
         (
-            "(reduce + 0 (cond->> [1 2 3] true (map inc)))",
+            "(reduce + 0 (cond->> [1 2 3] true (map #'inc)))",
             Value::Integer(9),
         ),
         (

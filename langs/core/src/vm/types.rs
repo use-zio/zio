@@ -58,9 +58,21 @@ pub struct ModuleArtifact {
 /// cached closure of this very module would pin the module through the
 /// closure's own artifact Arc, an uncollectable cycle (the
 /// heap-lifecycle contract catches exactly that shape).
+/// Namespace a global call-site slot resolves in (ADR-044).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotNs {
+    Value,
+    Fn,
+}
+
 pub struct GlobalSlot {
     /// The name this site looks up — the wire-visible payload.
     pub(crate) name: String,
+    /// Which namespace this site resolves in (ADR-044): `Value` sites are
+    /// bare symbol references (data chain only); `Fn` sites are head
+    /// positions and `(function x)` reads (function slots first, then the
+    /// value fallback that keeps defn names callable).
+    pub(crate) ns: SlotNs,
     /// Unique, never-reused site identity, keying the value entry in the
     /// capturing env's direct-mapped store.
     pub(crate) site: u64,
@@ -79,6 +91,13 @@ pub struct GlobalSlot {
 pub(crate) struct SlotEvidence {
     pub(crate) path: Vec<(u64, u64)>,
     pub(crate) root: Option<(u64, u64)>,
+    /// The fn-slot epoch at capture (ADR-044): while unchanged, the fns
+    /// walks cannot newly hit and are skipped on re-resolve.
+    pub(crate) fn_epoch: u64,
+    /// Whether THIS capture's value came from the fns walk: a fns-sourced
+    /// capture must re-walk fns on every re-resolve (the value walk would
+    /// miss it — the wind-contract `not` regression).
+    pub(crate) from_fns: bool,
 }
 
 /// Identity source for global call-site slots; ids are never reused, so a
@@ -89,6 +108,7 @@ impl Clone for GlobalSlot {
     fn clone(&self) -> Self {
         GlobalSlot {
             name: self.name.clone(),
+            ns: self.ns,
             site: self.site,
             evidence: RefCell::new(self.evidence.borrow().clone()),
         }
@@ -100,6 +120,7 @@ impl std::fmt::Debug for GlobalSlot {
         let captured = self.evidence.borrow().is_some();
         f.debug_struct("GlobalSlot")
             .field("name", &self.name)
+            .field("ns", &self.ns)
             .field("site", &self.site)
             .field("captured", &captured)
             .finish()
@@ -107,9 +128,10 @@ impl std::fmt::Debug for GlobalSlot {
 }
 
 impl GlobalSlot {
-    pub(crate) fn new(name: String) -> Self {
+    pub(crate) fn new(name: String, ns: SlotNs) -> Self {
         GlobalSlot {
             name,
+            ns,
             site: SLOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             evidence: RefCell::new(None),
         }
@@ -121,11 +143,15 @@ impl GlobalSlot {
 /// chains resolve the same name differently (ADR-039). Deterministic decode
 /// order keeps artifact rendering stable across the self-hosting fixed
 /// point.
-pub(crate) fn alloc_global_slot(slots: &mut Vec<GlobalSlot>, name: &str) -> Result<u32, EvalError> {
+pub(crate) fn alloc_global_slot(
+    slots: &mut Vec<GlobalSlot>,
+    name: &str,
+    ns: SlotNs,
+) -> Result<u32, EvalError> {
     let index = slots.len();
     u32::try_from(index)
         .map(|_| {
-            slots.push(GlobalSlot::new(name.to_string()));
+            slots.push(GlobalSlot::new(name.to_string(), ns));
             index as u32
         })
         .map_err(|_| EvalError::invalid_form("global slot count exceeds u32 ceiling"))
@@ -436,8 +462,24 @@ pub enum Instruction {
     /// access that fails verification falls back silently to by-name
     /// lookup — it never errors because of the cache.
     Global(u32),
+    /// Read a global in the FUNCTION namespace (ADR-044): head positions
+    /// and `(function x)`. Same slot-table mechanism as `Global`; the slot's
+    /// `ns` makes the runtime resolution walk function slots first and then
+    /// fall back to values (defn names stay callable in head position).
+    /// Wire form stays `[:global-fn "name"]`.
+    GlobalFn(u32),
     SetGlobal(String),
     Define(String),
+    /// Write the function slot (ADR-044 `defun`): the value on top of the
+    /// stack becomes the head-namespace binding of `name`. Wire form
+    /// `[:define-fn "name"]`.
+    DefineFn(String),
+    /// ADR-044 B4 `defvar`: the value on top of the stack installs ONLY
+    /// when `name` is unbound (chain-wide); either way the CURRENT value
+    /// is pushed. The init form has already run — the compiled face's
+    /// documented divergence from CL's never-evaluate (the binding
+    /// OUTCOME is CL-correct). Wire form `[:define-if-unbound "name"]`.
+    DefineIfUnbound(String),
     Jump(usize),
     JumpFalse(usize),
     JumpTrue(usize),
@@ -518,6 +560,30 @@ pub enum Instruction {
     Module,
     Method,
     Class(usize),
+    /// `(handle body ((op pat... resume) body2...) ...)` — effect handler
+    /// scope (ADR-043 S1). Pops `2n` stack values: op symbol then clause
+    /// closure per clause, pushed in source order; opens a
+    /// `DynFrame::EffectHandler`. The body follows; on normal completion
+    /// `EndEffectHandler` pops the frame and the body value is the handle
+    /// value. Closed by `EndEffectHandler` or by perform unwinding.
+    EffectHandler(usize),
+    /// `(perform (op arg...))` — raise a computational effect (ADR-043
+    /// S1). Pops `n` args then the op symbol (op evaluated first, args
+    /// left-to-right); dispatches to the nearest dynamic EffectHandler
+    /// clause matching `op`: captures the delimited continuation from the
+    /// perform point to the handler's boundary and invokes the clause
+    /// closure with the pattern arguments plus the resume continuation.
+    /// No matching clause raises `UnhandledEffect`.
+    Perform(usize),
+    /// Close the innermost `DynFrame::EffectHandler` opened by
+    /// `EffectHandler` (normal body completion).
+    EndEffectHandler,
+    /// Deliver the body value of a resumed effect continuation to the
+    /// pending resume target (ADR-043 S1 call-style resume). Reached only
+    /// by a delimited slice captured at `Perform`: pops the body value
+    /// and transfers into the pending continuation captured at the
+    /// resume call site.
+    DeliverPending,
 }
 
 #[derive(Debug, Clone)]

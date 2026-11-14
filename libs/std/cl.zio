@@ -1,5 +1,5 @@
 ;; ── zio.cl — Common Lisp shape compatibility layer ─────────────
-;; CL-shaped names for the zio reader: defun/defvar/defparameter/
+;; CL-shaped names for the zio reader: (defvar/defparameter/defconstant are core forms now)/
 ;; defconstant/labels/flet/dolist/prog1/prog2/ignore-errors, plus the
 ;; core when-let/if-let re-exported so one require covers the set.
 ;;
@@ -19,63 +19,6 @@
 ;; - tagbody/go (no go tags),
 ;; - return-from (no named-block mechanism; use functions or loop/recur),
 ;; - multiple values (zio functions return one value).
-
-;; doc: (defun name [params] body...) — define a function, exactly
-;; doc: defn under the CL-shaped name. THE ONE SHAPE DIFFERENCE THAT
-;; doc: BITES: parameters are a zio VECTOR [x y], not a CL paren list
-;; doc: (x y) — the reader here is zio's, so a list-shaped parameter
-;; doc: form is refused with a message pointing at the vector shape.
-;; doc:
-;; doc:   (defun square [x] (* x x))
-;; doc:   ; (square 4) → 16
-;; doc:   (defun bad (x) x)
-;; doc:   ; 拒绝: parameters must be a zio vector
-(defmacro defun [name params & body]
-  (if (not (vector? params))
-    (error "cl defun: parameters must be a zio vector [x y], not a CL list (x y)")
-    (cons 'defn (cons name (cons params body)))))
-
-;; doc: (defvar name value) → value — CL defvar semantics: name is left
-;; doc: untouched when it is already bound; value is only evaluated and
-;; doc: assigned when name is unbound. The expansion inlines a
-;; doc: describe-symbol status check (all core names, resolvable at the
-;; doc: call site) and evaluates name's CURRENT value on the bound path,
-;; doc: so value is never even run then. Unlike CL there is no
-;; doc: documentation-string slot.
-;; doc:
-;; doc:   (defvar tuned 10)
-;; doc:   ; 预期 10 (第一次: 未绑定 → 绑定为 10)
-;; doc:   (def tuned 99)
-;; doc:   (defvar tuned 10)
-;; doc:   ; 预期 99 (已绑定 → 不重置)
-(defmacro defvar [name value]
-  (list 'def name
-        (list 'if (list '= (list 'get (list 'describe-symbol (list 'quote name)) ':status)
-                        ':found)
-              name
-              value)))
-
-;; doc: (defparameter name value) → value — CL defparameter semantics:
-;; doc: ALWAYS evaluates value and rebinds name, bound or not (the
-;; doc: counterpart of defvar's keep-if-bound).
-;; doc:
-;; doc:   (defparameter tuned 10)
-;; doc:   (def tuned 99)
-;; doc:   (defparameter tuned 10)
-;; doc:   ; 预期 10 (总是重置)
-(defmacro defparameter [name value]
-  (list 'def name value))
-
-;; doc: (defconstant name value) → value — always rebinds, like
-;; doc: defparameter. CL declares the name immutable and eql across
-;; doc: evaluations; zio enforces neither (no immutable-binding
-;; doc: mechanism), so this is the naming shape only — a declared
-;; doc: difference, not an enforcement.
-;; doc:
-;; doc:   (defconstant limit 100)
-;; doc:   ; 预期 100
-(defmacro defconstant [name value]
-  (list 'def name value))
 
 ;; doc: (labels ((f [x] body...) ...) body...) — local functions, one
 ;; doc: spec per name, expanding to zio's letfn. Binding is SEQUENTIAL
@@ -175,6 +118,5 @@
 (def if-let if-let)
 
 ;; ── Module export marker ─────────────────────────────────────
-(export defun defvar defparameter defconstant
-        labels flet dolist prog1 prog2 ignore-errors
+(export labels flet dolist prog1 prog2 ignore-errors
         when-let if-let)

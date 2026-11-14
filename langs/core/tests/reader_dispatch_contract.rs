@@ -121,11 +121,13 @@ fn known_dispatch_still_reads() {
             None
         )
     );
+    // ADR-044: #' reads as (function x) — the function-namespace
+    // reference, not a quote.
     assert_eq!(
         read("#'x").unwrap(),
         Sexp::List(
             vector![
-                Sexp::Symbol("quote".into(), None),
+                Sexp::Symbol("function".into(), None),
                 Sexp::Symbol("x".into(), None)
             ],
             None

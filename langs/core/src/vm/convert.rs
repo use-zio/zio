@@ -314,7 +314,7 @@ pub(crate) fn validate_function(
                     return Err(index_err("closure function", *index));
                 }
             }
-            Instruction::Global(index) => {
+            Instruction::Global(index) | Instruction::GlobalFn(index) => {
                 let index = *index as usize;
                 if index >= slot_count {
                     return Err(index_err("global slot", index));
@@ -559,10 +559,16 @@ pub(crate) fn value_to_instruction(
         }
         "global" => {
             let name = str_arg(1)?;
-            Instruction::Global(alloc_global_slot(slots, &name)?)
+            Instruction::Global(alloc_global_slot(slots, &name, SlotNs::Value)?)
+        }
+        "global-fn" => {
+            let name = str_arg(1)?;
+            Instruction::GlobalFn(alloc_global_slot(slots, &name, SlotNs::Fn)?)
         }
         "set-global" => Instruction::SetGlobal(str_arg(1)?),
         "define" => Instruction::Define(str_arg(1)?),
+        "define-fn" => Instruction::DefineFn(str_arg(1)?),
+        "define-if-unbound" => Instruction::DefineIfUnbound(str_arg(1)?),
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
         "jump-true" => Instruction::JumpTrue(int_arg(1)?),
@@ -596,6 +602,24 @@ pub(crate) fn value_to_instruction(
         "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
         "dynamic-wind" if items.len() == 1 => Instruction::DynamicWind,
         "end-dynamic-wind" if items.len() == 1 => Instruction::EndDynamicWind,
+        "effect-handler" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::EffectHandler(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "effect-handler requires one non-negative clause count",
+                ));
+            }
+        },
+        "perform" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::Perform(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "perform requires one non-negative arg count",
+                ));
+            }
+        },
+        "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
+        "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
         "signal" => match (items.len(), arg(1)?) {
             (2, Value::Integer(n)) if n >= 0 => Instruction::Signal(n as usize),
             _ => {
@@ -1076,11 +1100,22 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("global".into()),
             Value::String(slot_name(*index)),
         ),
+        Instruction::GlobalFn(index) => vv(
+            Value::Keyword("global-fn".into()),
+            Value::String(slot_name(*index)),
+        ),
         Instruction::SetGlobal(s) => vv(
             Value::Keyword("set-global".into()),
             Value::String(s.clone()),
         ),
         Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
+        Instruction::DefineFn(s) => {
+            vv(Value::Keyword("define-fn".into()), Value::String(s.clone()))
+        }
+        Instruction::DefineIfUnbound(s) => vv(
+            Value::Keyword("define-if-unbound".into()),
+            Value::String(s.clone()),
+        ),
         Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
         Instruction::JumpFalse(n) => vv(
             Value::Keyword("jump-false".into()),
@@ -1153,6 +1188,13 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
         Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
         Instruction::EndDynamicWind => v(Value::Keyword("end-dynamic-wind".into())),
+        Instruction::EffectHandler(n) => vv(
+            Value::Keyword("effect-handler".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::Perform(n) => vv(Value::Keyword("perform".into()), Value::Integer(*n as i64)),
+        Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
+        Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
         Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),
         Instruction::InvokeRestart(n) => vv(
             Value::Keyword("invoke-restart".into()),

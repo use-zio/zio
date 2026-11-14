@@ -1189,3 +1189,70 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 **代价**：groiz 需要第二个子模块（loom）与双 share 授予；loom 仓库需自建 workspace/CI/发行面（WP-11 范围相应收缩）；candidate 候选执行面的 read-only 授予从单根变多根（`make-execute-binding` 增 `:app-shares`）。
 
 **约束**：不改 require 名（包系统正式化 WP-08 再统一命名）；不动执行语义；`libs/` 不再新增领域包；zio 仓库 `apps/` 只留 site。验收硬门：全 workspace --all-features 测试零失败 + self-build 字节相等 + loom 仓库合同测试绿。
+
+## ADR-044：Lisp-2 双命名空间与 defun 主面——函数槽、#'、双形态参数与永久别名
+
+**背景**：表面现状实证（2026-11-11 探针，0.3 引擎）：`(let [f 42] (f 1))` 报 "not a function: integer 42"——词法变量遮蔽头位调用，单命名空间（Clojure/Scheme 式 Lisp-1）；`(map f [1 2 3])` 裸符号值传递调用成功；`#'f` 打印为 `f` 且 `(map #'f …)` 报错——`#'` 仅为 `(quote f)` 糖且无有效消费者；docs 零处声明 Lisp-2。另有两套参数语法并存：fn/defn 向量参数（L1 多 arity＋解构）与 ZOS `defgeneric`/`defmethod` 括号参数。面积（B0 审计实测，plan/history/2026-11-11-surface-audit-b0.md）：bootstrap 资产 313 处 `(defn `（evaluator 100／compiler 82／core 65／reader 28／expand 23／analyze 14）、libs 94 处、langs/core/tests 23 文件 175 处、语料 19 文件；`#'` 全仓实际消费仅 syntax.org 1 处示例。用户目标函数「核心强大、可扩展」，2026-11-11 确认：T1（本 ADR）先于 T2（ADR-043 effects），defun 双形态融合，defn 永久别名，0.3（defn 面）照旧发布。排序理由：handle clause 形状在最终表面上只定义一次；两条线同动 eval/engine/调用解析，分波避免纠缠；语言身份是地基。
+
+**决定**：
+
+1. **双命名空间**：绑定环境分变量槽与函数槽。`defun`／`defgeneric`／`defmethod` 写函数槽；`defmacro` 亦写函数槽（宏＝函数槽条目带 macro 标记，头位命中即展开——B0 实证现状宏为 env 值绑定且编译面宏优先于用户 defn，分域后该行为自然成立）；`defn`／`fn`／`def`／`defvar`／`let` 等写变量槽（值绑定）。
+2. **头位解析序**（头位为符号时）：词法函数绑定（flet/labels；macrolet 待办）→ 全局函数槽 → 值命名空间回退 → 类型化错误。**B2 实施增补注**：全部解析 miss（头位/`(function x)`/限定名）的消息统一保持 WP-07 既有口径 `symbol not found: f`——modules.rs 与 toolchain 系合同钉死该文本，Lisp-2 语义承载在解析序而非措辞；值位置读取 defun 名的专属提示（`unbound variable: f (f names a function; use #'f)`）保留。另两条实施增补：宏双写两槽（函数槽＋值槽，旧宏通道零改动）；VM 局部绑定存于帧槽而非 Env 链，故头位采用编译期判别——局部绑定名经 `lookup-fn` 端口查全局函数槽，有全局 defun 则 global-fn（Lisp-2 阴影），无则局部槽（Lisp-1 局部调用零破坏）。头位为 `(lambda …)` 形式或其他表达式 → 按值求值调用（较 CL 宽，显式声明）。值回退保住 Lisp-1 别名面：现有代码零破坏；阴影规则双面并存是设计——**defun 名**：词法变量绑定不遮蔽，`(let [f 42] (f 1))` 调用函数（Lisp-2 性质，与探针 1 现状相反）；**defn 名**：保持今日 Lisp-1 行为（let 遮蔽生效）。
+3. **`#'x` → `(function x)`**：取函数槽，解析序同头位（词法函数绑定优先）；`#'(lambda …)` 即 lambda 值；旧 quote 糖语义作废（现无有效消费者）。新增 `funcall`；`apply` 适配函数对象。值通道不变：defun 只写函数槽，`(map f …)` 对 defun 名报 `unbound variable: f`（错误消息附 `#'f` 提示）；defn 名裸符号值传递照旧。
+4. **defun 双参数形态**（名字后首个元素为括号列表或向量，语法不相交、解析零歧义）：
+
+   | 形态 | 写法 | 血统 | 内部归宿 |
+   | --- | --- | --- | --- |
+   | 括号（CL） | `(defun f (x y &optional (z 1) &rest r) …)` | Common Lisp | 新绑定机制：`&optional`（含 initform）／`&rest`／`&key` |
+   | 向量（case-lambda） | `(defun f ([x] …) ([x y] …))` | Scheme R7RS / Clojure | 复用 L1 三面同构解糖（确定性 % 前缀名），多 arity 机制零废弃 |
+
+   每个 defun 二选一，判别沿用 `fn` 既有规则（B0 实证 `(fn (x y) …)` 列表参数与 `(fn ((x) …) ((x y) …))` 列表子句均已可用，compiler.zio `zc-multi-clause?`）：名字后首元素为**向量** → case-lambda 向量子句；为**列表且首元素为顺序集合** → case-lambda 列表子句（复用 L1 解糖）；为**列表且首元素为符号** → 单一 CL lambda-list（`&optional`／`&rest`／`&key` 新机制）。三态语法不相交、解析零歧义；关键词不交叉（括号 lambda-list 内 `&rest`，向量/子句内 `&`，误用类型化拒绝附映射表）；解构（`{:keys}`／`[a b & r :as all]`）仅属于向量/子句形态；docstring 头位不收（`;; doc:` 保持单一文档来源，CL docstring 位置留待办）。
+5. **错误分型**：括号形态 `too-many-args`／`missing-required-arg`；向量形态 `no-matching-arity`；`&key` 未声明键 `invalid-keyword-arg`。四类消息三面（Rust 特殊形式／evaluator.zio／compiler.zio）同串。
+6. **ZOS 边界**：按 arity 分行为＝defun（本质是糖，解糖为单函数）；按类型分派＝`defgeneric`/`defmethod`（CLOS 路径，保持严格括号语法，不接受向量形态）。ZOS 是既有 ADR-006/013 的开放协议，本 ADR 不改其语义。
+7. **别名政策（永久）**：defn/defvar 等为 core 内置永久别名，文档声明「defun 是主面，defn 是 Clojure 风格别名」。flet/labels 为函数命名空间词法绑定（labels 自递归修复——现 letfn 顺序绑定语义的无自递归边界随函数槽一并解决）；let/letfn/when-let 等保持现有形状为值绑定。B4 中 defvar（已绑定不重置）／defparameter（重置）／defconstant（名须符号）以 CL 语义进核心，cl.zio 的 documented divergences 随吸收消除；**cl.zio 现役 defun 宏（类型化拒绝括号参数）必须在核心 defun 落地同片退役**——编译面同名宏会遮蔽核心特殊形式（B0 p6 实证机制），不删则主面失效。
+8. **命名规范**：存量 stdlib API 不批量改名（「吸收而非兼容」——不追求与 CL 兼容）；新表面 API 跟随所属形态的语法血统；cl.zio 12 形状作为 B4 吸收地图。
+
+**理由**：探针实证当前是 Lisp-1，与「以 CL 为主要参照」的定位矛盾且 docs 零记录——本 ADR 补上身份缺口。case-lambda 是 R7RS 标准：吸收 CL lambda-list ∪ Scheme case-lambda 正是「吸收方言优秀设计、统一语义多种表达」纲领的操作化。值回退解析序使迁移成本最小化：bootstrap ≈267 处 defn、站点 35 文件语料、loom/groiz 全部零改动继续有效，行为翻转只发生在 defun 名上。ZOS 已是括号参数，defun 主面统一表面；arity（糖）／类型（真 CLOS）分派边界清晰。T1 先于 T2 保证 ADR-043 的 handle clause 只定义一次。
+
+**代价（B2 实测增补）**：锚点实测——`vm_execute_precompiled/sum_loop_unit` 交错三轮 +4.1~5.7%（中位 ~+5%），`recursion_unit` +3.0%；二分实证（头位临时回退旧 `[:global]` 编译后回归不变）表明成本弥散于 Env 结构与 GC trace，而非头位解析机制。已落地的缓解：fn-epoch 快门（无 set_fn 时 fns 遍历整体跳过）、fns 惰性 Box（Env 增量 8B）、`is_empty` 免哈希守卫。后续 PF-B2-1（原语级归因与回收）挂 plan/audit-remediation.md。原 ±2% 锚点门对 B2 按 P-4 先例以实测证据修订为「记录真实数字 + 优化项挂账」。
+
+**其余代价**：教学面两套参数语法并存，docs 须给三行决策规则（要解构→向量形态；要默认值／关键词→括号形态；要按类型分派→defmethod）。头位解析多一级函数槽查找：ADR-039 编译期槽缓存适配，运行时回退序实测锚点（±2% 门兜底）。`#'` 语义翻转：现无有效消费者，语料 grep 兜底，迁移成本≈0。`(let [f 42] (f 1))` 对 defun 名的行为翻转是 breaking：0.4 语义级大版本声明＋迁移指南。合同矩阵面扩大（defun/defn 双面 × 参数形态 × 控制交互）。
+
+**B5 实施增补注（自举翻面，2026-11-13）**：bootstrap 资产 313 处 defn→defun 翻面 + self-build 字节相等。翻面连锁暴露**四类值槽消费者**（全部改为 get_fn 头序＝函数槽先、值槽回退）：①Rust 侧 bundle 查找（loader×7、is_compiler_bundle_function、implementation checklist/call、frontend.rs 安装校验 `compiler artifact did not install a compiled zi-read`——defun 落 DefineFn 进函数槽，get_owned 必 miss）；②模块面（module.rs validate_exports/exported——module defun 成员导出报 "not an owned binding"，CLI 实证；env.rs import conflict 台账只查值槽——本地 defun 名不触发冲突）；③测试面裸名值位（stdlib_surface 的 `(fn? name)` 探针与 HOF 裸实参 `#'` 迁移）；④**库内自引用**（core.zio 四处 HOF 实参位裸名：`(apply update-in …)`／`(apply and …)`／`(apply or …)`／`(reduce vector-conj …)`——B5 清扫只翻定义面，实参位漏网）。两面语义裁决：解析严格性两面**一致**（参数位裸 defun 名＝类型化拒绝）；`and`/`or` 双身份——头位是 Rust 特殊形式（短路），`#'and` 值调用走 core.zio defun（全参求值），头位调用永不进命名空间故断点被掩盖、仅 `(apply #'and …)` 值路径触发。方法论沉淀：翻面后必须按「函数名的全部值位消费者」清单审计（bundle 安装校验/模块导出/导入台账/HOF 实参），不能只翻定义面；模块合同缺 defun 导出钉板（defn 时代测试盲区）已补 2 测试。
+
+**约束**：合同先行——`lisp2_contract` 矩阵先于实现（阴影规则 defun/defn 双面探针、`#'` 双向、头位解析序全分支、undefined function vs unbound variable 分型、funcall/apply×函数对象、defun×call-cc、defun×dynamic-wind、defun×let）；defun 参数形态矩阵覆盖实参位／initializer 位／嵌套 defun（P1 教训：尾位置自测全绿是盲区）。五门照旧：release 构建／定向合同／全量 `--workspace --all-features` 0 失败／self-build 字节相等／锚点 ±2%。不进入本 ADR：CL package 系统、setf 泛化位置、reader 宏自定义、macrolet（待办）、存量 API 批量改名、defgeneric 向量形态。实施切片与台账见 [plan/0.4-campaign.md](../plan/0.4-campaign.md)（T1＝B0~B6）。
+
+## ADR-043：perform/handle 核心语义与 VM Fiber——计算效应挂起/恢复、Scheduler 与 Scope 的一体设计
+
+**背景**：0.3 已具备完整续体地基——WP-06 完整多 shot 续体（ADR-023），ADR-032 会话暂停/恢复（冻结非弃置模型），WP-05 堆上帧链（无 C 栈捕获）。async 归宿经跨语言扫描裁决（2026-11-11 WP-10 修订）：**async 的归宿是调度器而非语法**——Zig async 撤回判例证明无调度运行时支撑的效应"语法"不稳定；OCaml 5 证明 effect handlers 可 shipped 但 shallow handler 至今未落地（不吸收）；Kotlin/Trio 证明结构化并发的价值在 Scope/取消一等公民；BEAM 证明抢占调度＋消息传递可达分布透明。loom 独立（ADR-042）后其暂停/恢复诉求由本 ADR 承接（此前 loom 以 promise/deref 起步）。用户最终确认（2026-11-11）：方式四——perform/handle 进核心，三步走（核心语义 ADR → VM Fiber 一体设计 → Scope/取消合同专项）。定位：effects 是「核心强大、可扩展」目标函数的扩展机制——库作者用 handle 写出自定义挂起/恢复语义，而不必改引擎。
+
+**机制分域五域表**（本 ADR 的宪法——每种运行期关切恰有一个机制，不重复造）：
+
+| 运行期关切 | 机制 | 状态 |
+| --- | --- | --- |
+| 计算需求表达与挂起/恢复 | perform/handle（新） | S1 |
+| 错误恢复 | condition/restart | ADR-007 不变 |
+| 权限 | Capability | ADR-002/011 不变 |
+| 生命周期 | Scope | S3 专项 |
+| 时间片 | Scheduler | S2 新合同，ADR-014 细化 |
+
+**决定**：
+
+1. **表单形状**（在 T1 defun Lisp-2 面上定稿）：`(perform (op arg...))`——op 为符号（可限定名），实参先求值再分派；`(handle body clause...)`，clause 为 `((op pat... resume) body...)`。handler clause 的 pattern 解构 effect 实参（与 fn 参数同一解构规则），resume 绑定**续体即函数**——普通可调用值，可存可传。
+2. **无 handler 的 perform ＝ 类型化错误** `unhandled effect: <op>`（catchable condition 类别，与 symbol-not-found 同级可捕）。不调 resume ＝ handle 返回替代值（与 with-handlers decline 同形）；调 resume v ＝ 从 perform 点续行，v 为 perform 的值，handle 的值＝body 的值。
+3. **multi-shot 钉板**：resume 基于 ADR-023 多 shot 续体——可存、可多次调、副作用不回滚（OCaml 5 价格警示全文吸收：多 shot 续体×有状态世界＝时间分支，库作者自负其责；zio 不做 one-shot 限制，与 WP-06 续体语义保持同构）。
+4. **分域合同选项 A**：handler body 内可 signal condition；condition 链与 effect handler 链**独立查找、单向依赖**（effect → condition 可用，condition → effect 不承诺）；restart body 内可 perform，handle 内可 invoke-restart——两链交叉点逐项进 effect_contract 矩阵。
+5. **分派机制**：禁止每 perform 线性扫帧。编译期 per-perform effect 标签跳表（op→候选 handle 帧的保守超集），运行期 per-fiber op 索引在 handle 进入/退出时增量维护，perform O(1) 定位最近匹配 handle，再按 clause 序精确匹配。**尾位置 TCO**：perform 在尾位置、resume 在 clause body 尾位置调用——帧不增长（与 loop/recur 同一铁律）。
+6. **dynamic-wind 交互**：复用 WP-06 公共前缀判定与 ADR-032 冻结非弃置模型——resume 跨 wind 边界时公共前缀保留、分歧段按 before/after 惯例执行；handle 帧本身是 wind 帧的兄弟（不引入第三种 extent 语义）。
+7. **S2 VM Fiber 一体**：handle 挂起点＝fiber 暂停点。perform 沿本 fiber handler 链查不到 → **fiber 级 pending**（不是立刻报错）：Scheduler 存在且 op 已注册 → fiber 停泊，Scheduler 恢复（同 run 内挂起/恢复即 0.4 交付）；无 Scheduler 或 op 未注册 → 退化为决定 2 的类型化错误。**Scheduler 最小合同**：`spawn`／`now`／`is-cancelled` 三函数，不绑定 Tokio（Native Backend 可用，zio 类型不外泄）；ADR-014 细化：独立 VM＋消息传递，信箱阻塞 receive＝perform 的 Scheduler 面特例（receive 即 park-fiber-on-effect 的内置 op）。zio 堆上帧链＝fiber 切换与续体快照同构（结构性成本低于 OCaml 5 的栈复制/栈切换）。
+8. **S3 Scope/取消专项**：Scope 树＋取消沿树传播（Kotlin/Trio 判例）**建在 dynamic-wind＋续体上，不新造运行时机制**——Scope 进入＝wind before、退出＝wind after、取消＝树序 unwind＋pending fiber 收割。交互专项验收三例：取消点在 wind extent 内（after thunk 必跑）；resume 逃出 scope（续体跨 scope 边界续行＝沿用 ADR-032 冻结语义，scope 的取消态跟随 fiber 而非续体字面）；fiber 树与 scope 树不一致（类型化拒绝，不留未定义行为）。Capability 回归：handle 不获未注入权限——handler 能力面＝body 能力面，无隐藏提权。ADR-032 会话暂停与 Scope 对齐（会话 pause＝根 scope 暂停）。
+9. **验收**：`effect_contract`（新合同文件；async_contract/io_lifecycle_contract 保留）矩阵覆盖——perform 命中/未命中/resume 调/不调/多次调/存后延调/嵌套 handle（内外 op 同名取近者）/handle×wind（进入退出 resume）/handle×call-cc/perform×restart/condition in handler/cancel at suspension point/Capability 边界/TCO 尾 perform 深度 10⁶；全量五门照旧＋**锚点 perform 零挂起 fast path ±2% 门**（perform 直落 handler ≈ 一次函数调用的成本）；loom 消费者端到端四场景（暂停/恢复/取消/重放，`--app-share` 跨仓库实跑）。
+10. **不进入本 ADR**：静态 effect 类型／row types（Haskell 路线，教学与工具成本不成比例）；浅 handler（OCaml 5 亦未落地）；IO 实现进 core（fs/net 仍在宿主层，core 只有机制）；跨 form 续体合法化（0.4 交付同 run 内挂起/恢复，除非 fiber 设计自然解除并单独论证）；抢先式时间片（Scheduler 合同是协作式最小面，BEAM 式抢占不承诺）。
+
+**理由**：zio 已有的续体/帧/预算/安全点底座使 perform/handle 的边际成本远低于从零引入——handle 帧复用 catch 帧机制，resume 复用 WP-06 续体，fiber 复用堆帧链。五域表防止机制重复（condition 不做挂起、Scheduler 不做恢复、Scope 不做时间片），每个关切单一来源。multi-shot 与 WP-06 同构而非新造 one-shot 变体：语义面单一，价格由文档明示。Scheduler 与 effect 语义分离使 0.4 可两步交付（S1 纯语义、S2 调度集成），loom 的暂停/恢复场景在 S2 后端到端可达。
+
+**代价**：VM 新增 handle 帧/perform 指令/fiber 停泊机制（wire 三层纪律照旧：serde rename＋canonical probe＋variant 计数断言）；effect_contract 矩阵面大（续体×wind×scope×capability 交互）；锚点风险集中于 fast path（专门设门）；multi-shot 的文档义务（时间分支警示）；fiber 树/Scope 树一致性检查是新不变量。S2/S3 触及 engine.rs 深水区——S1 先行保证语义面在最小机制上钉板，S2 只换分派后端不改表单语义。
+
+**约束**：合同先行——effect_contract 红先于实现；五门照旧；wire 三层；`RUST_MIN_STACK=134217728`；三面落地照旧（Rust special forms＋compiler.zio/evaluator.zio 资产臂——S1 钉同步语义三面同构，S2 只换分派后端不改表单形状）；验收门含续体安全边界重审清单（run_token×fiber、帧序回归、栈序 callee×handle clause、amb O-4 在 effect 下的走向）。实施切片与台账见 [plan/0.4-campaign.md](../plan/0.4-campaign.md)（T2＝S1~S3）。
+
+**实施增补注（S1~S3 关账，2026-11-13）**：S1（585d976）＝VM-only（ADR-021 stage-0 先例）：EffectHandler/Perform/EndEffectHandler/DeliverPending 四指令进字节码与 wire（49→53，三件套照旧）；deliver 双位点——子句 Return 交付在 [:perform] 后，slice 完成交付经 `zio--body-end` 标记在 body-closure 收尾位；pending 按 LIFO 弹交（pending_exit 存 DynFrame.exit 供嵌套 perform 复用）；slice 帧捕获 skip(holder) 取绝对深度坐标；resume＝delimited slice 普通可调用（funcall 即续行），multi-shot 照 WP-06。S2（5a5740a）＝ParkEffect 冻结通道（复用 ADR-032 pause 形状：unwind 不跑 cleanup、不派发 condition、extent 不弃置）；Scheduler 状态住 thread-local 注册表（整数句柄），CURRENT 发布经 thread-local 而非穿帧；协作式 run_quiescent（ready 队列＋定时器线性选取——S2 毫秒 sleep 无需堆）；resumed 快照 dyn_base=0（整链归快照所有，修复 EndDynamicWind 在恢复 extent 内误判）。S3（a209af5）＝scope 树住 SchedulerState（id→parent）；取消标记子树＋收割 parked/timer/ready fiber；scope_exit 脱离子树；Fiber.scope 经 CURRENT_SCOPE 在 park 时戳记；enter/exit 与 dynamic-wind 语义对接（取消点在 extent 内 after 必跑）。**已知边界（如实声明）**：perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝；活动子句内 pause 丢弃 pending_resumes。二者挂 plan/audit-remediation.md 随 0.4+ 检讨。

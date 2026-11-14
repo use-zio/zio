@@ -87,7 +87,7 @@ RUST_MIN_STACK=134217728 cargo test --workspace --all-features
 ;; doc:
 ;; doc:   (double 3)
 ;; doc:   ; 预期 6
-(defn double [x] (* x 2))
+(defun double [x] (* x 2))
 #+END_SRC
 
 更新注释后构建站点，检查对应参考页。详细格式见[[/docs/libdoc-convention/][库文档注释约定]]。不要手写第二份同名 API 说明，让它与源码逐渐分叉。

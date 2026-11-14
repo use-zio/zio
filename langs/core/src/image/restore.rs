@@ -426,6 +426,15 @@ impl Builder<'_> {
             let value = self.payload_value(&encoded, &format!("{path}.{name}"))?;
             env.set(name, value);
         }
+        // ADR-044: function-slot bindings restore alongside values. The
+        // env node keeps them in an optional "fns" map; absence means the
+        // env had none (fixed-point artifacts stay byte-stable).
+        if let Some(fns) = node.payload["fns"].as_object() {
+            for (name, encoded) in fns {
+                let value = self.payload_value(encoded, &format!("{path}#fn.{name}"))?;
+                env.restore_fn(name.clone(), value);
+            }
+        }
         // Import ledger: provenance recorded without conflict checks —
         // the imports were validated when the original require ran
         // (WP-07 slice 1, ADR-024 细则). A provenance mark implies the

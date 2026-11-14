@@ -29,13 +29,13 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 
 * 绑定与函数
 
-=def= 定义顶层名字；=let= 建立局部绑定；=defn= 定义函数（参数用向量）。
+=def= 定义顶层名字；=let= 建立局部绑定；=defun= 定义函数（参数用向量）。
 
 #+BEGIN_SRC zio
 (def greeting "hello")
 (let [a 2 b 3] (* a b))
 
-(defn square [x] (* x x))
+(defun square [x] (* x x))
 (square 12)
 #+END_SRC
 
@@ -53,23 +53,23 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 可变参数用 =& rest= 收集。
 
 #+BEGIN_SRC zio
-(defn my-list [first & rest] (cons first rest))
+(defun my-list [first & rest] (cons first rest))
 (my-list 1 2 3)
 #+END_SRC
 
 ** 多 arity
 
-=defn= 与 =fn= 接受多个子句：按实参数从上到下首匹配（精确子句匹配 =argc=n=，=& rest= 子句匹配 =argc>=n=）；零匹配报条件 =no-matching-arity=。
+=defun= 与 =fn= 接受多个子句：按实参数从上到下首匹配（精确子句匹配 =argc=n=，=& rest= 子句匹配 =argc>=n=）；零匹配报条件 =no-matching-arity=。
 
 #+BEGIN_SRC zio
-(defn abs2
+(defun abs2
   ([x] (if (< x 0) (- x) x))
   ([x y] (max (abs2 x) (abs2 y))))
 [(abs2 -5) (abs2 3 9)]
 #+END_SRC
 
 #+BEGIN_SRC zio
-(defn greet
+(defun greet
   ([name] (str "hi " name))
   ([name & titles] (str "hi " name " " (count titles))))
 [(greet "Ada") (greet "Ada" :dr :prof)]
@@ -129,14 +129,14 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 =if= 永远三段或两段；=cond= 按条件从上到下；=case= 的测试值不求值。
 
 #+BEGIN_SRC zio
-(defn classify [n]
+(defun classify [n]
   (cond
     ((< n 0) :negative)
     ((= n 0) :zero)
     (else :positive)))
 (classify -5)
 
-(defn size-name [n]
+(defun size-name [n]
   (case n 1 :small 2 :medium (else :large)))
 (size-name 2)
 #+END_SRC
@@ -153,7 +153,7 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 函数级尾调用同样不消耗栈——一百万层递归也没问题。
 
 #+BEGIN_SRC zio
-(defn count-down [n]
+(defun count-down [n]
   (if (= n 0)
     :done
     (count-down (- n 1))))
@@ -204,7 +204,7 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 =error!= 发出条件信号（条件以符号命名）；=with-handlers= 按条件名分派 handler。这里的语义是严格的 CL 风格：handler 的返回值只是 decline，条件继续外传；真正的恢复由 restart 承担——handler 里调用 =invoke-restart=，外层 =restart-case= 提供恢复策略。
 
 #+BEGIN_SRC zio
-(defn validate [n]
+(defun validate [n]
   (if (or (not (integer? n)) (< n 0))
     (error! 'bad-age n)
     n))
@@ -243,7 +243,7 @@ Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
 =list-product= 风格的提前返回是 call-cc 的经典用法：找到即逃逸。
 
 #+BEGIN_SRC zio
-(defn find-first-even [xs]
+(defun find-first-even [xs]
   (call-cc (fn [return]
     (loop [ys xs]
       (cond
@@ -275,8 +275,8 @@ inline 模块声明出口，限定名访问。
 
 #+BEGIN_SRC zio
 (module arith (export double inc)
-  (defn double [x] (* 2 x))
-  (defn inc [x] (+ x 1)))
+  (defun double [x] (* 2 x))
+  (defun inc [x] (+ x 1)))
 arith/double 21
 (arith/inc 20)
 #+END_SRC

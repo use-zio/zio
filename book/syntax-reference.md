@@ -54,7 +54,12 @@ fn      := (fn [parameter ... & rest-name] body...)
 | `(cond (test body...) ... (else body...))` | **列表子句**，首个命中；不是平铺键值或向量子句 |
 | `(case e v1 body1 ... (else body...))` | 测试值逐个用 `=` 比较，是数据不求值；宏展开语义，非编译期跳转表；默认子句 `(else ...)` 写最后 |
 | `(cond-> e t1 f1 ...)`、`cond->>` | 测试为假只跳过自己的 form，后续步骤照常；`cond->` 插入 form 首位，`cond->>` 附加末位 |
-| `(def name expr)`、`(defn name [args...] body...)` | 当前作用域定义；局部 def 不强制写全局 |
+| `(def name expr)` | 当前作用域定义；局部 def 不强制写全局 |
+| `(defun name [args...] body...)`／`(defun name (args...) body...)` | **函数槽**定义（Lisp-2，ADR-044）：向量参数表可写多个子句（case-lambda，按源序首匹配）；括号参数表支持 `&optional`（initform）／`&rest`／`&key`；头位调用无视同名值绑定遮蔽 |
+| `(defn name [args...] body...)` | `defun` 的永久别名：值槽定义，保留 Lisp-1 遮蔽语义（let 遮蔽头位、裸名可作值传递）；库代码主面用 defun |
+| `(defvar name expr)`、`(defparameter name expr)`、`(defconstant name expr)` | CL 极性进核心：defvar 已绑定不重置；defparameter 每次重置；defconstant 名须符号。编译面 defvar 的 initform 求值后条件安装（已绑定时求值仍发生，文档化分歧） |
+| `(flet ([name fn]...) body...)`、`(labels ([name fn]...) body...)` | 局部函数命名空间绑定：槽位全部预留后闭包才编译；labels 绑定体内可自递归与相互递归 |
+| `#'x`、`(function x)` | 函数槽读：defun 名直读函数值；defn 名经值回退；`#'(fn ...)` 是 lambda 值；`(funcall f args...)` 调用函数值，`function?` 判别 |
 | `(let [x init y init] body...)`、`let*` | **两者当前均顺序绑定**，后面的 initializer 看得到前面的绑定 |
 | `(set! name expr)` | 更新最近已有绑定；名称不存在则在当前作用域建立绑定（当前规则——Scheme／CL 对未绑定名 set! 均报错） |
 
@@ -86,21 +91,22 @@ positive
 
 ### 3.1 保留名与特殊形式优先
 
-位于 head 位置的名字先查特殊形式表（37 名，单一来源：`langs/core/src/special/mod.rs` 的 `special_form_handler`，`is_special_form_name` 由同一张表派生）。当前规则（两面不同，均为实跑/实现核对，2026-11-10）：
+位于 head 位置的名字先查特殊形式表（44 名，单一来源：`langs/core/src/special/mod.rs` 的 `special_form_handler`，`is_special_form_name` 由同一张表派生）。当前规则（两面不同，均为实跑/实现核对，2026-11-10）：
 
 | 同名定义 | AST／元循环面 | 编译面（生产路径） |
 | --- | --- | --- |
 | 普通函数 | 特殊形式优先：head 位按特殊形式处理，函数体只在非 head 位按值调用 | 同左（见语言参考 and/or 条目） |
 | `defmacro` | 特殊形式优先，同名宏永不生效（eval 先查特殊形式表再展开宏） | **宏遮蔽特殊形式**：宏定义之后的代码，head 位同名调用按宏展开（实跑：`(defmacro and [x] 999)` 后 `(and 1 2)` 走宏并报其 arity 错误；后编译的函数体内同样遮蔽） |
 
-37 名清单：
+44 名清单：
 
 ```text
-quote  quasiquote  unquote  unquote-splicing  set!  def  defn  if  do  fn
-let  let*  loop  recur  defmacro  and  or  cond  module  require  export
-defclass  defgeneric  defmethod  call-next-method  defpackage  try
+quote  quasiquote  unquote  unquote-splicing  set!  def  defn  defun  if
+do  fn  let  let*  loop  recur  defmacro  and  or  cond  module  require
+export  defclass  defgeneric  defmethod  call-next-method  defpackage  try
 with-handlers  restart-case  invoke-restart  find-restart  unwind-protect
 condition?  signal-condition!  error!  call-cc  dynamic-wind
+flet  labels  defvar  defparameter  defconstant  function
 ```
 
 其中 `call-cc` 与 `dynamic-wind` 只在指令 VM（编译路径）可用，AST 面按 ADR-021 类型化拒绝而非提供第二套语义。保留名清单与实现表同步维护：改表必改本节。
@@ -129,16 +135,18 @@ condition?  signal-condition!  error!  call-cc  dynamic-wind
 
 ## 5. fn、rest、尾位置与 loop/recur
 
-详见[函数、rest 与尾位置](language-reference.md#函数rest-与尾位置)。`fn`/`defn` 的多个 body 顺序执行；固定参数精确匹配，`& rest` 收集剩余参数为**列表**，包括空列表。函数为一等值。
+详见[函数、rest 与尾位置](language-reference.md#函数rest-与尾位置)。`fn`/`defn`/`defun` 的多个 body 顺序执行；固定参数精确匹配，`& rest` 收集剩余参数为**列表**，包括空列表。函数为一等值。
+
+**defun 双参数形态**（语法不相交二选一，ADR-044）：向量形态 `(defun name [a b] body...)`，可写多个子句 `(defun name ([a] body1) ([a b] body2))` 按 arity 首匹配，零匹配发出 `no-matching-arity` 条件；括号形态 `(defun name (a &optional b c) body...)` 支持 `&optional`（带 initform）／`&rest`／`&key`，CL lambda-list 在核心解糖。**头位解析序**（Lisp-2）：词法函数绑定（flet/labels）→ 全局函数槽（defun）→ 值回退（defn 名裸名照旧可用）→ 类型化拒绝（defun 名裸值引用报错并提示 `#'`）。函数值引用用 `#'name` 或 `(function name)`，调用用 `(funcall f ...)`，判别用 `function?`。
 
 函数／do／let 的最后表达式、命中的 if／cond 分支末尾及 and／or 最后操作数可传递尾位置；实参、条件、initializer 不在尾位置。`loop` body 是单个表达式，多步用 `do`。**loop 的所有初值在外层环境求值**，不是 let 的顺序绑定。`recur` 只在 loop 尾位置，参数数目等于绑定数；先按旧一轮的绑定从左到右计算全部参数，再替换下一轮。不承诺函数级 recur，也不把完整 continuation 当作尾调用的同义词。
 
 **示例 3：闭包、rest 与外层初值。**
 
 ```zio
-(defn make-adder [k] (fn [x] (+ x k)))
+(defun make-adder [k] (fn [x] (+ x k)))
 (println ((make-adder 4) 3))
-(defn collect [head & remaining] [head remaining])
+(defun collect [head & remaining] [head remaining])
 (println (collect 1 2 3))
 (println (let [x 9] (loop [x 1 y x] y)))
 (println (loop [n 0 acc 0]
@@ -195,7 +203,7 @@ condition?  signal-condition!  error!  call-cc  dynamic-wind
 
 ```zio
 (module :demo.syntax :export [double]
-  (defn double [x] (* 2 x)))
+  (defun double [x] (* 2 x)))
 (require :demo.syntax :as math)
 (println (double 3))
 (println ((get math :double) 4))

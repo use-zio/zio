@@ -72,6 +72,13 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "set!" => |args, env, _, engine| data::do_set(args, env, engine),
         "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
         "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
+        "defun" => |args, env, _, engine| bindings::do_defun(args, env, engine),
+        "flet" => |args, env, _, engine| bindings::do_flet(args, env, engine),
+        "labels" => |args, env, _, engine| bindings::do_labels(args, env, engine),
+        "defvar" => |args, env, _, engine| bindings::do_defvar(args, env, engine),
+        "defparameter" => |args, env, _, engine| bindings::do_defparameter(args, env, engine),
+        "defconstant" => |args, env, _, engine| bindings::do_defconstant(args, env, engine),
+        "function" => |args, env, _, engine| bindings::do_function(args, env, engine),
         "if" => control::do_if,
         "do" => control::do_do,
         "fn" => |args, env, _, _| bindings::do_fn(args, env),
@@ -113,6 +120,19 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "dynamic-wind" => |_, _, _, _| {
             Err(EvalError::invalid_form(
                 "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        // perform / handle are VM-only control forms (ADR-043 S1, same
+        // rule as call-cc/dynamic-wind): delimited continuations are
+        // frame-machine mechanism, not a second AST semantic surface.
+        "perform" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "handle" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
             ))
         },
         _ => return None,
