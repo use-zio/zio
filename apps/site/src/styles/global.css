@@ -30,13 +30,16 @@
 :root {
   /* 字体栈:不加载 webfont(离线可靠 / 授权 / 性能),按栈内系统字体回退。
      editorial/mono 是拉丁导向的栈,CJK 必须显式回退到黑体,
-     否则中文标题会落到系统衬线(宋体)。 */
-  --zt-font-sans: "Inter", "MiSans", "Noto Sans SC", -apple-system, "PingFang SC",
-    "Segoe UI", "Microsoft YaHei", sans-serif;
-  --zt-font-editorial: "Geist", "Inter", "MiSans", -apple-system, "PingFang SC",
-    "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --zt-font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas,
-    "PingFang SC", "Noto Sans SC", monospace;
+     否则中文标题会落到系统衬线(宋体)。
+     注:本副本与 groiz 单源的 Inter/Geist 前缀已分叉 —— 站点不再引入
+     Google Fonts,拉丁文一律走 system-ui;若单源同步回 Inter 前缀,
+     本地未装 Inter 时仍会自然落到 system-ui,无回归风险。 */
+  --zt-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --zt-font-editorial: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --zt-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas,
+    "Liberation Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
 
   /* 间距,4px 基准 */
   --zt-space-1: 4px;  --zt-space-2: 8px;   --zt-space-3: 12px; --zt-space-4: 16px;
@@ -326,12 +329,44 @@ header {
   color: var(--text-primary);
 }
 
-/* 当前区域:实底药丸,一眼可见自己在哪(寻路反馈) */
+/* 当前区域:实底药丸,一眼可见自己在哪(寻路反馈)
+   负外边距抵消内边距,行内布局不因药丸增宽而移位 */
 .nav-links a[aria-current="page"] {
   color: var(--accent-primary);
   background: var(--accent-subtle);
   font-weight: 600;
+  padding: 4px 12px;
+  margin: -4px -6px;
+  border-radius: var(--zt-radius-full);
 }
+
+/* 顶栏操作区:主题切换 + 汉堡(≤640px)+ 页面级 slot 动作 */
+.nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ≤640px 顶栏汉堡:开 .nav-links 抽屉(见 640px 媒体查询) */
+.nav-toggle {
+  display: none;
+  width: 36px; height: 36px;
+  align-items: center; justify-content: center;
+  border: 1px solid var(--border-default); border-radius: var(--zt-radius-md);
+  background: var(--bg-elevated); color: var(--text-primary);
+  font-size: 1rem; line-height: 1; cursor: pointer;
+  transition: color var(--zt-motion-fast) var(--zt-ease), border-color var(--zt-motion-fast) var(--zt-ease);
+}
+.nav-toggle:hover { color: var(--text-primary); border-color: var(--border-strong); }
+
+/* ── 抽屉遮罩:顶栏导航抽屉(≤640px)与文档目录抽屉(≤980px)共用 ── */
+.drawer-scrim {
+  position: fixed; inset: 0; z-index: 230;
+  background: color-mix(in srgb, var(--bg-inset) 55%, transparent);
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--zt-motion-panel) var(--zt-ease);
+}
+.drawer-scrim.on { opacity: 1; pointer-events: auto; }
 
 /* 主题切换按钮(Base.astro nav-actions) */
 .theme-btn {
@@ -400,7 +435,8 @@ header {
 
 .hero h1 {
   font-family: var(--zt-font-editorial);
-  font-size: 3.25rem;
+  /* 全宽段 clamp:窄视口(≤980px)与中间档都平滑缩放,不再等断点跳变 */
+  font-size: clamp(2rem, 3.5vw + 1.25rem, 3.25rem);
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.02em;
@@ -720,11 +756,13 @@ footer {
 
 .q-bar-row {
   display: grid;
-  grid-template-columns: 88px 1fr 96px;
+  /* minmax(0,…) 允许列在窄视口收缩,长标签截断而非撑破行 */
+  grid-template-columns: minmax(0, 88px) minmax(0, 1fr) minmax(0, 96px);
   gap: 10px;
   align-items: center;
   color: var(--text-secondary);
 }
+.q-bar-row > *:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .q-bar-track {
   height: 10px;
@@ -857,8 +895,8 @@ footer {
 
 /* ── Responsive ── */
 @media (max-width: 980px) {
-  .nav-bar { height: auto; flex-wrap: wrap; gap: 10px; padding-top: 12px; padding-bottom: 12px; }
-  .nav-links { width: 100%; order: 3; flex-wrap: wrap; gap: 12px; }
+  .nav-bar { height: auto; flex-wrap: wrap; gap: 8px 16px; padding-top: 12px; padding-bottom: 12px; }
+  .nav-links { width: 100%; order: 3; flex-wrap: wrap; gap: 8px 20px; }
   .hero-grid { grid-template-columns: 1fr; }
   .grid-3 { grid-template-columns: 1fr 1fr; }
   .grid-2x2 { grid-template-columns: 1fr 1fr; }
@@ -867,25 +905,52 @@ footer {
   .stats-grid { grid-template-columns: 1fr 1fr; }
   .section { padding: 64px 0; }
   .hero { padding: 48px 0 40px; }
-  .hero h1 { font-size: clamp(2rem, 6vw, 3.25rem); }
   .section-header { margin-bottom: 40px; }
   .section-header h2 { font-size: 1.75rem; }
 }
 
 @media (max-width: 640px) {
   .container { padding: 0 16px; }
-  .nav-bar { height: auto; padding: 12px 0; flex-wrap: wrap; gap: 10px; }
-  .nav-links { display: flex; }
-  .nav-actions { display: flex; gap: 12px; margin-left: auto; }
+  /* 顶栏:单行 logo + 操作;7 个导航链接收进左侧抽屉(汉堡触发)。
+     注意不再给 .nav-bar 额外水平内边距,避免与 .container 叠加错位。
+     另外 header 必须去毛玻璃:backdrop-filter 会为 fixed 后代建立
+     containing block,把 .nav-links 抽屉压进 57px 高的 header 里。 */
+  header { background: var(--bg-elevated); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .nav-bar { height: auto; padding: 10px 0; gap: 8px; }
+  .nav-links {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 240;
+    width: min(300px, 82vw);
+    margin: 0; padding: 20px 16px 40px;
+    background: var(--bg-elevated);
+    border-right: 1px solid var(--border-default);
+    box-shadow: var(--zt-shadow-lg);
+    flex-direction: column; align-items: stretch; gap: 2px;
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition: transform var(--zt-motion-panel) var(--zt-ease),
+                visibility 0s linear var(--zt-motion-panel);
+    overflow-y: auto;
+  }
+  body.nav-open .nav-links { transform: none; visibility: visible; transition-delay: 0s, 0s; }
+  .nav-links li { width: 100%; }
+  .nav-links a { display: block; padding: 10px 12px; border-radius: var(--zt-radius-md); font-size: 1rem; }
+  .nav-links a[aria-current="page"] { padding: 10px 12px; margin: 0; }
+  .nav-actions { margin-left: auto; }
+  .nav-actions .btn { display: none; }  /* 抽屉里有等价入口,窄屏保单行 */
+  .nav-toggle { display: inline-flex; }
   .hero p { font-size: 1rem; }
   .hero-cta { flex-direction: column; }
   .btn { justify-content: center; }
   .grid-3, .grid-2x2, .stats-grid { grid-template-columns: 1fr; }
   .terminal-body { min-height: 220px; padding: 14px; font-size: 0.82rem; }
   .terminal-title { display: none; }
+  .terminal-presets { flex-wrap: wrap; }
   .code-panel pre { max-height: 300px; }
-  .q-bar-row { grid-template-columns: 60px 1fr 84px; }
-  .footer-grid { flex-direction: column; gap: 24px; text-align: center; }
+  .q-bar-row { grid-template-columns: minmax(0, 56px) minmax(0, 1fr) minmax(0, 72px); }
+  .q-bar-row > *:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .footer-grid { flex-direction: column; gap: 24px; text-align: center; align-items: center; }
+  .footer-grid > div { text-align: center; }
+  .footer-grid .logo { justify-content: center; }
   .footer-links { flex-wrap: wrap; justify-content: center; }
   .card, .scenario-card { padding: 20px; }
   .stat-number { font-size: 2.25rem; }
@@ -947,15 +1012,18 @@ footer {
   font-family: var(--zt-font-editorial);
   font-size: 1.75rem;
   font-weight: 650;
+  letter-spacing: -0.01em;
   margin: 56px 0 20px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border-default);
 }
-.prose h3 { font-size: 1.25rem; margin: 36px 0 12px; }
+.prose h3 { font-size: 1.25rem; letter-spacing: -0.01em; margin: 36px 0 12px; }
 .prose p { color: var(--text-secondary); margin-bottom: 18px; }
 .prose ul, .prose ol { color: var(--text-secondary); margin: 0 0 18px 22px; }
 .prose li { margin-bottom: 8px; }
 .prose strong { color: var(--text-primary); }
+/* 富文本媒体不撑破容器(长截图/录屏常见溢出源) */
+.prose img, .prose video { max-width: 100%; height: auto; }
 .prose :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -1015,7 +1083,9 @@ footer {
   border-radius: var(--zt-radius-md);
   padding: 14px 16px;
   font-family: var(--font-mono);
-  overflow-x: auto;
+  font-size: var(--zt-fs-code);   /* 13px,与 zio-block 编辑器一致 */
+  line-height: 1.6;
+  overflow-x: auto;               /* 长代码块横向滚动,不撑破页面 */
 }
 .astro-code span { color: var(--shiki-light) !important; }
 html[data-theme="dark"] .astro-code span { color: var(--shiki-dark) !important; }
@@ -1085,6 +1155,11 @@ html[data-theme="dark"] .astro-code span { color: var(--shiki-dark) !important; 
 }
 .mermaid svg { max-width: 100%; height: auto; }
 
+/* org 管线的裸代码块(pre[data-zio-block]、pre>code.language-*)不带
+   .astro-code 的滚动容器,窄视口长行会撑破页面 —— 与 Shiki 块同等兜底:
+   pre 横向滚动,长 code 行不参与布局溢出。 */
+.prose pre, .doc-body pre { overflow-x: auto; }
+
 /* Language-first navigation and build provenance. */
 .logo-tag { white-space: nowrap; }
 .hero-cta { flex-wrap: wrap; }
@@ -1107,9 +1182,7 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
   outline-offset: 2px;
 }
 @media (max-width: 640px) {
-  .logo { flex-wrap: wrap; gap: 6px; font-size: 1.1rem; }
-  .nav-bar { padding: 12px 16px; }
-  .nav-actions { margin-left: 0; }
+  .logo { gap: 6px; font-size: 1.1rem; }
   .build-provenance { justify-content: center; text-align: center; }
 }
 
@@ -1148,9 +1221,9 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 .doc-toc a[aria-current="page"] {
   background: var(--accent-subtle); color: var(--accent-primary); font-weight: 600;
 }
-.doc-search { margin-top: 18px; }
+.doc-search { margin-top: 18px; position: relative; }
 .doc-search .pagefind-ui__search-input {
-  width: 100%; height: 36px; padding: 0 12px;
+  width: 100%; height: 36px; padding: 0 52px 0 12px;
   background: var(--bg-surface); border: 1px solid var(--border-default);
   border-radius: var(--zt-radius-md); color: var(--text-primary);
   font-family: var(--font-sans); font-size: 0.85rem;
@@ -1165,11 +1238,13 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 .doc-search .pagefind-ui__message { color: var(--text-tertiary); font-size: 0.78rem; }
 .doc-search .pagefind-ui__search-clear {
   background: none; border: none; color: var(--text-tertiary); cursor: pointer;
+  position: absolute; top: 8px; right: 12px;   /* 收进输入框右侧,不再孤行 */
 }
 
 .doc-body { min-width: 0; padding-top: 4px; }
 .doc-body h1 {
   font-family: var(--zt-font-editorial); font-size: 2.25rem;
+  letter-spacing: -0.01em;
   line-height: 1.2; margin: 0 0 8px; color: var(--text-primary);
 }
 .doc-lead { color: var(--text-secondary); margin: 0 0 24px; }
@@ -1187,19 +1262,23 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 }
 .doc-anchors a:hover { color: var(--text-primary); text-decoration: none; }
 
-/* 上下篇 */
+/* 锚点跳过吸顶导航(≤980px 双行头部在上方媒体查询加到 108px) */
+.prose [id], .doc-body [id] { scroll-margin-top: 76px; }
+
+/* 上下篇:flex-basis 让位、可收缩,长标题换行 —— 不再用固定 min-width 撑破窄屏 */
 .doc-pager {
-  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 16px;
   margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border-default);
 }
 .doc-pager a {
-  display: grid; gap: 2px; padding: 12px 16px; min-width: 200px;
+  display: grid; gap: 2px; padding: 12px 16px;
+  flex: 1 1 220px; max-width: 100%; min-width: 0;
   border: 1px solid var(--border-default); border-radius: var(--zt-radius-lg);
 }
 .doc-pager a:hover { border-color: var(--border-strong); text-decoration: none; }
 .doc-pager a.next { text-align: right; justify-items: end; margin-left: auto; }
 .doc-pager small { color: var(--text-tertiary); font-size: 0.75rem; }
-.doc-pager b { color: var(--text-primary); font-size: 0.9rem; }
+.doc-pager b { color: var(--text-primary); font-size: 0.9rem; overflow-wrap: anywhere; }
 
 /* 代码块签名闭环:文档里的 Zio 代码一键进 Playground */
 .doc-code { margin: 0 0 20px; }
@@ -1249,15 +1328,85 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 .ref-empty { display: none; color: var(--text-tertiary); font-size: 0.85rem; }
 .ref-empty.on { display: block; }
 
-@media (max-width: 980px) {
-  .doc-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .doc-toc { display: none; }
-  .doc-anchors { display: none; }
-  .steps-grid { grid-template-columns: 1fr; }
+/* ── 文档移动端导航部件(≤980px 才显示;桌面栅格不受影响) ─────────── */
+/* 抽屉触发按钮(DocNav 渲染,栅格首项)与抽屉头部的关闭钮 */
+.doc-drawer-btn,
+.doc-toc-head { display: none; }
+.doc-toc-close {
+  width: 32px; height: 32px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-default); border-radius: var(--zt-radius-full);
+  background: var(--bg-surface); color: var(--text-secondary);
+  font-size: 0.9rem; cursor: pointer;
 }
+.doc-toc-close:hover { color: var(--text-primary); border-color: var(--border-strong); }
 
-/* 锚点跳过吸顶导航 */
-.prose [id], .doc-body [id] { scroll-margin-top: 72px; }
+@media (max-width: 980px) {
+  .doc-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .steps-grid { grid-template-columns: 1fr; }
+
+  /* 侧栏 → off-canvas 抽屉(汉堡/「目录与搜索」按钮触发) */
+  .doc-toc {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 240;
+    width: min(320px, 84vw);
+    margin: 0;
+    background: var(--bg-elevated);
+    border-right: 1px solid var(--border-default);
+    box-shadow: var(--zt-shadow-lg);
+    padding: 14px 18px 40px;
+    overflow-y: auto;
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition: transform var(--zt-motion-panel) var(--zt-ease),
+                visibility 0s linear var(--zt-motion-panel);
+  }
+  .doc-toc.open { transform: none; visibility: visible; transition-delay: 0s, 0s; }
+  .doc-toc-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px; padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-default);
+  }
+  .doc-toc-title { font-weight: 650; font-size: 0.95rem; color: var(--text-primary); }
+  .doc-toc .doc-search { margin-top: 12px; }
+  .doc-drawer-btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    order: -2;
+    padding: 8px 14px;
+    border: 1px solid var(--border-default); border-radius: var(--zt-radius-md);
+    background: var(--bg-surface); color: var(--text-primary);
+    font-size: 0.85rem; font-weight: 600; cursor: pointer;
+    transition: border-color var(--zt-motion-fast) var(--zt-ease), background var(--zt-motion-fast) var(--zt-ease);
+  }
+  .doc-drawer-btn:hover { border-color: var(--border-strong); background: var(--bg-subtle); }
+
+  /* 右栏锚点 → 「本页目录」可折叠面板(details 由 Base.astro 内联脚本
+     仅在窄视口生成;order 让它排在正文之前,内联 padding-left 保留层级缩进) */
+  .doc-anchors { order: -1; position: static; padding-top: 0; font-size: 0.85rem; }
+  .doc-anchors-panel {
+    border: 1px solid var(--border-default); border-radius: var(--zt-radius-md);
+    background: var(--bg-surface); overflow: hidden;
+  }
+  .doc-anchors-panel summary {
+    display: flex; align-items: center; gap: 8px;
+    padding: 11px 14px; cursor: pointer; list-style: none;
+    font-size: 0.85rem; font-weight: 600; color: var(--text-primary);
+  }
+  .doc-anchors-panel summary::-webkit-details-marker { display: none; }
+  .doc-anchors-panel summary::after {
+    content: "▾"; margin-left: auto; color: var(--text-tertiary); font-size: 0.8rem;
+  }
+  .doc-anchors-panel[open] summary::after { transform: rotate(180deg); }
+  .doc-anchors-panel h5 { display: none; }   /* 面板标题由 summary 承担 */
+  .doc-anchors-panel a {
+    color: var(--text-secondary);
+    padding-block: 8px;                       /* 只加纵向触达,缩进交给内联样式 */
+    border-left-color: color-mix(in srgb, var(--border-default) 60%, transparent);
+  }
+  .doc-anchors-panel a:hover { background: var(--bg-subtle); }
+
+  /* 双行吸顶头部更高,锚点跳转落点多留 */
+  .prose [id], .doc-body [id] { scroll-margin-top: 108px; }
+}
 
 /* ── REPL 流畅度(P4 迭代):加载反馈/studio 布局/错误高亮 ────────── */
 .logo-tag.is-loading { color: var(--text-tertiary); }
@@ -1288,18 +1437,18 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 /* 任务行列表(首页:按任务选库/语言特性)——替代 6 卡墙 */
 .task-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; max-width: 980px; margin: 0 auto; }
 .task-row {
-  display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 4px 18px; align-items: baseline;
+  display: grid; grid-template-columns: minmax(96px, 130px) minmax(0, 1fr) auto; gap: 4px 18px; align-items: baseline;
   padding: 14px 6px; border-bottom: 1px solid var(--border-default);
   color: inherit; text-decoration: none;
   transition: background var(--zt-motion-fast) var(--zt-ease);
 }
 .task-row:hover { background: var(--bg-subtle); }
-.task-row b { font-size: 0.95rem; color: var(--text-primary); }
+.task-row b { font-size: 0.95rem; color: var(--text-primary); overflow-wrap: anywhere; }
 .task-row span { color: var(--text-secondary); font-size: 0.88rem; grid-column: 2; }
 .task-row em { font-style: normal; color: var(--accent-primary); font-size: 0.85rem; white-space: nowrap; }
 @media (max-width: 900px) {
   .task-list { grid-template-columns: 1fr; }
-  .task-row { grid-template-columns: 1fr auto; }
+  .task-row { grid-template-columns: minmax(0, 1fr) auto; }
   .task-row span { grid-column: 1 / -1; }
 }
 
@@ -1444,3 +1593,21 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 .fm-doc { color: var(--text-secondary); font-size: var(--zt-fs-body); margin-top: 8px; white-space: pre-line; }
 .fm-source { font-size: var(--zt-fs-caption); color: var(--text-secondary); margin-top: 8px; opacity: 0.75; }
 .fm-note { font-size: var(--zt-fs-caption); color: var(--text-secondary); padding: 0 10px; }
+
+/* ── 文档页 ≤640px:边距收紧、排版密度提升(置于文末,覆盖上方基础规则) ── */
+@media (max-width: 640px) {
+  .doc-crumbs { padding: 14px 16px 0; font-size: 0.75rem; }
+  .doc-layout { padding: 8px 16px 44px; gap: 12px; }
+  .doc-body h1 { font-size: 1.65rem; }
+  .prose h2 { font-size: 1.4rem; margin: 40px 0 14px; padding-bottom: 10px; }
+  .prose h3 { margin: 28px 0 10px; }
+  .prose table { font-size: 0.85rem; }
+  .prose th, .prose td { padding: 9px 10px; }
+  .astro-code { padding: 12px; border-radius: var(--zt-radius-sm); font-size: 0.78rem; }
+  .doc-pager a { flex-basis: 100%; }
+  .doc-actions { gap: 8px; }
+  .doc-actions .btn { padding: 7px 12px; font-size: 0.8rem; }
+  .mermaid { padding: 14px 10px; }
+  /* 单行吸顶头部(约 57px),锚点落点收回到与头部等高的余量 */
+  .prose [id], .doc-body [id] { scroll-margin-top: 68px; }
+}

@@ -95,9 +95,7 @@ const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
     });
   </script>
   <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`}>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  {/* 字体:系统栈(--zt-font-sans 令牌),不加载 webfont —— 离线可靠、无第三方请求。 */}
 </head>
 <body>
   <header>
@@ -106,19 +104,25 @@ const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
         <span class="logo-brackets">&lt;(</span>ZIO<span class="logo-brackets">)&gt;</span>
         <span class="logo-tag">v{buildInfo.version} · {buildLabel}</span>
       </a>
-      <ul class="nav-links">
+      <ul class="nav-links" id="siteNav">
         {links.map((l) => (
           <li><a href={l.href} aria-current={isActive(l.href) ? 'page' : undefined}>{l.label}</a></li>
         ))}
       </ul>
       <div class="nav-actions">
-        <button id="themeBtn" class="theme-btn" type="button" aria-label="切换主题">◐</button>
         <slot name="actions">
           <a href={`${base}/contribute/`} class="btn btn-secondary">如何贡献</a>
         </slot>
+        <button id="themeBtn" class="theme-btn" type="button" aria-label="切换主题">◐</button>
+        {/* ≤640px 顶栏导航折叠:汉堡开抽屉(见下方内联脚本与 global.css) */}
+        <button id="navToggle" class="nav-toggle" type="button"
+          aria-expanded="false" aria-controls="siteNav" aria-label="打开导航菜单">☰</button>
       </div>
     </div>
   </header>
+
+  {/* 顶栏抽屉遮罩(≤640px,nav-open 时显示) */}
+  <div id="navScrim" class="drawer-scrim"></div>
 
   <main>
     <slot />
@@ -162,6 +166,82 @@ const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
       {buildInfo.dirty === true && <span>包含未提交修改</span>}
     </div>
   </footer>
+  <script is:inline>
+    // ── 移动端导航(内联保证原地执行) ──
+    // 1) ≤640px 顶栏汉堡:开/关 .nav-links 抽屉(样式见 global.css 媒体查询)。
+    // 2) ≤980px 文档页:.doc-anchors 由右栏改为「本页目录」可折叠 <details>
+    //    面板 —— 仅在窄视口把现成 DOM 重排进 details,回宽视口还原,
+    //    桌面端 sticky 右栏不受影响(锚点路由不改,双主题令牌不变)。
+    (function () {
+      function setDrawer(open, btn, scrim, bodyClass) {
+        document.body.classList.toggle(bodyClass, open);
+        if (scrim) scrim.classList.toggle('on', open);
+        if (btn) btn.setAttribute('aria-expanded', String(open));
+        if (btn) btn.setAttribute('aria-label', open ? '关闭导航菜单' : '打开导航菜单');
+      }
+      // 顶栏抽屉(≤640px)
+      var navToggle = document.getElementById('navToggle');
+      var navScrim = document.getElementById('navScrim');
+      if (navToggle && navScrim) {
+        navToggle.addEventListener('click', function () {
+          setDrawer(!document.body.classList.contains('nav-open'), navToggle, navScrim, 'nav-open');
+        });
+        navScrim.addEventListener('click', function () {
+          setDrawer(false, navToggle, navScrim, 'nav-open');
+        });
+        document.querySelectorAll('.nav-links a').forEach(function (a) {
+          a.addEventListener('click', function () { setDrawer(false, navToggle, navScrim, 'nav-open'); });
+        });
+      }
+      // 文档右栏 → 折叠面板(≤980px)
+      var aside = document.querySelector('.doc-anchors');
+      if (aside) {
+        var mq = window.matchMedia('(max-width: 980px)');
+        var panel = null;
+        function wrapPanel() {
+          if (panel) return;
+          var details = document.createElement('details');
+          details.className = 'doc-anchors-panel';
+          var summary = document.createElement('summary');
+          summary.textContent = '本页目录';
+          var frag = document.createDocumentFragment();
+          while (aside.firstChild) frag.appendChild(aside.firstChild);
+          details.appendChild(summary);
+          details.appendChild(frag);
+          aside.appendChild(details);
+          panel = details;
+        }
+        function unwrapPanel() {
+          if (!panel) return;
+          var summary = panel.querySelector('summary');
+          var frag = document.createDocumentFragment();
+          Array.prototype.forEach.call(panel.children, function (el) {
+            if (el !== summary) frag.appendChild(el);
+          });
+          aside.appendChild(frag);
+          panel.remove();
+          panel = null;
+        }
+        function applyPanel() { (mq.matches ? wrapPanel : unwrapPanel)(); }
+        if (mq.addEventListener) mq.addEventListener('change', applyPanel);
+        else if (mq.addListener) mq.addListener(applyPanel);
+        applyPanel();
+      }
+      // Escape 关闭任一打开的抽屉
+      document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        if (document.body.classList.contains('nav-open')) setDrawer(false, navToggle, navScrim, 'nav-open');
+        var toc = document.querySelector('.doc-toc.open');
+        if (toc) {
+          toc.classList.remove('open');
+          var scrim = document.querySelector('.doc-scrim');
+          if (scrim) scrim.classList.remove('on');
+          var tbtn = document.querySelector('.doc-drawer-btn');
+          if (tbtn) tbtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    })();
+  </script>
   <script is:inline>ztTheme.apply(ztTheme.get());</script>
 </body>
 </html>
