@@ -106,6 +106,15 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
     map.insert(keyword("source"), Value::Nil);
     match native.metadata() {
         Some(meta) => {
+            // Category is optional: the "" sentinel means the registration
+            // site declared none, and the field stays absent rather than
+            // pretending to be tagged.
+            if !meta.category.is_empty() {
+                map.insert(
+                    keyword("category"),
+                    Value::String(meta.category.to_string()),
+                );
+            }
             map.insert(
                 keyword("params"),
                 Value::Vector(Arc::new(

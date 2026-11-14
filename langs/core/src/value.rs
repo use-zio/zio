@@ -34,6 +34,11 @@ pub struct NativeMetadata {
     pub rest: Option<&'static str>,
     /// Human-readable documentation text.
     pub doc: &'static str,
+    /// Static category tag naming the registration domain (e.g.
+    /// `"numeric"`, `"predicates"`, `"query"`). The empty string means the
+    /// registration site declared no category and query output omits the
+    /// field — it is an organization aid, never a capability claim.
+    pub category: &'static str,
 }
 
 /// Native (Rust-implemented) function.

@@ -8,7 +8,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::{NativeFn, Value};
+use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
 
 /// A numeric argument, kept in whichever type it was written as. The
@@ -729,114 +729,416 @@ pub fn rand_int(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
     Ok(Value::Integer((next_u64() % bound as u64) as i64))
 }
 
+// ── Registration metadata (docs/libdoc-convention.md) ───────────────
+// Signatures mirror the real behavior above: exact/int-float/bigint
+// boundaries, checked overflow, and the unary/binary dual shapes.
+
+const ADD_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(+ x more...) — 返回所有参数之和。
+整数相加保持精确，机器整数溢出是硬错误而非静默回绕；混合浮点提升为浮点；bigint 与浮点混合是类型错误。
+  (+ 1 2 3)
+  ;; => 6
+
+  (+ 9007199254740993 1)
+  ;; => 9007199254740994",
+};
+
+const SUB_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(- x more...) — 一元时取相反数，多元时从左往右依次相减。
+一元 (- x) 保持 x 自身的类型；整数相减保持精确，溢出是硬错误；混合浮点提升为浮点；bigint 与浮点混合是类型错误。
+  (- 5 2 1)
+  ;; => 2
+
+  (- 3)
+  ;; => -3",
+};
+
+const MUL_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(* x more...) — 返回所有参数之积。
+整数相乘保持精确，机器整数溢出是硬错误；混合浮点提升为浮点；bigint 与浮点混合是类型错误。
+  (* 2 3 4)
+  ;; => 24",
+};
+
+const DIV_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(/ x more...) — 一元时取倒数，多元时从左往右依次相除。
+整数除整数向零截断；除以 0（含浮点 0.0）一律是错误；一元 (/ x) 总是返回浮点倒数，bigint 超出浮点范围时拒绝。
+  (/ 7 2)
+  ;; => 3
+
+  (/ 2)
+  ;; => 0.5",
+};
+
+const MOD_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "numeric",
+    doc: "(mod a b) — 返回截断余数，结果符号跟随被除数（与向零截断的 / 配套）。
+只接受整数（含 bigint），浮点拒绝；b 为 0 是错误；i64::MIN 对 -1 取模返回真值 0。
+  (mod 7 3)
+  ;; => 1
+
+  (mod -7 3)
+  ;; => -1",
+};
+
+const SQRT_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(sqrt x) — 返回 x 的算术平方根（浮点）。
+要求一个有限、非负的数字参数；负数与非有限数是类型化拒绝，不返回虚数或 NaN。
+  (sqrt 9)
+  ;; => 3.0",
+};
+
+const ABS_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(abs x) — 返回 x 的绝对值。
+机器整数遵循与算术一致的检查规则（i64::MIN 没有正对应值，拒绝而非回绕）；浮点与 bigint 精确。
+  (abs -3)
+  ;; => 3",
+};
+
+const MIN_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(min x more...) — 返回最小的参数。
+使用共享数值全序：精确整数跨宽度比较，混合 int/float 按共享规则，非有限浮点与非数字拒绝；并列时保留最先出现者；零参数拒绝。
+  (min 3 1 2)
+  ;; => 1",
+};
+
+const MAX_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(max x more...) — 返回最大的参数。
+使用共享数值全序：精确整数跨宽度比较，混合 int/float 按共享规则，非有限浮点与非数字拒绝；并列时保留最先出现者；零参数拒绝。
+  (max 3 1 2)
+  ;; => 3",
+};
+
+const NUM_EQ_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("items"),
+    category: "numeric",
+    doc: "(= items...) — 全部参数相等时为 true，否则 false。
+精确整数跨宽度按数值比较；其余值按结构相等（浮点按位模式）；少于两个参数返回 true。
+  (= 2 2)
+  ;; => true
+
+  (= 1 1.0)
+  ;; => false",
+};
+
+const NEQ_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("items"),
+    category: "numeric",
+    doc: "(not= items...) — (= items...) 的否定。
+与 = 同一套比较规则；少于两个参数时返回 false（= 的 true 镜像）。
+  (not= 1 2)
+  ;; => true",
+};
+
+const LT_META: NativeMetadata = NativeMetadata {
+    params: &["x", "y"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(< x y more...) — 断言每对相邻参数严格递增。
+至少两个参数；整数与浮点混合经 i128 精确比较（不损失 2^53 以上精度）；非有限浮点与非数字是类型化拒绝。
+  (< 1 2 3)
+  ;; => true",
+};
+
+const GT_META: NativeMetadata = NativeMetadata {
+    params: &["x", "y"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(> x y more...) — 断言每对相邻参数严格递减。
+比较规则与 < 相同：跨宽度精确，非有限浮点与非数字拒绝。
+  (> 3 2 1)
+  ;; => true",
+};
+
+const LE_META: NativeMetadata = NativeMetadata {
+    params: &["x", "y"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(<= x y more...) — 断言每对相邻参数非递减。
+比较规则与 < 相同：跨宽度精确，非有限浮点与非数字拒绝。
+  (<= 1 1 2)
+  ;; => true",
+};
+
+const GE_META: NativeMetadata = NativeMetadata {
+    params: &["x", "y"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(>= x y more...) — 断言每对相邻参数非递增。
+比较规则与 < 相同：跨宽度精确，非有限浮点与非数字拒绝。
+  (>= 2 2 1)
+  ;; => true",
+};
+
+const NUMBER_TO_STRING_META: NativeMetadata = NativeMetadata {
+    params: &["n"],
+    rest: Some("base"),
+    category: "numeric",
+    doc: "(number->string n base?) — 把数字渲染为文本，可选进制 base 在 2..=36。
+整数与 bigint 按请求进制渲染（负数带符号）；浮点天生非精确，只支持十进制（必须省略 base）；越界进制是错误。
+  (number->string 255 16)
+  ;; => \"ff\"",
+};
+
+const STRING_TO_NUMBER_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    category: "numeric",
+    doc: "(string->number s) — 解析 s 表示的数字，依次按机器整数、精确 bigint、浮点尝试。
+不是数字字面量时是类型化拒绝，不返回 nil；浮点回退只接受有限值，\"inf\"/\"NaN\" 不是 zio 数字。
+  (string->number \"42\")
+  ;; => 42
+
+  (string->number \"1.5\")
+  ;; => 1.5",
+};
+
+const BIT_AND_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(bit-and x more...) — 按位与，从左往右折叠。
+全部参数必须是机器整数（i64）；bigint 与浮点拒绝而非截断。
+  (bit-and 12 10)
+  ;; => 8",
+};
+
+const BIT_OR_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(bit-or x more...) — 按位或，从左往右折叠。
+全部参数必须是机器整数（i64）。
+  (bit-or 12 10)
+  ;; => 14",
+};
+
+const BIT_XOR_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: Some("more"),
+    category: "numeric",
+    doc: "(bit-xor x more...) — 按位异或，从左往右折叠。
+全部参数必须是机器整数（i64）。
+  (bit-xor 12 10)
+  ;; => 6",
+};
+
+const BIT_NOT_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(bit-not x) — 按位取反。
+参数必须是机器整数（i64）；-1 是全 1，故 (bit-not 0) 为 -1。
+  (bit-not 0)
+  ;; => -1",
+};
+
+const BIT_SHIFT_LEFT_META: NativeMetadata = NativeMetadata {
+    params: &["x", "n"],
+    rest: None,
+    category: "numeric",
+    doc: "(bit-shift-left x n) — 左移 n 位。
+n 必须是 0..64 的整数，越界拒绝；移出 i64 范围的位被丢弃（ADR-036 约定的 i64 回绕）。
+  (bit-shift-left 1 4)
+  ;; => 16",
+};
+
+const BIT_SHIFT_RIGHT_META: NativeMetadata = NativeMetadata {
+    params: &["x", "n"],
+    rest: None,
+    category: "numeric",
+    doc: "(bit-shift-right x n) — 算术右移 n 位，符号保持。
+n 必须是 0..64 的整数，越界拒绝；负数右移保持符号位。
+  (bit-shift-right -8 1)
+  ;; => -4",
+};
+
+const RAND_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("bound"),
+    category: "numeric",
+    doc: "(rand bound?) — 返回 [0,1) 的浮点随机数；给定正数 bound 时返回 [0,bound)。
+53 位随机尾数，区间内均匀；bound ≤ 0 是错误；确定性 xorshift 源，不是密码学安全随机。
+  (rand 10)
+  ;; => 3.84…（[0,10) 内浮点，每次运行不同）",
+};
+
+const RAND_INT_META: NativeMetadata = NativeMetadata {
+    params: &["bound"],
+    rest: None,
+    category: "numeric",
+    doc: "(rand-int bound) — 返回 [0, bound) 内的整数随机数。
+bound 必须是正整数，否则是错误；确定性 xorshift 源，不是密码学安全随机。
+  (rand-int 10)
+  ;; => 7（[0,10) 内整数，每次运行不同）",
+};
+
 pub fn register(env: &Gc<Env>) {
     // Arithmetic
     env.set(
         "+".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("+", add))),
+        Value::NativeFunction(Arc::new(NativeFn::new("+", add).with_metadata(&ADD_META))),
     );
     env.set(
         "-".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("-", sub))),
+        Value::NativeFunction(Arc::new(NativeFn::new("-", sub).with_metadata(&SUB_META))),
     );
     env.set(
         "*".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("*", mul))),
+        Value::NativeFunction(Arc::new(NativeFn::new("*", mul).with_metadata(&MUL_META))),
     );
     env.set(
         "/".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("/", div))),
+        Value::NativeFunction(Arc::new(NativeFn::new("/", div).with_metadata(&DIV_META))),
     );
     env.set(
         "mod".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("mod", mod_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("mod", mod_fn).with_metadata(&MOD_META),
+        )),
     );
     env.set(
         "sqrt".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("sqrt", sqrt))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("sqrt", sqrt).with_metadata(&SQRT_META),
+        )),
     );
     env.set(
         "abs".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("abs", abs))),
+        Value::NativeFunction(Arc::new(NativeFn::new("abs", abs).with_metadata(&ABS_META))),
     );
     env.set(
         "min".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("min", min_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("min", min_fn).with_metadata(&MIN_META),
+        )),
     );
     env.set(
         "max".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("max", max_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("max", max_fn).with_metadata(&MAX_META),
+        )),
     );
 
     // Comparison
     env.set(
         "=".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("=", eq))),
+        Value::NativeFunction(Arc::new(NativeFn::new("=", eq).with_metadata(&NUM_EQ_META))),
     );
     env.set(
         "not=".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("not=", neq))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("not=", neq).with_metadata(&NEQ_META),
+        )),
     );
     env.set(
         "<".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("<", lt))),
+        Value::NativeFunction(Arc::new(NativeFn::new("<", lt).with_metadata(&LT_META))),
     );
     env.set(
         ">".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(">", gt))),
+        Value::NativeFunction(Arc::new(NativeFn::new(">", gt).with_metadata(&GT_META))),
     );
     env.set(
         "<=".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("<=", le))),
+        Value::NativeFunction(Arc::new(NativeFn::new("<=", le).with_metadata(&LE_META))),
     );
     env.set(
         ">=".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(">=", ge))),
+        Value::NativeFunction(Arc::new(NativeFn::new(">=", ge).with_metadata(&GE_META))),
     );
 
     // Number / string conversions
     env.set(
         "number->string".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("number->string", number_to_string))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("number->string", number_to_string).with_metadata(&NUMBER_TO_STRING_META),
+        )),
     );
     env.set(
         "string->number".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("string->number", string_to_number))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("string->number", string_to_number).with_metadata(&STRING_TO_NUMBER_META),
+        )),
     );
 
     // Bit operations (ADR-036)
     env.set(
         "bit-and".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bit-and", bit_and))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bit-and", bit_and).with_metadata(&BIT_AND_META),
+        )),
     );
     env.set(
         "bit-or".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bit-or", bit_or))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bit-or", bit_or).with_metadata(&BIT_OR_META),
+        )),
     );
     env.set(
         "bit-xor".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bit-xor", bit_xor))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bit-xor", bit_xor).with_metadata(&BIT_XOR_META),
+        )),
     );
     env.set(
         "bit-not".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bit-not", bit_not))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bit-not", bit_not).with_metadata(&BIT_NOT_META),
+        )),
     );
     env.set(
         "bit-shift-left".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bit-shift-left", bit_shift_left))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bit-shift-left", bit_shift_left).with_metadata(&BIT_SHIFT_LEFT_META),
+        )),
     );
     env.set(
         "bit-shift-right".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("bit-shift-right", bit_shift_right))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("bit-shift-right", bit_shift_right).with_metadata(&BIT_SHIFT_RIGHT_META),
+        )),
     );
 
     // Randomness (ADR-036)
     env.set(
         "rand".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("rand", rand))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("rand", rand).with_metadata(&RAND_META),
+        )),
     );
     env.set(
         "rand-int".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("rand-int", rand_int))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("rand-int", rand_int).with_metadata(&RAND_INT_META),
+        )),
     );
 }

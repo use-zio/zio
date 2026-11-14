@@ -8,7 +8,57 @@ use im::vector;
 use crate::context::{EvalContext, EvalRuntime};
 use crate::error::EvalError;
 use crate::sexp::Sexp;
-use crate::value::{NativeFn, Value};
+use crate::value::{NativeFn, NativeMetadata, Value};
+
+// ─── compiler/* mechanism metadata (L7) ─────────────────────────────────
+// 自举编译器（compiler.zio）依赖的宿主钩子。内部面 API：句柄与协议形状
+// 由编译器前端约定，用户代码一般不应直接调用。
+
+const fn cmeta(params: &'static [&'static str], doc: &'static str) -> NativeMetadata {
+    NativeMetadata {
+        params,
+        rest: None,
+        doc,
+        category: "internal",
+    }
+}
+
+const COMPILER_NAME_META: NativeMetadata = cmeta(
+    &["node"],
+    "compiler/name (node) — 取语法节点的符号/关键字文本；其他值返回其 repr。编译器展开用。",
+);
+const COMPILER_POSITION_META: NativeMetadata = cmeta(
+    &["node"],
+    "compiler/position (node) — 取语法节点跨度 [line col]，无跨度返回 Nil。",
+);
+const COMPILER_FORM_META: NativeMetadata = cmeta(
+    &["node"],
+    "compiler/form (node) — 语法节点 → 纯数据（list/vector/map）；非节点原样返回。",
+);
+const COMPILER_DATUM_META: NativeMetadata = cmeta(
+    &["value"],
+    "compiler/datum (value) — 递归剥离语法节点元数据为纯 datum（list/vector/map 深处理）。",
+);
+const COMPILER_ORDER_KEYS_META: NativeMetadata = cmeta(
+    &["m"],
+    "compiler/order-keys (m) — map 键按规范化稳定序排序返回向量（含类型标签）；编译期代码生成的确定性依赖它。",
+);
+const COMPILER_FLOAT_BITS_META: NativeMetadata = cmeta(
+    &["number"],
+    "compiler/float-bits (number) — 返回 IEEE-754 位型（整数先转 f64）。跨端浮点一致性用。",
+);
+const COMPILER_FAIL_META: NativeMetadata = cmeta(
+    &["name", "position", "kind", "message"],
+    "compiler/fail (name position kind message) — 抛编译期错误：kind ∈ recur-not-tail/recur-without-loop/invalid-form；position [line col] 回查源码 span。",
+);
+const COMPILER_INSTALL_RULES_META: NativeMetadata = cmeta(
+    &["name", "body"],
+    "compiler/install-rules (name body) — 把 body 安装为符号 name 的宏规则进根 env（自举编译器安装钩子）。",
+);
+const COMPILER_INSTALL_MACRO_META: NativeMetadata = cmeta(
+    &["name", "artifact"],
+    "compiler/install-macro (name artifact) — 安装编译好的宏模块 artifact 为宏函数；缺源码时补编译来源。",
+);
 
 use super::*;
 use crate::gc::Gc;
@@ -33,49 +83,64 @@ pub fn register(ctx: &EvalContext) {
     let register_into: &Gc<crate::env::Env> = &base;
     register_into.set(
         "compiler/name".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/name", move |args, _| {
-            Ok(Value::String(compiler_name(args)?))
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/name", move |args, _| {
+                Ok(Value::String(compiler_name(args)?))
+            })
+            .with_metadata(&COMPILER_NAME_META),
+        )),
     );
     register_into.set(
         "compiler/position".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(
-            "compiler/position",
-            move |args, _| compiler_position(args),
-        ))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/position", move |args, _| compiler_position(args))
+                .with_metadata(&COMPILER_POSITION_META),
+        )),
     );
     register_into.set(
         "compiler/form".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/form", |args, _| {
-            compiler_form(compiler_argument(&args)?)
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/form", |args, _| {
+                compiler_form(compiler_argument(&args)?)
+            })
+            .with_metadata(&COMPILER_FORM_META),
+        )),
     );
     register_into.set(
         "compiler/datum".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("compiler/datum", |args, _| {
-            compiler_datum(compiler_argument(&args)?)
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/datum", |args, _| {
+                compiler_datum(compiler_argument(&args)?)
+            })
+            .with_metadata(&COMPILER_DATUM_META),
+        )),
     );
     register_into.set(
         "compiler/order-keys".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(
-            "compiler/order-keys",
-            move |args, _| compiler_order_keys(args),
-        ))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/order-keys", move |args, _| {
+                compiler_order_keys(args)
+            })
+            .with_metadata(&COMPILER_ORDER_KEYS_META),
+        )),
     );
     register_into.set(
         "compiler/float-bits".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(
-            "compiler/float-bits",
-            move |args, _| Ok(Value::Integer(compiler_float_bits(args)?)),
-        ))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/float-bits", move |args, _| {
+                Ok(Value::Integer(compiler_float_bits(args)?))
+            })
+            .with_metadata(&COMPILER_FLOAT_BITS_META),
+        )),
     );
     register_into.set(
         "compiler/fail".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(
-            "compiler/fail",
-            move |args, engine| Err(compiler_fail(args, engine)?),
-        ))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/fail", move |args, engine| {
+                Err(compiler_fail(args, engine)?)
+            })
+            .with_metadata(&COMPILER_FAIL_META),
+        )),
     );
     // The install hooks resolve the target env from the calling engine at
     // call time (`engine.env()`): capturing the root env here would make
@@ -85,23 +150,23 @@ pub fn register(ctx: &EvalContext) {
     // root env is exactly the env the capture used to name.
     register_into.set(
         "compiler/install-rules".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(
-            "compiler/install-rules",
-            |args, engine| {
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/install-rules", |args, engine| {
                 install_rules(args, engine.env().clone())?;
                 Ok(Value::Nil)
-            },
-        ))),
+            })
+            .with_metadata(&COMPILER_INSTALL_RULES_META),
+        )),
     );
     register_into.set(
         "compiler/install-macro".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new(
-            "compiler/install-macro",
-            |args, engine| {
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/install-macro", |args, engine| {
                 install_macro(args, engine.env().clone(), engine)?;
                 Ok(Value::Nil)
-            },
-        ))),
+            })
+            .with_metadata(&COMPILER_INSTALL_MACRO_META),
+        )),
     );
 }
 

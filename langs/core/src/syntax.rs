@@ -476,42 +476,61 @@ pub fn inspect_source(
 }
 
 pub fn register(env: &Gc<crate::env::Env>) {
-    use crate::value::NativeFn;
+    use crate::value::{NativeFn, NativeMetadata};
+
+    const READ_SYNTAX_META: NativeMetadata = NativeMetadata {
+        params: &["source", "name"],
+        rest: None,
+        doc: "read-syntax (source name) — 把 source 按严格语法读为语法节点向量（不求值）；name 注册进 source_map 供定位，读失败抛 ReaderError。\n  ;; => (count (read-syntax \"(+ 1 2)\" \"probe.zio\")) => 1",
+        category: "syntax",
+    };
+    const SYNTAX_DATA_META: NativeMetadata = NativeMetadata {
+        params: &["node"],
+        rest: None,
+        doc: "syntax->data (node) — 语法节点 → 纯 s 表达式 datum；非法节点报 invalid_form。\n  ;; => (syntax->data (car (read-syntax \"(+ 1 2)\" \"p.zio\"))) => (+ 1 2)",
+        category: "syntax",
+    };
     env.set(
         "read-syntax".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("read-syntax", |args, engine| {
-            if args.len() != 2 {
-                return Err(crate::error::EvalError::wrong_arg_count(2, args.len()));
-            }
-            let Value::String(source) = &args[0] else {
-                return Err(crate::error::EvalError::type_error(
-                    "string",
-                    args[0].value_type(),
-                ));
-            };
-            let Value::String(name) = &args[1] else {
-                return Err(crate::error::EvalError::type_error(
-                    "string",
-                    args[1].value_type(),
-                ));
-            };
-            inspect_source(engine.source_map(), name, source)
-                .map(|nodes| {
-                    Value::Vector(Arc::new(nodes.iter().map(SyntaxNode::to_value).collect()))
-                })
-                .map_err(|e| e.into_eval(name))
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("read-syntax", |args, engine| {
+                if args.len() != 2 {
+                    return Err(crate::error::EvalError::wrong_arg_count(2, args.len()));
+                }
+                let Value::String(source) = &args[0] else {
+                    return Err(crate::error::EvalError::type_error(
+                        "string",
+                        args[0].value_type(),
+                    ));
+                };
+                let Value::String(name) = &args[1] else {
+                    return Err(crate::error::EvalError::type_error(
+                        "string",
+                        args[1].value_type(),
+                    ));
+                };
+                inspect_source(engine.source_map(), name, source)
+                    .map(|nodes| {
+                        Value::Vector(Arc::new(nodes.iter().map(SyntaxNode::to_value).collect()))
+                    })
+                    .map_err(|e| e.into_eval(name))
+            })
+            .with_metadata(&READ_SYNTAX_META),
+        )),
     );
     env.set(
         "syntax->data".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("syntax->data", |args, _| {
-            if args.len() != 1 {
-                return Err(crate::error::EvalError::wrong_arg_count(1, args.len()));
-            }
-            let node = SyntaxNode::from_value(&args[0]).ok_or_else(|| {
-                crate::error::EvalError::invalid_form("expected valid syntax node")
-            })?;
-            Ok(Value::from(node.to_sexp()?))
-        }))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("syntax->data", |args, _| {
+                if args.len() != 1 {
+                    return Err(crate::error::EvalError::wrong_arg_count(1, args.len()));
+                }
+                let node = SyntaxNode::from_value(&args[0]).ok_or_else(|| {
+                    crate::error::EvalError::invalid_form("expected valid syntax node")
+                })?;
+                Ok(Value::from(node.to_sexp()?))
+            })
+            .with_metadata(&SYNTAX_DATA_META),
+        )),
     );
 }

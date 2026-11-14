@@ -3,7 +3,39 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::{NativeFn, Value};
+use crate::value::{NativeFn, NativeMetadata, Value};
+
+// ── Registration metadata (L7 第二批) ───────────────────────────────
+// doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
+// 约定见 docs/libdoc-convention.md。转换严格且确定：对象键只接受
+// 字符串与 keyword，数值按 i64/浮点互换轮廓（WP-01，ADR-028 细则）。
+
+static JSON_STRINGIFY_META: NativeMetadata = NativeMetadata {
+    params: &["v"],
+    rest: None,
+    doc: "(json-stringify v) — 把值 v 编码为 JSON 字符串并返回。
+对象键只接受字符串与 keyword（keyword 在数组位置按其名字编码）；
+keyword/符号在对象值位置编码为 {\"$keyword\":...}/{\"$symbol\":...} 标签形式，
+映射键按名排序，键冲突与 $ 前缀键被拒绝；超出 i64 的 bigint、
+非有限数与不支持的类型报错。
+
+  (json-stringify {:a 1})
+  ;; => \"{\\\"a\\\":1}\"",
+    category: "json",
+};
+
+static JSON_PARSE_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    doc: "(json-parse s) — 把 JSON 字符串 s 解码为语言值。
+数组得到向量；带单个 $ 前缀键的对象还原为 keyword/符号；
+能放进 i64 的整数精确解码，2^63..2^64 的整数被拒绝，其余数字按浮点。
+非字符串参数按类型拒绝，解析失败带错误位置信息。
+
+  (json-parse \"{\\\"a\\\":1}\")
+  ;; => {\"a\" 1}",
+    category: "json",
+};
 use std::sync::Arc;
 
 pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
@@ -172,10 +204,14 @@ pub fn json_parse_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
 pub fn register(env: &Gc<Env>) {
     env.set(
         "json-stringify".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("json-stringify", json_stringify_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("json-stringify", json_stringify_fn).with_metadata(&JSON_STRINGIFY_META),
+        )),
     );
     env.set(
         "json-parse".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("json-parse", json_parse_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("json-parse", json_parse_fn).with_metadata(&JSON_PARSE_META),
+        )),
     );
 }

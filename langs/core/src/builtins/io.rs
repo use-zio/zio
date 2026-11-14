@@ -5,7 +5,7 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::{NativeFn, Value};
+use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
 
 /// How `print` and `println` render one argument.
@@ -20,6 +20,125 @@ fn print_arg(value: &Value) -> String {
         other => format!("{other}"),
     }
 }
+
+// ── Registration metadata (L7 第二批) ───────────────────────────────
+// doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
+// 约定见 docs/libdoc-convention.md。
+
+static PRINT_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("x ..."),
+    doc: "(print x ...) — 把各参数写到标准输出，不换行，返回 nil。
+参数以单个空格连接；字符串按原样输出（不带引号），其他值用可读形式。
+输出经由宿主 IoHost（ADR-011）。
+
+  (print \"a\" 1)
+  ;; 输出 a 1，无换行",
+    category: "io",
+};
+
+static PRINTLN_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("x ..."),
+    doc: "(println x ...) — 把各参数写到标准输出并换行，返回 nil。
+参数以单个空格连接；字符串按原样输出（不带引号），其他值用可读形式。
+
+  (println \"a\" 1)
+  ;; 输出 a 1 后换行",
+    category: "io",
+};
+
+static PRN_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("x ..."),
+    doc: "(prn x ...) — 把各参数的可读形式写到标准输出并换行，返回 nil。
+与 println 的区别：字符串带引号输出（可重新读回），集合保持可检视形式。
+
+  (prn \"a\")
+  ;; 输出 \"a\" 后换行",
+    category: "io",
+};
+
+static READ_LINE_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: None,
+    doc: "(read-line) — 从标准输入读一行，返回去掉行尾换行的字符串。
+输入结束或读取失败时返回 nil（不报错）。经由宿主 IoHost 读取。
+
+  (read-line)
+  ;; 输入 hello => \"hello\"",
+    category: "io",
+};
+
+static PPRINT_META: NativeMetadata = NativeMetadata {
+    params: &["value"],
+    rest: None,
+    doc: "(pprint value) — 以缩进的美化形式打印 value 并换行，返回 nil。
+恰好一个参数；格式化失败按错误拒绝。
+
+  (pprint {:a 1})
+  ;; 输出美化后的映射",
+    category: "io",
+};
+
+static FILE_EXISTS_META: NativeMetadata = NativeMetadata {
+    params: &["path"],
+    rest: None,
+    doc: "(file-exists? path) — 返回路径 path 是否存在。
+path 必须是字符串；存在性判断经由宿主 IoHost。
+
+  (file-exists? \"./README.md\")
+  ;; => true 或 false",
+    category: "io",
+};
+
+static READ_STRING_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    doc: "(read-string s) — 把字符串 s 读成一个形式（代码数据），返回其值。
+只读第一个形式，不求值；解析失败按错误拒绝。求值请用 eval。
+
+  (read-string \"(+ 1 2)\")
+  ;; => (+ 1 2)",
+    category: "io",
+};
+
+static LOAD_META: NativeMetadata = NativeMetadata {
+    params: &["path"],
+    rest: None,
+    doc: "(load path) — 读取并求值文件 path 中的每个顶层形式，返回最后一个形式的值。
+相对路径先相对当前来源文件所在目录解析，找不到再退回工作目录；
+路径解析与文件访问经由宿主 IoHost（ADR-011），来源登记进 SourceMap
+以携带行列信息。
+
+  (load \"contracts.zio\")
+  ;; => 文件最后一个顶层形式的值",
+    category: "io",
+};
+
+static SLURP_META: NativeMetadata = NativeMetadata {
+    params: &["path"],
+    rest: None,
+    doc: "(slurp path) — 把整个文件 path 读成一个字符串并返回。
+恰好一个字符串参数；能力拒绝（CapabilityDenied）按类型化合同信号透传，
+其他 I/O 错误带 slurp 前缀。
+
+  (slurp \"notes.txt\")
+  ;; => \"...文件内容...\"",
+    category: "io",
+};
+
+static SPIT_META: NativeMetadata = NativeMetadata {
+    params: &["path", "content"],
+    rest: None,
+    doc: "(spit path content) — 把字符串 content 写入文件 path，返回 nil。
+两个参数都必须是字符串；能力拒绝按类型化合同信号透传，其他 I/O 错误
+带 spit 前缀。
+
+  (spit \"out.txt\" \"hi\")
+  ;; => nil",
+    category: "io",
+};
 
 pub fn print_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let s: String = args.iter().map(print_arg).collect::<Vec<_>>().join(" ");
@@ -201,42 +320,60 @@ pub fn spit(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError>
 pub fn register(env: &Gc<Env>) {
     env.set(
         "print".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("print", print_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("print", print_fn).with_metadata(&PRINT_META),
+        )),
     );
     env.set(
         "println".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("println", println))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("println", println).with_metadata(&PRINTLN_META),
+        )),
     );
     env.set(
         "prn".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("prn", prn))),
+        Value::NativeFunction(Arc::new(NativeFn::new("prn", prn).with_metadata(&PRN_META))),
     );
     env.set(
         "read-line".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("read-line", read_line))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("read-line", read_line).with_metadata(&READ_LINE_META),
+        )),
     );
     env.set(
         "pprint".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("pprint", pprint_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("pprint", pprint_fn).with_metadata(&PPRINT_META),
+        )),
     );
     env.set(
         "file-exists?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("file-exists?", file_exists_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("file-exists?", file_exists_fn).with_metadata(&FILE_EXISTS_META),
+        )),
     );
     env.set(
         "read-string".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("read-string", read_string_fn))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("read-string", read_string_fn).with_metadata(&READ_STRING_META),
+        )),
     );
     env.set(
         "load".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("load", do_load))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("load", do_load).with_metadata(&LOAD_META),
+        )),
     );
     env.set(
         "slurp".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("slurp", slurp))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("slurp", slurp).with_metadata(&SLURP_META),
+        )),
     );
     env.set(
         "spit".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("spit", spit))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("spit", spit).with_metadata(&SPIT_META),
+        )),
     );
 }
