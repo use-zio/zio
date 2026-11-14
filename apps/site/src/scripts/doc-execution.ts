@@ -1,14 +1,28 @@
+import { createZioEditor, type ZioEditorHandle } from './zio-editor';
+
+const INITIAL_SOURCE = '(defn square [x] (* x x))\n(square 7)';
+
 function initDocExecution() {
   const panel = document.querySelector<HTMLElement>('#doc-execution');
   const form = document.querySelector<HTMLFormElement>('#doc-execution-form');
-  const source = document.querySelector<HTMLTextAreaElement>('#doc-execution-source');
+  const sourceHost = document.querySelector<HTMLElement>('#doc-execution-source');
   const output = document.querySelector<HTMLElement>('#doc-execution-output');
   const status = document.querySelector<HTMLElement>('#doc-execution-status');
   const run = document.querySelector<HTMLButtonElement>('#doc-execution-run');
   const stop = document.querySelector<HTMLButtonElement>('#doc-execution-stop');
   const reset = document.querySelector<HTMLButtonElement>('#doc-execution-reset');
   const timeout = document.querySelector<HTMLSelectElement>('#doc-execution-timeout');
-  if (!panel || !form || !source || !output || !status || !run || !stop || !reset || !timeout) return;
+  if (!panel || !form || !sourceHost || !output || !status || !run || !stop || !reset || !timeout) return;
+
+  // 编辑面:CodeMirror(zio-editor)。Enter / Ctrl+⌘+Enter 执行,Shift+Enter 换行。
+  const source: ZioEditorHandle = createZioEditor(sourceHost, {
+    value: INITIAL_SOURCE,
+    lineWrapping: true,
+    minRows: 8,
+    maxRows: 20,
+    ariaLabel: 'Zio 源码（Enter 执行，Shift+Enter 换行）',
+    onEnter: () => requestRun(),
+  });
 
   let worker: Worker | null = null;
   let ready = false;
@@ -51,7 +65,7 @@ function initDocExecution() {
 
   function requestRun() {
     if (busy) return;
-    const program = source!.value.trim();
+    const program = source.getValue().trim();
     if (!program) { show('请先输入 Zio 程序。', true); return; }
     if (new TextEncoder().encode(program).length > 65_536) {
       show('源码超过 64 KiB；请缩小示例。', true);
@@ -103,12 +117,6 @@ function initDocExecution() {
   }
 
   form.addEventListener('submit', (event) => { event.preventDefault(); requestRun(); });
-  source.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      requestRun();
-    }
-  });
   stop.addEventListener('click', () => {
     discard('已停止；Worker 和会话定义已丢弃。');
     show('Cancelled：已终止执行。', true);
@@ -138,10 +146,10 @@ function initDocExecution() {
         panel.scrollIntoView({ block: 'start' });
         return;
       }
-      source.value = code.textContent ?? '';
+      source.setValue(code.textContent ?? '');
       status.textContent = '示例已载入，尚未执行。可编辑后点击运行；请先核对宿主要求。';
       panel.scrollIntoView({ block: 'start' });
-      source.focus({ preventScroll: true });
+      source.focus();
     });
     pre.after(button);
   });

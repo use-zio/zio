@@ -3,6 +3,7 @@
 // interactive doc blocks (zio-session.ts) — definitions flow both ways.
 
 import { run } from './zio-session';
+import { createZioEditor } from './zio-editor';
 
 const HISTORY_KEY = 'zt-repl-history';
 const MAX_LOG_ENTRIES = 300;
@@ -11,7 +12,7 @@ let history: string[] = [];
 try {
   history = JSON.parse(sessionStorage.getItem(HISTORY_KEY) ?? '') ?? [];
 } catch { history = []; }
-let historyIndex = history.length;
+if (!Array.isArray(history)) history = [];
 
 function appendLog(log: HTMLElement, text: string, kind: 'input' | 'output' | 'error') {
   const line = document.createElement('div');
@@ -39,8 +40,7 @@ function boot() {
       </header>
       <div class="zio-repl-log" id="zio-repl-log" role="log" aria-live="polite"></div>
       <form class="zio-repl-entry" id="zio-repl-form">
-        <textarea id="zio-repl-input" rows="1" spellcheck="false"
-          placeholder="zio> 输入表达式，Enter 执行（Shift+Enter 换行）"></textarea>
+        <div id="zio-repl-input" aria-label="Zio 常驻 REPL 输入"></div>
         <button type="submit" class="zio-block-btn zio-block-run" id="zio-repl-run">执行</button>
       </form>
     </section>`;
@@ -48,14 +48,14 @@ function boot() {
 
   const panel = dock.querySelector<HTMLElement>('#zio-repl-panel')!;
   const log = dock.querySelector<HTMLElement>('#zio-repl-log')!;
-  const input = dock.querySelector<HTMLTextAreaElement>('#zio-repl-input')!;
+  const inputHost = dock.querySelector<HTMLElement>('#zio-repl-input')!;
   const statusEl = dock.querySelector<HTMLElement>('#zio-repl-status')!;
   const toggle = dock.querySelector<HTMLButtonElement>('#zio-repl-toggle')!;
 
   const open = () => {
     panel.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
-    input.focus();
+    editor.focus();
   };
   const close = () => {
     panel.hidden = true;
@@ -66,14 +66,22 @@ function boot() {
   dock.querySelector('#zio-repl-clear')!.addEventListener('click', () => (log.textContent = ''));
 
   let executing = false;
+  // 历史仍由本模块持有(sessionStorage)。入栈统一走 pushHistory(裁剪 +
+  // 连续重复去重):编辑器 Enter 提交前自动调用;「执行」按钮路径由 form
+  // submit 监听器调用,两条路径都恰好入栈一次,submit 本身不再入栈。
+  function pushHistory(entry: string) {
+    const text = entry.trim();
+    if (!text || history[history.length - 1] === text) return;
+    history.push(text);
+    if (history.length > 100) history = history.slice(-100);
+    try { sessionStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* 忽略 */ }
+  }
+
   async function submit() {
-    const source = input.value.trim();
+    const source = editor.getValue().trim();
     if (!source || executing) return;
     executing = true;
-    input.value = '';
-    history.push(source);
-    historyIndex = history.length;
-    try { sessionStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-100))); } catch { /* 忽略 */ }
+    editor.setValue('');
     appendLog(log, `zio> ${source}`, 'input');
     statusEl.textContent = '执行中…';
     const result = await run(source, 30_000);
@@ -86,27 +94,22 @@ function boot() {
     if (result.reset) appendLog(log, '[共享会话已重置]', 'error');
   }
 
+  const editor = createZioEditor(inputHost, {
+    compact: true,
+    lineWrapping: true,
+    placeholder: 'zio> 输入表达式，Enter 执行（Shift+Enter 换行）',
+    ariaLabel: 'Zio 常驻 REPL 输入（Enter 执行，Shift+Enter 换行，上下键翻历史）',
+    onEnter: () => { void submit(); },
+    history: {
+      getHistory: () => history,
+      pushHistory,
+    },
+  });
+
   dock.querySelector('#zio-repl-form')!.addEventListener('submit', (event) => {
     event.preventDefault();
-    submit();
-  });
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      submit();
-      return;
-    }
-    if (event.key === 'ArrowUp' && !input.value.includes('\n') && history.length > 0) {
-      event.preventDefault();
-      historyIndex = Math.max(0, historyIndex - 1);
-      input.value = history[historyIndex] ?? '';
-      return;
-    }
-    if (event.key === 'ArrowDown' && !input.value.includes('\n') && history.length > 0) {
-      event.preventDefault();
-      historyIndex = Math.min(history.length, historyIndex + 1);
-      input.value = history[historyIndex] ?? '';
-    }
+    pushHistory(editor.getValue());
+    void submit();
   });
 }
 

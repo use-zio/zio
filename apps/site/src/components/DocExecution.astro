@@ -13,9 +13,8 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
     <a href={`${base}/playground/`}>需要 DOM 互操作？进入独立在线运行环境（仅可信代码） →</a>
   </details>
   <form id="doc-execution-form">
-    <label for="doc-execution-source">Zio 源码 <span>Ctrl / ⌘ + Enter 执行 · 最多 64 KiB</span></label>
-    <textarea id="doc-execution-source" rows="8" spellcheck="false">(defn square [x] (* x x))
-(square 7)</textarea>
+    <label>Zio 源码 <span>Enter 执行 · Shift+Enter 换行 · 最多 64 KiB</span></label>
+    <div id="doc-execution-source" aria-label="Zio 源码编辑器"></div>
     <div class="execution-controls">
       <button type="submit" class="btn btn-primary" id="doc-execution-run">运行示例</button>
       <button type="button" class="btn btn-secondary" id="doc-execution-stop" disabled>停止执行</button>
@@ -40,12 +39,13 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   a { color: var(--accent-cyan); }
   form > label { display: block; margin-bottom: 8px; font-weight: 600; }
   label span { color: var(--text-muted); font-size: .8rem; font-weight: 400; }
-  textarea { display: block; width: 100%; min-height: 160px; padding: 16px; resize: vertical; border: 1px solid var(--border-highlight); border-radius: 10px; background: var(--bg-terminal); color: var(--text-main); font: .92rem/1.7 var(--font-mono); tab-size: 2; }
+  /* 编辑面是 zio-editor(CodeMirror):表面样式在 styles/editor.css,这里只管占位宽度 */
+  #doc-execution-source { display: block; width: 100%; }
   .execution-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
   .execution-controls label { font-size: .85rem; color: var(--text-muted); }
   select { padding: 8px; color: var(--text-main); background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; }
   button:disabled { cursor: not-allowed; opacity: .45; }
-  :is(textarea, select, button, summary, a):focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 3px; }
+  :is(select, button, summary, a):focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 3px; }
   #doc-execution-status { font-size: .88rem; }
   #doc-execution-output { max-height: 340px; overflow: auto; padding: 18px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-terminal); color: var(--accent-green); white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.7 var(--font-mono); }
   #doc-execution-output[data-error] { color: var(--accent-amber); }
