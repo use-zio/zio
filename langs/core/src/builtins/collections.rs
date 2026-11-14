@@ -20,7 +20,7 @@ use std::sync::Arc;
 static MAP_META: NativeMetadata = NativeMetadata {
     params: &["f", "coll"],
     rest: Some("coll ..."),
-    doc: "(map f coll coll ...) — apply f to the elements of one or more collections, position by position, and return a list holding the results, in order. Two or more collections walk together and stop at the shortest one (Clojure truncation). Example: (map inc [1 2 3]) => (2 3 4); (map + [1 2] [3 4]) => (4 6).",
+    doc: "(map f coll coll ...) — apply f to the elements of one or more collections, position by position, and return a list holding the results, in order. Two or more collections walk together and stop at the shortest one (Clojure truncation). f is a function value: pass #'name or a fn. Example: (map #'inc [1 2 3]) => (2 3 4); (map #'+ [1 2] [3 4]) => (4 6).",
     category: "collections",
 };
 

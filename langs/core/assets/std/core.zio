@@ -500,8 +500,8 @@
         (cons '-> (cons stepped more))))))
 
 ;; doc: (->> x & forms) — thread x as the LAST argument of each form.
-;; doc: (->> [1 2 3] (map inc) (reduce + 0)); bare forms append x as the
-;; doc: sole argument. No forms → x.
+;; doc: (->> [1 2 3] (map #'inc) (reduce #'+ 0)); bare forms append x as the
+;; doc: sole argument (function values pass as #'name, ADR-044). No forms → x.
 (defmacro ->> [x & forms]
   (if (or (nil? forms) (= (count forms) 0))
     x
