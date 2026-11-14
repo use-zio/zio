@@ -4,7 +4,13 @@
 // metadata, standard headings/lists/tables, and `#+BEGIN_SRC zio` blocks that
 // render as <pre data-zio-block> — the interactive editor/runner attaches to
 // that marker client-side (scripts/zio-blocks.ts).
+//
+// Relative links inside org files are repository links: corpus documents and
+// plan markdown become site routes, everything else points at the repository
+// on GitHub (same contract as the md pipeline's repository-links.mjs, applied
+// here because the org pipeline never had it).
 
+import { fileURLToPath } from 'node:url';
 import { unified } from 'unified';
 import uniorgParse from 'uniorg-parse';
 import uniorg2hast from 'uniorg-rehype';
@@ -12,19 +18,100 @@ import rehypeStringify from 'rehype-stringify';
 import { visit } from 'unist-util-visit';
 
 // github-style slugs must keep CJK; drop punctuation, join with '-', dedupe
-// across the page via a shared seen-set.
+// across the page via a shared seen-set. slugOf is the pure per-heading part;
+// the md→org converter reuses it so cross-file anchors land on the ids that
+// rehypeZioDoc actually emits.
+export function slugOf(text) {
+  let slug = text
+    .trim()
+    .toLowerCase()
+    .replace(/[~`!@#$%^&*()+=[\]{}|\\:;"'<>,.?/]/g, '')
+    .replace(/\s+/g, '-');
+  return slug === '' ? 'section' : slug;
+}
+
 function makeSlugger() {
   const seen = new Map();
   return (text) => {
-    let slug = text
-      .trim()
-      .toLowerCase()
-      .replace(/[~`!@#$%^&*()+=[\]{}|\\:;"'<>,.?/]/g, '')
-      .replace(/\s+/g, '-');
-    if (slug === '') slug = 'section';
+    const slug = slugOf(text);
     const n = seen.get(slug) ?? 0;
     seen.set(slug, n + 1);
     return n === 0 ? slug : `${slug}-${n}`;
+  };
+}
+
+// Repository root: apps/site/src/lib → four levels up. Kept in sync with
+// repository-links.mjs, which resolves md links the same way.
+const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+
+// Section map of the org corpus under docs/: directory → URL section.
+const corpusDirs = { design: 'docs', manual: 'book', blog: 'blog' };
+
+function toPosix(p) {
+  return p.split('\\').join('/');
+}
+
+// Resolve a relative href against the org file's repo-relative directory and
+// map it to a site route or a GitHub source URL. Returns null for URLs the
+// caller must leave untouched (absolute, scheme, fragment-only).
+function repositoryLink(href, fileDir) {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(href)) return null;
+  const [, target, suffix = ''] = href.match(/^([^?#]*)([\?#].*)?$/) ?? [];
+  if (!target) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(target);
+  } catch {
+    decoded = target;
+  }
+  const baseParts = fileDir ? fileDir.split('/').filter(Boolean) : [];
+  const parts = [...baseParts];
+  for (const seg of decoded.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') parts.pop();
+    else parts.push(seg);
+  }
+  if (parts.length === 0) return null;
+  const path = parts.join('/');
+  const m = path.match(/^docs\/(design|manual|blog)\/(.+)\.org$/);
+  if (m) {
+    const section = corpusDirs[m[1]];
+    return m[2] === 'index' ? `/${section}/${suffix}` : `/${section}/${m[2]}/${suffix}`;
+  }
+  const plan = path.match(/^plan\/(.+)\.md$/);
+  if (plan) return `/plan/${plan[1]}/${suffix}`;
+  const githubPath = encodeURI(path);
+  return `https://github.com/use-zio/zio/blob/main/${githubPath}${suffix}`;
+}
+
+// rehype transform: rewrite relative <a href>s, then everything else happens
+// in rehypeZioDoc (heading ids, zio blocks, table wrapper).
+function rehypeRepositoryLinks({ fileDir }) {
+  return (tree) => {
+    if (!fileDir) return;
+    visit(tree, 'element', (node) => {
+      if (node.tagName !== 'a' || typeof node.properties?.href !== 'string') return;
+      const mapped = repositoryLink(node.properties.href, fileDir);
+      if (mapped) node.properties.href = mapped;
+    });
+  };
+}
+
+// Wrap tables in .table-wrap so wide tables scroll instead of overflowing
+// their column — done here at build time, not client-side.
+function rehypeWrapTables() {
+  return (tree) => {
+    const walk = (node) => {
+      if (!node || !Array.isArray(node.children)) return;
+      node.children = node.children.flatMap((child) => {
+        if (child?.type === 'element' && child.tagName === 'table') {
+          return [{ type: 'element', tagName: 'div', properties: { className: ['table-wrap'] }, children: [child] }];
+        }
+        walk(child);
+        return [child];
+      });
+    };
+    walk(tree);
   };
 }
 
@@ -71,20 +158,31 @@ function textOf(node) {
   return out;
 }
 
-export function renderOrg(source) {
-  // Metadata keywords arrive as orgast 'keyword' nodes; pull them out before
-  // conversion so they never leak into the page body.
+// Metadata keywords arrive as orgast 'keyword' nodes; these three are pulled
+// out before conversion so they never leak into the page body. Everything
+// else (notably #+HTML:, used for literal anchors in adrs) stays for uniorg.
+const metaKeys = new Set(['TITLE', 'DESCRIPTION', 'ORDER']);
+
+export function renderOrg(source, { filePath } = {}) {
   const meta = {};
-  const body = source.replace(/^#\+([A-Z-]+):\s*(.*)$/gm, (_, key, value) => {
+  const body = source.replace(/^#\+([A-Z-]+):\s*(.*)$/gm, (line, key, value) => {
+    if (!metaKeys.has(key.toUpperCase())) return line;
     meta[key.toUpperCase()] = value.trim();
     return '';
   });
+
+  const fileDir = filePath
+    ? toPosix(filePath.startsWith(repositoryRoot) ? filePath.slice(repositoryRoot.length) : filePath)
+        .replace(/[^/]+$/, '')
+    : '';
 
   const headings = [];
   const file = unified()
     .use(uniorgParse)
     .use(uniorg2hast)
+    .use(rehypeRepositoryLinks, { fileDir })
     .use(rehypeZioDoc, { headings })
+    .use(rehypeWrapTables)
     .use(rehypeStringify);
 
   const html = String(file.processSync(body));

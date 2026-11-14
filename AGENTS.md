@@ -2,24 +2,26 @@
 
 ## 先读什么
 
-1. `docs/README.md`、`docs/language-map.md`：语言定义与设计边界。
-2. `docs/adrs.md`：已采纳、提议及被替代的决定；决策状态不是实现状态。
+1. `docs/design/index.org`、`docs/design/language-map.org`：语言定义与设计边界。
+2. `docs/design/adrs.org`：已采纳、提议及被替代的决定；决策状态不是实现状态。
 3. `plan/README.md`、`plan/implementation-baseline.md`、`plan/work-packages.md`：实现基线、前置、下一步与验收。
-4. 修改语法时同时读 `book/syntax-reference.md` 与 `book/language-reference.md`。
+4. 修改语法时同时读 `docs/manual/syntax-reference.org` 与 `docs/manual/language-reference.org`。
 
 ## 文档职责（必须遵守）
 
+文档语料已统一为 org，全部位于 `docs/` 下，按栏目分子目录；站点按 `/docs/`（design）、`/book/`（manual）、`/blog/`（blog）路由发布。各文件以 `#+TITLE`／`#+DESCRIPTION`／`#+ORDER` 头部声明元数据，栏目入口固定为 `index.org`。
+
 | 目录 | 内容 | 不放什么 |
 | --- | --- | --- |
-| `docs/` | 语言设计、架构、协议、术语与 ADR | 完成率、已实现/未实施清单、测试数量、发布与实跑记录、实施计划 |
-| `blog/` | 关键设计阐述、动机、取舍与有日期的历史叙事 | 第二份规范、实时进度台账 |
-| `book/` | 语法详解、用法、学习路径与示例 | Rust 实现教程、内部项目进度与历史验收日志 |
+| `docs/design/` | 语言设计、架构、协议、术语与 ADR | 完成率、已实现/未实施清单、测试数量、发布与实跑记录、实施计划 |
+| `docs/blog/` | 关键设计阐述、动机、取舍与有日期的历史叙事 | 第二份规范、实时进度台账 |
+| `docs/manual/` | 语法详解、用法、学习路径与示例 | Rust 实现教程、内部项目进度与历史验收日志 |
 | `plan/` | 实现基线、路线图、工作包、benchmark、发布、部署与验收 | 未采纳却假称生效的语言语义 |
 | `plan/history/` | 原文保留的旧规格、旧计划与历史记录 | 当前工作或规范的默认入口 |
 
 - 语言先定义应当是什么，不按实现缺口删目标；完备、高性能、可扩展并重。不要求 GC 活动堆热切换。
 - 不凭文档改写宣称实现完成，不以源码存在或旧测试记录冒充本轮验证。
-- 正式决定集中到 `docs/adrs.md`；新决定注明提议/已采纳/被替代与理由，不保留竞争的决策台账。
+- 正式决定集中到 `docs/design/adrs.org`；新决定注明提议/已采纳/被替代与理由，不保留竞争的决策台账。
 - 实现证据只在 `plan/` 更新，区分源码存在、合同、当轮实跑与发行验证。机器统计由 `tools/project-status.sh` 生成至 `plan/status.md`，不能当完成指标。
 - 移动文档要迁移全部相对链接、锚点、站点路由、生成与发行工具；不保留兼容页、别名或 symlink。历史正文不抹掉，链接可随布局迁移。
 - 新计划放 `plan/`，不要重新创建 `docs/superpowers/plans/` 或在 `docs/` 写进度。

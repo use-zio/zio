@@ -8,22 +8,39 @@ export async function getStaticPaths() {
 
 const section = Astro.params.section as 'docs' | 'book' | 'blog' | 'plan';
 const sections = {
-  docs: { title: 'Zio 语言设计', description: '定义语言是什么：语言地图、架构、语义合同与架构决策。', entry: 'README' },
-  book: { title: 'Zio 语法手册', description: '学习怎样写程序：语法速查、详细语义与独立示例。', entry: 'README' },
-  blog: { title: 'Zio 设计阐述', description: '解释关键设计为什么这样选择，以及其中的取舍。文章不是语言规范或实施台账。', entry: 'INDEX' },
+  docs: { title: 'Zio 语言设计', description: '定义语言是什么：语言地图、架构、语义合同与架构决策。' },
+  book: { title: 'Zio 语法手册', description: '学习怎样写程序：语法速查、详细语义与独立示例。' },
+  blog: { title: 'Zio 设计阐述', description: '解释关键设计为什么这样选择，以及其中的取舍。文章不是语言规范或实施台账。' },
   plan: { title: 'Zio 实施计划', description: '记录实现基线、工作包、依赖、性能指标与验收证据。设计目标不等于已实现。', entry: 'README' },
 };
-const current = sections[section];
-const entries = (await getCollection(section)).filter((entry) => !entry.id.startsWith('history/')).sort((a, b) => a.id.localeCompare(b.id));
+const ORG_SECTIONS = ['docs', 'book', 'blog'] as const;
+const isOrg = (ORG_SECTIONS as readonly string[]).includes(section);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+// Org sections carry their hub lead in index.org (title + first paragraph,
+// written to #+TITLE/#+DESCRIPTION by the conversion); plan keeps README.
+const entries = (await getCollection(section))
+  .filter((entry) => !entry.id.startsWith('history/'))
+  .sort((a, b) => (isOrg
+    ? (a.data.order - b.data.order) || a.id.localeCompare(b.id)
+    : a.id.localeCompare(b.id)));
+const indexEntry = isOrg ? entries.find((entry) => entry.id === 'index') : null;
+const contentEntries = entries.filter((entry) => !(isOrg && entry.id === 'index'));
+const titleOf = (entry: { id: string; data?: { title?: string }; body?: string }) =>
+  entry.data?.title ?? entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id;
+const heroTitle = indexEntry?.data.title ?? sections[section].title;
+const heroDescription = indexEntry?.data.description ?? sections[section].description;
+const startHref = isOrg
+  ? `${base}/${section}/${contentEntries[0]?.id ?? ''}/`
+  : `${base}/${section}/${sections[section].entry}/`;
 ---
-<Base title={`${current.title} — Zio`} description={current.description}>
+<Base title={`${heroTitle} — Zio`} description={heroDescription}>
   <section class="hero hero-page-head">
     <div class="container">
-      <h1>{current.title}</h1>
-      <p>{current.description}</p>
+      <h1>{heroTitle}</h1>
+      <p>{heroDescription}</p>
       <div class="hero-cta">
-        <a href={`${base}/${section}/${current.entry}/`} class="btn btn-primary">阅读本栏目导引</a>
+        <a href={startHref} class="btn btn-primary">开始阅读</a>
         <a href={`${base}/docs/language-map/`} class="btn btn-secondary">语言地图</a>
         <a href={`${base}/book/syntax-reference/`} class="btn btn-secondary">语法速查</a>
         <a href={`${base}/plan/roadmap/`} class="btn btn-secondary">实施路线</a>
@@ -35,7 +52,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
     <h2>文档职责</h2>
     <ul>{Object.entries(sections).map(([key, value]) => <li><a href={`${base}/${key}/`}>{value.title}</a>：{value.description}</li>)}</ul>
     <h2>本栏目内容</h2>
-    <ul>{entries.map((entry) => <li><a href={`${base}/${section}/${entry.id}/`}>{entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id}</a></li>)}</ul>
+    <ul>{contentEntries.map((entry) => <li><a href={`${base}/${section}/${entry.id}/`}>{titleOf(entry)}</a></li>)}</ul>
   </article>
   <script is:inline>
     (function () {

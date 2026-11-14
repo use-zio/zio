@@ -7,9 +7,9 @@ WORKDIR /build/apps/site
 COPY apps/site/package.json apps/site/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/site ./
+# The whole docs/ tree is the site corpus: docs/design, docs/manual and
+# docs/blog are loaded as the /docs, /book and /blog collections.
 COPY docs /build/docs
-COPY book /build/book
-COPY blog /build/blog
 COPY plan /build/plan
 # The /reference/ pages are extracted from libs/**.zio `;; doc:` comments at
 # build time (apps/site/src/lib/zio-lib-docs.mjs), so the sources must exist.
@@ -35,8 +35,7 @@ RUN bun run build
 FROM nginx:alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=site-build /build/apps/site/dist /usr/share/nginx/html
+# Raw corpus sources: docs/ recursively (design/, manual/, blog/) and plan/.
 COPY docs /usr/share/nginx/html/docs
 COPY examples /usr/share/nginx/html/examples
-COPY book /usr/share/nginx/html/book
-COPY blog /usr/share/nginx/html/blog
 COPY plan /usr/share/nginx/html/plan

@@ -6,29 +6,43 @@ import { buildDocTree, locate } from '../../lib/doc-tree.mjs';
 import DocExecution from '../../components/DocExecution.astro';
 const buildInfo = import.meta.env.ZIO_BUILD_INFO;
 
+// docs/book/blog come from the org corpus (pre-rendered HTML in entry data,
+// ordered by #+ORDER); plan/ remains Markdown and renders through the md
+// pipeline. index.org is the hub lead, not a page of its own.
+const ORG_SECTIONS = ['docs', 'book', 'blog'] as const;
+const orgSectionDir = { docs: 'docs/design', book: 'docs/manual', blog: 'docs/blog' } as const;
+
 export async function getStaticPaths() {
   const sections = ['docs', 'book', 'blog', 'plan'] as const;
   const groups = await Promise.all(sections.map(async (section) => {
     const entries = await getCollection(section);
-    return entries.map((entry) => ({
-      params: { section, slug: entry.id },
-      props: { entry, section },
-    }));
+    return entries
+      .filter((entry) => (section === 'plan' ? true : entry.id !== 'index'))
+      .map((entry) => ({
+        params: { section, slug: entry.id },
+        props: { entry, section },
+      }));
   }));
   return groups.flat();
 }
 
 const { entry, section } = Astro.props;
-const { Content, headings } = await render(entry);
-const title = entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id;
+const isOrg = section !== 'plan';
+const md = isOrg ? null : await render(entry);
+const MdContent = md?.Content;
+const title = isOrg ? entry.data.title : entry.body?.match(/^#\s+(.+)$/m)?.[1] ?? entry.id;
+const description = isOrg ? entry.data.description : `Zio ${section} · ${title}`;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const { groups, flat } = await buildDocTree(base);
 const { prev, next } = locate(flat, Astro.url.pathname);
-const anchors = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const anchors = isOrg
+  ? entry.data.headings.filter((h) => h.depth === 2 || h.depth === 3)
+  : (md?.headings ?? []).filter((h) => h.depth === 2 || h.depth === 3);
 const sectionLabel = { docs: '语言设计', book: '语法手册', blog: '设计阐述', plan: '实施计划' }[section];
 const sectionHref = `${base}/${section}/`;
+const sourceHref = `https://github.com/use-zio/zio/blob/${buildInfo.commit ?? 'main'}/${isOrg ? orgSectionDir[section as keyof typeof orgSectionDir] : section}/${entry.id}.${isOrg ? 'org' : 'md'}`;
 ---
-<Base title={`${title} — Zio`} description={`Zio ${section} · ${title}`}>
+<Base title={`${title} — Zio`} description={description}>
   <nav class="doc-crumbs" aria-label="面包屑">
     <a href={sectionHref}>{sectionLabel}</a> › <b>{title}</b>
   </nav>
@@ -40,11 +54,13 @@ const sectionHref = `${base}/${section}/`;
       <h1>{title}</h1>
       <div class="doc-actions">
         <a href={`${base}/playground/`} class="btn btn-primary">在线运行本页代码</a>
-        <a href={`https://github.com/use-zio/zio/blob/${buildInfo.commit ?? 'main'}/${section}/${entry.id}.md`} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
+        <a href={sourceHref} class="btn btn-secondary">源文档{buildInfo.commit ? '（对应提交）' : ''}</a>
         {sectionHref && <a href={sectionHref} class="btn btn-secondary">← 返回目录</a>}
       </div>
       <div class="prose" data-zio-examples={section === 'book' && ['language-reference', 'syntax-reference'].includes(entry.id) ? '' : undefined}>
-        <Content />
+        {isOrg
+          ? <Fragment set:html={entry.data.html} />
+          : (MdContent && <MdContent />)}
       </div>
       {(prev || next) && (
         <nav class="doc-pager" aria-label="上一篇下一篇">
@@ -57,7 +73,7 @@ const sectionHref = `${base}/${section}/`;
     {anchors.length >= 3 && (
       <aside class="doc-anchors" aria-label="本页目录">
         <h5>本页目录</h5>
-        {anchors.map((h) => <a href={`#${h.slug}`} style={`padding-left:${(h.depth - 2) * 12 + 10}px`}>{h.text}</a>)}
+        {anchors.map((h) => <a href={`#${isOrg ? h.id : h.slug}`} style={`padding-left:${(h.depth - 2) * 12 + 10}px`}>{h.text}</a>)}
       </aside>
     )}
   </div>
