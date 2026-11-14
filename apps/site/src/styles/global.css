@@ -176,6 +176,10 @@ html[data-theme="dark"] {
 .zt-num { font-variant-numeric: tabular-nums; }
 
 /* ── 无障碍与滚动条 ─────────────────────────────────────────────── */
+/* hidden 属性兜底:作者样式给元素设 display(如 .zio-repl-panel 的 flex)
+   会与 UA 的 [hidden]{display:none} 同特异性竞胜,面板常显挡内容。 */
+[hidden] { display: none !important; }
+
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 ::selection { background: color-mix(in srgb, var(--accent-primary) 25%, transparent); }
 

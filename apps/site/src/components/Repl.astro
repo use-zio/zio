@@ -32,7 +32,7 @@ const { variant = 'hero' } = Astro.props;
   </div>
   <form id="repl-form" class="repl-editor">
     <label for="repl-input">Zio 源码（多行；Ctrl / ⌘ + Enter 执行，Tab 缩进）</label>
-    <textarea id="repl-input" rows={variant === 'studio' ? 12 : 6} spellcheck="false">(defn square [x] (* x x))
+    <textarea id="repl-input" rows={variant === 'studio' ? 12 : 6} spellcheck="false">(defun square [x] (* x x))
 (square 7)</textarea>
     <div class="repl-actions">
       <button id="repl-run" type="submit" class="btn btn-primary" disabled>引擎加载中…</button>
