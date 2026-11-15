@@ -1,0 +1,23 @@
+;; py/ 引擎族——launcher 授权的真实 Python sidecar（NDJSON 桥）。
+;; 纯脚本/REPL 上下文没有 py/ 面（fail-closed）；app 路径双授权缺一不可：
+;;
+;;   ZIO_APP_ENTRY=main zio --app examples/interop/py.zio \
+;;     --app-root examples/interop \
+;;     --app-py-python /usr/bin/python3 \
+;;     --app-py-bridge contribs/python/bridge.py
+;;
+;; 值经严格 JSON profile 直来直去：整数精确、非有限数拒绝、不可序列化
+;; 是类型化错误而不是 stringify 硬转。eval 只收表达式；跨 eval 的状态
+;; 用 setattr 表达式落位（见下）。CI 路径见 langs/cli/tests/py_bridge.rs。
+
+(defn main [argv config]
+  (py/start)
+  ;; 算术直算
+  (println "eval:" (py/eval "1 + 1"))
+  ;; 复用 Python 包：math 是标准库，numpy 等三方包同理（装在授权的解释器里）
+  (println "call:" (py/call "math" "gcd" [48 18]))
+  ;; 会话持久：表达式落位，下一次 eval 读回
+  (py/eval "setattr(__import__('builtins'), 'zio_total', 40)")
+  (println "persist:" (py/eval "zio_total + 2"))
+  (py/close)
+  nil)

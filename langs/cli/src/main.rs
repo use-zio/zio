@@ -333,6 +333,11 @@ struct AppLaunch {
     web_root: Option<PathBuf>,
     tensor_backend: Option<PathBuf>,
     tensor_python: Option<PathBuf>,
+    /// The Python interpreter and NDJSON bridge behind the `py/` family.
+    /// Launcher decisions, the same shape as the tensor backend grants:
+    /// the application names neither.
+    py_python: Option<PathBuf>,
+    py_bridge: Option<PathBuf>,
     /// The isolated worker script and the interpreter that execs it.
     /// Both are launcher decisions: the application names neither.
     worker_script: Option<PathBuf>,
@@ -398,6 +403,14 @@ impl AppLaunch {
         put(
             "tensor-python",
             self.tensor_python.as_ref().map(|p| p.display().to_string()),
+        );
+        put(
+            "py-python",
+            self.py_python.as_ref().map(|p| p.display().to_string()),
+        );
+        put(
+            "py-bridge",
+            self.py_bridge.as_ref().map(|p| p.display().to_string()),
         );
         put(
             "worker-script",
@@ -577,6 +590,26 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
         policy.sidecars = launch.sidecars.clone();
         zio_host::install(&ctx, policy)?;
     }
+
+    // The py/ family is its own engine grant, independent of the host
+    // platform: naming both the interpreter and the bridge installs the
+    // sidecar surface; naming neither leaves py/ unbound (fail-closed).
+    // A half grant is a launcher mistake, not a default to guess.
+    #[cfg(feature = "py-bridge")]
+    {
+        if launch.py_python.is_some() != launch.py_bridge.is_some() {
+            return Err(EvalError::custom(
+                "invalid-input: --app-py-python and --app-py-bridge must be granted together",
+            ));
+        }
+        if let (Some(python), Some(bridge)) = (&launch.py_python, &launch.py_bridge) {
+            zio_py::install(&ctx, zio_py::PyPolicy::new(python.clone(), bridge.clone()));
+        }
+    }
+    #[cfg(not(feature = "py-bridge"))]
+    {
+        let _ = (&launch.py_python, &launch.py_bridge);
+    }
     Ok(ctx)
 }
 
@@ -698,6 +731,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
 [--timeout-ms N] [--emit-framed] [script.zio|-]\n\
        zio --app PATH --app-root DIR [--app-share DIR]... [--app-resource-root DIR]\n\
        \x20        [--app-web-root DIR] [--app-tensor-backend FILE] [--app-tensor-python FILE]\n\
+       \x20        [--app-py-python FILE] [--app-py-bridge FILE]\n\
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
        zio self-build [--verify] [--out-dir DIR]\n\
@@ -916,6 +950,8 @@ fn main() {
             "--app-web-root" => launch.web_root = Some(path()),
             "--app-tensor-backend" => launch.tensor_backend = Some(path()),
             "--app-tensor-python" => launch.tensor_python = Some(path()),
+            "--app-py-python" => launch.py_python = Some(path()),
+            "--app-py-bridge" => launch.py_bridge = Some(path()),
             "--app-worker-script" => launch.worker_script = Some(path()),
             "--app-worker-python" => launch.worker_python = Some(path()),
             "--app-worker-mount" => launch.worker_mounts.push(path()),

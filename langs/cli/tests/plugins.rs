@@ -55,9 +55,18 @@ fn gh_issues_plugin_manifest_is_queryable_on_demand() {
     );
     assert!(ok, "plugin require must succeed: {stderr}");
     assert!(stdout.contains("name:"), "manifest name: {stdout}");
-    assert!(stdout.contains("gh-issues"), "manifest name value: {stdout}");
-    assert!(stdout.contains("capabilities: 2"), "network + environment: {stdout}");
-    assert!(stdout.contains("surface: 4"), "four exported functions: {stdout}");
+    assert!(
+        stdout.contains("gh-issues"),
+        "manifest name value: {stdout}"
+    );
+    assert!(
+        stdout.contains("capabilities: 2"),
+        "network + environment: {stdout}"
+    );
+    assert!(
+        stdout.contains("surface: 4"),
+        "four exported functions: {stdout}"
+    );
 }
 
 #[test]
@@ -100,8 +109,20 @@ fn language_capabilities_reports_engines_by_live_truth() {
              (println "schema:" (get caps :schema-version)))"#,
     );
     assert!(ok, "language-capabilities must succeed: {stderr}");
-    assert!(stdout.contains("js: true"), "script path has js natives: {stdout}");
-    assert!(stdout.contains("py: false"), "no py bridge in plain cli: {stdout}");
-    assert!(stdout.contains("host: false"), "no host platform in plain cli: {stdout}");
-    assert!(stdout.contains("schema: 2"), "engines probe is schema 2: {stdout}");
+    assert!(
+        stdout.contains("js: true"),
+        "script path has js natives: {stdout}"
+    );
+    assert!(
+        stdout.contains("py: false"),
+        "no py bridge in plain cli: {stdout}"
+    );
+    assert!(
+        stdout.contains("host: false"),
+        "no host platform in plain cli: {stdout}"
+    );
+    assert!(
+        stdout.contains("schema: 2"),
+        "engines probe is schema 2: {stdout}"
+    );
 }

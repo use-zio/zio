@@ -9,19 +9,22 @@ description = "The Zio language entry point: REPL, script runner, bounded candid
 readme = "../../README.md"
 
 [features]
-default = ["js-engine", "host-platform"]
+default = ["js-engine", "host-platform", "py-bridge"]
 # Lean builds: the language surface is always complete; these features
 # select which engine families are linked and registered at all. An app
 # launcher built without host-platform refuses --app instead of running
 # with a silently reduced surface.
 js-engine = ["dep:zio-js"]
 host-platform = ["dep:zio-host"]
+py-bridge = ["dep:zio-py"]
 
 [dependencies]
 zio-core = { workspace = true }
 zio-host = { workspace = true, optional = true }
 # Native JS interop (J00): the engine binding plus its Zio surface.
 zio-js = { workspace = true, optional = true }
+# Python sidecar bridge (py/ family): launcher-granted interpreter.
+zio-py = { workspace = true, optional = true }
 im = "15.1.0"
 
 # The crate target stays `zio-cli` on purpose. Declaring `[[bin]] name =
