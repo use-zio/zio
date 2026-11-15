@@ -1,0 +1,24 @@
+#+TITLE: py/ sidecar
+#+PARENT: rs-alias
+#+CATEGORY: interop
+#+SUMMARY: 独立 Python 进程 + NDJSON 管道；双授权；任何装进解释器的包都能用。
+#+ORDER: 27
+
+* 概念
+
+=py/*= 面通过 sidecar 进程调用 Python：启动真实解释器（=python -I -u=​），经 stdin/stdout 的 NDJSON 帧协议通信。
+
+#+BEGIN_SRC zio
+(py/start)
+(py/eval "1 + 1")                  ;; => 2
+(py/call "math" "gcd" [48 18])     ;; => 6
+(py/close)
+#+END_SRC
+
+* 设计思路
+
+安全与隔离是设计核心：进程组隔离（一次杀干净）、rlimits（资源上限）、严格 JSON 值 profile（跨界值只有 JSON 能表达的形状，拒绝句柄幻觉）、错误词表封闭（Python 异常翻译成有限的错误类别）。授权是双重的：=--app-py-python=（允许启动哪个解释器）与 =--app-py-bridge=（允许加载哪个桥接脚本）必须同时授予——半授权直接拒绝，不给"看起来能用"的假象。
+
+* 延伸知识
+
+进程隔离（sidecar） vs 进程内嵌入（CPython C API）是复用 Python 生态的两条路。sidecar 的代价是序列化开销与启动延迟，收益是崩溃隔离（Python 段错误不带走宿主）、GIL 不影响宿主、依赖环境完全独立。Zio 的严格 JSON profile 是一个值得学的取舍：跨界只传数据不传对象引用，短期限制了表达力，长期消灭了"宿主生命周期与对象生命周期纠缠"这一整类 bug。

@@ -1,0 +1,24 @@
+#+TITLE: MCP 会话面
+#+PARENT: capabilities
+#+CATEGORY: capability
+#+SUMMARY: stdio JSON-RPC 的会话协议：创建、编译、求值、暂停恢复、预算熔断。
+#+ORDER: 22
+#+RELATED: controlled-evolution
+
+* 概念
+
+zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，八个工具覆盖完整生命周期。
+
+#+BEGIN_SRC text
+initialize → notifications/initialized
+tools: create_session / compile / eval / run
+       cancel / pause / resume / close_session
+#+END_SRC
+
+* 设计思路
+
+MCP 面与会话内核共享语言语义（同一个 harness 合同）：AI 代理与人类 REPL 说话的是同一套行为，没有"AI 专用方言"。会话是服务端状态：每会话独立上下文、授权由服务启动方给定、预算熔断与会话拆除有明确合同。已知缺口如实跟踪：文件基座 per-run 重建（跨 run 的文件持续性）是 issue #31 记录的基座矛盾。MCP 的分发形态：随产物安装 + 作为能力包按需下载（包管理工作包方向）。
+
+* 延伸知识
+
+MCP（Anthropic 的 Model Context Protocol）把"给模型工具"标准化成了 JSON-RPC 会话。语言运行时提供 MCP 面的深层意义：AI 从"生成代码文本"升级为"驱动有合同的语言会话"——编译错误、求值结果、预算耗尽都是结构化反馈而非文本猜测。这正是"语言内探索与受控修改"目标的落地面：候选代码在有界会话里评价，事实不由提议者裁决。

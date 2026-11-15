@@ -1,0 +1,108 @@
+---
+import Base from '../../../layouts/Base.astro';
+import symbols from '../../../../public/data/symbols.json';
+import { slugTable, symbolSlug } from '../../../lib/symbol-slug.mjs';
+
+// 每个符号一页：签名、文档、可运行示例与源码位置。数据全部来自
+// symbols.json（tools/export-symbol-map.zio 经 L7 运行时导出）——文档
+// 只有定义处一份（ADR-025），页面只是它的另一种投影。
+export function getStaticPaths() {
+  const table = slugTable(symbols.map((s) => s.name));
+  return symbols.map((symbol) => ({
+    params: { name: table.get(symbol.name) },
+    props: { symbol },
+  }));
+}
+
+const { symbol } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const table = slugTable(symbols.map((s) => s.name));
+const slug = table.get(symbol.name) ?? symbolSlug(symbol.name, 0);
+
+const KIND_LABEL = { function: '函数', macro: '宏', native: 'Native', 'special-form': '特殊形式' };
+const kindLabel = KIND_LABEL[symbol.kind] ?? symbol.kind;
+
+const params = (symbol.params ?? []).join(' ');
+const rest = symbol.rest ? ` & ${symbol.rest}` : '';
+const inner = [params, rest].filter(Boolean).join(' ');
+const signature = inner ? `(${symbol.name} ${inner})` : `(${symbol.name})`;
+
+const examples = (symbol.examples ?? [])
+  .map((example) => (typeof example === 'string' ? example : example?.text ?? ''))
+  .filter((text) => text.trim() !== '');
+
+const sourceHref = symbol.source?.name
+  ? `https://github.com/use-zio/zio/blob/main/${symbol.source.name}${symbol.source.line ? `#L${symbol.source.line}` : ''}`
+  : null;
+
+// 同类符号放一组，构成轻量的"相关函数"导航。
+const related = symbols
+  .filter((s) => s.name !== symbol.name && s.kind === symbol.kind
+    && (s.category ?? '') === (symbol.category ?? '') && (s.category ?? '') !== '')
+  .slice(0, 10);
+---
+
+<Base title={`${symbol.name} — Zio 函数参考`} description={symbol.doc?.split('\n')[0] ?? `Zio ${kindLabel} ${symbol.name} 的签名、文档与可运行示例。`}>
+  <nav class="doc-crumbs" aria-label="面包屑">
+    <a href={`${base}/`}>首页</a> › <a href={`${base}/reference/functions/`}>函数地图</a> › <b><code>{symbol.name}</code></b>
+  </nav>
+  <div class="doc-layout">
+    <article class="doc-body">
+      <h1 class="fn-title"><code>{symbol.name}</code></h1>
+      <p class="fn-kind">
+        <span class="fn-chip" data-kind={symbol.kind}>{kindLabel}</span>
+        {symbol.module && <span class="fn-chip fn-chip-muted">@{symbol.module}</span>}
+        {symbol.category && <span class="fn-chip fn-chip-muted">{symbol.category}</span>}
+      </p>
+      <pre class="fn-signature"><code>{signature}</code></pre>
+      {symbol.doc && <div class="prose fn-doc"><pre class="fn-doc-text">{symbol.doc}</pre></div>}
+
+      {examples.length > 0 && (
+        <section class="fn-section">
+          <h2>示例</h2>
+          {examples.map((text) => <pre data-zio-block data-language="zio"><code>{text}</code></pre>)}
+        </section>
+      )}
+
+      {sourceHref && (
+        <section class="fn-section">
+          <h2>定义位置</h2>
+          <p>文档提取自源码（ADR-025：源码是文档唯一事实）：<a href={sourceHref}><code>{symbol.source?.name}{symbol.source?.line ? `:${symbol.source.line}` : ''}</code></a></p>
+        </section>
+      )}
+
+      {related.length > 0 && (
+        <section class="fn-section">
+          <h2>同类符号</h2>
+          <div class="fn-related">
+            {related.map((s) => (
+              <a href={`${base}/reference/functions/${table.get(s.name)}/`} class="fn-related-item"><code>{s.name}</code></a>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <div class="doc-actions fn-actions">
+        <a href={`${base}/playground/`} class="btn btn-secondary">在线运行 →</a>
+        <a href={`${base}/syntax/`} class="btn btn-secondary">语法参考</a>
+      </div>
+    </article>
+  </div>
+</Base>
+
+<style>
+  .fn-title { font-family: var(--zt-font-mono, var(--font-mono)); }
+  .fn-kind { display: flex; gap: 8px; margin: 4px 0 18px; }
+  .fn-chip { border: 1px solid var(--border-highlight, var(--border-color)); color: var(--accent-primary, var(--accent-cyan)); border-radius: 5px; padding: 2px 9px; font-size: .72rem; }
+  .fn-chip[data-kind="special-form"] { color: var(--accent-amber); border-color: currentColor; }
+  .fn-chip-muted { color: var(--text-muted, var(--text-secondary)); border-color: var(--border-color, var(--border-default)); }
+  .fn-signature { margin: 0 0 22px; padding: 16px; background: var(--bg-terminal, var(--bg-dark)); border: 1px solid var(--border-color, var(--border-default)); border-radius: 8px; overflow-x: auto; font: .95rem/1.7 var(--zt-font-mono, var(--font-mono)); color: var(--text-main, var(--text-primary)); }
+  .fn-doc-text { margin: 0; white-space: pre-wrap; font: inherit; line-height: 1.9; background: none; border: 0; padding: 0; }
+  .fn-section { margin-top: 30px; }
+  .fn-section h2 { font-size: 1.15rem; margin-bottom: 12px; }
+  .fn-section pre[data-zio-block] { margin: 0 0 12px; }
+  .fn-related { display: flex; flex-wrap: wrap; gap: 8px; }
+  .fn-related-item { border: 1px solid var(--border-color, var(--border-default)); border-radius: 6px; padding: 5px 10px; color: var(--text-main, var(--text-primary)); font-size: .8rem; }
+  .fn-related-item:hover { border-color: var(--accent-primary, var(--accent-cyan)); color: var(--accent-primary, var(--accent-cyan)); }
+  .fn-actions { margin-top: 34px; }
+</style>

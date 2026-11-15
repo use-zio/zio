@@ -1,0 +1,26 @@
+#+TITLE: host/* 原语
+#+PARENT: capabilities
+#+CATEGORY: capability
+#+SUMMARY: HTTP、子进程、存储、环境——授权后的宿主能力面；rs/ 别名同名。
+#+ORDER: 21
+
+* 概念
+
+=host/*= 是宿主能力的具体面：HTTP 客户端与服务端、子进程与协议管道、原子文件写与目录操作、环境变量、张量后端。每个原语在授权检查后注册；同名 =rs/*= 别名是 Rust 实现的另一入口。
+
+#+BEGIN_SRC zio
+;; :network 授权后
+(host/http-request {:method "GET" :url "https://example.com" :headers {}})
+;; => {:status 200, :body <buffer>, ...}
+
+;; :process-spawn 授权后
+(host/process-spawn {:cmd ["python" "-I" "-u"] ...})
+#+END_SRC
+
+* 设计思路
+
+原语的设计合同：显式参数（无全局状态）、受控超时、错误词表固定（capability-denied 不会伪装成网络错误）、返回值是结构化数据而非裸句柄（HTTP 服务端例外——句柄 + next/readable 协议模拟流）。实现选型刻意保守：ureq（无隐式代理/重定向）、tokio 单线程 runtime（服务端）、rusqlite（存储）——第三方库在 Rust 层复用，Zio 层只见合同。
+
+* 延伸知识
+
+"标准库要不要带 HTTP"是语言设计的经典辩论（Go 带了、C 不带、Rust 社区让 crate 竞争）。Zio 的三层答案：语言核心零网络；可信宿主层（contribs/native/host）带实现但必须授权；包层（plugins）组合原语成领域 API（gh-issues）。这样"能力缺失"与"库缺失"是两种明确不同的错误。学习价值：能力面 API 的形状决定了"授权错误"的用户体验——好的设计让 denied 消息自己说明需要什么。

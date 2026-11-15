@@ -1,0 +1,24 @@
+#+TITLE: 入门
+#+DESCRIPTION: 从五分钟上手到设计理念——理解 Zio 是什么、怎样写、为什么这样设计。
+#+ORDER: 1
+
+Zio 是 Lisp 家族的通用编程语言。以表达式组织计算，以函数处理数据，以宏扩展表达方式；语言语义独立于任何宿主与执行后端。
+
+* 从哪里开始
+
+- [[file:quick-start.org][五分钟上手]]：装好环境，跑通第一个程序，认识 REPL。
+- [[file:language-tour.org][语言速览]]：一页走过值、函数、宏、对象、模块与能力边界。
+- [[file:capabilities.org][能力与授权]]：为什么文件、网络与进程都要启动器显式授予。
+- [[file:ecosystem.org][生态与互操作]]：rs/、py/、js/ 三桥，以及让宿主调用 Zio 的反向嵌入。
+- [[file:philosophy.org][设计理念]]：语义先行、合同文化、自举与可查询性——语言设计的学习路径。
+- [[/map/][语言地图]]：知识图谱形态的全景，每个节点展开概念、设计思路与延伸知识。
+
+* 边读边跑
+
+入门部分的每一段 zio 代码块都可以直接在页面里编辑、运行（共享会话）；想写更长的程序，去 [[/playground/][在线运行]] 或 [[/download/][下载安装]]。
+
+#+BEGIN_SRC zio
+(println "Hello, Zio!")
+(defn square [x] (* x x))
+(println (square 7))
+#+END_SRC

@@ -1,0 +1,26 @@
+#+TITLE: 跨平台
+#+PARENT: artifacts
+#+CATEGORY: delivery
+#+SUMMARY: Linux/macOS/浏览器/WASI 各自验收；支持范围绑定宿主 profile。
+#+ORDER: 35
+
+* 概念
+
+平台不是"编译过去就算支持"，而是"该平台的验收全绿"。当前真实范围：
+
+#+BEGIN_SRC text
+Linux x86_64 / aarch64    全量：语言 + 工具链 + 全部能力面
+macOS x86_64 / aarch64    语言 + 工具链 + JS 引擎；命名空间隔离的
+                          进程执行按能力拒绝（需 Linux namespaces）
+浏览器（wasm32）          语言内核 + js/globalThis 面；无文件与进程
+WASI                      单文件 wasm，--grant 目录授予
+Windows                   因 zio-host 不编译而缺位——如实记录
+#+END_SRC
+
+* 设计思路
+
+诚实边界是设计原则：每个平台的限制写进发行文档（macOS 无 namespaces → 进程监禁拒绝并报 capability-denied，Windows 缺位写明原因），不用"部分可用"冒充"完全支持"。能力面的平台差异从语义层就存在：浏览器 IoHost 没有文件系统、WASI 只有 preopen 目录——同一语言合同在不同宿主 profile 下的表现由文档逐条说明。
+
+* 延伸知识
+
+跨平台语言发行的真实难点不在编译而在*能力面*：GUI、进程、文件、网络在每种平台的形态都不同。对照：Java"write once"神话依赖 JVM 抽象掉平台差异（代价是 lowest-common-denominator）；Rust 目标三级支持体系（tier 1/2/3）是"诚实边界"的工程范本。嵌入式/边缘方向（ESP32 固件）在路线图中独立建模——MCU 的资源合同（内存、芯片 SDK、刷写流程）不能从 WASI 目标推导。

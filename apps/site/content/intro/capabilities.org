@@ -1,0 +1,36 @@
+#+TITLE: 能力与授权
+#+DESCRIPTION: 文件、网络、进程与环境变量都是启动器授予的宿主能力；语言之内没有隐藏效果。
+#+ORDER: 6
+
+Zio 把"程序能做什么"分成两层：*纯语言语义*（任何宿主里行为一致）与*宿主能力*（必须被显式授予才存在）。
+
+* IoHost：效果的端口
+
+语言内部只有 =print=​、​=read-file=​ 这类效果原语，它们的实现挂在宿主注入的 IoHost 端口上。同一个语言内核在不同宿主里替换实现：CLI 用真实文件系统与 stdin/stdout，浏览器 WASM 用内存虚拟文件系统与 console，测试与有界运行用内存沙箱。语言语义不变，效果实现换了。
+
+* 授权是启动器的职责
+
+能力以集合（CapabilitySet）表达：=file-read=​、​=file-write=​、​=network=​、​=process-spawn=​、​=environment=​、​=js-engine=​。授予只发生在启动时：
+
+- =zio --app ...= 应用启动器按需授予文件根、Python/JS 桥接等，半授权直接拒绝；
+- 有界运行（候选代码评价）零授权——它连输出捕获都是语言外的框架事；
+- 静态探测能力存在不等于已授权：=(language-capabilities)= 的 =:engines=​ 表报告"哪些引擎面在当前 root 注册过"，presence ≠ 授权。
+
+* 安装 ≠ 授权
+
+能力包（=libs/plugins/=​）的 manifest 声明它*需要*什么授权（=network=​、​=process-spawn=​…）与依赖的原语面（=host/http-request=​ 等）；装进包目录不会让任何东西生效——require 按需装载，授权仍由启动器决定，缺授权时效果调用明确报错。这条边界是刻意的：包管理负责分发，授权模型负责安全，两者不混。
+
+* 内置原语一览
+
+授权后可用的 =host/*= 面（经 =rs/*= 别名同名可用）：HTTP 客户端与服务端、子进程与协议管道、原子文件写、目录操作、环境变量、张量后端。
+
+#+BEGIN_SRC zio
+;; 网络需要 :network 授权——未经授予时 host/* 符号不存在
+(require :libs.plugins.gh-issues :refer [plugin-manifest])
+(plugin-manifest)
+;; => {:name :gh-issues, :capabilities [:network :environment], ...}
+#+END_SRC
+
+* 与普通语言的区别
+
+多数语言把安全交给进程边界（操作系统权限、容器）；Zio 把它做进语言效果边界，因此同一个程序可以在进程内获得完全不同的授权形态——这在嵌入 Agent 评价、在线运行与多租户宿主时是必需的，也是[[/map/][语言地图]]中"能力与边界"分支的出发点。

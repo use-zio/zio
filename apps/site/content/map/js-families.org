@@ -1,0 +1,26 @@
+#+TITLE: js/ 两家族
+#+PARENT: rs-alias
+#+CATEGORY: interop
+#+SUMMARY: 原生 QuickJS 引擎与浏览器 globalThis 两套面，如实分立不冒充统一。
+#+ORDER: 28
+
+* 概念
+
+原生宿主的 =js/*= 是 QuickJS 引擎面：值按句柄跨越边界，回调经 =js/on= 注册：
+
+#+BEGIN_SRC zio
+(def e (js/new))
+(js/eval e "2 + 3")       ;; => 5
+(js/on e "callback" (fn [x] (* x 2)))
+(js/call e "callback" [21])  ;; JS 调回 Zio => 42
+#+END_SRC
+
+浏览器 WASM 的 =js/*= 直连 =globalThis=：=js/dom-set-text=​、​=js/console-log=​、点分全局符号——在线运行与 playground 用它操作页面。
+
+* 设计思路
+
+两家族签名不同是*如实分立*而非未完成：原生引擎有句柄生命周期（owner、释放后拒绝），浏览器环境没有；硬造统一面只会两头说谎。统一方向已挂起为独立工作项（issue #32），以通用引擎协议（多 runtime profile）为目标——文档与函数地图分别记录两族签名，没有"看起来兼容"的假象。值映射合同：数值按值跨（bigint 精确）、字符串按值、对象按句柄（原生）或直接引用（浏览器）。
+
+* 延伸知识
+
+嵌入式脚本引擎选型是嵌入设计第一课：Lua（游戏业标准，C API 简洁）、QuickJS（ES2020 全支持、体积小、可确定释放）、V8（快但重）。句柄式 FFI（对象留在引擎内，宿主持不透明句柄）与拷贝式（跨边界序列化）的分界在"对象图复杂度"——句柄省拷贝但要管理生命周期，拷贝简单但大对象图昂贵。Zio 两家族分别示范了两种模型的完整合同。

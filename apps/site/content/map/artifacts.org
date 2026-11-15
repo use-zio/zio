@@ -1,0 +1,24 @@
+#+TITLE: 发行与制品
+#+PARENT: layering
+#+CATEGORY: delivery
+#+SUMMARY: 源码、字节码、镜像、应用四种生命周期；产物自描述。
+#+ORDER: 34
+
+* 概念
+
+一个 Zio 程序有四种发行形态，各有生命周期：
+
+#+BEGIN_SRC text
+源码 .zio     require 世界，可读可改
+字节码 .zio-vm  编译产物，VM 直接执行
+镜像 .image   运行时状态固化（代码 + 初始化状态）
+应用 APP       嵌入负载的独立产物（native/browser/wasi）
+#+END_SRC
+
+* 设计思路
+
+发行合同三条。其一，*静态镜像不是活动栈快照*：镜像固化的是值与初始化代码，不承诺保存续体/打开的文件——"保存一切"的诱惑被显式否决。其二，*产物自描述*：二进制内嵌版本/git ref/构建时间（=zio version=​），归档 manifest.json 列全部组件与 sha256，release-info.json 供机器消费。其三，*归档即完整能力*：语言、工具链、库树、文档与 grammar 一包带走——发行物不依赖 git remote 才是自包含。
+
+* 延伸知识
+
+制品哲学的参照系：Java 的 jar/WAR、Go 的单二进制、Smalltalk image（活动世界——最强也最危险的形态）、Nix store（内容寻址）。Zio 刻意区分"镜像"与"续体快照"（ADR-023 协作）：Smalltalk image 的教训是活动状态持久化极易腐坏；Zio 的镜像更接近"预初始化的数据库快照"。学习价值：发行形态决定部署故事——四种形态各答一个问题：可审阅（源码）、可快跑（字节码）、可复现（镜像）、可分发（应用）。

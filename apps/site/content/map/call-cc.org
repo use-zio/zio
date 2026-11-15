@@ -1,0 +1,28 @@
+#+TITLE: 完整续体 call/cc
+#+PARENT: tail-calls
+#+CATEGORY: semantics
+#+SUMMARY: 捕获"当前剩余计算"为一等值；可多次调用，回到过去。
+#+ORDER: 5
+#+RELATED: fibers
+
+* 概念
+
+续体（continuation）是"从当前点到程序结束的剩余计算"。=call-cc= 把它捕获为普通函数值：调用它，程序跳回捕获点，剩余计算以你提供的值继续。
+
+#+BEGIN_SRC zio
+;; 用续体做非局部退出（generator 风格）
+(define result nil)
+(call-cc (fn [k]
+  (println "before")
+  (k 42)          ; 跳回 call-cc 捕获点，返回 42
+  (println "never")))
+;; => 打印 before，随后 call-cc 返回 42；"never" 永不执行
+#+END_SRC
+
+* 设计思路
+
+Zio 采用*完整、可多次调用*的一等续体（ADR-023）——不是 one-shot 逃逸的简化品。multi-shot 意味着续体可重入：异常处理、协程、回溯搜索（S7 的 =amb=）都能自然表达。代价是深层的实现合同：续体跨 GC 与镜像恢复有明确规则，动态范围（=dynamic-wind=​ 的清理）在重入时按次序重放，预算与授权不因"回到过去"而复活。完整语义与限制（跨 form 边界、amb 嵌套等已知异常）记录在语言参考。
+
+* 延伸知识
+
+续体是函数式语言设计中最锋利的刀： delimited（shift/reset，可组合、资源友好）与 undelimited（call/cc，表达力最大）之争贯穿整个控制流设计史。Scheme 选择了 undelimited；ML/Effect 系走 delimited；Zio 两者都有——完整 call/cc 进核心，结构化效应（=perform/handle=​）另立一层（见 Fiber 与效应节点）。学习价值：理解"控制流本身就是数据"这一步，很多看似复杂的功能（异常、生成器、回溯）都变成平凡的库函数。

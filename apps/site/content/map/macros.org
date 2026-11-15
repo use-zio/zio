@@ -1,0 +1,26 @@
+#+TITLE: 宏与展开阶段
+#+PARENT: code-as-data
+#+CATEGORY: semantics
+#+SUMMARY: 在求值前把代码变换成代码；语言的自扩展机制。
+#+ORDER: 7
+
+* 概念
+
+宏是接收代码、返回代码的函数，在求值前展开。新控制结构、新记法、编译期计算都以普通函数书写：
+
+#+BEGIN_SRC zio
+(defmacro unless [test body]
+  (list 'if test nil body))
+(unless false 42)
+;; => 42
+
+(defmacro swap! [syntax-rules ...])  ;; syntax-rules 形式:模式匹配式宏
+#+END_SRC
+
+* 设计思路
+
+两个核心决定。其一，展开阶段显式：宏运行在"读完了、还没求值"的窗口，展开期依赖（宏用到的函数）必须可用，阶段混淆是编译期错误。其二，卫生方向（ADR-010）：宏引入的绑定不应意外捕获调用方的名字——Zio 现有 =defmacro= 是非卫生的、=syntax-rules= 提供模式化重写，完整卫生系统（syntax object）是已采纳方向而非已交付能力，文档如实区分。
+
+* 延伸知识
+
+宏是 Lisp 的"元语言能力"：语言用普通函数扩展自身，而不是等发行版加语法。设计上的世纪之争是卫生性：非卫生宏（defmacro）强大但易踩捕获陷阱；卫生宏（syntax-rules/syntax-case）安全但表达受限、实现复杂。Zio 的分层答案——非卫生为底、模式宏为常用面、卫生为方向——与 Racket 的经验一致：卫生系统值得做，但不该让简单宏变得笨重。

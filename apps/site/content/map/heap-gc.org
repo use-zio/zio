@@ -1,0 +1,24 @@
+#+TITLE: 堆与 GC
+#+PARENT: bytecode-vm
+#+CATEGORY: execution
+#+SUMMARY: 运行时拥有堆；collector 在实例边界选择；弱引用可表达。
+#+ORDER: 15
+
+* 概念
+
+运行时拥有堆（runtime-owned heap）：对象的分配、追踪、回收都归 VM 实例管理；collector 是可替换组件，在实例创建时选定。
+
+#+BEGIN_SRC zio
+;; 语言层不暴露 GC 控制——回收是运行时职责
+;; 弱引用是唯一显式手段：不阻止回收
+(def w (make-weak-ref obj))
+(weak-ref-get w)  ;; 回收后 => nil
+#+END_SRC
+
+* 设计思路
+
+两条边界（ADR-022）。其一，GC 不自动提供线程安全：堆所有权与并发模型（独立 VM + 消息传递，ADR-014）共同设计，共享可变堆不是前提。其二，明确非目标：不要求活动堆热切换 GC——换 collector 是实例生命周期事件，不是运行中事件。引用环可回收（tracing 语义），闭包保持语义可达环境；"用弱引用替换可达闭包"这类伪修复被显式否决。
+
+* 延伸知识
+
+GC 设计的核心光谱：stop-the-world vs 并发（Go）、分代 vs 区域（Rust 不 GC 但有所有权）、移植性 vs 性能。语言设计视角的关键问题不是"选哪个算法"而是"堆属于谁"——运行时拥有（可多实例、可嵌入、可隔离）vs 进程全局（单例、嵌入难）。前者是 Zio 选的：每个会话独立堆，Agent 评价可以开就丢、丢不污染。

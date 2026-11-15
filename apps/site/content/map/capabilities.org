@@ -1,0 +1,24 @@
+#+TITLE: 能力与授权
+#+PARENT: io-host
+#+CATEGORY: capability
+#+SUMMARY: 能力集合由启动器授予；presence ≠ 授权，安装 ≠ 授权。
+#+ORDER: 20
+
+* 概念
+
+能力（capability）是"可以做某类事"的授权位：=file-read=​、​=file-write=​、​=network=​、​=process-spawn=​、​=environment=​、​=js-engine=​。启动器在启动时授予一个集合，运行期不可扩大。
+
+#+BEGIN_SRC zio
+(language-capabilities)
+;; => {:schema 2, :runtime-version "0.6.0-dev",
+;;     :engines {:js false, :py false, :host false}, ...}
+;; engines 表报告注册真值——不是授权状态
+#+END_SRC
+
+* 设计思路
+
+三条防混原则。其一，*presence ≠ 授权*：引擎面（js/py/host）注册进 root 只说明符号可解析，效果调用仍要授权。其二，*安装 ≠ 授权*：能力包装进目录不生效，manifest 只是"需要什么"的声明（见模块与包分支的 plugins 节点）。其三，*授权不可上行*：库、宏、MOP 方法都无法替调用者获得授权——授权沿调用链只能缩小。全部效果调用经 IoHost/host 端口检查，绕过路径不存在。
+
+* 延伸知识
+
+capability-based security 是对象能力模型（object-capability model）的应用：引用即能力，不可伪造、可传递、可收缩。与 ACL（访问控制列表）的差别：能力跟随对象引用走，不需要中心授权表。EROS/KeyKOS 系统把它做成操作系统内核，WASI 把它做成系统调用边界，Zio 把它做成语言效果边界——三层可叠加。语言设计者的收获：安全模型的强度取决于"能力获取路径是否全部显式"，任何一条隐式路径（全局变量、环境探测）都会瓦解整座墙。

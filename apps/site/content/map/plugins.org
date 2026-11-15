@@ -1,0 +1,26 @@
+#+TITLE: 能力包
+#+PARENT: module-system
+#+CATEGORY: modules
+#+SUMMARY: libs/plugins 的官方包；manifest 声明所需授权，require 按需装载。
+#+ORDER: 24
+
+* 概念
+
+能力包是普通的可 require 模块加上一份 manifest 约定：导出 =(plugin-manifest)= 返回声明表。
+
+#+BEGIN_SRC zio
+(require :libs.plugins.gh-issues :refer [plugin-manifest])
+(plugin-manifest)
+;; => {:name :gh-issues
+;;     :capabilities [:network :environment]   ; 需要什么授权
+;;     :host-natives ["host/http-request" "host/getenv"]
+;;     :functions {:issues-list "GET /repos/{repo}/issues ..."}}
+#+END_SRC
+
+* 设计思路
+
+manifest 不是注册表也不是授权书——它回答三个问题：这个包*需要*哪些能力位、依赖哪些原语面、提供哪些函数（附人读的 API 说明）。设计原则：*插件不授予任何东西*。require 按需装载是 fail-closed 的：缺宿主面时效果调用以 unbound 拒绝，而不是静默降级。当前两个官方包：gh-issues（GitHub REST）、procs（NDJSON 协议 worker 编排）；外部进程形态的接入（LSP、MCP、外部 agent）首选外部适配器三模式（subprocess/acp/relay）。
+
+* 延伸知识
+
+插件系统的永恒难题是信任模型：动态加载（dlopen）把信任问题变成恶意代码问题。Zio 的答案：包是源码形态（可审计）、能力不随装载传递、native 引擎编译期链接运行期注册——没有运行时 dlopen，因此没有"装了个包就获得原生权限"的通道。对比 npm 生态的供应链事故：权限模型与分发模型分离，是抵御"一次 install 全权到手"的结构性防线。

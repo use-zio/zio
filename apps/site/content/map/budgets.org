@@ -1,0 +1,22 @@
+#+TITLE: 预算与取消
+#+PARENT: fibers
+#+CATEGORY: execution
+#+SUMMARY: fuel、步数、时限、深度分别记账；取消是协作式的，不可抢占调用如实声明。
+#+ORDER: 17
+#+RELATED: capabilities,mcp
+
+* 概念
+
+运行不受信任或不可信代码时，每类资源单独记账：求值步数（step-limit）、墙钟时限（timeout-ms）、递归深度（depth-limit）。取消是协作式的——VM 在安全点检查取消标志。
+
+#+BEGIN_SRC sh
+zio --step-limit 100000 --timeout-ms 5000 candidate.zio
+#+END_SRC
+
+* 设计思路
+
+三类记账不能互相替代（这是合同级要求）：步数限制挡无限循环，超时挡慢调用（含不可抢占的 native 调用），深度限制挡栈耗尽。诚实的边界：不可抢占的 native 调用（如一次阻塞的 HTTP 请求）在协作取消下无法立即中断——文档如实声明"取消在调用返回后生效"，超时兜底靠进程级隔离。有界运行（候选评价）把这套机制与零授权绑定，构成 Agent 安全评价的完整基座。
+
+* 延伸知识
+
+资源受限求值是"语言作为服务"的基础设施问题：REPL 服务、在线判题、Agent 自我修改都需要。关键洞见：*单一超时是虚假安全*（内部死循环的 CPU 可在检查点之间失控），*多记账 + 协作点 + 进程隔离兜底* 是完整答案。对照：OS 的 cgroup（进程级）、WASM 的 fuel metering（指令级）、Zio 的三记账（语言级）——三层通常需要同时存在。

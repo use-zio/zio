@@ -1,0 +1,23 @@
+#+TITLE: 字节码 VM
+#+PARENT: zio
+#+CATEGORY: execution
+#+SUMMARY: 唯一权威执行面；解释器、元循环与 VM 遵守同一语义合同。
+#+ORDER: 14
+
+* 概念
+
+程序编译为字节码，VM 是权威执行面。compile/save/load 产物跨会话复用；镜像（image）固化运行时状态。
+
+#+BEGIN_SRC sh
+zio compile program.zio -o program.zio-vm
+zio image save app.zio -o app.image
+zio image run app.image --eval '(main)'
+#+END_SRC
+
+* 设计思路
+
+ADR-021 的决定：VM 是唯一权威执行面——历史上有过"解释器平权"的叙事，最终收束为：解释器是开发/交互路径，VM 是权威路径，两者由对照测试绑定同一语义。这一收束的意义在于消灭"执行路径方言"：任何优化、任何新后端（wasm/wasi）都以 VM 语义为准绳。字节码是稳定编码格式（wire 格式带版本），跨版本兼容性是发行合同的一部分。
+
+* 延伸知识
+
+"VM 作为唯一权威"回应语言设计的老问题：多实现（解释器/JIT/AOT）如何不分叉？Smalltalk/Squeak 的 image 模型、Lua 的统一 VM、CPython 的字节码（解释器与字节码长期语义漂移的历史教训）。Zio 的镜像不是活动栈快照——静态镜像与活动续体（call/cc 捕获的）是两个世界，恢复协议另立合同；这个区分避免了"保存一切"的乌托邦陷阱。

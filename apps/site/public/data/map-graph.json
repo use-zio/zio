@@ -1,0 +1,526 @@
+{
+  "schema": 1,
+  "nodes": [
+    {
+      "id": "artifacts",
+      "title": "发行与制品",
+      "parent": "layering",
+      "category": "delivery",
+      "summary": "源码、字节码、镜像、应用四种生命周期；产物自描述。",
+      "order": 34,
+      "html": "<h2 id=\"概念\">概念</h2><p>一个 Zio 程序有四种发行形态，各有生命周期：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">源码 .zio     require 世界，可读可改\n字节码 .zio-vm  编译产物，VM 直接执行\n镜像 .image   运行时状态固化（代码 + 初始化状态）\n应用 APP       嵌入负载的独立产物（native/browser/wasi）\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>发行合同三条。其一，*静态镜像不是活动栈快照*：镜像固化的是值与初始化代码，不承诺保存续体/打开的文件——\"保存一切\"的诱惑被显式否决。其二，*产物自描述*：二进制内嵌版本/git ref/构建时间（=zio version=​），归档 manifest.json 列全部组件与 sha256，release-info.json 供机器消费。其三，*归档即完整能力*：语言、工具链、库树、文档与 grammar 一包带走——发行物不依赖 git remote 才是自包含。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>制品哲学的参照系：Java 的 jar/WAR、Go 的单二进制、Smalltalk image（活动世界——最强也最危险的形态）、Nix store（内容寻址）。Zio 刻意区分\"镜像\"与\"续体快照\"（ADR-023 协作）：Smalltalk image 的教训是活动状态持久化极易腐坏；Zio 的镜像更接近\"预初始化的数据库快照\"。学习价值：发行形态决定部署故事——四种形态各答一个问题：可审阅（源码）、可快跑（字节码）、可复现（镜像）、可分发（应用）。\n</p>"
+    },
+    {
+      "id": "budgets",
+      "title": "预算与取消",
+      "parent": "fibers",
+      "category": "execution",
+      "summary": "fuel、步数、时限、深度分别记账；取消是协作式的，不可抢占调用如实声明。",
+      "order": 17,
+      "html": "<h2 id=\"概念\">概念</h2><p>运行不受信任或不可信代码时，每类资源单独记账：求值步数（step-limit）、墙钟时限（timeout-ms）、递归深度（depth-limit）。取消是协作式的——VM 在安全点检查取消标志。\n</p><pre class=\"src-block\" data-language=\"sh\"><code class=\"language-sh\">zio --step-limit 100000 --timeout-ms 5000 candidate.zio\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>三类记账不能互相替代（这是合同级要求）：步数限制挡无限循环，超时挡慢调用（含不可抢占的 native 调用），深度限制挡栈耗尽。诚实的边界：不可抢占的 native 调用（如一次阻塞的 HTTP 请求）在协作取消下无法立即中断——文档如实声明\"取消在调用返回后生效\"，超时兜底靠进程级隔离。有界运行（候选评价）把这套机制与零授权绑定，构成 Agent 安全评价的完整基座。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>资源受限求值是\"语言作为服务\"的基础设施问题：REPL 服务、在线判题、Agent 自我修改都需要。关键洞见：*单一超时是虚假安全*（内部死循环的 CPU 可在检查点之间失控），*多记账 + 协作点 + 进程隔离兜底* 是完整答案。对照：OS 的 cgroup（进程级）、WASM 的 fuel metering（指令级）、Zio 的三记账（语言级）——三层通常需要同时存在。\n</p>"
+    },
+    {
+      "id": "bytecode-vm",
+      "title": "字节码 VM",
+      "parent": "zio",
+      "category": "execution",
+      "summary": "唯一权威执行面；解释器、元循环与 VM 遵守同一语义合同。",
+      "order": 14,
+      "html": "<h2 id=\"概念\">概念</h2><p>程序编译为字节码，VM 是权威执行面。compile/save/load 产物跨会话复用；镜像（image）固化运行时状态。\n</p><pre class=\"src-block\" data-language=\"sh\"><code class=\"language-sh\">zio compile program.zio -o program.zio-vm\nzio image save app.zio -o app.image\nzio image run app.image --eval '(main)'\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>ADR-021 的决定：VM 是唯一权威执行面——历史上有过\"解释器平权\"的叙事，最终收束为：解释器是开发/交互路径，VM 是权威路径，两者由对照测试绑定同一语义。这一收束的意义在于消灭\"执行路径方言\"：任何优化、任何新后端（wasm/wasi）都以 VM 语义为准绳。字节码是稳定编码格式（wire 格式带版本），跨版本兼容性是发行合同的一部分。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>\"VM 作为唯一权威\"回应语言设计的老问题：多实现（解释器/JIT/AOT）如何不分叉？Smalltalk/Squeak 的 image 模型、Lua 的统一 VM、CPython 的字节码（解释器与字节码长期语义漂移的历史教训）。Zio 的镜像不是活动栈快照——静态镜像与活动续体（call/cc 捕获的）是两个世界，恢复协议另立合同；这个区分避免了\"保存一切\"的乌托邦陷阱。\n</p>"
+    },
+    {
+      "id": "call-cc",
+      "title": "完整续体 call/cc",
+      "parent": "tail-calls",
+      "category": "semantics",
+      "summary": "捕获\"当前剩余计算\"为一等值；可多次调用，回到过去。",
+      "order": 5,
+      "html": "<h2 id=\"概念\">概念</h2><p>续体（continuation）是\"从当前点到程序结束的剩余计算\"。<code class=\"inline-verbatim\">call-cc</code> 把它捕获为普通函数值：调用它，程序跳回捕获点，剩余计算以你提供的值继续。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; 用续体做非局部退出（generator 风格）\n(define result nil)\n(call-cc (fn [k]\n  (println \"before\")\n  (k 42)          ; 跳回 call-cc 捕获点，返回 42\n  (println \"never\")))\n;; => 打印 before，随后 call-cc 返回 42；\"never\" 永不执行\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>Zio 采用*完整、可多次调用*的一等续体（ADR-023）——不是 one-shot 逃逸的简化品。multi-shot 意味着续体可重入：异常处理、协程、回溯搜索（S7 的 <code class=\"inline-verbatim\">amb</code>）都能自然表达。代价是深层的实现合同：续体跨 GC 与镜像恢复有明确规则，动态范围（<code class=\"inline-verbatim\">dynamic-wind</code>​ 的清理）在重入时按次序重放，预算与授权不因\"回到过去\"而复活。完整语义与限制（跨 form 边界、amb 嵌套等已知异常）记录在语言参考。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>续体是函数式语言设计中最锋利的刀： delimited（shift/reset，可组合、资源友好）与 undelimited（call/cc，表达力最大）之争贯穿整个控制流设计史。Scheme 选择了 undelimited；ML/Effect 系走 delimited；Zio 两者都有——完整 call/cc 进核心，结构化效应（=perform/handle=​）另立一层（见 Fiber 与效应节点）。学习价值：理解\"控制流本身就是数据\"这一步，很多看似复杂的功能（异常、生成器、回溯）都变成平凡的库函数。\n</p>"
+    },
+    {
+      "id": "capabilities",
+      "title": "能力与授权",
+      "parent": "io-host",
+      "category": "capability",
+      "summary": "能力集合由启动器授予；presence ≠ 授权，安装 ≠ 授权。",
+      "order": 20,
+      "html": "<h2 id=\"概念\">概念</h2><p>能力（capability）是\"可以做某类事\"的授权位：=file-read=​、​<code class=\"inline-verbatim\">file-write</code>​、​<code class=\"inline-verbatim\">network</code>​、​<code class=\"inline-verbatim\">process-spawn</code>​、​<code class=\"inline-verbatim\">environment</code>​、​<code class=\"inline-verbatim\">js-engine</code>​。启动器在启动时授予一个集合，运行期不可扩大。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(language-capabilities)\n;; => {:schema 2, :runtime-version \"0.6.0-dev\",\n;;     :engines {:js false, :py false, :host false}, ...}\n;; engines 表报告注册真值——不是授权状态\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>三条防混原则。其一，*presence ≠ 授权*：引擎面（js/py/host）注册进 root 只说明符号可解析，效果调用仍要授权。其二，*安装 ≠ 授权*：能力包装进目录不生效，manifest 只是\"需要什么\"的声明（见模块与包分支的 plugins 节点）。其三，*授权不可上行*：库、宏、MOP 方法都无法替调用者获得授权——授权沿调用链只能缩小。全部效果调用经 IoHost/host 端口检查，绕过路径不存在。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>capability-based security 是对象能力模型（object-capability model）的应用：引用即能力，不可伪造、可传递、可收缩。与 ACL（访问控制列表）的差别：能力跟随对象引用走，不需要中心授权表。EROS/KeyKOS 系统把它做成操作系统内核，WASI 把它做成系统调用边界，Zio 把它做成语言效果边界——三层可叠加。语言设计者的收获：安全模型的强度取决于\"能力获取路径是否全部显式\"，任何一条隐式路径（全局变量、环境探测）都会瓦解整座墙。\n</p>"
+    },
+    {
+      "id": "code-as-data",
+      "title": "代码即数据",
+      "parent": "zio",
+      "category": "semantics",
+      "summary": "同像性：程序用与数据相同的结构书写，可被读写、变换、求值。",
+      "order": 1,
+      "html": "<h2 id=\"概念\">概念</h2><p>Lisp 的中心思想：程序就是数据。代码以 S-expression 写出——与列表、向量、符号同一套语法——因此程序可以像数据一样被构造、遍历、变换，再交给求值器。<code class=\"inline-verbatim\">quote</code> 把表达式变回数据，<code class=\"inline-verbatim\">eval</code> 把数据变回程序：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(list '+ 1 2)\n;; => (+ 1 2)\n(eval (list '+ 1 2))\n;; => 3\n(quote (if a b c))\n;; => (if a b c)\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>Zio 把\"数据\"细分为三层（ADR-001）：*datum*（纯数据，可序列化）、*语法对象*（带来源位置的代码）、*运行时值*（求值后的结果）。区分三层的原因：宏需要读写代码结构（datum 层就够），而诊断与工具链需要来源（语法层），运行时层则完全独立。混用三层是许多 Lisp 方言历史问题的根源。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>同像性（homoiconicity）是 Lisp 家族的族徽，但它的意义不在\"炫技\"：它让宏成为普通的代码变换函数（对比 C 的文本宏预处理），让 REPL 中的每次输入都是一次微型编译。代价是可读性分层——读者必须能在脑中切换\"这段是数据还是代码\"；现代方言（含 Zio）用语法对象带来源的方式缓解诊断困难。\n</p>"
+    },
+    {
+      "id": "collections",
+      "title": "持久集合",
+      "parent": "zio",
+      "category": "data",
+      "summary": "默认不可变、结构共享；\"改动\"产生新值，旧值依旧可用。",
+      "order": 9,
+      "html": "<h2 id=\"概念\">概念</h2><p>持久数据结构：每次\"修改\"返回新集合，与旧集合共享未变化的内部节点。向量追加、映射 assoc 都是 O(log n) 路径复制：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def v [1 2 3])\n(def v2 (conj v 4))\nv  ;; => [1 2 3] —— 旧值完好\nv2 ;; => [1 2 3 4]\n(def m {:a 1})\n(assoc m :b 2)\n;; => {:a 1 :b 2}；m 不变\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>默认不可变（ADR-003）不是教条，而是三个工程收益的交点：别名安全（共享引用不会被别人改掉）、并发友好（不需要锁就能安全读）、撤销/历史几乎免费。可变性以显式形态存在：可变资源（buffer、box）是一等但清晰的少数派，持久集合到可变资源的边界由合同明确。结构共享的底层由 im（immutable.js 同族）承载，语义归语言合同。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>持久数据结构源自 Okasaki 的函数式数据结构研究与 Clojure 的工程化（向量 32 叉树、HAMT 映射）。学习要点：不可变集合的性能模型与可变完全不同——\"改一个元素 = O(log n)\"听起来比 O(1) 差，但省下的防御性拷贝与同步开销在真实程序里通常反超。设计一门语言时，\"默认集合可变还是不可变\"是最影响生态气质的决定之一。\n</p>"
+    },
+    {
+      "id": "conditions",
+      "title": "Condition 与 restart",
+      "parent": "call-cc",
+      "category": "semantics",
+      "summary": "错误不是终点：抛出点悬挂，恢复策略由上层现场选择。",
+      "order": 6,
+      "html": "<h2 id=\"概念\">概念</h2><p>condition/restart 把\"出错\"与\"如何恢复\"分离。抛出 condition 后程序在抛出点悬挂；上层安装的 handler 从一组*重启项*（restart）里选择恢复方式，恢复发生在抛出点现场。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; 重启项在抛出点定义；handler 在外层选择\n(handle\n  (perform (restart-parse :fallback \"0\"))\n  (fn [c]\n    (case (condition-kind c)\n      :parse-failure (invoke-restart c :fallback)\n      :rethrow c)))\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>与常见异常的关键差异：异常把\"处理逻辑\"绑死在 catch 点，恢复只能\"从头再来\"；restart 把策略选择放在上层、恢复动作放在现场——交互式调试器、批处理重试、解析降级都不再需要重新设计控制流。Zio 的恢复协议是语言核心（ADR-007），与完整续体、<code class=\"inline-verbatim\">dynamic-wind</code> 清理、预算记账共同定义（ADR-023/021）：恢复不回滚已发生的 I/O，不复活已耗尽的预算。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>这套设计直接继承 Common Lisp 的 condition system——CL 社区几十年的实践证明它优于 try/catch 的场景：交互式开发（SLIME 的 restart 菜单）、容错系统。理念源自\"错误恢复是程序的一部分，不只是错误报告\"。SICP 式的说法：异常处理回答\"出错了怎么办\"，condition 系统回答\"在出错的地方，有哪些继续的可能\"。\n</p>"
+    },
+    {
+      "id": "controlled-evolution",
+      "title": "受控修改",
+      "parent": "l7-query",
+      "category": "evolution",
+      "summary": "提议、验证、采用分离：候选代码的事实不由提议者裁决。",
+      "order": 32,
+      "html": "<h2 id=\"概念\">概念</h2><p>语言内修改走三阶段：*提议*（候选代码/宏/库）→ *验证*（有界会话中实际执行、对照结果）→ *采用*（显式确认后进入当前环境）。每阶段是独立操作，不自动连跳。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; 候选在有界会话（零授权 + 预算）中评价：\n;;   zio --step-limit 100000 --timeout-ms 5000 candidate.zio\n;; 事实（输出、错误、性能）由执行产生，不由提议文本声明\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>安全属性来自三个分离。其一，提议者无法自我验证：有界会话的授权与提议来源无关。其二，验证结果不可伪造：求值事实由 VM 产出（含预算记账），\"我认为它对\"不是输入。其三，采用是显式状态变更：不隐式生效、不自动部署，回滚是普通操作。这套机制与 MCP 会话面（AI 代理驱动）、L7 查询面（获取真值）共同构成\"语言作为 AI 协作 substrate\"的完整合同——这是设计目标\"语言内探索与受控修改\"的落地。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>self-modifying systems 的安全设计在 AI 时代突然变成主流问题。已有谱系：沙箱执行（WASM/容器——进程级）、提案-评审流（开源治理——人工级）、证明携带代码（学术——形式级）。Zio 的位置是把\"验证即执行\"做成语言合同：候选在受预算约束的真实语义里跑，输出是事实。与 LLM 结合的意味深远：模型的输出只是提议，语言会话才是裁判——这从结构上排除了\"模型声称成功\"这一类失败。\n</p>"
+    },
+    {
+      "id": "embed",
+      "title": "反向嵌入",
+      "parent": "js-families",
+      "category": "interop",
+      "summary": "宿主语言调用 Zio：Rust crate、WASM 包、pyo3——嵌入者决定授权。",
+      "order": 29,
+      "html": "<h2 id=\"概念\">概念</h2><p>三个方向的外语宿主可以把 Zio 嵌进来：\n</p><pre class=\"src-block\" data-language=\"rust\"><code class=\"language-rust\">// Rust: zio-core crate\nlet ctx = language_context(ModuleRoots::empty())?;\nlet value = eval_source(&#x26;ctx, \"(+ 1 2)\")?;\n</code></pre><pre class=\"src-block\" data-language=\"js\"><code class=\"language-js\">// 浏览器/Node: @lszio/zio-core（WASM）\nconst session = new ZioSession();\nconst { value, output } = session.eval_capture(\"(println \\\"hi\\\") (+ 1 2)\");\n</code></pre><pre class=\"src-block\" data-language=\"python\"><code class=\"language-python\"># Python: pyo3 包 zio\nimport zio\nresult = zio.eval(\"(reduce + [1 2 3])\")   # => 6\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>反向嵌入与正向调用的授权方向相反：正向是\"Zio 程序拿外语能力\"，反向是\"外语宿主给 Zio 多少能力\"。合同核心：*默认零授权*——<code class=\"inline-verbatim\">ModuleRoots::empty()</code> 与空能力集合起步，嵌入者显式加根与授权；会话生命周期（eval/eval<sub>capture</sub>/reset）与预算、取消共享 harness 合同。本站点的全部编辑器、REPL 与函数地图示例就是 <code class=\"inline-verbatim\">@lszio/zio-core</code> 的真实用户。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>\"可嵌入语言\"是语言设计的高阶考题：Lua 因为可嵌入成为游戏业事实标准；Python 嵌入难在 GIL 与全局解释器状态；Ruby 嵌入难在全局 GC 根。设计要点有三：多实例（一次进程多个独立会话）、零全局状态（不依赖环境变量/全局注册表）、授权显式（嵌入者拿到的是白板还是全权，必须由 API 决定而不是默认）。Zio 的答案三条全占——这决定了它适合 Agent 场景的多租户会话。\n</p>"
+    },
+    {
+      "id": "equality",
+      "title": "相等与哈希",
+      "parent": "collections",
+      "category": "data",
+      "summary": "身份、数值、结构三层相等；哈希与相等必须一致。",
+      "order": 10,
+      "html": "<h2 id=\"概念\">概念</h2><p>三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​<code class=\"inline-verbatim\">=​：数学上相等吗）、*结构相等*（=equal?</code>​：内容一样吗）。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def a [1 2 3])\n(def b [1 2 3])\n(def c a)\n(= a b)     ;; => true  结构相等\n(eq? a c)   ;; => true  同一对象\n(eq? a b)   ;; => false（实现定义，勿依赖）\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>相等与哈希的一致性是合同：结构相等的两个值必须有相同哈希，否则映射/集合静默出错。Zio 的哈希基于结构内容（非内存地址），因此跨 VM、跨序列化往返仍然一致——这也是\"身份不能靠物理地址猜测\"这条设计原则的落点。可变键（buffer、box）按身份哈希，可变内容与哈希稳定性之间的矛盾被推到类型层面而非运行时惊喜。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>相等语义是语言设计里\"看似简单、实则处处代价\"的样板：Java 的 ==/equals 分裂、JavaScript 的 ==/===/Object.is 三层、Python 的 _<sub>eq</sub>__/is。核心问题是集合成员判定需要哈希，而\"什么算相同\"依赖类型体系；Lisp 传统（eq/eql/equal/equalp 四层）给出最清晰的分层教学范例。Zio 简化为三层并强制哈希一致性——学习价值在于看到\"语义决定数据结构\"。\n</p>"
+    },
+    {
+      "id": "eval-pipeline",
+      "title": "求值管线",
+      "parent": "macros",
+      "category": "semantics",
+      "summary": "读 → 展开 → 编译/求值；一份语义合同，多条执行路径。",
+      "order": 8,
+      "html": "<h2 id=\"概念\">概念</h2><p>一个程序的旅程：读取器产出 datum → 宏展开器变换 → 编译器产出字节码（或解释器直接求值）→ VM 执行。每一段都是独立的合同面：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; 同一份源码，三条执行路径：\n;; 1) Rust 解释器  2) 字节码 VM  3) Zio 元循环解释器\n(map (fn [x] (* x x)) [1 2 3])\n;; 三者必须给出同一结果——合同测试钉死\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>\"多条执行路径、一份语义\"是 Zio 最重的合同约束：行为一致性由对照测试（compiled vs interpreted）逐条验收，任何一条路径出现独有行为都是 bug 而非特性。这个约束换来的能力：解释器适合启动与交互，VM 适合长跑，元循环适合自宿验证——语义不因执行路径分叉。宏展开管线同样跨语言一致（Rust expander 与 <code class=\"inline-verbatim\">expand.zio</code> 对偶）。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>\"解释器与编译器是否一个语义\"在多数动态语言里答案是模糊的（Python 的 exec 语义 vs 字节码、Ruby 的多种实现各有方言）。Racket 用\"语言即库\"把管线做成显式组件；Zio 同样把管线组件化，但更进一步——每段管线自己也是 Zio 写的（自宿分支），语言因此可以描述自己的执行。这是理解\"语言作为可编程基础设施\"的最好入口。\n</p>"
+    },
+    {
+      "id": "fibers",
+      "title": "Fiber 与效应",
+      "parent": "bytecode-vm",
+      "category": "execution",
+      "summary": "perform/handle 结构化效应 + VM Fiber 调度；并发方向是独立 VM 与消息传递。",
+      "order": 16,
+      "html": "<h2 id=\"概念\">概念</h2><p>效应（effect）把\"程序要什么\"与\"怎么给\"分离：<code class=\"inline-verbatim\">perform</code> 请求效应，<code class=\"inline-verbatim\">handle</code> 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(handle\n  (perform (ask :name))\n  (fn [req] (case (:kind req) :ask \"zio\" ...)))\n;; 效应请求在 handle 处被解释——测试时换成 mock 解释器即可\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>效应层（ADR-043）与续体层（ADR-023）的关系：call/cc 是原始控制（表达力最大、实现最重），perform/handle 是结构化控制（可组合、易于推理）——前者进核心保证完备，后者面向日常程序。并发方向（ADR-014）独立于两者：独立 VM + 消息传递（CSP 风格），不做共享内存线程——堆不被共享，就没有数据竞争；Future/Channel 是消息协议，不是并发魔法。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>algebraic effects 是近年语言设计的显学（Koka、OCaml 5、Eff）：把\"副作用\"从隐藏上下文变成可传值、可拦截的一等对象。与 async/await 的对比极具启发：async 是把一种效应（异步）硬编码进语言，effect handlers 是把\"任意效应\"变成库级可扩展。Zio 的独立 VM 并发路线与 Erlang/Go 同族——\"share nothing\" 是消灭数据竞争最简单的方式，代价是消息传递的序列化开销。\n</p>"
+    },
+    {
+      "id": "heap-gc",
+      "title": "堆与 GC",
+      "parent": "bytecode-vm",
+      "category": "execution",
+      "summary": "运行时拥有堆；collector 在实例边界选择；弱引用可表达。",
+      "order": 15,
+      "html": "<h2 id=\"概念\">概念</h2><p>运行时拥有堆（runtime-owned heap）：对象的分配、追踪、回收都归 VM 实例管理；collector 是可替换组件，在实例创建时选定。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; 语言层不暴露 GC 控制——回收是运行时职责\n;; 弱引用是唯一显式手段：不阻止回收\n(def w (make-weak-ref obj))\n(weak-ref-get w)  ;; 回收后 => nil\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>两条边界（ADR-022）。其一，GC 不自动提供线程安全：堆所有权与并发模型（独立 VM + 消息传递，ADR-014）共同设计，共享可变堆不是前提。其二，明确非目标：不要求活动堆热切换 GC——换 collector 是实例生命周期事件，不是运行中事件。引用环可回收（tracing 语义），闭包保持语义可达环境；\"用弱引用替换可达闭包\"这类伪修复被显式否决。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>GC 设计的核心光谱：stop-the-world vs 并发（Go）、分代 vs 区域（Rust 不 GC 但有所有权）、移植性 vs 性能。语言设计视角的关键问题不是\"选哪个算法\"而是\"堆属于谁\"——运行时拥有（可多实例、可嵌入、可隔离）vs 进程全局（单例、嵌入难）。前者是 Zio 选的：每个会话独立堆，Agent 评价可以开就丢、丢不污染。\n</p>"
+    },
+    {
+      "id": "host-primitives",
+      "title": "host/* 原语",
+      "parent": "capabilities",
+      "category": "capability",
+      "summary": "HTTP、子进程、存储、环境——授权后的宿主能力面；rs/ 别名同名。",
+      "order": 21,
+      "html": "<h2 id=\"概念\">概念</h2><p><code class=\"inline-verbatim\">host/*</code> 是宿主能力的具体面：HTTP 客户端与服务端、子进程与协议管道、原子文件写与目录操作、环境变量、张量后端。每个原语在授权检查后注册；同名 <code class=\"inline-verbatim\">rs/*</code> 别名是 Rust 实现的另一入口。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; :network 授权后\n(host/http-request {:method \"GET\" :url \"https://example.com\" :headers {}})\n;; => {:status 200, :body &#x3C;buffer>, ...}\n\n;; :process-spawn 授权后\n(host/process-spawn {:cmd [\"python\" \"-I\" \"-u\"] ...})\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>原语的设计合同：显式参数（无全局状态）、受控超时、错误词表固定（capability-denied 不会伪装成网络错误）、返回值是结构化数据而非裸句柄（HTTP 服务端例外——句柄 + next/readable 协议模拟流）。实现选型刻意保守：ureq（无隐式代理/重定向）、tokio 单线程 runtime（服务端）、rusqlite（存储）——第三方库在 Rust 层复用，Zio 层只见合同。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>\"标准库要不要带 HTTP\"是语言设计的经典辩论（Go 带了、C 不带、Rust 社区让 crate 竞争）。Zio 的三层答案：语言核心零网络；可信宿主层（contribs/native/host）带实现但必须授权；包层（plugins）组合原语成领域 API（gh-issues）。这样\"能力缺失\"与\"库缺失\"是两种明确不同的错误。学习价值：能力面 API 的形状决定了\"授权错误\"的用户体验——好的设计让 denied 消息自己说明需要什么。\n</p>"
+    },
+    {
+      "id": "io-host",
+      "title": "IoHost 端口",
+      "parent": "zio",
+      "category": "capability",
+      "summary": "所有外部效果的单一端口；实现可替换，语义合同不变。",
+      "order": 19,
+      "html": "<h2 id=\"概念\">概念</h2><p>IoHost 是语言与外界之间唯一的效果端口：print、read、文件读写、路径操作都通过它发生。语言内核定义接口，宿主提供实现：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">StdIoHost      真实文件系统 + stdin/stdout（CLI）\nBrowserIoHost  console + 内存虚拟文件系统（浏览器 WASM）\nBufferIoHost   全内存沙箱（测试与有界运行）\nWasiIoHost     preopen 目录授予（WASI）\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>把效果收口到一个端口（ADR-011），换来三个可组合的性质。其一，*测试与生产同语义*：测试沙箱不是 mock 库，而是同一接口的内存实现——代码在 BufferIoHost 与 StdIoHost 上可观察行为一致。其二，*授权有唯一检查点*：能力判定在端口入口，库与候选代码无法绕过。其三，*嵌入者的自由度*：宿主可以完全重定义\"文件是什么\"（内存、数据库、网络盘）而不改语言。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>这是 Hexagonal Architecture（六边形架构/端口-适配器）在语言层的实现，也是 WASI 的 capability-based I/O 的近亲。设计上的关键决策是\"哪些效果属于语言\"：print/文件属于（每种宿主都有意义），线程、信号、图形则不属于。这条线划在哪里，决定了一门语言能否安全嵌入——效果越少越可嵌入，但日常开发越绕；Zio 的答案是最小集 + 宿主扩展面（host/*）。\n</p>"
+    },
+    {
+      "id": "js-families",
+      "title": "js/ 两家族",
+      "parent": "rs-alias",
+      "category": "interop",
+      "summary": "原生 QuickJS 引擎与浏览器 globalThis 两套面，如实分立不冒充统一。",
+      "order": 28,
+      "html": "<h2 id=\"概念\">概念</h2><p>原生宿主的 <code class=\"inline-verbatim\">js/*</code> 是 QuickJS 引擎面：值按句柄跨越边界，回调经 <code class=\"inline-verbatim\">js/on</code> 注册：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def e (js/new))\n(js/eval e \"2 + 3\")       ;; => 5\n(js/on e \"callback\" (fn [x] (* x 2)))\n(js/call e \"callback\" [21])  ;; JS 调回 Zio => 42\n</code></pre><p>浏览器 WASM 的 <code class=\"inline-verbatim\">js/*</code> 直连 <code class=\"inline-verbatim\">globalThis</code>：<code class=\"inline-verbatim\">js/dom-set-text</code>​、​<code class=\"inline-verbatim\">js/console-log</code>​、点分全局符号——在线运行与 playground 用它操作页面。\n</p><h2 id=\"设计思路\">设计思路</h2><p>两家族签名不同是*如实分立*而非未完成：原生引擎有句柄生命周期（owner、释放后拒绝），浏览器环境没有；硬造统一面只会两头说谎。统一方向已挂起为独立工作项（issue #32），以通用引擎协议（多 runtime profile）为目标——文档与函数地图分别记录两族签名，没有\"看起来兼容\"的假象。值映射合同：数值按值跨（bigint 精确）、字符串按值、对象按句柄（原生）或直接引用（浏览器）。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>嵌入式脚本引擎选型是嵌入设计第一课：Lua（游戏业标准，C API 简洁）、QuickJS（ES2020 全支持、体积小、可确定释放）、V8（快但重）。句柄式 FFI（对象留在引擎内，宿主持不透明句柄）与拷贝式（跨边界序列化）的分界在\"对象图复杂度\"——句柄省拷贝但要管理生命周期，拷贝简单但大对象图昂贵。Zio 两家族分别示范了两种模型的完整合同。\n</p>"
+    },
+    {
+      "id": "l7-query",
+      "title": "L7 查询面",
+      "parent": "zio",
+      "category": "evolution",
+      "summary": "符号、文档、示例、能力都是运行时可查询的数据。",
+      "order": 30,
+      "html": "<h2 id=\"概念\">概念</h2><p>语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(apropos \"map\" 0 20)            ;; 分页列出匹配符号\n(describe-symbol 'map)          ;; 完整元数据\n(doc 'call-cc)                  ;; 打印文档\n(language-capabilities)         ;; 运行时版本 + 引擎注册真值\n(module-exports :std.cl)        ;; 模块导出集合\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>L7 的合同目标：*native 元数据全覆盖*——每个内置函数都携带参数表、文档与分类；.zio 源码函数按定义处注释提取（=doc<sub>block</sub><code class=\"inline-verbatim\"> 从注册源码的 span 被动读取，不求值目标）。这份元数据是本站函数地图与语法参考的唯一数据源：=tools/export-symbol-map.zio</code>（一个 zio 脚本！）分页导出全表，站点构建管线消费它。文档与代码同源由此成为机制而非纪律。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>自描述运行时的鼻祖是 Smalltalk（一切皆对象、一切可检查）与 CL（documentation property、describe）。设计挑战在于覆盖率的强制性：靠约定会腐烂，靠合同测试（全部符号 documentation: available 被测试钉死）才不腐烂。另一个收获：查询不求值——<code class=\"inline-verbatim\">apropos</code> 读元数据，永不执行目标函数，这让\"查文档\"在零授权会话里也安全。\n</p>"
+    },
+    {
+      "id": "layering",
+      "title": "分层原则",
+      "parent": "zio",
+      "category": "delivery",
+      "summary": "langs / libs / contribs / apps 四层；领域中立词汇进语言仓库。",
+      "order": 33,
+      "html": "<h2 id=\"概念\">概念</h2><p>仓库布局即架构边界：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">langs/     语言本体：core、cli、wasi、mcp\nlibs/      领域中立内置包：std、numa、rill、interop、plugins\ncontribs/  可信宿主/引擎/传输/编辑器适配 + npm 打包\napps/      语言站点与应用消费者\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>分层的准入规则：<code class=\"inline-verbatim\">libs/</code> 只收\"领域中立词汇\"（持久集合、CLI 解析、数值——任何 Zio 程序都可能有用的东西）；业务领域包归各自仓库。<code class=\"inline-verbatim\">contribs/</code> 收\"可信但有外语属性\"的东西：Rust 引擎、Python 桥、编辑器扩展。消费者（loom/groiz——agent 编排栈）持有业务，不反向定义语言语义；学习评价、发布治理、应用状态机不进 core。这条边界防止了语言仓库变成万能仓库——多数语言生态的慢性病。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>分层与治理的关系比与目录的关系重要：Racket 的发布单元、Rust workspace、Python 的 stdlib 膨胀争议，都是同一问题的不同答案。值得学的判断标准：\"换一个维护团队还能独立演进吗？\"——numa 数值库可以独立发版（不绑 core 生命周期），contribs/native/py 可以按 Python 版本独立迭代。语言仓库只保留\"语义一致性需要的部分\"，其余皆为消费者。\n</p>"
+    },
+    {
+      "id": "lexical-binding",
+      "title": "词法作用域与闭包",
+      "parent": "zio",
+      "category": "semantics",
+      "summary": "名字在定义处解析；函数携带定义时的环境。",
+      "order": 3,
+      "html": "<h2 id=\"概念\">概念</h2><p>词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defn make-counter []\n  (let [n (box 0)]\n    (fn [] (set-box! n (+ (unbox n) 1)))))\n(def c1 (make-counter))\n(def c2 (make-counter))\n(c1) (c1) (c2)\n;; 两个计数器各自独立——闭包捕获的是环境，不是变量名\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>Zio 同时是 Lisp-1 与 Lisp-2：变量与函数各有命名空间（变量槽 + 函数槽），<code class=\"inline-verbatim\">defn</code> 在两个槽都放置定义（主面），<code class=\"inline-verbatim\">defun</code> 是 CL 形状入口（ADR-044）。双命名空间解决了 Lisp-1 的经典痛点——局部变量遮蔽全局函数（​<code class=\"inline-verbatim\">(def map ...)</code> 之后还能调用 <code class=\"inline-verbatim\">map</code> 吗）——代价是宏展开与函数引用需要明确\"取哪个槽\"。这个取舍的完整讨论见 ADR-044。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>动态作用域（Emacs Lisp 旧世界）让名字沿调用栈解析，程序不可局部推理；词法作用域（Scheme 1975 年确立）让每个表达式可以脱离上下文理解——这是\"程序即数学对象\"传统的基础。闭包捕获语义也有流派：捕获变量还是捕获值？Zio 捕获绑定本身（与 Scheme 一致），配合不可变默认值，回避了共享可变状态的大部分陷阱。\n</p>"
+    },
+    {
+      "id": "libdoc",
+      "title": "源码即文档",
+      "parent": "l7-query",
+      "category": "evolution",
+      "summary": ";; doc: 注释是文档唯一事实；站点参考页是它的投影。",
+      "order": 31,
+      "html": "<h2 id=\"概念\">概念</h2><p>库文档写在定义处：<code class=\"inline-verbatim\">;; doc:</code> 块紧跟定义，首行是签名摘要，缩进行成为可运行示例。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; doc: (double x) — 返回 x 的两倍。\n;; doc:\n;; doc:   (double 3)\n;; doc:   ; 预期 6\n(defun double [x] (* x 2))\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>约定只有三条（libdoc 约定 + ADR-025）：注释紧贴定义（空行切断归属）、缩进产生示例块、不维护第二份文档。执行机制两遍落地：运行时 <code class=\"inline-verbatim\">doc_block</code> 从注册源码的 span 提取（<code class=\"inline-verbatim\">apropos</code> 可查）；构建期 =zio-lib-docs.mjs 直接解析源文件生成 <em>reference</em> 页面。手写第二份同名说明被视为设计违规——它必然与源码分叉。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>\"文档腐烂\"是所有软件生态的慢性病，根因是文档与代码是两套系统。已知的解法谱系：docstring（CL/Python——与代码同文件但无强制）、类型即文档（TypeScript/Haskell——签名强制但语义靠注释）、literate programming（Knuth——文档为主代码为辅）。Zio 选择的强制点在工具链：提取失败构建即失败，示例可运行且运行结果可见。收获：好的文档机制不是\"鼓励写注释\"，而是\"让第二份文档无处安放\"。\n</p>"
+    },
+    {
+      "id": "macros",
+      "title": "宏与展开阶段",
+      "parent": "code-as-data",
+      "category": "semantics",
+      "summary": "在求值前把代码变换成代码；语言的自扩展机制。",
+      "order": 7,
+      "html": "<h2 id=\"概念\">概念</h2><p>宏是接收代码、返回代码的函数，在求值前展开。新控制结构、新记法、编译期计算都以普通函数书写：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defmacro unless [test body]\n  (list 'if test nil body))\n(unless false 42)\n;; => 42\n\n(defmacro swap! [syntax-rules ...])  ;; syntax-rules 形式:模式匹配式宏\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>两个核心决定。其一，展开阶段显式：宏运行在\"读完了、还没求值\"的窗口，展开期依赖（宏用到的函数）必须可用，阶段混淆是编译期错误。其二，卫生方向（ADR-010）：宏引入的绑定不应意外捕获调用方的名字——Zio 现有 <code class=\"inline-verbatim\">defmacro</code> 是非卫生的、<code class=\"inline-verbatim\">syntax-rules</code> 提供模式化重写，完整卫生系统（syntax object）是已采纳方向而非已交付能力，文档如实区分。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>宏是 Lisp 的\"元语言能力\"：语言用普通函数扩展自身，而不是等发行版加语法。设计上的世纪之争是卫生性：非卫生宏（defmacro）强大但易踩捕获陷阱；卫生宏（syntax-rules/syntax-case）安全但表达受限、实现复杂。Zio 的分层答案——非卫生为底、模式宏为常用面、卫生为方向——与 Racket 的经验一致：卫生系统值得做，但不该让简单宏变得笨重。\n</p>"
+    },
+    {
+      "id": "mcp",
+      "title": "MCP 会话面",
+      "parent": "capabilities",
+      "category": "capability",
+      "summary": "stdio JSON-RPC 的会话协议：创建、编译、求值、暂停恢复、预算熔断。",
+      "order": 22,
+      "html": "<h2 id=\"概念\">概念</h2><p>zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，八个工具覆盖完整生命周期。\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">initialize → notifications/initialized\ntools: create_session / compile / eval / run\n       cancel / pause / resume / close_session\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>MCP 面与会话内核共享语言语义（同一个 harness 合同）：AI 代理与人类 REPL 说话的是同一套行为，没有\"AI 专用方言\"。会话是服务端状态：每会话独立上下文、授权由服务启动方给定、预算熔断与会话拆除有明确合同。已知缺口如实跟踪：文件基座 per-run 重建（跨 run 的文件持续性）是 issue #31 记录的基座矛盾。MCP 的分发形态：随产物安装 + 作为能力包按需下载（包管理工作包方向）。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>MCP（Anthropic 的 Model Context Protocol）把\"给模型工具\"标准化成了 JSON-RPC 会话。语言运行时提供 MCP 面的深层意义：AI 从\"生成代码文本\"升级为\"驱动有合同的语言会话\"——编译错误、求值结果、预算耗尽都是结构化反馈而非文本猜测。这正是\"语言内探索与受控修改\"目标的落地面：候选代码在有界会话里评价，事实不由提议者裁决。\n</p>"
+    },
+    {
+      "id": "module-system",
+      "title": "模块系统",
+      "parent": "zio",
+      "category": "modules",
+      "summary": "require 按点名装载；解析只发生在授权根内，逃逸即拒绝。",
+      "order": 23,
+      "html": "<h2 id=\"概念\">概念</h2><p>模块是文件级装载单位：点分名映射到授权根下的路径，<code class=\"inline-verbatim\">require</code> 按需装载并缓存。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(require :std.cl)            ;; &#x3C;root>/libs/std/cl.zio\n(require :numa.vector)\n(require :libs.plugins.procs :refer [plugin-manifest])\n(module-exports :libs.plugins.procs)\n;; 装载前 => :not-loaded；require 后列出导出\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>解析合同的三条硬规则。其一，*只在授权根内解析*（=ModuleRoots=​）：--lib-dir、ZIO<sub>PATH</sub>、安装树都是显式根，点分名越出根即拒绝——模块路径不能成为文件读取的旁路。其二，*装载是语义事件*：require 的副作用与顺序、循环 require 的行为、导出集合的快照都有合同。其三，*符号身份与模块分离*（ADR-024）：require 解决的是\"装载什么\"，符号归属是 Package 的事——两套机制不互相冒充。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>模块系统的设计空间：文件即模块（Python/Node）vs 显式模块语言（Racket 的 module 是语言构造）。\"路径即模块名\"的陷阱在 Zio 里被授权根规则封住——对比 Node 的相对路径解析历史漏洞（require 可触达任意文件）。设计收获：模块系统的安全属性（逃逸拒绝）应该像类型检查一样默认存在，而不是部署时的可选加固。\n</p>"
+    },
+    {
+      "id": "numeric-tower",
+      "title": "数值塔",
+      "parent": "collections",
+      "category": "data",
+      "summary": "精确整数默认、溢出是错误、bigint 无限精度、浮点显式提升。",
+      "order": 11,
+      "html": "<h2 id=\"概念\">概念</h2><p>数值类型按精度分层：机器整数（快、精确、溢出是硬错误）、任意精度 bigint（无限精度）、浮点（近似、显式）。混合运算的规则显式定义，精确值不会静默变成近似值：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(* 2 3 4)          ;; => 24（精确）\n(+ (expt 2 100) 1) ;; 30 位数字，无精度损失——bigint 自动接管\n(/ 10 2)           ;; 整数域规则明确\n(* 1.5 2)          ;; 浮点提升是显式路径\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>核心立场：*精确整数不因范围扩大而静默变成近似浮点*。机器整数溢出在多数语言里是回绕（C）或静默升格（Python bigint）或浮点污染（JS）；Zio 选择\"溢出是错误 + bigint 自动接管\"——错误路径显式，精确路径无界。数值塔的完整集合（有理数、定点）与 <code class=\"inline-verbatim\">/</code> 的最终语义是设计待定项，ADR 如实记录，不让实现偶然定案。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>数值塔的经典参照是 Scheme（exact/inexact 二分）与 Common Lisp（rational 自动约分）。JavaScript 的 Number 单精度陷阱（​<code class=\"inline-verbatim\">0.1+0.2≠0.3</code>​）与 Java 的 int 溢出静默回绕是反面教材。语言设计视角：数值类型集是\"性能与正确性\"的主战场——机器字宽运算比 bigint 快一个数量级，所以\"快路径精确 + 慢路径无界\"是工程与数学的公约数。\n</p>"
+    },
+    {
+      "id": "packages",
+      "title": "包管理方向",
+      "parent": "plugins",
+      "category": "modules",
+      "summary": "项目清单、版本解析、锁文件、离线复现——分发不碰授权。",
+      "order": 25,
+      "html": "<h2 id=\"概念\">概念</h2><p>包管理回答\"程序需要哪些别的程序、什么版本、从哪来、怎么保证明天还装得出一样的\"。设计中的形状：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">zio.json   项目清单：名字、依赖约束、根声明\nzio.lock   解析结果 + 每个 pack 的内容身份（sha256）\n~/.zio/packs/&#x3C;name>/&#x3C;version>/   全局缓存\nregistry/packs.json             仓库内提交的索引\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>四条边界（WP-08 工作包）。其一，*分发与授权分离*：装包永不授权（plugins 节点原则的延伸），锁文件只声明装载根。其二，*锁文件是内容身份*：重装必须字节一致，sha256 对得上才通过——可复现构建是一等验收项。其三，*离线优先*：缓存命中即可装，不联网也能完整复原。其四，*不建中央服务*：registry 是仓库内提交的索引文件，产物挂 GitHub Release——去中心从第一天开始。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>包管理设计三大流派：中心 registry（npm/pypi，方便但单点）、git 直接依赖（Go modules 的最初形态）、内容寻址（Nix，最彻底）。锁文件的哲学演进也值得读：Cargo.lock 与 package-lock 的教训是\"解析结果必须可复现\"——同样的约束文件今天解析出 A 版本、明天解析出 B 版本，等于把构建变成了抽奖。Zio 把\"锁 = 内容身份\"定为合同，是 Nix 式严格性在语言包管理的落地。\n</p>"
+    },
+    {
+      "id": "platforms",
+      "title": "跨平台",
+      "parent": "artifacts",
+      "category": "delivery",
+      "summary": "Linux/macOS/浏览器/WASI 各自验收；支持范围绑定宿主 profile。",
+      "order": 35,
+      "html": "<h2 id=\"概念\">概念</h2><p>平台不是\"编译过去就算支持\"，而是\"该平台的验收全绿\"。当前真实范围：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">Linux x86_64 / aarch64    全量：语言 + 工具链 + 全部能力面\nmacOS x86_64 / aarch64    语言 + 工具链 + JS 引擎；命名空间隔离的\n                          进程执行按能力拒绝（需 Linux namespaces）\n浏览器（wasm32）          语言内核 + js/globalThis 面；无文件与进程\nWASI                      单文件 wasm，--grant 目录授予\nWindows                   因 zio-host 不编译而缺位——如实记录\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>诚实边界是设计原则：每个平台的限制写进发行文档（macOS 无 namespaces → 进程监禁拒绝并报 capability-denied，Windows 缺位写明原因），不用\"部分可用\"冒充\"完全支持\"。能力面的平台差异从语义层就存在：浏览器 IoHost 没有文件系统、WASI 只有 preopen 目录——同一语言合同在不同宿主 profile 下的表现由文档逐条说明。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>跨平台语言发行的真实难点不在编译而在*能力面*：GUI、进程、文件、网络在每种平台的形态都不同。对照：Java\"write once\"神话依赖 JVM 抽象掉平台差异（代价是 lowest-common-denominator）；Rust 目标三级支持体系（tier 1/2/3）是\"诚实边界\"的工程范本。嵌入式/边缘方向（ESP32 固件）在路线图中独立建模——MCU 的资源合同（内存、芯片 SDK、刷写流程）不能从 WASI 目标推导。\n</p>"
+    },
+    {
+      "id": "plugins",
+      "title": "能力包",
+      "parent": "module-system",
+      "category": "modules",
+      "summary": "libs/plugins 的官方包；manifest 声明所需授权，require 按需装载。",
+      "order": 24,
+      "html": "<h2 id=\"概念\">概念</h2><p>能力包是普通的可 require 模块加上一份 manifest 约定：导出 <code class=\"inline-verbatim\">(plugin-manifest)</code> 返回声明表。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(require :libs.plugins.gh-issues :refer [plugin-manifest])\n(plugin-manifest)\n;; => {:name :gh-issues\n;;     :capabilities [:network :environment]   ; 需要什么授权\n;;     :host-natives [\"host/http-request\" \"host/getenv\"]\n;;     :functions {:issues-list \"GET /repos/{repo}/issues ...\"}}\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>manifest 不是注册表也不是授权书——它回答三个问题：这个包*需要*哪些能力位、依赖哪些原语面、提供哪些函数（附人读的 API 说明）。设计原则：*插件不授予任何东西*。require 按需装载是 fail-closed 的：缺宿主面时效果调用以 unbound 拒绝，而不是静默降级。当前两个官方包：gh-issues（GitHub REST）、procs（NDJSON 协议 worker 编排）；外部进程形态的接入（LSP、MCP、外部 agent）首选外部适配器三模式（subprocess/acp/relay）。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>插件系统的永恒难题是信任模型：动态加载（dlopen）把信任问题变成恶意代码问题。Zio 的答案：包是源码形态（可审计）、能力不随装载传递、native 引擎编译期链接运行期注册——没有运行时 dlopen，因此没有\"装了个包就获得原生权限\"的通道。对比 npm 生态的供应链事故：权限模型与分发模型分离，是抵御\"一次 install 全权到手\"的结构性防线。\n</p>"
+    },
+    {
+      "id": "py-sidecar",
+      "title": "py/ sidecar",
+      "parent": "rs-alias",
+      "category": "interop",
+      "summary": "独立 Python 进程 + NDJSON 管道；双授权；任何装进解释器的包都能用。",
+      "order": 27,
+      "html": "<h2 id=\"概念\">概念</h2><p><code class=\"inline-verbatim\">py/*</code> 面通过 sidecar 进程调用 Python：启动真实解释器（=python -I -u=​），经 stdin/stdout 的 NDJSON 帧协议通信。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(py/start)\n(py/eval \"1 + 1\")                  ;; => 2\n(py/call \"math\" \"gcd\" [48 18])     ;; => 6\n(py/close)\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>安全与隔离是设计核心：进程组隔离（一次杀干净）、rlimits（资源上限）、严格 JSON 值 profile（跨界值只有 JSON 能表达的形状，拒绝句柄幻觉）、错误词表封闭（Python 异常翻译成有限的错误类别）。授权是双重的：<code class=\"inline-verbatim\">--app-py-python</code>（允许启动哪个解释器）与 <code class=\"inline-verbatim\">--app-py-bridge</code>（允许加载哪个桥接脚本）必须同时授予——半授权直接拒绝，不给\"看起来能用\"的假象。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>进程隔离（sidecar） vs 进程内嵌入（CPython C API）是复用 Python 生态的两条路。sidecar 的代价是序列化开销与启动延迟，收益是崩溃隔离（Python 段错误不带走宿主）、GIL 不影响宿主、依赖环境完全独立。Zio 的严格 JSON profile 是一个值得学的取舍：跨界只传数据不传对象引用，短期限制了表达力，长期消灭了\"宿主生命周期与对象生命周期纠缠\"这一整类 bug。\n</p>"
+    },
+    {
+      "id": "reader",
+      "title": "读取器",
+      "parent": "code-as-data",
+      "category": "semantics",
+      "summary": "文本 → S-expression 的转换面；符号、字面量与来源信息在这里诞生。",
+      "order": 2,
+      "html": "<h2 id=\"概念\">概念</h2><p>读取器（reader）把源码文本解析成 S-expression。Zio 的读取器支持列表、向量、映射、集合、字符串、关键字（​<code class=\"inline-verbatim\">:kw</code>​）、字符、数字与符号；每个字面量都携带来源位置（文件、行、UTF-8 字节跨度），供诊断、文档提取与受控修改使用：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">'(1 \"two\" :three [4 5] {:six 6})\n;; => (1 \"two\" :three [4 5] {:six 6})\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>读取器刻意与求值器分离：读取产物是 datum，不是求值结果。这带来两个设计收益。其一，宏在\"读过了、还没求值\"的窗口工作，只需要结构不需要语义。其二，Zio 的自宿读取器（=interpreter/reader.zio=​）与 Rust 读取器是同一合同的两次实现，合同测试保证两侧逐字节一致——自宿因此不是复述，而是可验证的对偶。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>读取层面隐藏着语言身份的许多决定：符号是大小写敏感的吗（CL 传统不敏感，Scheme 敏感）？<code class=\"inline-verbatim\">1+</code> 是符号还是数字？字符串里的编码是什么？Zio 的选择：符号大小写敏感、全 Unicode 标识符（CJK 标识符有专门的词法边界处理）、字符串为 UTF-8 字节序列并携带跨度。读一门语言的 reader 规范，往往比读它的手册更能看出语言的性格。\n</p>"
+    },
+    {
+      "id": "rs-alias",
+      "title": "rs/ 别名族",
+      "parent": "zio",
+      "category": "interop",
+      "summary": "Rust 原语的第二入口：同实现、同策略、同诊断，编译期链接。",
+      "order": 26,
+      "html": "<h2 id=\"概念\">概念</h2><p><code class=\"inline-verbatim\">rs/*</code> 与 <code class=\"inline-verbatim\">host/*</code> 指向同一批实现：=rs/http-request=​ 与 <code class=\"inline-verbatim\">host/http-request</code> 是同一个函数对象。别名在引擎安装时注册，目标面不存在则别名不安装（fail-closed）。\n</p><h2 id=\"设计思路\">设计思路</h2><p>为什么要有两个名字？语义分工：<code class=\"inline-verbatim\">host/*</code> 表达\"宿主授权的能力面\"，<code class=\"inline-verbatim\">rs/*</code> 表达\"Rust 实现的库面\"——未来 FFI 允许第三方 Rust crate 经同一前缀接入（rust-deps 声明是工作包方向），届时 <code class=\"inline-verbatim\">rs/rockdb.get</code> 与内置 <code class=\"inline-verbatim\">rs/http-request</code> 是同一套调用形状与授权规则。同实现双名的代价是零（别名指向同一函数对象），收益是 API 语义清晰、诊断词表统一。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>FFI 设计的第一定律：\"外语代码的失败方式必须与本地一致\"。很多语言的 FFI 死于错误形状分裂（C 的 errno/返回值 vs 语言异常）。Rust 生态作为\"被调用方\"的选择有结构性优势：内存安全免除双重释放、panic 可翻译、类型系统可映射。学习价值：给一门语言设计 FFI 时，先设计*错误与能力的跨界规则*，再设计 happy path——顺序反了的 FFI 几乎必然产生安全洞。\n</p>"
+    },
+    {
+      "id": "self-hosting",
+      "title": "自举",
+      "parent": "eval-pipeline",
+      "category": "execution",
+      "summary": "元循环解释器与编译器都是 .zio 源码；编译器编译自身并字节级验证。",
+      "order": 18,
+      "html": "<h2 id=\"概念\">概念</h2><p>Zio 的 reader、展开器、求值器与编译器前端都是 .zio 源码（=langs/core/assets/=​），由 Rust 内核引导装载。自宿验证：编译器编译自身，三个阶段的产物字节一致：\n</p><pre class=\"src-block\" data-language=\"sh\"><code class=\"language-sh\">zio self-build --verify\n# Stage 0: interpreted Zio frontend -> Stage 1\n# Stage 1/2/3 canonical bytes equal: true\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>自宿的价值不在\"不用 Rust\"，而在两个可验证的性质。其一，*语言完备性的证明*：能表达编译器前端的语言，表达力没有隐藏上限。其二，*可继续使用的产物*：三阶段固定点验证编译器是自洽的——不是\"跑通了一个例子\"，而是\"它编译自己得到自己\"。保留的 Rust 内核（VM、GC、宿主桥）是刻意的：自宿不等于消除原生代码，性能关键面留在原生层，可表达性关键面交给 Zio。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>自举是 Lisp 的百年传统（LISP 1.5 用 LISP 写解释器描述自身），SICP 元循环求值器一章是最佳教材——\"用被解释语言写解释器\"迫使你理解求值的最小核心。工程上的进阶形态是 fixed-point bootstrap（三阶段等价，防注入与不可复现构建，Guix 的 bootstrap 哲学同源）。Zio 的自宿树同时是测试夹具：contract tests 保证自宿 reader 与 Rust reader 行为逐条一致。\n</p>"
+    },
+    {
+      "id": "symbols-packages",
+      "title": "符号与 Package",
+      "parent": "reader",
+      "category": "data",
+      "summary": "符号是身份对象；Package 管理符号归属，与模块、发行包分层。",
+      "order": 13,
+      "html": "<h2 id=\"概念\">概念</h2><p>符号（symbol）不是字符串：它是*身份对象*——同样的拼写 intern 到同一个符号对象，比较是身份比较而非内容比较。Package 管理符号的归属与可见性：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(eq? 'abc 'abc)\n;; => true —— 同一 intern 身份\n(keyword? :abc)\n;; => true —— 关键字是自求值的符号近亲\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>Zio 把命名系统分成四个不同概念（ADR-024），各有生命周期：*符号*（堆身份）、*Package*（符号归属，一等值可传递查询）、*模块*（文件级装载单位，require 世界）、*发行包*（版本化制品，包管理世界）。合并它们是常见的设计事故——\"require 装载的文件\"与\"符号归属\"与\"依赖版本\"是三件事。当前实现状态：Package 是一等堆身份对象（可成环），符号解析按细则演进，发行包归包管理工作包。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>Lisp-2 的名字问题本质是符号身份问题：宏展开时一个符号指向哪个 Package 的绑定？CL 的 package 系统（7 个内部包、import/export、阴影）是这个问题几十年的工程答案。现代对照：Racket 的 namespace 与 module 分层（module 屏蔽 package 层）、Clojure 用Var + namespace 简化。设计教训：把\"名字\"当成一个概念是万恶之源——身份、归属、装载、版本必须显式分层。\n</p>"
+    },
+    {
+      "id": "tail-calls",
+      "title": "尾调用与递归",
+      "parent": "lexical-binding",
+      "category": "semantics",
+      "summary": "尾位置的调用不增长栈；迭代用递归写，栈深度恒定。",
+      "order": 4,
+      "html": "<h2 id=\"概念\">概念</h2><p>尾位置（tail position）是一个表达式求值完毕后其值直接成为外层调用结果的位置。尾位置的调用*不保留当前栈帧*——递归写成尾形式就是迭代：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">;; 线性递归（非尾形式）：栈深 O(n)\n(defn sum-naive [xs] (if (empty? xs) 0 (+ (first xs) (sum-naive (rest xs)))))\n;; 尾递归 + 累加器：栈深 O(1)\n(defn sum-tail [xs]\n  (loop [xs xs acc 0]\n    (if (empty? xs) acc (recur (rest xs) (+ acc (first xs))))))\n(sum-tail (range 100000))\n;; => 4999950000\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>\"正确尾调用\"（proper tail call）是语义承诺而不是优化：语言合同保证尾位置不随实现改变。这决定了它必须写进求值器与 VM 两端——Zio 的解释器、字节码 VM 与元循环解释器共同遵守同一尾位置合同。命名递归用 <code class=\"inline-verbatim\">recur</code> 显式标记（借自 Clojure 的清晰性）：编译器检查 <code class=\"inline-verbatim\">recur</code> 确实在尾位置，标记错了直接报错。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>Scheme 是第一个把正确尾调用写进规范的语言（R5RS 起）；C 系语言至今没有此承诺，\"递归爆栈\"成为默认心智模型。有无尾调用决定了一门语言的迭代风格：循环原语（<code class=\"inline-verbatim\">for=​/​=while</code>）是必需品还是可选糖。代价是实现约束——VM 必须支持帧复用，与某些调试特性（全栈回溯）天然冲突；Zio 的取舍是栈回溯只保留到最近非尾边界。\n</p>"
+    },
+    {
+      "id": "zio",
+      "title": "Zio",
+      "parent": null,
+      "category": "root",
+      "summary": "语言完备、执行高效、机制可扩展的通用 Lisp。",
+      "order": 0,
+      "html": "<p>Zio 是 Lisp 家族的通用编程语言：以表达式组织计算，以函数处理数据，以宏扩展表达方式；语义独立于任何宿主与执行后端。\n</p><h2 id=\"概念\">概念</h2><p>这棵地图有八个分支：核心语义（程序意味着什么）、类型与数据（值如何组织）、执行与内存（程序如何跑）、能力与边界（程序能碰什么）、模块与包（程序如何组装）、互操作（如何与外语世界协作）、查询与演化（如何认识与改进程序）、生态与交付（如何抵达用户）。分支之间不是依赖排序，而是并列的关注面——可以按任意顺序进入。\n</p><h2 id=\"设计思路\">设计思路</h2><p>语言设计的第一性问题：程序的含义由语言合同决定，不依附某个 Agent、应用框架或宿主。Zio 把这条原则落到机制上：语义（合同）→ 执行（VM）→ 能力（授权）→ 生态（包与桥）逐层显式化，每一层都有正式决定与合同测试背书。\n</p><h2 id=\"延伸知识\">延伸知识</h2><ul><li>初学者路径见<a href=\"/intro/\">入门</a>；完整语义在<a href=\"/syntax/\">语法参考</a>。\n</li><li>正式设计语料在仓库 <code class=\"inline-verbatim\">docs/design/</code>（架构、执行管线、ZOS、FFI、插件）。\n</li><li>每个分支节点的\"延伸知识\"都尽量给出语言设计通识——学 Zio 的同时理解 Lisp 设计的普遍取舍。\n</li></ul>"
+    },
+    {
+      "id": "zos",
+      "title": "ZOS 对象系统",
+      "parent": "zio",
+      "category": "data",
+      "summary": "类、泛型函数与多分派；方法组合与元对象协议属于语言。",
+      "order": 12,
+      "html": "<h2 id=\"概念\">概念</h2><p>ZOS 是 Zio 的对象协议层：类定义槽与结构，泛型函数按*全部参数类型*选择方法（多分派），方法可组合。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defclass point () ((x :initarg :x) (y :initarg :y)))\n(def p (make-instance point :x 10 :y 20))\n(slot-value p :x)\n;; => 10\n\n(defclass shape () ())\n(defclass circle (shape) ((r :initarg :r)))\n(defclass rect (shape) ((w :initarg :w) (h :initarg :h)))\n;; 泛型函数按参数类型分派——双参数都是 shape 的组合决定方法\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>三个决定。其一，多分派（方法按所有参数的类选择）而非单分派（只有接收者）：表达\"操作×类型组合\"矩阵时不需要访问者模式。其二，方法属于泛型函数而非类——CL 传统——职责按\"操作\"组织而不是塞进类。其三，调用归属与缓存一致性归语言（ADR-013）：类重定义后，在途调用与缓存的失效规则是合同，不是实现细节。完整 MOP 与全部方法组合是已采纳方向、部分交付——能力路线如实标注。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>CLOS 的 generic function + multi-method 是对象模型设计的另一极：Smalltalk/Ruby 的\"消息发给接收者\"（单分派）vs CL 的\"操作按签名分派\"（多分派）。前者利于封装叙事，后者利于数学化建模（二元运算、交叉类型行为）。学习价值：对象系统不是\"类 + 继承\"的代名词——分派模型才是灵魂；也解释了为什么 visitor 模式在单分派语言里是对多分派缺失的补丁。\n</p>"
+    }
+  ],
+  "edges": [
+    {
+      "from": "layering",
+      "to": "artifacts",
+      "kind": "tree"
+    },
+    {
+      "from": "fibers",
+      "to": "budgets",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "bytecode-vm",
+      "kind": "tree"
+    },
+    {
+      "from": "tail-calls",
+      "to": "call-cc",
+      "kind": "tree"
+    },
+    {
+      "from": "io-host",
+      "to": "capabilities",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "code-as-data",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "collections",
+      "kind": "tree"
+    },
+    {
+      "from": "call-cc",
+      "to": "conditions",
+      "kind": "tree"
+    },
+    {
+      "from": "l7-query",
+      "to": "controlled-evolution",
+      "kind": "tree"
+    },
+    {
+      "from": "js-families",
+      "to": "embed",
+      "kind": "tree"
+    },
+    {
+      "from": "collections",
+      "to": "equality",
+      "kind": "tree"
+    },
+    {
+      "from": "macros",
+      "to": "eval-pipeline",
+      "kind": "tree"
+    },
+    {
+      "from": "bytecode-vm",
+      "to": "fibers",
+      "kind": "tree"
+    },
+    {
+      "from": "bytecode-vm",
+      "to": "heap-gc",
+      "kind": "tree"
+    },
+    {
+      "from": "capabilities",
+      "to": "host-primitives",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "io-host",
+      "kind": "tree"
+    },
+    {
+      "from": "rs-alias",
+      "to": "js-families",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "l7-query",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "layering",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "lexical-binding",
+      "kind": "tree"
+    },
+    {
+      "from": "l7-query",
+      "to": "libdoc",
+      "kind": "tree"
+    },
+    {
+      "from": "code-as-data",
+      "to": "macros",
+      "kind": "tree"
+    },
+    {
+      "from": "capabilities",
+      "to": "mcp",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "module-system",
+      "kind": "tree"
+    },
+    {
+      "from": "collections",
+      "to": "numeric-tower",
+      "kind": "tree"
+    },
+    {
+      "from": "plugins",
+      "to": "packages",
+      "kind": "tree"
+    },
+    {
+      "from": "artifacts",
+      "to": "platforms",
+      "kind": "tree"
+    },
+    {
+      "from": "module-system",
+      "to": "plugins",
+      "kind": "tree"
+    },
+    {
+      "from": "rs-alias",
+      "to": "py-sidecar",
+      "kind": "tree"
+    },
+    {
+      "from": "code-as-data",
+      "to": "reader",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "rs-alias",
+      "kind": "tree"
+    },
+    {
+      "from": "eval-pipeline",
+      "to": "self-hosting",
+      "kind": "tree"
+    },
+    {
+      "from": "reader",
+      "to": "symbols-packages",
+      "kind": "tree"
+    },
+    {
+      "from": "lexical-binding",
+      "to": "tail-calls",
+      "kind": "tree"
+    },
+    {
+      "from": "zio",
+      "to": "zos",
+      "kind": "tree"
+    },
+    {
+      "from": "budgets",
+      "to": "capabilities",
+      "kind": "related"
+    },
+    {
+      "from": "budgets",
+      "to": "mcp",
+      "kind": "related"
+    },
+    {
+      "from": "call-cc",
+      "to": "fibers",
+      "kind": "related"
+    },
+    {
+      "from": "mcp",
+      "to": "controlled-evolution",
+      "kind": "related"
+    }
+  ]
+}

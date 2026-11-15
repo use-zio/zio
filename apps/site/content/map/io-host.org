@@ -1,0 +1,24 @@
+#+TITLE: IoHost 端口
+#+PARENT: zio
+#+CATEGORY: capability
+#+SUMMARY: 所有外部效果的单一端口；实现可替换，语义合同不变。
+#+ORDER: 19
+
+* 概念
+
+IoHost 是语言与外界之间唯一的效果端口：print、read、文件读写、路径操作都通过它发生。语言内核定义接口，宿主提供实现：
+
+#+BEGIN_SRC text
+StdIoHost      真实文件系统 + stdin/stdout（CLI）
+BrowserIoHost  console + 内存虚拟文件系统（浏览器 WASM）
+BufferIoHost   全内存沙箱（测试与有界运行）
+WasiIoHost     preopen 目录授予（WASI）
+#+END_SRC
+
+* 设计思路
+
+把效果收口到一个端口（ADR-011），换来三个可组合的性质。其一，*测试与生产同语义*：测试沙箱不是 mock 库，而是同一接口的内存实现——代码在 BufferIoHost 与 StdIoHost 上可观察行为一致。其二，*授权有唯一检查点*：能力判定在端口入口，库与候选代码无法绕过。其三，*嵌入者的自由度*：宿主可以完全重定义"文件是什么"（内存、数据库、网络盘）而不改语言。
+
+* 延伸知识
+
+这是 Hexagonal Architecture（六边形架构/端口-适配器）在语言层的实现，也是 WASI 的 capability-based I/O 的近亲。设计上的关键决策是"哪些效果属于语言"：print/文件属于（每种宿主都有意义），线程、信号、图形则不属于。这条线划在哪里，决定了一门语言能否安全嵌入——效果越少越可嵌入，但日常开发越绕；Zio 的答案是最小集 + 宿主扩展面（host/*）。

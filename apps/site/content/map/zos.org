@@ -1,0 +1,29 @@
+#+TITLE: ZOS 对象系统
+#+PARENT: zio
+#+CATEGORY: data
+#+SUMMARY: 类、泛型函数与多分派；方法组合与元对象协议属于语言。
+#+ORDER: 12
+
+* 概念
+
+ZOS 是 Zio 的对象协议层：类定义槽与结构，泛型函数按*全部参数类型*选择方法（多分派），方法可组合。
+
+#+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 10 :y 20))
+(slot-value p :x)
+;; => 10
+
+(defclass shape () ())
+(defclass circle (shape) ((r :initarg :r)))
+(defclass rect (shape) ((w :initarg :w) (h :initarg :h)))
+;; 泛型函数按参数类型分派——双参数都是 shape 的组合决定方法
+#+END_SRC
+
+* 设计思路
+
+三个决定。其一，多分派（方法按所有参数的类选择）而非单分派（只有接收者）：表达"操作×类型组合"矩阵时不需要访问者模式。其二，方法属于泛型函数而非类——CL 传统——职责按"操作"组织而不是塞进类。其三，调用归属与缓存一致性归语言（ADR-013）：类重定义后，在途调用与缓存的失效规则是合同，不是实现细节。完整 MOP 与全部方法组合是已采纳方向、部分交付——能力路线如实标注。
+
+* 延伸知识
+
+CLOS 的 generic function + multi-method 是对象模型设计的另一极：Smalltalk/Ruby 的"消息发给接收者"（单分派）vs CL 的"操作按签名分派"（多分派）。前者利于封装叙事，后者利于数学化建模（二元运算、交叉类型行为）。学习价值：对象系统不是"类 + 继承"的代名词——分派模型才是灵魂；也解释了为什么 visitor 模式在单分派语言里是对多分派缺失的补丁。
