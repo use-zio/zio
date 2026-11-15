@@ -17,10 +17,12 @@ const features = [
   { name: '表达式组成程序', href: '/syntax/', body: '统一的 S 表达式描述计算：调用、条件与绑定自然组合。' },
   { name: '函数与数据', href: '/tutorial/', body: '函数可传递可返回；列表、向量、映射与集合组织数据流。' },
   { name: '代码即数据', href: '/syntax/', body: '引用与准引用保留结构，宏在求值前变换表达式。' },
-  { name: '对象与多分派', href: '/docs/zos-spec/', body: '类描述对象，通用函数按参数类型选择方法。' },
-  { name: '完整续体与条件系统', href: '/language-reference/', body: 'call/cc、dynamic-wind、restart 与清理语义，SICP 级控制流。' },
+  { name: '对象与多分派', href: 'https://github.com/use-zio/zio/blob/main/docs/design/zos-spec.org', body: '类描述对象，通用函数按参数类型选择方法。' },
+  { name: '完整续体与条件系统', href: 'https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org', body: 'call/cc、dynamic-wind、restart 与清理语义，SICP 级控制流。' },
   { name: 'Common Lisp 形状', href: '/cl-compat/', body: 'defun、defvar、labels 等 CL 形状在 zio 里直接可用。' },
 ];
+// 站内相对路径带 base；仓库链接（docs 语料等）是绝对 URL，原样输出。
+const hrefOf = (href: string) => (href.startsWith('http') ? href : `${base}${href}`);
 const steps = [
   { n: 1, title: '认识 Zio', body: '五分钟建立直觉；页面上的每段代码都能改了就跑。', href: '/intro/', cta: '开始阅读 →' },
   { n: 2, title: '跟着教程写', body: '从值与函数到宏与续体的渐进路线，示例共享一个会话。', href: '/tutorial/', cta: '进入教程 →' },
@@ -34,7 +36,7 @@ const steps = [
         <h1>从一个表达式，<br />写出你的程序。</h1>
         <p>Zio 是一门通用 Lisp 语言。以表达式组合计算，以函数处理数据，以宏扩展表达方式；从脚本与数据处理，到浏览器交互和建立自己的应用。</p>
         <div class="hero-cta">
-          <a href={`${base}/docs/`} class="btn btn-primary">开始学习</a>
+          <a href={`${base}/intro/`} class="btn btn-primary">开始学习</a>
           <a href={`${base}/playground/`} class="btn btn-secondary">在线运行 →</a>
         </div>
       </div>
@@ -62,7 +64,7 @@ const steps = [
       <div class="section-header"><h2>用 Zio 做什么</h2><p>同一门语言，不同的任务；每个任务从对应的库开始。</p></div>
       <div class="task-list">
         {scenes.map((s) => (
-          <a class="task-row" href={`${base}${s.href}`}>
+          <a class="task-row" href={hrefOf(s.href)}>
             <b>{s.task}</b>
             <span>{s.body}</span>
             <em>{s.label} →</em>
@@ -77,7 +79,7 @@ const steps = [
       <div class="section-header"><h2>小而一致的表达方式</h2><p>每条特性都直接跳到讲它的文档。</p></div>
       <div class="task-list">
         {features.map((f) => (
-          <a class="task-row" href={`${base}${f.href}`}>
+          <a class="task-row" href={hrefOf(f.href)}>
             <b>{f.name}</b>
             <span>{f.body}</span>
             <em>阅读文档 →</em>
@@ -89,7 +91,7 @@ const steps = [
 
   <section class="section section-tight">
     <div class="container">
-      <p class="section-link">语言定义见<a href={`${base}/docs/language-map/`}>设计地图</a>，程序写法见<a href={`${base}/book/`}>语法手册</a>，实际发行与支持范围见<a href={`${base}/plan/release/`}>发行说明</a>。设计目标与实现进度分开阅读。</p>
+      <p class="section-link">程序写法见<a href={`${base}/syntax/`}>语法参考</a>，函数细节见<a href={`${base}/reference/functions/`}>函数地图</a>，能力与支持范围见<a href={`${base}/roadmap/`}>能力路线</a>。设计目标与实现进度分开阅读。</p>
     </div>
   </section>
   <script>

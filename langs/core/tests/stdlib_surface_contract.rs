@@ -881,7 +881,7 @@ fn dotimes_runs_n_times_with_index() {
 
 // ── SICP slice (ADR-041): range-list / mutable-cell / stream ──────
 // Three controlled primitives that close the SICP teaching detours the
-// completeness audit recorded (plan/history/2026-11-09-sicp-completeness-audit.md
+// completeness audit recorded (docs/plan/history/2026-11-09-sicp-completeness-audit.md
 // §3.2/§6.3): a list interval for car/cdr, a first-class mutable box,
 // and the delay/cons-stream macro pair on the binary regular table.
 

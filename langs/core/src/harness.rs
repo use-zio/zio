@@ -1,5 +1,5 @@
 //! ZIO execution harness (ZIO-008).
-//! See plan/history/specs/2026-10-16-zio-execution-harness-contract.md.
+//! See docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md.
 //!
 //! Slice 1 delivered the typed session surface: session/run identity, the
 //! capability set, compile/eval envelopes, and the cancel flag. Slice 2

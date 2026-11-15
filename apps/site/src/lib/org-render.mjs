@@ -5,10 +5,12 @@
 // render as <pre data-zio-block> — the interactive editor/runner attaches to
 // that marker client-side (scripts/zio-blocks.ts).
 //
-// Relative links inside org files are repository links: corpus documents and
-// plan markdown become site routes, everything else points at the repository
-// on GitHub (same contract as the md pipeline's repository-links.mjs, applied
-// here because the org pipeline never had it).
+// Relative links inside org files are repository links: links into the
+// site's own content pages become site routes, everything else points at
+// the repository on GitHub — the docs corpus (design/book/blog/plan) is
+// internal and no longer rendered as site routes (same contract as the md
+// pipeline's repository-links.mjs, applied here because the org pipeline
+// never had it).
 
 import { fileURLToPath } from 'node:url';
 import { unified } from 'unified';
@@ -44,9 +46,6 @@ function makeSlugger() {
 // repository-links.mjs, which resolves md links the same way.
 const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 
-// Section map of the org corpus under docs/: directory → URL section.
-const corpusDirs = { design: 'docs', manual: 'book', blog: 'blog' };
-
 function toPosix(p) {
   return p.split('\\').join('/');
 }
@@ -73,13 +72,8 @@ function repositoryLink(href, fileDir) {
   }
   if (parts.length === 0) return null;
   const path = parts.join('/');
-  const m = path.match(/^docs\/(design|manual|blog)\/(.+)\.org$/);
-  if (m) {
-    const section = corpusDirs[m[1]];
-    return m[2] === 'index' ? `/${section}/${suffix}` : `/${section}/${m[2]}/${suffix}`;
-  }
-  const plan = path.match(/^plan\/(.+)\.md$/);
-  if (plan) return `/plan/${plan[1]}/${suffix}`;
+  const content = path.match(/^apps\/site\/content\/([^/]+)\.org$/);
+  if (content) return `/${content[1]}/${suffix}`;
   const githubPath = encodeURI(path);
   return `https://github.com/use-zio/zio/blob/main/${githubPath}${suffix}`;
 }

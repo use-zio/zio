@@ -2077,7 +2077,7 @@ fn exec_module_meta<'a>(
 /// per-instruction point), and cancel/deadline are honoured inside the
 /// same charge, so their latency is bounded by one block too. The pause
 /// poll is NOT block-batched — it stays per-instruction (ADR-032 freeze
-/// semantics). Contract revision: plan/audit-remediation.md P-4.
+/// semantics). Contract revision: docs/plan/audit-remediation.md P-4.
 pub const FUEL_BLOCK: u64 = 16;
 
 pub(crate) fn run_loop<'a>(
@@ -2293,7 +2293,7 @@ pub(crate) fn run_loop<'a>(
     // meter exactly — the outermost return and the pause capture — so run
     // boundaries and pause time read the executed count, not a block-lagged
     // one; error unwinds keep whole blocks. Contract revision:
-    // plan/audit-remediation.md P-4.
+    // docs/plan/audit-remediation.md P-4.
     let mut fuel_block: u64 = 0;
     loop {
         state.fault_pc = state.pc;

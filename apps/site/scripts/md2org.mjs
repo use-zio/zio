@@ -1,7 +1,7 @@
 // Markdown → org-mode migration tool for the docs corpus unification.
 //
 // Converts the old flat docs/*.md, book/*.md and blog/*.md into the unified
-// docs/{design,manual,blog}/*.org layout, frontmatter included:
+// docs/{design,book,blog}/*.org layout, frontmatter included:
 //   #+TITLE / #+DESCRIPTION (first paragraph, ≤120 chars) / #+ORDER
 //
 // Built on remark-parse + remark-gfm; the mdast→org serializer is written
@@ -68,7 +68,7 @@ const SECTIONS = [
   {
     name: 'manual',
     srcDir: 'book',
-    destDir: 'docs/manual',
+    destDir: 'docs/book',
     entry: { from: 'README.md', to: 'index.org' },
     orders: { index: 0, 'syntax-reference': 1, 'language-reference': 2, 'sicp-guide': 3 },
   },

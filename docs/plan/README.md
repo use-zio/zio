@@ -4,7 +4,7 @@
 
 ## 阅读顺序
 
-1. [语言地图](../docs/language-map.md)、[架构](../docs/zio-architecture.md)与[ADR](../docs/adrs.md)：定义语言及设计决定，不报告实现进度。
+1. [语言地图](../design/language-map.org)、[架构](../design/zio-architecture.org)与[ADR](../design/adrs.org)：定义语言及设计决定，不报告实现进度。
 2. [实现基线](implementation-baseline.md)：当前可确认的机制、遗留风险和证据边界。
 3. [路线图](roadmap.md)：依赖阶段与并行边界。
 4. [工作包](work-packages.md)：输入、目标文件、前置、行为验收与交付物。
@@ -20,7 +20,7 @@
 | [本轮文档重整](documentation-reorganization.md) | 文档归属、迁移规则、集成验收边界 |
 | `history/` | 旧规划、旧规格、旧教程与改写前设计全文；只作历史来源，不是当前执行入口 |
 
-仓库内规划以本目录为入口；设计决定只写入 `docs/design/adrs.org`。ADR 的“已采纳”不等于代码已经交付，文档新语法的“建议”也不等于语言已采纳。语法教学见 [book](/book/)，设计推导见 [blog](/blog/)。
+仓库内规划以本目录为入口；设计决定只写入 `docs/design/adrs.org`。ADR 的“已采纳”不等于代码已经交付，文档新语法的“建议”也不等于语言已采纳。语法教学见 [book](../book/index.org)，设计推导见 [blog](../blog/index.org)。
 
 ## 执行与证据纪律
 

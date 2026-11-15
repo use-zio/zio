@@ -3,8 +3,10 @@ import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 
-// Keep root Markdown canonical: relative document links become site routes,
-// while source-file links point to the actual repository, never a fake page.
+// Keep root Markdown canonical: links into the site's own content pages
+// become site routes; every other repository-relative link points at the
+// actual repository on GitHub — the docs corpus (docs/design, docs/book,
+// docs/blog, docs/plan) is internal and no longer rendered as site routes.
 export default {
   name: 'repository-links',
   link(node, ctx) {
@@ -12,18 +14,9 @@ export default {
     const [, target, suffix = ''] = node.url.match(/^([^?#]*)(.*)$/);
     const path = relative(repositoryRoot, resolve(dirname(fileURLToPath(ctx.fileURL)), decodeURI(target))).split(sep).join('/');
     if (path.startsWith('../')) return;
-    const mdMatch = /^(docs|book|blog|plan)\/(.+)\.md$/.exec(path);
-    if (mdMatch) {
-      ctx.setProperty(node, 'url', `/${mdMatch[1]}/${mdMatch[2]}/${suffix}`);
-      return;
-    }
-    // Unified docs layout (design→/docs, manual→/book, blog→/blog);
-    // index.org is the hub intro and maps to the section root.
-    const orgMatch = /^docs\/(design|manual|blog)\/(.+)\.org$/.exec(path);
-    if (orgMatch) {
-      const section = { design: 'docs', manual: 'book', blog: 'blog' }[orgMatch[1]];
-      const base = orgMatch[2] === 'index' ? `${section}` : `${section}/${orgMatch[2]}`;
-      ctx.setProperty(node, 'url', `/${base}/${suffix}`);
+    const contentMatch = /^apps\/site\/content\/([^/]+)\.org$/.exec(path);
+    if (contentMatch) {
+      ctx.setProperty(node, 'url', `/${contentMatch[1]}/${suffix}`);
       return;
     }
     ctx.setProperty(node, 'url', `https://github.com/use-zio/zio/blob/main/${path}${suffix}`);

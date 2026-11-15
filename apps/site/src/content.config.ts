@@ -1,5 +1,4 @@
 import { defineCollection } from 'astro:content';
-import { glob } from 'astro/loaders';
 import { z } from 'astro/zod';
 import { fileURLToPath } from 'node:url';
 import { zioLibDocs } from './lib/zio-lib-docs.mjs';
@@ -18,39 +17,15 @@ const orgSchema = z.object({
 // Subpages live as plain .org files outside src/ (content/), so product
 // docs stay editable without touching a component. Rendering (uniorg →
 // HTML + zio block markers + heading TOC) happens once in the loader.
+// The repository's docs/ corpus (design/book/blog/plan) is internal and
+// deliberately NOT a collection: the site renders the curated product
+// surface only.
 const pages = defineCollection({
   loader: orgLoader({
     base: fileURLToPath(new URL('../content/', import.meta.url)),
     skipIndex: true,
   }),
   schema: orgSchema,
-});
-
-// Docs, manual and blog share one org corpus under the repo's docs/ tree:
-//   docs/design  → /docs/…   (语言设计)
-//   docs/manual  → /book/…   (语法手册)
-//   docs/blog    → /blog/…   (设计阐述)
-// One loader per section; `prefix` scopes the walk and is stripped from ids,
-// so the URL space stays /docs/ /book/ /blog/ with slug = file name.
-// Each section's index.org stays in the collection as the hub page's lead.
-const docsBase = fileURLToPath(new URL('../../../docs/', import.meta.url));
-const docs = defineCollection({
-  loader: orgLoader({ base: docsBase, prefix: 'design', name: 'org-loader:docs' }),
-  schema: orgSchema,
-});
-const book = defineCollection({
-  loader: orgLoader({ base: docsBase, prefix: 'manual', name: 'org-loader:book' }),
-  schema: orgSchema,
-});
-const blog = defineCollection({
-  loader: orgLoader({ base: docsBase, prefix: 'blog', name: 'org-loader:blog' }),
-  schema: orgSchema,
-});
-
-// plan/ remains Markdown, loaded in place; repository-links.mjs turns its
-// relative links into site routes at render time.
-const plan = defineCollection({
-  loader: glob({ pattern: '**/*.md', base: fileURLToPath(new URL('../../../plan/', import.meta.url)), generateId: ({ entry }) => entry.replace(/\.md$/, '') }),
 });
 
 // Library reference extracted from `;; doc:` comment blocks in the repo's
@@ -73,4 +48,4 @@ const api = defineCollection({
   }),
 });
 
-export const collections = { pages, docs, book, blog, plan, api };
+export const collections = { pages, api };

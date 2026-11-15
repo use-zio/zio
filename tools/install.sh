@@ -179,12 +179,15 @@ fi
 
 # Documentation and examples travel with the tree: a language release
 # whose reference lives only in a git remote is not self-contained.
-for dir in docs book blog plan examples; do
+# docs/ carries the language corpus (design/book/blog); docs/plan/ is
+# internal engineering planning and does not ship.
+for dir in docs examples; do
   if [ -d "$ROOT/$dir" ]; then
     mkdir -p "$TARGET/share/zio/$(dirname "$dir")"
     cp -R "$ROOT/$dir" "$TARGET/share/zio/$(dirname "$dir")/"
   fi
 done
+rm -rf "$TARGET/share/zio/docs/plan"
 
 find "$TARGET/share/zio" -name '*.rs' -delete
 

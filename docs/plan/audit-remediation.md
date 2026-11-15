@@ -12,7 +12,7 @@
 
 ## AR-01：审核缺陷修复（P1 字符编译、P2 基准反置、P3 dispatch 一致性）
 
-- **输入设计**：审核报告 §2.2 缺陷清单、§6.1/6.2 建议；[ADR-033](../docs/adrs.md)（字符/字符串显式转换，`str` 对字符保持可读形式）、[ADR-034](../docs/adrs.md)（`#` 起始 token 仅接受已知 dispatch）。
+- **输入设计**：审核报告 §2.2 缺陷清单、§6.1/6.2 建议；[ADR-033](../design/adrs.org)（字符/字符串显式转换，`str` 对字符保持可读形式）、[ADR-034](../design/adrs.org)（`#` 起始 token 仅接受已知 dispatch）。
 - **目标文件**：`langs/core/benches/zio_bench.rs`（P2）；`langs/core/src/builtins/strings.rs`、`assets/compiler/compiler.zio`、新增 `tests/compiled_literal_contract.rs`（P1）；`langs/core/src/reader/{lexer,reader}.rs`、`assets/interpreter/reader.zio`、新增 `tests/reader_dispatch_contract.rs`、`book/syntax-reference.md` 词法节（P3）。
 - **真实前置**：ADR-033/034 已采纳（本包开工前已入库）。
 - **行为验收命令**：`cargo test -p zio-core --test compiled_literal_contract`；`cargo test -p zio-core --test reader_dispatch_contract`；`cargo test -p zio-core`；`cargo bench -p zio-core --bench zio_bench -- --test`；`cargo run -p zio-cli -- self-build --verify`。P1 合同覆盖 ASCII/命名字符与容器内字符保值（多字节字面量若 reader 不支持则记录该边界）；P3 覆盖 `a#b` 仍合法、`#"str"` 既有拒绝不回归；P2 修后 `sum_loop_unit` 输出 49995000 且耗时随循环量缩放。
@@ -20,7 +20,7 @@
 
 ## AR-02：stdlib 高优先切片
 
-- **输入设计**：审核报告 §2.4 高优先缺口；[ADR-035](../docs/adrs.md)（高优先 API 面，名称与语义钉死）。
+- **输入设计**：审核报告 §2.4 高优先缺口；[ADR-035](../design/adrs.org)（高优先 API 面，名称与语义钉死）。
 - **目标文件**：`langs/core/assets/std/core.zio`、`langs/core/src/builtins/{numeric,strings,predicates}.rs`、gensym/时间原语落点由 ADR-035 指定（新域文件或既有域）；新增 `tests/stdlib_surface_contract.rs`。
 - **真实前置**：ADR-035 已采纳；AR-01 的 P1 已落地（char->string 已存在则不重复）。
 - **行为验收命令**：`cargo test -p zio-core --test stdlib_surface_contract`；`cargo test -p zio-core`；`cargo run -p zio-cli -- self-build --verify`。合同对每个新名覆盖"存在 + 基本语义 + 类型化拒绝"三件套（ gensym 另验两次调用同一性不同）。
@@ -28,7 +28,7 @@
 
 ## AR-03：stdlib 中优先切片
 
-- **输入设计**：审核报告 §2.4 中优先缺口；[ADR-036](../docs/adrs.md)（中优先 API 面）。
+- **输入设计**：审核报告 §2.4 中优先缺口；[ADR-036](../design/adrs.org)（中优先 API 面）。
 - **目标文件**：同 AR-02 域（含 `apply`/`sort` 所在 native 文件）；扩展 `tests/stdlib_surface_contract.rs`。
 - **真实前置**：AR-02 已合入；ADR-036 已采纳。
 - **行为验收命令**：同 AR-02；`case`/`letfn`/`as->`/`cond->`/`dotimes` 宏另需经编译路径的端到端用例（宏展开 → VM 执行 → 结果校验）。
@@ -36,7 +36,7 @@
 
 ## AR-04：词法面扩展（hex/binary/下划线数字、块注释）
 
-- **输入设计**：审核报告 §2.1/§2.4 词法缺口；[ADR-037](../docs/adrs.md)（字面量文法与明确不做项）。
+- **输入设计**：审核报告 §2.1/§2.4 词法缺口；[ADR-037](../design/adrs.org)（字面量文法与明确不做项）。
 - **目标文件**：`langs/core/src/reader/{lexer,reader}.rs`、`langs/core/assets/interpreter/reader.zio`（双面同步）、扩展 `tests/syntax_atom_contract.rs` 或新增合同。
 - **真实前置**：ADR-037 已采纳；AR-01 的 P3 已落地（`#` dispatch 集合已类型化，`#|` 加入已知集合）。
 - **行为验收命令**：`cargo test -p zio-core --test syntax_atom_contract`（或新合同）；`cargo test -p zio-core`；`cargo run -p zio-cli -- self-build --verify`。合同覆盖：`0xff`/`0b1010`/`-0xff` 数值语义与十进制等价、`1_000_000` 分组、非法 `_` 位置拒绝、`#| ... |#` 嵌套注释、两 reader 行为一致（同一组探针）。

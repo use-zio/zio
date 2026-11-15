@@ -90,14 +90,14 @@ RUST_MIN_STACK=134217728 cargo test --workspace --all-features
 (defun double [x] (* x 2))
 #+END_SRC
 
-更新注释后构建站点，检查对应参考页。详细格式见[[/docs/libdoc-convention/][库文档注释约定]]。不要手写第二份同名 API 说明，让它与源码逐渐分叉。
+更新注释后构建站点，检查对应参考页。详细格式见[[https://github.com/use-zio/zio/blob/main/docs/design/libdoc-convention.org][库文档注释约定]]。不要手写第二份同名 API 说明，让它与源码逐渐分叉。
 
 * 设计、教学、阐述与实施
 
-- [[/docs/][语言设计]]定义语言是什么；先读[[/docs/language-map/][语言地图]]、[[/docs/zio-architecture/][架构]]和[[/docs/adrs/][ADRs]]。不在设计正文维护完成率或实跑台账。
-- [[/syntax/][语法参考]]讲怎样写程序，覆盖全部语法形状；[[/language-reference/][语言参考]]记录语义与形状决策。目标设计不等于当前发行已支持的语法。
-- [[/blog/][设计阐述]]解释关键机制的动机和取舍，不是另一份规范或实时路线图。
-- [[/plan/][实施入口]]维护[[/plan/implementation-baseline/][基线]]、[[/plan/roadmap/][路线图]]、[[/plan/work-packages/][工作包]]与[[/plan/benchmarks/][benchmark 方案]]。实现证据查[[/plan/feature-matrix/][特性矩阵]]，安装范围查[[/plan/release/][发行说明]]。
-- 旧规格、旧计划和解释器实现教程保留在[[/plan/README/][历史材料入口]]，不再作为当前设计权威。仓库代理工作规则见 =AGENTS.md=。
+设计语料（[[https://github.com/use-zio/zio/blob/main/docs/design/index.org][语言设计]]、[[https://github.com/use-zio/zio/blob/main/docs/design/language-map.org][语言地图]]、[[https://github.com/use-zio/zio/blob/main/docs/design/adrs.org][ADRs]]）是仓库内部内容，不在站点发布。不在设计正文维护完成率或实跑台账。
+- [[/syntax/][语法参考]]讲怎样写程序，覆盖全部语法形状；[[https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org][语言参考]]记录语义与形状决策。目标设计不等于当前发行已支持的语法。
+- 设计阐述见[[https://github.com/use-zio/zio/blob/main/docs/blog/index.org][仓库 docs/blog]]，解释关键机制的动机和取舍，不是另一份规范或实时路线图。
+- 实施入口在[[https://github.com/use-zio/zio/blob/main/docs/plan/README.md][仓库 docs/plan]]：[[https://github.com/use-zio/zio/blob/main/docs/plan/implementation-baseline.md][基线]]、[[https://github.com/use-zio/zio/blob/main/docs/plan/roadmap.md][路线图]]、[[https://github.com/use-zio/zio/blob/main/docs/plan/work-packages.md][工作包]]与[[https://github.com/use-zio/zio/blob/main/docs/plan/benchmarks.md][benchmark 方案]]。实现证据查[[https://github.com/use-zio/zio/blob/main/docs/plan/feature-matrix.md][特性矩阵]]，安装范围查[[https://github.com/use-zio/zio/blob/main/docs/plan/release.md][发行说明]]。
+- 旧规格、旧计划和解释器实现教程保留在 docs/plan/history/，不再作为当前设计权威。仓库代理工作规则见 =AGENTS.md=。
 
 开发前先选工作包，核对设计输入与验收；设计变化先修订 ADR 和合同，再动实现。提交改动时附实际命令与结果；无法运行的目标记录准确前置，不用另一宿主的成功替代。
