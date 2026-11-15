@@ -14,3 +14,6 @@ path = "src/lib.rs"
 [dependencies]
 zio-core = { workspace = true }
 serde_json = "1"
+# rlimits for the bounded sidecar spawn, the same discipline zio-host
+# applies to every child process.
+libc = "0.2"
