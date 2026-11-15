@@ -130,7 +130,7 @@ fn main() {
     // Responses are written by one thread; workers may finish out of
     // order, and JSON-RPC ids let the client match them.
     let (tx, rx) = mpsc::channel::<Json>();
-    thread::spawn(move || {
+    let writer = thread::spawn(move || {
         let stdout = io::stdout();
         let mut out = BufWriter::new(stdout.lock());
         for response in rx {
@@ -152,6 +152,12 @@ fn main() {
         }
         server.handle(line, &tx);
     }
+    // Stdin is closed, but responses already queued (a one-shot client
+    // that sent one request and closed the pipe) must still reach it.
+    // Dropping the sender ends the writer's loop; joining waits for the
+    // final write+flush instead of letting process exit cut it off.
+    drop(tx);
+    let _ = writer.join();
     // stdin is closed: no more requests can arrive. Returning exits the
     // process, and any in-flight session threads go with it.
 }

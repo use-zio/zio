@@ -5,6 +5,15 @@
 
 ## 未发布（0.6-dev）
 
+### 包管理（WP-08）
+
+- **`zio pkg` 命令族**：init / add / remove / update / install [--offline] [--frozen] / list / pack——项目清单 `zio.json`（约束仅精确与 `^` 两式）、锁文件 `zio.lock`（版本 + 归档 sha256 内容身份）、仓库内 registry/packs.json 索引（universal 源包 + targets 二进制包）、缓存 `$ZIO_HOME/packs/<name>/<version>/`；锁文件重装字节一致、断网命中缓存、缺包/校验失败/冲突明确报错（WP-08 验收逐条，package_manager_contract.rs 9 测试在临时项目+临时 HOME+真实本地包源上跑真 CLI）。
+- **锁文件即授权根**：`language_roots` 把锁定的 pack 缓存目录作为普通 `ModuleRoots` 传入——与 `--lib-dir` 同一机制，无新特权；损坏的锁文件让运行失败而不是悄悄丢根。安装 ≠ 授权原则不破（PACK.json 的 capabilities 是需求声明）。
+- **解包防线**：`..`/绝对路径/ symlink/顶层白名单（PACK.json、`<name>/`、`bin/`）逐条拒绝；tar 权限位保留（二进制 pack 的可执行位不丢）；staging→rename 原子落位。
+- **MCP 即 pack**：`zio mcp` 子命令从锁定的 mcp 包 exec `bin/zio-mcp`（stdio 直通，退出码透传）；缺包时提示 `zio pkg add mcp`。端到端实测：真 zio-mcp 二进制打包 → 本地 registry → `pkg add` → `zio mcp` initialize 握手返回 serverInfo。
+- **zio-mcp 修复**：stdin EOF 后 drain 响应通道再退出——一次性客户端（发一条请求即关管）不再丢最后一条响应。
+- 设计文档 docs/design/packages.org（术语分层/清单/锁/registry/缓存/命令/授权边界/明确不做/合同验收）；install.sh 把 registry 索引随产物分发到 share/zio/registry。
+
 ### 站点产品化
 
 - **函数独立页**：325 个符号每符号一页 `/reference/functions/<slug>/`——签名、文档、可运行示例（共享会话）、源码位置深链、同类符号导航；slug 层（symbol-slug.mjs）解决 73 个含 `? ! * ->` 等符号名的 URL 安全问题，构建端与列表端共用同一实现。

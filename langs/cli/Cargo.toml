@@ -15,7 +15,7 @@ default = ["js-engine", "host-platform", "py-bridge"]
 # launcher built without host-platform refuses --app instead of running
 # with a silently reduced surface.
 js-engine = ["dep:zio-js"]
-host-platform = ["dep:zio-host"]
+host-platform = ["dep:zio-host", "dep:ureq"]
 py-bridge = ["dep:zio-py"]
 
 [dependencies]
@@ -26,6 +26,23 @@ zio-js = { workspace = true, optional = true }
 # Python sidecar bridge (py/ family): launcher-granted interpreter.
 zio-py = { workspace = true, optional = true }
 im = "15.1.0"
+# Pack management (zio pkg): manifest/lock/registry JSON, archive
+# checksums and tar.gz packs. ureq is CLI-infrastructure networking for
+# downloads — gated behind host-platform, deliberately separate from the
+# language's zero-redirect host/http-request capability surface.
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+flate2 = "1"
+ureq = { version = "2", optional = true }
+
+# Package-manager contract tests craft real archives (including hostile
+# ones) and hash them; the crates are already dependencies of the CLI.
+[dev-dependencies]
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+flate2 = "1"
 
 # The crate target stays `zio-cli` on purpose. Declaring `[[bin]] name =
 # "zio"` would rename the target, and cargo only sets

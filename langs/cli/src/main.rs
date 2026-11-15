@@ -27,6 +27,7 @@ use zio_core::value::Value;
 mod build_info;
 mod bundle;
 mod commands;
+mod pkg;
 
 // ── Context setup ───────────────────────────────────────────────
 
@@ -41,7 +42,12 @@ fn language_roots(explicit: &[PathBuf]) -> Result<ModuleRoots, EvalError> {
     if let Some(paths) = std::env::var_os("ZIO_PATH") {
         roots.extend(std::env::split_paths(&paths));
     }
+    // Locked packs from a project zio.lock become granted roots — the
+    // same mechanism as --lib-dir, nothing new. A corrupt lockfile fails
+    // the run rather than silently dropping the roots it names.
     if let Ok(cwd) = std::env::current_dir() {
+        let pack_roots = pkg::locked_pack_roots(&cwd).map_err(EvalError::custom)?;
+        roots.extend(pack_roots);
         roots.push(cwd);
     }
     ModuleRoots::new(roots)
@@ -735,6 +741,8 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20        [--app-py-python FILE] [--app-py-bridge FILE]\n\
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
+       zio pkg init|add|remove|update|install|list|pack  (usage below)\n\
+       zio mcp [ARGS]...    launch the locked mcp pack (stdio passthrough)\n\
        zio version [--json]\n\
        zio self-build [--verify] [--out-dir DIR]\n\
        zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n\
@@ -858,6 +866,20 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("{}", build_info::BuildInfo::current());
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "pkg") {
+        if let Err(error) = pkg::run(&args[1..]) {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        if let Err(error) = pkg::run_mcp(&args[1..]) {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
         return;
     }
     if args.first().is_some_and(|arg| arg == "version") {

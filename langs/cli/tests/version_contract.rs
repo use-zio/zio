@@ -38,7 +38,10 @@ fn json_carries_every_provenance_field() {
         "\"target\":",
         "\"profile\":",
     ] {
-        assert!(raw.contains(field), "version --json missing {field}:\n{raw}");
+        assert!(
+            raw.contains(field),
+            "version --json missing {field}:\n{raw}"
+        );
     }
 }
 
@@ -46,5 +49,8 @@ fn json_carries_every_provenance_field() {
 fn human_output_mentions_ref_and_commit() {
     let line = version_cli(&["version"]);
     assert!(line.contains("ref dev"), "human line missing ref: {line}");
-    assert!(line.contains("commit dev"), "human line missing commit: {line}");
+    assert!(
+        line.contains("commit dev"),
+        "human line missing commit: {line}"
+    );
 }
