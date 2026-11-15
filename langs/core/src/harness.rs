@@ -1,5 +1,5 @@
 //! ZIO execution harness (ZIO-008).
-//! See docs/superpowers/specs/2026-10-16-zio-execution-harness-contract.md.
+//! See plan/history/specs/2026-10-16-zio-execution-harness-contract.md.
 //!
 //! Slice 1 delivered the typed session surface: session/run identity, the
 //! capability set, compile/eval envelopes, and the cancel flag. Slice 2
@@ -13,6 +13,7 @@
 //! in-flight `RunId` per session so a launcher can address `cancel` by
 //! `SessionId + RunId` (contract §3/§9).
 
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,7 +82,9 @@ pub struct CompileResult {
 }
 
 /// Run result envelope (contract §6). `value` and `error` are mutually
-/// exclusive; when both are present, `error` wins.
+/// exclusive; when both are present, `error` wins. A paused run reports
+/// neither: `paused` carries the resume handle instead (WP-06 slice 3,
+/// ADR-032).
 #[derive(Debug)]
 pub struct RunResult {
     pub value: Option<Value>,
@@ -90,6 +93,21 @@ pub struct RunResult {
     pub events: Vec<ObserverEvent>,
     pub fuel_spent: u64,
     pub run_id: RunId,
+    pub paused: Option<PauseInfo>,
+}
+
+/// The pause handle a host uses to resume a paused run (WP-06 slice 3,
+/// ADR-032): an opaque token plus plain-data identity for the envelope.
+/// Valid on the session's own thread until it is used, expired, or the
+/// session closes.
+#[derive(Debug, Clone)]
+pub struct PauseInfo {
+    pub token: String,
+    pub run_id: RunId,
+    pub version: u64,
+    /// Remaining validity in milliseconds at pause time. `None` = the
+    /// session configured no expiry.
+    pub ttl_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,10 +135,13 @@ pub struct Budgets {
     pub max_duration: Option<Duration>,
     /// Per-stream output cap. `None` = unbounded.
     pub max_output_bytes: Option<usize>,
+    /// Max nested evaluation frames. `None` = harness default
+    /// ([`DEFAULT_RUN_DEPTH`]); `Some(0)` explicitly unbounded.
+    pub depth: Option<u64>,
 }
 
 /// Session configuration.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SessionDefaults {
     /// Fuel cap. None = use eval's step_limit default.
     pub fuel: Option<u64>,
@@ -128,7 +149,34 @@ pub struct SessionDefaults {
     pub max_duration: Option<Duration>,
     /// Per-stream output cap (contract §7). `None` = unbounded.
     pub max_output_bytes: Option<usize>,
+    /// Max nested evaluation frames. `None` = [`DEFAULT_RUN_DEPTH`].
+    pub depth: Option<u64>,
+    /// How long a paused run stays resumable (WP-06 slice 3, ADR-032).
+    /// `None` disables expiry; the default is five minutes.
+    pub pause_ttl: Option<Duration>,
 }
+
+impl Default for SessionDefaults {
+    fn default() -> Self {
+        Self {
+            fuel: None,
+            max_duration: None,
+            max_output_bytes: None,
+            depth: None,
+            pause_ttl: Some(Duration::from_secs(300)),
+        }
+    }
+}
+
+/// Depth ceiling a harness run arms when the launcher did not name one.
+///
+/// Sized above any legitimate program depth the AST evaluator reaches
+/// in practice, and far below what runaway recursion would consume in
+/// time or stack segments before reporting; combined with the
+/// evaluator's segment grower this keeps a hostile candidate from
+/// aborting the host process. `Some(0)` in `Budgets`/`SessionDefaults`
+/// explicitly lifts it.
+pub const DEFAULT_RUN_DEPTH: u64 = 100_000;
 
 impl SessionDefaults {
     /// Construct with explicit budgets.
@@ -137,7 +185,15 @@ impl SessionDefaults {
             fuel: budgets.fuel,
             max_duration: budgets.max_duration,
             max_output_bytes: budgets.max_output_bytes,
+            depth: budgets.depth,
+            pause_ttl: Some(Duration::from_secs(300)),
         }
+    }
+
+    /// The depth ceiling this session arms on a run: the caller's, or
+    /// the harness default when unspecified.
+    pub fn depth_ceiling(&self) -> u64 {
+        self.depth.unwrap_or(DEFAULT_RUN_DEPTH)
     }
 }
 
@@ -146,11 +202,29 @@ impl SessionDefaults {
 /// Sessions hold almost no state: the immutable capability set, budget
 /// defaults, the cancel flag, and a poison marker. Each run executes in a
 /// fresh `language_context`, so no user-visible state leaks between runs.
+/// A parked paused run (WP-06 slice 3, ADR-032): the capture context, the
+/// resumable state, the output probe, and the token identity. Same-thread
+/// by the session's ownership discipline (ADR-014); the context and the
+/// snapshot keep their heap subgraph rooted until resume, expiry, or drop.
+struct ParkedPause {
+    run_id: RunId,
+    version: u64,
+    expires_at: Option<Instant>,
+    ctx: crate::context::EvalContext,
+    state: crate::vm::engine::PausedRunState,
+    probe: BudgetedIoHost,
+}
+
 pub struct Session {
     pub id: SessionId,
     capabilities: CapabilitySet,
     defaults: SessionDefaults,
     cancel_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
+    /// The parked paused run, if any. Monotonic version source for the
+    /// token protocol: a re-park after a resume always increments.
+    paused: RefCell<Option<ParkedPause>>,
+    pause_version: Cell<u64>,
     /// The `RunId` of the run currently executing on this session, if
     /// any. Published before an eval/compile/run starts and cleared when
     /// it returns, so a launcher can address `cancel` by
@@ -173,6 +247,9 @@ impl Session {
             capabilities,
             defaults,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            pause_flag: Arc::new(AtomicBool::new(false)),
+            paused: RefCell::new(None),
+            pause_version: Cell::new(0),
             in_flight: Arc::new(Mutex::new(None)),
             poisoned: false,
             _modules: Mutex::new(Vec::new()),
@@ -190,6 +267,20 @@ impl Session {
     /// next evaluated node instead of at the next boundary (contract §9).
     pub fn cancel_token(&self) -> Arc<AtomicBool> {
         self.cancel_flag.clone()
+    }
+
+    /// The flag a concurrent caller sets to pause the in-flight run
+    /// (WP-06 slice 3, ADR-032). The capture happens at the outermost
+    /// loop's next dispatch checkpoint in the execution phase; nested
+    /// native calls delay it exactly as they delay cancel.
+    pub fn pause_flag(&self) -> Arc<AtomicBool> {
+        self.pause_flag.clone()
+    }
+
+    /// Request a pause of the in-flight run (ADR-032). Frozen extents,
+    /// no cleanups; the parked run resumes with `resume`.
+    pub fn pause(&self) {
+        self.pause_flag.store(true, Ordering::SeqCst);
     }
 
     /// Clone of the in-flight run tracker (contract §3/§9). A launcher
@@ -272,10 +363,23 @@ impl Session {
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
+        // Recursion is bounded by default: a session runs code the host
+        // did not write, and "the ceiling you named" plus "the harness
+        // default when you named none" is the same contract fuel has.
+        // `Some(0)` is the explicit lift.
+        ctx.set_depth_ceiling(self.defaults.depth_ceiling());
         // A cancel request that arrives after the run starts is honoured
         // at the next fuel checkpoint; the boundary check below turns
         // that abort into the typed `Cancelled` result.
         ctx.observation.set_cancel_token(self.cancel_token());
+        // Pause support (WP-06 slice 3, ADR-032): a fresh request per run
+        // reading the session's shared flag; a stale request from an
+        // earlier run is consumed here.
+        self.pause_flag.store(false, Ordering::SeqCst);
+        ctx.observation
+            .set_pause_request(Arc::new(crate::observer::PauseRequest::new(Arc::clone(
+                &self.pause_flag,
+            ))));
         // The wall-clock clock starts at the run, not at setup: the
         // context bootstrap above runs trusted builtin code only, and a
         // budget that is eaten by setup would flake on slow machines.
@@ -288,7 +392,7 @@ impl Session {
             ctx.observation.set_deadline(limit);
         }
 
-        let result = crate::bootstrap::eval_source(&ctx, name, source);
+        let result = crate::bytecode::run_source(&ctx, name, source);
         let fuel_spent = ctx.steps_spent();
         let elapsed = start.elapsed();
 
@@ -320,7 +424,24 @@ impl Session {
                 events,
                 fuel_spent,
                 run_id,
+                paused: None,
             },
+            Err(EvalError::Paused { state, .. }) => {
+                // Park the run: context, snapshot, and output probe stay
+                // on the session until resume, expiry, or drop. A pause
+                // racing a cancel was already folded into the priority
+                // ladder above, so reaching here means the pause won.
+                let info = self.park_pause(run_id, *state, ctx, probe);
+                RunResult {
+                    value: None,
+                    error: None,
+                    output,
+                    events,
+                    fuel_spent,
+                    run_id,
+                    paused: Some(info),
+                }
+            }
             Err(error) => RunResult {
                 value: None,
                 error: Some(error),
@@ -328,6 +449,151 @@ impl Session {
                 events,
                 fuel_spent,
                 run_id,
+                paused: None,
+            },
+        }
+    }
+
+    /// Park a paused run (WP-06 slice 3, ADR-032): mint the token from
+    /// the pausing run's id and the session's monotonic version, arm the
+    /// expiry, and keep the context alive for the resume.
+    fn park_pause(
+        &self,
+        run_id: RunId,
+        state: crate::vm::engine::PausedRunState,
+        ctx: crate::context::EvalContext,
+        probe: BudgetedIoHost,
+    ) -> PauseInfo {
+        let version = self.pause_version.get() + 1;
+        self.pause_version.set(version);
+        let expires_at = self.defaults.pause_ttl.map(|ttl| Instant::now() + ttl);
+        let info = PauseInfo {
+            token: format!("{}/v{version}", run_id.0),
+            run_id,
+            version,
+            ttl_ms: expires_at.map(|at| at.duration_since(Instant::now()).as_millis() as u64),
+        };
+        *self.paused.borrow_mut() = Some(ParkedPause {
+            run_id,
+            version,
+            expires_at,
+            ctx,
+            state,
+            probe,
+        });
+        info
+    }
+
+    /// Resume a parked paused run (WP-06 slice 3, ADR-032). Single use:
+    /// the state is consumed before execution; a re-park during the
+    /// resumed run mints a fresh token with a new version. Rejections are
+    /// typed: no parked run, unknown token, expired token, poisoned
+    /// session. Fuel and depth continue on the parked context (no budget
+    /// is refunded by a pause); the deadline window and the cancel token
+    /// re-arm for the resumed run.
+    pub fn resume(&self, token: &str) -> RunResult {
+        let run_id = RunId::new();
+        if self.poisoned {
+            return RunResult::err(
+                run_id,
+                EvalError::custom("session is poisoned; cannot resume"),
+            );
+        }
+        let parked = match self.paused.borrow_mut().take() {
+            Some(p) => p,
+            None => {
+                return RunResult::err(
+                    run_id,
+                    EvalError::custom("no paused run to resume on this session"),
+                );
+            }
+        };
+        let expected = format!("{}/v{}", parked.run_id.0, parked.version);
+        if token != expected {
+            // A wrong token does not consume the parked run: it stays
+            // resumable by its real token.
+            *self.paused.borrow_mut() = Some(parked);
+            return RunResult::err(
+                run_id,
+                EvalError::custom(format!("unknown pause token: {token}")),
+            );
+        }
+        if let Some(at) = parked.expires_at {
+            if Instant::now() > at {
+                // Expired: the state is consumed and dropped here, so the
+                // heap subgraph goes with it.
+                return RunResult::err(
+                    run_id,
+                    EvalError::custom(format!("pause token expired: {token}")),
+                );
+            }
+        }
+        let _in_flight = self.mark_in_flight(run_id);
+        if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            return RunResult::err(run_id, EvalError::cancelled(0));
+        }
+        let ParkedPause {
+            ctx, state, probe, ..
+        } = parked;
+        let mut ctx = ctx;
+        ctx.observation.set_cancel_token(self.cancel_token());
+        if let Some(limit) = self.defaults.max_duration {
+            ctx.observation.set_deadline(limit);
+        }
+        self.pause_flag.store(false, Ordering::SeqCst);
+        ctx.observation
+            .set_pause_request(Arc::new(crate::observer::PauseRequest::new(Arc::clone(
+                &self.pause_flag,
+            ))));
+        let start = Instant::now();
+        let result = crate::bytecode::resume_source(&ctx, state);
+        let fuel_spent = ctx.steps_spent();
+        let elapsed = start.elapsed();
+        let result = if self.cancel_flag.swap(false, Ordering::SeqCst) {
+            Err(EvalError::cancelled(fuel_spent))
+        } else if matches!(self.defaults.max_duration, Some(limit) if elapsed > limit) {
+            Err(EvalError::timed_out(elapsed, fuel_spent))
+        } else {
+            result
+        };
+        let output = probe.into_output_lines();
+        let mut events = Vec::new();
+        if probe.truncated() {
+            events.push(ObserverEvent {
+                kind: "OutputTruncated".into(),
+                span: None,
+            });
+        }
+        match result {
+            Ok(value) => RunResult {
+                value: Some(value),
+                error: None,
+                output,
+                events,
+                fuel_spent,
+                run_id,
+                paused: None,
+            },
+            Err(EvalError::Paused { state, .. }) => {
+                let info = self.park_pause(run_id, *state, ctx, probe);
+                RunResult {
+                    value: None,
+                    error: None,
+                    output,
+                    events,
+                    fuel_spent,
+                    run_id,
+                    paused: Some(info),
+                }
+            }
+            Err(error) => RunResult {
+                value: None,
+                error: Some(error),
+                output,
+                events,
+                fuel_spent,
+                run_id,
+                paused: None,
             },
         }
     }
@@ -378,6 +644,7 @@ impl Session {
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
+        ctx.set_depth_ceiling(self.defaults.depth_ceiling());
         ctx.observation.set_cancel_token(self.cancel_token());
 
         let roots = match crate::image::restore::restore_image(
@@ -405,7 +672,7 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| "root-0".into());
         let result =
-            crate::bootstrap::eval_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
+            crate::bytecode::run_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
         let fuel_spent = ctx.steps_spent();
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
             return RunResult::err(run_id, EvalError::cancelled(fuel_spent));
@@ -418,6 +685,7 @@ impl Session {
                 events: Vec::new(),
                 fuel_spent,
                 run_id,
+                paused: None,
             },
             Err(error) => RunResult {
                 value: None,
@@ -426,6 +694,7 @@ impl Session {
                 events: Vec::new(),
                 fuel_spent,
                 run_id,
+                paused: None,
             },
         }
     }
@@ -471,6 +740,7 @@ impl RunResult {
             events: Vec::new(),
             fuel_spent: 0,
             run_id,
+            paused: None,
         }
     }
 }

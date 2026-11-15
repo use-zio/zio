@@ -144,9 +144,9 @@ export function zioLibDocs(roots) {
                 .map(
                   (sym) =>
                     `### \`${sym.name}\`\n\n` +
-                    '```clojure\n' +
+                    '<div data-zio-signature>\n\n```clojure\n' +
                     `(${sym.kind} ${sym.name}${sym.args ? ' [' + sym.args + ']' : ''} …)\n` +
-                    '```\n\n' +
+                    '```\n\n</div>\n\n' +
                     (sym.doc || '_无文档。_'),
                 )
                 .join('\n'),

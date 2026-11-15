@@ -8,13 +8,12 @@
 //! dynamic extent — the `RestartRequested` transfer then unwinds to the
 //! binding restart-case, running `unwind-protect` cleanups on the way.
 
-use std::sync::Arc;
-
 use im::Vector;
 
 use crate::context::{EvalEngine, HandlerFrame, RestartFrame};
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body, parse_params};
 use crate::value::{Condition, Value};
@@ -61,7 +60,7 @@ fn finish_protected(
 /// (condition? v) — predicate (contract §2).
 pub fn do_condition_q(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -82,7 +81,7 @@ pub fn do_condition_q(
 /// payload values.
 pub fn do_signal_condition(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -94,14 +93,14 @@ pub fn do_signal_condition(
 /// dispatch, and the uncaught report are the same.
 pub fn do_error_bang(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     signal(args, env, engine)
 }
 
-fn signal(args: &[Sexp], env: &Arc<Env>, engine: &dyn EvalEngine) -> Result<TailResult, EvalError> {
+fn signal(args: &[Sexp], env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form(
             "condition name required: (signal-condition! <name> <payload>...)",
@@ -133,7 +132,7 @@ fn signal(args: &[Sexp], env: &Arc<Env>, engine: &dyn EvalEngine) -> Result<Tail
 /// (most recent) first; returning normally declines the condition.
 pub fn do_with_handlers(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -191,7 +190,7 @@ pub fn do_with_handlers(
 /// invoke args bound to its params; its value replaces the body's.
 pub fn do_restart_case(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -258,7 +257,8 @@ pub fn do_restart_case(
                             args.len()
                         )));
                     }
-                    let restart_env = Arc::new(Env::bind(&clause.env, &clause.params, &args)?);
+                    let bound_args: Vec<Value> = args.iter().cloned().collect();
+                    let restart_env = Gc::new(Env::bind(&clause.env, &clause.params, &bound_args)?);
                     eval_last_body(&clause.body, &restart_env, tail, engine)
                 }
                 None => Err(EvalError::RestartRequested { name, args, span }),
@@ -275,7 +275,7 @@ pub fn do_restart_case(
 /// binding restart-case.
 pub fn do_invoke_restart(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -301,7 +301,7 @@ pub fn do_invoke_restart(
 /// restart with that name is in scope (contract §4).
 pub fn do_find_restart(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -326,7 +326,7 @@ pub fn do_find_restart(
 /// reported after the original exit cause, never instead of it.
 pub fn do_unwind_protect(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {

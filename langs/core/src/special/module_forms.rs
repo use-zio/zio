@@ -1,10 +1,10 @@
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::Value;
-use std::sync::Arc;
 
 // ── module ────────────────────────────────────────────────────────
 
@@ -13,7 +13,7 @@ use std::sync::Arc;
 /// (module :zio.math (:export :pi :sin :cos) body...)
 pub fn do_module(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -72,9 +72,13 @@ pub fn do_module(
         }
     }
 
-    let module_env = Arc::new(Env::new(Some(env.clone())));
+    let module_env = Gc::new(Env::new(Some(env.clone())));
 
     // Body forms may call (export a b ...) — collect those names too.
+    // The body runs with the module marked as defining: a require of this
+    // name during the body (self-reference) is a typed circular error
+    // (ADR-024 细则).
+    engine.begin_module_definition(&module_name);
     engine.push_module_exports();
     let body = &args[body_start..];
     let result = if body.is_empty() {
@@ -83,6 +87,7 @@ pub fn do_module(
         eval_last_body(body, &module_env, false, engine)
     };
     let declared = engine.take_module_exports();
+    engine.end_module_definition(&module_name);
     let result = result?;
     let mut all_exports = exports;
     for name in declared {
@@ -109,7 +114,7 @@ pub fn do_module(
 /// (an inline `module` form, or a file being loaded by a module loader).
 pub fn do_export(
     args: &[Sexp],
-    _env: &Arc<Env>,
+    _env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     // (export [a b]) / (export (a b)) — list or vector of names as sugar
@@ -148,19 +153,59 @@ pub fn do_export(
 
 // ── require ───────────────────────────────────────────────────────
 
+/// Normalize the head of a `require` argument list (ADR-024 细则 spec
+/// sugar): a (possibly quote-wrapped) list or vector first argument is a
+/// spec — `[mod :as a :refer [x]]` — spliced in place of the flat form.
+/// One `require` carries one spec; multiple modules use multiple
+/// requires.
+fn normalize_require_args(args: &[Sexp]) -> Result<Vec<Sexp>, EvalError> {
+    let mut out: Vec<Sexp> = Vec::new();
+    let mut rest: &[Sexp] = args;
+    if let Some(Sexp::List(items, _) | Sexp::Vector(items, _)) = args.first() {
+        let items = items.clone();
+        // `'[...]` reads as (quote [...]): unwrap the quote form; a bare
+        // list or vector is the spec itself.
+        let spec = match (items.front(), items.len()) {
+            (Some(Sexp::Symbol(q, _)), 2) if q == "quote" => match &items[1] {
+                Sexp::List(inner, _) | Sexp::Vector(inner, _) => inner.clone(),
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "require spec must be a list or vector, got {}",
+                        other.kind()
+                    )));
+                }
+            },
+            _ => items,
+        };
+        if spec.is_empty() {
+            return Err(EvalError::invalid_form("require spec needs a module name"));
+        }
+        out.extend(spec.iter().cloned());
+        rest = &args[1..];
+    }
+    out.extend(rest.iter().cloned());
+    Ok(out)
+}
+
 /// (require :module.name)
 /// (require :module.name :refer [sym1 sym2])
 /// (require :module.name :as alias)
 /// (require :module.name :as alias :refer [sym1 sym2])
+/// (require '[module.name :as alias :refer [sym1 sym2]]) — spec sugar
 ///
 /// Loads a module and optionally imports symbols into the current env.
 /// :as creates an alias map in the current env for prefix access.
 /// :refer selectively imports named symbols into the current env.
+///
+/// Imports are conflict-checked (ADR-024 细则): installing a name that is
+/// already an owned binding here is a typed error, unless the existing
+/// binding is itself an import from the same module (idempotent refresh).
 pub fn do_require(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    let args = normalize_require_args(args)?;
     if args.is_empty() {
         return Err(EvalError::invalid_form("require requires a module name"));
     }
@@ -175,6 +220,16 @@ pub fn do_require(
             )));
         }
     };
+
+    // ADR-024 细则循环政策: a module mid-definition is not loadable —
+    // this catches self-reference and definition-time cycles with a
+    // message that says what actually happened.
+    if engine.is_module_defining(&module_name) {
+        return Err(EvalError::custom(format!(
+            "circular require: module {} is still being defined",
+            module_name.join(".")
+        )));
+    }
 
     // Parse :as and :refer
     let mut alias: Option<String> = None;
@@ -262,6 +317,13 @@ pub fn do_require(
         ))
     })?;
 
+    // The ledger key is the module's display name: it appears in conflict
+    // errors and rides through image encode/restore (ADR-024 细则).
+    let source = module.display_name();
+    // A re-require of a module already imported into this env refreshes;
+    // names a local definition has taken over are skipped, not rewritten.
+    let re_import = env.is_required(&source);
+
     // An empty export list exposes nothing, including explicit :refer.
     let target_syms = refer.unwrap_or_else(|| module.exports.clone());
     for name in &target_syms {
@@ -271,7 +333,7 @@ pub fn do_require(
                 module.display_name()
             ))
         })?;
-        env.set(name.clone(), value);
+        env.set_imported(name.clone(), value, &source, re_import)?;
     }
     if let Some(alias_name) = alias {
         let mut map = im::HashMap::new();
@@ -284,8 +346,9 @@ pub fn do_require(
             })?;
             map.insert(Value::Keyword(name.clone()), value);
         }
-        env.set(alias_name, Value::Map(map));
+        env.set_imported(alias_name, Value::Map(map), &source, re_import)?;
     }
+    env.note_required(&source);
 
     Ok(TailResult::Value(Value::Nil))
 }

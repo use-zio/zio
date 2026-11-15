@@ -156,6 +156,7 @@ fn output_truncation_at_max_output_bytes_marks_event() {
         fuel: None,
         max_duration: None,
         max_output_bytes: Some(8),
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let payload = "x".repeat(64);
@@ -172,10 +173,15 @@ fn output_truncation_at_max_output_bytes_marks_event() {
 
 #[test]
 fn fuel_exhaustion_does_not_poison_session() {
+    // Fuel charges compile work too since ADR-021 (the stage-0 frontend
+    // runs on the same engine), so the budget must fit a trivial unit's
+    // compilation. The point stands unchanged: an infinite loop burns
+    // any finite budget, and exhaustion must not poison the session.
     let defaults = SessionDefaults::with_budgets(Budgets {
-        fuel: Some(8),
+        fuel: Some(50_000),
         max_duration: None,
         max_output_bytes: None,
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let bad = s.eval(
@@ -199,6 +205,7 @@ fn max_duration_triggers_timed_out() {
         fuel: None,
         max_duration: Some(Duration::from_millis(10)),
         max_output_bytes: None,
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let result = s.eval(
@@ -234,6 +241,7 @@ fn max_duration_retains_output_and_truncation_event() {
         fuel: Some(u64::MAX),
         max_duration: Some(Duration::from_millis(100)),
         max_output_bytes: Some(8),
+        depth: None,
     });
     let s = Session::new(CapabilitySet::empty(), defaults);
     let payload = "x".repeat(64);

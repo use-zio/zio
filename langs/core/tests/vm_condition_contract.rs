@@ -341,14 +341,14 @@ fn native_callback_into_another_context_does_not_inherit_dynamic_frames() {
     let ctx = bootstrap::language_context(bootstrap::ModuleRoots::empty()).unwrap();
     ctx.env.set(
         "isolated".into(),
-        Value::NativeFunction(NativeFn::new("isolated", move |_, _| {
+        Value::NativeFunction(Arc::new(NativeFn::new("isolated", move |_, _| {
             let isolated = bootstrap::language_context(bootstrap::ModuleRoots::empty())?;
             let result = bytecode::execute_module(&isolated, &inner);
             Ok(Value::Boolean(matches!(
                 result,
                 Err(EvalError::Condition { .. })
             )))
-        })),
+        }))),
     );
     assert_eq!(
         bytecode::execute_module(&ctx, &outer),
@@ -364,11 +364,11 @@ fn compiled_protected_calls_keep_control_frames_on_the_vm_stack() {
     );
     assert_eq!(
         actual.0,
-        Ok(Value::Vector(
+        Ok(Value::Vector(Arc::new(
             vec![Value::Integer(1000), Value::Integer(1001)]
                 .into_iter()
                 .collect()
-        ))
+        )))
     );
 }
 

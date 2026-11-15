@@ -1,0 +1,17 @@
+{"language":"Rust","engine":"native-rustc-O2","workload":"sum_10M","status":"completed","external_ms":193,"self_ms":3.168,"result":"49999995000000","note":""}
+{"language":"Rust","engine":"native-rustc-O2","workload":"fn_call_10M","status":"completed","external_ms":23,"self_ms":11.621,"result":"10000000","note":""}
+{"language":"Rust","engine":"native-rustc-O2","workload":"map_1000x1000","status":"completed","external_ms":21,"self_ms":0.254,"result":"1998","note":""}
+{"language":"Rust","engine":"native-rustc-O2","workload":"fib_30","status":"completed","external_ms":19,"self_ms":2.015,"result":"832040","note":""}
+{"language":"Python","engine":"cpython3","workload":"sum_10M","status":"completed","external_ms":1127,"self_ms":400.390,"result":"49999995000000","note":""}
+{"language":"Python","engine":"cpython3","workload":"fn_call_10M","status":"completed","external_ms":1159,"self_ms":585.204,"result":"10000000","note":""}
+{"language":"Python","engine":"cpython3","workload":"map_1000x1000","status":"completed","external_ms":1155,"self_ms":17.795,"result":"1998","note":""}
+{"language":"Python","engine":"cpython3","workload":"fib_30","status":"completed","external_ms":1192,"self_ms":114.824,"result":"832040","note":""}
+{"language":"Node","engine":"node-v8","workload":"sum_10M","status":"completed","external_ms":114,"self_ms":48.384,"result":"49999995000000","note":""}
+{"language":"Node","engine":"node-v8","workload":"fn_call_10M","status":"completed","external_ms":109,"self_ms":4.254,"result":"10000000","note":""}
+{"language":"Node","engine":"node-v8","workload":"map_1000x1000","status":"completed","external_ms":109,"self_ms":5.532,"result":"1998","note":""}
+{"language":"Node","engine":"node-v8","workload":"fib_30","status":"completed","external_ms":105,"self_ms":4.391,"result":"832040","note":""}
+{"language":"SBCL","engine":"node-v8","workload":"all","status":"skipped","external_ms":null,"self_ms":null,"result":"-","note":"sbcl missing"}
+{"language":"Zio","engine":"zio-vm-perform","workload":"sum_10M","status":"completed","external_ms":8835,"self_ms":null,"result":"49999995000000","note":""}
+{"language":"Zio","engine":"zio-vm-perform","workload":"fn_call_10M","status":"completed","external_ms":13044,"self_ms":null,"result":"10000000","note":""}
+{"language":"Zio","engine":"zio-vm-perform","workload":"map_1000x1000","status":"completed","external_ms":3461,"self_ms":null,"result":"1998","note":""}
+{"language":"Zio","engine":"zio-vm-perform","workload":"fib_30","status":"completed","external_ms":2950,"self_ms":null,"result":"832040","note":""}

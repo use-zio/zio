@@ -91,11 +91,11 @@ fn the_compiled_compiler_compiles_programs() {
         (
             "vector",
             "#(1 2 3)",
-            Value::Vector(im::vector![
+            Value::Vector(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ]),
+            ])),
         ),
         (
             "map",
@@ -107,7 +107,7 @@ fn the_compiled_compiler_compiles_programs() {
         (
             "quote",
             "'(1 2)",
-            Value::List(im::vector![Value::Integer(1), Value::Integer(2)]),
+            Value::List(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         ),
         ("cond", "(cond (true 1) (else 2))", Value::Integer(1)),
         ("and/or", "(and true false)", Value::Boolean(false)),
@@ -154,12 +154,20 @@ fn the_compiled_compiler_compiles_programs() {
     );
 
     // A copied function with trusted spans is not the registered callback.
-    let Value::Function(callback) = ctx.env.get("zi-e-step").unwrap() else {
+    // The frontend step lives in the private compiler env (WP-02).
+    // B5 (ADR-044): bundle functions live in the function slot — head
+    // order with the value slot as the pre-flip fallback.
+    let Value::Function(callback) = ctx
+        .compiler_env
+        .get_fn("zi-e-step")
+        .or_else(|| ctx.compiler_env.get("zi-e-step"))
+        .unwrap()
+    else {
         panic!("missing frontend step");
     };
     ctx.env.set(
         "forged-frontend".into(),
-        Value::Function(Arc::new((*callback).clone())),
+        Value::Function(zio_core::gc::Gc::new((*callback).clone())),
     );
     let rejected = bootstrap::eval_source(
         &ctx,
@@ -177,13 +185,23 @@ fn the_compiled_compiler_compiles_programs() {
         serde_json::from_str(&bytecode::serialize_module(&stage1).unwrap()).unwrap();
     for function in incomplete["functions"].as_array_mut().unwrap() {
         for instruction in function["code"].as_array_mut().unwrap() {
-            if instruction["op"] == "define" && instruction["arg"] == "zc-capture-plan" {
+            // B5 (ADR-044): compiler helpers are defun — the artifact
+            // declares them through DefineFn ("define-fn"), not Define.
+            if (instruction["op"] == "define" || instruction["op"] == "define-fn")
+                && instruction["arg"] == "zc-capture-plan"
+            {
                 instruction["arg"] = serde_json::json!("omitted-capture-plan");
             }
         }
     }
     let incomplete = bytecode::deserialize_module(&incomplete.to_string()).unwrap();
     let fresh = context();
+    // The stage-0 interpreted helpers must not serve compiled-compiler
+    // calls on ANY channel: pre-flip they were borrowed through the value
+    // slot, post-B5 (ADR-044) through the function slot — either way the
+    // borrow evaluates compiler.zio source on the AST, which the observer
+    // rejects. Attach it here too, not only to the main-test context.
+    fresh.attach_observer(Arc::new(NoInterpretedFrontend(fresh.source_map.clone())));
     if bytecode::install_compiled_compiler(&fresh, &incomplete).is_ok() {
         assert!(
             bytecode::compile_source(&fresh, "missing.zio", "(fn [x] x)").is_err(),

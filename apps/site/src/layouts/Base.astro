@@ -16,21 +16,39 @@ const { title, description } = Astro.props;
 // subpath, so every join below writes `${base}/…` explicitly rather than
 // relying on which shape it got.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+// Four document responsibilities remain separate in navigation as in the repository.
 const links = [
-  { href: `${base}/intro/`, label: '语言介绍' },
-  { href: `${base}/docs/`, label: '文档' },
-  { href: `${base}/libraries/`, label: '库' },
-  { href: `${base}/playground/`, label: 'Playground' },
+  { href: `${base}/intro/`, label: '入门' },
+  { href: `${base}/docs/`, label: '语言设计' },
+  { href: `${base}/book/`, label: '语法手册' },
+  { href: `${base}/blog/`, label: '设计阐述' },
+  { href: `${base}/plan/`, label: '实施计划' },
+  { href: `${base}/playground/`, label: '在线运行' },
+  { href: `${base}/blocks/`, label: '积木' },
+  { href: `${base}/reference/functions/`, label: '函数地图' },
 ];
 const footerLinks = [
   { href: `${base}/syntax/`, label: '语法' },
-  { href: `${base}/reference/`, label: 'API 参考' },
+  { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/reference/functions/`, label: '函数地图' },
   { href: `${base}/contribute/`, label: '如何贡献' },
-  { href: 'https://github.com/lszio/zio', label: '源码' },
+  { href: 'https://github.com/use-zio/zio', label: '源码' },
 ];
 const current = Astro.url.pathname;
-// Hash links stay on the landing page; only the real subpages get aria-current.
-const isActive = (href: string) => !href.includes('#') && current.startsWith(href.replace(/\/$/, ''));
+// Deep pages highlight their owning section, including archived implementation records.
+const AREA_PREFIXES: Record<string, string[]> = {
+  [`${base}/docs/`]: ['/docs'],
+  [`${base}/book/`]: ['/book', '/intro', '/syntax'],
+  [`${base}/blog/`]: ['/blog'],
+  [`${base}/plan/`]: ['/plan', '/roadmap', '/contribute'],
+  [`${base}/playground/`]: ['/playground'],
+  [`${base}/reference/functions/`]: ['/reference'],
+};
+const stripBase = (p: string) => (base === '' ? p : p.startsWith(base) ? p.slice(base.length) : p);
+const path = stripBase(current).replace(/\/$/, '') || '/';
+const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
+  (prefix) => (prefix === '/' && path === '/') || (prefix !== '/' && path.startsWith(prefix)),
+);
 ---
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -39,21 +57,55 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{title}</title>
   <meta name="description" content={description}>
+  <meta name="theme-color" content="#F5F7FA" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#10151D" media="(prefers-color-scheme: dark)">
+  <meta name="zt-base" content={`${base}/`}>
+  {/* 主题引导 + 循环切换:inline 保证原地执行(Astro 会把普通 <script>
+      打进模块链,ztTheme 曾因此未定义)。键与 loom/groiz 共用。 */}
+  <script is:inline>
+    (function () {
+      var p; try { p = localStorage.getItem('zt-theme'); } catch (e) {}
+      if (p !== 'light' && p !== 'dark') p = 'system';
+      var d = p === 'dark' ||
+        (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = d ? 'dark' : 'light';
+      document.documentElement.dataset.themePref = p;
+    })();
+    window.ztTheme = {
+      order: ['system', 'light', 'dark'],
+      glyph: { system: '◐', light: '☀', dark: '☾' },
+      label: { system: '跟随系统', light: '浅色', dark: '深色' },
+      get() { return document.documentElement.dataset.themePref || 'system'; },
+      apply(p) {
+        var dd = p === 'dark' ||
+          (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dd ? 'dark' : 'light';
+        document.documentElement.dataset.themePref = p;
+        var b = document.getElementById('themeBtn');
+        if (b) {
+          b.textContent = this.glyph[p];
+          b.setAttribute('aria-label', '切换主题（当前：' + this.label[p] + '）');
+          b.title = '主题：' + this.label[p];
+        }
+      },
+      set(p) { try { localStorage.setItem('zt-theme', p); } catch (e) {} this.apply(p); },
+      cycle() { this.set(this.order[(this.order.indexOf(this.get()) + 1) % 3]); },
+    };
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
+      if (ztTheme.get() === 'system') ztTheme.apply('system');
+    });
+  </script>
   <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`}>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  {/* 字体:系统栈(--zt-font-sans 令牌),不加载 webfont —— 离线可靠、无第三方请求。 */}
 </head>
 <body>
-  <div class="bg-glow"></div>
-
   <header>
     <div class="container nav-bar">
       <a href={`${base}/`} class="logo">
         <span class="logo-brackets">&lt;(</span>ZIO<span class="logo-brackets">)&gt;</span>
         <span class="logo-tag">v{buildInfo.version} · {buildLabel}</span>
       </a>
-      <ul class="nav-links">
+      <ul class="nav-links" id="siteNav">
         {links.map((l) => (
           <li><a href={l.href} aria-current={isActive(l.href) ? 'page' : undefined}>{l.label}</a></li>
         ))}
@@ -62,18 +114,36 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
         <slot name="actions">
           <a href={`${base}/contribute/`} class="btn btn-secondary">如何贡献</a>
         </slot>
+        <button id="themeBtn" class="theme-btn" type="button" aria-label="切换主题">◐</button>
+        {/* ≤640px 顶栏导航折叠:汉堡开抽屉(见下方内联脚本与 global.css) */}
+        <button id="navToggle" class="nav-toggle" type="button"
+          aria-expanded="false" aria-controls="siteNav" aria-label="打开导航菜单">☰</button>
       </div>
     </div>
   </header>
+
+  {/* 顶栏抽屉遮罩(≤640px,nav-open 时显示) */}
+  <div id="navScrim" class="drawer-scrim"></div>
 
   <main>
     <slot />
   </main>
 
   <!-- Sitewide doc enhancement: rainbow-paren lisp highlighting, paren-pair
-       click/jump, mermaid fences, table scroll wrappers (scripts/doc-rich.js). -->
+       click/jump, mermaid fences, table scroll wrappers (scripts/doc-rich.js).
+       zio-blocks: org 语料代码块逐块编辑/执行（共享会话）；
+       zio-repl-bottom: 底部常驻 REPL（与代码块共享同一引擎实例）。 -->
   <script>
     import '../scripts/doc-rich.js';
+    import '../scripts/doc-execution';
+    import { initZioBlocks } from '../scripts/zio-blocks';
+    import '../scripts/zio-repl-bottom';
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => initZioBlocks(), { once: true });
+    } else {
+      initZioBlocks();
+    }
   </script>
 
   <footer>
@@ -92,10 +162,93 @@ const isActive = (href: string) => !href.includes('#') && current.startsWith(hre
       <span>文档对应此构建 · v{buildInfo.version} · {buildLabel}</span>
       <span>分支：{buildInfo.branch ?? (buildInfo.commit ? 'detached HEAD' : '信息不可用')}</span>
       {buildInfo.commit
-        ? <a href={`https://github.com/lszio/zio/commit/${buildInfo.commit}`}>commit {buildInfo.commit.slice(0, 8)}</a>
+        ? <a href={`https://github.com/use-zio/zio/commit/${buildInfo.commit}`}>commit {buildInfo.commit.slice(0, 8)}</a>
         : <span>Git 构建信息不可用</span>}
       {buildInfo.dirty === true && <span>包含未提交修改</span>}
     </div>
   </footer>
+  <script is:inline>
+    // ── 移动端导航(内联保证原地执行) ──
+    // 1) ≤640px 顶栏汉堡:开/关 .nav-links 抽屉(样式见 global.css 媒体查询)。
+    // 2) ≤980px 文档页:.doc-anchors 由右栏改为「本页目录」可折叠 <details>
+    //    面板 —— 仅在窄视口把现成 DOM 重排进 details,回宽视口还原,
+    //    桌面端 sticky 右栏不受影响(锚点路由不改,双主题令牌不变)。
+    (function () {
+      function setDrawer(open, btn, scrim, bodyClass) {
+        document.body.classList.toggle(bodyClass, open);
+        if (scrim) scrim.classList.toggle('on', open);
+        if (btn) btn.setAttribute('aria-expanded', String(open));
+        if (btn) btn.setAttribute('aria-label', open ? '关闭导航菜单' : '打开导航菜单');
+      }
+      // 顶栏抽屉(≤640px)
+      var navToggle = document.getElementById('navToggle');
+      var navScrim = document.getElementById('navScrim');
+      if (navToggle && navScrim) {
+        navToggle.addEventListener('click', function () {
+          setDrawer(!document.body.classList.contains('nav-open'), navToggle, navScrim, 'nav-open');
+        });
+        navScrim.addEventListener('click', function () {
+          setDrawer(false, navToggle, navScrim, 'nav-open');
+        });
+        document.querySelectorAll('.nav-links a').forEach(function (a) {
+          a.addEventListener('click', function () { setDrawer(false, navToggle, navScrim, 'nav-open'); });
+        });
+      }
+      // 文档右栏 → 折叠面板(≤980px)
+      var aside = document.querySelector('.doc-anchors');
+      if (aside) {
+        var mq = window.matchMedia('(max-width: 980px)');
+        var panel = null;
+        function wrapPanel() {
+          if (panel) return;
+          var details = document.createElement('details');
+          details.className = 'doc-anchors-panel';
+          var summary = document.createElement('summary');
+          summary.textContent = '本页目录';
+          var frag = document.createDocumentFragment();
+          while (aside.firstChild) frag.appendChild(aside.firstChild);
+          details.appendChild(summary);
+          details.appendChild(frag);
+          aside.appendChild(details);
+          panel = details;
+        }
+        function unwrapPanel() {
+          if (!panel) return;
+          var summary = panel.querySelector('summary');
+          var frag = document.createDocumentFragment();
+          Array.prototype.forEach.call(panel.children, function (el) {
+            if (el !== summary) frag.appendChild(el);
+          });
+          aside.appendChild(frag);
+          panel.remove();
+          panel = null;
+        }
+        function applyPanel() { (mq.matches ? wrapPanel : unwrapPanel)(); }
+        if (mq.addEventListener) mq.addEventListener('change', applyPanel);
+        else if (mq.addListener) mq.addListener(applyPanel);
+        applyPanel();
+      }
+      // Escape 关闭任一打开的抽屉
+      document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        if (document.body.classList.contains('nav-open')) setDrawer(false, navToggle, navScrim, 'nav-open');
+        var toc = document.querySelector('.doc-toc.open');
+        if (toc) {
+          toc.classList.remove('open');
+          var scrim = document.querySelector('.doc-scrim');
+          if (scrim) scrim.classList.remove('on');
+          var tbtn = document.querySelector('.doc-drawer-btn');
+          if (tbtn) tbtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    })();
+  </script>
+  <script is:inline>
+    ztTheme.apply(ztTheme.get());
+    // 头部 ◐ 按钮:循环 system → light → dark。cycle 由本页 ztTheme 提供,
+    // 这里是全站唯一的点击绑定(漏绑会让主题按钮整站失灵)。
+    var __themeBtn = document.getElementById('themeBtn');
+    if (__themeBtn) __themeBtn.addEventListener('click', function () { ztTheme.cycle(); });
+  </script>
 </body>
 </html>

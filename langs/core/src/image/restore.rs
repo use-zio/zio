@@ -11,7 +11,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use super::ImageLimits;
@@ -20,6 +19,7 @@ use crate::bytecode::{BindingCell, Closure, ModuleArtifact};
 use crate::context::EvalContext;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::macros::value_to_sexp;
 use crate::module::Module;
 use crate::value::{Function, Macro, Value};
@@ -69,9 +69,11 @@ pub fn restore_image(
         cells: HashMap::new(),
         modules: HashMap::new(),
         classes: HashMap::new(),
+        packages: HashMap::new(),
         building: HashSet::new(),
         pending_envs: Vec::new(),
         pending_cells: Vec::new(),
+        pending_packages: Vec::new(),
         depth: 0,
         limits,
         ctx,
@@ -102,6 +104,10 @@ pub fn restore_image(
         builder.pending_cells.remove(0);
         builder.fill_cell(id)?;
     }
+    while let Some(id) = builder.pending_packages.first().copied() {
+        builder.pending_packages.remove(0);
+        builder.fill_package(id)?;
+    }
 
     // Commit point: everything above built without touching `ctx`.
     for (record, env) in image.modules.iter().zip(module_envs) {
@@ -112,16 +118,27 @@ pub fn restore_image(
             source: None,
         });
     }
+    // Restored packages register under their names (WP-07 slice 2):
+    // same-name entries in the target context are replaced, matching
+    // `defpackage` re-declaration.
+    for node in &image.nodes {
+        if node.kind == "package" {
+            let pkg = builder.package(node.id)?;
+            crate::context::ModuleRegistry::register_package(ctx, pkg);
+        }
+    }
     Ok(roots)
 }
 
 struct Builder<'a> {
     image: &'a wire::Image,
     values: HashMap<usize, Value>,
-    envs: HashMap<usize, Arc<Env>>,
-    cells: HashMap<usize, Rc<RefCell<BindingCell>>>,
+    envs: HashMap<usize, Gc<Env>>,
+    cells: HashMap<usize, Gc<RefCell<BindingCell>>>,
     modules: HashMap<usize, Arc<ModuleArtifact>>,
-    classes: HashMap<usize, Arc<Class>>,
+    classes: HashMap<usize, Gc<Class>>,
+    packages: HashMap<usize, Gc<crate::zos::package::Package>>,
+    pending_packages: Vec<usize>,
     /// Function/macro nodes currently being built — a direct value cycle
     /// through them is unrepresentable and named here instead of hanging.
     building: HashSet<usize>,
@@ -200,6 +217,13 @@ impl Builder<'_> {
                             Value::String(name) => Value::Char(name.chars().next().unwrap_or('\0')),
                             other => other,
                         },
+                        Some("bigint") => match &inner {
+                            Value::String(text) => text
+                                .parse::<num_bigint::BigInt>()
+                                .map(|b| Value::BigInt(std::sync::Arc::new(b)))
+                                .unwrap_or(inner),
+                            _ => inner,
+                        },
                         _ => inner,
                     };
                     return Ok(coerced);
@@ -211,8 +235,8 @@ impl Builder<'_> {
                         values.push_back(self.payload_value(item, &format!("{path}[{index}]"))?);
                     }
                     match map.get("seq").and_then(|s| s.as_str()) {
-                        Some("vector") => Value::Vector(values),
-                        _ => Value::List(values),
+                        Some("vector") => Value::Vector(Arc::new(values)),
+                        _ => Value::List(Arc::new(values)),
                     }
                 } else if let Some(entries) = map.get("entries").and_then(|e| e.as_array()) {
                     let mut map = im::HashMap::new();
@@ -264,7 +288,18 @@ impl Builder<'_> {
         let built = match node.kind.as_str() {
             "nil" => Value::Nil,
             "boolean" => Value::Boolean(node.payload["value"].as_bool().unwrap_or(false)),
-            "integer" => Value::Integer(node.payload["value"].as_i64().unwrap_or_default()),
+            "integer" => match node.payload["value"].as_i64() {
+                Some(int) => Value::Integer(int),
+                // Wider integer texts restore exactly (ADR-028 细则);
+                // `unwrap_or_default` would silently zero them.
+                None => match node.payload["value"]
+                    .as_str()
+                    .and_then(|t| t.parse::<num_bigint::BigInt>().ok())
+                {
+                    Some(b) => Value::BigInt(std::sync::Arc::new(b)),
+                    None => Value::Integer(node.payload["value"].as_i64().unwrap_or_default()),
+                },
+            },
             "float" => Value::Float(node.payload["value"].as_f64().unwrap_or_default()),
             "string" => Value::String(node.payload["value"].as_str().unwrap_or_default().into()),
             "symbol" => Value::Symbol(node.payload["value"].as_str().unwrap_or_default().into()),
@@ -283,9 +318,9 @@ impl Builder<'_> {
                     }
                 }
                 if node.kind == "vector" {
-                    Value::Vector(values)
+                    Value::Vector(Arc::new(values))
                 } else {
-                    Value::List(values)
+                    Value::List(Arc::new(values))
                 }
             }
             "map" => {
@@ -309,6 +344,10 @@ impl Builder<'_> {
                 Value::Map(entries)
             }
             "function" => self.function(id, &path)?,
+            "package" => {
+                let pkg = self.package(id)?;
+                Value::Package(pkg)
+            }
             "macro" => self.macro_(id, &path)?,
             "native" => {
                 let name = node.payload["name"].as_str().unwrap_or_default();
@@ -350,7 +389,7 @@ impl Builder<'_> {
     /// Build an environment node: parent chains are acyclic, so the chain
     /// resolves now; bindings link in the final phase. Reservation before
     /// return is what closes env ↔ closure cycles on the same Arc.
-    fn env(&mut self, id: usize) -> Result<Arc<Env>, EvalError> {
+    fn env(&mut self, id: usize) -> Result<Gc<Env>, EvalError> {
         if let Some(built) = self.envs.get(&id) {
             return Ok(built.clone());
         }
@@ -369,7 +408,7 @@ impl Builder<'_> {
             }
             None => None,
         };
-        let env = Arc::new(Env::new(parent));
+        let env = Gc::new(Env::new(parent));
         self.envs.insert(id, env.clone());
         self.pending_envs.push(id);
         Ok(env)
@@ -386,6 +425,30 @@ impl Builder<'_> {
         for (name, encoded) in bindings {
             let value = self.payload_value(&encoded, &format!("{path}.{name}"))?;
             env.set(name, value);
+        }
+        // ADR-044: function-slot bindings restore alongside values. The
+        // env node keeps them in an optional "fns" map; absence means the
+        // env had none (fixed-point artifacts stay byte-stable).
+        if let Some(fns) = node.payload["fns"].as_object() {
+            for (name, encoded) in fns {
+                let value = self.payload_value(encoded, &format!("{path}#fn.{name}"))?;
+                env.restore_fn(name.clone(), value);
+            }
+        }
+        // Import ledger: provenance recorded without conflict checks —
+        // the imports were validated when the original require ran
+        // (WP-07 slice 1, ADR-024 细则). A provenance mark implies the
+        // module completed a require here, so the required-set follows.
+        if let Some(ledger) = node.payload["imports"].as_object() {
+            for (name, source) in ledger {
+                let Some(source) = source.as_str() else {
+                    return Err(EvalError::invalid_form(format!(
+                        "env {path} import ledger entry for {name} must be a module name string"
+                    )));
+                };
+                env.mark_import(name, source);
+                env.note_required(source);
+            }
         }
         Ok(())
     }
@@ -424,7 +487,7 @@ impl Builder<'_> {
                 params: params_of(&node),
                 rest_param: rest_of(&node),
                 body: crate::sexp::Sexp::Nil,
-                env: Arc::new(Env::new(None)),
+                env: Gc::new(Env::new(None)),
                 compiled: Some(Arc::new(Closure {
                     module,
                     fn_index: index,
@@ -445,7 +508,7 @@ impl Builder<'_> {
                 compiled: None,
             }
         };
-        Ok(Value::Function(Arc::new(function)))
+        Ok(Value::Function(Gc::new(function)))
     }
 
     fn macro_(&mut self, id: usize, path: &str) -> Result<Value, EvalError> {
@@ -455,7 +518,7 @@ impl Builder<'_> {
             node.payload.get("body").unwrap_or(&serde_json::Value::Null),
             &format!("{path}.body"),
         )?;
-        Ok(Value::Macro(Arc::new(Macro {
+        Ok(Value::Macro(Gc::new(Macro {
             name: node.payload["name"].as_str().unwrap_or_default().into(),
             params: params_of(&node),
             rest_param: rest_of(&node),
@@ -465,11 +528,11 @@ impl Builder<'_> {
         })))
     }
 
-    fn cell(&mut self, id: usize, _path: &str) -> Result<Rc<RefCell<BindingCell>>, EvalError> {
+    fn cell(&mut self, id: usize, _path: &str) -> Result<Gc<RefCell<BindingCell>>, EvalError> {
         if let Some(built) = self.cells.get(&id) {
             return Ok(built.clone());
         }
-        let reserved = Rc::new(RefCell::new(BindingCell::Bound(Value::Nil)));
+        let reserved = Gc::new(RefCell::new(BindingCell::Bound(Value::Nil)));
         self.cells.insert(id, reserved.clone());
         self.pending_cells.push(id);
         Ok(reserved)
@@ -489,6 +552,68 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// Build a package node: reserved before its uses resolve so use
+    /// cycles close on the same Gc cell, filled in the link phase
+    /// (WP-07 slice 2, ADR-024 细则 2).
+    fn package(&mut self, id: usize) -> Result<Gc<crate::zos::package::Package>, EvalError> {
+        if let Some(built) = self.packages.get(&id) {
+            return Ok(built.clone());
+        }
+        let node = self.node(id)?.clone();
+        if node.kind != "package" {
+            return Err(EvalError::invalid_form(format!(
+                "node {id} is {}, expected a package",
+                node.kind
+            )));
+        }
+        let pkg = Gc::new(crate::zos::package::Package::new(
+            node.payload["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ));
+        self.packages.insert(id, pkg.clone());
+        self.pending_packages.push(id);
+        Ok(pkg)
+    }
+
+    fn fill_package(&mut self, id: usize) -> Result<(), EvalError> {
+        let node = self.node(id)?.clone();
+        let path = format!("nodes[{id}]");
+        let pkg = self.packages[&id].clone();
+        if let Some(items) = node.payload["symbols"].as_array() {
+            for name in items {
+                let Some(name) = name.as_str() else {
+                    return Err(EvalError::invalid_form(format!(
+                        "package {path} symbols must be strings"
+                    )));
+                };
+                pkg.intern(name);
+            }
+        }
+        if let Some(items) = node.payload["exports"].as_array() {
+            for name in items {
+                let Some(name) = name.as_str() else {
+                    return Err(EvalError::invalid_form(format!(
+                        "package {path} exports must be strings"
+                    )));
+                };
+                pkg.intern(name);
+                pkg.export(name)
+                    .map_err(|e| EvalError::invalid_form(format!("package {path}: {e}")))?;
+            }
+        }
+        if let Some(used) = node.payload["uses"].as_array() {
+            for (index, item) in used.iter().enumerate() {
+                let id = Self::ref_id(item, &format!("{path}.uses[{index}]"))?;
+                let target = self.package(id)?;
+                crate::zos::package::Package::add_use(&pkg, &target)
+                    .map_err(|e| EvalError::invalid_form(format!("package {path}: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
     fn module(&mut self, id: usize) -> Result<Arc<ModuleArtifact>, EvalError> {
         if let Some(built) = self.modules.get(&id) {
             return Ok(built.clone());
@@ -503,7 +628,7 @@ impl Builder<'_> {
         Ok(artifact)
     }
 
-    fn class(&mut self, id: usize) -> Result<Arc<Class>, EvalError> {
+    fn class(&mut self, id: usize) -> Result<Gc<Class>, EvalError> {
         if let Some(built) = self.classes.get(&id) {
             return Ok(built.clone());
         }
@@ -541,7 +666,7 @@ impl Builder<'_> {
                 });
             }
         }
-        let class = Arc::new(Class {
+        let class = Gc::new(Class {
             name: node.payload["name"].as_str().unwrap_or_default().into(),
             superclasses,
             slots,
@@ -572,13 +697,13 @@ impl Builder<'_> {
                 instance.slots.insert(name.clone(), value);
             }
         }
-        Ok(Value::Object(Box::new(instance)))
+        Ok(Value::object(Box::new(instance)))
     }
 
     fn generic_function(&mut self, node: &Node, path: &str) -> Result<Value, EvalError> {
         let class_id = Self::ref_id(&node.payload["class"], &format!("{path}.class"))?;
         let class = self.class(class_id)?;
-        let mut gf = GenericFunction::new(
+        let gf = GenericFunction::new(
             node.payload["name"].as_str().unwrap_or_default().into(),
             node.payload["lambda_list"]
                 .as_array()
@@ -621,20 +746,20 @@ impl Builder<'_> {
                     Some("around") => MethodQualifier::Around,
                     _ => MethodQualifier::Primary,
                 };
-                gf.add_method(Arc::new(Method {
+                gf.add_method(Gc::new(Method {
                     specializers,
                     qualifier,
                     body,
                 }));
             }
         }
-        Ok(Value::Object(Box::new(GFObject {
+        Ok(Value::object(Box::new(GFObject {
             header: crate::zos::object::ObjectHeader {
                 class,
                 flags: ObjectFlags::NONE,
                 identity: None,
             },
-            gf: Arc::new(RefCell::new(gf)),
+            gf: Gc::new(gf),
         })))
     }
 }

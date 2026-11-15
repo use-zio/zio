@@ -1,0 +1,17 @@
+Rust	sum_10M	completed	396	3.932	49999995000000	
+Rust	fn_call_10M	completed	23	11.598	10000000	
+Rust	map_1000x1000	completed	22	0.263	1998	
+Rust	fib_30	completed	23	2.123	832040	
+Python	sum_10M	completed	1192	383.021	49999995000000	
+Python	fn_call_10M	completed	1156	613.227	10000000	
+Python	map_1000x1000	completed	1108	17.136	1998	
+Python	fib_30	completed	1115	114.353	832040	
+Node	sum_10M	completed	114	48.474	49999995000000	
+Node	fn_call_10M	completed	107	4.280	10000000	
+Node	map_1000x1000	completed	108	5.279	1998	
+Node	fib_30	completed	107	4.416	832040	
+SBCL	all	skipped	-	-	-	sbcl missing
+Zio	sum_10M	completed	8838	-	49999995000000	
+Zio	fn_call_10M	completed	12439	-	10000000	
+Zio	map_1000x1000	completed	3382	-	1998	
+Zio	fib_30	completed	2956	-	832040	

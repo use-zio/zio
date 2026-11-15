@@ -5,7 +5,7 @@ ZOS objects and the self-hosting compiler frontend, for browser and Node
 embedding. The native CLI runs the same core, but the WASM package is a
 separate host surface: it exposes a session API, not the native host
 (file access, processes, QuickJS bindings). Capability status is tracked
-in the [feature matrix](https://github.com/lszio/zio/blob/main/docs/feature-matrix.md),
+in the [feature matrix](https://github.com/use-zio/zio/blob/main/plan/feature-matrix.md),
 which is the authority on what runs where.
 
 Published on every `v*` release; the npm version matches the Zio tag.
@@ -60,5 +60,5 @@ from your own URL via `init({ module_or_path })`), with an
 - `ZioSession.run_bundle(payload)` runs a bundle emitted by
   `zio build` against the session's authority.
 
-See the [Zio repository](https://github.com/lszio/zio) for the language
+See the [Zio repository](https://github.com/use-zio/zio) for the language
 reference and the landing-page playground that uses this exact bundle.

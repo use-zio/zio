@@ -1,9 +1,7 @@
-use im::Vector;
-use std::sync::Arc;
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_last_body};
 use crate::value::Function;
@@ -16,7 +14,7 @@ use crate::zos::object::{Class, ClassRef, ObjectFlags, SlotDefinition};
 /// slots: ((slot-name :initarg :key :accessor fn-name) ...)
 pub fn do_defclass(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
@@ -84,7 +82,7 @@ pub fn do_defclass(
         }
         // If not found, create a placeholder ClassRef with the name
         if !resolved_supers.iter().any(|c| c.name == *s_name) {
-            resolved_supers.push(Arc::new(Class {
+            resolved_supers.push(Gc::new(Class {
                 name: s_name.clone(),
                 superclasses: Vec::new(),
                 slots: Vec::new(),
@@ -178,7 +176,7 @@ pub fn do_defclass(
     }
 
     // Create the class with CPL
-    let class = Arc::new(Class {
+    let class = Gc::new(Class {
         name: class_name.clone(),
         superclasses: resolved_supers,
         slots,
@@ -192,9 +190,9 @@ pub fn do_defclass(
         .slots
         .insert("__class_name__".into(), Value::Symbol(class_name.clone()));
 
-    env.set(class_name, Value::Object(Box::new(instance)));
+    env.set(class_name, Value::object(Box::new(instance)));
 
-    Ok(TailResult::Value(Value::Object(Box::new(
+    Ok(TailResult::Value(Value::object(Box::new(
         crate::value::ZosInstance::new(class),
     ))))
 }
@@ -202,7 +200,7 @@ pub fn do_defclass(
 /// Declare a generic function.
 pub fn do_defgeneric(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 2 {
@@ -237,7 +235,11 @@ pub fn do_defgeneric(
     };
 
     let gf = GenericFunction::new(name.clone(), lambda_list);
-    env.set(name, Value::Object(Box::new(GFObject::new(gf))));
+    // B2 keeps generics in the value namespace: the head-position value
+    // fallback calls them, and defmethod's internal lookup reads the
+    // value slot. Moving ZOS to the function slot (with its lookup chain)
+    // is a B3+ decision.
+    env.set(name, Value::object(Box::new(GFObject::new(gf))));
     Ok(TailResult::Value(Value::Nil))
 }
 
@@ -246,7 +248,7 @@ pub fn do_defgeneric(
 /// Add a method to a generic function.
 pub fn do_defmethod(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
@@ -329,7 +331,7 @@ pub fn do_defmethod(
     };
 
     // Create a function value for the method body
-    let function = Arc::new(Function {
+    let function = Gc::new(Function {
         params: param_names.into_iter().collect(),
         rest_param: None,
         body,
@@ -337,7 +339,7 @@ pub fn do_defmethod(
         compiled: None,
     });
 
-    let method = Arc::new(Method {
+    let method = Gc::new(Method {
         specializers,
         qualifier,
         body: function,
@@ -350,8 +352,8 @@ pub fn do_defmethod(
 
     match &gf_val {
         Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.as_ref()) {
-                gf.borrow_mut().add_method(method);
+            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
+                gf.add_method(method);
                 Ok(TailResult::Value(Value::Nil))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
@@ -368,12 +370,12 @@ pub fn do_defmethod(
 /// Must be called from within a method body bound to a GF dispatch.
 pub fn do_call_next_method(
     _args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     match env.get("*next-method*") {
         Some(Value::NativeFunction(nf)) => {
-            let result = nf.call(im::Vector::new(), engine)?;
+            let result = nf.call(&[], engine)?;
             Ok(TailResult::Value(result))
         }
         Some(_) => Err(EvalError::custom("*next-method* is not a function")),
@@ -382,12 +384,15 @@ pub fn do_call_next_method(
         )),
     }
 }
-/// (defpackage name (:use :pkg1 :pkg2) (:export :sym1 :sym2))
-/// Declare a package with optional :use and :export clauses.
+/// (defpackage :name :use [:pkg1 :pkg2] :export [sym1 sym2])
+/// Declare a first-class symbol package (WP-07 slice 2, ADR-024 细则 2):
+/// create or update by name in the context package table and return the
+/// package value. Keyword-option surface; the old CL-style list-clause
+/// stub is not kept.
 pub fn do_defpackage(
     args: &[Sexp],
-    env: &Arc<Env>,
-    _engine: &dyn EvalEngine,
+    _env: &Gc<Env>,
+    engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("defpackage requires a name"));
@@ -398,93 +403,178 @@ pub fn do_defpackage(
         other => return Err(EvalError::type_error("keyword or symbol", other.kind())),
     };
 
-    let mut uses = Vec::new();
-    let mut exports = Vec::new();
+    let mut uses: Vec<String> = Vec::new();
+    let mut exports: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
-        let clause = match &args[i] {
-            Sexp::List(l, _) | Sexp::Vector(l, _) => l,
+        let option = match &args[i] {
+            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "use" || k == ":use" => "use",
+            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "export" || k == ":export" => "export",
             other => {
                 return Err(EvalError::invalid_form(format!(
-                    "defpackage clause must be a list, got {}",
+                    "defpackage: unexpected argument {}, expected :use or :export",
                     other.kind()
                 )));
             }
         };
-        if clause.is_empty() {
-            i += 1;
-            continue;
+        i += 1;
+        if i >= args.len() {
+            return Err(EvalError::invalid_form(
+                "defpackage :use/:export expects a list or vector of names",
+            ));
         }
-        let clause_name = match &clause[0] {
-            Sexp::Keyword(k, _) | Sexp::Symbol(k, _) => k.clone(),
-            _ => {
-                i += 1;
-                continue;
+        let names = match &args[i] {
+            Sexp::List(list, _) | Sexp::Vector(list, _) => list,
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "defpackage :{option} expects a list or vector, got {}",
+                    other.kind()
+                )));
             }
         };
-
-        if clause_name == "use" || clause_name == ":use" {
-            for item in clause.iter().skip(1) {
-                if let Sexp::Keyword(s, _) | Sexp::Symbol(s, _) = item {
-                    uses.push(s.clone());
+        for name in names {
+            match name {
+                Sexp::Symbol(s, _) => {
+                    if option == "use" {
+                        uses.push(s.clone())
+                    } else {
+                        exports.push(s.clone())
+                    }
                 }
-            }
-        } else if clause_name == "export" || clause_name == ":export" {
-            for item in clause.iter().skip(1) {
-                if let Sexp::Keyword(s, _) | Sexp::Symbol(s, _) = item {
-                    exports.push(s.clone());
+                Sexp::Keyword(k, _) => {
+                    if option == "use" {
+                        uses.push(k.clone())
+                    } else {
+                        exports.push(k.clone())
+                    }
+                }
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "defpackage :{option} names must be symbols or keywords, got {}",
+                        other.kind()
+                    )));
                 }
             }
         }
         i += 1;
     }
 
-    // Build package
-    let mut pkg = crate::zos::package::Package::new(pkg_name.clone());
-    for sym_name in &exports {
-        pkg.exports.insert(sym_name.clone());
-    }
-    for use_name in &uses {
-        pkg.uses.push(use_name.clone());
-    }
-
-    // Store package in env as a special value
-    // For simplicity, store as a map under *packages*
-    let packages_val = env
-        .get("*packages*")
-        .unwrap_or(Value::Map(im::HashMap::new()));
-    let mut packages_map = match &packages_val {
-        Value::Map(m) => m.clone(),
-        _ => im::HashMap::new(),
+    // Real first-class package (WP-07 slice 2, ADR-024 细则 2): create or
+    // update by name in the context package table. Re-declaration
+    // replaces the use/export sets and keeps the interned symbols.
+    // Re-declaration mints a NEW identity carrying the old interned set
+    // over (ADR-024 细则 2): the previous object survives as a value but
+    // is no longer the registered name — same discipline as module
+    // re-registration.
+    let pkg = match engine.find_package(&pkg_name) {
+        Some(existing) => {
+            let carried = existing.interned();
+            let fresh = Gc::new(crate::zos::package::Package::new(pkg_name.clone()));
+            for name in carried {
+                fresh.intern(&name);
+            }
+            fresh
+        }
+        None => Gc::new(crate::zos::package::Package::new(pkg_name.clone())),
     };
-    // We can't easily store Package as Value, so store the package name as marker
-    // The actual package data is managed separately
-    // For now, just store a keyword indicator
-    packages_map.insert(
-        Value::Keyword(pkg_name.clone()),
-        Value::Keyword("package".into()),
-    );
-    env.set("*packages*".into(), Value::Map(packages_map));
 
-    // Also store :use info for resolution
-    env.set(
-        format!("*package-uses-{pkg_name}*").into(),
-        Value::List(uses.iter().map(|u| Value::Keyword(u.clone())).collect()),
-    );
-    env.set(
-        format!("*package-exports-{pkg_name}*").into(),
-        Value::List(exports.iter().map(|e| Value::Keyword(e.clone())).collect()),
-    );
+    // :use targets must already be registered — a typed error, not a
+    // dangling reference.
+    let mut used = Vec::with_capacity(uses.len());
+    for use_name in &uses {
+        let target = engine.find_package(use_name).ok_or_else(|| {
+            EvalError::custom(format!(
+                "defpackage :{pkg_name} uses :{use_name}, but no package with that name is registered"
+            ))
+        })?;
+        used.push(target);
+    }
+    for target in &used {
+        crate::zos::package::Package::add_use(&pkg, target).map_err(EvalError::custom)?;
+    }
 
-    Ok(TailResult::Value(Value::Keyword(pkg_name)))
+    // Exported names are interned here first (declare-then-export).
+    for sym_name in &exports {
+        pkg.intern(sym_name);
+        pkg.export(sym_name).map_err(EvalError::custom)?;
+    }
+
+    engine.register_package(pkg.clone());
+    Ok(TailResult::Value(Value::Package(pkg)))
+}
+
+/// Condition types the legacy `catch` can match. `extract_error_type`
+/// produces exactly these names, so a clause naming anything else was a
+/// handler that could never fire — a silent dead clause until 0.3 L5,
+/// which rejects it at parse time instead.
+pub(crate) const CATCH_CONDITION_TYPES: [&str; 6] = [
+    "any",
+    "error",
+    "symbol-not-found",
+    "type-error",
+    "wrong-arg-count",
+    "division-by-zero",
+];
+
+fn is_known_condition_type(name: &str) -> bool {
+    CATCH_CONDITION_TYPES.contains(&name)
+}
+
+/// One parsed catch clause: `(type, binding, handler)`.
+/// - `(catch type body...)` — two-element shape; `*error*` carries the
+///   message string (historical, kept for compatibility).
+/// - `(catch type e body...)` — three-element shape (0.3 L5): `e` binds
+///   the error object — a map with `:type` and `:message` — and `*error*`
+///   still carries the message string. The three-element parse requires
+///   the first position to name a condition type and the second to be a
+///   plain symbol, so `(catch any (log v) retry)` — a two-element clause
+///   whose handler happens to start with a call — keeps its meaning.
+type ParsedCatch = (String, Option<String>, Vec<Sexp>);
+
+fn parse_catch_clause(list: &im::Vector<Sexp>) -> Result<ParsedCatch, EvalError> {
+    if list.len() <= 1 {
+        // (catch) — matches anything, empty handler: the historical shape.
+        return Ok(("any".into(), None, Vec::new()));
+    }
+    let type_name = match &list[1] {
+        Sexp::Symbol(s, _) => s.clone(),
+        Sexp::Keyword(k, _) => k.clone(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "catch condition type must be a symbol or keyword, got {}",
+                other.kind()
+            )));
+        }
+    };
+    if !is_known_condition_type(&type_name) {
+        // The `(catch e body...)` trap: a binding name in the type
+        // position can never match (extract_error_type never produces
+        // it), so the handler was dead code and the error propagated
+        // uncaught. Say so instead of failing silently.
+        return Err(EvalError::invalid_form(format!(
+            "unknown condition type `{type_name}` in catch — known types: {}; \
+             to bind the error object write (catch <type> <binding> body...)",
+            CATCH_CONDITION_TYPES.join(", ")
+        )));
+    }
+    // Three-element shape: a known type, a plain symbol in the binding
+    // position, and at least one body form after it.
+    if list.len() >= 4 {
+        if let Sexp::Symbol(binding, _) = &list[2] {
+            let handler: Vec<Sexp> = list.iter().skip(3).cloned().collect();
+            return Ok((type_name, Some(binding.clone()), handler));
+        }
+    }
+    let handler: Vec<Sexp> = list.iter().skip(2).cloned().collect();
+    Ok((type_name, None, handler))
 }
 
 /// (try body (catch type handler-body))
 /// Simple condition handling: evaluate body, catch type signals.
 pub fn do_try(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -497,7 +587,7 @@ pub fn do_try(
 
     // Separate body from catch clauses
     let mut body_end = body_exprs.len();
-    let mut catch_clauses: Vec<(String, Vec<Sexp>)> = Vec::new();
+    let mut catch_clauses: Vec<ParsedCatch> = Vec::new();
 
     for i in (0..body_exprs.len()).rev() {
         if let Sexp::List(list, _) = &body_exprs[i] {
@@ -505,16 +595,7 @@ pub fn do_try(
                 if let Sexp::Symbol(s, _) = &list[0] {
                     if s == "catch" {
                         body_end = i;
-                        let type_name = if list.len() > 1 {
-                            match &list[1] {
-                                Sexp::Keyword(k, _) | Sexp::Symbol(k, _) => k.clone(),
-                                _ => "any".into(),
-                            }
-                        } else {
-                            "any".into()
-                        };
-                        let handler: Vec<Sexp> = list.iter().skip(2).cloned().collect();
-                        catch_clauses.push((type_name, handler));
+                        catch_clauses.push(parse_catch_clause(list)?);
                         continue;
                     }
                 }
@@ -532,10 +613,13 @@ pub fn do_try(
         Err(e @ EvalError::RestartRequested { .. }) => Err(e),
         Err(e) => {
             let error_type = extract_error_type(&e);
-            for (catch_type, handler) in &catch_clauses {
+            for (catch_type, binding, handler) in &catch_clauses {
                 if catch_type == "any" || catch_type == error_type {
-                    let catch_env = Arc::new(Env::new(Some(env.clone())));
+                    let catch_env = Gc::new(Env::new(Some(env.clone())));
                     catch_env.set("*error*".into(), Value::String(e.to_string()));
+                    if let Some(name) = binding {
+                        catch_env.set(name.clone(), error_object(&e));
+                    }
                     // The handler runs in the CALLER's tail position, not in
                     // one of its own. Hardcoding `true` made a handler whose
                     // last form is a call return a `TailCall` the caller then
@@ -549,21 +633,40 @@ pub fn do_try(
     }
 }
 
+/// The error object bound by the three-element catch shape: an inspectable
+/// map (`:type` condition category, `:message` rendered error). The message
+/// matches what `*error*` carries as a string.
+fn error_object(e: &EvalError) -> Value {
+    let mut object = im::HashMap::new();
+    object.insert(
+        Value::Keyword("type".into()),
+        Value::String(extract_error_type(e).to_string()),
+    );
+    object.insert(
+        Value::Keyword("message".into()),
+        Value::String(e.to_string()),
+    );
+    Value::Map(object)
+}
+
 /// Extract a simplified error type name from an EvalError.
 pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
     match e {
-        EvalError::SymbolNotFound(..) => "symbol-not-found",
+        EvalError::SymbolNotFound(..)
+        | EvalError::UndefinedFunction(..)
+        | EvalError::FunctionHint(..) => "symbol-not-found",
         EvalError::TypeError { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }
         | EvalError::WrongArgCountRange { .. } => "wrong-arg-count",
         EvalError::DivisionByZero { .. } => "division-by-zero",
+        EvalError::UnhandledEffect(..) => "unhandled-effect",
         _ => "error",
     }
 }
 
 /// (error message) — signal an error condition
-pub fn do_error_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn do_error_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let msg = if args.is_empty() {
         "error".to_string()
     } else {

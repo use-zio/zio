@@ -30,7 +30,7 @@
 
 (def back (json-parse (slurp out-path)))
 
-(defn check [label actual expected]
+(defun check [label actual expected]
   (if (= actual expected)
     (println "PASS" label)
     (println "FAIL" label "got:" actual "want:" expected)))

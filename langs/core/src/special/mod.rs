@@ -1,10 +1,9 @@
-use std::sync::Arc;
-
 use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::value::Value;
 
@@ -14,16 +13,19 @@ mod control;
 mod data;
 mod letloop;
 pub(crate) mod module_forms;
+pub(crate) mod patterns;
 pub(crate) mod zos_forms;
 /// Result of evaluating an expression, possibly a recur or tail call.
+/// Argument buffers are contiguous `Vec<Value>` (ADR-038): native calls
+/// lend their arguments as `&[Value]`, which an `im::Vector` cannot.
 #[derive(Debug, Clone)]
 pub enum TailResult {
     /// Normal return value.
     Value(Value),
     /// Loop recur: re-bind loop args and continue.
-    Recur(Vector<Value>),
+    Recur(Vec<Value>),
     /// Tail call: trampoline back through eval loop.
-    TailCall(Value, Vector<Value>),
+    TailCall(Value, Vec<Value>),
 }
 
 impl TailResult {
@@ -41,57 +43,132 @@ impl TailResult {
 pub fn eval_special_form(
     name: &str,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<Option<TailResult>, EvalError> {
+    let Some(handler) = special_form_handler(name) else {
+        return Ok(None);
+    };
+    handler(args, env, tail, engine).map(Some)
+}
+
+/// The handler for `name`, if it names a special form.
+///
+/// The single source both [`eval_special_form`] and
+/// [`is_special_form_name`] read, so the "is this a call we can skip
+/// collecting argument forms for" predicate cannot drift from the
+/// dispatcher that would have handled it.
+type SpecialHandler = fn(&[Sexp], &Gc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
+
+pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // Select before calling: one return slot, not one per handler in debug
     // builds. This dispatcher sits on every recursive AST evaluation path.
-    let handler: fn(&[Sexp], &Arc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError> =
-        match name {
-            "quote" => |args, _, _, _| data::do_quote(args),
-            "quasiquote" => |args, env, _, engine| data::do_quasiquote(args, env, engine),
-            "unquote" | "unquote-splicing" => {
-                return Err(EvalError::invalid_form(format!(
-                    "{name} (~ / ~@) used outside quasiquote (`)"
-                )));
-            }
-            "set!" => |args, env, _, engine| data::do_set(args, env, engine),
-            "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
-            "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
-            "if" => control::do_if,
-            "do" => control::do_do,
-            "fn" => |args, env, _, _| bindings::do_fn(args, env),
-            "let" => letloop::do_let,
-            "let*" => letloop::do_let_star,
-            "loop" => |args, env, _, engine| letloop::do_loop(args, env, engine),
-            "recur" => letloop::do_recur,
-            "defmacro" => |args, env, _, engine| bindings::do_defmacro(args, env, engine),
-            "and" => control::do_and,
-            "or" => control::do_or,
-            "cond" => control::do_cond,
-            "module" => |args, env, _, engine| module_forms::do_module(args, env, engine),
-            "require" => |args, env, _, engine| module_forms::do_require(args, env, engine),
-            "export" => |args, env, _, engine| module_forms::do_export(args, env, engine),
-            "defclass" => |args, env, _, engine| zos_forms::do_defclass(args, env, engine),
-            "defgeneric" => |args, env, _, engine| zos_forms::do_defgeneric(args, env, engine),
-            "defmethod" => |args, env, _, engine| zos_forms::do_defmethod(args, env, engine),
-            "call-next-method" => {
-                |args, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
-            }
-            "defpackage" => |args, env, _, engine| zos_forms::do_defpackage(args, env, engine),
-            "try" => zos_forms::do_try,
-            "with-handlers" => condition::do_with_handlers,
-            "restart-case" => condition::do_restart_case,
-            "invoke-restart" => condition::do_invoke_restart,
-            "find-restart" => condition::do_find_restart,
-            "unwind-protect" => condition::do_unwind_protect,
-            "condition?" => condition::do_condition_q,
-            "signal-condition!" => condition::do_signal_condition,
-            "error!" => condition::do_error_bang,
-            _ => return Ok(None),
-        };
-    handler(args, env, tail, engine).map(Some)
+    Some(match name {
+        "quote" => |args, _, _, _| data::do_quote(args),
+        "quasiquote" => |args, env, _, engine| data::do_quasiquote(args, env, engine),
+        "unquote" => unquote_outside_quasiquote,
+        "unquote-splicing" => unquote_splicing_outside,
+        "set!" => |args, env, _, engine| data::do_set(args, env, engine),
+        "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
+        "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
+        "defun" => |args, env, _, engine| bindings::do_defun(args, env, engine),
+        "flet" => |args, env, _, engine| bindings::do_flet(args, env, engine),
+        "labels" => |args, env, _, engine| bindings::do_labels(args, env, engine),
+        "defvar" => |args, env, _, engine| bindings::do_defvar(args, env, engine),
+        "defparameter" => |args, env, _, engine| bindings::do_defparameter(args, env, engine),
+        "defconstant" => |args, env, _, engine| bindings::do_defconstant(args, env, engine),
+        "function" => |args, env, _, engine| bindings::do_function(args, env, engine),
+        "if" => control::do_if,
+        "do" => control::do_do,
+        "fn" => |args, env, _, _| bindings::do_fn(args, env),
+        "let" => letloop::do_let,
+        "let*" => letloop::do_let_star,
+        "loop" => |args, env, _, engine| letloop::do_loop(args, env, engine),
+        "recur" => letloop::do_recur,
+        "defmacro" => |args, env, _, engine| bindings::do_defmacro(args, env, engine),
+        "and" => control::do_and,
+        "or" => control::do_or,
+        "cond" => control::do_cond,
+        "module" => |args, env, _, engine| module_forms::do_module(args, env, engine),
+        "require" => |args, env, _, engine| module_forms::do_require(args, env, engine),
+        "export" => |args, env, _, engine| module_forms::do_export(args, env, engine),
+        "defclass" => |args, env, _, engine| zos_forms::do_defclass(args, env, engine),
+        "defgeneric" => |args, env, _, engine| zos_forms::do_defgeneric(args, env, engine),
+        "defmethod" => |args, env, _, engine| zos_forms::do_defmethod(args, env, engine),
+        "call-next-method" => {
+            |args, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
+        }
+        "defpackage" => |args, env, _, engine| zos_forms::do_defpackage(args, env, engine),
+        "try" => zos_forms::do_try,
+        "with-handlers" => condition::do_with_handlers,
+        "restart-case" => condition::do_restart_case,
+        "invoke-restart" => condition::do_invoke_restart,
+        "find-restart" => condition::do_find_restart,
+        "unwind-protect" => condition::do_unwind_protect,
+        "condition?" => condition::do_condition_q,
+        "signal-condition!" => condition::do_signal_condition,
+        "error!" => condition::do_error_bang,
+        // call-cc / dynamic-wind are VM-only control forms (WP-06,
+        // ADR-021): the AST evaluator is stage-0 mechanism and rejects
+        // them with a typed error instead of a second semantic surface.
+        "call-cc" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "dynamic-wind" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        // perform / handle are VM-only control forms (ADR-043 S1, same
+        // rule as call-cc/dynamic-wind): delimited continuations are
+        // frame-machine mechanism, not a second AST semantic surface.
+        "perform" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        "handle" => |_, _, _, _| {
+            Err(EvalError::invalid_form(
+                "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
+            ))
+        },
+        _ => return None,
+    })
+}
+
+/// `unquote`/`unquote-splicing` are special in name but always an error
+/// at dispatch time; kept as table entries so [`is_special_form_name`]
+/// stays true for them.
+fn unquote_outside_quasiquote(
+    _: &[Sexp],
+    _: &Gc<Env>,
+    _: bool,
+    _: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    Err(EvalError::invalid_form(
+        "unquote (~ / ~@) used outside quasiquote (`)",
+    ))
+}
+
+fn unquote_splicing_outside(
+    _: &[Sexp],
+    _: &Gc<Env>,
+    _: bool,
+    _: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    Err(EvalError::invalid_form(
+        "unquote-splicing (~ / ~@) used outside quasiquote (`)",
+    ))
+}
+
+/// Whether `name` dispatches to a special form — without evaluating or
+/// collecting anything. The plain-call fast path in the evaluator reads
+/// this before deciding it must materialize argument forms.
+pub fn is_special_form_name(name: &str) -> bool {
+    special_form_handler(name).is_some()
 }
 // ── Shared Helpers ─────────────────────────────────────────────────
 
@@ -171,7 +248,7 @@ pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>
 /// Evaluate a sequence of body expressions, returning the last value.
 pub fn eval_last_body(
     exprs: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -247,7 +324,7 @@ mod tests {
         use crate::context::EvalContext;
         use crate::env::Env;
 
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         let ctx = EvalContext::new(env.clone());
         let body = [Sexp::Integer(1, None), Sexp::Integer(2, None)];
         let result = eval_last_body(&body, &env, false, &ctx)

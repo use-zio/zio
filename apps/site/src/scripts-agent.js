@@ -41,10 +41,10 @@ function buildProg(q, c, epsMilli, episodes, seed) {
 (def initq ${nestPut(q, (k) => `:${k}`)})   ; Q 状态(宿主回注,跨批持久)
 (def initc ${nestPut(c, (k) => `"${k}"`)})   ; 各臂拉动计数
 
-(defn lcg [s] (mod (+ (* s 1103515245) 12345) 2147483648))
+(defun lcg [s] (mod (+ (* s 1103515245) 12345) 2147483648))
 
 ;; ε-greedy 决策:贪婪臂 = Q 值 argmax
-(defn argmax [q i besti bestv s]
+(defun argmax [q i besti bestv s]
   (if (= i K)
     besti
     (let* [v (get q (keyword (str "q" i)))
@@ -53,7 +53,7 @@ function buildProg(q, c, epsMilli, episodes, seed) {
       (argmax q (+ i 1) nb nv (lcg s)))))
 
 ;; 单步:选臂 → 环境给奖励 → Q 增量更新
-(defn step [q c s n rewards]
+(defun step [q c s n rewards]
   (if (= n STEPS)
     {:q q :c c :r rewards}
     (let* [s1 (lcg s)
@@ -69,7 +69,7 @@ function buildProg(q, c, epsMilli, episodes, seed) {
       (step (put q qkey newq) (put c (str "c" arm) (+ n-i 1)) (lcg s3) (+ n 1) (cons reward rewards)))))
 
 ;; 回合循环:Q/C 跨回合持续演化
-(defn run-ep [q c ep s acc]
+(defun run-ep [q c ep s acc]
   (if (= ep EPISODES)
     {:q q :c c :runs acc}
     (let* [res (step q c (lcg (+ s ep)) 0 (list))]

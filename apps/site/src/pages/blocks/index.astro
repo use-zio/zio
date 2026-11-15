@@ -1,0 +1,65 @@
+---
+import Base from '../../layouts/Base.astro';
+import '../../styles/blocks.css';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+<Base title="积木工坊 — Zio Blocks" description="Scratch 风格的 Zio 低代码积木编辑器：拖拽积木拼程序，实时生成 zio 源码，共享会话一键运行。">
+  <div class="container">
+    <nav class="doc-crumbs" aria-label="面包屑"><a href={`${base}/`}>首页</a> › <b>积木工坊</b></nav>
+    <div id="blocks-app" class="blk-app">
+      <header class="blk-topbar">
+        <div>
+          <h1>积木工坊</h1>
+          <p class="blk-sub">拖拽积木拼 zio 程序 · 实时生成代码 · 共享会话一键运行；代码可手改后一键回填积木。</p>
+        </div>
+        <div class="blk-topbar-actions">
+          <span class="blk-examples" role="group" aria-label="载入示例"></span>
+          <button type="button" class="btn-ghost blk-undo" title="撤销（Ctrl / ⌘ + Z）" disabled>撤销</button>
+          <button type="button" class="btn-ghost blk-clear" title="清空工作区（可撤销）">清空</button>
+        </div>
+      </header>
+      <div class="blk-columns">
+        <aside class="blk-palette" aria-label="积木箱">
+          <div class="blk-palette-head"><span>积木箱 · 点击或拖入工作区</span></div>
+          <div class="blk-lit-row" aria-label="字面量积木"></div>
+          <div class="blk-palette-groups"></div>
+        </aside>
+        <section class="blk-workspace" aria-label="积木工作区">
+          <div class="blk-workspace-head"><span>工作区</span><span class="blk-count"></span></div>
+          <div class="blk-rows"></div>
+        </section>
+        <aside class="blk-side">
+          <details class="blk-panel blk-code-panel" open>
+            <summary class="blk-panel-head">
+              <span>生成代码</span>
+              <span class="blk-code-actions">
+                <button type="button" class="btn-ghost blk-copy" title="复制生成代码到剪贴板">复制</button>
+                <a class="blk-open" href="#" title="把当前代码带到在线运行页">Playground 打开</a>
+              </span>
+            </summary>
+            <div class="blk-code-hint" hidden>
+              <span class="blk-code-hint-text"></span>
+              <button type="button" class="btn-ghost blk-backfill" title="解析当前代码并还原为积木">回填为积木</button>
+              <button type="button" class="btn-ghost blk-revert" title="放弃手改，恢复积木生成的代码">还原生成代码</button>
+            </div>
+            <div class="blk-code-host"></div>
+          </details>
+          <details class="blk-panel blk-out-panel" open>
+            <summary class="blk-panel-head">
+              <span>运行输出</span>
+              <span class="blk-badge" data-status="idle">共享会话空闲</span>
+              <span class="blk-out-actions">
+                <button type="button" class="btn-ghost blk-out-clear" title="清空输出区">清空</button>
+                <button type="button" class="blk-run blk-example-btn" title="在共享会话中运行当前代码">▶ 运行</button>
+              </span>
+            </summary>
+            <pre class="blk-out" aria-live="polite" aria-label="运行输出"></pre>
+          </details>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <script>
+    import '../../scripts/zio-blocks-editor';
+  </script>
+</Base>

@@ -1,0 +1,69 @@
+;; SICP 4.3 — amb 非确定性求值:显式 CPS 版(分析式求值器 amb-choose 的思想)
+;; 实测背景:VM call-cc 在非尾位置(实参/initializer)跳转栈序错乱(P1,另录);
+;; CPS 显式传递 succeed/fail 完全绕开 call-cc,依赖函数级 TCO(实测 2M 帧零栈耗)。
+(defn range-l [a b] (if (> a b) nil (cons a (range-l (+ a 1) b))))
+(defn amb-cps [choices succeed fail]
+  (if (nil? choices)
+    (fail)
+    ((succeed (car choices)) (fn [] (amb-cps (cdr choices) succeed fail)))))
+(defn require-cps [p succ fail] (if p (succ) (fail)))
+
+;; 第一解:1..20 内勾股三元组
+(defn solve-c [a b fail-b]
+  (amb-cps (range-l 1 20)
+           (fn [c]
+             (fn [fail-c]
+               (require-cps (= (+ (* a a) (* b b)) (* c c)) (fn [] [a b c]) fail-c)))
+           fail-b))
+(defn solve-b [a fail-a]
+  (amb-cps (range-l 1 20)
+           (fn [b] (fn [fail-b] (solve-c a b fail-b)))
+           fail-a))
+(defn solve []
+  (amb-cps (range-l 1 20)
+           (fn [a] (fn [fail-a] (solve-b a fail-a)))
+           (fn [] "no solution")))
+(println (solve))
+
+;; 全部解计数(成功后继续 fail:穷举)
+(def *solutions* 0)
+(defn all-c [a b fail-b]
+  (amb-cps (range-l 1 20)
+           (fn [c]
+             (fn [fail-c]
+               (require-cps (= (+ (* a a) (* b b)) (* c c))
+                            (fn [] (do (set! *solutions* (+ *solutions* 1)) (fail-c)))
+                            fail-c)))
+           fail-b))
+(defn all-b [a fail-a]
+  (amb-cps (range-l 1 20)
+           (fn [b] (fn [fail-b] (all-c a b fail-b)))
+           fail-a))
+(defn solve-all []
+  (amb-cps (range-l 1 20)
+           (fn [a] (fn [fail-a] (all-b a fail-a)))
+           (fn [] "counting done")))
+(println (solve-all) "solutions=" *solutions*)
+
+;; SICP 4.3 multiple-dwellings 精简(3 人 3 楼,distinct + 相邻排斥)
+(defn distinct3? [a b c] (and (not= a b) (not= b c) (not= a c)))
+(defn puzzle-c [baker cooper fail-c2]
+  (amb-cps (range-l 1 4)
+           (fn [fletcher]
+             (fn [fail-c3]
+               (require-cps (and (distinct3? baker cooper fletcher)
+                                 (not= (abs (- baker cooper)) 1)
+                                 (not= (abs (- cooper fletcher)) 1))
+                            (fn [] [baker cooper fletcher])
+                            fail-c3)))
+           fail-c2))
+(defn puzzle-b [baker fail-b2]
+  (amb-cps (range-l 1 4)
+           (fn [cooper] (fn [fail-c2] (puzzle-c baker cooper fail-c2)))
+           fail-b2))
+(defn puzzle []
+  (amb-cps (range-l 1 4)
+           (fn [baker] (fn [fail-b2] (puzzle-b baker fail-b2)))
+           (fn [] "no assignment")))
+(println (puzzle))
+(println "s7 done")

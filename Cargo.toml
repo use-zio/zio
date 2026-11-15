@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/loom", "contribs/language-server"]
+members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/language-server"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/lszio/zio"
-homepage = "https://github.com/lszio/zio"
+repository = "https://github.com/use-zio/zio"
+homepage = "https://github.com/use-zio/zio"
 authors = ["lszio"]
 description = "A general-purpose Lisp with macros, a first-stage self-hosted compiler, and native/WebAssembly tooling"
 keywords = ["language", "compiler", "lisp", "self-hosting", "interpreter"]
@@ -20,9 +20,13 @@ categories = ["compilers", "development-tools"]
 # that requirement in one place; members inherit it with
 # `workspace = true`.
 [workspace.dependencies]
-zio-core = { version = "0.2.2", path = "langs/core" }
-zio-host = { version = "0.2.2", path = "contribs/native/host" }
-zio-js = { version = "0.2.2", path = "contribs/native/js" }
+# default-features = false: zio-core's own defaults are empty, but the
+# explicit false is what lets langs/wasi inherit this entry with
+# `default-features = false` — cargo rejects that override against an
+# implied `true`.
+zio-core = { version = "0.4.0", path = "langs/core", default-features = false }
+zio-host = { version = "0.4.0", path = "contribs/native/host" }
+zio-js = { version = "0.4.0", path = "contribs/native/js" }
 
 # The published binaries: `zio` is the language entry point and `zio-lsp`
 # the language server. Everything else in the release tree is data

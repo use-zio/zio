@@ -3,19 +3,21 @@ import Base from '../../layouts/Base.astro';
 import Repl from '../../components/Repl.astro';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
-<Base title="Zio Playground — 编辑并运行 Zio" description="在浏览器编辑多行 Zio 源码，通过真实 WebAssembly 会话执行并观察返回值或错误。">
+<Base title="在线运行 Zio — Zio Playground" description="在浏览器编辑多行 Zio 源码，通过真实 WebAssembly 会话执行并观察返回值或错误。">
+  <nav class="doc-crumbs" aria-label="面包屑"><a href="/">首页</a> › <b>在线运行</b></nav>
   <section class="hero hero-page-head">
     <div class="container">
-      <h1>Zio Playground</h1>
-      <p>编辑多行源码，执行并查看结果。同一会话保留你定义的函数与数据；预设示例可以直接修改。</p>
+      <h1>在线运行 Zio</h1>
+      <p>编辑多行源码，立即执行并查看结果；这也是文档里每段代码「在线运行」按钮的落点。同一会话保留你定义的函数与数据；预设示例可以直接修改。</p>
       <p>这里运行浏览器版 Zio。原生文件、网络与外部模型能力不在此环境中提供；Future 与 Channel 当前同步执行，不提供异步调度。JavaScript 互操作可访问当前页面，只执行可信代码；长时间计算可能阻塞页面。</p>
       <div class="hero-cta">
         <a href={`${base}/syntax/`} class="btn btn-secondary">语法入门</a>
         <a href={`${base}/libraries/`} class="btn btn-secondary">查阅库文档</a>
+        <a href={`${base}/blocks/`} class="btn btn-secondary">积木工坊</a>
       </div>
     </div>
   </section>
-  <section class="section section-tight"><div class="container"><Repl /></div></section>
+  <section class="section section-tight"><div class="container"><Repl variant="studio" /></div></section>
   <script>
     import { initRepl } from '../../scripts-repl.js';
     initRepl();

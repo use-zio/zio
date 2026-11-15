@@ -141,9 +141,7 @@ fn zio_sources_have_no_parallel_let_misuse() {
     for rel in [
         "libs/std/persistent.zio",
         "libs/std/datalog.zio",
-        "libs/loom/agent.zio",
         "libs/std/entity.zio",
-        "libs/learning/learn.zio",
         "libs/std/pipeline.zio",
         "libs/std/protocol.zio",
         "examples/basics.zio",

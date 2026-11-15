@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::{Gc, Trace};
 use crate::sexp::Sexp;
 use im::{HashMap, Vector};
 
@@ -14,7 +15,7 @@ pub struct Function {
     pub params: Vector<String>,
     pub rest_param: Option<String>,
     pub body: Sexp,
-    pub env: Arc<Env>,
+    pub env: Gc<Env>,
     /// Present only for instruction-runtime functions. `body` is never evaluated.
     pub compiled: Option<Arc<crate::bytecode::Closure>>,
 }
@@ -33,16 +34,28 @@ pub struct NativeMetadata {
     pub rest: Option<&'static str>,
     /// Human-readable documentation text.
     pub doc: &'static str,
+    /// Static category tag naming the registration domain (e.g.
+    /// `"numeric"`, `"predicates"`, `"query"`). The empty string means the
+    /// registration site declared no category and query output omits the
+    /// field — it is an organization aid, never a capability claim.
+    pub category: &'static str,
 }
 
 /// Native (Rust-implemented) function.
-/// The closure receives the args and a reference to the eval engine,
-/// which is needed by higher-order native functions like map/filter/reduce.
+/// The closure receives the args as a borrowed slice of the caller's
+/// operand region and a reference to the eval engine, which is needed by
+/// higher-order native functions like map/filter/reduce. A native that
+/// must retain an argument beyond the call clones it explicitly — the
+/// cost lands on the native that needs ownership, never on every caller
+/// (ADR-038).
+///
+/// The closure is opaque to the heap: any language value it captures is an
+/// explicit root (ADR-031) and lives as long as the native does.
 #[derive(Clone)]
 pub struct NativeFn {
     id: usize,
     name: String,
-    func: Arc<dyn Fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError>>,
+    func: Arc<dyn Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>>,
     /// Registration-site metadata; absent means "unknown", never a
     /// zero-arity claim. Cloned/copied with the `NativeFn` itself.
     metadata: Option<&'static NativeMetadata>,
@@ -62,7 +75,7 @@ static NATIVE_ID_COUNTER: AtomicUsize = AtomicUsize::new(1);
 impl NativeFn {
     pub fn new(
         name: impl Into<String>,
-        f: impl Fn(Vector<Value>, &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
+        f: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
     ) -> Self {
         let id = NATIVE_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
         NativeFn {
@@ -87,8 +100,8 @@ impl NativeFn {
         self.metadata
     }
 
-    pub fn call(&self, args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-        if let Some(result) = engine.intercept_native(self, &args) {
+    pub fn call(&self, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+        if let Some(result) = engine.intercept_native(self, args) {
             return result;
         }
         (self.func)(args, engine)
@@ -124,7 +137,7 @@ pub struct Macro {
     pub params: Vector<String>,
     pub rest_param: Option<String>,
     pub body: Sexp,
-    pub env: Arc<Env>,
+    pub env: Gc<Env>,
     /// Procedural macros use the same compiled callable representation.
     pub compiled: Option<Arc<crate::bytecode::Closure>>,
 }
@@ -138,7 +151,7 @@ pub struct ZosInstance {
 }
 
 impl ZosInstance {
-    pub fn new(class: Arc<crate::zos::object::Class>) -> Self {
+    pub fn new(class: crate::zos::object::ClassRef) -> Self {
         let header = crate::zos::object::ObjectHeader {
             class,
             flags: crate::zos::object::ObjectFlags::NONE,
@@ -160,6 +173,9 @@ impl crate::zos::object::ZosObject for ZosInstance {
     }
     fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
         Box::new(self.clone())
+    }
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.slots.trace(visit);
     }
 }
 
@@ -207,8 +223,102 @@ impl Condition {
     }
 }
 
+/// The heap-cell wrapper for ZOS objects. `Value::Object` holds a `Gc` to
+/// one of these so the object participates in cycle collection; the boxed
+/// trait object inside keeps the dynamic dispatch surface (`ZosObject`)
+/// unchanged for every call site.
+pub struct ObjectCell {
+    inner: Box<dyn crate::zos::object::ZosObject>,
+}
+
+impl ObjectCell {
+    pub fn new(inner: Box<dyn crate::zos::object::ZosObject>) -> Self {
+        ObjectCell { inner }
+    }
+
+    pub fn inner(&self) -> &dyn crate::zos::object::ZosObject {
+        &*self.inner
+    }
+}
+
+impl std::ops::Deref for ObjectCell {
+    type Target = dyn crate::zos::object::ZosObject + 'static;
+    fn deref(&self) -> &(dyn crate::zos::object::ZosObject + 'static) {
+        &*self.inner
+    }
+}
+
+impl std::fmt::Debug for ObjectCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+impl PartialEq for ObjectCell {
+    fn eq(&self, other: &Self) -> bool {
+        crate::zos::object::zos_object_eq(&*self.inner, &*other.inner)
+    }
+}
+
+impl Hash for ObjectCell {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.inner.hash(state)
+    }
+}
+
+/// A delivered-or-pending future cell. The stored value participates in
+/// tracing; delivery writes through the mutex exactly as before.
+pub struct FutureCell {
+    slot: parking_lot::Mutex<Option<Value>>,
+    done: parking_lot::Condvar,
+}
+
+impl FutureCell {
+    pub fn new() -> Self {
+        FutureCell {
+            slot: parking_lot::Mutex::new(None),
+            done: parking_lot::Condvar::new(),
+        }
+    }
+
+    /// Deliver a value; the first delivery wins, later ones are no-ops.
+    pub fn deliver(&self, value: Value) {
+        let mut guard = self.slot.lock();
+        if guard.is_none() {
+            *guard = Some(value);
+            self.done.notify_all();
+        }
+    }
+
+    /// The delivered value, if any.
+    pub fn value(&self) -> Option<Value> {
+        self.slot.lock().clone()
+    }
+}
+
+impl Default for FutureCell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for FutureCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FutureCell").finish()
+    }
+}
+
 /// Runtime value — the output of evaluation.
-#[derive(Debug, Clone)]
+///
+/// Representation contract (ADR-040): immediate values stay inline; the
+/// measured-large payloads are pointer handles. `im::Vector<Value>` was
+/// 64 bytes inline (72-byte `Value` memmoves on every stack push/pop and
+/// clone), so `List`/`Vector` are `Arc`-boxed; `NativeFn` (56 bytes
+/// inline) is `Arc`-boxed for the same reason. `im::HashMap` is
+/// pointer-level already (Arc root, O(1) clone) and stays inline at 24
+/// bytes, as do strings/symbols/keywords (ADR-031). The const assertion
+/// below pins `size_of::<Value>()` at the 32-byte target.
+#[derive(Debug)]
 pub enum Value {
     Nil,
     Boolean(bool),
@@ -217,44 +327,141 @@ pub enum Value {
     String(String),
     Symbol(String),
     Keyword(String),
-    List(Vector<Value>),
-    Vector(Vector<Value>),
+    /// Boxed (ADR-040): the persistent vector was 64B inline; the Arc
+    /// clone is O(1) shared as before, and `Trace` dereferences through
+    /// the handle so collection still reaches every element.
+    List(Arc<Vector<Value>>),
+    /// Boxed (ADR-040), same contract as `List`.
+    Vector(Arc<Vector<Value>>),
     Map(HashMap<Value, Value>),
-    Function(Arc<Function>),
-    NativeFunction(NativeFn),
-    Macro(Arc<Macro>),
+    Function(Gc<Function>),
+    /// Boxed (ADR-040): `NativeFn` was 56B inline. Identity is the `id`
+    /// counter (unchanged), so an `Arc` clone is the same native.
+    NativeFunction(Arc<NativeFn>),
+    Macro(Gc<Macro>),
     Char(char),
     /// A condition value (contract §2): named, carries payload + span.
-    Condition(Arc<Condition>),
+    Condition(Gc<Condition>),
+    /// A first-class symbol Package (WP-07 slice 2, ADR-024 细则 2):
+    /// intern/export/use relationships over symbol names, no bindings.
+    Package(Gc<crate::zos::package::Package>),
     /// ZOS heap object — entry point for the runtime object system.
-    Object(Box<dyn crate::zos::object::ZosObject>),
-    /// Mutable byte vector (Buffer).
+    Object(Gc<ObjectCell>),
+    /// Mutable byte vector (Buffer). Contents are pure bytes — no language
+    /// values inside, so it stays an `Arc` and never joins a cycle.
     Buffer(Arc<parking_lot::Mutex<Vec<u8>>>),
     /// Asynchronous Future / Promise.
-    Future(Arc<(parking_lot::Mutex<Option<Value>>, parking_lot::Condvar)>),
+    Future(Gc<FutureCell>),
     /// CSP Channel for concurrent message passing.
-    Channel(Arc<ChannelPair>),
+    Channel(Gc<ChannelPair>),
+    /// An exact arbitrary-precision integer (ADR-028 细则, 2026-11-07).
+    /// Immutable, digit-only contents: no language values inside, so the
+    /// collector never traces through it and sharing stays a plain `Arc`
+    /// clone — the same rule that keeps strings and keywords inline.
+    BigInt(Arc<num_bigint::BigInt>),
+    /// A first-class continuation captured by `call-cc` (WP-06, ADR-023).
+    /// Invocable only within the run that captured it; see
+    /// `vm::engine::Continuation` for the captured state.
+    Continuation(Gc<crate::vm::engine::Continuation>),
 }
 
-#[derive(Debug)]
-pub enum ChannelTx {
-    Async(std::sync::mpsc::Sender<Value>),
-    Sync(std::sync::mpsc::SyncSender<Value>),
-}
+/// ADR-040 hard gate: the value stays pointer-handle sized. Operand stack
+/// push/pop, argument collection and value clones memmove exactly this
+/// many bytes, so a new inline payload over 24 bytes (which would push the
+/// enum past 32) must be justified against this ADR, not slipped in.
+const _: () = assert!(
+    std::mem::size_of::<Value>() <= 32,
+    "ADR-040: size_of::<Value>() must stay <= 32 bytes"
+);
 
-impl ChannelTx {
-    pub fn send(&self, val: Value) -> Result<(), std::sync::mpsc::SendError<Value>> {
+// `Value::Object` must deep-copy on clone (anonymous instances clone,
+// named/registered identity shares — pinned by `image_contract`
+// `zos_identity_shares_but_anonymous_instances_clone`), while every heap
+// handle clone shares. The derived `Clone` would share the object cell like
+// any other variant, so the clone is manual: one fresh cell per copy.
+//
+// List/Vector/NativeFunction clones are `Arc` clones (ADR-040): O(1)
+// shared handles, the same observable sharing semantics the persistent
+// collections had, at a third of the bytes moved.
+impl Clone for Value {
+    fn clone(&self) -> Self {
         match self {
-            ChannelTx::Async(tx) => tx.send(val),
-            ChannelTx::Sync(tx) => tx.send(val),
+            Value::Object(o) => Value::Object(Gc::new(ObjectCell {
+                inner: o.inner.clone_box(),
+            })),
+            other => match other {
+                Value::Nil => Value::Nil,
+                Value::Boolean(b) => Value::Boolean(*b),
+                Value::Integer(i) => Value::Integer(*i),
+                Value::Float(f) => Value::Float(*f),
+                Value::String(s) => Value::String(s.clone()),
+                Value::Symbol(s) => Value::Symbol(s.clone()),
+                Value::Keyword(k) => Value::Keyword(k.clone()),
+                Value::List(l) => Value::List(l.clone()),
+                Value::Vector(v) => Value::Vector(v.clone()),
+                Value::Map(m) => Value::Map(m.clone()),
+                Value::Function(f) => Value::Function(f.clone()),
+                Value::NativeFunction(n) => Value::NativeFunction(n.clone()),
+                Value::Macro(m) => Value::Macro(m.clone()),
+                Value::Char(c) => Value::Char(*c),
+                Value::Condition(c) => Value::Condition(c.clone()),
+                Value::Package(p) => Value::Package(p.clone()),
+                Value::Buffer(b) => Value::Buffer(b.clone()),
+                Value::Future(f) => Value::Future(f.clone()),
+                Value::Channel(c) => Value::Channel(c.clone()),
+                Value::BigInt(b) => Value::BigInt(b.clone()),
+                Value::Continuation(c) => Value::Continuation(c.clone()),
+                Value::Object(_) => unreachable!("handled above"),
+            },
         }
     }
 }
 
+impl Value {
+    /// Wrap a boxed ZOS object into a heap-tracked `Value::Object`.
+    pub fn object(inner: Box<dyn crate::zos::object::ZosObject>) -> Value {
+        Value::Object(Gc::new(ObjectCell::new(inner)))
+    }
+}
+
+/// CSP channel cell. The queue is a traceable `VecDeque` (ADR-031): a
+/// queued value can reference an object that references this channel, and
+/// that cycle must be visible to the collector. `capacity` bounds the
+/// queue; `None` is unbounded.
 #[derive(Debug)]
 pub struct ChannelPair {
-    pub tx: parking_lot::Mutex<ChannelTx>,
-    pub rx: parking_lot::Mutex<std::sync::mpsc::Receiver<Value>>,
+    queue: parking_lot::Mutex<std::collections::VecDeque<Value>>,
+    capacity: Option<usize>,
+}
+
+impl ChannelPair {
+    pub fn new(capacity: Option<usize>) -> Self {
+        ChannelPair {
+            queue: parking_lot::Mutex::new(std::collections::VecDeque::new()),
+            capacity,
+        }
+    }
+
+    /// Enqueue a value. A full bounded channel errors instead of blocking:
+    /// the runtime is single-threaded (ADR-012), so blocking would deadlock.
+    pub fn send(&self, value: Value) -> Result<(), String> {
+        let mut queue = self.queue.lock();
+        if let Some(capacity) = self.capacity {
+            if queue.len() >= capacity {
+                return Err(format!(
+                    "channel full (capacity {capacity}); sync runtime cannot block"
+                ));
+            }
+        }
+        queue.push_back(value);
+        Ok(())
+    }
+
+    /// Dequeue a value; `nil` when empty (single-threaded: nothing can
+    /// deliver concurrently, so blocking would deadlock).
+    pub fn recv(&self) -> Value {
+        self.queue.lock().pop_front().unwrap_or(Value::Nil)
+    }
 }
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
@@ -262,6 +469,7 @@ impl PartialEq for Value {
             (Value::Nil, Value::Nil) => true,
             (Value::Boolean(a), Value::Boolean(b)) => a == b,
             (Value::Integer(a), Value::Integer(b)) => a == b,
+            (Value::BigInt(a), Value::BigInt(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
@@ -269,15 +477,17 @@ impl PartialEq for Value {
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Vector(a), Value::Vector(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
-            (Value::Function(a), Value::Function(b)) => Arc::ptr_eq(a, b),
-            (Value::Macro(a), Value::Macro(b)) => Arc::ptr_eq(a, b),
+            (Value::Function(a), Value::Function(b)) => crate::gc::ptr_eq(a, b),
+            (Value::Macro(a), Value::Macro(b)) => crate::gc::ptr_eq(a, b),
             (Value::Char(a), Value::Char(b)) => a == b,
-            (Value::Condition(a), Value::Condition(b)) => a == b,
+            (Value::Condition(a), Value::Condition(b)) => *a == *b,
+            (Value::Package(a), Value::Package(b)) => crate::gc::ptr_eq(a, b),
             (Value::NativeFunction(a), Value::NativeFunction(b)) => a.eq(b),
-            (Value::Object(a), Value::Object(b)) => a == b,
+            (Value::Object(a), Value::Object(b)) => *a == *b,
             (Value::Buffer(a), Value::Buffer(b)) => Arc::ptr_eq(a, b),
-            (Value::Future(a), Value::Future(b)) => Arc::ptr_eq(a, b),
-            (Value::Channel(a), Value::Channel(b)) => Arc::ptr_eq(a, b),
+            (Value::Future(a), Value::Future(b)) => crate::gc::ptr_eq(a, b),
+            (Value::Channel(a), Value::Channel(b)) => crate::gc::ptr_eq(a, b),
+            (Value::Continuation(a), Value::Continuation(b)) => crate::gc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -292,6 +502,7 @@ impl Hash for Value {
             Value::Nil => {}
             Value::Boolean(b) => b.hash(state),
             Value::Integer(i) => i.hash(state),
+            Value::BigInt(b) => b.hash(state),
             Value::Float(f) => f.to_bits().hash(state),
             Value::String(s) => s.hash(state),
             Value::Symbol(s) => s.hash(state),
@@ -299,16 +510,93 @@ impl Hash for Value {
             Value::List(l) => l.hash(state),
             Value::Vector(v) => v.hash(state),
             Value::Map(m) => m.hash(state),
-            Value::Function(f) => Arc::as_ptr(f).hash(state),
-            Value::Macro(m) => Arc::as_ptr(m).hash(state),
+            Value::Function(f) => f.cell_id().hash(state),
+            Value::Macro(m) => m.cell_id().hash(state),
             Value::NativeFunction(nf) => nf.hash(state),
             Value::Char(c) => c.hash(state),
             Value::Condition(c) => c.hash(state),
+            Value::Package(p) => p.cell_id().hash(state),
             Value::Object(o) => o.hash(state),
             Value::Buffer(b) => Arc::as_ptr(b).hash(state),
-            Value::Future(f) => Arc::as_ptr(f).hash(state),
-            Value::Channel(c) => Arc::as_ptr(c).hash(state),
+            Value::Future(f) => f.cell_id().hash(state),
+            Value::Channel(c) => c.cell_id().hash(state),
+            Value::Continuation(c) => c.cell_id().hash(state),
         }
+    }
+}
+
+unsafe impl Trace for Value {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        match self {
+            Value::Nil
+            | Value::Boolean(_)
+            | Value::Integer(_)
+            | Value::Float(_)
+            | Value::String(_)
+            | Value::Symbol(_)
+            | Value::Keyword(_)
+            | Value::Char(_)
+            | Value::NativeFunction(_)
+            | Value::Buffer(_)
+            | Value::BigInt(_) => {}
+            Value::List(l) => l.trace(visit),
+            Value::Vector(v) => v.trace(visit),
+            Value::Map(m) => m.trace(visit),
+            Value::Function(f) => f.trace(visit),
+            Value::Macro(m) => m.trace(visit),
+            Value::Condition(c) => c.trace(visit),
+            Value::Package(p) => p.trace(visit),
+            Value::Object(o) => o.trace(visit),
+            Value::Future(f) => f.trace(visit),
+            Value::Channel(c) => c.trace(visit),
+            Value::Continuation(c) => c.trace(visit),
+        }
+    }
+}
+
+unsafe impl Trace for Function {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.env.trace(visit);
+        if let Some(compiled) = &self.compiled {
+            for capture in &compiled.captures {
+                capture.trace(visit);
+            }
+        }
+    }
+}
+
+unsafe impl Trace for Macro {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.env.trace(visit);
+        if let Some(compiled) = &self.compiled {
+            for capture in &compiled.captures {
+                capture.trace(visit);
+            }
+        }
+    }
+}
+
+unsafe impl Trace for Condition {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.payload.trace(visit);
+    }
+}
+
+unsafe impl Trace for ObjectCell {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.inner.trace(visit);
+    }
+}
+
+unsafe impl Trace for FutureCell {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.slot.trace(visit);
+    }
+}
+
+unsafe impl Trace for ChannelPair {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.queue.trace(visit);
     }
 }
 
@@ -318,7 +606,7 @@ impl Value {
         match self {
             Value::Nil => "nil",
             Value::Boolean(_) => "boolean",
-            Value::Integer(_) | Value::Float(_) => "number",
+            Value::Integer(_) | Value::Float(_) | Value::BigInt(_) => "number",
             Value::String(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::Keyword(_) => "keyword",
@@ -330,10 +618,12 @@ impl Value {
             Value::Macro(_) => "macro",
             Value::Char(_) => "character",
             Value::Condition(_) => "condition",
+            Value::Package(_) => "package",
             Value::Object(_) => "object",
             Value::Buffer(_) => "buffer",
             Value::Future(_) => "future",
             Value::Channel(_) => "channel",
+            Value::Continuation(_) => "continuation",
         }
     }
 }
@@ -343,12 +633,13 @@ impl From<Sexp> for Value {
             Sexp::Nil => Value::Nil,
             Sexp::Boolean(b) => Value::Boolean(b),
             Sexp::Integer(i, _) => Value::Integer(i),
+            Sexp::BigInt(b, _) => Value::BigInt(Arc::new(b)),
             Sexp::Float(f, _) => Value::Float(f),
             Sexp::String(s, _) => Value::String(s),
             Sexp::Symbol(s, _) => Value::Symbol(s),
             Sexp::Keyword(k, _) => Value::Keyword(k),
-            Sexp::List(l, _) => Value::List(l.into_iter().map(Value::from).collect()),
-            Sexp::Vector(v, _) => Value::Vector(v.into_iter().map(Value::from).collect()),
+            Sexp::List(l, _) => Value::List(Arc::new(l.into_iter().map(Value::from).collect())),
+            Sexp::Vector(v, _) => Value::Vector(Arc::new(v.into_iter().map(Value::from).collect())),
             Sexp::Map(m, _) => Value::Map(
                 m.into_iter()
                     .map(|(k, v)| (Value::from(k), Value::from(v)))
@@ -365,6 +656,7 @@ impl std::fmt::Display for Value {
             Value::Nil => write!(f, "nil"),
             Value::Boolean(b) => write!(f, "{b}"),
             Value::Integer(i) => write!(f, "{i}"),
+            Value::BigInt(b) => write!(f, "{b}"),
             Value::Float(fl) => write!(f, "{fl}"),
             Value::String(s) => write!(f, "{s:?}"),
             Value::Symbol(s) => write!(f, "{s}"),
@@ -424,6 +716,7 @@ impl std::fmt::Display for Value {
             }
             Value::Char(c) => write!(f, "#\\{c}"),
             Value::Condition(c) => write!(f, "#<condition {}>", c.name),
+            Value::Package(p) => write!(f, "#<package :{}>", p.name),
             Value::Object(o) => write!(f, "#<{}>", o.header().class.name),
             Value::Buffer(b) => {
                 let len = b.lock().len();
@@ -431,6 +724,7 @@ impl std::fmt::Display for Value {
             }
             Value::Future(_) => write!(f, "#<future>"),
             Value::Channel(_) => write!(f, "#<channel>"),
+            Value::Continuation(_) => write!(f, "#<continuation>"),
         }
     }
 }
@@ -438,75 +732,8 @@ impl Value {
     /// Pretty-print this value with indentation for readability.
     pub fn pretty_print(&self, f: &mut impl std::fmt::Write, indent: usize) -> std::fmt::Result {
         match self {
-            Value::List(l) => {
-                // Check if this is a "short" list (all atoms, ≤5 elements)
-                let is_short = l.len() <= 5
-                    && l.iter().all(|v| {
-                        matches!(
-                            v,
-                            Value::Nil
-                                | Value::Boolean(_)
-                                | Value::Integer(_)
-                                | Value::Float(_)
-                                | Value::String(_)
-                                | Value::Symbol(_)
-                                | Value::Keyword(_)
-                                | Value::Char(_)
-                        )
-                    });
-                if is_short {
-                    write!(f, "(")?;
-                    for (i, val) in l.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, " ")?;
-                        }
-                        val.pretty_print(f, indent + 1)?;
-                    }
-                    write!(f, ")")
-                } else {
-                    writeln!(f, "(")?;
-                    for val in l.iter() {
-                        write!(f, "{:indent$}", "", indent = indent + 2)?;
-                        val.pretty_print(f, indent + 2)?;
-                        writeln!(f)?;
-                    }
-                    write!(f, "{:indent$})", "", indent = indent)
-                }
-            }
-            Value::Vector(v) => {
-                let is_short = v.len() <= 5
-                    && v.iter().all(|val| {
-                        matches!(
-                            val,
-                            Value::Nil
-                                | Value::Boolean(_)
-                                | Value::Integer(_)
-                                | Value::Float(_)
-                                | Value::String(_)
-                                | Value::Symbol(_)
-                                | Value::Keyword(_)
-                                | Value::Char(_)
-                        )
-                    });
-                if is_short {
-                    write!(f, "[")?;
-                    for (i, val) in v.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, " ")?;
-                        }
-                        val.pretty_print(f, indent + 1)?;
-                    }
-                    write!(f, "]")
-                } else {
-                    writeln!(f, "[")?;
-                    for val in v.iter() {
-                        write!(f, "{:indent$}", "", indent = indent + 2)?;
-                        val.pretty_print(f, indent + 2)?;
-                        writeln!(f)?;
-                    }
-                    write!(f, "{:indent$}]", "", indent = indent)
-                }
-            }
+            Value::List(l) => pretty_seq(f, l, '(', ')', indent),
+            Value::Vector(v) => pretty_seq(f, v, '[', ']', indent),
             Value::Map(m) => {
                 if m.is_empty() {
                     write!(f, "{{}}")
@@ -536,6 +763,50 @@ impl Value {
             // Atoms: use Display
             _ => write!(f, "{self}"),
         }
+    }
+}
+
+/// Shared body of the `pretty_print` List/Vector branches: identical
+/// except for the bracket characters (plan/audit-remediation.md R7).
+fn pretty_seq(
+    f: &mut impl std::fmt::Write,
+    items: &Vector<Value>,
+    open: char,
+    close: char,
+    indent: usize,
+) -> std::fmt::Result {
+    // Check if this is a "short" sequence (all atoms, ≤5 elements)
+    let is_short = items.len() <= 5
+        && items.iter().all(|v| {
+            matches!(
+                v,
+                Value::Nil
+                    | Value::Boolean(_)
+                    | Value::Integer(_)
+                    | Value::Float(_)
+                    | Value::String(_)
+                    | Value::Symbol(_)
+                    | Value::Keyword(_)
+                    | Value::Char(_)
+            )
+        });
+    if is_short {
+        write!(f, "{open}")?;
+        for (i, val) in items.iter().enumerate() {
+            if i > 0 {
+                write!(f, " ")?;
+            }
+            val.pretty_print(f, indent + 1)?;
+        }
+        write!(f, "{close}")
+    } else {
+        writeln!(f, "{open}")?;
+        for val in items.iter() {
+            write!(f, "{:indent$}", "", indent = indent + 2)?;
+            val.pretty_print(f, indent + 2)?;
+            writeln!(f)?;
+        }
+        write!(f, "{:indent$}{close}", "", indent = indent)
     }
 }
 
@@ -570,12 +841,12 @@ mod tests {
 
     #[test]
     fn test_collection_equality() {
-        let v1 = Value::Vector(vector![Value::Integer(1), Value::Integer(2)]);
-        let v2 = Value::Vector(vector![Value::Integer(1), Value::Integer(2)]);
+        let v1 = Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
+        let v2 = Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
         assert_eq!(v1, v2);
 
-        let l1 = Value::List(vector![Value::Integer(1), Value::Integer(2)]);
-        let l2 = Value::List(vector![Value::Integer(1), Value::Integer(2)]);
+        let l1 = Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
+        let l2 = Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
         assert_eq!(l1, l2);
 
         let m1 = Value::Map(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)});
@@ -612,11 +883,11 @@ mod tests {
         let v: Value = s.into();
         assert_eq!(
             v,
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Symbol("+".into()),
                 Value::Integer(1),
                 Value::Integer(2)
-            ])
+            ]))
         );
     }
 
@@ -626,5 +897,28 @@ mod tests {
         let b = NativeFn::new("test", |_, _| Ok(Value::Nil));
         assert_ne!(a, b);
         assert_eq!(a, a);
+    }
+
+    #[test]
+    fn test_object_clone_deep_copies_anonymous_instances() {
+        let class = Gc::new(crate::zos::object::Class {
+            name: "point".into(),
+            superclasses: Vec::new(),
+            slots: Vec::new(),
+            cpl: vec!["point".into()],
+        });
+        let mut instance = ZosInstance::new(class);
+        instance.slots.insert("x".into(), Value::Integer(1));
+        let a = Value::Object(Gc::new(ObjectCell::new(Box::new(instance))));
+        let b = a.clone();
+        // Independent copies: distinct heap cells, structurally equal
+        // (anonymous instances carry no registered identity), mutating
+        // one's slots is observable only through its own cell.
+        assert_eq!(a, b, "anonymous instances are structurally equal");
+        if let (Value::Object(x), Value::Object(y)) = (&a, &b) {
+            assert!(!crate::gc::ptr_eq(x, y), "clone allocates a fresh cell");
+            assert_ne!(x.cell_id(), y.cell_id());
+            assert_eq!(x.strong_count(), 1, "each cell held by one value");
+        }
     }
 }

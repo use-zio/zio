@@ -1,0 +1,199 @@
+---
+import { featureEnvironments, featureStatuses, roadmapFeatures } from '../data/roadmap';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+<section class="feature-explorer" data-feature-explorer aria-labelledby="feature-explorer-title">
+  <div class="explorer-heading">
+    <div>
+      <p class="section-kicker">EXPLORE THE LANGUAGE</p>
+      <h2 id="feature-explorer-title">按能力探索，而不是猜版本</h2>
+      <p>展开卡片查看当前边界、文档与示例。环境标签也包含目标环境，不代表全部已支持。</p>
+    </div>
+    <a class="matrix-link" href={`${base}/plan/feature-matrix/`}>查阅完整能力证据 →</a>
+  </div>
+
+  <form class="explorer-filters" data-feature-filters hidden role="search" aria-label="筛选 Zio 能力">
+    <label class="search-label" for="feature-search">搜索能力
+      <input id="feature-search" name="search" type="search" placeholder="宏、Rust、镜像、ESP32…" autocomplete="off" aria-controls="feature-results" />
+    </label>
+    <label for="feature-status">交付状态
+      <select id="feature-status" name="status" aria-controls="feature-results">
+        <option value="">所有状态</option>
+        {Object.entries(featureStatuses).map(([value, label]) => <option value={value}>{label}</option>)}
+      </select>
+    </label>
+    <label for="feature-environment">环境 / 目标
+      <select id="feature-environment" name="environment" aria-controls="feature-results">
+        <option value="">所有环境与目标</option>
+        {Object.entries(featureEnvironments).map(([value, label]) => <option value={value}>{label}</option>)}
+      </select>
+    </label>
+    <button type="reset" class="filter-reset">重置筛选</button>
+  </form>
+
+  <p class="result-count" data-feature-count role="status" aria-live="polite" aria-atomic="true">显示全部 {roadmapFeatures.length} 项能力</p>
+  <div id="feature-results" class="feature-results">
+    {roadmapFeatures.map((feature, index) => (
+      <details
+        id={`feature-${feature.id}`}
+        class="feature-card"
+        data-feature
+        data-status={feature.status}
+        data-environments={feature.environments.join(' ')}
+        data-search={[feature.id, feature.title, feature.description, feature.limitation, featureStatuses[feature.status], ...feature.environments.map((environment) => featureEnvironments[environment])].join(' ').toLocaleLowerCase()}
+        open={index === 0}
+      >
+        <summary>
+          <span class="feature-status" data-state={feature.status}>{featureStatuses[feature.status]}</span>
+          <span class="feature-title">{feature.title}</span>
+          <span class="feature-teaser">{feature.description}</span>
+          <span class="expand-hint" aria-hidden="true">查看能力边界 <span>＋</span></span>
+        </summary>
+        <div class="feature-body">
+          <ul class="environment-tags" aria-label="相关环境或目标">
+            {feature.environments.map((environment) => <li>{featureEnvironments[environment]}</li>)}
+          </ul>
+          <div class="feature-limit"><strong>当前边界</strong><p>{feature.limitation}</p></div>
+          {feature.example && (
+            <div class="feature-example">
+              <p class="example-label">{feature.example.online ? '浏览器可运行 · Lisp' : '仅原生宿主 · 不能在线运行'}</p>
+              {feature.example.online
+                ? <pre data-zio-example><code>{feature.example.code}</code></pre>
+                : <pre class="host-example"><code>{feature.example.code}</code></pre>}
+              <p class="example-note">{feature.example.note}</p>
+            </div>
+          )}
+          <div class="feature-links">
+            {feature.links.map((link) => <a href={`${base}${link.path}`}>{link.label} →</a>)}
+            <a href={`#feature-${feature.id}`} data-feature-link class="permalink" aria-label={`链接到${feature.title}`}># 固定链接</a>
+          </div>
+        </div>
+      </details>
+    ))}
+  </div>
+  <div class="feature-empty" data-feature-empty hidden>
+    <h3>没有匹配的能力</h3>
+    <p>试试更短的关键词，或重置状态与环境筛选。</p>
+    <button type="button" data-feature-reset class="filter-reset">显示全部能力</button>
+  </div>
+  <noscript><p class="result-count">筛选需要 JavaScript；所有能力卡片和文档链接仍可直接展开阅读。</p></noscript>
+</section>
+
+<script>
+  document.querySelectorAll<HTMLElement>('[data-feature-explorer]').forEach((root) => {
+    const form = root.querySelector<HTMLFormElement>('[data-feature-filters]');
+    const search = root.querySelector<HTMLInputElement>('[name="search"]');
+    const status = root.querySelector<HTMLSelectElement>('[name="status"]');
+    const environment = root.querySelector<HTMLSelectElement>('[name="environment"]');
+    const count = root.querySelector<HTMLElement>('[data-feature-count]');
+    const empty = root.querySelector<HTMLElement>('[data-feature-empty]');
+    const cards = Array.from(root.querySelectorAll<HTMLDetailsElement>('[data-feature]'));
+    if (!form || !search || !status || !environment || !count || !empty) return;
+
+    const filterCards = () => {
+      const terms = search.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+      let visible = 0;
+      for (const card of cards) {
+        const matches = terms.every((term) => card.dataset.search?.includes(term))
+          && (!status.value || card.dataset.status === status.value)
+          && (!environment.value || card.dataset.environments?.split(' ').includes(environment.value));
+        card.hidden = !matches;
+        if (matches) visible += 1;
+      }
+      count.textContent = `显示 ${visible} / ${cards.length} 项能力`;
+      empty.hidden = visible !== 0;
+    };
+    const revealFeature = (hash: string) => {
+      const card = cards.find((candidate) => `#${candidate.id}` === hash);
+      if (!card) return;
+      if (card.hidden) {
+        form.reset();
+        filterCards();
+      }
+      card.open = true;
+      requestAnimationFrame(() => {
+        card.querySelector('summary')?.focus({ preventScroll: true });
+        card.scrollIntoView({ block: 'start' });
+      });
+    };
+
+    form.hidden = false;
+    form.addEventListener('submit', (event) => event.preventDefault());
+    form.addEventListener('input', filterCards);
+    form.addEventListener('change', filterCards);
+    form.addEventListener('reset', () => queueMicrotask(filterCards));
+    root.querySelector('[data-feature-reset]')?.addEventListener('click', () => {
+      form.reset();
+      search.focus();
+    });
+    window.addEventListener('hashchange', () => revealFeature(window.location.hash));
+    document.addEventListener('click', (event) => {
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>('a[data-feature-link]');
+      if (link) revealFeature(link.hash);
+    });
+    filterCards();
+    revealFeature(window.location.hash);
+  });
+</script>
+
+<style>
+  .feature-explorer { padding: 24px 0 72px; }
+  .section-kicker { color: var(--accent-cyan); font-family: var(--font-mono); font-size: .75rem; letter-spacing: .12em; margin-bottom: 10px; }
+  .explorer-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+  .explorer-heading h2 { font-size: clamp(1.5rem, 3vw, 2rem); line-height: 1.3; margin-bottom: 12px; }
+  .explorer-heading p:not(.section-kicker) { color: var(--text-muted); max-width: 660px; }
+  .matrix-link { color: var(--accent-cyan); white-space: nowrap; font-size: .85rem; }
+  .explorer-filters { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(145px, .55fr) minmax(175px, .65fr) auto; gap: 16px; align-items: end; border: 1px solid var(--border-color); padding: 20px; background: var(--bg-card); border-radius: 14px; }
+  .explorer-filters[hidden], .feature-card[hidden], .feature-empty[hidden] { display: none; }
+  .explorer-filters label { display: grid; gap: 8px; color: var(--text-muted); font-size: .8rem; min-width: 0; }
+  .explorer-filters input, .explorer-filters select { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; background: var(--bg-dark); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 7px; font: inherit; color-scheme: dark; }
+  .filter-reset { min-height: 44px; padding: 10px 14px; color: var(--text-main); border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-card-hover); font: inherit; font-size: .8rem; cursor: pointer; }
+  .result-count { color: var(--text-muted); font-size: .8rem; margin: 16px 0; }
+  .feature-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+  .feature-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 14px; min-width: 0; scroll-margin-top: 100px; overflow: hidden; }
+  .feature-card:target { border-color: var(--accent-cyan); }
+  .feature-card summary { display: block; padding: 24px; cursor: pointer; list-style: none; }
+  .feature-card summary::-webkit-details-marker { display: none; }
+  .feature-card summary:hover { background: var(--bg-card-hover); }
+  .feature-card[open] summary { border-bottom: 1px solid var(--border-color); }
+  .feature-status { display: inline-block; border: 1px solid currentColor; border-radius: 5px; padding: 2px 8px; font-size: .7rem; color: var(--accent-cyan); }
+  .feature-status[data-state="covered"] { color: var(--accent-green); }
+  .feature-status[data-state="partial"] { color: var(--accent-amber); }
+  .feature-status[data-state="planned"] { color: var(--text-muted); }
+  .feature-title { display: block; font-size: 1.1rem; font-weight: 600; margin: 14px 0 10px; }
+  .feature-teaser { display: block; color: var(--text-muted); font-size: .9rem; line-height: 1.8; }
+  .expand-hint { display: flex; justify-content: space-between; align-items: center; color: var(--accent-cyan); font-size: .75rem; margin-top: 18px; }
+  .expand-hint span { font-size: 1.15rem; }
+  .feature-card[open] .expand-hint span { transform: rotate(45deg); }
+  .feature-body { padding: 24px; }
+  .environment-tags { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin-bottom: 18px; }
+  .environment-tags li { color: var(--text-muted); background: var(--bg-dark); padding: 3px 8px; border-radius: 4px; font-size: .7rem; }
+  .feature-limit { border-left: 2px solid var(--accent-amber); padding-left: 13px; font-size: .85rem; }
+  .feature-limit strong { color: var(--accent-amber); font-size: .75rem; }
+  .feature-limit p { color: var(--text-muted); margin-top: 6px; line-height: 1.8; }
+  .feature-example { margin-top: 22px; min-width: 0; }
+  .example-label { color: var(--text-main); font-size: .75rem; margin-bottom: 8px; }
+  .feature-example pre { margin: 0; padding: 16px; overflow-x: auto; background: var(--bg-terminal); border: 1px solid var(--border-color); border-radius: 8px; font: .75rem/1.8 var(--font-mono); color: var(--text-main); }
+  .feature-example code { font: inherit; }
+  .example-note { color: var(--text-muted); font-size: .75rem; margin-top: 8px; }
+  .feature-links { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 22px; }
+  .feature-links a { color: var(--accent-cyan); font-size: .75rem; text-underline-offset: 3px; }
+  .feature-links .permalink { color: var(--text-muted); }
+  .feature-empty { padding: 36px 20px; text-align: center; border: 1px dashed var(--border-color); border-radius: 14px; }
+  .feature-empty p { color: var(--text-muted); margin: 10px 0 20px; }
+  .feature-explorer :is(a, button, input, select, summary):focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 4px; }
+  @media (max-width: 900px) {
+    .explorer-heading { display: block; }
+    .matrix-link { display: inline-block; margin-top: 16px; }
+    .explorer-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .search-label { grid-column: 1 / -1; }
+    .filter-reset { grid-column: 1 / -1; }
+  }
+  @media (max-width: 640px) {
+    .feature-results { grid-template-columns: minmax(0, 1fr); }
+    .explorer-filters { padding: 16px; gap: 12px; }
+    .feature-card summary, .feature-body { padding: 20px; }
+    .explorer-filters label { font-size: .75rem; }
+  }
+</style>

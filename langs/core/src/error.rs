@@ -10,12 +10,27 @@ pub enum ReaderError {
     UnexpectedEOF,
     #[error("Unexpected token: {0}")]
     UnexpectedToken(String),
+    #[error("unknown dispatch: {0}")]
+    UnknownDispatch(String),
     #[error("Map must have even number of elements")]
     OddMapElements,
     #[error("Missing expression after quote")]
     MissingQuoteExpr,
     #[error("Malformed string: {0}")]
     MalformedString(String),
+    #[error("integer literal out of 64-bit range: {0}")]
+    IntegerOutOfRange(String),
+    /// ADR-037: a token that looks like an integer literal but violates
+    /// the hex/binary/underscore rules (`_1`, `1_`, `1__0`, `0x`, `0b2`…).
+    /// Typed, not a symbol fallback: the token was written as a number.
+    #[error("malformed number literal: {0}")]
+    MalformedNumber(String),
+    /// ADR-037: a `#|` block comment that never reaches its `|#`. The
+    /// reader refuses instead of silently eating the rest of the source.
+    #[error("unterminated block comment")]
+    UnterminatedBlockComment,
+    #[error("nesting deeper than {0} is refused")]
+    NestingTooDeep(usize),
     #[error("{error} at line {}, col {}", .span.line, .span.col)]
     Located { error: Box<ReaderError>, span: Span },
 }
@@ -107,6 +122,28 @@ impl std::fmt::Display for SpanContext {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvalError {
     SymbolNotFound(String, SpanContext),
+    /// ADR-044 Lisp-2: a head-position / `(function x)` resolution found
+    /// no function-slot binding AND no value fallback. Same catchable
+    /// category as `SymbolNotFound` (`symbol-not-found`), but the message
+    /// says what Lisp-2 knows: the name names no function.
+    UndefinedFunction(String, SpanContext),
+    /// ADR-044: a name was read in VALUE position that only exists in the
+    /// function slot (a `defun`). Same `symbol-not-found` catch category;
+    /// the message carries the `#'` hint the migration guide points at.
+    FunctionHint(String, SpanContext),
+    /// ADR-043 S1: a `perform` found no dynamic handler clause for its op.
+    /// Catchable as `unhandled-effect` (and by `any`); the message names
+    /// the effect op.
+    UnhandledEffect(String, SpanContext),
+    /// ADR-043 S2: a registered scheduler op with no zio handler — the
+    /// fiber PARKS. Freeze semantics (ADR-032): no cleanups run, extents
+    /// survive; the driver resumes the delimited slice with the op's
+    /// resolution value. Not an error surface: the scheduler driver
+    /// converts it before any envelope reports it. The payload is boxed:
+    /// the park rides the error channel through every
+    /// `Result<_, EvalError>` return in the engine, so the variant must
+    /// not tax them with its size (clippy result_large_err).
+    ParkEffect(Box<ParkedEffect>),
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -180,6 +217,29 @@ pub enum EvalError {
         args: Box<Vector<Value>>,
         span: SpanContext,
     },
+    /// Internal control transfer (WP-06, ADR-023): `(k v)` invoked a
+    /// continuation. The unwinding walks past handlers and legacy catch
+    /// tables, runs the abandoned extents' cleanups, and the chain-owning
+    /// `run_loop` resumes the snapshot. Escaping that loop (a finished
+    /// run) is translated to a typed error at the owner boundary. Never
+    /// surfaces as a session error when the owner is alive.
+    ContinuationTransfer {
+        continuation: Box<crate::vm::engine::Continuation>,
+        value: Box<Value>,
+        /// ADR-043 S1: present when the invoked continuation is a
+        /// delimited effect slice — the resume caller's continuation,
+        /// parked by the owning loop and consumed by `DeliverPending`.
+        pending: Option<Box<crate::vm::engine::Continuation>>,
+        span: SpanContext,
+    },
+    /// Host-initiated pause reached its capture checkpoint (WP-06 slice 3,
+    /// ADR-032). Not an error surface: the run boundary converts it into
+    /// the paused outcome before any envelope reports it. Freezes the
+    /// extents — no handler dispatch, no cleanup runs on the way out.
+    Paused {
+        state: Box<crate::vm::engine::PausedRunState>,
+        span: SpanContext,
+    },
     /// A cleanup form failed while unwinding for an existing exit cause
     /// (condition contract §5). Both are reported, original first.
     WithCleanupError {
@@ -202,89 +262,120 @@ pub enum EvalError {
     Custom(String, SpanContext),
 }
 
+/// The payload of [`EvalError::ParkEffect`] (ADR-043 S2), boxed out of
+/// the enum: the park rides the error channel through every
+/// `Result<_, EvalError>` return, and the variant's op/deadline/args
+/// fields would otherwise push the enum past the large-variant
+/// threshold for all of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedEffect {
+    pub slice: Box<crate::vm::engine::Continuation>,
+    pub op: String,
+    /// The wake deadline for timed ops (sleep); None for yield.
+    pub deadline: Option<std::time::Instant>,
+    pub args: Vector<Value>,
+    pub span: SpanContext,
+}
+
+/// Shared tail of every `EvalError::Display` arm that reports a span:
+/// format `head`, then the span location suffix. Output is byte-identical
+/// to the previous per-arm `write!(f, "…{}", ctx.location())` concatenation
+/// (plan/audit-remediation.md R7, audit I-6).
+fn with_loc(
+    f: &mut std::fmt::Formatter<'_>,
+    head: std::fmt::Arguments<'_>,
+    ctx: &SpanContext,
+) -> std::fmt::Result {
+    write!(f, "{head}{}", ctx.location())
+}
+
 impl std::fmt::Display for EvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use EvalError::*;
         match self {
-            SymbolNotFound(s, ctx) => write!(f, "symbol not found: {s}{}", ctx.location()),
+            SymbolNotFound(s, ctx) => with_loc(f, format_args!("symbol not found: {s}"), ctx),
+            UndefinedFunction(s, ctx) => with_loc(f, format_args!("undefined function: {s}"), ctx),
+            FunctionHint(s, ctx) => with_loc(
+                f,
+                format_args!(
+                    "unbound variable: {s} ({s} names a function; use #'{s} to reference it)",
+                ),
+                ctx,
+            ),
+            UnhandledEffect(op, ctx) => with_loc(f, format_args!("unhandled effect: {op}"), ctx),
+            // Never surfaces: the scheduler driver converts the park
+            // before any envelope reports it (ADR-043 S2).
+            ParkEffect(..) => write!(f, "fiber parked on a scheduler effect"),
             NotAFunction { value, span: ctx } => {
-                write!(f, "not a function: {value}{}", ctx.location())
+                with_loc(f, format_args!("not a function: {value}"), ctx)
             }
             WrongArgCount {
                 expected,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "wrong argument count: expected {expected}, got {got}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("wrong argument count: expected {expected}, got {got}"),
+                ctx,
+            ),
             WrongArgCountMin {
                 min,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "wrong argument count: expected at least {min}, got {got}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("wrong argument count: expected at least {min}, got {got}"),
+                ctx,
+            ),
             WrongArgCountRange {
                 min,
                 max,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "wrong argument count: expected between {min} and {max}, got {got}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("wrong argument count: expected between {min} and {max}, got {got}"),
+                ctx,
+            ),
             IndexOutOfBounds {
                 index,
                 length,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "index out of bounds: index {index} but length is {length}{}",
-                    ctx.location()
-                )
-            }
+            } => with_loc(
+                f,
+                format_args!("index out of bounds: index {index} but length is {length}"),
+                ctx,
+            ),
             TypeError {
                 expected,
                 got,
                 span: ctx,
-            } => {
-                write!(
-                    f,
-                    "type error: expected {expected}, got {got}{}",
-                    ctx.location()
-                )
+            } => with_loc(
+                f,
+                format_args!("type error: expected {expected}, got {got}"),
+                ctx,
+            ),
+            DivisionByZero { span: ctx } => with_loc(f, format_args!("division by zero"), ctx),
+            InvalidForm(msg, ctx) => with_loc(f, format_args!("invalid form: {msg}"), ctx),
+            MacroError(msg, ctx) => with_loc(f, format_args!("macro error: {msg}"), ctx),
+            RecurNotTail { span: ctx } => {
+                with_loc(f, format_args!("recur not in tail position"), ctx)
             }
-            DivisionByZero { span: ctx } => write!(f, "division by zero{}", ctx.location()),
-            InvalidForm(msg, ctx) => write!(f, "invalid form: {msg}{}", ctx.location()),
-            MacroError(msg, ctx) => write!(f, "macro error: {msg}{}", ctx.location()),
-            RecurNotTail { span: ctx } => write!(f, "recur not in tail position{}", ctx.location()),
             RecurWithoutLoop { span: ctx } => {
-                write!(f, "recur without loop frame{}", ctx.location())
+                with_loc(f, format_args!("recur without loop frame"), ctx)
             }
             Cancelled {
                 fuel_spent,
                 span: ctx,
-            } => write!(
+            } => with_loc(
                 f,
-                "run cancelled after {fuel_spent} evaluation steps{}",
-                ctx.location()
+                format_args!("run cancelled after {fuel_spent} evaluation steps"),
+                ctx,
             ),
             CapabilityDenied {
                 capability,
                 span: ctx,
-            } => write!(f, "capability denied: {capability}{}", ctx.location()),
+            } => with_loc(f, format_args!("capability denied: {capability}"), ctx),
             EvalError::Condition {
                 condition,
                 span: ctx,
@@ -292,20 +383,22 @@ impl std::fmt::Display for EvalError {
                 write!(f, "uncaught-condition: ")?;
                 match &**condition {
                     Value::Condition(c) => {
-                        write!(f, "{}{}", c.name, ctx.location())?;
+                        with_loc(f, format_args!("{}", c.name), ctx)?;
                         for p in c.payload.iter() {
                             write!(f, " {p}")?;
                         }
                     }
-                    _ => write!(f, "<invalid condition>{}", ctx.location())?,
+                    _ => with_loc(f, format_args!("<invalid condition>"), ctx)?,
                 }
                 Ok(())
             }
             EvalError::RestartRequested {
                 name, span: ctx, ..
-            } => {
-                write!(f, "restart: {name}{}", ctx.location())
+            } => with_loc(f, format_args!("restart: {name}"), ctx),
+            EvalError::ContinuationTransfer { span: ctx, .. } => {
+                with_loc(f, format_args!("continuation transfer"), ctx)
             }
+            EvalError::Paused { span: ctx, .. } => with_loc(f, format_args!("run paused"), ctx),
             EvalError::WithCleanupError { cause, cleanup, .. } => {
                 write!(f, "{cause}; during cleanup: {cleanup}")
             }
@@ -313,13 +406,15 @@ impl std::fmt::Display for EvalError {
                 elapsed_ms,
                 fuel_spent,
                 span: ctx,
-            } => write!(
+            } => with_loc(
                 f,
-                "run timed out after {elapsed_ms} ms ({fuel_spent} evaluation steps spent){}",
-                ctx.location()
+                format_args!(
+                    "run timed out after {elapsed_ms} ms ({fuel_spent} evaluation steps spent)"
+                ),
+                ctx,
             ),
-            LoadError(msg, ctx) => write!(f, "image load error: {msg}{}", ctx.location()),
-            Custom(msg, ctx) => write!(f, "{msg}{}", ctx.location()),
+            LoadError(msg, ctx) => with_loc(f, format_args!("image load error: {msg}"), ctx),
+            Custom(msg, ctx) => with_loc(f, format_args!("{msg}"), ctx),
         }
     }
 }
@@ -339,6 +434,19 @@ impl EvalError {
 
     pub fn symbol_not_found(name: impl Into<String>) -> Self {
         EvalError::SymbolNotFound(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: head / `(function x)` resolution exhausted the function
+    /// slot and the value fallback. Catchable as `symbol-not-found`.
+    pub fn undefined_function(name: impl Into<String>) -> Self {
+        EvalError::UndefinedFunction(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: value-namespace read of a name that only exists in the
+    /// function slot. Catchable as `symbol-not-found`, message carries
+    /// the `#'name` hint.
+    pub fn function_hint(name: impl Into<String>) -> Self {
+        EvalError::FunctionHint(name.into(), SpanContext::DUMMY)
     }
 
     pub fn invalid_form(msg: impl Into<String>) -> Self {
@@ -422,6 +530,18 @@ impl EvalError {
         )
     }
 
+    /// The host's recursion budget ran out. Like
+    /// [`EvalError::step_limit_exhausted`], this is a budget fact, not a
+    /// program defect: the same source may succeed under a higher
+    /// ceiling. A native stack abort would have killed the process —
+    /// this error is the structured alternative.
+    pub fn stack_depth_exhausted(depth: u64, ceiling: u64) -> Self {
+        EvalError::Custom(
+            format!("execution stopped: call depth {depth} reached the depth ceiling of {ceiling}"),
+            SpanContext::DUMMY,
+        )
+    }
+
     pub fn recur_without_loop() -> Self {
         EvalError::RecurWithoutLoop {
             span: SpanContext::DUMMY,
@@ -463,6 +583,67 @@ impl EvalError {
         }
     }
 
+    /// Internal control transfer for a continuation invoke (WP-06).
+    pub(crate) fn continuation_transfer(
+        continuation: crate::vm::engine::Continuation,
+        value: Value,
+    ) -> Self {
+        EvalError::ContinuationTransfer {
+            continuation: Box::new(continuation),
+            value: Box::new(value),
+            pending: None,
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-043 S1: a delimited-slice invoke carries the caller's
+    /// continuation as the pending resume target — `DeliverPending`
+    /// transfers the slice's body value into it (call-style resume).
+    pub(crate) fn continuation_transfer_pending(
+        continuation: crate::vm::engine::Continuation,
+        value: Value,
+        pending: crate::vm::engine::Continuation,
+    ) -> Self {
+        EvalError::ContinuationTransfer {
+            continuation: Box::new(continuation),
+            value: Box::new(value),
+            pending: Some(Box::new(pending)),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-043 S1: no dynamic handler clause matched the performed op.
+    /// Raised from the VM dispatch arm, which carries no span context —
+    /// the same convention as the other exec-arm refusals.
+    pub(crate) fn unhandled_effect(op: &str) -> Self {
+        EvalError::UnhandledEffect(op.to_string(), SpanContext::DUMMY)
+    }
+
+    /// ADR-043 S2: park the fiber on a scheduler-resolved op. Freeze
+    /// semantics — the unwind must not run cleanups.
+    pub(crate) fn park_effect(
+        slice: crate::vm::engine::Continuation,
+        op: String,
+        deadline: Option<std::time::Instant>,
+        args: Vector<Value>,
+    ) -> Self {
+        EvalError::ParkEffect(Box::new(ParkedEffect {
+            slice: Box::new(slice),
+            op,
+            deadline,
+            args,
+            span: SpanContext::DUMMY,
+        }))
+    }
+
+    /// Internal control transfer for a host pause (WP-06 slice 3).
+    pub(crate) fn paused(state: crate::vm::engine::PausedRunState) -> Self {
+        EvalError::Paused {
+            state: Box::new(state),
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// Internal control transfer for a restart invocation (contract §4).
     pub fn restart_requested(name: impl Into<String>, args: Vector<Value>) -> Self {
         EvalError::RestartRequested {
@@ -479,10 +660,14 @@ impl EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(_, c)
+            | UndefinedFunction(_, c)
+            | FunctionHint(_, c)
+            | UnhandledEffect(_, c)
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
             | Custom(_, c) => c,
+            ParkEffect(p) => &p.span,
             NotAFunction { span, .. }
             | WrongArgCount { span, .. }
             | WrongArgCountMin { span, .. }
@@ -497,7 +682,9 @@ impl EvalError {
             | TimedOut { span, .. }
             | Condition { span, .. }
             | RestartRequested { span, .. }
-            | WithCleanupError { span, .. } => span,
+            | WithCleanupError { span, .. }
+            | ContinuationTransfer { span, .. }
+            | Paused { span, .. } => span,
         }
     }
 
@@ -527,6 +714,15 @@ impl EvalError {
         let ctx = SpanContext { span: Some(span) };
         match self {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
+            Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
+            Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
+            Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
+            Self::ParkEffect(_) => {
+                // A park crosses no user-visible span boundary; the driver
+                // rebuilds the fiber from the snapshot. Keep the frozen
+                // shape verbatim.
+                self
+            }
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -576,6 +772,18 @@ impl EvalError {
                 args,
                 span: ctx,
             },
+            Self::ContinuationTransfer {
+                continuation,
+                value,
+                pending,
+                ..
+            } => Self::ContinuationTransfer {
+                continuation,
+                value,
+                pending,
+                span: ctx,
+            },
+            Self::Paused { state, .. } => Self::Paused { state, span: ctx },
             Self::WithCleanupError { cause, cleanup, .. } => Self::WithCleanupError {
                 cause,
                 cleanup,
@@ -607,9 +815,13 @@ impl EvalError {
     pub fn with_fallback_span(self, span: Option<Span>) -> Self {
         let context = match &self {
             Self::SymbolNotFound(_, context)
+            | Self::UndefinedFunction(_, context)
+            | Self::FunctionHint(_, context)
+            | Self::UnhandledEffect(_, context)
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,
+            Self::ParkEffect(p) => &p.span,
             Self::NotAFunction { span, .. }
             | Self::WrongArgCount { span, .. }
             | Self::WrongArgCountMin { span, .. }
@@ -625,7 +837,9 @@ impl EvalError {
             | Self::LoadError(_, span)
             | Self::Condition { span, .. }
             | Self::RestartRequested { span, .. }
-            | Self::WithCleanupError { span, .. } => span,
+            | Self::WithCleanupError { span, .. }
+            | Self::ContinuationTransfer { span, .. }
+            | Self::Paused { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

@@ -1,0 +1,8 @@
+(defn h [] (+ 100 (call-cc (fn [k] (k 5)))))
+(println (h))
+(defn h2 []
+  (call-cc (fn [k]
+    (do
+      (println "before")
+      (+ 1 (call-cc (fn [k2] (k2 10))))))))
+(println (h2))

@@ -33,19 +33,19 @@ print(len([m for m in members.split(',') if m.strip().strip('\"')]))
 # This keeps the authoritative status table honest: an Evidence file that
 # disappears breaks the check instead of leaving a dangling claim.
 check_matrix_evidence() {
-  local docs_dir status=0 target
-  docs_dir="$root/docs"
+  local plan_dir status=0 target
+  plan_dir="$root/plan"
   while IFS= read -r target; do
     [ -z "$target" ] && continue
     case "$target" in
       http://*|https://*|\#*) continue ;;
     esac
     target="${target%%#*}"
-    if [ ! -e "$docs_dir/$target" ]; then
-      printf 'feature-matrix evidence missing: docs/%s\n' "$target" >&2
+    if [ ! -e "$plan_dir/$target" ]; then
+      printf 'feature-matrix evidence missing: plan/%s\n' "$target" >&2
       status=1
     fi
-  done < <(rg -o '\]\(([^)]+)\)' -or '$1' "$docs_dir/feature-matrix.md")
+  done < <(rg -o '\]\(([^)]+)\)' -or '$1' "$plan_dir/feature-matrix.md")
   return $status
 }
 
@@ -58,8 +58,8 @@ case "${1:-}" in
     temp_file="$(mktemp)"
     trap 'rm -f "$temp_file"' EXIT
     emit_status > "$temp_file"
-    if ! cmp -s "$temp_file" docs/status.md; then
-      printf 'docs/status.md is stale; run tools/project-status.sh > docs/status.md\n' >&2
+    if ! cmp -s "$temp_file" plan/status.md; then
+      printf 'plan/status.md is stale; run tools/project-status.sh > plan/status.md\n' >&2
       exit 1
     fi
     check_matrix_evidence || exit 1

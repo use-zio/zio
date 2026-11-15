@@ -1,13 +1,13 @@
 {
   "name": "@lszio/zio-core",
-  "version": "0.2.2",
+  "version": "0.4.0",
   "description": "Zio general-purpose Lisp engine for browsers and Node.js, with persistent WASM sessions, macros and bytecode tooling",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lszio/zio.git"
+    "url": "git+https://github.com/use-zio/zio.git"
   },
-  "homepage": "https://github.com/lszio/zio#readme",
+  "homepage": "https://github.com/use-zio/zio#readme",
   "keywords": [
     "zio",
     "lisp",

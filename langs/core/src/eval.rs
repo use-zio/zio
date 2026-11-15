@@ -5,23 +5,40 @@ use im::Vector;
 use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::macros;
+use crate::observer::{TEACH_MAX_ARGS, TeachingCall, teach_render};
 use crate::sexp::Sexp;
 use crate::special::{TailResult, eval_special_form};
-use crate::value::Value;
+use crate::value::{Function, Value};
 
 // ── EvalRuntime implementation for EvalContext ───────────────────
 
 impl EvalRuntime for EvalContext {
+    fn pause_request(&self) -> Option<std::sync::Arc<crate::observer::PauseRequest>> {
+        self.observation.pause_request()
+    }
+
+    fn spend(&self, units: u64) -> Result<(), EvalError> {
+        // Delegate to the inherent, ceiling-checked charge. Before
+        // ADR-021 this override was missing: the trait default no-op
+        // applied through `&dyn EvalEngine`, so the VM's per-instruction
+        // charge never hit any ceiling — masked while VM execution only
+        // happened behind explicit artifacts whose ceilings fired during
+        // interpreted compilation. Surfaced the moment the VM became the
+        // default loader.
+        EvalContext::spend(self, units)
+    }
+
     fn source_dir(&self) -> Option<std::path::PathBuf> {
         self.source_dir.borrow().clone()
     }
 
-    fn eval_expr(&self, expr: &Sexp, env: &Arc<Env>, tail: bool) -> Result<TailResult, EvalError> {
+    fn eval_expr(&self, expr: &Sexp, env: &Gc<Env>, tail: bool) -> Result<TailResult, EvalError> {
         eval_inner(expr, env, tail, self)
     }
 
-    fn env(&self) -> &Arc<Env> {
+    fn env(&self) -> &Gc<Env> {
         &self.env
     }
 
@@ -57,7 +74,7 @@ impl ModuleRegistry for EvalContext {
         &self,
         name: &[String],
         source: &str,
-        parent_env: &Arc<Env>,
+        parent_env: &Gc<Env>,
     ) -> Option<Result<crate::module::Module, EvalError>> {
         let guard = self.loader.borrow();
         guard
@@ -86,11 +103,69 @@ impl ModuleRegistry for EvalContext {
     fn take_module_exports(&self) -> Vec<String> {
         self.module_exports.borrow_mut().pop().unwrap_or_default()
     }
+
+    fn begin_module_definition(&self, name: &[String]) {
+        self.modules.borrow_mut().begin_defining(name);
+    }
+
+    fn end_module_definition(&self, name: &[String]) {
+        self.modules.borrow_mut().end_defining(name);
+    }
+
+    fn is_module_defining(&self, name: &[String]) -> bool {
+        self.modules.borrow().is_defining(name)
+    }
+
+    fn register_package(&self, pkg: Gc<crate::zos::package::Package>) {
+        self.modules.borrow_mut().register_package(pkg);
+    }
+
+    fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
+        self.modules.borrow().find_package(name)
+    }
+
+    fn current_package(&self) -> Option<Gc<crate::zos::package::Package>> {
+        self.current_package.borrow().clone()
+    }
+
+    fn set_current_package(&self, pkg: Option<Gc<crate::zos::package::Package>>) {
+        *self.current_package.borrow_mut() = pkg;
+    }
 }
 
 // ── EvalEngine marker supertrait for backward compat ──────────────
 
 impl EvalEngine for EvalContext {
+    fn pause_due(&self) -> bool {
+        // The clone-free pause poll (AR-09): reads the same two flags the
+        // default's `pause_request().capture_ready()` sequence reads, in
+        // the same order, minus the per-instruction refcount traffic the
+        // handle clone cost. The charge half of the AR-09 fused tick
+        // moved to block granularity in the dispatch loop (P-4) and
+        // funnels through the `spend` override below, unchanged.
+        self.observation.pause_due()
+    }
+
+    fn compiler_env(&self) -> Option<Gc<Env>> {
+        Some(self.compiler_env.clone())
+    }
+
+    fn is_compiler_bundle_function(&self, function: &Gc<Function>) -> bool {
+        // Derived on demand: the bundle's protected entries are exactly the
+        // current cells bound under their names in this engine's private
+        // compiler env. No registry holds them between runs (WP-05).
+        ["zi-read-one", "zi-e-step"].iter().any(|name| {
+            // B5 (ADR-044): bundle functions live in the function slot —
+            // head order, with the value fallback for pre-flip layouts.
+            let candidate = self
+                .compiler_env
+                .get_fn(name)
+                .or_else(|| self.compiler_env.get_owned(name));
+            matches!(candidate, Some(Value::Function(candidate))
+                if candidate.cell_id() == function.cell_id())
+        })
+    }
+
     fn push_handler_frame(&self, frame: crate::context::HandlerFrame) {
         self.handler_frames.borrow_mut().push(frame);
     }
@@ -115,8 +190,8 @@ impl EvalEngine for EvalContext {
             if frame.name != condition.name {
                 continue;
             }
-            let cond = Value::Condition(Arc::new(condition.clone()));
-            let mut result = apply(frame.handler.clone(), Vector::unit(cond), self)?;
+            let cond = Value::Condition(Gc::new(condition.clone()));
+            let mut result = apply(frame.handler.clone(), vec![cond], self)?;
             // A handler that returns (or whose tail call returns) declines:
             // continue the walk outward. A TailCall is executed because it is
             // the handler body's behaviour, not a value it produced.
@@ -128,7 +203,7 @@ impl EvalEngine for EvalContext {
                 }
             }
         }
-        Err(EvalError::condition(Value::Condition(Arc::new(condition))))
+        Err(EvalError::condition(Value::Condition(Gc::new(condition))))
     }
 
     fn invoke_restart(&self, name: &str, args: Vector<Value>) -> Result<(), EvalError> {
@@ -155,9 +230,13 @@ impl EvalEngine for EvalContext {
             return Ok(Value::Nil);
         }
         let captured = name.to_string();
-        Ok(Value::NativeFunction(crate::value::NativeFn::new(
-            format!("restart:{captured}"),
-            move |args, _| Err(EvalError::restart_requested(&captured, args)),
+        Ok(Value::NativeFunction(Arc::new(
+            crate::value::NativeFn::new(format!("restart:{captured}"), move |args, _| {
+                Err(EvalError::restart_requested(
+                    &captured,
+                    args.iter().cloned().collect(),
+                ))
+            }),
         )))
     }
 }
@@ -165,7 +244,14 @@ impl EvalEngine for EvalContext {
 /// Public API: evaluate an S-expression in the given context.
 /// Uses a trampoline loop for proper tail-call optimization.
 pub fn eval(expr: &Sexp, ctx: &dyn EvalEngine) -> Result<Value, EvalError> {
-    let mut result = eval_inner(expr, ctx.env(), false, ctx)?;
+    eval_in_env(expr, ctx, ctx.env())
+}
+
+/// Evaluate against an explicit environment instead of the engine's root
+/// env — how bootstrap installs the stdlib into the base env and the
+/// frontend bundle into the private compiler env (WP-02).
+pub fn eval_in_env(expr: &Sexp, ctx: &dyn EvalEngine, env: &Gc<Env>) -> Result<Value, EvalError> {
+    let mut result = eval_inner(expr, env, false, ctx)?;
     loop {
         match result {
             TailResult::Value(v) => return Ok(v),
@@ -182,7 +268,7 @@ pub fn eval_in_context(expr: &Sexp, ctx: &EvalContext) -> Result<Value, EvalErro
 
 /// Backward-compatible convenience: evaluate with a bare env (no context).
 /// Creates a throwaway EvalContext internally.
-pub fn eval_bare(expr: &Sexp, env: &Arc<Env>) -> Result<Value, EvalError> {
+pub fn eval_bare(expr: &Sexp, env: &Gc<Env>) -> Result<Value, EvalError> {
     let ctx = EvalContext::new(env.clone());
     eval(expr, &ctx)
 }
@@ -194,7 +280,7 @@ pub fn eval_bare(expr: &Sexp, env: &Arc<Env>) -> Result<Value, EvalError> {
 /// form can forget to report.
 fn eval_inner(
     expr: &Sexp,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -205,8 +291,8 @@ fn eval_inner(
     if !observation.spend_fuel() {
         return Err(EvalError::step_limit_exhausted(observation.fuel_spent()));
     }
-    let result = eval_inner_observed(expr, env, tail, engine)
-        .map_err(|error| error.with_fallback_span(expr.span()));
+    let result = eval_inner_observed(expr, env, tail, engine);
+    let result = result.map_err(|error| error.with_fallback_span(expr.span()));
     if observation.is_active() {
         if let Err(error) = &result {
             let message = error.to_string();
@@ -216,9 +302,19 @@ fn eval_inner(
     result
 }
 
+/// Stack bytes that must remain before the evaluator reuses the current
+/// stack segment; below this, `maybe_grow` allocates a fresh segment of
+/// [`EVAL_STACK_SEGMENT`] bytes. The red zone is small because eval
+/// frames are individually small; the segment is what a deep-but-flat
+/// recursion burst allocates at once.
+#[cfg(not(target_arch = "wasm32"))]
+const EVAL_RED_ZONE: usize = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const EVAL_STACK_SEGMENT: usize = 32 * 1024 * 1024;
+
 fn eval_inner_observed(
     expr: &Sexp,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -227,6 +323,9 @@ fn eval_inner_observed(
         Sexp::Nil => Ok(TailResult::Value(Value::Nil)),
         Sexp::Boolean(b) => Ok(TailResult::Value(Value::Boolean(*b))),
         Sexp::Integer(i, _) => Ok(TailResult::Value(Value::Integer(*i))),
+        Sexp::BigInt(b, _) => Ok(TailResult::Value(Value::BigInt(std::sync::Arc::new(
+            b.clone(),
+        )))),
         Sexp::Float(f, _) => Ok(TailResult::Value(Value::Float(*f))),
         Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
         Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),
@@ -245,7 +344,16 @@ fn eval_inner_observed(
             if let Some(v) = crate::wasm::resolve_js_symbol(s) {
                 return Ok(TailResult::Value(v));
             }
-            Err(EvalError::symbol_not_found(s.clone()).with_opt_span(*span))
+            // ADR-044: a value read of a name that only exists in the
+            // function slot keeps the `symbol-not-found` catch category but
+            // says what Lisp-2 knows — use #'name.
+            let hinted =
+                !s.contains('/') && (env.get_fn(s).is_some() || engine.env().get_fn(s).is_some());
+            Err(if hinted {
+                EvalError::function_hint(s.clone()).with_opt_span(*span)
+            } else {
+                EvalError::symbol_not_found(s.clone()).with_opt_span(*span)
+            })
         }
 
         // Empty list evaluates to nil
@@ -263,24 +371,90 @@ fn eval_inner_observed(
 }
 
 // Scalar evaluation must not reserve the larger call branch's stack frame.
+/// ADR-044 head-order resolution for a symbol in call position: lexical
+/// function slots (whole chain) → global function slot (engine root) →
+/// value fallback (defn names keep working) → engine root values →
+/// qualified modules → wasm symbols → `undefined function`. Legacy
+/// value-slot macros expand through the fallback like always.
+fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if let Sexp::Symbol(name, span) = first {
+        if let Some(v) = env.get_fn(name) {
+            return Ok(v);
+        }
+        let root = engine.env();
+        if let Some(v) = root.get_fn(name) {
+            return Ok(v);
+        }
+        if let Some(v) = env.get(name) {
+            return Ok(v);
+        }
+        if let Some(v) = root.get(name) {
+            return Ok(v);
+        }
+        if let Some(v) = crate::special::module_forms::resolve_qualified(engine, name) {
+            return Ok(v);
+        }
+        #[cfg(feature = "wasm")]
+        if let Some(v) = crate::wasm::resolve_js_symbol(name) {
+            return Ok(v);
+        }
+        // All head misses keep the WP-07 wording "symbol not found"
+        // (contract-pinned); see ADR-044 增补注.
+        Err(EvalError::symbol_not_found(name.clone()).with_opt_span(*span))
+    } else {
+        eval_inner(first, env, false, engine).map(|t| t.into_value())
+    }
+}
+
 fn eval_list(
     list: &Vector<Sexp>,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let first = &list[0];
-    let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
-    if let Sexp::Symbol(name, _) = first {
-        if let Some(result) = eval_special_form(name, &args, env, tail, engine)? {
-            return Ok(result);
+    // Materialized argument forms are needed only by special forms and
+    // macros (`&[Sexp]` contracts). A plain call — the common case —
+    // evaluates the operator and arguments straight off the list, with
+    // no Vec of cloned forms per call.
+    let needs_forms = match first {
+        Sexp::Symbol(name, _) => crate::special::is_special_form_name(name),
+        _ => false,
+    };
+    if needs_forms {
+        let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
+        if let Sexp::Symbol(name, _) = first {
+            if let Some(result) = eval_special_form(name, &args, env, tail, engine)? {
+                return Ok(result);
+            }
         }
+        let func_val = eval_head(first, env, engine)?;
+        if let Value::Macro(m) = &func_val {
+            return eval_macro(m, first, &args, env, tail, engine);
+        }
+        let evaled_args = eval_arguments(&args, env, engine)?;
+        return call_with_report(func_val, evaled_args, first, tail, engine);
     }
-    let func_val = eval_inner(first, env, false, engine)?.into_value();
+    let func_val = eval_head(first, env, engine)?;
     if let Value::Macro(m) = &func_val {
+        let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
         return eval_macro(m, first, &args, env, tail, engine);
     }
-    let evaled_args = eval_arguments(&args, env, engine)?;
+    let mut evaled_args = Vec::new();
+    for item in list.iter().skip(1) {
+        evaled_args.push(eval_inner(item, env, false, engine)?.into_value());
+    }
+    call_with_report(func_val, evaled_args, first, tail, engine)
+}
+
+/// Report the call (when somebody is watching) and hand it to `finish_call`.
+fn call_with_report(
+    func_val: Value,
+    evaled_args: Vec<Value>,
+    first: &Sexp,
+    tail: bool,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
     let observation = engine.observation();
     if observation.is_active() {
         let name = match first {
@@ -289,24 +463,64 @@ fn eval_list(
         };
         observation.report(crate::observer::EventKind::Call, || name, first.span());
     }
+    if observation.teaching_active() {
+        // Compiled callees are reported by the VM at its own call
+        // instruction, which knows the callee's compiled name; the
+        // interpreted side reports everything else here, keyed by the
+        // call-site symbol. Arguments render under the teaching caps
+        // and only after the activity check.
+        let compiled = matches!(&func_val, Value::Function(f) if f.compiled.is_some());
+        if !compiled {
+            let name = match first {
+                Sexp::Symbol(name, _) => name.clone(),
+                other => other.to_string(),
+            };
+            let mut truncated = false;
+            let args: Vec<String> = evaled_args
+                .iter()
+                .take(TEACH_MAX_ARGS)
+                .map(|arg| teach_render(arg, 0, &mut truncated))
+                .collect();
+            let truncated = truncated || evaled_args.len() > TEACH_MAX_ARGS;
+            let (line, col, module) = match first.span() {
+                Some(span) => (
+                    span.line,
+                    span.col,
+                    engine.source_map().source_name(span.source_id),
+                ),
+                None => (0, 0, String::from("<unknown>")),
+            };
+            observation.report_teaching_call(&mut TeachingCall {
+                sequence: 0,
+                name,
+                module,
+                line,
+                col,
+                depth: observation.depth_reached() as usize,
+                tail,
+                args,
+                truncated,
+            });
+        }
+    }
     finish_call(func_val, evaled_args, tail, engine)
 }
 
 fn eval_vector(
     items: &Vector<Sexp>,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let mut values = Vector::new();
     for item in items {
         values.push_back(eval_inner(item, env, false, engine)?.into_value());
     }
-    Ok(TailResult::Value(Value::Vector(values)))
+    Ok(TailResult::Value(Value::Vector(Arc::new(values))))
 }
 
 fn eval_map(
     items: &im::HashMap<Sexp, Sexp>,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let mut values = im::HashMap::new();
@@ -320,12 +534,12 @@ fn eval_map(
 
 fn eval_arguments(
     items: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
-) -> Result<Vector<Value>, EvalError> {
-    let mut values = Vector::new();
+) -> Result<Vec<Value>, EvalError> {
+    let mut values = Vec::new();
     for item in items {
-        values.push_back(eval_inner(item, env, false, engine)?.into_value());
+        values.push(eval_inner(item, env, false, engine)?.into_value());
     }
     Ok(values)
 }
@@ -334,7 +548,7 @@ fn eval_macro(
     mac: &crate::value::Macro,
     first: &Sexp,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -358,19 +572,37 @@ fn eval_macro(
 
 fn finish_call(
     function: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     // Native calls finish here and retain their source span. Only Zio
     // functions need trampoline re-entry.
     if tail && matches!(function, Value::Function(_)) {
+        let observation = engine.observation();
+        if observation.is_active() {
+            observation.report(
+                crate::observer::EventKind::TailCall,
+                || "function".to_string(),
+                None,
+            );
+        }
         return Ok(TailResult::TailCall(function, args));
     }
     let mut result = apply(function, args, engine)?;
     loop {
         match result {
-            TailResult::Value(_) => return Ok(result),
+            TailResult::Value(_) => {
+                let observation = engine.observation();
+                if observation.is_active() {
+                    let kind = match &result {
+                        TailResult::Value(v) => v.value_type().to_string(),
+                        _ => String::from("value"),
+                    };
+                    observation.report(crate::observer::EventKind::Return, || kind, None);
+                }
+                return Ok(result);
+            }
             TailResult::TailCall(function, args) => result = apply(function, args, engine)?,
             TailResult::Recur(_) => return Err(EvalError::custom("unexpected recur")),
         }
@@ -380,7 +612,7 @@ fn finish_call(
 /// Handles GF dispatch for ZOS generic functions.
 pub fn apply(
     func: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     match func {
@@ -388,21 +620,61 @@ pub fn apply(
             if f.compiled.is_some() {
                 return crate::bytecode::invoke_function(&f, args, engine).map(TailResult::Value);
             }
-            let env = if f.rest_param.is_some() {
-                Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
-            } else {
-                Env::bind(&f.env, &f.params, &args)?
+            // One unit per interpreted call frame: this is the only
+            // arm whose nesting grows the host stack (the VM keeps its
+            // frames on the heap). A tail loop hops through here
+            // without nesting, so its depth hovers near one; genuine
+            // recursion climbs to the host's ceiling and is refused
+            // with a structured error instead of a stack abort. The
+            // segment grower keeps those frames off the thread's
+            // initial stack, so the depth ceiling — not the OS stack
+            // limit — is the binding constraint. wasm32 has no segment
+            // machinery; its hosts bound depth explicitly. Expression
+            // nesting is bounded by the reader's nesting ceiling, so
+            // the grower is not needed per evaluated node.
+            let observation = engine.observation();
+            let _depth = match observation.enter_depth() {
+                Ok(guard) => guard,
+                Err(()) => {
+                    return Err(EvalError::stack_depth_exhausted(
+                        observation.depth_reached(),
+                        observation.depth_ceiling(),
+                    ));
+                }
             };
-            engine.eval_expr(&f.body, &env, true)
+            #[cfg(not(target_arch = "wasm32"))]
+            return stacker::maybe_grow(EVAL_RED_ZONE, EVAL_STACK_SEGMENT, || {
+                let env = if f.rest_param.is_some() {
+                    Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
+                } else {
+                    Env::bind(&f.env, &f.params, &args)?
+                };
+                engine.eval_expr(&f.body, &env, true)
+            });
+            #[cfg(target_arch = "wasm32")]
+            {
+                let env = if f.rest_param.is_some() {
+                    Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
+                } else {
+                    Env::bind(&f.env, &f.params, &args)?
+                };
+                engine.eval_expr(&f.body, &env, true)
+            }
         }
         Value::NativeFunction(nf) => {
-            let result = nf.call(args, engine)?;
+            let result = nf.call(&args, engine)?;
             Ok(TailResult::Value(result))
         }
+        // Continuations only resume on the instruction VM (WP-06): the AST
+        // evaluator has no frame chain to reinstate, so it rejects with a
+        // typed error instead of faking a second semantic surface.
+        Value::Continuation(_) => Err(EvalError::invalid_form(
+            "continuation invoked outside the instruction VM that captured it (ADR-021)",
+        )),
         // ZOS heap objects delegate callability to the ZOS layer's apply
         // protocol — the eval loop stays ignorant of GF dispatch semantics.
         Value::Object(ref o) => {
-            return match crate::zos::apply::try_apply(o.as_ref(), args, engine) {
+            return match crate::zos::apply::try_apply(o.inner(), args, engine) {
                 Some(result) => result,
                 None => Err(EvalError::not_a_function(other_display(&func))),
             };
@@ -434,6 +706,9 @@ mod tests {
     use im::vector;
 
     use crate::error::ReaderError;
+    // Shared minimal test reader (plan/audit-remediation.md R3): one
+    // implementation for the eval/control/letloop unit tests.
+    use crate::testing::{test_read_tokens, test_tokenize};
 
     fn test_read(input: &str) -> Result<Sexp, ReaderError> {
         let tokens = test_tokenize(input);
@@ -442,207 +717,8 @@ mod tests {
         Ok(sexp)
     }
 
-    fn test_tokenize(input: &str) -> Vec<String> {
-        let mut tokens = Vec::new();
-        let mut chars = input.chars().peekable();
-        while let Some(&c) = chars.peek() {
-            match c {
-                '(' | ')' | '[' | ']' | '{' | '}' | '\'' => {
-                    tokens.push(c.to_string());
-                    chars.next();
-                }
-                // Mirror the real lexer: backquote and unquote are their
-                // own tokens, with `~@` kept together.
-                '`' => {
-                    tokens.push("`".to_string());
-                    chars.next();
-                }
-                '~' => {
-                    chars.next();
-                    if chars.peek() == Some(&'@') {
-                        chars.next();
-                        tokens.push("~@".to_string());
-                    } else {
-                        tokens.push("~".to_string());
-                    }
-                }
-                '"' => {
-                    let mut s = String::new();
-                    s.push(chars.next().unwrap());
-                    while let Some(&c) = chars.peek() {
-                        match c {
-                            '\\' => {
-                                s.push(chars.next().unwrap());
-                                if let Some(nc) = chars.next() {
-                                    s.push(nc);
-                                }
-                            }
-                            '"' => {
-                                s.push(chars.next().unwrap());
-                                break;
-                            }
-                            _ => {
-                                s.push(chars.next().unwrap());
-                            }
-                        }
-                    }
-                    tokens.push(s);
-                }
-                _ if c.is_whitespace() => {
-                    chars.next();
-                }
-                ';' => {
-                    while let Some(c) = chars.next() {
-                        if c == '\n' {
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    let mut atom = String::new();
-                    while let Some(&c) = chars.peek() {
-                        if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
-                            break;
-                        }
-                        atom.push(chars.next().unwrap());
-                    }
-                    if !atom.is_empty() {
-                        tokens.push(atom);
-                    }
-                }
-            }
-        }
-        tokens
-    }
-
-    fn test_read_tokens(
-        tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
-    ) -> Result<(Sexp, bool), ReaderError> {
-        let mut stack: Vec<(String, im::Vector<Sexp>)> = Vec::new();
-        while let Some(token) = tokens.next() {
-            match token.as_str() {
-                "'" => {
-                    let (inner, _) = test_read_tokens(tokens)?;
-                    let quoted =
-                        Sexp::List(im::vector![Sexp::Symbol("quote".into(), None), inner], None);
-                    if let Some(parent) = stack.last_mut() {
-                        parent.1.push_back(quoted);
-                    } else {
-                        return Ok((quoted, tokens.peek().is_some()));
-                    }
-                }
-                "`" | "~" | "~@" => {
-                    let (inner, _) = test_read_tokens(tokens)?;
-                    let form = match token.as_str() {
-                        "`" => "quasiquote",
-                        "~" => "unquote",
-                        _ => "unquote-splicing",
-                    };
-                    let wrapped =
-                        Sexp::List(im::vector![Sexp::Symbol(form.into(), None), inner], None);
-                    if let Some(parent) = stack.last_mut() {
-                        parent.1.push_back(wrapped);
-                    } else {
-                        return Ok((wrapped, tokens.peek().is_some()));
-                    }
-                }
-                "(" | "[" | "{" => {
-                    stack.push((token, im::Vector::new()));
-                }
-                ")" | "]" | "}" => {
-                    let (open, items) = stack
-                        .pop()
-                        .ok_or_else(|| ReaderError::UnexpectedToken(token.clone()))?;
-                    if (open == "(" && token != ")")
-                        || (open == "[" && token != "]")
-                        || (open == "{" && token != "}")
-                    {
-                        return Err(ReaderError::UnexpectedToken(token));
-                    }
-                    let val = match open.as_str() {
-                        "(" => Sexp::List(items, None),
-                        "[" => Sexp::Vector(items, None),
-                        "{" => {
-                            if items.len() % 2 != 0 {
-                                return Err(ReaderError::OddMapElements);
-                            }
-                            let mut map = im::HashMap::new();
-                            let mut iter = items.into_iter();
-                            while let Some(key) = iter.next() {
-                                let val = iter.next().unwrap();
-                                map.insert(key, val);
-                            }
-                            Sexp::Map(map, None)
-                        }
-                        _ => unreachable!(),
-                    };
-                    if let Some(parent) = stack.last_mut() {
-                        parent.1.push_back(val);
-                    } else {
-                        return Ok((val, tokens.peek().is_some()));
-                    }
-                }
-                _ => {
-                    let val = test_parse_atom(&token);
-                    if let Some(parent) = stack.last_mut() {
-                        parent.1.push_back(val);
-                    } else {
-                        return Ok((val, tokens.peek().is_some()));
-                    }
-                }
-            }
-        }
-        if !stack.is_empty() {
-            Err(ReaderError::UnexpectedEOF)
-        } else {
-            Ok((Sexp::Nil, false))
-        }
-    }
-
-    fn test_parse_atom(token: &str) -> Sexp {
-        if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-            let s = &token[1..token.len() - 1];
-            let mut unescaped = String::new();
-            let mut chars = s.chars();
-            while let Some(c) = chars.next() {
-                if c == '\\' {
-                    if let Some(nc) = chars.next() {
-                        match nc {
-                            'n' => unescaped.push('\n'),
-                            'r' => unescaped.push('\r'),
-                            't' => unescaped.push('\t'),
-                            '\\' => unescaped.push('\\'),
-                            '"' => unescaped.push('"'),
-                            _ => unescaped.push(nc),
-                        }
-                    }
-                } else {
-                    unescaped.push(c);
-                }
-            }
-            Sexp::String(unescaped, None)
-        } else if token.starts_with(':') {
-            Sexp::Keyword(token.strip_prefix(':').unwrap_or(token).to_string(), None)
-        } else {
-            match token {
-                "nil" => Sexp::Nil,
-                "true" => Sexp::Boolean(true),
-                "false" => Sexp::Boolean(false),
-                _ => {
-                    if let Ok(i) = token.parse::<i64>() {
-                        Sexp::Integer(i, None)
-                    } else if let Ok(f) = token.parse::<f64>() {
-                        Sexp::Float(f, None)
-                    } else {
-                        Sexp::Symbol(token.to_string(), None)
-                    }
-                }
-            }
-        }
-    }
-
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }
@@ -674,11 +750,11 @@ mod tests {
         assert_eq!(run("(quote 42)").unwrap(), Value::Integer(42));
         assert_eq!(
             run("(quote (1 2 3))").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ])
+            ]))
         );
     }
 
@@ -791,12 +867,12 @@ mod tests {
         // nil and false are runtime values, not symbols
         assert_eq!(
             result,
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Symbol("if".into()),
                 Value::Boolean(false),
                 Value::Nil,
                 Value::Integer(42)
-            ])
+            ]))
         );
     }
 
@@ -808,11 +884,11 @@ mod tests {
         let result = eval_in_context(&s, &ctx).unwrap();
         assert_eq!(
             result,
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Symbol("+".into()),
                 Value::Integer(1),
                 Value::Integer(2)
-            ])
+            ]))
         );
     }
 
@@ -839,15 +915,15 @@ mod tests {
     fn test_map_filter_reduce() {
         assert_eq!(
             run("(map (fn [x] (* x 2)) [1 2 3])").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(4),
                 Value::Integer(6)
-            ])
+            ]))
         );
         assert_eq!(
             run("(filter (fn [x] (< x 3)) [1 2 3 4])").unwrap(),
-            Value::List(vector![Value::Integer(1), Value::Integer(2)])
+            Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
         );
         assert_eq!(run("(reduce + 0 [1 2 3 4])").unwrap(), Value::Integer(10));
     }
@@ -856,16 +932,16 @@ mod tests {
     fn test_cons_car_cdr() {
         assert_eq!(
             run("(cons 1 (list 2 3))").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ])
+            ]))
         );
         assert_eq!(run("(car (list 1 2 3))").unwrap(), Value::Integer(1));
         assert_eq!(
             run("(cdr (list 1 2 3))").unwrap(),
-            Value::List(vector![Value::Integer(2), Value::Integer(3)])
+            Value::List(Arc::new(vector![Value::Integer(2), Value::Integer(3)]))
         );
     }
 
@@ -880,11 +956,11 @@ mod tests {
         assert_eq!(run("(apply + (list 1 2 3))").unwrap(), Value::Integer(6));
         assert_eq!(
             run("(apply list (list 1 2 3))").unwrap(),
-            Value::List(vector![
+            Value::List(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ])
+            ]))
         );
 
         // get
@@ -933,11 +1009,11 @@ mod tests {
         );
         assert_eq!(
             run("(str-split \",\" \"a,b,c\")").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::String("a".to_string()),
                 Value::String("b".to_string()),
                 Value::String("c".to_string()),
-            ])
+            ]))
         );
         assert_eq!(
             run("(str-contains? \"hello world\" \"world\")").unwrap(),
@@ -967,31 +1043,31 @@ mod tests {
         // range
         assert_eq!(
             run("(range 5)").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(0),
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4),
-            ])
+            ]))
         );
         assert_eq!(
             run("(range 2 5)").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(3),
                 Value::Integer(4),
-            ])
+            ]))
         );
 
         // sort
         assert_eq!(
             run("(sort < [3 1 2])").unwrap(),
-            Value::Vector(vector![
+            Value::Vector(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3),
-            ])
+            ]))
         );
     }
 
@@ -1254,14 +1330,24 @@ mod tests {
     fn test_defpackage() {
         let ctx = make_ctx();
 
-        let s = test_read("(defpackage :my-pkg (:use :core) (:export :my-fn))").unwrap();
+        // The adopted surface (WP-07 slice 2, ADR-024 细则 2): keyword
+        // clauses, a first-class package value, registered by name.
+        let s = test_read("(defpackage :my-pkg :export [my-fn])").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert_eq!(result, Value::Keyword("my-pkg".into()));
+        match &result {
+            Value::Package(pkg) => assert_eq!(pkg.name, "my-pkg"),
+            other => panic!("defpackage returns the package value, got {other}"),
+        }
 
-        // Check that package metadata was stored
-        let s = test_read("(get *packages* :my-pkg)").unwrap();
-        let result = eval_in_context(&s, &ctx).unwrap();
-        assert_eq!(result, Value::Keyword("package".into()));
+        // Registered: find-package returns the registered name.
+        let s = test_read("(package-name (find-package :my-pkg))").unwrap();
+        let found = eval_in_context(&s, &ctx).unwrap();
+        assert_eq!(found, Value::Keyword("my-pkg".into()));
+
+        // The exported name is interned and external.
+        let s = test_read("(package-lookup (find-package :my-pkg) 'my-fn)").unwrap();
+        let status = eval_in_context(&s, &ctx).unwrap();
+        assert_eq!(status, Value::Keyword("external".into()));
     }
 
     #[test]
@@ -1377,7 +1463,7 @@ mod tests {
         use crate::io::BufferIoHost;
         use std::sync::Arc;
 
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         let io = Arc::new(BufferIoHost::with_input(vec!["test-input-line\n".into()]));
         let ctx = EvalContext::with_io(env.clone(), io.clone());
@@ -1497,16 +1583,16 @@ mod tests {
     fn test_slice() {
         assert_eq!(
             run("(slice [0 1 2 3 4] 1 3)").unwrap(),
-            Value::Vector(vector![Value::Integer(1), Value::Integer(2)])
+            Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
         );
         assert_eq!(
             run("(slice '(0 1 2 3 4) 0 2)").unwrap(),
-            Value::List(vector![Value::Integer(0), Value::Integer(1)])
+            Value::List(Arc::new(vector![Value::Integer(0), Value::Integer(1)]))
         );
         // clamped out-of-range bounds
         assert_eq!(
             run("(slice [1 2 3] 5 9)").unwrap(),
-            Value::Vector(vector![])
+            Value::Vector(Arc::new(vector![]))
         );
     }
 
@@ -1571,11 +1657,11 @@ mod tests {
         // fundamental list-building idiom, since (cdr '(x)) is nil.
         assert_eq!(
             run("(cons 1 nil)").unwrap(),
-            Value::List(vector![Value::Integer(1)])
+            Value::List(Arc::new(vector![Value::Integer(1)]))
         );
         assert_eq!(
             run("(cons 1 (cdr (list 9)))").unwrap(),
-            Value::List(vector![Value::Integer(1)])
+            Value::List(Arc::new(vector![Value::Integer(1)]))
         );
     }
 
@@ -1686,21 +1772,21 @@ mod tests {
     }
 
     #[test]
-    fn arc_cycle_in_self_referential_closure_is_leaked() {
-        // Memory-model audit (ADR-015): closures capture Arc<Env>; a def
-        // that references itself creates the cycle env -> f -> Function -> env.
-        // Arc refcounts cannot collect it — the env stays alive after the
-        // context is dropped. Confirmed here via a weak handle. If the
-        // runtime ever gains GC or weak env references, flip this
-        // assertion.
+    fn self_referential_closure_cycle_is_collected() {
+        // Memory-model audit (WP-05, ADR-031): a def that references itself
+        // creates the cycle env -> f -> Function -> env. Under the traced
+        // heap the cycle is unreachable once the context is dropped, and
+        // the collector reclaims it — the assertion flipped from the
+        // ADR-015 leak audit exactly as that audit anticipated.
         let ctx = make_ctx();
-        let weak = Arc::downgrade(&ctx.env);
         let s = test_read("(def f (fn [] f))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         drop(ctx);
+        crate::gc::force_collect();
+        let stats = crate::gc::thread_heap_stats();
         assert!(
-            weak.upgrade().is_some(),
-            "expected the Arc<Env> cycle to keep the environment alive"
+            stats.total_collected >= 1,
+            "expected the closure cycle to be collected"
         );
     }
 

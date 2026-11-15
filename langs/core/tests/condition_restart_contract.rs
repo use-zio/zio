@@ -1,5 +1,5 @@
 //! ZIO-006 Slice 1: condition / restart / cleanup contract on the AST
-//! executor (docs/superpowers/specs/2026-10-16-zio-condition-restart-contract.md,
+//! executor (plan/history/specs/2026-10-16-zio-condition-restart-contract.md,
 //! §13 verification matrix rows 1–6, 8, 11).
 //!
 //! Each check is a consumer-visible outcome: a final value, an error
@@ -20,15 +20,15 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
     let t = Arc::clone(&trace);
     ctx.env.set(
         "log-cleanup!".into(),
-        Value::NativeFunction(NativeFn::new("log-cleanup!", move |args, _| {
-            let msg = match args.get(0) {
+        Value::NativeFunction(Arc::new(NativeFn::new("log-cleanup!", move |args, _| {
+            let msg = match args.first() {
                 Some(Value::String(s)) => s.clone(),
                 Some(other) => other.to_string(),
                 None => String::new(),
             };
             t.lock().unwrap().push(msg);
             Ok(Value::Nil)
-        })),
+        }))),
     );
     let result = eval_source(&ctx, "probe", src);
     let trace = trace.lock().unwrap().clone();

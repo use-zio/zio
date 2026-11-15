@@ -12,11 +12,11 @@ target
 __pycache__/
 *.pt
 
-# Local agent/tooling config. `AGENTS.md` and `CLAUDE.md` are anchored to
-# the root so they cannot match a nested module's own copy, and
-# `.agents/skills/*` is ignored *except* the `architect` skill the repo
-# already tracks.
-/AGENTS.md
+# Local agent/tooling config. `CLAUDE.md` is anchored to the root so it
+# cannot match a nested module's own copy, and `.agents/skills/*` is
+# ignored *except* the `architect` skill the repo already tracks.
+# `AGENTS.md` is deliberately NOT ignored: it carries the project rules a
+# fresh agent must read, so it is tracked like any other doc.
 /CLAUDE.md
 /.claude/
 /.agents/skills/*
@@ -27,3 +27,9 @@ __pycache__/
 apps/site/node_modules/
 apps/site/dist/
 apps/site/.astro/
+
+# macOS metadata (the Projects volume is not APFS-native, so the system
+# writes AppleDouble sidecars next to every file).
+._*
+.DS_Store
+dist/

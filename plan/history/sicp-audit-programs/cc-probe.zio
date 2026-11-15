@@ -1,0 +1,7 @@
+(defn f [] (call-cc (fn [k] (k 99) 42)))
+(println (f))
+(defn g []
+  (call-cc (fn [k]
+    (println "inside g")
+    (+ 1 (k 7)))))
+(println (g))

@@ -28,6 +28,10 @@ fn recv(r: &mut impl BufRead) -> Value {
 fn real_stdio_edits_shadowing_unicode_modules_and_no_effects() {
     let root = std::env::temp_dir().join(format!("zio-lsp-contract-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
+    // The server answers with canonicalized paths; on macOS the temp dir
+    // is reached through a symlink (/var → /private/var), so the test
+    // must compare against the same canonical form it expects back.
+    let root = root.canonicalize().unwrap();
     let canary = root.join("should-not-exist");
     std::fs::write(
         root.join("math.zio"),

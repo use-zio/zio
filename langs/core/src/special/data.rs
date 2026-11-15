@@ -5,6 +5,7 @@ use crate::sexp::Sexp;
 use crate::special::TailResult;
 use crate::value::Value;
 
+use crate::gc::Gc;
 use std::sync::Arc;
 
 // ── quote ──────────────────────────────────────────────────────────
@@ -24,7 +25,7 @@ pub fn do_quote(args: &[Sexp]) -> Result<TailResult, EvalError> {
 /// matching depth evaluates, deeper ones are rebuilt literally.
 pub fn do_quasiquote(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 1 {
@@ -54,7 +55,7 @@ fn wrapping_form(s: &Sexp) -> Option<(&str, &Sexp)> {
 fn quasi(
     expr: &Sexp,
     depth: u32,
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if let Some((name, inner)) = wrapping_form(expr) {
@@ -67,13 +68,13 @@ fn quasi(
                 let mut out = im::Vector::new();
                 out.push_back(Value::Symbol("quasiquote".into()));
                 out.push_back(quasi(inner, depth + 1, env, engine)?);
-                Ok(Value::List(out))
+                Ok(Value::List(Arc::new(out)))
             }
             _ => {
                 let mut out = im::Vector::new();
                 out.push_back(Value::Symbol(name.into()));
                 out.push_back(quasi(inner, depth - 1, env, engine)?);
-                Ok(Value::List(out))
+                Ok(Value::List(Arc::new(out)))
             }
         };
     }
@@ -85,7 +86,7 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => out.extend(vs),
+                            Value::List(vs) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -98,7 +99,7 @@ fn quasi(
                 }
                 out.push_back(quasi(item, depth, env, engine)?);
             }
-            Ok(Value::List(out))
+            Ok(Value::List(Arc::new(out)))
         }
         Sexp::Vector(items, _) => {
             let mut out = im::Vector::new();
@@ -107,7 +108,7 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => out.extend(vs),
+                            Value::List(vs) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -120,7 +121,7 @@ fn quasi(
                 }
                 out.push_back(quasi(item, depth, env, engine)?);
             }
-            Ok(Value::Vector(out))
+            Ok(Value::Vector(Arc::new(out)))
         }
         Sexp::Map(m, _) => {
             let mut out = im::HashMap::new();
@@ -136,11 +137,13 @@ fn quasi(
 // ── set! ──────────────────────────────────────────────────────────
 
 /// (set! symbol expr) — mutate the binding of `symbol` in the nearest scope
-/// where it is defined, or create a new binding in the current scope if none
-/// exists.
+/// where it is defined. Setting an UNDEFINED variable is a typed error
+/// (Scheme semantics, 0.3 L5): `def` defines, `set!` mutates — the old
+/// define-as-set fallback silently created a binding that `(set! fresh 7)`
+/// then read back as if it had always been there.
 pub fn do_set(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 2 {
@@ -156,8 +159,10 @@ pub fn do_set(
         }
     };
     let val = engine.eval_expr(&args[1], env, false)?.into_value();
-    if !env.set_global(&name, val.clone()) {
-        env.set(name, val.clone());
+    if !env.set_global(&name, val.clone()) && !engine.env().set_global(&name, val.clone()) {
+        return Err(EvalError::custom(format!(
+            "cannot set! undefined variable: {name}"
+        )));
     }
     Ok(TailResult::Value(val))
 }

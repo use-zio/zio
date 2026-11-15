@@ -5,19 +5,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use im::{HashMap, Vector, vector};
 
 use crate::context::{EvalContext, EvalEngine, EvalRuntime, ModuleRegistry};
 use crate::env::Env;
 use crate::error::{EvalError, ReaderError, SpanContext};
+use crate::gc::Gc;
 use crate::module::Module;
 use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, SourceMap, Span};
 use crate::special::TailResult;
 use crate::syntax::SyntaxNode;
-use crate::value::{Condition, Function, Macro, NativeFn, Value};
+use crate::value::{Condition, Function, Macro, NativeFn, NativeMetadata, Value};
 
 const SOURCES: [(&str, &str); 3] = [
     (
@@ -35,36 +36,46 @@ const SOURCES: [(&str, &str); 3] = [
 ];
 
 struct State {
-    implementation: Arc<Env>,
+    implementation: Gc<Env>,
     installed: Cell<bool>,
     installing: Cell<bool>,
     raw_reader: Cell<bool>,
     source_ids: RefCell<HashSet<SourceId>>,
-    // ponytail: handles grow with created scopes; use traced handles if persistent-session memory becomes limiting.
-    environments: RefCell<Vec<Weak<Env>>>,
+    // Environment handle table (ADR-031): entries are strong heap handles —
+    // an interpreter environment is an addressable language object for the
+    // life of the session, and cycles it participates in are the
+    // collector's job, not weak references'.
+    environments: RefCell<Vec<Gc<Env>>>,
     environment_ids: RefCell<std::collections::HashMap<usize, usize>>,
     intrinsic_ids: HashSet<usize>,
-    held_environments: RefCell<Vec<Arc<Env>>>,
     errors: RefCell<Vec<Option<EvalError>>>,
     active: Cell<usize>,
     loader_scope: Rc<Cell<usize>>,
 }
 
 impl State {
-    fn retain_env(&self, env: &Arc<Env>) -> Value {
-        let identity = Arc::as_ptr(env) as usize;
+    fn retain_env(&self, env: &Gc<Env>) -> Value {
+        let identity = env.cell_id();
         if let Some(index) = self.environment_ids.borrow().get(&identity) {
-            return Value::Integer(*index as i64);
+            // Cell addresses can be reused after a cell is freed; confirm
+            // the recorded slot still names this env before reusing it.
+            if self
+                .environments
+                .borrow()
+                .get(index - 1)
+                .is_some_and(|known| known.cell_id() == identity)
+            {
+                return Value::Integer(*index as i64);
+            }
         }
         let mut environments = self.environments.borrow_mut();
-        environments.push(Arc::downgrade(env));
+        environments.push(env.clone());
         let index = environments.len();
         self.environment_ids.borrow_mut().insert(identity, index);
-        self.held_environments.borrow_mut().push(env.clone());
         Value::Integer(index as i64)
     }
 
-    fn env(&self, handle: &Value, engine: &dyn EvalEngine) -> Result<Arc<Env>, EvalError> {
+    fn env(&self, handle: &Value, engine: &dyn EvalEngine) -> Result<Gc<Env>, EvalError> {
         let handle = integer(handle)?;
         if handle == 0 {
             return Ok(engine.env().clone());
@@ -72,7 +83,7 @@ impl State {
         self.environments
             .borrow()
             .get(handle - 1)
-            .and_then(Weak::upgrade)
+            .cloned()
             .ok_or_else(|| EvalError::invalid_form("invalid interpreter environment handle"))
     }
 
@@ -99,10 +110,13 @@ impl State {
             "zi-expand",
             "zi-expand-data",
         ] {
-            if !matches!(
-                self.implementation.get_owned(name),
-                Some(Value::Function(_))
-            ) {
+            // B5 (ADR-044): bundle functions live in the function slot —
+            // head order, with the value fallback for pre-flip layouts.
+            let bound = self
+                .implementation
+                .get_fn(name)
+                .or_else(|| self.implementation.get_owned(name));
+            if !matches!(bound, Some(Value::Function(_))) {
                 return Err(EvalError::invalid_form(format!(
                     "interpreter implementation missing {name}"
                 )));
@@ -136,13 +150,16 @@ impl State {
     fn implementation_call(
         &self,
         name: &str,
-        args: Vector<Value>,
+        args: Vec<Value>,
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         self.install(engine)?;
+        // B5 (ADR-044): bundle functions live in the function slot — head
+        // order, with the value fallback for pre-flip layouts.
         let function = self
             .implementation
-            .get_owned(name)
+            .get_fn(name)
+            .or_else(|| self.implementation.get_owned(name))
             .ok_or_else(|| EvalError::symbol_not_found(name))?;
         finish(crate::eval::apply(function, args, engine)?, engine)
     }
@@ -178,7 +195,7 @@ impl State {
                 let restart_fields = match &error {
                     EvalError::RestartRequested { name, args, .. } => Some((
                         Value::Symbol(name.to_string()),
-                        Value::Vector(args.as_ref().clone()),
+                        Value::Vector(Arc::new(args.as_ref().clone())),
                     )),
                     _ => None,
                 };
@@ -227,7 +244,7 @@ impl Drop for Entry<'_> {
         self.0.loader_scope.set(self.0.loader_scope.get() - 1);
         self.0.active.set(self.0.active.get() - 1);
         if self.0.active.get() == 0 {
-            self.0.held_environments.borrow_mut().clear();
+            self.0.environments.borrow_mut().clear();
             for error in self.0.errors.borrow_mut().iter_mut() {
                 *error = None;
             }
@@ -235,10 +252,193 @@ impl Drop for Entry<'_> {
     }
 }
 
+// ─── Mechanism metadata (L7) ────────────────────────────────────────────
+// 自举解释器的机制原语文档。这些是内部面 API（implementation 域与
+// compiled frontend 的管道），doc 明确标注用途与协议边界。
+
+macro_rules! imeta {
+    ($id:ident, $params:expr, $rest:expr, $doc:expr) => {
+        static $id: NativeMetadata = NativeMetadata {
+            params: $params,
+            rest: $rest,
+            doc: $doc,
+            category: "internal",
+        };
+    };
+}
+
+imeta!(
+    CHARS_META,
+    &["s"],
+    None,
+    "interpreter/chars (s) — 逐 Unicode 标量拆分字符串为记录向量，每项含 text/byte/line/col/space（行列按 UTF-8 推进）。自举 reader 的字符级定位依赖它。"
+);
+imeta!(
+    BYTE_COUNT_META,
+    &["s"],
+    None,
+    "interpreter/byte-count (s) — 返回字符串 UTF-8 编码的字节长度。\n  ;; => (interpreter/byte-count \"你好\") => 6"
+);
+imeta!(
+    SCALAR_META,
+    &["kind", "text"],
+    None,
+    "interpreter/scalar (kind text) — 按 kind 把文本解析为标量：integer/float/integer-text/float-text/integer-syntax/float-syntax/integer-literal 等。\n  超出机器范围的整数语法按 ADR-028 返回精确 BigInt；非法形状返回 Nil，数字形但分组成违例的返回 :malformed（ADR-037）。"
+);
+imeta!(
+    REGISTER_SOURCE_META,
+    &["source", "name"],
+    None,
+    "interpreter/register-source (source name) — 把 source 以 name 注册进 source_map，返回 source id 整数。"
+);
+imeta!(
+    READER_ERROR_META,
+    &["kind", "detail", "position"],
+    None,
+    "interpreter/reader-error (kind detail position) — 以指定 kind 构造 reader 错误并抛出。\n  kind ∈ eof/token/dispatch/odd-map/quote/string/number/malformed-number/unterminated-block-comment；raw-reader 模式下降级为普通错误文本。"
+);
+imeta!(
+    ENV_META,
+    &["op"],
+    Some("args"),
+    "interpreter/env (op & args) — 关键字分发的环境机制操作：root/new/get/owned/lookup/lookup-fn/lookup-callable/get-callable/set 等。\n  环境句柄是不透明整数，只能由本族原语产生，勿手工构造。"
+);
+imeta!(
+    CALLABLE_INFO_META,
+    &["callable"],
+    None,
+    "interpreter/callable-info (callable) — 返回 callable 的结构信息 map：kind/name/params/rest/env/body；编译宏附 compiled-callable。"
+);
+imeta!(
+    FUTURE_INFO_META,
+    &["function"],
+    None,
+    "interpreter/future-info (function) — 返回函数的结构 {params env body}（body 为语法节点向量）。"
+);
+imeta!(
+    VECTOR_SWAP_META,
+    &["v", "i", "j"],
+    None,
+    "interpreter/vector-swap (v i j) — 返回 i/j 两元素交换后的新向量；越界报错，i=j 时返回原样拷贝。"
+);
+imeta!(
+    PROTECT_META,
+    &["function", "args", "position"],
+    None,
+    "interpreter/protect (function args position) — 调用解释器实现域函数，结果包成 [ok? value] 信封；非实现域函数（含用户函数）一律拒绝。"
+);
+imeta!(
+    READER_PROTECT_META,
+    &["function", "args", "position"],
+    None,
+    "interpreter/reader-protect (function args position) — 同 protect 的信封调用，但期间进入 raw-reader 模式（错误不带跨位装帧）。"
+);
+imeta!(
+    RAISE_META,
+    &["handle"],
+    None,
+    "interpreter/raise (handle) — 取回已存储的错误句柄并重新抛出（与 protect 信封协议配套）。"
+);
+imeta!(
+    ERROR_META,
+    &["kind", "detail", "position"],
+    None,
+    "interpreter/error (kind detail position) — 构造带类型与可选跨度的错误并抛出。"
+);
+imeta!(
+    CONDITION_META,
+    &["op"],
+    Some("args"),
+    "interpreter/condition (op & args) — 关键字分发的条件机制：make/predicate/name/uncaught/restart/callable 等。"
+);
+imeta!(
+    MODULE_META,
+    &["op"],
+    Some("args"),
+    "interpreter/module (op & args) — 关键字分发的模块机制：push-exports/add-export/take-exports/register/require 等。"
+);
+imeta!(
+    ZOS_META,
+    &["op"],
+    Some("args"),
+    "interpreter/zos (op & args) — 关键字分发的 ZOS（CLOS 面）机制：class/generic/method/next/package 等；方法限定符与特化符在此校验。"
+);
+imeta!(
+    SOURCE_META,
+    &["path"],
+    None,
+    "interpreter/source (path) — 读取路径源码并注册 source_map，返回 {source source-id}；相对路径依次尝试当前源目录与 cwd。"
+);
+imeta!(
+    FUNCTION_META,
+    &["params", "rest", "body", "env"],
+    None,
+    "interpreter/function (params rest body env) — 由结构（参数表/rest 名/body 语法节点/env 句柄）构造普通函数对象，自举编译器建函数用。"
+);
+imeta!(
+    MACRO_META,
+    &["name", "params", "rest", "body", "env"],
+    None,
+    "interpreter/macro (name params rest body env) — 由结构构造宏对象。"
+);
+imeta!(
+    CALL_META,
+    &["callable", "args", "env", "position"],
+    None,
+    "interpreter/call (callable args env position) — 在指定 env 句柄上下文（MetaEngine）中调用 callable，position 为错误兜底 span。"
+);
+
+fn interp_meta(name: &str) -> &'static NativeMetadata {
+    match name {
+        "chars" => &CHARS_META,
+        "byte-count" => &BYTE_COUNT_META,
+        "scalar" => &SCALAR_META,
+        "register-source" => &REGISTER_SOURCE_META,
+        "reader-error" => &READER_ERROR_META,
+        "env" => &ENV_META,
+        "callable-info" => &CALLABLE_INFO_META,
+        "future-info" => &FUTURE_INFO_META,
+        "vector-swap" => &VECTOR_SWAP_META,
+        "protect" => &PROTECT_META,
+        "reader-protect" => &READER_PROTECT_META,
+        "raise" => &RAISE_META,
+        "error" => &ERROR_META,
+        "condition" => &CONDITION_META,
+        "module" => &MODULE_META,
+        "zos" => &ZOS_META,
+        "source" => &SOURCE_META,
+        "function" => &FUNCTION_META,
+        "macro" => &MACRO_META,
+        "call" => &CALL_META,
+        _ => &CALL_META, // 注册列表固定，此臂仅为穷尽性
+    }
+}
+
+const ZIO_META_READ_META: NativeMetadata = NativeMetadata {
+    params: &["source", "name"],
+    rest: None,
+    doc: "zio-meta-read (source name) — 元面入口：经源定义的 reader 把 source 读为严格语法节点向量（不求值）；先安装解释器实现。",
+    category: "meta",
+};
+
+const ZIO_META_EVAL_META: NativeMetadata = NativeMetadata {
+    params: &["source", "name"],
+    rest: None,
+    doc: "zio-meta-eval (source name) — 元面入口：经源定义的 reader+evaluator 求值 source，永不走 Rust 目标 eval。",
+    category: "meta",
+};
+
 /// Register lazy public entries and storage/capability primitives in this context.
 pub fn register(ctx: &EvalContext) {
-    if matches!(&ctx.env.get_owned("zio-meta-eval"), Some(Value::NativeFunction(f)) if f.name() == "zio-meta-eval")
-    {
+    // The mechanism natives live in the shared base env (WP-02); the
+    // idempotence check must consult the same surface registration
+    // targets, or every call would stack a fresh State whose loader
+    // scope is a fresh counter, and `require` inside a meta evaluation
+    // would stop seeing the active meta scope.
+    if matches!(
+        &crate::bootstrap::base_env(ctx).get_owned("zio-meta-eval"),
+        Some(Value::NativeFunction(f)) if f.name() == "zio-meta-eval"
+    ) {
         return;
     }
     register_with_scope(ctx, Rc::new(Cell::new(0)));
@@ -246,7 +446,7 @@ pub fn register(ctx: &EvalContext) {
 
 pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize>>) {
     let state = Rc::new(State {
-        implementation: Arc::new(Env::new(None)),
+        implementation: Gc::new(Env::new(None)),
         installed: Cell::new(false),
         installing: Cell::new(false),
         raw_reader: Cell::new(false),
@@ -273,7 +473,6 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
             _ => None,
         })
         .collect(),
-        held_environments: RefCell::new(Vec::new()),
         errors: RefCell::new(Vec::new()),
         active: Cell::new(0),
         loader_scope,
@@ -302,39 +501,52 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
     ] {
         let weak = Rc::downgrade(&state);
         let full_name = format!("interpreter/{name}");
-        let function =
-            Value::NativeFunction(NativeFn::new(full_name.clone(), move |args, engine| {
+        let function = Value::NativeFunction(Arc::new(
+            NativeFn::new(full_name.clone(), move |args, engine| {
                 let state = weak
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
-                mechanism(&state, name, args, engine)
-            }));
-        ctx.env.set(full_name.clone(), function.clone());
+                mechanism(&state, name, args.to_vec(), engine)
+            })
+            .with_metadata(interp_meta(name)),
+        ));
+        // Mechanism natives register in the shared base env (WP-02): the
+        // compiled frontend resolves them through its lexical chain, and
+        // user code still reaches them through the root env's parent.
+        crate::bootstrap::base_env(ctx).set(full_name.clone(), function.clone());
         state.implementation.set(full_name, function);
     }
     for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
         let state = state.clone();
-        ctx.env.set(
+        let meta = if evaluate {
+            &ZIO_META_EVAL_META
+        } else {
+            &ZIO_META_READ_META
+        };
+        crate::bootstrap::base_env(ctx).set(
             name.into(),
-            Value::NativeFunction(NativeFn::new(name, move |args, engine| {
-                arity(&args, 2)?;
-                let source = string(&args[0])?;
-                let name = string(&args[1])?;
-                let _entry = Entry::enter(&state);
-                state.install(engine)?;
-                let id = engine.source_map().register(name.into(), source.into());
-                let nodes = state.implementation_call(
-                    "zi-read",
-                    vector![Value::String(source.into()), Value::Integer(id.0 as i64)],
-                    engine,
-                )?;
-                validate_nodes(&nodes, engine)?;
-                if evaluate {
-                    state.implementation_call("zi-eval", vector![nodes, Value::Integer(0)], engine)
-                } else {
-                    Ok(nodes)
-                }
-            })),
+            Value::NativeFunction(Arc::new(
+                NativeFn::new(name, move |args, engine| {
+                    arity(&args, 2)?;
+                    let source = string(&args[0])?;
+                    let name = string(&args[1])?;
+                    let _entry = Entry::enter(&state);
+                    state.install(engine)?;
+                    let id = engine.source_map().register(name.into(), source.into());
+                    let nodes = state.implementation_call(
+                        "zi-read",
+                        vec![Value::String(source.into()), Value::Integer(id.0 as i64)],
+                        engine,
+                    )?;
+                    validate_nodes(&nodes, engine)?;
+                    if evaluate {
+                        state.implementation_call("zi-eval", vec![nodes, Value::Integer(0)], engine)
+                    } else {
+                        Ok(nodes)
+                    }
+                })
+                .with_metadata(meta),
+            )),
         );
     }
 }
@@ -356,14 +568,13 @@ fn public_entry(
     source: &str,
 ) -> Result<Value, EvalError> {
     register(ctx);
-    let function = ctx
-        .env
+    let function = crate::bootstrap::base_env(ctx)
         .get_owned(entry)
         .ok_or_else(|| EvalError::symbol_not_found(entry))?;
     finish(
         crate::eval::apply(
             function,
-            vector![Value::String(source.into()), Value::String(name.into())],
+            vec![Value::String(source.into()), Value::String(name.into())],
             ctx,
         )?,
         ctx,
@@ -373,7 +584,7 @@ fn public_entry(
 fn mechanism(
     state: &State,
     name: &str,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     match name {
@@ -397,7 +608,7 @@ fn mechanism(
                     col += scalar.len_utf8() as i64;
                 }
             }
-            Ok(Value::Vector(output))
+            Ok(Value::Vector(Arc::new(output)))
         }
         "byte-count" => {
             arity(&args, 1)?;
@@ -421,9 +632,16 @@ fn mechanism(
             let error = match keyword_text(&args[0])? {
                 "eof" => ReaderError::UnexpectedEOF,
                 "token" => ReaderError::UnexpectedToken(string(&args[1])?.into()),
+                "dispatch" => ReaderError::UnknownDispatch(string(&args[1])?.into()),
                 "odd-map" => ReaderError::OddMapElements,
                 "quote" => ReaderError::MissingQuoteExpr,
                 "string" => ReaderError::MalformedString(string(&args[1])?.into()),
+                "number" => ReaderError::IntegerOutOfRange(string(&args[1])?.into()),
+                // ADR-037: number-shaped tokens that violate the
+                // grouping/radix rules, and `#|` comments that never
+                // reach their `|#`.
+                "malformed-number" => ReaderError::MalformedNumber(string(&args[1])?.into()),
+                "unterminated-block-comment" => ReaderError::UnterminatedBlockComment,
                 _ => {
                     return Err(EvalError::invalid_form(
                         "unknown interpreter reader error kind",
@@ -460,10 +678,12 @@ fn mechanism(
             Ok(map([
                 (
                     "params",
-                    Value::Vector(function.params.iter().cloned().map(Value::String).collect()),
+                    Value::Vector(Arc::new(
+                        function.params.iter().cloned().map(Value::String).collect(),
+                    )),
                 ),
                 ("env", state.retain_env(&function.env)),
-                ("body", Value::Vector(vector![body.to_value()])),
+                ("body", Value::Vector(Arc::new(vector![body.to_value()]))),
             ]))
         }
         "vector-swap" => {
@@ -484,7 +704,7 @@ fn mechanism(
                 output[left] = right_value;
                 output[right] = left_value;
             }
-            Ok(Value::Vector(output))
+            Ok(Value::Vector(Arc::new(output)))
         }
         "function" | "macro" => {
             let offset = usize::from(name == "macro");
@@ -494,7 +714,7 @@ fn mechanism(
             let body = stored_body(&args[offset + 2], engine)?;
             let env = state.env(&args[offset + 3], engine)?;
             if offset == 0 {
-                Ok(Value::Function(Arc::new(Function {
+                Ok(Value::Function(Gc::new(Function {
                     params,
                     rest_param,
                     body,
@@ -502,7 +722,7 @@ fn mechanism(
                     compiled: None,
                 })))
             } else {
-                Ok(Value::Macro(Arc::new(Macro {
+                Ok(Value::Macro(Gc::new(Macro {
                     name: string(&args[0])?.into(),
                     params,
                     rest_param,
@@ -524,7 +744,7 @@ fn mechanism(
             let result = target_call(
                 state,
                 args[0].clone(),
-                vector_value(&args[1])?.clone(),
+                vector_value(&args[1])?.iter().cloned().collect(),
                 &meta,
             );
             Ok(state.envelope(result, fallback, engine))
@@ -534,11 +754,8 @@ fn mechanism(
             let fallback = span(&args[2], engine)?;
             let function = match &args[0] {
                 Value::Function(function)
-                    if Arc::ptr_eq(&function.env, &state.implementation)
-                        || crate::bytecode::is_compiler_bundle_function(
-                            function,
-                            engine.source_map(),
-                        ) =>
+                    if crate::gc::ptr_eq(&function.env, &state.implementation)
+                        || engine.is_compiler_bundle_function(function) =>
                 {
                     args[0].clone()
                 }
@@ -556,8 +773,12 @@ fn mechanism(
             } else {
                 None
             };
-            let result = crate::eval::apply(function, vector_value(&args[1])?.clone(), engine)
-                .and_then(|result| finish(result, engine));
+            let result = crate::eval::apply(
+                function,
+                vector_value(&args[1])?.iter().cloned().collect(),
+                engine,
+            )
+            .and_then(|result| finish(result, engine));
             Ok(state.envelope(result, fallback, engine))
         }
         "raise" => {
@@ -606,11 +827,7 @@ fn mechanism(
     }
 }
 
-fn environment(
-    state: &State,
-    args: &Vector<Value>,
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     minimum(args, 2)?;
     let op = keyword_text(&args[0])?;
     if op == "root" {
@@ -624,7 +841,7 @@ fn environment(
         } else {
             Some(state.env(&args[1], engine)?)
         };
-        return Ok(state.retain_env(&Arc::new(Env::new(outer))));
+        return Ok(state.retain_env(&Gc::new(Env::new(outer))));
     }
     let env = state.env(&args[1], engine)?;
     match op {
@@ -638,10 +855,10 @@ fn environment(
         "owned" => {
             arity(args, 3)?;
             let value = env.get_owned(string(&args[2])?);
-            Ok(Value::Vector(vector![
+            Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
-            ]))
+            ])))
         }
         "lookup" => {
             arity(args, 3)?;
@@ -649,10 +866,47 @@ fn environment(
             let value = env
                 .get(name)
                 .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
-            Ok(Value::Vector(vector![
+            Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
-            ]))
+            ])))
+        }
+        // ADR-044: function-slot-only lookup ([exists, value]) — the
+        // compiler's compile-time test for "is there a global defun of
+        // this name" decides local-slot vs global-fn emission for local
+        // heads.
+        "lookup-fn" => {
+            arity(args, 3)?;
+            let name = string(&args[2])?;
+            let root = engine.env();
+            let value = env.get_fn(name).or_else(|| root.get_fn(name));
+            Ok(Value::Vector(Arc::new(vector![
+                Value::Boolean(value.is_some()),
+                value.unwrap_or(Value::Nil)
+            ])))
+        }
+        // ADR-044: head-order lookup for the self-hosted faces — function
+        // slots across the lexical chain, then the engine root's function
+        // slot, then the value fallback (defn names), then engine root
+        // values, then qualified modules.
+        "lookup-callable" | "get-callable" => {
+            arity(args, 3)?;
+            let name = string(&args[2])?;
+            let root = engine.env();
+            let value = env
+                .get_fn(name)
+                .or_else(|| root.get_fn(name))
+                .or_else(|| env.get(name))
+                .or_else(|| root.get(name))
+                .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
+            if op == "lookup-callable" {
+                Ok(Value::Vector(Arc::new(vector![
+                    Value::Boolean(value.is_some()),
+                    value.unwrap_or(Value::Nil)
+                ])))
+            } else {
+                value.ok_or_else(|| EvalError::undefined_function(name))
+            }
         }
         "set" | "update" => {
             arity(args, 4)?;
@@ -662,17 +916,20 @@ fn environment(
             }
             Ok(args[3].clone())
         }
+        // ADR-044: install a function-slot binding (self-hosted defun).
+        "set-fn" => {
+            arity(args, 4)?;
+            let name = string(&args[2])?;
+            env.set_fn(name.into(), args[3].clone());
+            Ok(args[3].clone())
+        }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter environment operation",
         )),
     }
 }
 
-fn condition(
-    state: &State,
-    args: &Vector<Value>,
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     minimum(args, 2)?;
     match keyword_text(&args[0])? {
         "make" => {
@@ -682,7 +939,7 @@ fn condition(
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let payload = vector_value(&args[2])?.clone();
-            Ok(Value::Condition(Arc::new(Condition::new(
+            Ok(Value::Condition(Gc::new(Condition::new(
                 name,
                 payload,
                 span(&args[3], engine)?,
@@ -726,10 +983,15 @@ fn condition(
                 other => return Err(EvalError::type_error("symbol", other.value_type())),
             };
             let captured = name;
-            Ok(Value::NativeFunction(NativeFn::new(
+            Ok(Value::NativeFunction(Arc::new(NativeFn::new(
                 format!("restart:{captured}"),
-                move |call_args, _| Err(EvalError::restart_requested(&captured, call_args)),
-            )))
+                move |call_args, _| {
+                    Err(EvalError::restart_requested(
+                        &captured,
+                        call_args.iter().cloned().collect(),
+                    ))
+                },
+            ))))
         }
         "cleanup" => {
             arity(args, 4)?;
@@ -768,7 +1030,7 @@ fn callable_info(
 ) -> Result<Value, EvalError> {
     if let Value::Macro(mac) = value {
         if let Some(compiled) = &mac.compiled {
-            let callable = Value::Function(Arc::new(Function {
+            let callable = Value::Function(Gc::new(Function {
                 params: mac.params.clone(),
                 rest_param: mac.rest_param.clone(),
                 body: mac.body.clone(),
@@ -787,14 +1049,16 @@ fn callable_info(
                 ("name", Value::String(mac.name.clone())),
                 (
                     "params",
-                    Value::Vector(mac.params.iter().cloned().map(Value::String).collect()),
+                    Value::Vector(Arc::new(
+                        mac.params.iter().cloned().map(Value::String).collect(),
+                    )),
                 ),
                 (
                     "rest",
                     mac.rest_param.clone().map_or(Value::Nil, Value::String),
                 ),
                 ("env", state.retain_env(&mac.env)),
-                ("body", Value::Vector(body)),
+                ("body", Value::Vector(Arc::new(body))),
                 ("compiled-callable", callable),
             ]));
         }
@@ -836,10 +1100,12 @@ fn callable_info(
         ("name", Value::String(name.into())),
         (
             "params",
-            Value::Vector(params.iter().cloned().map(Value::String).collect()),
+            Value::Vector(Arc::new(
+                params.iter().cloned().map(Value::String).collect(),
+            )),
         ),
         ("rest", rest.clone().map_or(Value::Nil, Value::String)),
-        ("body", Value::Vector(vector![syntax.to_value()])),
+        ("body", Value::Vector(Arc::new(vector![syntax.to_value()]))),
         ("env", state.retain_env(env)),
     ]))
 }
@@ -847,7 +1113,7 @@ fn callable_info(
 fn target_call(
     state: &State,
     callable: Value,
-    args: Vector<Value>,
+    args: Vec<Value>,
     engine: &MetaEngine<'_>,
 ) -> Result<Value, EvalError> {
     if matches!(callable, Value::Macro(_)) {
@@ -860,7 +1126,10 @@ fn target_call(
             let descriptor = callable_info(state, &callable, engine.underlying)?;
             return state.implementation_call(
                 "zi-apply",
-                vector![descriptor, Value::Vector(args)],
+                vec![
+                    descriptor,
+                    Value::Vector(Arc::new(args.into_iter().collect())),
+                ],
                 engine.underlying,
             );
         }
@@ -959,7 +1228,20 @@ fn validate_span(span: Span, engine: &dyn EvalEngine) -> Result<(), EvalError> {
 
 fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
     Ok(match kind {
-        "integer" => text.parse::<i64>().map_or(Value::Nil, Value::Integer),
+        "integer" => match text.parse::<i64>() {
+            Ok(v) => Value::Integer(v),
+            // ADR-028 细则: integer syntax beyond the machine range is an
+            // exact bigint value; anything else is not an integer node.
+            Err(_) => {
+                if crate::reader::is_integer_syntax(text) {
+                    text.parse::<num_bigint::BigInt>()
+                        .map(|b| Value::BigInt(std::sync::Arc::new(b)))
+                        .unwrap_or(Value::Nil)
+                } else {
+                    Value::Nil
+                }
+            }
+        },
         "float" => text.parse::<f64>().map_or(Value::Nil, Value::Float),
         "integer-text" => text
             .parse::<i64>()
@@ -967,6 +1249,28 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
         "float-text" => text
             .parse::<f64>()
             .map_or(Value::Nil, |value| Value::String(value.to_string())),
+        // Syntax classification for the Zio reader's literal policy: an
+        // integer-syntax token outside i64 must be refused there, not
+        // silently re-read as an approximate float.
+        "integer-syntax" => Value::Boolean(crate::reader::is_integer_syntax(text)),
+        "float-syntax" => Value::Boolean(crate::reader::is_float_syntax(text)),
+        // ADR-037 integer-literal classification for the Zio reader:
+        // `nil` — not an integer literal (float/symbol path); the
+        // `:malformed` keyword — number-shaped but ill-formed grouping or
+        // radix (the reader refuses it with the token's span); otherwise
+        // the exact value as canonical decimal text, which is what the
+        // native reader's integer nodes carry too.
+        "integer-literal" => match crate::reader::classify_integer_literal(text) {
+            crate::reader::IntegerLiteral::Valid { digits, radix } => {
+                match i64::from_str_radix(&digits, radix) {
+                    Ok(v) => Value::String(v.to_string()),
+                    Err(_) => num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
+                        .map_or(Value::Nil, |b| Value::String(b.to_string())),
+                }
+            }
+            crate::reader::IntegerLiteral::Malformed => Value::Keyword("malformed".into()),
+            crate::reader::IntegerLiteral::NotInteger => Value::Nil,
+        },
         "string-debug" => Value::String(format!("{text:?}")),
         "symbol" if !text.is_empty() => Value::Symbol(text.into()),
         "keyword" => Value::Keyword(text.into()),
@@ -997,17 +1301,18 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
         "recur-without-loop" => EvalError::recur_without_loop(),
         "arity" | "min-arity" | "range-arity" => {
             let values = vector_value(payload)?;
+            let values: Vec<Value> = values.iter().cloned().collect();
             match keyword_text(kind)? {
                 "arity" => {
-                    arity(values, 2)?;
+                    arity(&values, 2)?;
                     EvalError::wrong_arg_count(integer(&values[0])?, integer(&values[1])?)
                 }
                 "min-arity" => {
-                    arity(values, 2)?;
+                    arity(&values, 2)?;
                     EvalError::wrong_arg_count_min(integer(&values[0])?, integer(&values[1])?)
                 }
                 _ => {
-                    arity(values, 3)?;
+                    arity(&values, 3)?;
                     EvalError::wrong_arg_count_range(
                         integer(&values[0])?,
                         integer(&values[1])?,
@@ -1018,7 +1323,8 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
         }
         "type" => {
             let values = vector_value(payload)?;
-            arity(values, 2)?;
+            let values: Vec<Value> = values.iter().cloned().collect();
+            arity(&values, 2)?;
             let expected = match string(&values[0])? {
                 "string" => "string",
                 "symbol" => "symbol",
@@ -1052,11 +1358,7 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
     Ok(error)
 }
 
-fn module(
-    state: &State,
-    args: &Vector<Value>,
-    engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     minimum(args, 2)?;
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
@@ -1072,13 +1374,13 @@ fn module(
         }
         "take-exports" => {
             arity(args, 2)?;
-            Ok(Value::Vector(
+            Ok(Value::Vector(Arc::new(
                 engine
                     .take_module_exports()
                     .into_iter()
                     .map(Value::String)
                     .collect(),
-            ))
+            )))
         }
         "register" => {
             arity(args, 5)?;
@@ -1133,7 +1435,9 @@ fn module(
                 ("exports", Value::Map(exports)),
                 (
                     "names",
-                    Value::Vector(module.exports.iter().cloned().map(Value::String).collect()),
+                    Value::Vector(Arc::new(
+                        module.exports.iter().cloned().map(Value::String).collect(),
+                    )),
                 ),
                 ("env", state.retain_env(&module.env)),
             ]))
@@ -1155,7 +1459,7 @@ fn module_name(name: &str) -> Result<Vec<String>, EvalError> {
     Ok(parts)
 }
 
-fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
     use crate::zos::object::{Class, ObjectFlags, SlotDefinition};
     minimum(args, 2)?;
@@ -1170,7 +1474,7 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                     Some(Value::Object(object)) if object.header().class.name == parent => {
                         object.header().class.clone()
                     }
-                    _ => Arc::new(Class {
+                    _ => Gc::new(Class {
                         name: parent.clone(),
                         superclasses: Vec::new(),
                         slots: Vec::new(),
@@ -1202,7 +1506,7 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                 });
             }
             let cpl = crate::zos::class::c3_linearize(&name, &parents);
-            let class = Arc::new(Class {
+            let class = Gc::new(Class {
                 name: name.clone(),
                 superclasses: parents,
                 slots,
@@ -1213,15 +1517,15 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
             instance
                 .slots
                 .insert("__class_name__".into(), Value::Symbol(name.clone()));
-            env.set(name, Value::Object(Box::new(instance)));
-            Ok(Value::Object(Box::new(crate::value::ZosInstance::new(
+            env.set(name, Value::object(Box::new(instance)));
+            Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
             ))))
         }
         "generic" => {
             arity(args, 4)?;
             let name = string(&args[2])?.to_string();
-            let generic = Value::Object(Box::new(GFObject::new(GenericFunction::new(
+            let generic = Value::object(Box::new(GFObject::new(GenericFunction::new(
                 name.clone(),
                 strings(&args[3])?.into_iter().collect(),
             ))));
@@ -1252,10 +1556,10 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                     "method specializer/parameter count mismatch",
                 ));
             }
-            let method = Arc::new(Method {
+            let method = Gc::new(Method {
                 specializers,
                 qualifier,
-                body: Arc::new(Function {
+                body: Gc::new(Function {
                     params,
                     rest_param: None,
                     body: stored_body(&args[6], engine)?,
@@ -1267,8 +1571,8 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
                 .get(name)
                 .ok_or_else(|| EvalError::custom(format!("generic function not found: {name}")))?;
             if let Value::Object(object) = &generic {
-                if let Some(generic) = crate::zos::gf::gf_shared(object.as_ref()) {
-                    generic.borrow_mut().add_method(method);
+                if let Some(generic) = crate::zos::gf::gf_shared(object.inner()) {
+                    generic.add_method(method);
                     return Ok(Value::Nil);
                 }
                 return Err(EvalError::type_error("GenericFunction", "non-GF object"));
@@ -1289,7 +1593,7 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
             target_call(
                 state,
                 next,
-                Vector::new(),
+                Vec::new(),
                 &MetaEngine {
                     underlying: engine,
                     state,
@@ -1298,25 +1602,39 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
             )
         }
         "package" => {
+            // Real first-class package through the underlying engine
+            // (WP-07 slice 2, ADR-024 细则 2): the same semantics as the
+            // compiled surface's defpackage, so both paths share one
+            // name system instead of a second stub.
             arity(args, 5)?;
             let name = string(&args[2])?.to_string();
             let uses = strings(&args[3])?;
             let exports = strings(&args[4])?;
-            let mut packages = match env.get("*packages*") {
-                Some(Value::Map(packages)) => packages,
-                _ => HashMap::new(),
+            let pkg = match engine.find_package(&name) {
+                Some(existing) => {
+                    let carried = existing.interned();
+                    let fresh = Gc::new(crate::zos::package::Package::new(name.clone()));
+                    for interned in carried {
+                        fresh.intern(&interned);
+                    }
+                    fresh
+                }
+                None => Gc::new(crate::zos::package::Package::new(name.clone())),
             };
-            packages.insert(keyword(&name), keyword("package"));
-            env.set("*packages*".into(), Value::Map(packages));
-            env.set(
-                format!("*package-uses-{name}*"),
-                Value::List(uses.into_iter().map(|name| keyword(&name)).collect()),
-            );
-            env.set(
-                format!("*package-exports-{name}*"),
-                Value::List(exports.into_iter().map(|name| keyword(&name)).collect()),
-            );
-            Ok(keyword(&name))
+            for use_name in &uses {
+                let target = engine.find_package(use_name).ok_or_else(|| {
+                    EvalError::custom(format!(
+                        "defpackage :{name} uses :{use_name}, but no package with that name is registered"
+                    ))
+                })?;
+                crate::zos::package::Package::add_use(&pkg, &target).map_err(EvalError::custom)?;
+            }
+            for sym in &exports {
+                pkg.intern(sym);
+                pkg.export(sym).map_err(EvalError::custom)?;
+            }
+            engine.register_package(pkg.clone());
+            Ok(Value::Package(pkg))
         }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter object operation",
@@ -1326,18 +1644,18 @@ fn zos(state: &State, args: &Vector<Value>, engine: &dyn EvalEngine) -> Result<V
 
 struct RootEngine<'a> {
     underlying: &'a dyn EvalEngine,
-    root: &'a Arc<Env>,
+    root: &'a Gc<Env>,
 }
 impl EvalRuntime for RootEngine<'_> {
     fn eval_expr(
         &self,
         expression: &Sexp,
-        env: &Arc<Env>,
+        env: &Gc<Env>,
         tail: bool,
     ) -> Result<TailResult, EvalError> {
         self.underlying.eval_expr(expression, env, tail)
     }
-    fn env(&self) -> &Arc<Env> {
+    fn env(&self) -> &Gc<Env> {
         self.root
     }
     fn source_map(&self) -> &Arc<SourceMap> {
@@ -1360,13 +1678,13 @@ impl EvalRuntime for RootEngine<'_> {
 struct MetaEngine<'a> {
     underlying: &'a dyn EvalEngine,
     state: &'a State,
-    root: Arc<Env>,
+    root: Gc<Env>,
 }
 impl EvalRuntime for MetaEngine<'_> {
     fn eval_expr(
         &self,
         expression: &Sexp,
-        env: &Arc<Env>,
+        env: &Gc<Env>,
         _tail: bool,
     ) -> Result<TailResult, EvalError> {
         let syntax = SyntaxNode::from_sexp(expression);
@@ -1375,12 +1693,12 @@ impl EvalRuntime for MetaEngine<'_> {
         self.state
             .implementation_call(
                 "zi-eval",
-                vector![Value::Vector(vector![syntax.to_value()]), handle],
+                vec![Value::Vector(Arc::new(vector![syntax.to_value()])), handle],
                 self.underlying,
             )
             .map(TailResult::Value)
     }
-    fn env(&self) -> &Arc<Env> {
+    fn env(&self) -> &Gc<Env> {
         &self.root
     }
     fn source_map(&self) -> &Arc<SourceMap> {
@@ -1416,7 +1734,7 @@ macro_rules! delegate_modules {
                 &self,
                 name: &[String],
                 source: &str,
-                parent: &Arc<Env>,
+                parent: &Gc<Env>,
             ) -> Option<Result<Module, EvalError>> {
                 self.underlying.call_loader(name, source, parent)
             }
@@ -1435,6 +1753,27 @@ macro_rules! delegate_modules {
             fn take_module_exports(&self) -> Vec<String> {
                 self.underlying.take_module_exports()
             }
+            fn begin_module_definition(&self, name: &[String]) {
+                self.underlying.begin_module_definition(name);
+            }
+            fn end_module_definition(&self, name: &[String]) {
+                self.underlying.end_module_definition(name);
+            }
+            fn is_module_defining(&self, name: &[String]) -> bool {
+                self.underlying.is_module_defining(name)
+            }
+            fn register_package(&self, pkg: Gc<crate::zos::package::Package>) {
+                self.underlying.register_package(pkg);
+            }
+            fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
+                self.underlying.find_package(name)
+            }
+            fn current_package(&self) -> Option<Gc<crate::zos::package::Package>> {
+                self.underlying.current_package()
+            }
+            fn set_current_package(&self, pkg: Option<Gc<crate::zos::package::Package>>) {
+                self.underlying.set_current_package(pkg);
+            }
         }
     };
 }
@@ -1442,27 +1781,31 @@ delegate_modules!(RootEngine<'_>);
 delegate_modules!(MetaEngine<'_>);
 
 impl EvalEngine for RootEngine<'_> {
+    fn compiler_env(&self) -> Option<Gc<Env>> {
+        self.underlying.compiler_env()
+    }
+
     fn intercept_native(
         &self,
         function: &NativeFn,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_native(function, args)
     }
-    fn intercept_macro(
-        &self,
-        mac: &Arc<Macro>,
-        args: &Vector<Value>,
-    ) -> Option<Result<Value, EvalError>> {
+    fn intercept_macro(&self, mac: &Gc<Macro>, args: &[Value]) -> Option<Result<Value, EvalError>> {
         self.underlying.intercept_macro(mac, args)
     }
 }
 
 impl EvalEngine for MetaEngine<'_> {
+    fn compiler_env(&self) -> Option<Gc<Env>> {
+        self.underlying.compiler_env()
+    }
+
     fn intercept_native(
         &self,
         function: &NativeFn,
-        args: &Vector<Value>,
+        args: &[Value],
     ) -> Option<Result<Value, EvalError>> {
         if !self.state.intrinsic_ids.contains(&function.id()) {
             return None;
@@ -1470,23 +1813,22 @@ impl EvalEngine for MetaEngine<'_> {
         Some(
             callable_info(
                 self.state,
-                &Value::NativeFunction(function.clone()),
+                &Value::NativeFunction(Arc::new(function.clone())),
                 self.underlying,
             )
             .and_then(|descriptor| {
                 self.state.implementation_call(
                     "zi-apply",
-                    vector![descriptor, Value::Vector(args.clone())],
+                    vec![
+                        descriptor,
+                        Value::Vector(Arc::new(args.iter().cloned().collect())),
+                    ],
                     self.underlying,
                 )
             }),
         )
     }
-    fn intercept_macro(
-        &self,
-        mac: &Arc<Macro>,
-        args: &Vector<Value>,
-    ) -> Option<Result<Value, EvalError>> {
+    fn intercept_macro(&self, mac: &Gc<Macro>, args: &[Value]) -> Option<Result<Value, EvalError>> {
         Some((|| {
             let descriptor =
                 callable_info(self.state, &Value::Macro(mac.clone()), self.underlying)?;
@@ -1494,29 +1836,29 @@ impl EvalEngine for MetaEngine<'_> {
             call_data.extend(args.iter().cloned());
             let call_node = self.state.implementation_call(
                 "zi-expand-data",
-                vector![
-                    Value::List(call_data),
+                vec![
+                    Value::List(Arc::new(call_data)),
                     Value::String(mac.name.clone()),
-                    Value::Nil
+                    Value::Nil,
                 ],
                 self.underlying,
             )?;
             let node = SyntaxNode::from_value(&call_node)
                 .ok_or_else(|| EvalError::invalid_form("malformed macro callback syntax"))?;
-            let arguments = Value::Vector(
+            let arguments = Value::Vector(Arc::new(
                 node.children
                     .iter()
                     .skip(1)
                     .map(SyntaxNode::to_value)
                     .collect(),
-            );
+            ));
             let expanded = self.state.implementation_call(
                 "zi-expand",
-                vector![descriptor, arguments, call_node],
+                vec![descriptor, arguments, call_node],
                 self.underlying,
             )?;
             self.state
-                .implementation_call("syntax->data", vector![expanded], self.underlying)
+                .implementation_call("syntax->data", vec![expanded], self.underlying)
         })())
     }
 }
@@ -1536,9 +1878,15 @@ fn finish(mut result: TailResult, engine: &dyn EvalEngine) -> Result<Value, Eval
 fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
     match error {
         EvalError::SymbolNotFound(_, context)
+        | EvalError::UndefinedFunction(_, context)
+        | EvalError::FunctionHint(_, context)
+        | EvalError::UnhandledEffect(_, context)
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)
-        | EvalError::Custom(_, context) => context,
+        | EvalError::Custom(_, context)
+        | EvalError::ContinuationTransfer { span: context, .. }
+        | EvalError::Paused { span: context, .. } => context,
+        EvalError::ParkEffect(p) => &mut p.span,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }
@@ -1607,14 +1955,14 @@ fn strings(value: &Value) -> Result<Vector<String>, EvalError> {
         .map(|value| string(value).map(str::to_string))
         .collect()
 }
-fn arity(args: &Vector<Value>, expected: usize) -> Result<(), EvalError> {
+fn arity(args: &[Value], expected: usize) -> Result<(), EvalError> {
     if args.len() == expected {
         Ok(())
     } else {
         Err(EvalError::wrong_arg_count(expected, args.len()))
     }
 }
-fn minimum(args: &Vector<Value>, expected: usize) -> Result<(), EvalError> {
+fn minimum(args: &[Value], expected: usize) -> Result<(), EvalError> {
     if args.len() >= expected {
         Ok(())
     } else {

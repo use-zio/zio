@@ -6,7 +6,7 @@
 //! * **A candidate runs in a fresh `EvalContext`.** Nothing from the
 //!   caller's environment is reachable: no host/app/native function
 //!   handle, no storage/transport/tensor binding, no `secret` symbol
-//!   defined by the embedder, no closure over a parent's `Arc<Env>`.
+//!   defined by the embedder, no closure over a parent's `Gc<Env>`.
 //!   A candidate that asks for a name the parent had but the fresh
 //!   context does not gets `symbol not found: <name>` back — not the
 //!   value.
@@ -47,7 +47,8 @@ use zio_core::bootstrap;
 use zio_core::context::{EvalContext, EvalEngine, EvalRuntime, ModuleLoader, ModuleRegistry};
 use zio_core::env::Env;
 use zio_core::error::EvalError;
-use zio_core::im::{HashMap, Vector, vector};
+use zio_core::gc::Gc;
+use zio_core::im::{HashMap, Vector};
 use zio_core::io::IoHost;
 use zio_core::module::{Module, ModuleTable};
 use zio_core::observer::{Event, EventKind, Observer, RecordingObserver};
@@ -212,7 +213,10 @@ pub fn evaluate_with_engine(
 pub fn install(ctx: &EvalContext, _policy: &HostPolicy) {
     ctx.env.set(
         "host/evaluate-isolated".into(),
-        Value::NativeFunction(NativeFn::new("host/evaluate-isolated", isolated_handler)),
+        Value::NativeFunction(Arc::new(NativeFn::new(
+            "host/evaluate-isolated",
+            isolated_handler,
+        ))),
     );
 }
 
@@ -441,7 +445,7 @@ fn refusal(name: &'static str, detail: &str) -> NativeFn {
 /// The `error` native for the isolated context. It routes through
 /// `EvalError::custom` so a candidate's `(error "msg")` surfaces as
 /// a `failed` envelope with the same message.
-fn error_native_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn error_native_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     let message: String = args
         .iter()
         .map(|v| format!("{v}"))
@@ -482,7 +486,7 @@ fn run_candidate(
     // Build the candidate's context. Fresh env, no parent. Install
     // only the safe surface.
     let io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &modules));
-    let env = Arc::new(Env::new(None));
+    let env = Gc::new(Env::new(None));
     let ctx = EvalContext::with_io(env, Arc::clone(&io));
     install_isolated_bindings(&ctx);
     zio_core::syntax::register(&ctx.env);
@@ -491,10 +495,15 @@ fn run_candidate(
     ctx.attach_observer(Arc::clone(&observer));
 
     // Load the language standard library. It defines safe helpers
-    // (defn, reduce, get-in, …); it does not define slurp / load /
+    // (defun, defn, reduce, get-in, …); it does not define slurp / load /
     // spit / recv! / etc., which live in `builtins::io` and
     // `builtins::concurrency`.
-    if let Err(error) = bootstrap::bootstrap_source(&ctx, "core.zio", zio_core::stdlib_source()) {
+    if let Err(error) = bootstrap::bootstrap_source_in(
+        &ctx,
+        "core.zio",
+        zio_core::stdlib_source(),
+        &zio_core::bootstrap::base_env(&ctx),
+    ) {
         cancelled.store(true, Ordering::Relaxed);
         return finish(
             Outcome::Failed {
@@ -522,7 +531,7 @@ fn run_candidate(
     };
 
     // If an entry point was named, defer lookup until after the
-    // candidate runs — `defn` lives in the body. The run loop
+    // candidate runs — `defn`/`defun` lives in the body. The run loop
     // populates the env, and the entry resolves when the loop
     // completes.
 
@@ -615,7 +624,7 @@ fn run_candidate(
             }
         };
         let arg = input.unwrap_or(Value::Nil);
-        let call_args: Vector<Value> = vector![arg];
+        let call_args: Vec<Value> = vec![arg];
         match zio_core::eval::apply(function, call_args, &ctx) {
             Ok(zio_core::special::TailResult::Value(value)) => value,
             Ok(zio_core::special::TailResult::TailCall(func, args)) => {
@@ -716,7 +725,7 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     builtins::macroexpand::register(&ctx.env);
     ctx.env.set(
         "error".into(),
-        Value::NativeFunction(NativeFn::new("error", error_native_fn)),
+        Value::NativeFunction(Arc::new(NativeFn::new("error", error_native_fn))),
     );
 
     // Overrides: these names are present in `builtins::io` and
@@ -726,58 +735,76 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     // what was produced (and whether truncation happened).
     ctx.env.set(
         "slurp".into(),
-        Value::NativeFunction(refusal("slurp", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("slurp", "filesystem access"))),
     );
     ctx.env.set(
         "spit".into(),
-        Value::NativeFunction(refusal("spit", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("spit", "filesystem access"))),
     );
     ctx.env.set(
         "load".into(),
-        Value::NativeFunction(refusal("load", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("load", "filesystem access"))),
     );
     ctx.env.set(
         "read-string".into(),
-        Value::NativeFunction(refusal("read-string", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("read-string", "filesystem access"))),
     );
     ctx.env.set(
         "file-exists?".into(),
-        Value::NativeFunction(refusal("file-exists?", "filesystem access")),
+        Value::NativeFunction(Arc::new(refusal("file-exists?", "filesystem access"))),
     );
     ctx.env.set(
         "read-line".into(),
-        Value::NativeFunction(refusal("read-line", "stdio is not available")),
+        Value::NativeFunction(Arc::new(refusal("read-line", "stdio is not available"))),
     );
     ctx.env.set(
         "chan".into(),
-        Value::NativeFunction(refusal("chan", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal(
+            "chan",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "send!".into(),
-        Value::NativeFunction(refusal("send!", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal(
+            "send!",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "recv!".into(),
-        Value::NativeFunction(refusal("recv!", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal(
+            "recv!",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "promise".into(),
-        Value::NativeFunction(refusal("promise", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal(
+            "promise",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "deliver".into(),
-        Value::NativeFunction(refusal("deliver", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal(
+            "deliver",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "deref".into(),
-        Value::NativeFunction(refusal("deref", "concurrency primitives are unavailable")),
+        Value::NativeFunction(Arc::new(refusal(
+            "deref",
+            "concurrency primitives are unavailable",
+        ))),
     );
     ctx.env.set(
         "future-call".into(),
-        Value::NativeFunction(refusal(
+        Value::NativeFunction(Arc::new(refusal(
             "future-call",
             "concurrency primitives are unavailable",
-        )),
+        ))),
     );
 
     // `host/evaluate-isolated` is intentionally absent: a candidate
@@ -806,7 +833,7 @@ impl FrozenLoader {
         let state = Arc::clone(&self.state);
         let max_steps = self.max_steps;
         Box::new(
-            move |mod_name: &[String], _source: &str, parent_env: &Arc<Env>| {
+            move |mod_name: &[String], _source: &str, parent_env: &Gc<Env>| {
                 let name_str = mod_name.join(".");
 
                 // Already-loaded module wins (require is idempotent).
@@ -880,13 +907,13 @@ fn load_module_body(
     mod_name: &[String],
     pseudo_path: &Path,
     source_text: &str,
-    parent_env: &Arc<Env>,
+    parent_env: &Gc<Env>,
     frozen: Arc<FrozenModules>,
     shared_modules: std::rc::Rc<std::cell::RefCell<ModuleTable>>,
     state: Arc<IsolatedState>,
     max_steps: u64,
 ) -> Result<Module, EvalError> {
-    let module_env = Arc::new(Env::new(Some(parent_env.clone())));
+    let module_env = Gc::new(Env::new(Some(parent_env.clone())));
     let module_io: Arc<dyn IoHost> = Arc::new(IsolatedIoHost::new(Arc::clone(&state), &frozen));
 
     // Recursive loader — same frozen map, same shared module table.
@@ -994,7 +1021,7 @@ fn build_envelope(
         ("output", Value::String(output_text)),
         ("output-truncated", Value::Boolean(truncated)),
         ("steps", Value::Integer(steps as i64)),
-        ("traces", Value::Vector(traces)),
+        ("traces", Value::Vector(Arc::new(traces))),
     ];
     if let Some(error) = error_value {
         entries.push(("error", Value::String(error)));
@@ -1009,7 +1036,7 @@ fn refused_envelope(reason: &str, steps: u64, truncated: bool) -> Value {
         ("output", Value::String(String::new())),
         ("output-truncated", Value::Boolean(truncated)),
         ("steps", Value::Integer(steps as i64)),
-        ("traces", Value::Vector(Vector::new())),
+        ("traces", Value::Vector(Arc::new(Vector::new()))),
         ("error", Value::String(reason.into())),
     ];
     values::map(entries)
@@ -1080,7 +1107,7 @@ fn json_to_value(json: serde_json::Value) -> Value {
             for item in items {
                 v.push_back(json_to_value(item));
             }
-            Value::Vector(v)
+            Value::Vector(Arc::new(v))
         }
         serde_json::Value::Object(items) => {
             let mut map = HashMap::new();
@@ -1098,7 +1125,7 @@ fn json_to_value(json: serde_json::Value) -> Value {
 /// caller's context, but it spawns a fresh `EvalContext` for the
 /// candidate — the candidate does not inherit the caller's
 /// environment, modules, observer, or IoHost.
-fn isolated_handler(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn isolated_handler(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     values::arity(&args, 1)?;
     let request = match &args[0] {
         Value::Map(_) => &args[0],

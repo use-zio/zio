@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::{BoundaryError, Engine, Handle, JsArg, JsOutcome};
+use std::sync::Arc;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::eval::apply;
-use zio_core::im::Vector;
 use zio_core::value::{NativeFn, Value};
 
 /// Live engines plus every handle handed to Zio. QuickJS contexts are
@@ -156,9 +156,9 @@ pub fn register(ctx: Rc<EvalContext>) {
             // The callback owns the context it re-enters.
             let ctx_engine = Rc::clone(&ctx_for_callbacks);
             js.register_callback(&name, move |call_args| {
-                let mut zio_args = Vector::new();
+                let mut zio_args = Vec::new();
                 for arg in call_args {
-                    zio_args.push_back(zio_value(arg));
+                    zio_args.push(zio_value(arg));
                 }
                 let engine: &dyn zio_core::context::EvalEngine = &*ctx_engine;
                 let value = match apply(callback.clone(), zio_args, engine)
@@ -189,13 +189,14 @@ pub fn register(ctx: Rc<EvalContext>) {
 /// table), so their native closures are `'static` but single-threaded.
 fn native(
     name: &str,
-    body: impl Fn(&Vector<Value>, &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError>
-    + 'static,
+    body: impl Fn(&[Value], &dyn zio_core::context::EvalEngine) -> Result<Value, EvalError> + 'static,
 ) -> Value {
-    Value::NativeFunction(NativeFn::new(name, move |args, engine| body(&args, engine)))
+    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+        body(&args, engine)
+    })))
 }
 
-fn expect(args: &Vector<Value>, minimum: usize) -> Result<(), EvalError> {
+fn expect(args: &[Value], minimum: usize) -> Result<(), EvalError> {
     if args.len() < minimum {
         return Err(EvalError::wrong_arg_count(minimum, args.len()));
     }

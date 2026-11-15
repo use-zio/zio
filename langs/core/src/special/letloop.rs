@@ -1,11 +1,9 @@
-use std::sync::Arc;
-
-use im::Vector;
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
+use crate::special::patterns;
 use crate::special::{TailResult, eval_last_body, parse_bindings};
 use crate::value::Value;
 
@@ -13,7 +11,7 @@ use crate::value::Value;
 
 pub fn do_let(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -22,27 +20,36 @@ pub fn do_let(
     // Clojure-style program write `(let [opts ... :x (get opts :k)])` and
     // depend on it; a parallel `let` is Scheme's, and `let*` exists here
     // as the explicit spelling of the same thing.
-    do_let_inner(args, env, tail, true, engine)
+    do_let_inner(args, env, tail, engine)
 }
 
 pub fn do_let_star(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    do_let_inner(args, env, tail, true, engine)
+    do_let_inner(args, env, tail, engine)
 }
 
 fn do_let_inner(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
-    sequential: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("let requires bindings"));
+    }
+    // Destructuring patterns desugar to a symbol-only binding vector plus
+    // manufactured extraction bindings (`%`-prefixed temps feeding `get`/
+    // `slice`/`into`); the expanded form re-enters this same sequential
+    // path, so `let` and `let*` share one semantics with the compiled and
+    // meta faces. Symbol-only bindings (every existing source) never pay
+    // for the check beyond the name-slot scan.
+    if patterns::has_pattern_bindings(&args[0])? {
+        let expanded = patterns::expand_let_form(&args[0], &args[1..])?;
+        return engine.eval_expr(&expanded, env, tail);
     }
     let (names, inits) = parse_bindings(&args[0])?;
     let body_exprs = &args[1..];
@@ -50,33 +57,22 @@ fn do_let_inner(
         return Err(EvalError::invalid_form("let requires a body"));
     }
 
-    if sequential {
-        // let*: each binding sees previous bindings
-        let inner_env = Arc::new(Env::new(Some(env.clone())));
-        for (i, name) in names.into_iter().enumerate() {
-            let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
-            inner_env.set(name, val);
-        }
-        eval_last_body(body_exprs, &inner_env, tail, engine)
-    } else {
-        // let: evaluate all inits in outer env, then bind in new env
-        let mut init_vals = Vec::new();
-        for init in &inits {
-            init_vals.push(engine.eval_expr(init, env, false)?.into_value());
-        }
-        let inner_env = Arc::new(Env::new(Some(env.clone())));
-        for (name, val) in names.into_iter().zip(init_vals) {
-            inner_env.set(name, val);
-        }
-        eval_last_body(body_exprs, &inner_env, tail, engine)
+    // Both spellings bind sequentially (see `do_let` above): each binding
+    // sees the ones before it. `let*` is the explicit alias of the same
+    // thing; a parallel `let` was never reachable here and is not a form.
+    let inner_env = Gc::new(Env::new(Some(env.clone())));
+    for (i, name) in names.into_iter().enumerate() {
+        let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
+        inner_env.set(name, val);
     }
+    eval_last_body(body_exprs, &inner_env, tail, engine)
 }
 
 // ── loop / recur ─────────────────────────────────────────────────
 
 pub fn do_loop(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.is_empty() {
@@ -104,7 +100,7 @@ pub fn do_loop(
 
     let num_bindings = names.len();
     loop {
-        let loop_env = Arc::new(Env::new(Some(env.clone())));
+        let loop_env = Gc::new(Env::new(Some(env.clone())));
         for (i, name) in names.iter().enumerate() {
             loop_env.set(name.clone(), values[i].clone());
         }
@@ -125,17 +121,17 @@ pub fn do_loop(
 
 pub fn do_recur(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if !tail {
         return Err(EvalError::recur_not_tail());
     }
-    let mut recur_args = Vector::new();
+    let mut recur_args = Vec::new();
     for arg in args {
         match engine.eval_expr(arg, env, false)? {
-            TailResult::Value(v) => recur_args.push_back(v),
+            TailResult::Value(v) => recur_args.push(v),
             _ => return Err(EvalError::invalid_form("recur in recur args")),
         }
     }
@@ -150,171 +146,21 @@ mod tests {
     use crate::env::Env;
     use crate::eval;
     use crate::sexp::Sexp;
+    use crate::testing::{test_read_tokens, test_tokenize};
 
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }
 
     fn parse(s: &str) -> Sexp {
-        // Minimal inline parser for tests — duplicates from eval/tests
-        fn test_tokenize(input: &str) -> Vec<String> {
-            let mut tokens = Vec::new();
-            let mut chars = input.chars().peekable();
-            while let Some(&c) = chars.peek() {
-                match c {
-                    '(' | ')' | '[' | ']' | '{' | '}' | '\'' => {
-                        tokens.push(c.to_string());
-                        chars.next();
-                    }
-                    '"' => {
-                        let mut s = String::new();
-                        s.push(chars.next().unwrap());
-                        while let Some(&c) = chars.peek() {
-                            match c {
-                                '\\' => {
-                                    s.push(chars.next().unwrap());
-                                    if let Some(nc) = chars.next() {
-                                        s.push(nc);
-                                    }
-                                }
-                                '"' => {
-                                    s.push(chars.next().unwrap());
-                                    break;
-                                }
-                                _ => {
-                                    s.push(chars.next().unwrap());
-                                }
-                            }
-                        }
-                        tokens.push(s);
-                    }
-                    _ if c.is_whitespace() => {
-                        chars.next();
-                    }
-                    ';' => {
-                        while let Some(c) = chars.next() {
-                            if c == '\n' {
-                                break;
-                            }
-                        }
-                    }
-                    _ => {
-                        let mut atom = String::new();
-                        while let Some(&c) = chars.peek() {
-                            if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
-                                break;
-                            }
-                            atom.push(chars.next().unwrap());
-                        }
-                        if !atom.is_empty() {
-                            tokens.push(atom);
-                        }
-                    }
-                }
-            }
-            tokens
-        }
-        fn test_parse_atom(token: &str) -> Sexp {
-            if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
-                let s = &token[1..token.len() - 1];
-                let mut unescaped = String::new();
-                let mut chars = s.chars();
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        if let Some(nc) = chars.next() {
-                            match nc {
-                                'n' => unescaped.push('\n'),
-                                'r' => unescaped.push('\r'),
-                                't' => unescaped.push('\t'),
-                                '\\' => unescaped.push('\\'),
-                                '"' => unescaped.push('"'),
-                                _ => unescaped.push(nc),
-                            }
-                        }
-                    } else {
-                        unescaped.push(c);
-                    }
-                }
-                Sexp::String(unescaped, None)
-            } else if token.starts_with(':') {
-                Sexp::Keyword(token.strip_prefix(':').unwrap_or(token).to_string(), None)
-            } else {
-                match token {
-                    "nil" => Sexp::Nil,
-                    "true" => Sexp::Boolean(true),
-                    "false" => Sexp::Boolean(false),
-                    _ => {
-                        if let Ok(i) = token.parse::<i64>() {
-                            Sexp::Integer(i, None)
-                        } else if let Ok(f) = token.parse::<f64>() {
-                            Sexp::Float(f, None)
-                        } else {
-                            Sexp::Symbol(token.to_string(), None)
-                        }
-                    }
-                }
-            }
-        }
-        fn read_sexp(
-            tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
-        ) -> Result<Sexp, ()> {
-            let mut stack: Vec<(String, im::Vector<Sexp>)> = Vec::new();
-            while let Some(token) = tokens.next() {
-                match token.as_str() {
-                    "'" => {
-                        let inner = read_sexp(tokens)?;
-                        let quoted = Sexp::List(
-                            im::vector![Sexp::Symbol("quote".into(), None), inner],
-                            None,
-                        );
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(quoted);
-                        } else {
-                            return Ok(quoted);
-                        }
-                    }
-                    "(" | "[" | "{" => {
-                        stack.push((token, im::Vector::new()));
-                    }
-                    ")" => {
-                        let (_, items) = stack.pop().ok_or(())?;
-                        let val = Sexp::List(items, None);
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
-                        } else {
-                            return Ok(val);
-                        }
-                    }
-                    "]" => {
-                        let (_, items) = stack.pop().ok_or(())?;
-                        let val = Sexp::Vector(items, None);
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
-                        } else {
-                            return Ok(val);
-                        }
-                    }
-                    "}" => {
-                        let _ = stack.pop().ok_or(())?;
-                        return Err(());
-                    }
-                    _ => {
-                        let val = test_parse_atom(&token);
-                        if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
-                        } else {
-                            return Ok(val);
-                        }
-                    }
-                }
-            }
-            Err(())
-        }
+        // Shared minimal test reader (crate::testing) — this file carried a
+        // verbatim copy of the eval tests' parser (plan R3 / audit I-4).
         let tokens = test_tokenize(s);
         let mut tokens = tokens.into_iter().peekable();
-        read_sexp(&mut tokens).unwrap()
+        let (sexp, _) = test_read_tokens(&mut tokens).unwrap();
+        sexp
     }
 
     #[test]

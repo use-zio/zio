@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Contract tests for the extension libraries in libs. Each contract
-/// file loads its library, exercises every public function, and prints
-/// PASS/FAIL markers. This is the guardrail that would have caught the
-/// libraries shipping with broken functions (undefined symbols, parallel
-/// `let` misuse) — see the 2026-09 architecture review.
+/// Contract tests for the built-in extension libraries in libs. Each
+/// contract file loads its library, exercises every public function, and
+/// prints PASS/FAIL markers. This is the guardrail that would have caught
+/// the libraries shipping with broken functions (undefined symbols,
+/// parallel `let` misuse) — see the 2026-09 architecture review. The loom
+/// packages have their own repository (use-zio/loom) and their contracts
+/// moved with them; learn was removed outright.
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -83,36 +85,6 @@ fn datalog_library_contract() {
 }
 
 #[test]
-fn agent_library_contract() {
-    let out = run_contract("agent.zio");
-    assert_markers(
-        &out,
-        "agent.zio",
-        &[
-            // A failing first attempt is retried, and the second is the
-            // candidate. `retry-calls` is the evidence that the logic
-            // asked again rather than the harness doing it.
-            "retry-status",
-            "retry-turns",
-            "retry-calls",
-            "retry-ran-twice",
-            // The ceiling the grant set ends the loop and the failure
-            // is reported, not swallowed into an exhausted run.
-            "ceiling-status",
-            "ceiling-turns",
-            "ceiling-calls",
-            "ceiling-reports-failure",
-            // A reply with no source is not a program, and a failure
-            // keeps its error for the next turn.
-            "source-of-empty",
-            "source-of-present",
-            "feedback-keeps-error",
-            "feedback-defaults",
-        ],
-    );
-}
-
-#[test]
 fn protocol_library_contract() {
     let out = run_contract("protocol.zio");
     assert_markers(
@@ -145,23 +117,6 @@ fn entity_library_contract() {
 }
 
 #[test]
-fn learn_library_contract() {
-    let out = run_contract("learn.zio");
-    assert_markers(
-        &out,
-        "learn.zio",
-        &[
-            "zero-loss-at-1",
-            "zero-loss-at-2",
-            "zero-loss-at-3",
-            "extrapolates",
-            "deterministic",
-            "squares",
-        ],
-    );
-}
-
-#[test]
 fn pipeline_library_contract() {
     let out = run_contract("pipeline.zio");
     assert_markers(
@@ -176,81 +131,9 @@ fn pipeline_library_contract() {
     );
 }
 
-#[test]
-fn proposer_library_contract() {
-    let out = run_contract("proposer.zio");
-    assert_markers(
-        &out,
-        "proposer.zio",
-        &[
-            "fill-holes",
-            "fill-leaves-unknown-data",
-            "parse-drops-noise",
-            "parse-nil-is-empty",
-            "extract-caps-and-dedups",
-            "prompt-has-task",
-            "prompt-has-ops",
-            "prompt-has-history",
-            "prompt-empty-history-ok",
-            "correction-mentions-format",
-            "correction-on-nil-answer",
-            "constructor-is-fn",
-        ],
-    );
-}
-
 /// W14: three indexes over one fact base, and the refusals that keep
 /// them honest — a different AST is not merged, different probe sets are
 /// not compared, and a licence violation is an error not a missing row.
-#[test]
-fn memory_library_contract() {
-    let out = run_contract("memory.zio");
-    assert_markers(
-        &out,
-        "memory.zio",
-        &[
-            // structural index
-            "shape-same",
-            "shape-differs",
-            "structural-index-count",
-            "structural-neighbours",
-            "structural-neighbours-other",
-            "merge-refuses-different-ast",
-            "merge-same-ast-id",
-            // behavioural index, under a named probe set
-            "probe-same-match",
-            "probe-differs-nil",
-            "probe-compatible-differs",
-            "behavioural-bucket-v1",
-            "behavioural-bucket-v2",
-            // licence
-            "licence-allowed",
-            "licence-own-refused-is-string",
-            "licence-source-refused-is-string",
-            "licence-refusal-carries-id",
-            // abstraction extraction
-            "abstraction-spine",
-            "abstraction-truncates-empty",
-            // total description length, definition charged
-            "dl-before-is-one-program",
-            "dl-counts-definition",
-            "dl-two-calls-one-definition",
-            "dl-not-per-call",
-            "dl-zero-definition-is-call-only",
-            "dl-one-call-loses",
-            // macro is last resort and re-checked after expansion
-            "macro-not-for-short-spine",
-            "macro-for-deep-spine",
-            "macro-candidate-carries-name",
-            "macro-recheck-after-expansion",
-            "macro-expansion-not-the-macro-call",
-        ],
-    );
-}
-
-/// W14: the optional semantic index, bound to an encoder and a space
-/// version. A space change invalidates the index unless an explicit
-/// migration re-encodes it.
 #[test]
 fn vector_library_contract() {
     let out = run_contract("vector.zio");

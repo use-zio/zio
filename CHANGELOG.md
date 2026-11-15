@@ -1,0 +1,96 @@
+# Changelog
+
+本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
+语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
+
+## 未发布（0.5-dev）
+
+### 查询与文档（L7 真正落地，勘误见 0.3.0 节）
+
+- **native 元数据全覆盖**：152 个 root native + 33 个内部面 callable（`compiler/*`、`interpreter/*`、`read-syntax`、`syntax->data`、`zio-meta-*`）全部携带 `params`/`rest`/`doc`/`category`；`(apropos "" …)` 全量 `documentation: available` 由合同测试钉死。
+- **特殊形式文档表**：44 个特殊形式全部附真实签名与文档。
+- **`(doc 'sym)` 原语**：打印符号文档（native/源码函数/宏/特殊形式均可查）。
+- **Lisp-2 查询修复**：`describe-symbol`/`help`/`(doc)` 按 ADR-044 callable 次序解析（函数槽优先、值回退）——修复后 stdlib 的 defun 面可查询；文档提取的 `definition_name` 补认 `defun` 头（0.4 主面此前全部漏提取）。
+- **wasm `eval_capture`**：`ZioSession.eval_capture(code) → {value, output, error}`——`println`/`print` 输出可被宿主捕获，浏览器 REPL 面板不再把 help 文本写进 DevTools console；`eval()` 行为不变。
+
+## 0.4.0 — 2026-11-13
+
+主题：语义级大版本——**Lisp-2 双命名空间与 defun 主面**（ADR-044）、**perform/handle 计算效应与 VM Fiber 调度器**（ADR-043）、CL 极性进核心、defun 双参数形态。迁移一句话：**defn 用户零动作**（defn 是永久别名，行为逐位不变）；新代码库级函数定义用 defun。
+
+### 语言
+
+- **Lisp-2 双命名空间（ADR-044）**：绑定环境分函数槽与值槽。头位解析序＝词法函数绑定（flet/labels）→ 全局函数槽 → 值回退 → 类型化拒绝。**defun 名**（新主面）：词法变量绑定不遮蔽头位调用（`(let [f 42] (f 1))` 仍调函数——Lisp-2 性质）；裸值引用类型化拒绝并提示 `#'`。**defn 名**：Lisp-1 行为逐位保留（let 遮蔽头位、裸名可作值传递）。
+- **`#'x` / `(function x)`**：函数槽读，defn 名经值回退仍可引用；`#'(fn …)` 是 lambda 值。新增 `funcall`（调用函数值）与 `function?`（判别）。
+- **defun 双参数形态**（语法不相交二选一）：向量形态可写多个子句（case-lambda，按 arity 首匹配，零匹配发 `no-matching-arity`）；括号形态支持 `&optional`（initform）／`&rest`／`&key`（CL lambda-list 核心解糖）。错误分型四类，三面同串。
+- **flet / labels**：函数命名空间词法绑定——槽位全部预留后闭包才编译，labels 绑定体内可自递归与相互递归。
+- **defvar / defparameter / defconstant 进核心**（CL 极性）：已绑定不重置／每次重置／名须符号。cl.zio 同名宏退役（核心原生接管，形状差异逐项吸收）；cl.zio 保留 labels/flet/dolist/prog1/ignore-errors/when-let/if-let。
+- **宏双写两槽**：defmacro 同时安装函数槽与值槽——头位/`#'` 通道与全部旧值通道均可用。
+- **and/or 双身份**：头位调用是 Rust 特殊形式（短路求值）；`#'and` 值调用走 core.zio defun（全参求值、不短路）——`(and a b)` 短路与 `(apply #'and …)` 两种身份语义分立。
+- **特殊形式表 37 → 44**：新增 defun/flet/labels/defvar/defparameter/defconstant/function。
+
+### 效应与调度（ADR-043）
+
+- **perform / handle 计算效应**：`(perform (op args…))` 沿动态前缀查找 `(handle body ((op pat… resume) …))` 子句，模式匹配成功后 handler 体继续，`resume` 是普通可调用（funcall 即续行其余 body）；未处理效应类型化拒绝（unhandled-effect 域）。挂起点按 ADR-032 冻结形状处理——不跑 cleanup、动态 extent 不弃置，恢复点续行。多 pending 按完成序 LIFO 交付；perform 零挂起 fast path 锚点无回退。
+- **VM Fiber 调度器**：`(scheduler-new)` → `scheduler-spawn!` / `scheduler-run!`（协作式驱动到 quiescent，返回完成 fiber 数）。注册效应（内建 sleep/yield）无 handler 命中时 fiber 级 park——sleep 按到期唤醒、yield 轮转让出；未注册 op 仍类型化拒绝，handle 命中时调度器不参与（两链独立）。同线程纪律（ADR-014），zio 类型不外泄宿主执行器，不绑 Tokio。
+- **Scope/取消树**：`(scope-new sched parent)` 成树，`scope-cancel!` 沿子树标记取消并**收割** parked/ready fiber（其恢复永不发生）；`scope-exit!` 脱离子树（退出后读作新鲜单元）；`scope-enter!`/`scope-exit!` 与 dynamic-wind 语义对接——取消点在 wind extent 内时 after-thunk 必跑。
+- **字节码合同 49 → 53**：EffectHandler / Perform / EndEffectHandler / DeliverPending 四指令进 VM 与 serde 序列化（三件套：rename + 探针 + 变体数断言）。
+- `funcall` / `apply` 对 Continuation 值走续体 transfer；宏值作 HOF 实参仍类型化拒绝（不受续体通道影响）。
+
+### 自举与语料
+
+- bootstrap 资产（compiler/evaluator/core/expand/reader/analyze）313 处 defn → defun 翻面，self-build 字节相等；库内 HOF 实参位自引用全部 `#'` 化。
+- 站点语料、book（sicp-guide 全部示例、syntax-reference）机械迁移完成；syntax-reference 补齐 Lisp-2/双形态/defvar 家族/flet/labels/function 文档。
+
+### 性能
+
+- 0.4 全程主锚点 vm_execute 三项（sum_loop / recursion / macro）全部为改善（终树：−2.05% / −1.95% / −5.97%，±2% 门内）；perform 零挂起 fast path（S1 引入的 DynFrame::EffectHandler + pending 检查）无回退。
+
+### 已知边界（如实声明）
+
+- perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝，S3+ 检讨；活动子句内 pause 丢弃 pending_resumes（对齐挂账）。
+- 编译面 defconstant 无异值重定义检查（B4.1 挂账）；编译面 defvar 的 initform 在已绑定时仍求值（文档化分歧）。
+- 元循环面 flet/labels 臂待补（编译面完整）；VM 面 catch 三元 e 绑定在 slot-resolve 错误路径失效、AST 面 make-instance 不可用——均为 0.3 预存在缺陷（plan/audit-remediation.md）。
+
+## 0.3.0 — 2026-11-11
+
+主题：语法完备、特性覆盖、开发可用——落地页交互式文档与函数地图随本版发布。
+
+### 语言
+
+- **多 arity 函数**：`(defn f ([x] …) ([x y] …))` 与 `(fn ([…] …) …)` 按实参数分发；零匹配报类型化 arity 错误（含期望 arity 集合）。（L1）
+- **解构**：`let` 与 fn 参数支持向量模式 `[a b & rest :as all]`（含嵌套）与 map 模式 `{:keys [x y] :as m}`。（L1）
+- **字符串库**：`str-upper` / `str-lower` / `str-capitalize` / `str-replace` / `str-index-of` / `subs` / `str-reverse`（按 char 而非 byte）。（L2）
+- **stdlib 修复**：`partial` 修复（`((partial + 1) 2)` → 3）；`first`/`rest`/`last`/`count` 对 nil 安全；`nth` 越界消息含真实索引；`take`/`drop`/`filter` 向量入向量出；`map` 支持多集合。（L3）
+- **Common Lisp 形状兼容层** `libs/std/cl.zio`：`defun` / `defvar` / `defparameter` / `labels` / `flet` / `dolist` / `prog1` / `ignore-errors` / `when-let` / `if-let` 等，语义差异点逐项文档化。（L4）
+- **语义修复**：`set!` 未绑定符号类型化拒绝（原静默创建）；`(catch type e body…)` 三元形状绑定 `e`（保留 `*error*` 兼容）；宏展开错误 span 回落调用处（原指向展开器源外位置）。（L5）
+- **续体边界显式化**：跨顶层 form 调用续体从静默错误行为改为类型化错误（"continuation escaped its run"）；单 form 内 call-cc 语义不变。（L6）
+
+### 探索与文档（开发可用）
+
+> 勘误（0.5-dev）：本节为骨架期提前写入，L7 实际未随 0.3 交付（台账 plan/release-0.3.md 状态 pending）；真正落地见上方「未发布（0.5-dev）」节。
+
+- **native 元数据全覆盖**：132 个 native 全部携带签名与文档，`help` 对所有 root 可见符号可用。（L7）
+- **特殊形式文档表**：37 个特殊形式在注册表附签名与一句话文档。（L7）
+- **探索原语**：`(doc 'sym)`、`(exports 'mod)`；`apropos` 覆盖已加载模块符号；`def` 值绑定与模块级文档提取。（L7）
+
+### 文档与站点
+
+- 落地页文档语料全量重写为 org-mode：入门 / 教程 / 语法参考 / 语言参考 / SICP 指南 / 内置库 / 参与开发。
+- **交互式代码块**：页面所有 zio 示例可编辑、可执行（浏览器内真实 WASM 引擎），输出显示在代码块下方；整页共享一个会话，底部常驻 REPL 与代码块互通定义。
+- **函数地图**：全量符号（函数/宏/native/特殊形式）可搜索、按类型过滤、看示例并直接运行；符号数据由 `;; doc:` 源码注释构建期导出。
+- 形状决策全项文档化：`~`/`~@` 准引用记号（非 Clojure 的 `,`）、`017` 为十进制、无点对与分数、`#{}` 打印形状、`catch` 形状、`format` 占位符、`monotonic-ms` 原点等。
+
+### 性能
+
+- 主锚点 vm_execute_precompiled/sum_loop_unit 全程链 1365 → 431 ns/iter（含二轮 SICP 重构 18 commit：调用协议改造、调用点缓存、Value 32B 装箱、RunState 拆分、fuel 块计费）；bench.sh 冷窗 sum_10M 2469 → 1337ms、fib_30 843 → 670ms。
+- 本版无性能回归（0.3 切片逐一对照锚点 ±5% 内）。
+
+### 已知边界（如实声明）
+
+- call-cc amb 嵌套跨帧回溯有恢复点异常——CPS amb 是正式路径（SICP 指南 S7）。
+- `#tag` tagged literal、ratio、setf、optional/:key 参数、docstring 形状：本版明确不支持（理由见语言参考）。
+- wasm 引擎包随提交重建；页面引擎 URL 携带构建戳防陈旧缓存。
+
+### 升级
+
+- 0.2.x → 0.3.0：`set!` 未绑定符号从静默创建改为报错；`catch` 形状扩展向后兼容。其余可观察差异见上。

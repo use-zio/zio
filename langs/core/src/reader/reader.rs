@@ -5,13 +5,20 @@ use crate::reader::lexer::{Token, tokenize};
 use crate::sexp::Sexp;
 use crate::span::{BytePos, SourceId, Span};
 
+/// Deepest nesting (explicit delimiters on the reader's stack, plus
+/// reader-macro recursion) one program may reach. Real code and data
+/// nest a few dozen levels; the ceiling exists so a pathological
+/// `((((…` source is refused with a structured error instead of
+/// exercising unbounded heap growth and recursive drop.
+pub const MAX_NESTING: usize = 4_096;
+
 /// Read a single S-expression from the input string.
 /// Produces a Sexp with source spans attached (using SourceId::NONE,
 /// which means spans are stripped for backward compat).
 pub fn read(input: &str) -> Result<Sexp, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
-    let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input)?;
+    let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0)?;
     if let Some(token) = tokens.peek() {
         return Err(
             ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
@@ -32,6 +39,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
             Sexp::Nil => Sexp::Nil,
             Sexp::Boolean(b) => Sexp::Boolean(b),
             Sexp::Integer(i, _) => Sexp::Integer(i, None),
+            Sexp::BigInt(b, _) => Sexp::BigInt(b, None),
             Sexp::Float(f, _) => Sexp::Float(f, None),
             Sexp::String(s, _) => Sexp::String(s, None),
             Sexp::Symbol(sym, _) => Sexp::Symbol(sym, None),
@@ -51,7 +59,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
 pub fn read_with_source(input: &str, source_id: SourceId) -> Result<Sexp, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
-    let (sexp, _) = read_from_tokens(&mut tokens, source_id, input)?;
+    let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0)?;
     if let Some(token) = tokens.peek() {
         return Err(
             ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
@@ -71,7 +79,7 @@ pub fn read_program(input: &str) -> Result<Vec<Sexp>, ReaderError> {
     let mut tokens = tokens.into_iter().peekable();
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input)?;
+        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0)?;
         results.push(strip_spans(sexp));
     }
     Ok(results)
@@ -87,7 +95,7 @@ pub fn read_program_with_source(
     let mut tokens = tokens.into_iter().peekable();
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input)?;
+        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0)?;
         results.push(sexp);
     }
     Ok(results)
@@ -106,11 +114,19 @@ fn token_span(input: &str, source_id: SourceId, start: BytePos, end: BytePos) ->
 
 /// Read from tokens using an explicit stack.
 /// Stack entries: (open_delim, items, start_pos_of_delim).
+///
+/// `depth` counts reader-macro recursion (`'`/`` ` ``/`~`/`~@`, `#(`,
+/// `#{`); combined with the explicit stack's length it bounds total
+/// tree depth, which also bounds the recursive drop of the tree.
 fn read_from_tokens(
     tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>,
     source_id: SourceId,
     input: &str,
+    depth: usize,
 ) -> Result<(Sexp, bool), ReaderError> {
+    if depth > MAX_NESTING {
+        return Err(ReaderError::NestingTooDeep(MAX_NESTING));
+    }
     let mut stack: Vec<(String, Vector<Sexp>, BytePos)> = Vec::new();
 
     // Precompute line starts once so every span gets a real line/column.
@@ -140,7 +156,7 @@ fn read_from_tokens(
                     return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                 }
                 // Reader macro: 'x → (quote x)
-                let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
@@ -166,7 +182,7 @@ fn read_from_tokens(
                     "~" => "unquote",
                     _ => "unquote-splicing",
                 };
-                let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol(form.into(), Some(span_of(start, start)));
@@ -178,7 +194,11 @@ fn read_from_tokens(
                 }
             }
             "#" => {
-                // Dispatch reader macro: #( → vector, #{ → set
+                // Dispatch reader macro: #( → vector, #{ → set, #' →
+                // quote sugar, #\ → character. ADR-034: `#` introduces
+                // only the known dispatch forms — `#"` keeps its string
+                // rejection, everything else refuses as an unknown
+                // dispatch.
                 match tokens.next() {
                     Some(tok) if tok.text == "(" => {
                         // #(1 2 3) → vector [1 2 3]
@@ -196,7 +216,8 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                                    let (inner, _) =
+                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -226,7 +247,8 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) = read_from_tokens(tokens, source_id, input)?;
+                                    let (inner, _) =
+                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -237,6 +259,29 @@ fn read_from_tokens(
                             parent.1.push_back(sexp);
                         } else {
                             return Ok((sexp, tokens.peek().is_some()));
+                        }
+                    }
+                    Some(tok) if tok.text == "'" => {
+                        // #'x → (function x) — ADR-044 function reference
+                        if tokens.peek().is_none()
+                            || tokens
+                                .peek()
+                                .is_some_and(|t| matches!(t.text.as_str(), ")" | "]" | "}"))
+                        {
+                            return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
+                        }
+                        let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
+                        let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
+                        let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
+                        // ADR-044: #' reads as (function expr) — the
+                        // function-namespace reference, not a quote.
+                        let sym = Sexp::Symbol("function".into(), Some(span_of(start, start)));
+                        let quoted =
+                            Sexp::List(vector![sym, inner], Some(span_of(start, inner_span.end)));
+                        if let Some(parent) = stack.last_mut() {
+                            parent.1.push_back(quoted);
+                        } else {
+                            return Ok((quoted, tokens.peek().is_some()));
                         }
                     }
                     Some(tok) if tok.text.starts_with('\\') && tok.text.len() > 1 => {
@@ -260,16 +305,34 @@ fn read_from_tokens(
                             return Ok((val, tokens.peek().is_some()));
                         }
                     }
-                    Some(other) => {
+                    Some(other) if other.text.starts_with('"') || other.text == "\\" => {
+                        // `#"…"` keeps the existing string-dispatch
+                        // rejection; a bare `\` keeps the character-
+                        // dispatch token error.
                         return Err(ReaderError::UnexpectedToken(other.text.clone())
                             .at(span_of(start, other.end())));
                     }
+                    Some(_) => {
+                        // ADR-034: unknown dispatch after `#`.
+                        return Err(
+                            ReaderError::UnknownDispatch("#".into()).at(span_of(start, end))
+                        );
+                    }
                     None => {
-                        return Err(ReaderError::UnexpectedEOF.at(span_of(start, end)));
+                        return Err(
+                            ReaderError::UnknownDispatch("#".into()).at(span_of(start, end))
+                        );
                     }
                 }
             }
             "(" | "[" | "{" => {
+                // The explicit stack is the nesting counter for plain
+                // delimiters: combined with `depth` it bounds tree
+                // depth, so the built tree's recursive drop stays
+                // bounded too.
+                if stack.len() + depth >= MAX_NESTING {
+                    return Err(ReaderError::NestingTooDeep(MAX_NESTING).at(span_of(start, end)));
+                }
                 stack.push((token.text.clone(), Vector::new(), start));
             }
             ")" | "]" | "}" => {
@@ -307,6 +370,20 @@ fn read_from_tokens(
                 }
             }
             _ => {
+                if token.text == "#|" {
+                    // ADR-037: the lexer emits this marker only when a
+                    // `#|` block comment ran to EOF without its `|#`.
+                    return Err(ReaderError::UnterminatedBlockComment
+                        .at(span_of(start, BytePos(input.len()))));
+                }
+                if token.text.starts_with('#') {
+                    // ADR-034: only a known dispatch may start with `#`;
+                    // the lexer atomized this token, so it is an unknown
+                    // dispatch (`#car`, `#1`, …).
+                    return Err(
+                        ReaderError::UnknownDispatch(token.text.clone()).at(span_of(start, end))
+                    );
+                }
                 // Atom token — parse with position info
                 let span = Some(span_of(start, end));
                 let val = parse_atom(&token.text, span).map_err(|e| e.at(span_of(start, end)))?;
@@ -369,17 +446,140 @@ fn parse_atom(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
             "nil" => Sexp::Nil,
             "true" => Sexp::Boolean(true),
             "false" => Sexp::Boolean(false),
-            _ => {
-                if let Ok(i) = token.parse::<i64>() {
-                    Sexp::Integer(i, span)
-                } else if let Ok(f) = token.parse::<f64>() {
-                    Sexp::Float(f, span)
-                } else {
-                    Sexp::Symbol(token.to_string(), span)
-                }
-            }
+            _ => parse_number_like(token, span)?,
         }
     })
+}
+
+/// Numeric literal policy (WP-01, amended by the ADR-028 细则 and
+/// extended by ADR-037): a token with integer syntax — decimal
+/// (`[+-]?[0-9]+`), hex/binary prefixed (`[+-]?0[xXbB]…`), or `_`-grouped
+/// — that does not fit `i64` is an exact bigint literal, never an
+/// approximate float — the value the program wrote keeps every digit.
+/// A token that looks like an integer literal but violates the ADR-037
+/// grouping rules is a typed refusal, not a symbol fallback. Float syntax
+/// requires at least one digit plus a `.` or exponent, so the symbols
+/// `inf`, `nan` and `infinity` stay symbols even though Rust's `f64`
+/// parser would accept them. Anything else is a symbol, as before.
+fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderError> {
+    match classify_integer_literal(token) {
+        IntegerLiteral::Valid { digits, radix } => {
+            return match i64::from_str_radix(&digits, radix) {
+                Ok(i) => Ok(Sexp::Integer(i, span)),
+                // ADR-028 细则 (2026-11-07): out-of-range integer syntax is
+                // now an exact bigint literal — the value the program wrote.
+                Err(_) => num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix).map_or_else(
+                    || Err(ReaderError::IntegerOutOfRange(token.to_string())),
+                    |b| Ok(Sexp::BigInt(b, span)),
+                ),
+            };
+        }
+        // ADR-037: `_1`, `1_`, `1__0`, `0x`, `0b2`, … were written as
+        // numbers; refusing them beats silently reading a symbol.
+        IntegerLiteral::Malformed => {
+            return Err(ReaderError::MalformedNumber(token.to_string()));
+        }
+        IntegerLiteral::NotInteger => {}
+    }
+    if is_float_syntax(token) {
+        if let Ok(f) = token.parse::<f64>() {
+            return Ok(Sexp::Float(f, span));
+        }
+    }
+    Ok(Sexp::Symbol(token.to_string(), span))
+}
+
+/// `[+-]?[0-9]+` — pure integer syntax, no fraction or exponent.
+pub fn is_integer_syntax(token: &str) -> bool {
+    let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Float syntax: a digit somewhere, plus a `.` or an exponent marker.
+/// The digit requirement keeps `inf`/`nan`-style tokens symbols.
+pub fn is_float_syntax(token: &str) -> bool {
+    if !token.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    token.contains('.') || token.contains('e') || token.contains('E')
+}
+
+/// ADR-037 integer-literal classification of a token.
+///
+/// A token is an integer-literal candidate when, after an optional sign,
+/// it is either radix-prefixed (`0x`/`0X`, `0b`/`0B`) or consists only of
+/// decimal digits and `_` with at least one digit. A candidate is
+/// [`IntegerLiteral::Valid`] when every remaining character is a radix
+/// digit and `_` groups sit strictly between digits; otherwise it is
+/// [`IntegerLiteral::Malformed`] — a leading/trailing/consecutive `_`,
+/// an empty radix prefix (`0x`), or a digit foreign to the radix (`0b2`).
+/// Tokens mixing in other characters are not number-shaped at all and
+/// stay [`IntegerLiteral::NotInteger`] (symbols, floats).
+pub enum IntegerLiteral {
+    /// A valid literal. `digits` carries the optional sign plus digits
+    /// only (prefix and `_` stripped), ready for `from_str_radix`.
+    Valid { digits: String, radix: u32 },
+    /// Number-shaped but ill-formed under the ADR-037 rules.
+    Malformed,
+    /// Not an integer literal at all.
+    NotInteger,
+}
+
+/// Radix prefixes: `0x`/`0X` base 16, `0b`/`0B` base 2.
+fn radix_prefix(body: &str) -> Option<(u32, &str)> {
+    match body.as_bytes() {
+        [b'0', b'x' | b'X', ..] => Some((16, &body[2..])),
+        [b'0', b'b' | b'B', ..] => Some((2, &body[2..])),
+        _ => None,
+    }
+}
+
+/// Validate `_` grouping: groups must be non-empty and strictly between
+/// digits — no leading/trailing `_`, no `__`.
+fn grouping_is_valid(digits: &str) -> bool {
+    !digits.starts_with('_') && !digits.ends_with('_') && !digits.contains("__")
+}
+
+/// Validate `_` grouping on `rest` and strip it, checking every remaining
+/// character is a digit of `radix`.
+fn radix_digits(rest: &str, radix: u32) -> Option<String> {
+    if !grouping_is_valid(rest) {
+        return None;
+    }
+    let stripped: String = rest.chars().filter(|c| *c != '_').collect();
+    if stripped.is_empty() || !stripped.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    Some(stripped)
+}
+
+pub fn classify_integer_literal(token: &str) -> IntegerLiteral {
+    let (sign, body) = match token.as_bytes() {
+        [b'+' | b'-', ..] => (&token[..1], &token[1..]),
+        _ => ("", token),
+    };
+    if let Some((radix, rest)) = radix_prefix(body) {
+        return match radix_digits(rest, radix) {
+            Some(digits) => IntegerLiteral::Valid {
+                digits: format!("{sign}{digits}"),
+                radix,
+            },
+            None => IntegerLiteral::Malformed,
+        };
+    }
+    if !body.is_empty()
+        && body.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        && body.bytes().any(|b| b.is_ascii_digit())
+    {
+        return match radix_digits(body, 10) {
+            Some(digits) => IntegerLiteral::Valid {
+                digits: format!("{sign}{digits}"),
+                radix: 10,
+            },
+            None => IntegerLiteral::Malformed,
+        };
+    }
+    IntegerLiteral::NotInteger
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::span::SourceId;
 use crate::value::Value;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 /// A loaded or declared module.
 ///
@@ -17,7 +17,7 @@ pub struct Module {
     /// Hierarchical module name, e.g. ["zio", "math"]
     pub name: Vec<String>,
     /// The module's own environment (child of parent env)
-    pub env: Arc<Env>,
+    pub env: Gc<Env>,
     /// Symbols explicitly exported
     pub exports: Vec<String>,
     /// Source file, if loaded from disk
@@ -26,10 +26,10 @@ pub struct Module {
 
 impl Module {
     /// Create a new empty module with the given name.
-    pub fn new(name: Vec<String>, parent: &Arc<Env>) -> Self {
+    pub fn new(name: Vec<String>, parent: &Gc<Env>) -> Self {
         Module {
             name,
-            env: Arc::new(Env::new(Some(parent.clone()))),
+            env: Gc::new(Env::new(Some(parent.clone()))),
             exports: Vec::new(),
             source: None,
         }
@@ -42,7 +42,10 @@ impl Module {
 
     pub fn validate_exports(&self) -> Result<(), EvalError> {
         for name in &self.exports {
-            if self.env.get_owned(name).is_none() {
+            // B5 (ADR-044): defun members live in the function slot — an
+            // owned export is a function-slot or value-slot binding of
+            // this module env.
+            if self.env.get_fn_owned(name).is_none() && self.env.get_owned(name).is_none() {
                 return Err(EvalError::custom(format!(
                     "module {} export {name} is not an owned binding",
                     self.display_name()
@@ -54,7 +57,9 @@ impl Module {
 
     pub fn exported(&self, name: &str) -> Option<Value> {
         if self.exports.iter().any(|export| export == name) {
-            self.env.get_owned(name)
+            self.env
+                .get_fn_owned(name)
+                .or_else(|| self.env.get_owned(name))
         } else {
             None
         }
@@ -67,6 +72,14 @@ pub struct ModuleTable {
     pub modules: Vec<Module>,
     /// Stack of file paths being loaded (circular require detection).
     pub loading_stack: Vec<PathBuf>,
+    /// Modules whose bodies are currently being evaluated (ADR-024 细则
+    /// 循环政策): a `require` of a still-defining module — including a
+    /// module requiring itself — is a typed error instead of a misleading
+    /// loader-miss.
+    pub defining: Vec<Vec<String>>,
+    /// First-class symbol packages (WP-07 slice 2, ADR-024 细则 2),
+    /// keyed by name; registering a same-name package replaces it.
+    pub packages: Vec<Gc<crate::zos::package::Package>>,
 }
 
 impl ModuleTable {
@@ -74,7 +87,35 @@ impl ModuleTable {
         ModuleTable {
             modules: Vec::new(),
             loading_stack: Vec::new(),
+            defining: Vec::new(),
+            packages: Vec::new(),
         }
+    }
+
+    /// Register a package by name, replacing any same-name entry.
+    pub fn register_package(&mut self, pkg: Gc<crate::zos::package::Package>) {
+        self.packages.retain(|p| p.name != pkg.name);
+        self.packages.push(pkg);
+    }
+
+    /// Find a registered package by name.
+    pub fn find_package(&self, name: &str) -> Option<Gc<crate::zos::package::Package>> {
+        self.packages.iter().find(|p| p.name == name).cloned()
+    }
+
+    /// Mark a module body as being evaluated (module form entered).
+    pub fn begin_defining(&mut self, name: &[String]) {
+        self.defining.push(name.to_vec());
+    }
+
+    /// Mark the module body finished (registered or failed).
+    pub fn end_defining(&mut self, name: &[String]) {
+        self.defining.retain(|n| n != name);
+    }
+
+    /// Whether a module with this name is mid-definition.
+    pub fn is_defining(&self, name: &[String]) -> bool {
+        self.defining.iter().any(|n| n == name)
     }
 
     /// Register a module.
@@ -186,7 +227,7 @@ mod tests {
     #[test]
     fn test_module_registry() {
         let mut reg = ModuleTable::new();
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         let m = Module::new(vec!["test".into()], &env);
         reg.register(m);
         assert!(reg.is_loaded(&["test".into()]));

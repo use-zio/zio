@@ -1,0 +1,340 @@
+#+TITLE: 教程：从表达式到续体
+#+DESCRIPTION: 渐进式 Zio 教程——值、函数、数据、宏、对象、错误恢复与 call/cc。每一节示例都可以直接编辑运行，全部示例共享同一个会话。
+#+ORDER: 2
+
+* 值与表达式
+
+Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
+
+#+BEGIN_SRC zio
+42
+3.14
+"你好, zio"
+:key
+#+END_SRC
+
+算术是前缀记法；括号里第一个位置是操作符。
+
+#+BEGIN_SRC zio
+(+ 1 2 3)
+(* (+ 2 3) 4)
+(sqrt 144)
+#+END_SRC
+
+整数超宽不静默降级——精确值一直保持。
+
+#+BEGIN_SRC zio
+(* 99999999999999999999 2)
+#+END_SRC
+
+* 绑定与函数
+
+=def= 定义顶层名字；=let= 建立局部绑定；=defun= 定义函数（参数用向量）。
+
+#+BEGIN_SRC zio
+(def greeting "hello")
+(let [a 2 b 3] (* a b))
+
+(defun square [x] (* x x))
+(square 12)
+#+END_SRC
+
+函数是一等值：可以传递、返回、存进数据结构。
+
+#+BEGIN_SRC zio
+(def twice (fn [f] (fn [x] (f (f x)))))
+((twice square) 3)
+
+(map square [1 2 3 4])
+(filter odd? [1 2 3 4 5])
+(reduce + 0 [1 2 3 4 5])
+#+END_SRC
+
+可变参数用 =& rest= 收集。
+
+#+BEGIN_SRC zio
+(defun my-list [first & rest] (cons first rest))
+(my-list 1 2 3)
+#+END_SRC
+
+** 多 arity
+
+=defun= 与 =fn= 接受多个子句：按实参数从上到下首匹配（精确子句匹配 =argc=n=，=& rest= 子句匹配 =argc>=n=）；零匹配报条件 =no-matching-arity=。
+
+#+BEGIN_SRC zio
+(defun abs2
+  ([x] (if (< x 0) (- x) x))
+  ([x y] (max (abs2 x) (abs2 y))))
+[(abs2 -5) (abs2 3 9)]
+#+END_SRC
+
+#+BEGIN_SRC zio
+(defun greet
+  ([name] (str "hi " name))
+  ([name & titles] (str "hi " name " " (count titles))))
+[(greet "Ada") (greet "Ada" :dr :prof)]
+#+END_SRC
+
+** 解构
+
+=let= 与 fn 参数都支持向量模式与 map 模式（可嵌套）：向量 =[a b & rest :as all]=（=rest= 是 list、不足报错、多余丢弃）；map ={:keys [x y] :as m}=（缺键绑 nil）。
+
+#+BEGIN_SRC zio
+(let [[a b & rest :as all] [1 2 3 4]]
+  [a b rest all])
+#+END_SRC
+
+#+BEGIN_SRC zio
+(let [{:keys [name] :as u} {:name "zio"}]
+  [name u])
+(let [[[a b] c] [[1 2] 3]]
+  (+ a b c))
+#+END_SRC
+
+* 数据结构
+
+列表 =('=)、向量 =[...]=、映射 ={...}=、集合 =#{...}=——字面量即数据。
+
+#+BEGIN_SRC zio
+'(a b c)
+[1 :two "three"]
+{:name "zio" :paradigm "lisp"}
+#{1 2 3}
+#+END_SRC
+
+映射操作：取值、放入、更新嵌套路径。
+
+#+BEGIN_SRC zio
+(def user {:name "Ada" :age 36})
+(get user :name)
+(assoc user :lang "zio")
+(assoc-in user [:address :city] "London")
+#+END_SRC
+
+序列工具一瞥。
+
+#+BEGIN_SRC zio
+(range 5)
+(take 3 (range 100))
+(->> (range 10)
+     (filter even?)
+     (map (fn [x] (* x x)))
+     (reduce + 0))
+#+END_SRC
+
+=->= 与 =->>= 是线程宏：把上一个结果插进下一个调用的第一个/最后一个参数位。上面等价于嵌套写法 =(reduce + 0 (map square (filter even? (range 10))))=。
+
+* 条件与递归
+
+=if= 永远三段或两段；=cond= 按条件从上到下；=case= 的测试值不求值。
+
+#+BEGIN_SRC zio
+(defun classify [n]
+  (cond
+    ((< n 0) :negative)
+    ((= n 0) :zero)
+    (else :positive)))
+(classify -5)
+
+(defun size-name [n]
+  (case n 1 :small 2 :medium (else :large)))
+(size-name 2)
+#+END_SRC
+
+=loop/recur= 是循环与递归的统一形态：=recur= 跳回绑定起点且不消耗栈。
+
+#+BEGIN_SRC zio
+(loop [i 0 acc 1]
+  (if (= i 5)
+    acc
+    (recur (+ i 1) (* acc 2))))
+#+END_SRC
+
+函数级尾调用同样不消耗栈——一百万层递归也没问题。
+
+#+BEGIN_SRC zio
+(defun count-down [n]
+  (if (= n 0)
+    :done
+    (count-down (- n 1))))
+(count-down 2000000)
+#+END_SRC
+
+* 引用与宏
+
+=quote= 让代码变数据；=quasiquote=（反引号）搭 =~=（unquote）与 =~@=（splice）写模板。注意：zio 用 =~= 而不是 Clojure 的逗号。
+
+#+BEGIN_SRC zio
+'(a (+ 1 2) c)
+`(a ~(+ 1 2) c)
+(def xs [3 4])
+`(0 ~@xs 5)
+#+END_SRC
+
+=defmacro= 在求值前变换代码。宏接收代码（数据），返回代码。
+
+#+BEGIN_SRC zio
+(defmacro unless [test body]
+  (list 'if test nil body))
+(unless false :ran)
+
+(defmacro infix [a op b]
+  (list op a b))
+(infix 2 + 3)
+#+END_SRC
+
+卫生宏用 =syntax-rules=：模式匹配 + 自动重命名，不会意外捕获调用方的名字。
+
+#+BEGIN_SRC zio
+(defmacro swap! (syntax-rules ()
+  ((swap! a b) (let [tmp a] (set! a b) (set! b tmp)))))
+(def p 1) (def q 2)
+(swap! p q)
+(list p q)
+#+END_SRC
+
+展开过程可查。
+
+#+BEGIN_SRC zio
+(macroexpand-1 '(unless true :x))
+#+END_SRC
+
+* 错误、handler 与 restart
+
+=error!= 发出条件信号（条件以符号命名）；=with-handlers= 按条件名分派 handler。这里的语义是严格的 CL 风格：handler 的返回值只是 decline，条件继续外传；真正的恢复由 restart 承担——handler 里调用 =invoke-restart=，外层 =restart-case= 提供恢复策略。
+
+#+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
+(validate 42)
+#+END_SRC
+
+只 decline 不恢复：条件继续外传，最终 uncaught。下面的块运行会以错误收场——这正是要演示的语义，页面上点运行可以直接观察。
+
+#+BEGIN_SRC zio :eval no
+(with-handlers ((bad-age (fn [c] :just-declining)))
+  (validate -5))
+#+END_SRC
+
+完整恢复：handler 捕获条件并选择一个 restart，restart-case 声明它怎么做。
+
+#+BEGIN_SRC zio
+(with-handlers ((bad-age (fn [c] (invoke-restart 'use-value 0))))
+  (restart-case (validate -5)
+    (use-value (fallback) fallback)))
+#+END_SRC
+
+完整续体 =call-cc= 捕获「当前计算剩余部分」，可多次调用。全位置可用：顶层、尾位置、实参位、初始化位。
+
+#+BEGIN_SRC zio
+(call-cc (fn [k]
+  (k :escaped)
+  :unreached))
+#+END_SRC
+
+非尾位置同样成立。
+
+#+BEGIN_SRC zio
+(+ 100 (call-cc (fn [k] (k 5))))
+#+END_SRC
+
+=list-product= 风格的提前返回是 call-cc 的经典用法：找到即逃逸。
+
+#+BEGIN_SRC zio
+(defun find-first-even [xs]
+  (call-cc (fn [return]
+    (loop [ys xs]
+      (cond
+        ((nil? ys) nil)
+        ((even? (first ys)) (return (first ys)))
+        (else (recur (rest ys))))))))
+(find-first-even '(1 3 4 6))
+#+END_SRC
+
+* 对象与多分派
+
+ZOS：类描述对象，泛型函数按参数类型选择方法。
+
+#+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 3 :y 4))
+(slot-value p :x)
+#+END_SRC
+
+#+BEGIN_SRC zio
+(defgeneric area (shape))
+(defmethod area ((s point)) 0)
+(area p)
+#+END_SRC
+
+* 模块与包
+
+inline 模块声明出口，限定名访问。
+
+#+BEGIN_SRC zio
+(module arith (export double inc)
+  (defun double [x] (* 2 x))
+  (defun inc [x] (+ x 1)))
+arith/double 21
+(arith/inc 20)
+#+END_SRC
+
+文件即模块：文件名 = 模块名，顶层 =def=，=(export ...)= 声明出口，=(require :模块名)= 装载后同样用限定名访问（下面的形状演示，需要文件宿主）。
+
+#+BEGIN_SRC zio :eval no
+(require :std.pipeline)
+(pipeline/map inc [1 2 3])
+#+END_SRC
+
+包管理符号身份（ADR-024）：=defpackage= 声明包（铸一等 Package 身份），=in-package= 切换当前包，=intern= 造符号。
+
+#+BEGIN_SRC zio
+(defpackage :demo :export (:run))
+(find-package :demo)
+(in-package :demo)
+(current-package)
+#+END_SRC
+
+* 字符串与实用宏
+
+字符串工具按字符（而非字节）处理 unicode。
+
+#+BEGIN_SRC zio
+[(str-upper "zio lisp") (str-replace "a-b-c" "-" "+") (subs "zio-lisp" 4)]
+#+END_SRC
+
+序列函数对 nil 安全（对齐 Clojure），向量进向量出：
+
+#+BEGIN_SRC zio
+[(first nil) (count nil) (map + [1 2] [3 4]) (take 2 [1 2 3])]
+#+END_SRC
+
+=when-let= / =if-let= 把"求值一次并判空"变成绑定：
+
+#+BEGIN_SRC zio
+(if-let [user (get {:name "Ada"} :name)]
+  (str "hello " user)
+  :anonymous)
+#+END_SRC
+
+写过 Common Lisp？=defun= / =defvar= / =labels= / =dolist= 这些形状在 =std.cl= 里直接可用——见[[/cl-compat/][CL 兼容层]]。
+
+* 探索语言
+
+help / describe-symbol / apropos 是语言内的一等探索通道——你（或 agent）用它查任何符号。
+
+#+BEGIN_SRC zio
+(help (quote take))
+#+END_SRC
+
+#+BEGIN_SRC zio
+(apropos "string" 0 10)
+#+END_SRC
+
+#+BEGIN_SRC zio
+(describe-symbol (quote take))
+#+END_SRC
+
+更多函数见[[/reference/functions/][函数地图]]；完整语法形状见[[/syntax/][语法参考]]；形状决策与语义边界（为什么 =~= 不是逗号、=catch= 怎么绑定、=monotonic-ms= 原点在哪）见[[/language-reference/][语言参考]]。

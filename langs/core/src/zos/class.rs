@@ -1,6 +1,5 @@
-use std::sync::Arc;
-
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::value::Value;
 use crate::zos::object::{Class, ClassRef};
 
@@ -40,7 +39,9 @@ impl ClassRegistry {
         match val {
             Value::Nil => self.find_by_name("Nil").unwrap_or_else(|| top.clone()),
             Value::Boolean(_) => self.find_by_name("Boolean").unwrap_or_else(|| top.clone()),
-            Value::Integer(_) => self.find_by_name("Integer").unwrap_or_else(|| top.clone()),
+            Value::Integer(_) | Value::BigInt(_) => {
+                self.find_by_name("Integer").unwrap_or_else(|| top.clone())
+            }
             Value::Float(_) => self.find_by_name("Float").unwrap_or_else(|| top.clone()),
             Value::String(_) => self.find_by_name("String").unwrap_or_else(|| top.clone()),
             Value::Symbol(_) => self.find_by_name("Symbol").unwrap_or_else(|| top.clone()),
@@ -49,6 +50,7 @@ impl ClassRegistry {
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
             Value::Map(_) => self.find_by_name("Map").unwrap_or_else(|| top.clone()),
             Value::Function(_) => self.find_by_name("Function").unwrap_or_else(|| top.clone()),
+            Value::Package(_) => self.find_by_name("Package").unwrap_or_else(|| top.clone()),
             Value::NativeFunction(_) => self
                 .find_by_name("NativeFunction")
                 .unwrap_or_else(|| top.clone()),
@@ -63,6 +65,9 @@ impl ClassRegistry {
             Value::Buffer(_) => self.find_by_name("Buffer").unwrap_or_else(|| top.clone()),
             Value::Future(_) => self.find_by_name("Future").unwrap_or_else(|| top.clone()),
             Value::Channel(_) => self.find_by_name("Channel").unwrap_or_else(|| top.clone()),
+            Value::Continuation(_) => self
+                .find_by_name("Continuation")
+                .unwrap_or_else(|| top.clone()),
         }
     }
 }
@@ -72,7 +77,7 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
     let mut classes = Vec::new();
 
     // Top class (TObject)
-    let top = Arc::new(Class {
+    let top = Gc::new(Class {
         name: "TObject".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
@@ -101,7 +106,7 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
         "Channel",
     ] {
         let cpl = vec![name.to_string(), "TObject".into()];
-        let c = Arc::new(Class {
+        let c = Gc::new(Class {
             name: name.to_string(),
             superclasses: vec![top.clone()],
             slots: Vec::new(),
@@ -115,11 +120,17 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
 
 /// Check if a class is a subclass of (or equal to) another, by name.
 pub fn is_subclass_of(c: &ClassRef, target: &ClassRef) -> bool {
-    if c.name == target.name {
+    is_subclass_of_name(c, &target.name)
+}
+
+/// Subclass check against a specializer name, without materializing a
+/// throwaway class per dispatch check.
+pub fn is_subclass_of_name(c: &ClassRef, name: &str) -> bool {
+    if c.name == name {
         return true;
     }
     for sc in &c.superclasses {
-        if is_subclass_of(sc, target) {
+        if is_subclass_of_name(sc, name) {
             return true;
         }
     }
@@ -205,21 +216,21 @@ mod tests {
     #[test]
     fn test_c3_linearization_diamond() {
         // Class O (TObject)
-        let o = Arc::new(Class {
+        let o = Gc::new(Class {
             name: "O".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["O".into()],
         });
         // Class A extends O
-        let a = Arc::new(Class {
+        let a = Gc::new(Class {
             name: "A".into(),
             superclasses: vec![o.clone()],
             slots: vec![],
             cpl: vec!["A".into(), "O".into()],
         });
         // Class B extends O
-        let b = Arc::new(Class {
+        let b = Gc::new(Class {
             name: "B".into(),
             superclasses: vec![o.clone()],
             slots: vec![],

@@ -42,7 +42,7 @@ fn pure_values_encode_without_reference_nodes() {
 #[test]
 fn native_bindings_record_registration_never_counter_ids() {
     let native = zio_core::value::NativeFn::new("test-binding", |_args, _| Ok(Value::Nil));
-    let image = encode(&[Value::NativeFunction(native)]);
+    let image = encode(&[Value::NativeFunction(Arc::new(native))]);
     let node = image
         .nodes
         .iter()
@@ -68,18 +68,12 @@ fn native_bindings_record_registration_never_counter_ids() {
 
 #[test]
 fn active_futures_and_channels_are_rejected_by_name() {
-    let future = Value::Future(Arc::default());
+    let future = Value::Future(zio_core::gc::Gc::new(zio_core::value::FutureCell::new()));
     let error = image::encode_graph(&[future], &ImageLimits::default()).unwrap_err();
     assert!(error.to_string().contains("future"), "{error}");
-    let (_, rx) = std::sync::mpsc::channel::<Value>();
-    let channel = zio_core::value::ChannelPair {
-        tx: parking_lot::Mutex::new(zio_core::value::ChannelTx::Async(
-            std::sync::mpsc::channel().0,
-        )),
-        rx: parking_lot::Mutex::new(rx),
-    };
+    let channel = zio_core::value::ChannelPair::new(None);
     let error = image::encode_graph(
-        &[Value::Channel(Arc::new(channel))],
+        &[Value::Channel(zio_core::gc::Gc::new(channel))],
         &ImageLimits::default(),
     )
     .unwrap_err();
@@ -103,7 +97,7 @@ fn one_environment_referenced_twice_is_one_node() {
     let image = encode(&[
         Value::Function(inner.clone()),
         Value::Function(inner),
-        Value::Function(Arc::new(zio_core::value::Function {
+        Value::Function(zio_core::gc::Gc::new(zio_core::value::Function {
             params: zio_core::im::Vector::new(),
             rest_param: None,
             body: zio_core::sexp::Sexp::Nil,
@@ -172,7 +166,7 @@ fn cyclic_environment_terminates_with_mutual_refs() {
 
 #[test]
 fn zos_identity_shares_but_anonymous_instances_clone() {
-    let class = Arc::new(zio_core::zos::object::Class {
+    let class = zio_core::gc::Gc::new(zio_core::zos::object::Class {
         name: "Box".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
@@ -184,10 +178,10 @@ fn zos_identity_shares_but_anonymous_instances_clone() {
     twin.header.identity = Some(7);
     let anonymous = zio_core::value::ZosInstance::new(class);
     let image = encode(&[
-        Value::Object(Box::new(shared)),
-        Value::Object(Box::new(twin)),
-        Value::Object(Box::new(anonymous.clone())),
-        Value::Object(Box::new(anonymous)),
+        Value::object(Box::new(shared)),
+        Value::object(Box::new(twin)),
+        Value::object(Box::new(anonymous.clone())),
+        Value::object(Box::new(anonymous)),
     ]);
     let objects: Vec<_> = image
         .nodes
@@ -248,7 +242,7 @@ fn limits_reject_unbounded_graphs_with_named_errors() {
     // Pure nesting is bounded by an explicit depth budget: recursion must
     // stop before the test stack is at risk (deep Values already overflow
     // plain drop, the known quoted-list runtime limit).
-    let deep: Value = (0..300).fold(Value::Nil, |acc, _| Value::List(vec![acc].into()));
+    let deep: Value = (0..300).fold(Value::Nil, |acc, _| Value::List(Arc::new(vec![acc].into())));
     let budget = ImageLimits {
         max_depth: 8,
         ..ImageLimits::default()
@@ -276,7 +270,7 @@ fn wire_rejects_unknown_kind_orphan_ref_duplicate_id_and_mismatch() {
     let error = image::wire::Image::parse(&unknown).unwrap_err();
     assert!(error.to_string().contains("unknown node kind"), "{error}");
 
-    let mut image = encode(&[Value::List(vec![Value::Integer(1)].into())]);
+    let mut image = encode(&[Value::List(Arc::new(vec![Value::Integer(1)].into()))]);
     // Point the list's element at a missing node.
     let list_id = image.nodes.iter().find(|n| n.kind == "list").unwrap().id;
     image.nodes[list_id].payload["items"] = serde_json::json!([{ "$ref": 999 }]);
@@ -439,14 +433,14 @@ fn restored_macro_expands_in_the_new_context() {
         .expect("macroexpand");
     assert_eq!(
         expanded,
-        Value::List(
+        Value::List(Arc::new(
             vec![
                 Value::Symbol("+".into()),
                 Value::Integer(3),
                 Value::Integer(3),
             ]
             .into()
-        )
+        ))
     );
 }
 
@@ -529,7 +523,7 @@ fn missing_native_binding_and_version_mismatch_are_named_errors() {
     let native = zio_core::value::NativeFn::new("only-in-one", |_args, _| Ok(Value::Nil));
     let image = save::save_image(
         &ctx1,
-        &[Value::NativeFunction(native)],
+        &[Value::NativeFunction(Arc::new(native))],
         &ImageLimits::default(),
     )
     .expect("save");
@@ -591,14 +585,14 @@ fn image_session_example_round_trips_end_to_end() {
     );
     assert_eq!(
         bootstrap::eval_source(&ctx2, "s3.zio", "(macroexpand-1 '(twice 3))").unwrap(),
-        Value::List(
+        Value::List(Arc::new(
             vec![
                 Value::Symbol("+".into()),
                 Value::Integer(3),
                 Value::Integer(3),
             ]
             .into()
-        )
+        ))
     );
     assert_eq!(
         bootstrap::eval_source(&ctx2, "s4.zio", "(describe box)").unwrap(),

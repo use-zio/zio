@@ -1,0 +1,1297 @@
+//! Module value <-> artifact; instruction <-> Value encoding.
+
+use std::sync::Arc;
+
+use im::{HashMap as ImHashMap, Vector, vector};
+
+use crate::error::EvalError;
+use crate::value::Value;
+
+use super::*;
+
+// ─── Source / compile path ──────────────────────────────────────────────
+
+// ─── Module value <-> artifact ──────────────────────────────────────────
+
+pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> {
+    let Value::Map(map) = v else {
+        return Err(EvalError::custom("expected module value (map)"));
+    };
+    let get = |k: &str| -> Result<Value, EvalError> {
+        map.get(&Value::Keyword(k.into()))
+            .or_else(|| map.get(&Value::String(k.into())))
+            .cloned()
+            .ok_or_else(|| EvalError::custom(format!("module value missing :{k}")))
+    };
+    let version = match get("version")? {
+        Value::Integer(i) => i as u32,
+        other => {
+            return Err(EvalError::custom(format!(
+                "version must be integer, got {other}"
+            )));
+        }
+    };
+    if version != MODULE_VERSION {
+        return Err(EvalError::custom(format!(
+            "unsupported module version {version}, expected {MODULE_VERSION}"
+        )));
+    }
+    let name = match get("name")? {
+        Value::String(s) => s,
+        other => {
+            return Err(EvalError::custom(format!(
+                "name must be string, got {other}"
+            )));
+        }
+    };
+    let entry = match get("entry")? {
+        Value::Integer(i) => i as usize,
+        other => {
+            return Err(EvalError::custom(format!(
+                "entry must be integer, got {other}"
+            )));
+        }
+    };
+    let functions = match get("functions")? {
+        Value::Vector(v) => v,
+        other => {
+            return Err(EvalError::custom(format!(
+                "functions must be vector, got {other}"
+            )));
+        }
+    };
+    let constants = match get("constants")? {
+        Value::Vector(v) => v,
+        other => {
+            return Err(EvalError::custom(format!(
+                "constants must be vector, got {other}"
+            )));
+        }
+    };
+    let mut slots: Vec<GlobalSlot> = Vec::new();
+    // P-2 (PF-5): instructions/constants live in contiguous boxed slices —
+    // the RRB-tree index of im::Vector cost a chunk lookup per fetch; the
+    // hot path pays pointer arithmetic instead. Artifacts are immutable
+    // after decode, so the slice owns them outright.
+    let fn_records: Vec<FunctionRecord> = functions
+        .iter()
+        .map(|v| value_to_record(v, &mut slots))
+        .collect::<Result<_, _>>()?;
+    let consts: Vec<Constant> = constants
+        .iter()
+        .map(value_to_constant)
+        .collect::<Result<_, _>>()?;
+    if entry >= fn_records.len() {
+        return Err(EvalError::invalid_form(format!(
+            "entry function index {entry} out of range"
+        )));
+    }
+    for record in fn_records.iter() {
+        validate_function(record, fn_records.len(), consts.len(), slots.len())?;
+    }
+    // Optional: a module that predates the field, or one compiled
+    // without an exported entry, still decodes. Callers that need the
+    // name decide for themselves whether its absence is fatal.
+    let entry_name = match map.get(&Value::Keyword("entry-name".into())) {
+        Some(Value::String(n)) => Some(n.clone()),
+        _ => None,
+    };
+    let source = match map
+        .get(&Value::Keyword("source".into()))
+        .or_else(|| map.get(&Value::String("source".into())))
+    {
+        Some(Value::String(text)) => Some(Arc::new(SourceProvenance::new(text.clone()))),
+        Some(Value::Nil) | None => None,
+        Some(_) => {
+            return Err(EvalError::invalid_form(
+                "module source must be string or nil",
+            ));
+        }
+    };
+    Ok(ModuleArtifact {
+        version: version as u32,
+        name,
+        entry,
+        functions: fn_records.into_boxed_slice(),
+        constants: consts.into_boxed_slice(),
+        entry_name,
+        source,
+        slots,
+    })
+}
+
+pub(crate) fn value_to_record(
+    v: &Value,
+    slots: &mut Vec<GlobalSlot>,
+) -> Result<FunctionRecord, EvalError> {
+    let Value::Map(map) = v else {
+        return Err(EvalError::custom("function record must be a map"));
+    };
+    let get = |k: &str| -> Result<Value, EvalError> {
+        map.get(&Value::Keyword(k.into()))
+            .or_else(|| map.get(&Value::String(k.into())))
+            .cloned()
+            .ok_or_else(|| EvalError::custom(format!("function record missing :{k}")))
+    };
+    let params_v = match get("params")? {
+        Value::Vector(v) | Value::List(v) => v,
+        _ => return Err(EvalError::custom("params must be a vector/list")),
+    };
+    let params: Vector<String> = params_v
+        .iter()
+        .map(|x| match x {
+            Value::String(s) => Ok(s.clone()),
+            other => Err(EvalError::custom(format!(
+                "param name must be string, got {other}"
+            ))),
+        })
+        .collect::<Result<_, _>>()?;
+    let rest = match get("rest")? {
+        Value::String(s) => Some(s),
+        Value::Nil => None,
+        other => {
+            return Err(EvalError::custom(format!(
+                "rest must be string or nil, got {other}"
+            )));
+        }
+    };
+    let locals = match get("locals")? {
+        Value::Integer(i) => i as usize,
+        other => {
+            return Err(EvalError::custom(format!(
+                "locals must be integer, got {other}"
+            )));
+        }
+    };
+    // The compiler emits lexical descriptors. Closure creation resolves them
+    // to shared cells, including reservations that have not been defined yet.
+    let captures: Vector<Value> = match get("captures")? {
+        // `v` is the ADR-040 boxed handle; the inner persistent vector
+        // clones by shared root (O(1)), so the unpack is cheap.
+        Value::Vector(v) | Value::List(v) => (*v).clone(),
+        Value::Nil => Vector::new(),
+        _ => return Err(EvalError::custom("captures must be vector/list")),
+    };
+    let code_v = match get("code")? {
+        Value::Vector(v) => v,
+        _ => return Err(EvalError::custom("code must be vector")),
+    };
+    let code: Vec<Instruction> = code_v
+        .iter()
+        .map(|x| value_to_instruction(x, slots))
+        .collect::<Result<_, _>>()?;
+    let debug_v = match get("debug")? {
+        Value::Vector(v) => v,
+        _ => return Err(EvalError::custom("debug must be vector")),
+    };
+    let debug: Vector<Option<(usize, usize)>> = debug_v
+        .iter()
+        .map(|x| match x {
+            Value::Nil => Ok(None),
+            Value::Vector(v) | Value::List(v) if v.len() == 2 => {
+                let line = match &v[0] {
+                    Value::Integer(i) => *i as usize,
+                    _ => return Err(EvalError::custom("debug line must be integer")),
+                };
+                let col = match &v[1] {
+                    Value::Integer(i) => *i as usize,
+                    _ => return Err(EvalError::custom("debug col must be integer")),
+                };
+                Ok(Some((line, col)))
+            }
+            _ => Err(EvalError::custom("debug entry must be nil or [line col]")),
+        })
+        .collect::<Result<_, _>>()?;
+    let name = match map.get(&Value::Keyword("name".into())) {
+        Some(Value::String(n)) => Some(n.clone()),
+        _ => None,
+    };
+    let record = FunctionRecord {
+        name,
+        params,
+        rest,
+        locals,
+        captures,
+        code: code.into_boxed_slice(),
+        debug,
+    };
+    validate_declarations(&record)?;
+    Ok(record)
+}
+
+pub(crate) fn validate_declarations(record: &FunctionRecord) -> Result<(), EvalError> {
+    let bound = record
+        .captures
+        .len()
+        .checked_add(record.params.len())
+        .and_then(|count| count.checked_add(usize::from(record.rest.is_some())))
+        .ok_or_else(|| EvalError::invalid_form("local count overflow"))?;
+    let size = record.locals.max(bound);
+    for instruction in &record.code {
+        if let Instruction::Declare(index, _, fallback) = instruction {
+            if *index < bound || *index >= size {
+                return Err(EvalError::invalid_form(
+                    "declaration index outside reserved locals",
+                ));
+            }
+            match fallback {
+                Some(BindingSource::Local(outer) | BindingSource::Capture(outer))
+                    if *outer >= size || outer == index =>
+                {
+                    return Err(EvalError::invalid_form(
+                        "invalid declaration fallback index",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if let Instruction::SetLocal(index) = instruction {
+            if *index >= size {
+                return Err(EvalError::invalid_form("set-local index out of range"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fail-closed cross-reference validation for a decoded function: jump
+/// targets, restart targets, legacy catch targets, function indices,
+/// constant indices and count operands must all stay inside bounded,
+/// meaningful ranges so a malformed artifact can never drive an invalid
+/// jump, an out-of-range index, or a size overflow at run time.
+pub(crate) fn validate_function(
+    record: &FunctionRecord,
+    function_count: usize,
+    constant_count: usize,
+    slot_count: usize,
+) -> Result<(), EvalError> {
+    // Structured operands (clause tables, cleanup lists) and per-step
+    // value counts are bounded far below usize::MAX so every `2 * n`,
+    // `n + 1` and capacity computation in the runtime is overflow-safe.
+    const MAX_STRUCTURED: usize = 1 << 16;
+    const MAX_ARG_COUNT: usize = 1 << 20;
+    let bound = record
+        .captures
+        .len()
+        .checked_add(record.params.len())
+        .and_then(|count| count.checked_add(usize::from(record.rest.is_some())))
+        .ok_or_else(|| EvalError::invalid_form("local count overflow"))?;
+    let local_size = record.locals.max(bound);
+    let code_len = record.code.len();
+    for instruction in &record.code {
+        let index_err = |what: &str, index: usize| -> EvalError {
+            EvalError::invalid_form(format!("{what} index {index} out of range"))
+        };
+        match instruction {
+            Instruction::Const(index) => {
+                if *index >= constant_count {
+                    return Err(index_err("constant", *index));
+                }
+            }
+            Instruction::Local(index)
+            | Instruction::Store(index)
+            | Instruction::Bind(index)
+            | Instruction::SetLocal(index)
+            | Instruction::StoreCapture(index) => {
+                if *index >= local_size {
+                    return Err(index_err("local", *index));
+                }
+            }
+            Instruction::Capture(index) => {
+                if *index >= record.captures.len() {
+                    return Err(index_err("capture", *index));
+                }
+            }
+            Instruction::Jump(target)
+            | Instruction::JumpFalse(target)
+            | Instruction::JumpTrue(target) => {
+                if *target >= code_len {
+                    return Err(index_err("jump target", *target));
+                }
+            }
+            Instruction::Closure(index) => {
+                if *index >= function_count {
+                    return Err(index_err("closure function", *index));
+                }
+            }
+            Instruction::Global(index) | Instruction::GlobalFn(index) => {
+                let index = *index as usize;
+                if index >= slot_count {
+                    return Err(index_err("global slot", index));
+                }
+            }
+            Instruction::Call(n) | Instruction::TailCall(n) | Instruction::VectorN(n) => {
+                if *n > MAX_ARG_COUNT {
+                    return Err(EvalError::invalid_form(format!(
+                        "call/vector count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            Instruction::MapN(n) => {
+                if *n > MAX_ARG_COUNT {
+                    return Err(EvalError::invalid_form(format!(
+                        "map count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            Instruction::Handler(table) => {
+                if table.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("handler table too large"));
+                }
+                for (_, target) in table {
+                    if *target >= code_len {
+                        return Err(index_err("handler target", *target));
+                    }
+                }
+            }
+            Instruction::WithHandlers(n) => {
+                if *n > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form(format!(
+                        "with-handlers clause count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            Instruction::RestartCase(table) => {
+                if table.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("restart table too large"));
+                }
+                for (_, arity, target) in table {
+                    if *target >= code_len {
+                        return Err(index_err("restart target", *target));
+                    }
+                    if *arity > MAX_ARG_COUNT {
+                        return Err(EvalError::invalid_form(format!(
+                            "restart arity {arity} exceeds ceiling"
+                        )));
+                    }
+                }
+            }
+            Instruction::UnwindProtect(fns) => {
+                if fns.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("cleanup list too large"));
+                }
+                for index in fns {
+                    if *index >= function_count {
+                        return Err(index_err("cleanup function", *index));
+                    }
+                }
+            }
+            Instruction::Signal(n) | Instruction::InvokeRestart(n) => {
+                if *n > MAX_ARG_COUNT {
+                    return Err(EvalError::invalid_form(format!(
+                        "signal count {n} exceeds ceiling"
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn value_to_instruction(
+    v: &Value,
+    slots: &mut Vec<GlobalSlot>,
+) -> Result<Instruction, EvalError> {
+    let items = match v {
+        Value::Vector(v) | Value::List(v) => v.clone(),
+        _ => return Err(EvalError::custom("instruction must be vector/list")),
+    };
+    let op = match items.front() {
+        Some(Value::Keyword(k)) => k.clone(),
+        Some(Value::Symbol(s)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::custom(format!(
+                "instruction op must be keyword/symbol, got {other}"
+            )));
+        }
+        None => return Err(EvalError::custom("empty instruction")),
+    };
+    let arg = |i: usize| -> Result<Value, EvalError> {
+        items
+            .get(i)
+            .cloned()
+            .ok_or_else(|| EvalError::custom(format!("instruction {op} missing arg {i}")))
+    };
+    let int_arg = |i: usize| -> Result<usize, EvalError> {
+        match arg(i)? {
+            Value::Integer(n) => Ok(n as usize),
+            other => Err(EvalError::custom(format!("expected int arg, got {other}"))),
+        }
+    };
+    let str_arg = |i: usize| -> Result<String, EvalError> {
+        match arg(i)? {
+            Value::String(s) => Ok(s),
+            other => Err(EvalError::custom(format!(
+                "expected string arg, got {other}"
+            ))),
+        }
+    };
+    let list_arg = |i: usize| -> Result<Vector<Value>, EvalError> {
+        match arg(i)? {
+            Value::List(v) | Value::Vector(v) => Ok((*v).clone()),
+            other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
+        }
+    };
+    let table_arg = |i: usize| -> Result<Vec<(String, usize)>, EvalError> {
+        let v = list_arg(i)?;
+        let mut out = Vec::with_capacity(v.len());
+        for entry in v.iter() {
+            let pair = match entry {
+                Value::List(p) | Value::Vector(p) => p.clone(),
+                _ => return Err(EvalError::custom("handler entry must be [name target]")),
+            };
+            if pair.len() != 2 {
+                return Err(EvalError::custom("handler entry must be [name target]"));
+            }
+            let name = match &pair[0] {
+                Value::String(s) => s.clone(),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "handler name must be string, got {other}"
+                    )));
+                }
+            };
+            let target = match &pair[1] {
+                Value::Integer(i) => *i as usize,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "handler target must be int, got {other}"
+                    )));
+                }
+            };
+            out.push((name, target));
+        }
+        Ok(out)
+    };
+    let ints_arg = |i: usize| -> Result<Vec<usize>, EvalError> {
+        let v = list_arg(i)?;
+        let mut out = Vec::with_capacity(v.len());
+        for item in v.iter() {
+            match item {
+                Value::Integer(n) if *n >= 0 => out.push(*n as usize),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "expected non-negative int list, got {other}"
+                    )));
+                }
+            }
+        }
+        Ok(out)
+    };
+    let restart_arg = |i: usize| -> Result<Vec<(String, usize, usize)>, EvalError> {
+        let v = list_arg(i)?;
+        let mut out = Vec::with_capacity(v.len());
+        for entry in v.iter() {
+            let triple = match entry {
+                Value::List(p) | Value::Vector(p) => p.clone(),
+                _ => {
+                    return Err(EvalError::custom(
+                        "restart entry must be [name arity target]",
+                    ));
+                }
+            };
+            if triple.len() != 3 {
+                return Err(EvalError::custom(
+                    "restart entry must be [name arity target]",
+                ));
+            }
+            let name = match &triple[0] {
+                Value::String(s) => s.clone(),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "restart name must be string, got {other}"
+                    )));
+                }
+            };
+            let arity = match &triple[1] {
+                Value::Integer(i) if *i >= 0 => *i as usize,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "restart arity must be non-negative int, got {other}"
+                    )));
+                }
+            };
+            let target = match &triple[2] {
+                Value::Integer(i) => *i as usize,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "restart target must be int, got {other}"
+                    )));
+                }
+            };
+            out.push((name, arity, target));
+        }
+        Ok(out)
+    };
+    Ok(match op.as_str() {
+        "const" => Instruction::Const(int_arg(1)?),
+        "pop" => Instruction::Pop,
+        "dup" => Instruction::Dup,
+        "local" => Instruction::Local(int_arg(1)?),
+        "capture" => Instruction::Capture(int_arg(1)?),
+        "store" => Instruction::Store(int_arg(1)?),
+        "store-capture" => Instruction::StoreCapture(int_arg(1)?),
+        "set-local" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(index)) => Instruction::SetLocal(
+                usize::try_from(index)
+                    .map_err(|_| EvalError::invalid_form("negative set-local index"))?,
+            ),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "set-local requires one integer index",
+                ));
+            }
+        },
+        "bind" => Instruction::Bind(int_arg(1)?),
+        "declare" => {
+            if items.len() != 4 {
+                return Err(EvalError::invalid_form(
+                    "declare requires index, name and fallback",
+                ));
+            }
+            let index = match arg(1)? {
+                Value::Integer(index) => usize::try_from(index)
+                    .map_err(|_| EvalError::invalid_form("negative declaration index"))?,
+                _ => return Err(EvalError::invalid_form("declaration index must be integer")),
+            };
+            Instruction::Declare(index, str_arg(2)?, value_to_binding_source(&arg(3)?)?)
+        }
+        "global" => {
+            let name = str_arg(1)?;
+            Instruction::Global(alloc_global_slot(slots, &name, SlotNs::Value)?)
+        }
+        "global-fn" => {
+            let name = str_arg(1)?;
+            Instruction::GlobalFn(alloc_global_slot(slots, &name, SlotNs::Fn)?)
+        }
+        "set-global" => Instruction::SetGlobal(str_arg(1)?),
+        "define" => Instruction::Define(str_arg(1)?),
+        "define-fn" => Instruction::DefineFn(str_arg(1)?),
+        "define-if-unbound" => Instruction::DefineIfUnbound(str_arg(1)?),
+        "jump" => Instruction::Jump(int_arg(1)?),
+        "jump-false" => Instruction::JumpFalse(int_arg(1)?),
+        "jump-true" => Instruction::JumpTrue(int_arg(1)?),
+        "closure" => Instruction::Closure(int_arg(1)?),
+        "call" => Instruction::Call(int_arg(1)?),
+        "tail-call" => Instruction::TailCall(int_arg(1)?),
+        "return" => Instruction::Return,
+        "call-cc" => Instruction::CallCC(int_arg(1)?),
+        "vector" => Instruction::VectorN(int_arg(1)?),
+        "map" => Instruction::MapN(int_arg(1)?),
+        "quasi-conj" => match (items.len(), arg(1)?) {
+            (2, Value::Boolean(splice)) => Instruction::QuasiConj(splice),
+            _ => return Err(EvalError::invalid_form("quasi-conj requires one boolean")),
+        },
+        "quasi-list" if items.len() == 1 => Instruction::QuasiList,
+        "handler" => Instruction::Handler(table_arg(1)?),
+        "unhandler" => Instruction::Unhandler,
+        "clear-error" => Instruction::ClearError,
+        "with-handlers" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::WithHandlers(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "with-handlers requires one non-negative count",
+                ));
+            }
+        },
+        "end-with-handlers" if items.len() == 1 => Instruction::EndWithHandlers,
+        "restart-case" => Instruction::RestartCase(restart_arg(1)?),
+        "end-restart-case" if items.len() == 1 => Instruction::EndRestartCase,
+        "unwind-protect" => Instruction::UnwindProtect(ints_arg(1)?),
+        "end-unwind-protect" if items.len() == 1 => Instruction::EndUnwindProtect,
+        "dynamic-wind" if items.len() == 1 => Instruction::DynamicWind,
+        "end-dynamic-wind" if items.len() == 1 => Instruction::EndDynamicWind,
+        "effect-handler" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::EffectHandler(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "effect-handler requires one non-negative clause count",
+                ));
+            }
+        },
+        "perform" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::Perform(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "perform requires one non-negative arg count",
+                ));
+            }
+        },
+        "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
+        "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
+        "signal" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::Signal(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "signal requires one non-negative count",
+                ));
+            }
+        },
+        "invoke-restart" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::InvokeRestart(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "invoke-restart requires one non-negative count",
+                ));
+            }
+        },
+        "find-restart" if items.len() == 1 => Instruction::FindRestart,
+        "condition?" if items.len() == 1 => Instruction::ConditionQ,
+        "metadata" => Instruction::Metadata(str_arg(1)?),
+        "macro" => Instruction::Macro(str_arg(1)?),
+        "macro-rules" => Instruction::MacroRules(str_arg(1)?),
+        "module" => Instruction::Module,
+        "method" => Instruction::Method,
+        "class" => Instruction::Class(int_arg(1)?),
+        other => return Err(EvalError::custom(format!("unknown opcode: {other}"))),
+    })
+}
+
+pub(crate) fn value_to_binding_source(value: &Value) -> Result<Option<BindingSource>, EvalError> {
+    if matches!(value, Value::Nil) {
+        return Ok(None);
+    }
+    let Value::Vector(parts) = value else {
+        return Err(EvalError::invalid_form(
+            "declaration fallback must be vector or nil",
+        ));
+    };
+    if parts.len() != 2 {
+        return Err(EvalError::invalid_form("invalid declaration fallback"));
+    }
+    match (&parts[0], &parts[1]) {
+        (Value::Keyword(kind), Value::Integer(index)) if kind == "local" || kind == "capture" => {
+            let index = usize::try_from(*index)
+                .map_err(|_| EvalError::invalid_form("negative declaration fallback index"))?;
+            Ok(Some(if kind == "local" {
+                BindingSource::Local(index)
+            } else {
+                BindingSource::Capture(index)
+            }))
+        }
+        (Value::Keyword(kind), Value::String(name)) if kind == "global" => {
+            Ok(Some(BindingSource::Global(name.clone())))
+        }
+        _ => Err(EvalError::invalid_form("invalid declaration fallback")),
+    }
+}
+
+pub(crate) fn binding_source_to_value(source: &Option<BindingSource>) -> Value {
+    match source {
+        Some(BindingSource::Local(index)) => Value::Vector(Arc::new(vector![
+            Value::Keyword("local".into()),
+            Value::Integer(*index as i64)
+        ])),
+        Some(BindingSource::Capture(index)) => Value::Vector(Arc::new(vector![
+            Value::Keyword("capture".into()),
+            Value::Integer(*index as i64)
+        ])),
+        Some(BindingSource::Global(name)) => Value::Vector(Arc::new(vector![
+            Value::Keyword("global".into()),
+            Value::String(name.clone())
+        ])),
+        None => Value::Nil,
+    }
+}
+
+pub(crate) fn value_to_constant(v: &Value) -> Result<Constant, EvalError> {
+    // The compiler emits two encodings for a constant: a tagged Vector
+    // (the canonical portable form `[:kind payload]`) and a tagged Map
+    // (the JSON-friendly form `{:kind :keyword :value "x"}`). Both must
+    // decode to the same `Constant` so the wire format is round-trip-safe.
+    match v {
+        Value::Vector(items) | Value::List(items) => value_to_constant_vector(items),
+        Value::Map(map) => value_to_constant_map(map),
+        _ => Err(EvalError::custom(format!(
+            "constant must be a map or vector, got {v}"
+        ))),
+    }
+}
+
+pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant, EvalError> {
+    let tag = items
+        .front()
+        .ok_or_else(|| EvalError::custom("constant vector must have at least one element"))?;
+    let kind = match tag {
+        Value::Keyword(k) => k.clone(),
+        Value::Symbol(s) => s.clone(),
+        other => {
+            return Err(EvalError::custom(format!(
+                "constant tag must be keyword/symbol, got {other}"
+            )));
+        }
+    };
+    let arg = |i: usize| -> Result<&Value, EvalError> {
+        items
+            .get(i)
+            .ok_or_else(|| EvalError::custom(format!("constant [{kind}] missing arg {i}")))
+    };
+    let int_arg = |i: usize| -> Result<i64, EvalError> {
+        match arg(i)? {
+            Value::Integer(n) => Ok(*n),
+            other => Err(EvalError::custom(format!(
+                "expected integer arg, got {other}"
+            ))),
+        }
+    };
+    let str_arg = |i: usize| -> Result<String, EvalError> {
+        match arg(i)? {
+            Value::String(s) => Ok(s.clone()),
+            other => Err(EvalError::custom(format!(
+                "expected string arg, got {other}"
+            ))),
+        }
+    };
+    let vec_arg = |i: usize| -> Result<Vector<usize>, EvalError> {
+        match arg(i)? {
+            Value::Vector(v) | Value::List(v) => v
+                .iter()
+                .map(|x| match x {
+                    Value::Integer(n) => Ok(*n as usize),
+                    other => Err(EvalError::custom(format!(
+                        "vector entry must be integer, got {other}"
+                    ))),
+                })
+                .collect(),
+            other => Err(EvalError::custom(format!(
+                "expected vector arg, got {other}"
+            ))),
+        }
+    };
+    let pair_vec = |i: usize| -> Result<Vector<(usize, usize)>, EvalError> {
+        match arg(i)? {
+            Value::Vector(v) | Value::List(v) => v
+                .iter()
+                .map(|x| {
+                    let pair = match x {
+                        Value::Vector(p) | Value::List(p) => p,
+                        _ => return Err(EvalError::custom("map entry must be a vector")),
+                    };
+                    if pair.len() != 2 {
+                        return Err(EvalError::custom("map entry must have exactly two entries"));
+                    }
+                    let key = match &pair[0] {
+                        Value::Integer(n) => *n as usize,
+                        _ => return Err(EvalError::custom("map key index must be integer")),
+                    };
+                    let val = match &pair[1] {
+                        Value::Integer(n) => *n as usize,
+                        _ => return Err(EvalError::custom("map val index must be integer")),
+                    };
+                    Ok((key, val))
+                })
+                .collect(),
+            other => Err(EvalError::custom(format!(
+                "expected vector arg, got {other}"
+            ))),
+        }
+    };
+    Ok(match kind.as_str() {
+        "nil" => Constant::Nil,
+        "boolean" => Constant::Boolean(int_arg(1)? != 0),
+        "integer" => Constant::Integer(int_arg(1)?),
+        "bigint" => Constant::BigInt(
+            str_arg(1)?
+                .parse()
+                .map_err(|e| EvalError::custom(format!("malformed bigint constant: {e}")))?,
+        ),
+        "float" => Constant::FloatBits(int_arg(1)? as u64),
+        "string" => Constant::String(str_arg(1)?),
+        "symbol" => Constant::Symbol(str_arg(1)?),
+        "keyword" => Constant::Keyword(str_arg(1)?),
+        "char" => {
+            let s = str_arg(1)?;
+            let c = s
+                .chars()
+                .next()
+                .ok_or_else(|| EvalError::custom("empty char literal"))?;
+            Constant::Char(c)
+        }
+        "list" => Constant::List(vec_arg(1)?),
+        "vector" => Constant::Vector(vec_arg(1)?),
+        "map" => Constant::Map(pair_vec(1)?),
+        other => return Err(EvalError::custom(format!("unknown constant kind: {other}"))),
+    })
+}
+
+pub(crate) fn value_to_constant_map(
+    map: &im::HashMap<Value, Value>,
+) -> Result<Constant, EvalError> {
+    let kind = match map.get(&Value::Keyword("kind".into())) {
+        Some(Value::Keyword(k)) => k.clone(),
+        Some(other) => {
+            return Err(EvalError::custom(format!(
+                "constant kind must be keyword, got {other}"
+            )));
+        }
+        None => return Err(EvalError::custom("constant missing :kind")),
+    };
+    let int_val = |k: &str| -> Result<i64, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::Integer(i)) => Ok(*i),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be integer, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
+    let bool_val = |k: &str| -> Result<bool, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::Boolean(b)) => Ok(*b),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be boolean, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
+    let str_val = |k: &str| -> Result<String, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be string, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
+    let idx_vec = |k: &str| -> Result<Vector<usize>, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::Vector(v)) | Some(Value::List(v)) => v
+                .iter()
+                .map(|x| match x {
+                    Value::Integer(i) => Ok(*i as usize),
+                    other => Err(EvalError::custom(format!(
+                        ":{k} entries must be int, got {other}"
+                    ))),
+                })
+                .collect(),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be vector, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
+    let pair_vec = |k: &str| -> Result<Vector<(usize, usize)>, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::Vector(v)) | Some(Value::List(v)) => v
+                .iter()
+                .map(|x| {
+                    let pair = match x {
+                        Value::Vector(p) | Value::List(p) => p.clone(),
+                        _ => return Err(EvalError::custom("map entry must be [key val]")),
+                    };
+                    if pair.len() != 2 {
+                        return Err(EvalError::custom("map entry must be [key val]"));
+                    }
+                    let key = match &pair[0] {
+                        Value::Integer(i) => *i as usize,
+                        _ => return Err(EvalError::custom("map key index must be int")),
+                    };
+                    let val = match &pair[1] {
+                        Value::Integer(i) => *i as usize,
+                        _ => return Err(EvalError::custom("map val index must be int")),
+                    };
+                    Ok((key, val))
+                })
+                .collect(),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be vector, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
+    Ok(match kind.as_str() {
+        "nil" => Constant::Nil,
+        "boolean" => Constant::Boolean(bool_val("value")?),
+        "integer" => Constant::Integer(int_val("value")?),
+        "bigint" => Constant::BigInt(
+            str_val("value")?
+                .parse()
+                .map_err(|e| EvalError::custom(format!("malformed bigint constant: {e}")))?,
+        ),
+        "float" => Constant::FloatBits(int_val("value")? as u64),
+        "string" => Constant::String(str_val("value")?),
+        "symbol" => Constant::Symbol(str_val("value")?),
+        "keyword" => Constant::Keyword(str_val("value")?),
+        "char" => {
+            let s = str_val("value")?;
+            let c = s
+                .chars()
+                .next()
+                .ok_or_else(|| EvalError::custom("empty char literal"))?;
+            Constant::Char(c)
+        }
+        "list" => Constant::List(idx_vec("value")?),
+        "vector" => Constant::Vector(idx_vec("value")?),
+        "map" => Constant::Map(pair_vec("value")?),
+        other => return Err(EvalError::custom(format!("unknown constant kind: {other}"))),
+    })
+}
+
+pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value, EvalError> {
+    Ok(match c {
+        Constant::Nil => Value::Nil,
+        Constant::Boolean(b) => Value::Boolean(*b),
+        Constant::Integer(i) => Value::Integer(*i),
+        Constant::BigInt(b) => Value::BigInt(std::sync::Arc::new(b.clone())),
+        Constant::FloatBits(b) => Value::Float(f64::from_bits(*b)),
+        Constant::String(s) => Value::String(s.clone()),
+        Constant::Symbol(s) => Value::Symbol(s.clone()),
+        Constant::Keyword(s) => Value::Keyword(s.clone()),
+        Constant::Char(c) => Value::Char(*c),
+        Constant::List(idxs) | Constant::Vector(idxs) => {
+            let kind_matches = matches!(c, Constant::Vector(_));
+            let mut out: Vector<Value> = Vector::new();
+            for i in idxs.iter() {
+                out.push_back(indexed_constant(_all, *i)?);
+            }
+            if kind_matches {
+                Value::Vector(Arc::new(out))
+            } else {
+                Value::List(Arc::new(out))
+            }
+        }
+        Constant::Map(entries) => {
+            let mut map: ImHashMap<Value, Value> = ImHashMap::new();
+            for (k, v) in entries.iter() {
+                map.insert(indexed_constant(_all, *k)?, indexed_constant(_all, *v)?);
+            }
+            Value::Map(map)
+        }
+    })
+}
+
+pub(crate) fn indexed_constant(all: &[Constant], i: usize) -> Result<Value, EvalError> {
+    let c = all
+        .get(i)
+        .ok_or_else(|| EvalError::custom(format!("constant index {i} out of range")))?;
+    constant_to_value(all, c)
+}
+
+pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
+    let mut map: ImHashMap<Value, Value> = ImHashMap::new();
+    map.insert(
+        Value::Keyword("version".into()),
+        Value::Integer(a.version as i64),
+    );
+    map.insert(Value::Keyword("name".into()), Value::String(a.name.clone()));
+    map.insert(
+        Value::Keyword("entry".into()),
+        Value::Integer(a.entry as i64),
+    );
+    map.insert(
+        Value::Keyword("functions".into()),
+        Value::Vector(Arc::new(
+            a.functions
+                .iter()
+                .map(|r| record_to_value(r, &a.slots))
+                .collect(),
+        )),
+    );
+    map.insert(
+        Value::Keyword("constants".into()),
+        Value::Vector(Arc::new(
+            a.constants.iter().map(constant_to_value_marker).collect(),
+        )),
+    );
+    if let Some(source) = &a.source {
+        map.insert(
+            Value::Keyword("source".into()),
+            Value::String(source.text.clone()),
+        );
+    }
+    if let Some(name) = &a.entry_name {
+        map.insert(
+            Value::Keyword("entry-name".into()),
+            Value::String(name.clone()),
+        );
+    }
+    Value::Map(map)
+}
+
+pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value {
+    let mut map: ImHashMap<Value, Value> = ImHashMap::new();
+    if let Some(name) = &r.name {
+        map.insert(Value::Keyword("name".into()), Value::String(name.clone()));
+    }
+    map.insert(
+        Value::Keyword("params".into()),
+        Value::Vector(Arc::new(
+            r.params.iter().map(|s| Value::String(s.clone())).collect(),
+        )),
+    );
+    map.insert(
+        Value::Keyword("rest".into()),
+        match &r.rest {
+            Some(s) => Value::String(s.clone()),
+            None => Value::Nil,
+        },
+    );
+    map.insert(
+        Value::Keyword("locals".into()),
+        Value::Integer(r.locals as i64),
+    );
+    map.insert(
+        Value::Keyword("captures".into()),
+        Value::Vector(Arc::new(r.captures.clone())),
+    );
+    map.insert(
+        Value::Keyword("code".into()),
+        Value::Vector(Arc::new(
+            r.code
+                .iter()
+                .map(|i| instruction_to_value(i, slots))
+                .collect(),
+        )),
+    );
+    map.insert(
+        Value::Keyword("debug".into()),
+        Value::Vector(Arc::new(
+            r.debug
+                .iter()
+                .map(|d| match d {
+                    Some((line, col)) => Value::Vector(Arc::new(vector![
+                        Value::Integer(*line as i64),
+                        Value::Integer(*col as i64)
+                    ])),
+                    None => Value::Nil,
+                })
+                .collect(),
+        )),
+    );
+    Value::Map(map)
+}
+
+pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Value {
+    let v = |x: Value| Value::Vector(Arc::new(vector![x]));
+    let vv = |a: Value, b: Value| Value::Vector(Arc::new(vector![a, b]));
+    // Slot operands render back to the wire-visible payload: the global
+    // slot table is internal structure, so a Global(slot) instruction
+    // round-trips as the compiler's original `[:global "name"]`.
+    let slot_name = |index: u32| -> String {
+        slots
+            .get(index as usize)
+            .map(|slot| slot.name.clone())
+            .unwrap_or_default()
+    };
+    match i {
+        Instruction::Const(n) => vv(Value::Keyword("const".into()), Value::Integer(*n as i64)),
+        Instruction::Pop => v(Value::Keyword("pop".into())),
+        Instruction::Dup => v(Value::Keyword("dup".into())),
+        Instruction::Local(n) => vv(Value::Keyword("local".into()), Value::Integer(*n as i64)),
+        Instruction::Capture(n) => vv(Value::Keyword("capture".into()), Value::Integer(*n as i64)),
+        Instruction::Store(n) => vv(Value::Keyword("store".into()), Value::Integer(*n as i64)),
+        Instruction::StoreCapture(n) => vv(
+            Value::Keyword("store-capture".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::SetLocal(n) => vv(
+            Value::Keyword("set-local".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::Bind(n) => vv(Value::Keyword("bind".into()), Value::Integer(*n as i64)),
+        Instruction::Declare(index, name, fallback) => Value::Vector(Arc::new(vector![
+            Value::Keyword("declare".into()),
+            Value::Integer(*index as i64),
+            Value::String(name.clone()),
+            binding_source_to_value(fallback),
+        ])),
+        Instruction::Global(index) => vv(
+            Value::Keyword("global".into()),
+            Value::String(slot_name(*index)),
+        ),
+        Instruction::GlobalFn(index) => vv(
+            Value::Keyword("global-fn".into()),
+            Value::String(slot_name(*index)),
+        ),
+        Instruction::SetGlobal(s) => vv(
+            Value::Keyword("set-global".into()),
+            Value::String(s.clone()),
+        ),
+        Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
+        Instruction::DefineFn(s) => {
+            vv(Value::Keyword("define-fn".into()), Value::String(s.clone()))
+        }
+        Instruction::DefineIfUnbound(s) => vv(
+            Value::Keyword("define-if-unbound".into()),
+            Value::String(s.clone()),
+        ),
+        Instruction::Jump(n) => vv(Value::Keyword("jump".into()), Value::Integer(*n as i64)),
+        Instruction::JumpFalse(n) => vv(
+            Value::Keyword("jump-false".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::JumpTrue(n) => vv(
+            Value::Keyword("jump-true".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::Closure(n) => vv(Value::Keyword("closure".into()), Value::Integer(*n as i64)),
+        Instruction::Call(n) => vv(Value::Keyword("call".into()), Value::Integer(*n as i64)),
+        Instruction::TailCall(n) => vv(
+            Value::Keyword("tail-call".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::Return => v(Value::Keyword("return".into())),
+        Instruction::CallCC(resume) => vv(
+            Value::Keyword("call-cc".into()),
+            Value::Integer(*resume as i64),
+        ),
+        Instruction::VectorN(n) => vv(Value::Keyword("vector".into()), Value::Integer(*n as i64)),
+        Instruction::MapN(n) => vv(Value::Keyword("map".into()), Value::Integer(*n as i64)),
+        Instruction::QuasiConj(splice) => {
+            vv(Value::Keyword("quasi-conj".into()), Value::Boolean(*splice))
+        }
+        Instruction::QuasiList => v(Value::Keyword("quasi-list".into())),
+        Instruction::Handler(table) => vv(
+            Value::Keyword("handler".into()),
+            Value::Vector(Arc::new(
+                table
+                    .iter()
+                    .map(|(name, target)| {
+                        Value::Vector(Arc::new(vector![
+                            Value::String(name.clone()),
+                            Value::Integer(*target as i64),
+                        ]))
+                    })
+                    .collect(),
+            )),
+        ),
+        Instruction::Unhandler => v(Value::Keyword("unhandler".into())),
+        Instruction::ClearError => v(Value::Keyword("clear-error".into())),
+        Instruction::WithHandlers(n) => vv(
+            Value::Keyword("with-handlers".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::EndWithHandlers => v(Value::Keyword("end-with-handlers".into())),
+        Instruction::RestartCase(table) => vv(
+            Value::Keyword("restart-case".into()),
+            Value::Vector(Arc::new(
+                table
+                    .iter()
+                    .map(|(name, arity, target)| {
+                        Value::Vector(Arc::new(vector![
+                            Value::String(name.clone()),
+                            Value::Integer(*arity as i64),
+                            Value::Integer(*target as i64),
+                        ]))
+                    })
+                    .collect(),
+            )),
+        ),
+        Instruction::EndRestartCase => v(Value::Keyword("end-restart-case".into())),
+        Instruction::UnwindProtect(fns) => vv(
+            Value::Keyword("unwind-protect".into()),
+            Value::Vector(Arc::new(
+                fns.iter().map(|i| Value::Integer(*i as i64)).collect(),
+            )),
+        ),
+        Instruction::EndUnwindProtect => v(Value::Keyword("end-unwind-protect".into())),
+        Instruction::DynamicWind => v(Value::Keyword("dynamic-wind".into())),
+        Instruction::EndDynamicWind => v(Value::Keyword("end-dynamic-wind".into())),
+        Instruction::EffectHandler(n) => vv(
+            Value::Keyword("effect-handler".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::Perform(n) => vv(Value::Keyword("perform".into()), Value::Integer(*n as i64)),
+        Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
+        Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
+        Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),
+        Instruction::InvokeRestart(n) => vv(
+            Value::Keyword("invoke-restart".into()),
+            Value::Integer(*n as i64),
+        ),
+        Instruction::FindRestart => v(Value::Keyword("find-restart".into())),
+        Instruction::ConditionQ => v(Value::Keyword("condition?".into())),
+        Instruction::Metadata(s) => vv(Value::Keyword("metadata".into()), Value::String(s.clone())),
+        Instruction::Macro(s) => vv(Value::Keyword("macro".into()), Value::String(s.clone())),
+        Instruction::MacroRules(s) => vv(
+            Value::Keyword("macro-rules".into()),
+            Value::String(s.clone()),
+        ),
+        Instruction::Module => v(Value::Keyword("module".into())),
+        Instruction::Method => v(Value::Keyword("method".into())),
+        Instruction::Class(n) => vv(Value::Keyword("class".into()), Value::Integer(*n as i64)),
+    }
+}
+
+pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
+    let mut map: ImHashMap<Value, Value> = ImHashMap::new();
+    let kind_kw = |s: &str| Value::Keyword(s.into());
+    match c {
+        Constant::Nil => {
+            map.insert(kind_kw("kind"), kind_kw("nil"));
+        }
+        Constant::Boolean(b) => {
+            map.insert(kind_kw("kind"), kind_kw("boolean"));
+            map.insert(kind_kw("value"), Value::Boolean(*b));
+        }
+        Constant::Integer(i) => {
+            map.insert(kind_kw("kind"), kind_kw("integer"));
+            map.insert(kind_kw("value"), Value::Integer(*i));
+        }
+        Constant::BigInt(b) => {
+            map.insert(kind_kw("kind"), kind_kw("bigint"));
+            map.insert(kind_kw("value"), Value::String(b.to_string()));
+        }
+        Constant::FloatBits(b) => {
+            map.insert(kind_kw("kind"), kind_kw("float"));
+            // The compiler emits float constants as `{:kind :float
+            // :value <bits>}` and the decoder reads `:value` (WP-01
+            // wire round-trip); the bits-as-integer encoding survives
+            // high-signbit floats through two's-complement wraparound.
+            map.insert(kind_kw("value"), Value::Integer(*b as i64));
+        }
+        Constant::String(s) => {
+            map.insert(kind_kw("kind"), kind_kw("string"));
+            map.insert(kind_kw("value"), Value::String(s.clone()));
+        }
+        Constant::Symbol(s) => {
+            map.insert(kind_kw("kind"), kind_kw("symbol"));
+            map.insert(kind_kw("value"), Value::String(s.clone()));
+        }
+        Constant::Keyword(s) => {
+            map.insert(kind_kw("kind"), kind_kw("keyword"));
+            map.insert(kind_kw("value"), Value::String(s.clone()));
+        }
+        Constant::Char(c) => {
+            map.insert(kind_kw("kind"), kind_kw("char"));
+            map.insert(kind_kw("value"), Value::String(c.to_string()));
+        }
+        Constant::List(idxs) => {
+            map.insert(kind_kw("kind"), kind_kw("list"));
+            map.insert(
+                kind_kw("value"),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
+            );
+        }
+        Constant::Vector(idxs) => {
+            map.insert(kind_kw("kind"), kind_kw("vector"));
+            map.insert(
+                kind_kw("value"),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
+            );
+        }
+        Constant::Map(entries) => {
+            map.insert(kind_kw("kind"), kind_kw("map"));
+            map.insert(
+                kind_kw("value"),
+                Value::Vector(Arc::new(
+                    entries
+                        .iter()
+                        .map(|(k, v)| {
+                            Value::Vector(Arc::new(vector![
+                                Value::Integer(*k as i64),
+                                Value::Integer(*v as i64),
+                            ]))
+                        })
+                        .collect(),
+                )),
+            );
+        }
+    }
+    Value::Map(map)
+}

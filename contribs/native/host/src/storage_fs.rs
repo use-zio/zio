@@ -70,6 +70,9 @@ fn open_absolute_directory(path: &Path) -> Result<File, EvalError> {
 }
 struct Root {
     path: PathBuf,
+    /// The canonicalized spelling of `path` — the same directory under a
+    /// name the OS may hand back instead (`/tmp` vs `/private/tmp`).
+    canonical: PathBuf,
     directory: Arc<File>,
     writable: bool,
 }
@@ -134,9 +137,24 @@ impl Authority {
         let mut roots = Vec::new();
         for (paths, writable) in [(&policy.read_roots, false), (&policy.write_roots, true)] {
             for path in paths {
+                // The policy hands canonical roots, but a request may name
+                // the same directory through its pre-canonicalization
+                // spelling (macOS symlinks /tmp into /private/tmp). The
+                // openat walk stays the security boundary — no request
+                // spelling can escape a root it does not lexically sit
+                // under — so accepting both spellings for the prefix check
+                // widens nothing.
+                // The descriptor walk refuses a symlinked final component,
+                // so a root named through one (/var -> /private/var on
+                // macOS) is resolved here, at capture time, by the trusted
+                // host. Requests may still arrive in the granted spelling:
+                // both are kept for the prefix check, and the walk from the
+                // resolved root remains the enforcement boundary.
+                let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
                 roots.push(Root {
                     path: path.clone(),
-                    directory: Arc::new(open_absolute_directory(path)?),
+                    canonical: canonical.clone(),
+                    directory: Arc::new(open_absolute_directory(&canonical)?),
                     writable,
                 });
             }
@@ -167,12 +185,16 @@ impl Authority {
         }
         Ok(result)
     }
+    /// The longest root prefix that covers `path`, in either spelling.
+    /// `None` when no granted root covers it.
+    fn covering_root<'a>(&'a self, path: &Path, write: bool) -> Option<&'a Root> {
+        self.roots.iter().find(|r| {
+            (!write || r.writable) && (path.starts_with(&r.path) || path.starts_with(&r.canonical))
+        })
+    }
     pub fn writable(&self, path: &Path) -> Result<bool, EvalError> {
         let path = self.absolute(path)?;
-        Ok(self
-            .roots
-            .iter()
-            .any(|r| r.writable && path.starts_with(&r.path)))
+        Ok(self.covering_root(&path, true).is_some())
     }
     pub fn entry(
         &self,
@@ -181,19 +203,16 @@ impl Authority {
         create_parents: bool,
     ) -> Result<Entry, EvalError> {
         let path = self.absolute(path)?;
-        let root = self
-            .roots
-            .iter()
-            .find(|r| (!write || r.writable) && path.starts_with(&r.path))
-            .ok_or_else(|| {
-                EvalError::custom(format!(
-                    "capability-denied: {} {}",
-                    if write { "write" } else { "read" },
-                    path.display()
-                ))
-            })?;
+        let root = self.covering_root(&path, write).ok_or_else(|| {
+            EvalError::custom(format!(
+                "capability-denied: {} {}",
+                if write { "write" } else { "read" },
+                path.display()
+            ))
+        })?;
         let relative = path
             .strip_prefix(&root.path)
+            .or_else(|_| path.strip_prefix(&root.canonical))
             .map_err(|_| EvalError::custom("capability-denied: foreign root"))?;
         let mut directory = root
             .directory
@@ -333,9 +352,7 @@ impl Authority {
         }
         let mut names = Vec::new();
         let result = loop {
-            unsafe {
-                *libc::__errno_location() = 0;
-            }
+            clear_errno();
             let item = unsafe { libc::readdir(stream) };
             if item.is_null() {
                 break if std::io::Error::last_os_error().raw_os_error() == Some(0) {
@@ -395,10 +412,22 @@ impl Authority {
     }
     pub fn canonical(&self, path: &Path) -> Result<PathBuf, EvalError> {
         let entry = self.entry(path, false, false)?;
-        let file = entry.open(libc::O_PATH)?;
-        let resolved = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
-            .map_err(|e| io_error("canonical descriptor path", e))?;
-        Ok(resolved)
+        #[cfg(target_os = "macos")]
+        {
+            // macOS has neither O_PATH nor /proc/self/fd. The entry walk
+            // already refused every symlink with O_NOFOLLOW, so resolving
+            // the verified path only normalizes it (firmlinks like
+            // /var -> /private/var included) — the same answer the
+            // descriptor readlink gives on Linux.
+            std::fs::canonicalize(&entry.path).map_err(|e| io_error("canonical path", e))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let file = entry.open(libc::O_PATH)?;
+            let resolved = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                .map_err(|e| io_error("canonical descriptor path", e))?;
+            Ok(resolved)
+        }
     }
     pub fn temporary(&self) -> Result<Entry, EvalError> {
         let root =
@@ -424,20 +453,48 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     text
 }
 pub(super) fn random_fill(mut bytes: &mut [u8]) -> Result<(), EvalError> {
-    while !bytes.is_empty() {
-        let count = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
-        if count < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
+    #[cfg(target_os = "macos")]
+    {
+        // getentropy serves at most 256 bytes per call.
+        while !bytes.is_empty() {
+            let take = bytes.len().min(256);
+            if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), take) } != 0 {
+                return Err(os_error("CSPRNG"));
             }
-            return Err(os_error("CSPRNG"));
+            bytes = &mut bytes[take..];
         }
-        if count == 0 {
-            return Err(EvalError::custom(
-                "backend-failed: CSPRNG returned no bytes",
-            ));
-        }
-        bytes = &mut bytes[count as usize..];
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(target_os = "macos"))]
+    {
+        while !bytes.is_empty() {
+            let count = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+            if count < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(os_error("CSPRNG"));
+            }
+            if count == 0 {
+                return Err(EvalError::custom(
+                    "backend-failed: CSPRNG returned no bytes",
+                ));
+            }
+            bytes = &mut bytes[count as usize..];
+        }
+        Ok(())
+    }
+}
+
+// Reset the raw errno before a libc call whose error and "end of data"
+// outcomes are distinguished by errno afterwards.
+fn clear_errno() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        *libc::__error() = 0;
+    }
+    #[cfg(not(target_os = "macos"))]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
 }

@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 pub mod bytecode;
 pub mod value;
+mod vm;
 #[doc(hidden)]
 pub mod im {
     pub use ::im::*;
@@ -13,6 +14,7 @@ pub mod env;
 pub mod error;
 pub mod eval;
 pub mod fmt;
+pub mod gc;
 pub mod harness;
 pub mod image;
 pub mod interpreter;
@@ -25,6 +27,8 @@ pub mod sexp;
 pub mod span;
 pub mod special;
 pub mod syntax;
+#[cfg(test)]
+mod testing;
 pub mod wasm;
 pub mod zos;
 pub use harness::{

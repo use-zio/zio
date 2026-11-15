@@ -1,9 +1,11 @@
-use std::sync::Arc;
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
+use crate::special::patterns::{
+    compose_body, dispatcher_function, expand_fn_params, is_clause_list,
+};
 use crate::special::{TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
 
@@ -11,7 +13,7 @@ use crate::value::{Function, Macro, Value};
 
 pub fn do_def(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 2 {
@@ -35,39 +37,36 @@ pub fn do_def(
 
 pub fn do_defn(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    if args.len() < 3 {
-        return Err(EvalError::wrong_arg_count_min(3, args.len()));
-    }
-    let name = match &args[0] {
-        Sexp::Symbol(s, _) => s.clone(),
-        other => {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
             return Err(EvalError::invalid_form(format!(
                 "defn requires a symbol, got {}",
                 other.kind()
             )));
         }
+        None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
     };
-    let (params, rest_param) = parse_params(&args[1])?;
-    let body = if args.len() == 3 {
-        args[2].clone()
-    } else {
-        // A body with several forms is a *sequence*, and it has to say
-        // so. A bare list reads as a call whose head is the first
-        // expression, so `(defn f [] (println "a") (println "b"))`
-        // evaluated `(println "a")` as an application. `do` takes the
-        // forms as its own arguments, not wrapped in a list.
-        let mut do_form = im::Vector::new();
-        do_form.push_back(Sexp::Symbol("do".into(), None));
-        do_form.extend(args[2..].iter().cloned());
-        Sexp::List(do_form, None)
-    };
+    // Multi-arity clauses: `(defn name ([x] …) ([x y] …))`. The params
+    // slot is a list of clauses; the single-arity shape `(defn name [x]
+    // …)` is untouched.
+    if args.len() >= 2 && is_clause_list(&args[1]) {
+        let fn_val = dispatcher_function(&args[1..], env)?;
+        env.set(name, fn_val.clone());
+        return Ok(TailResult::Value(fn_val));
+    }
+    if args.len() < 3 {
+        return Err(EvalError::wrong_arg_count_min(3, args.len()));
+    }
+    let parsed = expand_fn_params(&args[1])?;
+    let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
 
-    let fn_val = Value::Function(Arc::new(Function {
-        params,
-        rest_param,
+    let fn_val = Value::Function(Gc::new(Function {
+        params: parsed.params,
+        rest_param: parsed.rest_param,
         body,
         env: env.clone(),
         compiled: None,
@@ -78,27 +77,26 @@ pub fn do_defn(
 
 // ── fn ────────────────────────────────────────────────────────────
 
-pub fn do_fn(args: &[Sexp], env: &Arc<Env>) -> Result<TailResult, EvalError> {
+pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
     if args.is_empty() {
         return Err(EvalError::invalid_form("fn requires at least params"));
     }
-    let (params, rest_param) = parse_params(&args[0])?;
-    let body = if args.len() == 1 {
+    // Multi-arity clauses: `(fn ([x] …) ([x y] …))`. Every argument is a
+    // clause; `(fn ([x] A))` is a one-clause multi-arity function.
+    if is_clause_list(&args[0]) {
+        return dispatcher_function(args, env).map(TailResult::Value);
+    }
+    let parsed = expand_fn_params(&args[0])?;
+    let body_forms: Vec<Sexp> = if args.len() == 1 {
         // (fn []) with no body is allowed, body is nil
-        Sexp::Nil
-    } else if args.len() == 2 {
-        args[1].clone()
+        Vec::new()
     } else {
-        // Same as `defn`: a multi-expression body is a `do` sequence,
-        // with the forms as `do`'s own arguments.
-        let mut do_form = im::Vector::new();
-        do_form.push_back(Sexp::Symbol("do".into(), None));
-        do_form.extend(args[1..].iter().cloned());
-        Sexp::List(do_form, None)
+        args[1..].to_vec()
     };
-    Ok(TailResult::Value(Value::Function(Arc::new(Function {
-        params,
-        rest_param,
+    let body = compose_body(&parsed.wrap, body_forms)?;
+    Ok(TailResult::Value(Value::Function(Gc::new(Function {
+        params: parsed.params,
+        rest_param: parsed.rest_param,
         body,
         env: env.clone(),
         compiled: None,
@@ -109,7 +107,7 @@ pub fn do_fn(args: &[Sexp], env: &Arc<Env>) -> Result<TailResult, EvalError> {
 
 pub fn do_defmacro(
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 2 {
@@ -156,7 +154,7 @@ pub fn do_defmacro(
         (params, rest_param, body)
     };
 
-    let macro_val = Value::Macro(Arc::new(Macro {
+    let macro_val = Value::Macro(Gc::new(Macro {
         name: name.clone(),
         params,
         rest_param,
@@ -164,6 +162,305 @@ pub fn do_defmacro(
         env: env.clone(),
         compiled: None,
     }));
+    // ADR-044: macros are dual-installed — the function slot serves
+    // head-order resolution and `(function name)`; the value slot keeps
+    // every legacy macro channel (compile-time :lookup, macroexpand
+    // natives, image round-trips) working unchanged.
+    env.set_fn(name.clone(), macro_val.clone());
     env.set(name, macro_val.clone());
     Ok(TailResult::Value(macro_val))
+}
+
+// ── defun (ADR-044 Lisp-2) ────────────────────────────────────────
+
+/// `(defun name [params] body…)` — writes the FUNCTION slot (the head
+/// namespace). B2 ships the vector form (single arity plus the L1
+/// clause-list multi-arity, same machinery as `defn`); the CL lambda-list
+/// paren form (`&optional`/`&rest`/`&key`) lands in B3. The head-position
+/// value of a defun is not a value-namespace binding: read it with
+/// `#'name` / `(function name)`.
+pub fn do_defun(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    _engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defun requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
+    };
+    if args.len() >= 2 && is_clause_list(&args[1]) {
+        let fn_val = dispatcher_function(&args[1..], env)?;
+        env.set_fn(name, fn_val.clone());
+        return Ok(TailResult::Value(fn_val));
+    }
+    if args.len() < 3 {
+        return Err(EvalError::wrong_arg_count_min(3, args.len()));
+    }
+    // ADR-044 B3: a paren single lambda-list is CL syntax (&optional /
+    // &rest / &key); a vector is the zio shape. Both desugar into the
+    // same FnParams machinery.
+    let parsed = match &args[1] {
+        Sexp::List(..) => crate::special::patterns::expand_lambda_list(&args[1])?,
+        _ => expand_fn_params(&args[1])?,
+    };
+    let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
+    let fn_val = Value::Function(Gc::new(Function {
+        params: parsed.params,
+        rest_param: parsed.rest_param,
+        body,
+        env: env.clone(),
+        compiled: None,
+    }));
+    env.set_fn(name, fn_val.clone());
+    Ok(TailResult::Value(fn_val))
+}
+
+// ── function (ADR-044) ────────────────────────────────────────────
+
+/// `(function x)` / `#'x` — the function-namespace read, resolved in head
+/// order: function-slot chain, then the value fallback (defn names stay
+/// referable), then qualified modules, then the engine root beyond the
+/// lexical chain. `(function (lambda …))` evaluates the lambda.
+pub fn do_function(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    match args.first() {
+        Some(Sexp::Symbol(s, _)) => {
+            if let Some(value) = env.get_fn(s) {
+                return Ok(TailResult::Value(value));
+            }
+            if let Some(value) = env.get(s) {
+                return Ok(TailResult::Value(value));
+            }
+            if let Some(value) = crate::special::module_forms::resolve_qualified(engine, s) {
+                return Ok(TailResult::Value(value));
+            }
+            let root = engine.env();
+            if let Some(value) = root.get_fn(s) {
+                return Ok(TailResult::Value(value));
+            }
+            if let Some(value) = root.get(s) {
+                return Ok(TailResult::Value(value));
+            }
+            // WP-07 wording pinned across contracts (ADR-044 增补注):
+            // all resolution misses read "symbol not found".
+            Err(EvalError::symbol_not_found(s.clone()))
+        }
+        Some(expr @ Sexp::List(list, _)) => {
+            // Only an anonymous function form is a function expression;
+            // anything else would silently compile as a call.
+            if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == "fn") {
+                crate::eval::eval_in_env(expr, engine, env).map(TailResult::Value)
+            } else {
+                Err(EvalError::invalid_form(
+                    "function requires a symbol or a (fn …) expression",
+                ))
+            }
+        }
+        Some(other) => Err(EvalError::invalid_form(format!(
+            "function requires a symbol or a lambda expression, got {}",
+            other.kind()
+        ))),
+        None => Err(EvalError::wrong_arg_count_min(1, args.len())),
+    }
+}
+
+// ── flet / labels (ADR-044 B3.2) ──────────────────────────────────
+
+/// Shared body of `flet` / `labels`: `((name params body…) & more-specs)`
+/// specs, each closure bound into a fresh child scope's FUNCTION slot so
+/// head-position calls resolve through the chain walk. `recursive`
+/// selects labels semantics — every closure captures the child scope, so
+/// self and mutual references see the (by-then-bound) slots; flet
+/// closures capture the outer scope and see neither.
+fn do_flet_labels(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+    recursive: bool,
+) -> Result<TailResult, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::invalid_form("flet/labels requires specs"));
+    }
+    let specs = match &args[0] {
+        Sexp::List(l, _) => l.clone(),
+        Sexp::Vector(v, _) => v.clone(),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "flet/labels specs must be a list, got {}",
+                other.kind()
+            )));
+        }
+    };
+    let scope = Gc::new(Env::new(Some(env.clone())));
+    let closure_env = if recursive {
+        scope.clone()
+    } else {
+        env.clone()
+    };
+    for spec in specs.iter() {
+        let forms = match spec {
+            Sexp::List(l, _) => l.clone(),
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "flet/labels spec must be a list, got {}",
+                    other.kind()
+                )));
+            }
+        };
+        if forms.len() < 2 {
+            return Err(EvalError::wrong_arg_count_min(2, forms.len()));
+        }
+        let name = match &forms[0] {
+            Sexp::Symbol(s, _) => s.clone(),
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "flet/labels spec requires a symbol name, got {}",
+                    other.kind()
+                )));
+            }
+        };
+        // Vector params only in B3 (the paren lambda-list belongs to
+        // defun); destructuring rides the fn machinery.
+        let parsed = expand_fn_params(&forms[1])?;
+        let body = compose_body(&parsed.wrap, forms.iter().skip(2).cloned().collect())?;
+        let fn_val = Value::Function(Gc::new(Function {
+            params: parsed.params,
+            rest_param: parsed.rest_param,
+            body,
+            env: closure_env.clone(),
+            compiled: None,
+        }));
+        scope.set_fn(name, fn_val);
+    }
+    let body_forms: Vec<Sexp> = args[1..].to_vec();
+    let mut last = Value::Nil;
+    for form in &body_forms {
+        last = crate::eval::eval_in_env(form, engine, &scope)?;
+    }
+    Ok(TailResult::Value(last))
+}
+
+/// `(flet ((name params body…) & more) body…)` — function-slot lexical
+/// bindings with flet semantics: closures capture the OUTER scope, so a
+/// body head-call to a sibling (or itself) is not resolved here.
+pub fn do_flet(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    do_flet_labels(args, env, engine, false)
+}
+
+/// `(labels ((name params body…) & more) body…)` — labels semantics:
+/// closures capture the labels scope, so self and mutual head-calls
+/// resolve through the scope's function slots at call time.
+pub fn do_labels(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    do_flet_labels(args, env, engine, true)
+}
+
+// ── defvar / defparameter / defconstant (ADR-044 B4) ──────────────
+
+/// `(defvar name value)` — CL semantics: an already-bound name keeps its
+/// value (the init is never evaluated); a fresh name binds.
+pub fn do_defvar(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defvar requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(2, args.len())),
+    };
+    if args.len() > 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    // The bound test is scope-chain-wide (the defvar CL contract reads
+    // "dynamic/present bindings", not just this frame).
+    if env.get(&name).is_some() {
+        let current = env.get(&name).expect("checked");
+        return Ok(TailResult::Value(current));
+    }
+    if args.len() == 1 {
+        return Ok(TailResult::Value(Value::Nil));
+    }
+    let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    env.set(name, value.clone());
+    Ok(TailResult::Value(value))
+}
+
+/// `(defparameter name value)` — always evaluates and (re)binds.
+pub fn do_defparameter(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defparameter requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(2, args.len())),
+    };
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    env.set(name, value.clone());
+    Ok(TailResult::Value(value))
+}
+
+/// `(defconstant name value)` — binds an immutable-by-convention global;
+/// the name must be a symbol and redefinition with a different value is
+/// a typed rejection.
+pub fn do_defconstant(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
+        Some(other) => {
+            return Err(EvalError::invalid_form(format!(
+                "defconstant requires a symbol name, got {}",
+                other.kind()
+            )));
+        }
+        None => return Err(EvalError::wrong_arg_count_min(2, args.len())),
+    };
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
+    }
+    let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    if let Some(existing) = env.get(&name) {
+        if existing != value {
+            return Err(EvalError::invalid_form(format!(
+                "defconstant {name} already bound to a different value"
+            )));
+        }
+        return Ok(TailResult::Value(value));
+    }
+    env.set(name, value.clone());
+    Ok(TailResult::Value(value))
 }

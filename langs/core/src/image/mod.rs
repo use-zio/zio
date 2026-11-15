@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::bytecode::{BindingCell, Closure};
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::value::{Macro, NativeFn, Value};
 
 pub use wire::{Header, Image, ModuleRecord, Node, ResourceRequirement};
@@ -68,6 +69,7 @@ pub fn savability(value: &Value) -> Savability {
         Value::Nil
         | Value::Boolean(_)
         | Value::Integer(_)
+        | Value::BigInt(_)
         | Value::Float(_)
         | Value::String(_)
         | Value::Symbol(_)
@@ -79,11 +81,14 @@ pub fn savability(value: &Value) -> Savability {
         Value::Function(_) | Value::Macro(_) | Value::Buffer(_) | Value::Object(_) => {
             Savability::Identity
         }
+        // A package is an identity carrier: intern/export/use sets ride
+        // as plain strings on a package node (WP-07 slice 2).
+        Value::Package(_) => Savability::Identity,
         Value::NativeFunction(_) => Savability::Registered,
         // In-flight conditions are explicitly out of slice scope (contract
         // §14, ZIO-012); a stored condition value is refused until then.
         Value::Condition(_) => Savability::Refused,
-        Value::Future(_) | Value::Channel(_) => Savability::Refused,
+        Value::Future(_) | Value::Channel(_) | Value::Continuation(_) => Savability::Refused,
     }
 }
 
@@ -91,13 +96,17 @@ pub fn savability(value: &Value) -> Savability {
 /// equal contents stay distinct nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum GraphKey {
-    Env(*const Env),
-    Function(*const crate::value::Function),
-    Macro(*const Macro),
+    /// Heap cell identity: the cell address is stable for the object's
+    /// lifetime, which is exactly the sharing window an image encodes.
+    Env(usize),
+    Function(usize),
+    Macro(usize),
     Buffer(*const u8),
-    Cell(*const u8),
-    Class(*const crate::zos::object::Class),
+    Cell(usize),
+    Class(usize),
     Module(*const u8),
+    /// First-class symbol package (WP-07 slice 2).
+    Package(usize),
     /// ZOS instance with an explicit identity number.
     Object(u64),
 }
@@ -203,6 +212,13 @@ impl Encoder {
             Value::Nil => Ok(Encoded::Inline(serde_json::json!({ "value": null }))),
             Value::Boolean(inner) => Ok(Encoded::Inline(serde_json::json!({ "value": inner }))),
             Value::Integer(inner) => Ok(Encoded::Inline(serde_json::json!({ "value": inner }))),
+            // Exact digits as a string: JSON numbers would route through
+            // the receiver's float parser and lose them. The `kind` tag
+            // rides the existing inline-coercion channel (ADR-028 细则).
+            Value::BigInt(inner) => Ok(Encoded::Inline(serde_json::json!({
+                "value": inner.to_string(),
+                "kind": "bigint",
+            }))),
             Value::Float(inner) => {
                 if inner.is_finite() {
                     Ok(Encoded::Inline(serde_json::json!({ "value": inner })))
@@ -244,6 +260,7 @@ impl Encoder {
                 })))
             }
             Value::Function(inner) => self.function(inner, path).map(Encoded::Ref),
+            Value::Package(inner) => self.package(inner, path).map(Encoded::Ref),
             Value::Macro(inner) => self.macro_(inner, path).map(Encoded::Ref),
             Value::NativeFunction(inner) => self.native(inner, path).map(Encoded::Ref),
             Value::Buffer(bytes) => {
@@ -259,11 +276,11 @@ impl Encoder {
                 self.interned.insert(key, id);
                 Ok(Encoded::Ref(id))
             }
-            Value::Object(object) => self.object(object.as_ref(), path).map(Encoded::Ref),
+            Value::Object(object) => self.object(object.inner(), path).map(Encoded::Ref),
             Value::Condition(_) => Err(EvalError::invalid_form(format!(
                 "condition cannot be encoded at {path}"
             ))),
-            Value::Future(_) => Err(EvalError::invalid_form(format!(
+            Value::Future(_) | Value::Continuation(_) => Err(EvalError::invalid_form(format!(
                 "active resource cannot be encoded: future at {path}"
             ))),
             Value::Channel(_) => Err(EvalError::invalid_form(format!(
@@ -299,8 +316,8 @@ impl Encoder {
         }
     }
 
-    fn env(&mut self, env: &Arc<Env>, path: &str) -> Result<usize, EvalError> {
-        let key = GraphKey::Env(Arc::as_ptr(env));
+    fn env(&mut self, env: &Gc<Env>, path: &str) -> Result<usize, EvalError> {
+        let key = GraphKey::Env(env.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -318,6 +335,34 @@ impl Encoder {
             bindings.insert(name, encoded);
         }
         let mut payload = serde_json::json!({ "bindings": bindings });
+        // ADR-044: function-slot bindings ride along with the value
+        // bindings so a defun survives image save/restore. Empty maps are
+        // omitted to keep the fixed-point artifacts byte-stable.
+        let fn_bindings = env.owned_fn_bindings();
+        if !fn_bindings.is_empty() {
+            let mut fns = serde_json::Map::new();
+            let mut sorted = fn_bindings;
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, bound) in sorted {
+                let encoded = self.value(&bound, &format!("{path}#fn.{name}"))?;
+                let encoded = match encoded {
+                    Encoded::Inline(payload) => payload,
+                    Encoded::Ref(id) => serde_json::json!({ "$ref": id }),
+                };
+                fns.insert(name, encoded);
+            }
+            payload["fns"] = serde_json::Value::Object(fns);
+        }
+        // Import ledger (WP-07 slice 1, ADR-024 细则): provenance of
+        // required bindings, so a restored env keeps its conflict rules.
+        let imports = env.import_ledger();
+        if !imports.is_empty() {
+            let mut ledger = serde_json::Map::new();
+            for (name, source) in imports {
+                ledger.insert(name, serde_json::Value::String(source));
+            }
+            payload["imports"] = serde_json::Value::Object(ledger);
+        }
         if self.encode_parents {
             if let Some(parent) = env.parent() {
                 let parent_id = self.env(&parent, &format!("{path}.parent"))?;
@@ -330,10 +375,10 @@ impl Encoder {
 
     fn function(
         &mut self,
-        function: &Arc<crate::value::Function>,
+        function: &Gc<crate::value::Function>,
         path: &str,
     ) -> Result<usize, EvalError> {
-        let key = GraphKey::Function(Arc::as_ptr(function));
+        let key = GraphKey::Function(function.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -363,8 +408,8 @@ impl Encoder {
         Ok(reserved)
     }
 
-    fn macro_(&mut self, macro_: &Arc<Macro>, path: &str) -> Result<usize, EvalError> {
-        let key = GraphKey::Macro(Arc::as_ptr(macro_));
+    fn macro_(&mut self, macro_: &Gc<Macro>, path: &str) -> Result<usize, EvalError> {
+        let key = GraphKey::Macro(macro_.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -439,10 +484,10 @@ impl Encoder {
 
     fn cell(
         &mut self,
-        cell: &std::rc::Rc<std::cell::RefCell<BindingCell>>,
+        cell: &Gc<std::cell::RefCell<BindingCell>>,
         path: &str,
     ) -> Result<usize, EvalError> {
-        let key = GraphKey::Cell(std::rc::Rc::as_ptr(cell) as *const u8);
+        let key = GraphKey::Cell(cell.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -477,6 +522,39 @@ impl Encoder {
         Ok(self.push_node("native", serde_json::json!({ "name": native.name() })))
     }
 
+    /// Encode a first-class package as an identity node (WP-07 slice 2):
+    /// name, sorted intern/export sets, and `$ref` links to used
+    /// packages. Reserving the id before encoding uses closes cycles.
+    fn package(
+        &mut self,
+        pkg: &Gc<crate::zos::package::Package>,
+        path: &str,
+    ) -> Result<usize, EvalError> {
+        let key = GraphKey::Package(pkg.cell_id());
+        if let Some(id) = self.interned.get(&key) {
+            return Ok(*id);
+        }
+        self.node_limit(path)?;
+        let reserved = self.push_node(
+            "package",
+            serde_json::json!({ "name": pkg.name, "symbols": [], "exports": [], "uses": [] }),
+        );
+        self.interned.insert(key, reserved);
+        let mut uses = Vec::with_capacity(pkg.uses().len());
+        for (index, used) in pkg.uses().iter().enumerate() {
+            let id = self.package(used, &format!("{path}.uses[{index}]"))?;
+            uses.push(serde_json::json!({ "$ref": id }));
+        }
+        let payload = serde_json::json!({
+            "name": pkg.name,
+            "symbols": pkg.interned(),
+            "exports": pkg.exports(),
+            "uses": uses,
+        });
+        self.nodes[reserved].payload = payload;
+        Ok(reserved)
+    }
+
     fn object(
         &mut self,
         object: &dyn crate::zos::object::ZosObject,
@@ -496,10 +574,10 @@ impl Encoder {
 
     fn class(
         &mut self,
-        class: &Arc<crate::zos::object::Class>,
+        class: &Gc<crate::zos::object::Class>,
         path: &str,
     ) -> Result<usize, EvalError> {
-        let key = GraphKey::Class(Arc::as_ptr(class));
+        let key = GraphKey::Class(class.cell_id());
         if let Some(id) = self.interned.get(&key) {
             return Ok(*id);
         }
@@ -577,9 +655,9 @@ impl Encoder {
     ) -> Result<usize, EvalError> {
         self.node_limit(path)?;
         let class_id = self.class(&gf.header.class, &format!("{path}.class"))?;
-        let gf = gf.gf.borrow();
-        let mut methods = Vec::with_capacity(gf.methods.len());
-        for (index, method) in gf.methods.iter().enumerate() {
+        let gf = &*gf.gf;
+        let mut methods = Vec::with_capacity(gf.methods().len());
+        for (index, method) in gf.methods().iter().enumerate() {
             let body_id = self.function(&method.body, &format!("{path}.methods[{index}]"))?;
             let specializers: Vec<String> = method
                 .specializers
@@ -613,6 +691,10 @@ fn root_kind(value: &Value) -> &'static str {
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
         Value::Integer(_) => "integer",
+        // A bigint root rides the integer node kind: its payload is the
+        // exact decimal text, which the integer restore arm parses at
+        // both widths (ADR-028 细则).
+        Value::BigInt(_) => "integer",
         Value::Float(_) => "float",
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",

@@ -1,10 +1,9 @@
-use std::sync::Arc;
-
 use im::Vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
+use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::value::{Macro, Value};
 
@@ -13,7 +12,7 @@ use crate::value::{Macro, Value};
 pub fn apply_macro(
     m: &Macro,
     args: &[Sexp],
-    _env: &Arc<Env>,
+    _env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Sexp, EvalError> {
     // Check if the macro body is a syntax-rules form
@@ -28,7 +27,7 @@ pub fn apply_macro(
     }
 
     // Standard macro expansion: bind args, eval body
-    let arg_values: Vector<Value> = args.iter().map(|a| Value::from(a.clone())).collect();
+    let arg_values: Vec<Value> = args.iter().map(|a| Value::from(a.clone())).collect();
     if let Some(closure) = &m.compiled {
         let function = crate::value::Function {
             params: m.params.clone(),
@@ -57,10 +56,12 @@ pub fn apply_macro(
 pub fn try_expand_by_name(
     name: &str,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Option<Sexp>, EvalError> {
-    if let Some(Value::Macro(m)) = env.get(name) {
+    // ADR-044: macros live in the function slot (AST-face defmacro);
+    // legacy value-slot macros still expand through the fallback.
+    if let Some(Value::Macro(m)) = env.get_fn(name).or_else(|| env.get(name)) {
         apply_macro(&m, args, env, engine).map(Some)
     } else {
         Ok(None)
@@ -72,7 +73,7 @@ pub fn try_expand_by_name(
 pub fn apply_macro_for_value(
     m: &Macro,
     args: &[Sexp],
-    env: &Arc<Env>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Sexp, EvalError> {
     apply_macro(m, args, env, engine)
@@ -85,20 +86,21 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Nil => Ok(Sexp::Nil),
         Value::Boolean(b) => Ok(Sexp::Boolean(*b)),
         Value::Integer(i) => Ok(Sexp::Integer(*i, None)),
+        Value::BigInt(b) => Ok(Sexp::BigInt((**b).clone(), None)),
         Value::Float(f) => Ok(Sexp::Float(*f, None)),
         Value::String(s) => Ok(Sexp::String(s.clone(), None)),
         Value::Symbol(s) => Ok(Sexp::Symbol(s.clone(), None)),
         Value::Keyword(k) => Ok(Sexp::Keyword(k.clone(), None)),
         Value::List(l) => {
             let mut new_list = Vector::new();
-            for item in l {
+            for item in l.iter() {
                 new_list.push_back(value_to_sexp(item)?);
             }
             Ok(Sexp::List(new_list, None))
         }
         Value::Vector(v) => {
             let mut new_vec = Vector::new();
-            for item in v {
+            for item in v.iter() {
                 new_vec.push_back(value_to_sexp(item)?);
             }
             Ok(Sexp::Vector(new_vec, None))
@@ -117,10 +119,14 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Macro(_) => Err(EvalError::macro_error("macro returned a macro value")),
         Value::Char(c) => Ok(Sexp::Char(*c, None)),
         Value::Condition(_) => Err(EvalError::macro_error("macro returned a condition value")),
+        Value::Package(_) => Err(EvalError::macro_error("macro returned a package value")),
         Value::Object(_) => Err(EvalError::macro_error("macro returned an object value")),
         Value::Buffer(_) => Err(EvalError::macro_error("macro returned a buffer value")),
         Value::Future(_) => Err(EvalError::macro_error("macro returned a future value")),
         Value::Channel(_) => Err(EvalError::macro_error("macro returned a channel value")),
+        Value::Continuation(_) => Err(EvalError::macro_error(
+            "macro returned a continuation value",
+        )),
     }
 }
 
@@ -654,20 +660,21 @@ mod tests {
     use crate::builtins;
     use crate::context::EvalContext;
     use crate::env::Env;
+    use std::sync::Arc;
 
     fn make_ctx() -> EvalContext {
-        let env = Arc::new(Env::new(None));
+        let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
     }
 
     #[test]
     fn test_value_to_sexp_roundtrip() {
-        let v = Value::List(im::vector![
+        let v = Value::List(Arc::new(im::vector![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
-        ]);
+        ]));
         let s = value_to_sexp(&v).unwrap();
         assert_eq!(
             s,
@@ -684,11 +691,11 @@ mod tests {
 
     #[test]
     fn test_value_to_sexp_function_error() {
-        let f = Value::Function(Arc::new(crate::value::Function {
+        let f = Value::Function(Gc::new(crate::value::Function {
             params: im::vector![],
             rest_param: None,
             body: Sexp::Nil,
-            env: Arc::new(Env::new(None)),
+            env: Gc::new(Env::new(None)),
             compiled: None,
         }));
         assert!(value_to_sexp(&f).is_err());
@@ -696,12 +703,12 @@ mod tests {
 
     #[test]
     fn test_apply_macro() {
-        let m = Arc::new(Macro {
+        let m = Gc::new(Macro {
             name: "test-macro".into(),
             params: im::vector!["x".into()],
             rest_param: None,
             body: Sexp::Symbol("x".into(), None),
-            env: Arc::new(Env::new(None)),
+            env: Gc::new(Env::new(None)),
             compiled: None,
         });
 
@@ -829,10 +836,10 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(im::vector![
+            crate::value::Value::List(Arc::new(im::vector![
                 crate::value::Value::Integer(42),
                 crate::value::Value::Integer(21),
-            ])
+            ]))
         );
     }
 
@@ -847,11 +854,11 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(im::vector![
+            crate::value::Value::List(Arc::new(im::vector![
                 crate::value::Value::Integer(1),
                 crate::value::Value::Integer(2),
                 crate::value::Value::Integer(3),
-            ])
+            ]))
         );
     }
 

@@ -200,6 +200,7 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         "instance" => "class",
         "class" => "name",
         "generic-function" => "name",
+        "package" => "name",
         "module" => "json",
         other => {
             return Err(EvalError::invalid_form(format!(
@@ -216,11 +217,19 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
     let type_ok = match node.kind.as_str() {
         "nil" => value.is_null(),
         "boolean" => value.is_boolean(),
-        "integer" => value.is_i64() || value.is_u64(),
+        // An integer node's payload is a machine-range number or the
+        // exact decimal text of a wider literal (ADR-028 细则).
+        "integer" => {
+            value.is_i64() || value.is_u64() || {
+                value
+                    .as_str()
+                    .is_some_and(|t| t.parse::<num_bigint::BigInt>().is_ok())
+            }
+        }
         "float" => value.is_number(),
         "string" | "symbol" | "keyword" => value.is_string(),
         "char" => value.is_string(),
-        "native" | "class" | "generic-function" | "module" => value.is_string(),
+        "native" | "class" | "generic-function" | "package" | "module" => value.is_string(),
         "buffer" => value.is_array(),
         "list" | "vector" | "map" | "env" | "function" | "macro" | "cell" | "instance" => true,
         _ => false,

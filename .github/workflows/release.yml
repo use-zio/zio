@@ -101,13 +101,20 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             archive: zio-linux-aarch64
-          # macOS and Windows are absent because zio-host does not
-          # compile for them: its restricted-process and filesystem
-          # mechanisms are Linux implementations of the boundary, not
-          # portable ones. An archive for a platform the crate cannot
-          # build for would be a claim, and a stub boundary would be a
-          # worse one, so the gap is named here and in docs/release.md
-          # instead of being papered over with a target that fails.
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: zio-macos-aarch64
+          - target: x86_64-apple-darwin
+            os: macos-13
+            archive: zio-macos-x86_64
+          # Windows is absent because zio-host does not compile for it.
+          # macOS archives carry the same honest narrowing: the language,
+          # toolchain, LSP and JS realm run, while namespace-isolated
+          # process execution (the jail) refuses with capability-denied
+          # because it needs Linux namespaces — an implementation gap the
+          # error names, not a stub that pretends to succeed. Windows
+          # stays named here and in plan/release.md rather than papered
+          # over with a target that fails.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -165,7 +172,7 @@ jobs:
     # Whole job is skipped on a dry run, unlike package-building jobs:
     # `cargo publish` resolves each crate from the registry as it goes,
     # so a local packaging dry-run cannot exercise the real dependency
-    # order and would be misleading. docs/release.md describes the
+    # order and would be misleading. plan/release.md describes the
     # exception.
     if: needs.plan.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
@@ -345,7 +352,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/lszio/zio
+          images: ghcr.io/use-zio/zio
           # Disable the action's implicit semver latest; stable aliases
           # are emitted explicitly below.
           flavor: latest=false
@@ -388,7 +395,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/zio-wasm
           cp -R apps/site/public/wasm/. dist/zio-wasm/
-          printf 'Zio browser engine %s\nSource: https://github.com/lszio/zio/tree/%s\nCommit: %s\n' \
+          printf 'Zio browser engine %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' \
             '${{ needs.plan.outputs.version }}' '${{ needs.plan.outputs.tag }}' "$(git rev-parse HEAD)" \
             > dist/zio-wasm/NOTICE.txt
           ls dist

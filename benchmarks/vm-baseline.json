@@ -1,0 +1,16 @@
+{
+  "engine": "vm",
+  "command": "target/release/zio-cli PROGRAM (default entry: per-form compile, VM execution)",
+  "revision": "3f3493d497520e36013d9ed95c0e26f21fe93ef8",
+  "machine": "Darwin 25.6.0 arm64",
+  "profile": "release",
+  "units": "seconds",
+  "window": "external wall-clock, fresh process per sample (cold: bootstrap+compile+execute)",
+  "samples_per_workload": 3,
+  "verified_results": {"sum-loop": "49995000", "function-call": "10000", "map-loop": "10"},
+  "benchmarks": {
+    "sum-loop": {"samples": [0.037,0.036,0.035], "median": 0.036},
+    "function-call": {"samples": [0.035,0.035,0.035], "median": 0.035},
+    "map-loop": {"samples": [0.032,0.033,0.033], "median": 0.033}
+  }
+}

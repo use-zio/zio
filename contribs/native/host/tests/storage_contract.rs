@@ -41,7 +41,7 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn call(ctx: &EvalContext, name: &str, args: Vector<Value>) -> Result<Value, EvalError> {
+fn call(ctx: &EvalContext, name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
     values::invoke(ctx.env.get(name).unwrap(), args, ctx)
 }
 fn execute(
@@ -53,17 +53,21 @@ fn execute(
     call(
         ctx,
         "host/db-execute",
-        vector![db.clone(), Value::String(sql.into()), Value::Vector(params)],
+        vec![
+            db.clone(),
+            Value::String(sql.into()),
+            Value::Vector(Arc::new(params)),
+        ],
     )
 }
 fn query(ctx: &EvalContext, db: &Value, sql: &str) -> Value {
     call(
         ctx,
         "host/db-query",
-        vector![
+        vec![
             db.clone(),
             Value::String(sql.into()),
-            Value::Vector(Vector::new())
+            Value::Vector(Arc::new(Vector::new())),
         ],
     )
     .unwrap()
@@ -73,7 +77,7 @@ fn query(ctx: &EvalContext, db: &Value, sql: &str) -> Value {
 fn callback_failure_rolls_back_and_nested_callback_operations_share_connection() {
     let dir = Scratch::new();
     let ctx = dir.context();
-    let db = call(&ctx, "host/db-open", vector![dir.path("state.db")]).unwrap();
+    let db = call(&ctx, "host/db-open", vec![dir.path("state.db")]).unwrap();
     ctx.env.set("db".into(), db.clone());
     execute(
         &ctx,
@@ -88,10 +92,10 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
         move |_, engine| {
             values::invoke(
                 engine.env().get("host/db-execute").unwrap(),
-                vector![
+                vec![
                     db.clone(),
                     Value::String("UPDATE counters SET version=9".into()),
-                    Value::Vector(Vector::new())
+                    Value::Vector(Arc::new(Vector::new())),
                 ],
                 engine,
             )?;
@@ -102,7 +106,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
         call(
             &ctx,
             "host/db-transaction",
-            vector![db.clone(), Value::NativeFunction(failed)]
+            vec![db.clone(), Value::NativeFunction(Arc::new(failed))]
         )
         .is_err()
     );
@@ -131,16 +135,16 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
         .unwrap(),
         Value::Integer(0)
     );
-    call(&ctx, "host/db-close", vector![db.clone()]).unwrap();
-    assert!(call(&ctx, "host/db-close", vector![db.clone()]).is_err());
+    call(&ctx, "host/db-close", vec![db.clone()]).unwrap();
+    assert!(call(&ctx, "host/db-close", vec![db.clone()]).is_err());
     assert!(
         call(
             &ctx,
             "host/db-query",
-            vector![
+            vec![
                 db,
                 Value::String("SELECT 1".into()),
-                Value::Vector(Vector::new())
+                Value::Vector(Arc::new(Vector::new()))
             ]
         )
         .is_err()
@@ -151,7 +155,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
 fn sql_parameters_blob_and_wal_survive_reopen_and_competing_cas() {
     let dir = Scratch::new();
     let ctx = dir.context();
-    let db = call(&ctx, "host/db-open", vector![dir.path("state.db")]).unwrap();
+    let db = call(&ctx, "host/db-open", vec![dir.path("state.db")]).unwrap();
     let Value::Vector(mode) = query(&ctx, &db, "PRAGMA journal_mode=WAL") else {
         panic!("mode")
     };
@@ -182,7 +186,7 @@ fn sql_parameters_blob_and_wal_survive_reopen_and_competing_cas() {
     assert!(execute(&ctx, &db, "BEGIN", Vector::new()).is_err());
     assert!(execute(&ctx, &db, "PRAGMA journal_mode=OFF", Vector::new()).is_err());
     assert!(execute(&ctx, &db, "PRAGMA synchronous=OFF", Vector::new()).is_err());
-    let second = call(&ctx, "host/db-open", vector![dir.path("state.db")]).unwrap();
+    let second = call(&ctx, "host/db-open", vec![dir.path("state.db")]).unwrap();
     assert_eq!(
         execute(&ctx, &db, "UPDATE t SET v=1 WHERE v=0", Vector::new()).unwrap(),
         Value::Integer(1)
@@ -191,9 +195,9 @@ fn sql_parameters_blob_and_wal_survive_reopen_and_competing_cas() {
         execute(&ctx, &second, "UPDATE t SET v=2 WHERE v=0", Vector::new()).unwrap(),
         Value::Integer(0)
     );
-    call(&ctx, "host/db-close", vector![db]).unwrap();
-    call(&ctx, "host/db-close", vector![second]).unwrap();
-    let reopened = call(&ctx, "host/db-open", vector![dir.path("state.db")]).unwrap();
+    call(&ctx, "host/db-close", vec![db]).unwrap();
+    call(&ctx, "host/db-close", vec![second]).unwrap();
+    let reopened = call(&ctx, "host/db-open", vec![dir.path("state.db")]).unwrap();
     let Value::Vector(rows) = query(&ctx, &reopened, "SELECT v,payload FROM t") else {
         panic!("rows")
     };
@@ -214,15 +218,10 @@ fn exact_binary_atomic_io_and_symlink_authority() {
     call(
         &ctx,
         "host/write-atomic",
-        vector![dir.path("nested/data.bin"), payload],
+        vec![dir.path("nested/data.bin"), payload],
     )
     .unwrap();
-    let bytes = call(
-        &ctx,
-        "host/read-bytes",
-        vector![dir.path("nested/data.bin")],
-    )
-    .unwrap();
+    let bytes = call(&ctx, "host/read-bytes", vec![dir.path("nested/data.bin")]).unwrap();
     assert_eq!(
         values::with_bytes(&bytes, |b| b.to_vec()).unwrap(),
         [0, 255, 10, 0, 128]
@@ -239,17 +238,17 @@ fn exact_binary_atomic_io_and_symlink_authority() {
         dir.path("alias"),
         foreign.path("canary"),
     ] {
-        assert!(call(&ctx, "host/read-bytes", vector![path.clone()]).is_err());
+        assert!(call(&ctx, "host/read-bytes", vec![path.clone()]).is_err());
         assert!(
             call(
                 &ctx,
                 "host/write-atomic",
-                vector![path.clone(), Value::String("attack".into())]
+                vec![path.clone(), Value::String("attack".into())]
             )
             .is_err()
         );
-        assert!(call(&ctx, "host/db-open", vector![path.clone()]).is_err());
-        assert!(call(&ctx, "host/remove", vector![path]).is_err());
+        assert!(call(&ctx, "host/db-open", vec![path.clone()]).is_err());
+        assert!(call(&ctx, "host/remove", vec![path]).is_err());
     }
     assert_eq!(
         std::fs::read(foreign.0.join("canary")).unwrap(),
@@ -258,11 +257,11 @@ fn exact_binary_atomic_io_and_symlink_authority() {
     call(
         &ctx,
         "host/rename",
-        vector![dir.path("nested/data.bin"), dir.path("nested/new.bin")],
+        vec![dir.path("nested/data.bin"), dir.path("nested/new.bin")],
     )
     .unwrap();
     assert!(dir.0.join("nested/new.bin").is_file());
-    call(&ctx, "host/remove", vector![dir.path("nested/new.bin")]).unwrap();
+    call(&ctx, "host/remove", vec![dir.path("nested/new.bin")]).unwrap();
     assert!(!dir.0.join("nested/new.bin").exists());
 }
 
@@ -278,12 +277,12 @@ fn held_root_descriptors_ignore_replacement_symlinks_and_sql_sidecars_refuse_the
     call(
         &ctx,
         "host/write-atomic",
-        vector![dir.path("pinned"), Value::String("held".into())],
+        vec![dir.path("pinned"), Value::String("held".into())],
     )
     .unwrap();
     assert_eq!(std::fs::read(original.join("pinned")).unwrap(), b"held");
     assert!(!foreign.0.join("pinned").exists());
-    let db = call(&ctx, "host/db-open", vector![dir.path("db")]).unwrap();
+    let db = call(&ctx, "host/db-open", vec![dir.path("db")]).unwrap();
     std::fs::write(foreign.0.join("canary"), b"safe").unwrap();
     symlink(foreign.0.join("canary"), original.join("db-journal")).unwrap();
     assert!(execute(&ctx, &db, "CREATE TABLE t(x)", Vector::new()).is_err());
@@ -300,7 +299,7 @@ fn held_root_descriptors_ignore_replacement_symlinks_and_sql_sidecars_refuse_the
         )
         .is_err()
     );
-    call(&ctx, "host/db-close", vector![db]).unwrap();
+    call(&ctx, "host/db-close", vec![db]).unwrap();
     std::fs::remove_file(&dir.0).unwrap();
     std::fs::rename(original, &dir.0).unwrap();
 }
@@ -312,7 +311,7 @@ fn scalar_and_ordered_json_encodings_preserve_exact_historical_bytes() {
     let encoded = call(
         &ctx,
         "host/binary-encode",
-        vector![Value::Keyword("f32-le".into()), Value::Float(1.5)],
+        vec![Value::Keyword("f32-le".into()), Value::Float(1.5)],
     )
     .unwrap();
     assert_eq!(
@@ -323,29 +322,32 @@ fn scalar_and_ordered_json_encodings_preserve_exact_historical_bytes() {
         call(
             &ctx,
             "host/binary-decode",
-            vector![Value::Keyword("f32-le".into()), encoded, Value::Integer(0)]
+            vec![Value::Keyword("f32-le".into()), encoded, Value::Integer(0)]
         )
         .unwrap(),
         Value::Float(1.5)
     );
-    let pairs = Value::Vector(vector![
-        Value::Vector(vector![Value::String("z".into()), Value::Integer(1)]),
-        Value::Vector(vector![Value::String("a".into()), Value::Nil])
-    ]);
-    let encoded = call(&ctx, "host/json-ordered", vector![pairs]).unwrap();
+    let pairs = Value::Vector(Arc::new(vector![
+        Value::Vector(Arc::new(vector![
+            Value::String("z".into()),
+            Value::Integer(1)
+        ])),
+        Value::Vector(Arc::new(vector![Value::String("a".into()), Value::Nil]))
+    ]));
+    let encoded = call(&ctx, "host/json-ordered", vec![pairs]).unwrap();
     assert_eq!(
         values::with_bytes(&encoded, |b| b.to_vec()).unwrap(),
         b"{\"z\":1,\"a\":null}"
     );
     assert_eq!(
-        call(&ctx, "host/sha256", vector![Value::String("abc".into())]).unwrap(),
+        call(&ctx, "host/sha256", vec![Value::String("abc".into())]).unwrap(),
         Value::String("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into())
     );
     assert!(
         call(
             &ctx,
             "host/binary-decode",
-            vector![
+            vec![
                 Value::Keyword("u32-le".into()),
                 Value::String("a".into()),
                 Value::Integer(0)
@@ -353,5 +355,5 @@ fn scalar_and_ordered_json_encodings_preserve_exact_historical_bytes() {
         )
         .is_err()
     );
-    assert!(call(&ctx, "host/getenv", vector![Value::String("HOME".into())]).is_err());
+    assert!(call(&ctx, "host/getenv", vec![Value::String("HOME".into())]).is_err());
 }

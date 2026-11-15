@@ -18,6 +18,7 @@ use crate::span::{SourceFile, SourceId, Span, line_starts_of};
 use crate::value::{NativeFn, Value, ZosInstance};
 use crate::zos::gf::GFObject;
 use crate::zos::object::ZosObject;
+use std::sync::Arc;
 
 fn keyword(name: &str) -> Value {
     Value::Keyword(name.into())
@@ -45,7 +46,7 @@ fn unknown_shape() -> HashMap<Value, Value> {
     map.insert(keyword("kind"), keyword("value"));
     map.insert(keyword("origin"), keyword("unknown"));
     map.insert(keyword("documentation"), keyword("unknown"));
-    map.insert(keyword("examples"), Value::Vector(Vector::new()));
+    map.insert(keyword("examples"), Value::Vector(Arc::new(Vector::new())));
     map
 }
 
@@ -56,7 +57,9 @@ fn shape_with(kind: &str, params: &Vector<String>, rest: &Option<String>) -> Has
     map.insert(keyword("origin"), keyword("source"));
     map.insert(
         keyword("params"),
-        Value::Vector(params.iter().map(|p| Value::String(p.clone())).collect()),
+        Value::Vector(Arc::new(
+            params.iter().map(|p| Value::String(p.clone())).collect(),
+        )),
     );
     map.insert(
         keyword("rest"),
@@ -87,7 +90,7 @@ pub(super) fn describe_value(value: &Value, engine: &dyn EvalEngine) -> HashMap<
             map
         }
         Value::NativeFunction(native) => native_metadata(native),
-        Value::Object(object) => object_metadata(object.as_ref()),
+        Value::Object(object) => object_metadata(object.inner()),
         // Plain values are not callable: the shape stays explicitly
         // unknown and the value itself never enters the description.
         _ => unknown_shape(),
@@ -103,14 +106,23 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
     map.insert(keyword("source"), Value::Nil);
     match native.metadata() {
         Some(meta) => {
+            // Category is optional: the "" sentinel means the registration
+            // site declared none, and the field stays absent rather than
+            // pretending to be tagged.
+            if !meta.category.is_empty() {
+                map.insert(
+                    keyword("category"),
+                    Value::String(meta.category.to_string()),
+                );
+            }
             map.insert(
                 keyword("params"),
-                Value::Vector(
+                Value::Vector(Arc::new(
                     meta.params
                         .iter()
                         .map(|p| Value::String((*p).to_string()))
                         .collect(),
-                ),
+                )),
             );
             map.insert(
                 keyword("rest"),
@@ -132,12 +144,12 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
             }
             map.insert(
                 keyword("examples"),
-                Value::Vector(
+                Value::Vector(Arc::new(
                     examples
                         .iter()
                         .map(|block| example_map(block, Value::Nil))
                         .collect(),
-                ),
+                )),
             );
         }
         None => {
@@ -145,7 +157,7 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
             map.insert(keyword("rest"), Value::Nil);
             map.insert(keyword("doc"), Value::Nil);
             map.insert(keyword("documentation"), keyword("unknown"));
-            map.insert(keyword("examples"), Value::Vector(Vector::new()));
+            map.insert(keyword("examples"), Value::Vector(Arc::new(Vector::new())));
         }
     }
     map
@@ -318,7 +330,8 @@ fn collect_definitions(sexp: &Sexp, out: &mut Vec<(Span, Option<String>)>) {
     }
 }
 
-/// The defined name of a `defn`/`defmacro` form; anonymous `fn` has none.
+/// The defined name of a `defn`/`defun`/`defmacro` form; anonymous `fn` has none.
+/// `defun` (ADR-044) is the primary face — the whole stdlib uses it.
 fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
     let Sexp::List(items, _) = sexp else {
         return None;
@@ -327,7 +340,7 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
         return None;
     };
     match head.as_str() {
-        "defn" | "defmacro" => match items.get(1) {
+        "defn" | "defun" | "defmacro" => match items.get(1) {
             Some(Sexp::Symbol(name, _)) => Some(Some(name.clone())),
             _ => Some(None),
         },
@@ -444,7 +457,7 @@ fn fill_source_docs(map: &mut HashMap<Value, Value>, info: Option<SourceInfo>) {
         map.insert(keyword("doc"), Value::Nil);
         map.insert(keyword("documentation"), keyword("unknown"));
         map.insert(keyword("source"), Value::Nil);
-        map.insert(keyword("examples"), Value::Vector(Vector::new()));
+        map.insert(keyword("examples"), Value::Vector(Arc::new(Vector::new())));
         return;
     };
 
@@ -480,13 +493,13 @@ fn fill_source_docs(map: &mut HashMap<Value, Value>, info: Option<SourceInfo>) {
     }
     map.insert(
         keyword("examples"),
-        Value::Vector(
+        Value::Vector(Arc::new(
             block
                 .examples
                 .iter()
                 .map(|block| example_map(block, source_value.clone()))
                 .collect(),
-        ),
+        )),
     );
     map.insert(keyword("source"), source_value);
 }

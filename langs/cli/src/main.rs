@@ -17,10 +17,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
-use zio_core::context::{EvalContext, EvalRuntime};
+use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
+use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 use zio_core::im::Vector;
+use zio_core::io::CapturingIoHost;
 use zio_core::value::Value;
 
 mod bundle;
@@ -53,7 +54,11 @@ fn make_ctx(roots: ModuleRoots) -> Result<EvalContext, EvalError> {
 }
 
 fn repl_ctx() -> Result<EvalContext, EvalError> {
-    make_ctx(language_roots(&[])?)
+    // The REPL outlives its inputs; a runaway recursive experiment must
+    // report an error, not take the whole session down with the stack.
+    let ctx = make_ctx(language_roots(&[])?)?;
+    ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
+    Ok(ctx)
 }
 
 fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
@@ -65,7 +70,17 @@ fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
 // ── Script runner ───────────────────────────────────────────────
 
 /// Run a script in the language context, without application host bindings.
-fn run_script(path: &str, extra_roots: &[PathBuf]) -> Result<Value, EvalError> {
+///
+/// `depth_limit` arms the recursion ceiling: `None` uses the CLI default,
+/// a named value is used verbatim, and the caller refuses an explicit
+/// `0`. The plain path runs the caller's own code, but a stack abort is
+/// not a result an interactive caller can act on, so the default is
+/// bounded here too.
+fn run_script(
+    path: &str,
+    extra_roots: &[PathBuf],
+    depth_limit: Option<u64>,
+) -> Result<Value, EvalError> {
     // USAGE documents `-` as stdin for the plain run; the bounded run
     // path has its own stdin handling and this is the shared case.
     let (source, name) = if path == "-" {
@@ -82,6 +97,12 @@ fn run_script(path: &str, extra_roots: &[PathBuf]) -> Result<Value, EvalError> {
         )
     };
     let ctx = script_ctx(path, extra_roots)?;
+    // `Some(0)` never reaches here: the caller refuses it so both
+    // surfaces share one rule about explicit zero.
+    match depth_limit {
+        None => ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH),
+        Some(n) => ctx.set_depth_ceiling(n),
+    }
     // A script `load`s siblings by relative path for the same reason an
     // application does: the file it was handed may be anywhere, and the
     // files it ships with are next to it.
@@ -122,10 +143,26 @@ struct BoundedRun {
     entry: Option<String>,
     step_limit: u64,
     timeout_ms: u64,
+    depth_limit: Option<u64>,
     source_name: String,
 }
 
 impl BoundedRun {
+    /// The ceiling this run arms: the caller's, or the harness default
+    /// when none was named. An explicit `0` is refused rather than
+    /// treated as "unbounded", mirroring `step_limit`: the caller who
+    /// passes `0` is the caller about to run a candidate that recurses
+    /// without stopping.
+    fn depth_limit(&self) -> Result<u64, EvalError> {
+        match self.depth_limit {
+            None => Ok(zio_core::harness::DEFAULT_RUN_DEPTH),
+            Some(0) => Err(EvalError::custom(
+                "invalid-input: --depth-limit must be greater than zero",
+            )),
+            Some(n) => Ok(n),
+        }
+    }
+
     fn step_limit(&self) -> Result<u64, EvalError> {
         if self.step_limit == 0 {
             return Err(EvalError::custom(
@@ -138,14 +175,6 @@ impl BoundedRun {
 
 /// A fresh context for the candidate: language, no application.
 ///
-/// `language_roots` is deliberately empty. The candidate can `require`
-/// only what its own directory holds, and there is no ambient CWD, no
-/// `ZIO_PATH`, and no host binding to reach. Anything it needs, the
-/// launcher stages next to it.
-fn candidate_ctx() -> Result<EvalContext, EvalError> {
-    make_ctx(ModuleRoots::empty())
-}
-
 /// Look up a top-level binding in the context's environment.
 fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
     ctx.env
@@ -155,13 +184,18 @@ fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
 
 /// Call `entry` with no arguments, or with the framed request when the
 /// caller asked for one.
+///
+/// `apply` alone can return a `TailCall` — an entry whose body ends in
+/// a call is the normal case, not an error — so the dispatch goes
+/// through the trampoline (`call_value`) instead of `into_value`'s
+/// panic.
 fn call_entry(ctx: &EvalContext, entry: &str, argument: Option<Value>) -> Result<Value, EvalError> {
     let function = lookup(ctx, entry)?;
     let args = match argument {
-        Some(value) => zio_core::im::vector![value],
-        None => zio_core::im::Vector::new(),
+        Some(value) => vec![value],
+        None => Vec::new(),
     };
-    zio_core::eval::apply(function, args, ctx).map(|tail| tail.into_value())
+    zio_core::bytecode::call_value(function, args, ctx)
 }
 
 /// Run a candidate and report what actually happened.
@@ -175,10 +209,17 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         Err(error) => return envelope("refused", Value::Nil, "", false, &error.to_string(), 0),
     };
     let started = std::time::Instant::now();
+    // The candidate prints into this host, not onto the real stdout: the
+    // envelope carries the output, and the framed stream stays one
+    // NDJSON frame a worker can parse.
+    let printed = Arc::new(CapturingIoHost::new());
     let outcome = (|| -> Result<Value, EvalError> {
-        let ctx = candidate_ctx()?;
+        let depth_limit = run.depth_limit()?;
+        let io: Arc<dyn zio_core::io::IoHost> = printed.clone();
+        let ctx = language_context_with_io(ModuleRoots::empty(), io)?;
         ctx.set_step_ceiling(limit);
-        eval_source(&ctx, &run.source_name, source)?;
+        ctx.set_depth_ceiling(depth_limit);
+        zio_core::bytecode::run_source(&ctx, &run.source_name, source)?;
         let value = match &run.entry {
             Some(entry) => call_entry(&ctx, entry, None)?,
             None => Value::Nil,
@@ -195,10 +236,19 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
         }
         Ok(value)
     })();
-    let spent = 0; // re-read from the context below when it survives
-    let _ = spent;
+    const OUTPUT_CAP: usize = 64 * 1024;
+    let text = printed.text();
+    let (output, truncated) = if text.len() > OUTPUT_CAP {
+        let mut cut = OUTPUT_CAP;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        (text[..cut].to_string(), true)
+    } else {
+        (text, false)
+    };
     match outcome {
-        Ok(value) => envelope("completed", value, "", false, "", 0),
+        Ok(value) => envelope("completed", value, &output, truncated, "", 0),
         Err(error) => {
             let message = error.to_string();
             let status = if message.contains("step ceiling") || message.contains("timeout") {
@@ -210,7 +260,7 @@ fn run_bounded(run: &BoundedRun, source: &str) -> Value {
             } else {
                 "failed"
             };
-            envelope(status, Value::Nil, "", false, &message, 0)
+            envelope(status, Value::Nil, &output, truncated, &message, 0)
         }
     }
 }
@@ -243,10 +293,17 @@ fn envelope(
 /// Print one envelope as a single NDJSON line, so a supervisor reading
 /// the child's stdout never has to guess where a record ends.
 fn emit_framed(value: &Value) {
-    let mut text = String::new();
-    let _ = value.pretty_print(&mut text, 0);
-    let line = text.replace('\n', " ");
-    println!("{line}");
+    // A frame consumer parses NDJSON with a strict JSON parser, so the
+    // envelope ships as real JSON — the Zio map printer's `:keyword`
+    // spelling is not a frame. The envelope is strings, integers and nil
+    // by construction; the fallback turns a serialization surprise into
+    // a failed frame rather than a line no consumer can read.
+    match zio_core::builtins::json::to_json(value) {
+        Ok(json) => println!("{json}"),
+        Err(_) => println!(
+            r#"{{"status":"failed","result":null,"output":"","output-truncated":false,"error":"result not representable as JSON","steps":0}}"#
+        ),
+    }
 }
 
 // ── Application launch ──────────────────────────────────────────
@@ -262,7 +319,13 @@ fn emit_framed(value: &Value) {
 struct AppLaunch {
     entry_path: Option<String>,
     app_root: Option<PathBuf>,
-    app_share: Option<PathBuf>,
+    /// Package roots the application resolves `require` against, in
+    /// launcher order. A language whose built-in packages and an
+    /// application's own packages live in different trees needs both
+    /// granted, and a single share would force vendoring one tree into
+    /// the other. Each entry is a module root and a read root, exactly
+    /// as the single-share form was.
+    app_share: Vec<PathBuf>,
     resource_root: Option<PathBuf>,
     /// The directory an application serves its UI assets from.
     web_root: Option<PathBuf>,
@@ -283,6 +346,9 @@ struct AppLaunch {
     /// launcher, like every other grant: an app that could name its own
     /// secrets would be reading whatever the process happens to hold.
     env_names: Vec<String>,
+    /// Executables granted as sidecars (external agent adapters). They
+    /// run without the jail; only launcher-named paths start.
+    sidecars: Vec<PathBuf>,
     /// Extra key/value pairs the launcher wants in the config map.
     extra: Vec<(String, String)>,
 }
@@ -305,9 +371,13 @@ impl AppLaunch {
             "app-root",
             self.app_root.as_ref().map(|p| p.display().to_string()),
         );
+        // `:app-share` stays the first share as a plain string because
+        // consumers (groiz's launcher plumbing) read it as one; the full
+        // ordered grant is `:app-shares`. A single-share launcher sees
+        // both spellings carry the same root.
         put(
             "app-share",
-            self.app_share.as_ref().map(|p| p.display().to_string()),
+            self.app_share.first().map(|p| p.display().to_string()),
         );
         put(
             "resource-root",
@@ -362,6 +432,22 @@ impl AppLaunch {
                 ),
             );
         }
+        // The full ordered share grant, for launchers that re-issue zio
+        // invocations (staged candidates): a config that carried only the
+        // single-share spelling would silently drop every root after the
+        // first when replayed.
+        if !self.app_share.is_empty() {
+            map.insert(
+                Value::Keyword("app-shares".into()),
+                string_vector(
+                    &self
+                        .app_share
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>(),
+                ),
+            );
+        }
         if let Some(workers) = self.workers {
             map.insert(Value::Keyword("workers".into()), Value::Integer(workers));
         }
@@ -382,7 +468,9 @@ impl AppLaunch {
 }
 
 fn string_vector(values: &[String]) -> Value {
-    Value::Vector(values.iter().map(|v| Value::String(v.clone())).collect())
+    Value::Vector(Arc::new(
+        values.iter().map(|v| Value::String(v.clone())).collect(),
+    ))
 }
 
 /// Build the context an application runs in: language, plus exactly the
@@ -408,7 +496,7 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
             roots.push(parent.to_path_buf());
         }
     }
-    if let Some(share) = &launch.app_share {
+    for share in &launch.app_share {
         roots.push(share.clone());
     }
     if let Some(app_root) = &launch.app_root {
@@ -437,7 +525,7 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     if let Some(app_root) = &launch.app_root {
         policy.read_roots.push(app_root.clone());
     }
-    if let Some(share) = &launch.app_share {
+    for share in &launch.app_share {
         policy.read_roots.push(share.clone());
     }
     // The UI tree may sit beside the share rather than inside it, so it
@@ -468,6 +556,9 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     for name in &launch.env_names {
         policy.environment.insert(name.clone());
     }
+    // Sidecar grants are exact executable paths the launcher named; the
+    // application's own config cannot add to this list.
+    policy.sidecars = launch.sidecars.clone();
     zio_host::install(&ctx, policy)?;
     Ok(ctx)
 }
@@ -517,8 +608,10 @@ fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
         .env
         .get(&entry)
         .ok_or_else(|| EvalError::custom(format!("application does not define {entry}")))?;
-    let args = zio_core::im::vector![string_vector(argv), launch.config(argv)];
-    zio_core::eval::apply(function, args, &ctx).map(|tail| tail.into_value())
+    let args = vec![string_vector(argv), launch.config(argv)];
+    // Same trampoline as `call_entry`: an entry body ending in a call
+    // surfaces as TailCall, and into_value would panic on the normal case.
+    zio_core::bytecode::call_value(function, args, &ctx)
 }
 
 // ── REPL ────────────────────────────────────────────────────────
@@ -531,7 +624,6 @@ fn run_repl() {
             std::process::exit(1);
         }
     };
-    let sm = Arc::clone(ctx.source_map());
 
     println!("Zio REPL");
     println!("Press Ctrl+D or type (exit) to quit");
@@ -561,24 +653,24 @@ fn run_repl() {
 
         expr_counter += 1;
         let name = format!("repl:{}", expr_counter);
-        let source_id = sm.register(name.clone(), input.to_string());
 
-        match zio_core::reader::read_with_source(input, source_id) {
-            Ok(sexp) => match zio_core::eval::eval_in_context(&sexp, &ctx) {
-                Ok(val) => {
-                    // Pretty-print compound values for readability
-                    match &val {
-                        Value::List(_) | Value::Vector(_) | Value::Map(_) => {
-                            let mut output = String::new();
-                            let _ = val.pretty_print(&mut output, 0);
-                            println!("{output}");
-                        }
-                        _ => println!("{val}"),
+        // ADR-021: the REPL loads through the same compiled path as
+        // scripts — per-form compile→VM — so what you build here is what
+        // your program runs. Parse errors surface from the reader inside
+        // run_source; defs land in the ambient env across inputs.
+        match zio_core::bytecode::run_source(&ctx, &name, input) {
+            Ok(val) => {
+                // Pretty-print compound values for readability
+                match &val {
+                    Value::List(_) | Value::Vector(_) | Value::Map(_) => {
+                        let mut output = String::new();
+                        let _ = val.pretty_print(&mut output, 0);
+                        println!("{output}");
                     }
+                    _ => println!("{val}"),
                 }
-                Err(e) => eprintln!("Error: {e}"),
-            },
-            Err(e) => eprintln!("Parse error: {e}"),
+            }
+            Err(e) => eprintln!("Error: {e}"),
         }
     }
 }
@@ -587,9 +679,9 @@ fn run_repl() {
 
 const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit N] \
 [--timeout-ms N] [--emit-framed] [script.zio|-]\n\
-       zio --app PATH --app-root DIR [--app-share DIR] [--app-resource-root DIR]\n\
+       zio --app PATH --app-root DIR [--app-share DIR]... [--app-resource-root DIR]\n\
        \x20        [--app-web-root DIR] [--app-tensor-backend FILE] [--app-tensor-python FILE]\n\
-       \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]...\n\
+       \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
        zio self-build [--verify] [--out-dir DIR]\n\
        zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n\
@@ -601,6 +693,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --entry NAME     call NAME after the source loads, with no arguments\n\
        --step-limit N   stop after N evaluator steps (required with --entry)\n\
        --timeout-ms N   wall-clock ceiling for the run (default 30000)\n\
+       --depth-limit N  max recursion depth (default 100000; 0 is refused)\n\
        --emit-framed    print one NDJSON result envelope instead of the value\n\
        --args ARG       pass ARG to the application entry (repeatable)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
@@ -655,7 +748,11 @@ fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
             })?)?;
         bytecode::install_compiled_compiler(&stage_ctx, &portable)?;
         for name in ["zi-read", "zi-expand", "zi-apply", "zio--compile"] {
-            if !matches!(stage_ctx.env.get(name),
+            // The frontend installs into the private compiler env (WP-02).
+            // B5 (ADR-044): defun helpers land in the function slot — head
+            // order with the value slot as the pre-flip fallback.
+            if !matches!(stage_ctx.compiler_env.get_fn(name)
+                .or_else(|| stage_ctx.compiler_env.get(name)),
                 Some(Value::Function(function)) if function.compiled.is_some())
             {
                 return Err(EvalError::custom(format!(
@@ -756,6 +853,7 @@ fn main() {
         entry: None,
         step_limit: 0,
         timeout_ms: 30_000,
+        depth_limit: None,
         source_name: "candidate.zio".to_string(),
     };
     let mut framed = false;
@@ -796,7 +894,7 @@ fn main() {
         match flag.as_str() {
             "--app" => launch.entry_path = Some(value()),
             "--app-root" => launch.app_root = Some(path()),
-            "--app-share" => launch.app_share = Some(path()),
+            "--app-share" => launch.app_share.push(path()),
             "--app-resource-root" => launch.resource_root = Some(path()),
             "--app-web-root" => launch.web_root = Some(path()),
             "--app-tensor-backend" => launch.tensor_backend = Some(path()),
@@ -808,11 +906,13 @@ fn main() {
             "--app-bind" => launch.bind = Some(value()),
             "--app-workers" => launch.workers = Some(number("--app-workers")),
             "--app-env" => launch.env_names.push(value()),
+            "--app-sidecar" => launch.sidecars.push(path()),
             "--args" => app_argv.push(value()),
             "--lib-dir" => extra_roots.push(PathBuf::from(value())),
             "--entry" => bounded.entry = Some(value()),
             "--step-limit" => bounded.step_limit = number("--step-limit").max(0) as u64,
             "--timeout-ms" => bounded.timeout_ms = number("--timeout-ms").max(0) as u64,
+            "--depth-limit" => bounded.depth_limit = Some(number("--depth-limit").max(0) as u64),
             "--emit-framed" => framed = true,
             other if other.starts_with("--") => {
                 eprintln!("unknown option: {other}\n{USAGE}");
@@ -888,7 +988,13 @@ fn main() {
         return;
     };
 
-    let result = run_script(&path, &extra_roots);
+    // An explicit `--depth-limit 0` is refused on the plain path too:
+    // one rule for both surfaces, no surprise unbounded run.
+    if let Some(0) = bounded.depth_limit {
+        eprintln!("Error: invalid-input: --depth-limit must be greater than zero");
+        std::process::exit(2);
+    }
+    let result = run_script(&path, &extra_roots, bounded.depth_limit);
 
     match result {
         Ok(val) => {

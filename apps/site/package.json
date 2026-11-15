@@ -4,12 +4,31 @@
   "private": true,
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "astro build && pagefind --site dist",
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {
     "@astrojs/mdx": "^8.0.2",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.15",
+    "@lezer/highlight": "^1.2.5",
     "astro": "^7.3.5",
-    "mermaid": "^12.1.0"
+    "hast-util-to-string": "^3.0.1",
+    "mermaid": "^12.1.0",
+    "rehype-stringify": "^10.0.1",
+    "unified": "^11.0.5",
+    "uniorg": "^1.4.0",
+    "uniorg-parse": "^3.2.2",
+    "uniorg-rehype": "^2.2.0",
+    "unist-util-visit": "^5.2.0"
+  },
+  "devDependencies": {
+    "pagefind": "^1.5.2",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0"
   }
 }

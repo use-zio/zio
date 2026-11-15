@@ -1,6 +1,6 @@
 # Context hygiene, not a per-image filter: one context serves two
 # images — Dockerfile.zio (zio-cli) and Dockerfile (the Astro site plus
-# docs/book/blog/examples). A pattern here that excludes something one of
+# docs/book/blog/plan/examples). A pattern here that excludes something one of
 # them COPYs makes that image unbuildable, with "not found" pointing at
 # the Dockerfile rather than at this file.
 #

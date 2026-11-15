@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::bootstrap::{ModuleRoots, eval_source, language_context_with_io};
+use crate::bootstrap::{ModuleRoots, language_context_with_io};
 use crate::error::EvalError;
 use crate::io::IoHost;
 
@@ -148,10 +148,10 @@ pub fn run_payload_with(
         if ctx.modules.borrow().is_loaded(std::slice::from_ref(name)) {
             continue;
         }
-        eval_source(&ctx, &format!("{name}.zio"), text)?;
+        crate::bytecode::run_source(&ctx, &format!("{name}.zio"), text)?;
     }
     let value = match &bundle.entry {
-        EntrySpec::Source { name, text } => eval_source(&ctx, name, text)?,
+        EntrySpec::Source { name, text } => crate::bytecode::run_source(&ctx, name, text)?,
         EntrySpec::Module { name, json } => {
             let module = crate::bytecode::deserialize_module(json)?;
             crate::bytecode::execute_module(&ctx, &module)
@@ -172,7 +172,7 @@ pub fn run_payload_with(
                     .unwrap_or_else(|| format!("root-{index}"));
                 ctx.env.set(key, root.clone());
             }
-            eval_source(&ctx, "bundle-entry", entry)?
+            crate::bytecode::run_source(&ctx, "bundle-entry", entry)?
         }
     };
     Ok(value.to_string())

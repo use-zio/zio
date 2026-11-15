@@ -45,16 +45,45 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     tokens.push(Token::new("~".to_string(), start));
                 }
             }
-            // Dispatch macro: #( `#{` `#\` etc.
+            // Dispatch macro: the reader owns the dispatch decision
+            // (ADR-034). `#` splits off only before a known dispatch
+            // character; any other continuation is atomized here and
+            // refused by the reader as an unknown dispatch. ADR-037 adds
+            // `#|` to the known set: a block comment is scanned here and
+            // consumed with whitespace status.
             '#' => {
                 chars.next(); // consume the '#'
                 match chars.peek().map(|&(_, c)| c) {
-                    Some('(') | Some('{') | Some('\\') => {
+                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"') => {
                         // Emit '#' as a separate token, the reader handles the dispatch
                         tokens.push(Token::new("#".to_string(), start));
                     }
+                    Some('|') => {
+                        // ADR-037 block comment `#| … |#`, nestable. A
+                        // comment that terminates emits nothing (whitespace
+                        // status); one that runs to EOF surfaces as a `#|`
+                        // marker token the reader refuses as unterminated.
+                        chars.next(); // consume the '|'
+                        let mut depth = 1usize;
+                        let mut terminated = false;
+                        while let Some((_, c)) = chars.next() {
+                            if c == '|' && chars.peek().map(|&(_, n)| n) == Some('#') {
+                                chars.next();
+                                depth -= 1;
+                                if depth == 0 {
+                                    terminated = true;
+                                    break;
+                                }
+                            } else if c == '#' && chars.peek().map(|&(_, n)| n) == Some('|') {
+                                chars.next();
+                                depth += 1;
+                            }
+                        }
+                        if !terminated {
+                            tokens.push(Token::new("#|".to_string(), start));
+                        }
+                    }
                     _ => {
-                        // Treat as an atom (e.g., #t, #_foo, etc.)
                         let mut atom = "#".to_string();
                         while let Some(&(_, c)) = chars.peek() {
                             if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
@@ -120,7 +149,9 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             _ => {
                 let mut atom = String::new();
                 while let Some(&(_, c)) = chars.peek() {
-                    if c.is_whitespace() || "()[]{}'\"#".contains(c) || c == ';' {
+                    // `#` is not a boundary here (ADR-034): only a token
+                    // whose first character is `#` goes through dispatch.
+                    if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
                         break;
                     }
                     atom.push(chars.next().unwrap().1);
@@ -200,6 +231,28 @@ mod tests {
         assert_eq!(toks.len(), 2);
         assert_eq!(toks[0].text, "a");
         assert_eq!(toks[1].text, "b");
+    }
+
+    #[test]
+    fn test_tokenize_block_comment() {
+        // ADR-037: a closed `#| … |#` has whitespace status — it emits no
+        // token and nesting is counted, so inner `|#` does not close early.
+        assert!(tokenize("#| comment |#").is_empty());
+        assert_eq!(tokenize("#| a |# b").len(), 1);
+        assert_eq!(tokenize("#| #| nested |# still |# x").len(), 1);
+        assert_eq!(tokenize("#||# x").len(), 1);
+        // Byte positions skip the comment.
+        let toks = tokenize("#| x |# y");
+        assert_eq!(toks.len(), 1);
+        assert_eq!(toks[0].start, BytePos(8));
+        // An unterminated comment surfaces as the `#|` marker token the
+        // reader refuses; everything after it is comment body.
+        let toks = tokenize("#| never closed");
+        assert_eq!(toks.len(), 1);
+        assert_eq!(toks[0].text, "#|");
+        assert_eq!(toks[0].start, BytePos(0));
+        // A block comment inside a line comment is comment text.
+        assert!(tokenize("; #| not a block |#\nx").len() == 1);
     }
 
     #[test]

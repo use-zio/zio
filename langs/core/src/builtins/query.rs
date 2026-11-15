@@ -6,8 +6,6 @@
 //! invoking getters/printers, or running examples. Metadata never proves
 //! authorization; host grants are never asserted here.
 
-use std::sync::Arc;
-
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
@@ -17,6 +15,8 @@ use crate::special::module_forms::resolve_qualified;
 use crate::value::{NativeFn, NativeMetadata, Value};
 
 use super::query_metadata::describe_value;
+use crate::gc::Gc;
+use std::sync::Arc;
 
 fn keyword(name: &str) -> Value {
     Value::Keyword(name.into())
@@ -26,43 +26,261 @@ fn map_key(name: &str) -> Value {
     keyword(name)
 }
 
-/// The interpreter's named special forms, mirroring the arms of
-/// `special::eval_special_form`. Query is read-only with respect to
+/// One entry of the interpreter's named special forms, mirroring the arms
+/// of `special::eval_special_form`. Query is read-only with respect to
 /// `special/mod.rs`, so this duplicates the dispatcher table; keep the
-/// two lists in sync. The interpreter selects these before any
-/// same-name environment binding (e.g. `and`/`or`).
-const SPECIAL_FORMS: &[&str] = &[
-    "quote",
-    "quasiquote",
-    "unquote",
-    "unquote-splicing",
-    "set!",
-    "def",
-    "defn",
-    "if",
-    "do",
-    "fn",
-    "let",
-    "let*",
-    "loop",
-    "recur",
-    "defmacro",
-    "and",
-    "or",
-    "cond",
-    "module",
-    "require",
-    "export",
-    "defclass",
-    "defgeneric",
-    "defmethod",
-    "call-next-method",
-    "defpackage",
-    "try",
+/// two lists in sync. The interpreter selects these before any same-name
+/// environment binding (e.g. `and`/`or`).
+pub struct SpecialFormInfo {
+    pub name: &'static str,
+    /// The real parameter shape without the name: space-separated
+    /// tokens, a trailing `?` marks an optional parameter, a trailing
+    /// `...` a rest. Empty for zero-arity forms.
+    pub signature: &'static str,
+    /// Documentation in the `docs/libdoc-convention.md` shape: the
+    /// `(name shape) — 摘要` first line, then key behavior notes.
+    pub doc: &'static str,
+}
+
+pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
+    SpecialFormInfo {
+        name: "quote",
+        signature: "form",
+        doc: "(quote form) — 原样返回 form，不求值。读作 'form；恰好一个参数。",
+    },
+    SpecialFormInfo {
+        name: "quasiquote",
+        signature: "form",
+        doc: "(quasiquote form) — 模板求值（读作 `form）：模板内 ~expr 求值嵌入，~@expr 求值后把列表/向量的元素展开拼接；嵌套反引号按深度配对，更深层的 ~ 原样重建。",
+    },
+    SpecialFormInfo {
+        name: "unquote",
+        signature: "form",
+        doc: "(unquote form) — 求值 ~expr 并嵌入最近的 quasiquote 模板；在模板之外出现是类型化错误。",
+    },
+    SpecialFormInfo {
+        name: "unquote-splicing",
+        signature: "form",
+        doc: "(unquote-splicing form) — 求值 ~@expr 并把其列表/向量元素展开进外围模板；模板之外或求值结果不是序列是类型化错误。",
+    },
+    SpecialFormInfo {
+        name: "set!",
+        signature: "name value",
+        doc: "(set! name value) — 修改 name 在最近定义它的作用域中的绑定并返回 value；对未定义名字 set! 是类型化错误——定义用 def。",
+    },
+    SpecialFormInfo {
+        name: "def",
+        signature: "name value",
+        doc: "(def name value) — 在当前作用域定义（或重定义）name 并返回 value。",
+    },
+    SpecialFormInfo {
+        name: "defn",
+        signature: "name params body...",
+        doc: "(defn name params body...) — 在值命名空间定义函数并返回函数值。params 是向量形状（支持 & rest 与解构）；也支持多 arity 子句 (defn f ([x] …) ([x y] …))。",
+    },
+    SpecialFormInfo {
+        name: "defun",
+        signature: "name params body...",
+        doc: "(defun name params body...) — 在函数命名空间定义函数（Lisp-2，ADR-044）：头位置调用走函数槽，用 #'name 或 (function name) 读取。params 接受向量形状与 CL 括号 lambda 表（&optional/&rest/&key）。",
+    },
+    SpecialFormInfo {
+        name: "flet",
+        signature: "specs body...",
+        doc: "(flet specs body...) — 先建立函数槽局部绑定再求值 body，specs 形如 ((name params body...)...)；flet 闭包捕获外层作用域，体内对兄弟或自身的头调用不在这里解析。",
+    },
+    SpecialFormInfo {
+        name: "labels",
+        signature: "specs body...",
+        doc: "(labels specs body...) — 同 flet，但闭包捕获 labels 作用域本身，自身与互相递归的头调用在调用时经该作用域的函数槽解析。",
+    },
+    SpecialFormInfo {
+        name: "defvar",
+        signature: "name value?",
+        doc: "(defvar name value?) — CL 语义：name 已绑定时保持原值且不求值 value，未绑定时绑定；value 可省略。返回 name 的当前值。",
+    },
+    SpecialFormInfo {
+        name: "defparameter",
+        signature: "name value",
+        doc: "(defparameter name value) — 总是求值 value 并（重）绑定 name，返回 value。",
+    },
+    SpecialFormInfo {
+        name: "defconstant",
+        signature: "name value",
+        doc: "(defconstant name value) — 绑定按约定不可变的全局 name；与既有不同值的重定义是类型化拒绝，相同值幂等返回。",
+    },
+    SpecialFormInfo {
+        name: "function",
+        signature: "x",
+        doc: "(function x) — 函数命名空间读取（读作 #'x）：按函数槽链、值槽回退、限定模块、引擎根的顺序解析；x 为 (fn …) 形式时求值该 lambda。所有未命中读作 symbol not found。",
+    },
+    SpecialFormInfo {
+        name: "if",
+        signature: "condition then else?",
+        doc: "(if condition then else?) — 条件分支：condition 非 nil/false 时求值 then，否则求值 else（省略时返回 nil）；分支在尾位置。",
+    },
+    SpecialFormInfo {
+        name: "do",
+        signature: "body...",
+        doc: "(do body...) — 顺序求值 body，返回最后一个表达式的值；空体返回 nil。",
+    },
+    SpecialFormInfo {
+        name: "fn",
+        signature: "params body...",
+        doc: "(fn params body...) — 匿名函数：params 是向量形状，支持 & rest 与解构；也接受多 arity 子句 (fn ([x] …) ([x y] …))；空体返回 nil。",
+    },
+    SpecialFormInfo {
+        name: "let",
+        signature: "bindings body...",
+        doc: "(let bindings body...) — 词法绑定并求值 body：bindings 形如 [name init ...]，按顺序建立，前面的绑定对后面的 init 可见；支持解构模式；body 非空。",
+    },
+    SpecialFormInfo {
+        name: "let*",
+        signature: "bindings body...",
+        doc: "(let* bindings body...) — let 的显式别名：两种拼法都是顺序绑定语义（Scheme 的并行 let 不是这里的形状）。",
+    },
+    SpecialFormInfo {
+        name: "loop",
+        signature: "bindings body",
+        doc: "(loop bindings body) — 以 bindings 的初值迭代，body 必须是单个表达式；体内 (recur new-args...) 用新值重绑参数继续循环。",
+    },
+    SpecialFormInfo {
+        name: "recur",
+        signature: "args...",
+        doc: "(recur args...) — 重绑定最近的 loop 或函数参数并继续迭代；只在尾位置合法，非尾位置是错误。",
+    },
+    SpecialFormInfo {
+        name: "defmacro",
+        signature: "name params body...",
+        doc: "(defmacro name params body...) — 定义编译期宏并返回宏值；按 ADR-044 双装到函数槽与值槽；params 为 (syntax-rules …) 时按规则宏处理。",
+    },
+    SpecialFormInfo {
+        name: "and",
+        signature: "exprs...",
+        doc: "(and exprs...) — 短路合取：遇到假值（nil/false）立即返回它；全部为真返回最后一个表达式的值；(and) 为 true。只有最后一个表达式在尾位置。",
+    },
+    SpecialFormInfo {
+        name: "or",
+        signature: "exprs...",
+        doc: "(or exprs...) — 短路析取：遇到真值立即返回它；全部为假返回 nil；(or) 为 nil。只有最后一个表达式在尾位置。",
+    },
+    SpecialFormInfo {
+        name: "cond",
+        signature: "clauses...",
+        doc: "(cond clauses...) — 逐子句 (test body...) 求值 test，为真则求值其 body 并返回最后一个值；else 子句无条件命中；无命中返回 nil；空子句是错误。",
+    },
+    SpecialFormInfo {
+        name: "module",
+        signature: "name export-clause? body...",
+        doc: "(module name export-clause? body...) — 定义并注册模块：name 是点分 keyword/symbol；可选 (:export [syms]) 子句，体内 (export ...) 也可声明导出；返回 body 最后的值。定义期间 require 自身是循环错误。",
+    },
+    SpecialFormInfo {
+        name: "require",
+        signature: "name options...",
+        doc: "(require name options...) — 加载模块并可导入：:as alias 建立前缀别名，:refer [syms] 选择性导入；也接受 '[name :as a :refer [x]] 规格糖；导入与既有 owned 绑定冲突是类型化错误。",
+    },
+    SpecialFormInfo {
+        name: "export",
+        signature: "names...",
+        doc: "(export names...) — 在模块体内声明导出符号，追加到当前定义中模块的导出表；也接受列表/向量形状 (export [a b])。",
+    },
+    SpecialFormInfo {
+        name: "defclass",
+        signature: "name superclass? slots",
+        doc: "(defclass name superclass? slots) — 定义 ZOS 类：superclass 是符号、nil 或父类列表；slots 形如 ((slot :initarg k :accessor acc)...)；类经 C3 线性化并以类实例形式绑定到 name。",
+    },
+    SpecialFormInfo {
+        name: "defgeneric",
+        signature: "name lambda-list",
+        doc: "(defgeneric name lambda-list) — 声明泛型函数（lambda-list 形如 (x y)），绑定到值命名空间并返回 nil。",
+    },
+    SpecialFormInfo {
+        name: "defmethod",
+        signature: "name qualifier? specializers body...",
+        doc: "(defmethod name qualifier? specializers body...) — 向泛型函数添加方法：qualifier 为 :before/:after/:around（省略即主方法）；specializers 形如 (x (y TypeName))，裸符号为 T 特化；泛型未找到是错误。",
+    },
+    SpecialFormInfo {
+        name: "call-next-method",
+        signature: "",
+        doc: "(call-next-method) — 在方法体内调用方法组合链的下一个方法；链上没有下一个方法或不在方法体内是错误。",
+    },
+    SpecialFormInfo {
+        name: "defpackage",
+        signature: "name options...",
+        doc: "(defpackage name options...) — 创建或更新一等符号包：:use [pkgs] 引用已注册包（目标缺失是错误），:export [syms] 先 intern 再导出；重声明换新身份并保留 interned 符号，返回包值。",
+    },
+    SpecialFormInfo {
+        name: "try",
+        signature: "body catch-clauses...",
+        doc: "(try body catch-clauses...) — 求值 body 并捕获其错误：(catch type handler...) 按 any/error/symbol-not-found/type-error/wrong-arg-count/division-by-zero 匹配；(catch type e handler...) 同时把错误对象 map（:type/:message）绑定到 e，*error* 始终携带消息字符串；restart 转移不被旧式 catch 截获。",
+    },
+    SpecialFormInfo {
+        name: "with-handlers",
+        signature: "clauses body...",
+        doc: "(with-handlers clauses body...) — 为 body 动态绑定条件处理器（clauses 形如 ((name handler-fn)...)，handler-fn 在入口求值）；信号在信号点按最内先匹配；处理器正常返回表示放弃，条件继续向上传播。",
+    },
+    SpecialFormInfo {
+        name: "restart-case",
+        signature: "body clauses...",
+        doc: "(restart-case body clauses...) — 为 body 的动态范围绑定 restart（clauses 形如 (name (params...) body2...)，固定 arity，不允许 &rest）；invoke-restart 传参调用，restart 体在绑定的词法环境中运行，其值替换 body 的值。",
+    },
+    SpecialFormInfo {
+        name: "invoke-restart",
+        signature: "name args...",
+        doc: "(invoke-restart name args...) — 把控制转移到最近的同名动态 restart；参数 arity 由绑定子句强制，不匹配是错误。",
+    },
+    SpecialFormInfo {
+        name: "find-restart",
+        signature: "name",
+        doc: "(find-restart name) — 返回当前作用域内名为 name 的 restart 函数值；不存在则 nil。",
+    },
+    SpecialFormInfo {
+        name: "unwind-protect",
+        signature: "body cleanup...",
+        doc: "(unwind-protect body cleanup...) — body 以任何方向退出（正常返回、条件传播、restart 转移）都运行 cleanup 形式；cleanup 失败在原退出原因之后报告，不替换它。",
+    },
+    SpecialFormInfo {
+        name: "condition?",
+        signature: "x",
+        doc: "(condition? x) — 求值 x，是条件值时为 true（contract §2）。",
+    },
+    SpecialFormInfo {
+        name: "signal-condition!",
+        signature: "name payload...",
+        doc: "(signal-condition! name payload...) — 以符号 name 与 payload 值发出条件；处理链在信号点按最内先匹配，未被处理则以未捕获条件报告。",
+    },
+    SpecialFormInfo {
+        name: "error!",
+        signature: "name payload...",
+        doc: "(error! name payload...) — 发出标记为错误的条件；本切片内与 signal-condition! 走同一信号路径，处理与未捕获报告一致。",
+    },
+    SpecialFormInfo {
+        name: "call-cc",
+        signature: "f",
+        doc: "(call-cc f) — 捕获当前续延并调用 f（WP-06，ADR-021）；仅指令 VM 支持，AST 求值器是 stage-0 机制，遇到它给出类型化错误。",
+    },
+    SpecialFormInfo {
+        name: "dynamic-wind",
+        signature: "before thunk after",
+        doc: "(dynamic-wind before thunk after) — 进入 thunk 前调用 before，以任何方式退出后调用 after；逃逸展开与续延重入都按 extent 处理（WP-06）。仅指令 VM 支持，AST 求值器拒绝。",
+    },
+    SpecialFormInfo {
+        name: "perform",
+        signature: "op args...",
+        doc: "(perform op args...) — 执行受控效果 op，由最近的 handle 作用域处理（ADR-043 S1）；仅指令 VM 支持，AST 求值器拒绝。",
+    },
+    SpecialFormInfo {
+        name: "handle",
+        signature: "body clauses...",
+        doc: "(handle body clauses...) — 效果处理作用域（ADR-043 S1）：clauses 把 op 符号映射到子句闭包，闭包收到模式参数与 resume 续延；perform 捕获的受限续延到此边界为止。仅指令 VM 支持，AST 求值器拒绝。",
+    },
 ];
 
 fn is_special_form(name: &str) -> bool {
-    SPECIAL_FORMS.contains(&name)
+    SPECIAL_FORMS.iter().any(|info| info.name == name)
+}
+
+fn special_form_info(name: &str) -> Option<&'static SpecialFormInfo> {
+    SPECIAL_FORMS.iter().find(|info| info.name == name)
 }
 
 // ── Field assembly ─────────────────────────────────────────────────
@@ -107,7 +325,7 @@ fn unknown_common() -> HashMap<Value, Value> {
     map.insert(map_key("doc"), Value::Nil);
     map.insert(map_key("documentation"), keyword("unknown"));
     map.insert(map_key("source"), Value::Nil);
-    map.insert(map_key("examples"), Value::Vector(Vector::new()));
+    map.insert(map_key("examples"), Value::Vector(Arc::new(Vector::new())));
     map
 }
 
@@ -138,6 +356,23 @@ fn special_form_description(name: &str) -> HashMap<Value, Value> {
     let mut common = unknown_common();
     common.insert(map_key("kind"), keyword("special-form"));
     common.insert(map_key("origin"), keyword("interpreter"));
+    // The table carries the real parameter shape and convention-format
+    // documentation; a special form is therefore always `available`, never
+    // silently unknown.
+    if let Some(info) = special_form_info(name) {
+        common.insert(
+            map_key("params"),
+            Value::Vector(Arc::new(
+                info.signature
+                    .split_whitespace()
+                    .map(|token| Value::String(token.to_string()))
+                    .collect(),
+            )),
+        );
+        common.insert(map_key("doc"), Value::String(info.doc.to_string()));
+        common.insert(map_key("documentation"), keyword("available"));
+        common.insert(map_key("category"), Value::String("special-form".into()));
+    }
     merge_into(&mut map, common);
     map
 }
@@ -165,7 +400,7 @@ fn module_common_fields(parts: &[String], status: &str) -> HashMap<Value, Value>
 
 fn unloaded_module_description(parts: &[String]) -> HashMap<Value, Value> {
     let mut map = module_common_fields(parts, "not-loaded");
-    map.insert(map_key("exports"), Value::Vector(Vector::new()));
+    map.insert(map_key("exports"), Value::Vector(Arc::new(Vector::new())));
     map
 }
 
@@ -190,7 +425,7 @@ fn module_description(engine: &dyn EvalEngine, module: &Module) -> HashMap<Value
     }
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let export_values: Vector<Value> = exports.into_iter().map(|(_, value)| value).collect();
-    map.insert(map_key("exports"), Value::Vector(export_values));
+    map.insert(map_key("exports"), Value::Vector(Arc::new(export_values)));
     map
 }
 
@@ -202,7 +437,11 @@ fn describe_named(engine: &dyn EvalEngine, name: &str) -> HashMap<Value, Value> 
     if is_special_form(name) {
         return special_form_description(name);
     }
-    if let Some(value) = engine.env().get(name) {
+    // ADR-044 Lisp-2: `defun` installs into the function slot, so a
+    // value-slot lookup alone misses the whole stdlib surface. The
+    // callable head order matches the interpreter's `lookup-callable`:
+    // function slot first, then the value fallback.
+    if let Some(value) = engine.env().get_fn(name).or_else(|| engine.env().get(name)) {
         return binding_description(engine, name, None, &value);
     }
     // Qualified `module/name` resolves only explicit exports of an
@@ -309,19 +548,11 @@ fn description_field<'a>(map: &'a HashMap<Value, Value>, key: &str) -> &'a Value
     map.get(&map_key(key)).unwrap_or(&Value::Nil)
 }
 
-/// Human-readable lines from the same description map a client reads,
-/// rendered through the host I/O; never through the target's printer.
-fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
-    let mut lines = Vec::new();
-    for key in ["name", "status", "kind", "module", "origin"] {
-        let value = render_scalar(description_field(description, key));
-        lines.push(format!("{key}: {value}"));
-    }
-
-    // Signature from the actual callable's params/rest; unknown stays
-    // visibly unknown instead of pretending to be zero-arity.
+/// The callable's signature from the actual params/rest; unknown stays
+/// visibly unknown instead of pretending to be zero-arity.
+fn render_signature(description: &HashMap<Value, Value>) -> String {
     let name = render_scalar(description_field(description, "name"));
-    let signature = match description_field(description, "params") {
+    match description_field(description, "params") {
         Value::Vector(params) => {
             let mut parts: Vec<String> = params.iter().map(render_scalar).collect();
             if let Value::String(rest) = description_field(description, "rest") {
@@ -335,8 +566,27 @@ fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
             }
         }
         _ => format!("({name} …)"),
-    };
-    lines.push(format!("signature: {signature}"));
+    }
+}
+
+/// Human-readable lines from the same description map a client reads,
+/// rendered through the host I/O; never through the target's printer.
+fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for key in ["name", "status", "kind", "module", "origin"] {
+        let value = render_scalar(description_field(description, key));
+        lines.push(format!("{key}: {value}"));
+    }
+
+    // Category tags the registration domain; the line is optional because
+    // an untagged site ("" sentinel) must not pretend to have one.
+    if let Value::String(category) = description_field(description, "category")
+        && !category.is_empty()
+    {
+        lines.push(format!("category: {category}"));
+    }
+
+    lines.push(format!("signature: {}", render_signature(description)));
 
     match description_field(description, "doc") {
         Value::String(text) if !text.is_empty() => {
@@ -363,7 +613,7 @@ fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
     match description_field(description, "examples") {
         Value::Vector(examples) if !examples.is_empty() => {
             lines.push("examples:".to_string());
-            for example in examples {
+            for example in examples.iter() {
                 if let Value::Map(example_map) = example
                     && let Value::String(text) = description_field(example_map, "text")
                 {
@@ -393,7 +643,7 @@ fn render_description(description: &HashMap<Value, Value>) -> Vec<String> {
 // ── Native bindings ────────────────────────────────────────────────
 
 /// `(describe-symbol name)` → description map.
-fn describe_symbol_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn describe_symbol_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -402,7 +652,7 @@ fn describe_symbol_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Va
 
 /// `(help name)` → renders the same description through the host I/O,
 /// returns nil. No bespoke REPL/CLI branch.
-fn help_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn help_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -410,6 +660,45 @@ fn help_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalEr
     let io = engine.io();
     for line in render_description(&description) {
         io.println(&line)?;
+    }
+    Ok(Value::Nil)
+}
+
+/// `(doc name)` → print the symbol's documentation through the host I/O
+/// and return nil. Natives, user functions, macros and special forms are
+/// all queryable; the doc field wins, and without one the output says so
+/// explicitly (`documentation: missing` / `unknown`) instead of guessing.
+fn doc_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let description = describe_arg(engine, &args[0])?;
+    let io = engine.io();
+    match description_field(&description, "doc") {
+        Value::String(text) if !text.is_empty() => {
+            for line in text.lines() {
+                io.println(line)?;
+            }
+            if let Value::Vector(examples) = description_field(&description, "examples") {
+                for example in examples.iter() {
+                    if let Value::Map(example_map) = example
+                        && let Value::String(text) = description_field(example_map, "text")
+                    {
+                        io.println("")?;
+                        for line in text.lines() {
+                            io.println(line)?;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            io.println(&render_signature(&description))?;
+            io.println(&format!(
+                "documentation: {}",
+                render_scalar(description_field(&description, "documentation"))
+            ))?;
+        }
     }
     Ok(Value::Nil)
 }
@@ -426,7 +715,7 @@ fn parse_apropos_numeric(value: &Value, what: &str) -> Result<i64, EvalError> {
 
 /// `(apropos needle [offset limit])` → `{:items [...] :offset N :next-offset N|nil
 /// :schema-version 1 :runtime-version V}`, deterministic name order.
-fn apropos_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn apropos_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() || args.len() > 3 {
         return Err(EvalError::wrong_arg_count_range(1, 3, args.len()));
     }
@@ -480,8 +769,8 @@ fn apropos_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eva
     }
     // Special forms take precedence over same-name bindings, matching the
     // interpreter; they overwrite the environment entry.
-    for name in SPECIAL_FORMS {
-        by_name.insert(name.to_string(), special_form_description(name));
+    for info in SPECIAL_FORMS {
+        by_name.insert(info.name.to_string(), special_form_description(info.name));
     }
 
     // Case-insensitive ASCII match on name or existing documentation. A
@@ -513,7 +802,7 @@ fn apropos_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eva
     };
 
     let mut result = HashMap::new();
-    result.insert(map_key("items"), Value::Vector(items));
+    result.insert(map_key("items"), Value::Vector(Arc::new(items)));
     result.insert(map_key("offset"), Value::Integer(offset as i64));
     result.insert(map_key("next-offset"), next_offset.unwrap_or(Value::Nil));
     result.insert(map_key("schema-version"), Value::Integer(1));
@@ -526,7 +815,7 @@ fn apropos_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, Eva
 
 /// `(module-exports name)` → module description plus name-sorted
 /// `:exports`; never auto-loads, never lists non-owned bindings.
-fn module_exports_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+fn module_exports_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -539,10 +828,7 @@ fn module_exports_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Val
 
 /// `(language-capabilities)` → capability map; host I/O grants, pause,
 /// and GC are never asserted here.
-fn language_capabilities_fn(
-    args: Vector<Value>,
-    _engine: &dyn EvalEngine,
-) -> Result<Value, EvalError> {
+fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if !args.is_empty() {
         return Err(EvalError::wrong_arg_count(0, args.len()));
     }
@@ -570,62 +856,102 @@ fn language_capabilities_fn(
 static DESCRIBE_SYMBOL_META: NativeMetadata = NativeMetadata {
     params: &["name"],
     rest: None,
-    doc: "Return a structured description map for a root-visible binding or loaded module. A symbol or string addresses the root environment; a qualified 'module/name' resolves only explicit exports of an already-loaded module; a keyword addresses the module namespace without loading.",
+    category: "query",
+    doc: "(describe-symbol name) — 返回 root 可见绑定或已加载模块的结构化描述 map。
+symbol/string 寻址 root 环境；限定名 module/name 只解析已加载模块的显式导出；keyword 寻址模块命名空间且不触发加载。查询不执行目标、不展开宏、不运行示例。
+  (describe-symbol 'abs)
+  ;; => {:name \"abs\" :kind :native :documentation :available …}",
 };
 
 static HELP_META: NativeMetadata = NativeMetadata {
     params: &["name"],
     rest: None,
-    doc: "Render the description of a root-visible binding or loaded module as human-readable text through the host I/O and return nil. Scripts and the REPL share this path; the target value's printer is never invoked.",
+    category: "query",
+    doc: "(help name) — 通过宿主 I/O 渲染符号或模块的人类可读描述并返回 nil。
+脚本与 REPL 共享这条路径；描述由同一份元数据渲染，目标值的 printer 永不被调用。
+  (help 'abs)
+  ;; => nil（描述文本写入宿主输出）",
+};
+
+static DOC_META: NativeMetadata = NativeMetadata {
+    params: &["name"],
+    rest: None,
+    category: "query",
+    doc: "(doc name) — 打印符号的文档（doc 正文与示例）并返回 nil。
+native、用户函数、宏与特殊形式均可查；doc 字段优先，没有时输出 documentation: :missing/:unknown，不猜测。与 help 并列注册，输出更紧凑。
+  (doc 'abs)
+  ;; => nil（(abs x) 的文档文本写入宿主输出）",
 };
 
 static APROPOS_META: NativeMetadata = NativeMetadata {
     params: &["needle"],
     rest: Some("options"),
-    doc: "Search root-visible names and existing documentation for a case-insensitive ASCII substring and return {:items ... :offset ... :next-offset ...} sorted by name. Optional offset (default 0) and limit (default 20, 1..=100) page the results.",
+    category: "query",
+    doc: "(apropos needle options...) — 大小写不敏感地按名字或文档子串搜索 root 可见名字，返回 {:items ... :offset ... :next-offset ...}，按名字排序。
+可选 offset（默认 0）与 limit（默认 20，1..=100）分页；特殊形式与解释器一致地优先于同名绑定；扫描的是活绑定，重定义后的陈旧文档不再匹配。
+  (count (get (apropos \"bit-\" 0 100) :items))
+  ;; => 6",
 };
 
 static MODULE_EXPORTS_META: NativeMetadata = NativeMetadata {
     params: &["name"],
     rest: None,
-    doc: "Return the module description plus a name-sorted :exports vector listing only owned, explicitly exported bindings. Never auto-loads the module.",
+    category: "query",
+    doc: "(module-exports name) — 返回模块描述与按名字排序的 :exports 向量，只列 owned 且显式导出的绑定。
+绝不自动加载模块。
+  (get (module-exports :unloaded.demo) :status)
+  ;; => :not-loaded",
 };
 
 static LANGUAGE_CAPABILITIES_META: NativeMetadata = NativeMetadata {
     params: &[],
     rest: None,
-    doc: "Return the current runtime's declared capabilities: schema and runtime version, compile target, structured query availability, and remote-restart: false. Host I/O grants, pause, and GC are not asserted here.",
+    category: "query",
+    doc: "(language-capabilities) — 返回当前运行时声明的能力：schema/runtime 版本、编译目标、结构化查询可用性与 remote-restart: false。
+宿主 I/O 授权、pause 与 GC 不在此断言。
+  (get (language-capabilities) :remote-restart)
+  ;; => false",
 };
 
 /// Install the query service bindings into the root environment.
 /// Additive only: existing registrations and signatures are untouched.
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "describe-symbol".into(),
-        Value::NativeFunction(
+        Value::NativeFunction(Arc::new(
             NativeFn::new("describe-symbol", describe_symbol_fn)
                 .with_metadata(&DESCRIBE_SYMBOL_META),
-        ),
+        )),
     );
     env.set(
         "help".into(),
-        Value::NativeFunction(NativeFn::new("help", help_fn).with_metadata(&HELP_META)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("help", help_fn).with_metadata(&HELP_META),
+        )),
+    );
+    env.set(
+        "doc".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("doc", doc_fn).with_metadata(&DOC_META),
+        )),
     );
     env.set(
         "apropos".into(),
-        Value::NativeFunction(NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META),
+        )),
     );
     env.set(
         "module-exports".into(),
-        Value::NativeFunction(
+        Value::NativeFunction(Arc::new(
             NativeFn::new("module-exports", module_exports_fn).with_metadata(&MODULE_EXPORTS_META),
-        ),
+        )),
     );
     env.set(
         "language-capabilities".into(),
-        Value::NativeFunction(
+        Value::NativeFunction(Arc::new(
             NativeFn::new("language-capabilities", language_capabilities_fn)
                 .with_metadata(&LANGUAGE_CAPABILITIES_META),
-        ),
+        )),
     );
 }

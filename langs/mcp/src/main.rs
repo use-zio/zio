@@ -1,5 +1,5 @@
 //! Zio MCP basic service (ZIO-009): stdio MCP over the harness
-//! (contract: docs/superpowers/specs/2026-10-16-zio-execution-harness-contract.md §5–§15).
+//! (contract: plan/history/specs/2026-10-16-zio-execution-harness-contract.md §5–§15).
 //!
 //! Wire format: one JSON-RPC 2.0 request per stdin line, one response
 //! line per request on stdout, flushed per response. stdout carries the
@@ -8,9 +8,9 @@
 //! (contract §7/§13).
 //!
 //! Standard MCP lifecycle on that stream: `initialize` →
-//! `notifications/initialized` → `tools/list` → `tools/call`. The six
+//! `notifications/initialized` → `tools/list` → `tools/call`. The eight
 //! tools are `create_session`, `compile`, `eval`, `run`, `cancel`,
-//! `close_session` (contract §13); every operation goes through
+//! `pause`, `resume`, `close_session` (contract §13); every operation goes through
 //! `tools/call`, and each result is the harness envelope serialized as
 //! text in the standard `content` array.
 //!
@@ -99,6 +99,11 @@ enum Command {
         request_id: Json,
         out: Sender<Json>,
     },
+    Resume {
+        token: String,
+        request_id: Json,
+        out: Sender<Json>,
+    },
     Close,
 }
 
@@ -109,6 +114,7 @@ enum Command {
 struct SessionHandle {
     commands: Sender<Command>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     in_flight: Arc<Mutex<Option<RunId>>>,
 }
 
@@ -155,7 +161,12 @@ fn main() {
 fn session_worker(
     capabilities: CapabilitySet,
     defaults: SessionDefaults,
-    ready: Sender<(u64, Arc<AtomicBool>, Arc<Mutex<Option<RunId>>>)>,
+    ready: Sender<(
+        u64,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        Arc<Mutex<Option<RunId>>>,
+    )>,
     commands: mpsc::Receiver<Command>,
 ) {
     let session = Session::new(capabilities, defaults);
@@ -164,6 +175,7 @@ fn session_worker(
         .send((
             session_id,
             session.cancel_token(),
+            session.pause_flag(),
             session.in_flight_tracker(),
         ))
         .is_err()
@@ -196,6 +208,18 @@ fn session_worker(
                 out,
             } => {
                 let result = session.run_image(&image_path);
+                let _ = out.send(tool_result(request_id, run_envelope(&result)));
+            }
+            Command::Resume {
+                token,
+                request_id,
+                out,
+            } => {
+                // Resume executes on the session's own thread (the pause
+                // state is !Send and the heap is a thread instance), so it
+                // queues behind any in-flight run like every other
+                // command (WP-06 slice 3, ADR-032).
+                let result = session.resume(&token);
                 let _ = out.send(tool_result(request_id, run_envelope(&result)));
             }
             Command::Close => {
@@ -346,6 +370,36 @@ impl Server {
                         },
                     },
                     {
+                        "name": "pause",
+                        "description": "Pause the in-flight run addressed by session_id + run_id: the request is armed only when run_id names the run currently executing, and the run freezes at its next outer execution checkpoint (never inside compilation, never inside a nested native call — those defer it). The pause response is the run's envelope with a paused handle (token/version/ttl_ms); frozen extents run no cleanups. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                                "run_id": {
+                                    "type": "integer",
+                                    "description": "RunId from a result envelope; must match the in-flight run.",
+                                },
+                            },
+                            "required": ["session_id"],
+                        },
+                    },
+                    {
+                        "name": "resume",
+                        "description": "Resume a paused run on the session's own thread with the paused handle's token: the captured form's rest completes, then the source's remaining forms run under the usual per-form semantics. The token is single-use and versioned; expired, superseded, or unknown tokens are typed rejections. The response is a normal run envelope, which may itself carry a new paused handle. stdout is protocol-only; remote restart is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": session_id_property.clone(),
+                                "token": {
+                                    "type": "string",
+                                    "description": "The paused handle's opaque token.",
+                                },
+                            },
+                            "required": ["session_id", "token"],
+                        },
+                    },
+                    {
                         "name": "close_session",
                         "description": "Release the session and its resources; the session_id becomes invalid. stdout is protocol-only; remote restart is not supported.",
                         "inputSchema": {
@@ -389,6 +443,10 @@ impl Server {
             "cancel" => {
                 let _ = out.send(self.cancel(&arguments, id));
             }
+            "pause" => {
+                let _ = out.send(self.pause(&arguments, id));
+            }
+            "resume" => self.resume(&arguments, id, out),
             "close_session" => {
                 let _ = out.send(self.close_session(&arguments, id));
             }
@@ -432,7 +490,8 @@ impl Server {
             SessionHandle {
                 commands,
                 cancel: ready.1,
-                in_flight: ready.2,
+                pause: ready.2,
+                in_flight: ready.3,
             },
         );
         tool_result(id, json!({ "session_id": ready.0 }))
@@ -565,6 +624,66 @@ impl Server {
         }
     }
 
+    /// Arm a pause on the in-flight run (WP-06 slice 3, ADR-032),
+    /// addressed like cancel: without run_id it arms whatever is in
+    /// flight; with run_id only when it names the running eval. The ack
+    /// is immediate — the pause itself arrives as the run's envelope with
+    /// the paused handle.
+    fn pause(&self, params: &Json, id: Json) -> Json {
+        let handle = match self.with_session(params, id.clone()) {
+            Ok(handle) => handle,
+            Err(response) => return response,
+        };
+        let Some(run_id) = params.get("run_id").and_then(Json::as_u64) else {
+            handle.pause.store(true, Ordering::SeqCst);
+            return tool_result(id, json!({ "ok": true }));
+        };
+        let in_flight = (*handle.in_flight.lock()).map(|run| run.0);
+        if in_flight == Some(run_id) {
+            handle.pause.store(true, Ordering::SeqCst);
+            tool_result(id, json!({ "ok": true, "run_id": run_id }))
+        } else {
+            tool_error(
+                id,
+                CODE_RUN_NOT_FOUND,
+                format!("run {run_id} is not in flight"),
+            )
+        }
+    }
+
+    /// Queue a resume on the session's worker (WP-06 slice 3, ADR-032):
+    /// the response is the resumed run's envelope, which may itself carry
+    /// a fresh paused handle when the rest of the program pauses again.
+    fn resume(&self, params: &Json, id: Json, out: &Sender<Json>) {
+        let handle = match self.with_session(params, id.clone()) {
+            Ok(handle) => handle,
+            Err(response) => {
+                let _ = out.send(response);
+                return;
+            }
+        };
+        let Some(token) = params.get("token").and_then(Json::as_str) else {
+            let _ = out.send(tool_error(
+                id,
+                CODE_INVALID_PARAMS,
+                "invalid params: token is a string",
+            ));
+            return;
+        };
+        let command = Command::Resume {
+            token: token.to_string(),
+            request_id: id.clone(),
+            out: out.clone(),
+        };
+        if handle.commands.send(command).is_err() {
+            let _ = out.send(tool_error(
+                id,
+                CODE_INTERNAL_ERROR,
+                "session worker stopped",
+            ));
+        }
+    }
+
     /// Remove the session from the map and release it (contract §2).
     fn close_session(&self, params: &Json, id: Json) -> Json {
         let Some(session_id) = params.get("session_id").and_then(Json::as_u64) else {
@@ -659,10 +778,12 @@ fn parse_budgets(params: &Json) -> Result<Budgets, String> {
     let fuel = opt_u64(object, "fuel")?;
     let max_duration = opt_u64(object, "max_duration_ms")?.map(Duration::from_millis);
     let max_output_bytes = opt_u64(object, "max_output_bytes")?.map(|bytes| bytes as usize);
+    let depth = opt_u64(object, "depth")?;
     Ok(Budgets {
         fuel,
         max_duration,
         max_output_bytes,
+        depth,
     })
 }
 
@@ -702,6 +823,15 @@ fn run_envelope(result: &RunResult) -> Json {
         Some(error) => err_json(error),
         None => Json::Null,
     };
+    let paused = match &result.paused {
+        Some(info) => json!({
+            "token": info.token,
+            "run_id": info.run_id.0,
+            "version": info.version,
+            "ttl_ms": info.ttl_ms,
+        }),
+        None => Json::Null,
+    };
     json!({
         "run_id": result.run_id.0,
         "value": value,
@@ -709,6 +839,7 @@ fn run_envelope(result: &RunResult) -> Json {
         "output": result.output,
         "events": result.events.iter().map(event_json).collect::<Vec<_>>(),
         "fuel_spent": result.fuel_spent,
+        "paused": paused,
     })
 }
 
@@ -718,6 +849,9 @@ fn run_envelope(result: &RunResult) -> Json {
 fn value_json(value: &Value) -> Json {
     match value {
         Value::Integer(i) => json!({ "kind": "integer", "value": i.to_string() }),
+        // Bigints travel as decimal strings: the wire must not route
+        // them through a float parser (contract §6's bigint note).
+        Value::BigInt(b) => json!({ "kind": "bigint", "value": b.to_string() }),
         Value::String(s) => json!({ "kind": "string", "value": s }),
         Value::Nil => json!({ "kind": "nil", "value": Json::Null }),
         Value::Boolean(b) => json!({ "kind": "boolean", "value": b }),

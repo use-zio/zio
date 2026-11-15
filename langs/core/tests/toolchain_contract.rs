@@ -12,14 +12,18 @@ use zio_core::io::BufferIoHost;
 use zio_core::span::Span;
 use zio_core::value::Value;
 
+/// ADR-021 contract convergence: this file is now the VM semantic
+/// contract (layer ② of two). The AST evaluator holds no semantic
+/// authority — it is the stage-0 mechanism that installs the compiler,
+/// verified by `self_hosting.rs` (layer ①) — and the meta-interpreter
+/// left cross-engine parity when it became a teaching/observation tool
+/// (its own behavior stays covered by `meta_interpreter_contract.rs`).
 #[derive(Clone, Copy, Debug)]
 enum Engine {
-    Ast,
     Vm,
-    Meta,
 }
 
-const ENGINES: [Engine; 3] = [Engine::Ast, Engine::Vm, Engine::Meta];
+const ENGINES: [Engine; 1] = [Engine::Vm];
 const SOURCE: &str = "toolchain-contract.zio";
 
 fn context(files: &[(&str, &str)]) -> (EvalContext, Arc<BufferIoHost>) {
@@ -38,12 +42,7 @@ fn context(files: &[(&str, &str)]) -> (EvalContext, Arc<BufferIoHost>) {
 
 fn execute(engine: Engine, ctx: &EvalContext, source: &str) -> Result<Value, EvalError> {
     match engine {
-        Engine::Ast => bootstrap::eval_source(ctx, SOURCE, source),
-        Engine::Vm => {
-            let module = bytecode::compile_source(ctx, SOURCE, source)?;
-            bytecode::execute_module(ctx, &module)
-        }
-        Engine::Meta => zio_core::interpreter::eval_source(ctx, SOURCE, source),
+        Engine::Vm => bytecode::run_source(ctx, SOURCE, source),
     }
 }
 
@@ -62,7 +61,7 @@ fn contract_with_files(source: &str, expected: Value, output: &str, files: &[(&s
 }
 
 fn vector(values: impl IntoIterator<Item = Value>) -> Value {
-    Value::Vector(values.into_iter().collect())
+    Value::Vector(Arc::new(values.into_iter().collect()))
 }
 
 fn integers(values: &[i64]) -> Value {
@@ -158,34 +157,61 @@ fn loop_recur_and_tail_calls() {
 }
 
 #[test]
+fn loop_body_is_a_single_expression_on_the_compiled_path() {
+    // D-2 (2026-11-10 triple audit): the language contract pins loop
+    // bodies to one expression (`do` for multiple) on the AST faces; the
+    // compiled path used to accept multi-form bodies, so the same source
+    // ran differently per entry. All faces now reject with the same
+    // typed message.
+    error_contract(
+        "(loop [i 0] (println i) i)",
+        ErrorPayload::InvalidForm,
+        "",
+        None,
+        &[],
+    );
+    // Single-expression bodies, the documented form, keep compiling.
+    contract(
+        "(loop [i 0] (if (< i 3) (recur (+ i 1)) i))",
+        Value::Integer(3),
+        "",
+    );
+    contract(
+        "(loop [i 0] (do (println \"side\") (+ i 1)))",
+        Value::Integer(1),
+        "side\n",
+    );
+}
+
+#[test]
 fn quote_and_nested_quasiquote() {
     contract(
         "'(+ 1 2)",
-        Value::List(im::vector![
+        Value::List(Arc::new(im::vector![
             Value::Symbol("+".into()),
             Value::Integer(1),
             Value::Integer(2),
-        ]),
+        ])),
         "",
     );
     contract(
         "(let [x 5 xs [6 7]] `(a ~x ~@xs `(b ~unbound)))",
-        Value::List(im::vector![
+        Value::List(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
             Value::Integer(6),
             Value::Integer(7),
-            Value::List(im::vector![
+            Value::List(Arc::new(im::vector![
                 Value::Symbol("quasiquote".into()),
-                Value::List(im::vector![
+                Value::List(Arc::new(im::vector![
                     Value::Symbol("b".into()),
-                    Value::List(im::vector![
+                    Value::List(Arc::new(im::vector![
                         Value::Symbol("unquote".into()),
                         Value::Symbol("unbound".into())
-                    ]),
-                ]),
-            ]),
-        ]),
+                    ])),
+                ])),
+            ])),
+        ])),
         "",
     );
     contract("`[0 ~@(list 1 2) ~(+ 1 2)]", integers(&[0, 1, 2, 3]), "");
@@ -214,11 +240,11 @@ fn syntax_rules_supported_subset() {
             Value::Integer(9),
             Value::Integer(8),
             Value::Nil,
-            Value::List(im::vector![
+            Value::List(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
-            ]),
+            ])),
         ]),
         "",
     );
@@ -359,6 +385,15 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
     use EvalError::*;
     let (payload, context) = match error {
         SymbolNotFound(name, span) => (ErrorPayload::Symbol(name.clone()), span),
+        // ADR-044: both new resolution failures carry a name payload and
+        // stay in the symbol-not-found catch family.
+        UndefinedFunction(name, span) | FunctionHint(name, span) => {
+            (ErrorPayload::Symbol(name.clone()), span)
+        }
+        UnhandledEffect(op, span) => (ErrorPayload::Symbol(op.clone()), span),
+        // Never surfaces through an envelope: the scheduler driver
+        // converts the park before any error boundary sees it.
+        ParkEffect(parked) => (ErrorPayload::Custom, &parked.span),
         NotAFunction { value, span } => (ErrorPayload::NotFunction(value.clone()), span),
         WrongArgCount {
             expected,
@@ -393,6 +428,8 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         LoadError(_, span) => (ErrorPayload::Custom, span),
         Condition { span, .. } => (ErrorPayload::Custom, span),
         RestartRequested { span, .. } => (ErrorPayload::Custom, span),
+        ContinuationTransfer { span, .. } => (ErrorPayload::Custom, span),
+        Paused { span, .. } => (ErrorPayload::Custom, span),
         WithCleanupError { span, .. } => (ErrorPayload::Custom, span),
         Custom(_, span) => (ErrorPayload::Custom, span),
     };
@@ -546,17 +583,12 @@ fn nested_handlers_preserve_outer_error_binding() {
 
 #[test]
 fn macro_effects_obey_entry_phase() {
+    // VM-only per ADR-021: expansion effects land at compile time, the
+    // expansion *results* at run time. (The AST and meta faces this test
+    // used to compare against are no longer semantic authorities.)
     let source = "(println \"before\")\n\
                   (defmacro marker [] (println \"expand\") 7)\n\
                   (println (marker))";
-    let (ast, ast_io) = context(&[]);
-    assert_eq!(execute(Engine::Ast, &ast, source).unwrap(), Value::Nil);
-    assert_eq!(ast_io.get_output(), "before\nexpand\n7\n");
-
-    let (meta, meta_io) = context(&[]);
-    assert_eq!(execute(Engine::Meta, &meta, source).unwrap(), Value::Nil);
-    assert_eq!(meta_io.get_output(), "before\nexpand\n7\n");
-
     let (vm, vm_io) = context(&[]);
     let module = bytecode::compile_source(&vm, SOURCE, source).unwrap();
     assert_eq!(vm_io.get_output(), "expand\n", "compile-time effects");
@@ -575,7 +607,7 @@ fn mutual_tail_calls_and_variadic_rebinding() {
         vector([
             Value::Boolean(true),
             Value::Boolean(false),
-            Value::List(im::vector![Value::Integer(1), Value::Integer(2)]),
+            Value::List(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         ]),
         "",
     );

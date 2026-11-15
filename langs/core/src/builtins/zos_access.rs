@@ -3,20 +3,140 @@
 //! These go through the `zos` layer's public helpers; the only GF
 //! downcast lives in `zos::apply`.
 
-use std::sync::Arc;
-
-use im::Vector;
 use im::vector;
 
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
-use crate::value::{NativeFn, Value};
+use crate::gc::Gc;
+use crate::value::{NativeFn, NativeMetadata, Value};
+use std::sync::Arc;
 
 // ── ZOS Object Operations ─────────────────────────────────────────
 
+// ── Registration metadata (L7 第二批) ───────────────────────────────
+// doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
+// 约定见 docs/libdoc-convention.md。
+
+static SLOT_VALUE_META: NativeMetadata = NativeMetadata {
+    params: &["instance", "slot"],
+    rest: None,
+    doc: "(slot-value instance slot) — 返回实例 instance 中槽 slot 的值。
+slot 用 keyword 或符号命名；instance 必须是 ZOS 实例对象，
+槽不存在时报错。
+
+  (slot-value obj :name)
+  ;; => 槽 :name 的值",
+    category: "zos-access",
+};
+
+static MAKE_INSTANCE_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: Some("initarg val ..."),
+    doc: "(make-instance class initarg val ...) — 创建 class 的实例并按 initarg 对填充槽。
+class 可以是类对象或绑定了类对象的符号（按当前环境查找）；
+第一个参数之后必须是交替出现的槽名（keyword 或符号）与值，
+参数个数必须是奇数。槽名与值不成对时多余的名字被忽略。
+
+  (make-instance 'Point :x 1 :y 2)
+  ;; => Point 实例",
+    category: "zos-access",
+};
+
+static CLASS_OF_META: NativeMetadata = NativeMetadata {
+    params: &["obj"],
+    rest: None,
+    doc: "(class-of obj) — 返回 obj 的类名符号。
+对任何值都有定义：对象返回其类名，内置值返回 Integer、String、
+List 之类的内置类名；nil 返回 Nil。
+
+  (class-of \"hi\")
+  ;; => String",
+    category: "zos-access",
+};
+
+static CLASS_NAME_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: None,
+    doc: "(class-name class) — 返回类对象 class 的名字符号。
+class 必须是类对象（实例对象也可以，取其头部类）；其他类型按类型拒绝。
+
+  (class-name (class-of \"hi\"))
+  ;; => String",
+    category: "zos-access",
+};
+
+static CLASS_DIRECT_SUPERCLASSES_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: None,
+    doc: "(class-direct-superclasses class) — 返回 class 的直接超类名列表。
+class 必须是类对象；返回的是名字符号组成的列表。
+
+  (class-direct-superclasses (find-class 'Point))
+  ;; => (Object)（示例）",
+    category: "zos-access",
+};
+
+static CLASS_PRECEDENCE_LIST_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: None,
+    doc: "(class-precedence-list class) — 返回 class 的类优先级列表（CPL）。
+class 必须是类对象；按从近到远的顺序返回名字符号组成的列表。
+
+  (class-precedence-list (find-class 'Point))
+  ;; => (Point Object)（示例）",
+    category: "zos-access",
+};
+
+static CLASS_SLOTS_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: None,
+    doc: "(class-slots class) — 返回 class 定义的槽名列表。
+class 必须是类对象；返回槽名符号组成的列表。
+
+  (class-slots (find-class 'Point))
+  ;; => (x y)（示例）",
+    category: "zos-access",
+};
+
+static SLOT_DEFINITIONS_META: NativeMetadata = NativeMetadata {
+    params: &["class"],
+    rest: None,
+    doc: "(slot-definitions class) — 返回 class 定义的槽名列表。
+与 class-slots 相同的反射入口，按槽定义视角命名的别名；
+class 必须是类对象。
+
+  (slot-definitions (find-class 'Point))
+  ;; => (x y)（示例）",
+    category: "zos-access",
+};
+
+static GF_NAME_META: NativeMetadata = NativeMetadata {
+    params: &["gf"],
+    rest: None,
+    doc: "(generic-function-name gf) — 返回泛型函数 gf 的名字符号。
+gf 必须是泛型函数对象；其他对象与类型按类型拒绝。
+
+  (generic-function-name area)
+  ;; => area",
+    category: "zos-access",
+};
+
+static GF_METHODS_META: NativeMetadata = NativeMetadata {
+    params: &["gf"],
+    rest: None,
+    doc: "(generic-function-methods gf) — 返回泛型函数 gf 的方法描述列表。
+每个方法描述为 ((specializer ...) :qualifier) 形式的列表：
+specializer 是 T 或类名符号，qualifier 是 :primary、:before、:after、:around 之一。
+gf 必须是泛型函数对象。
+
+  (generic-function-methods area)
+  ;; => (((Circle) :primary))（示例）",
+    category: "zos-access",
+};
+
 /// (slot-value instance slot-name) → value
-pub fn slot_value_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn slot_value_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -48,7 +168,7 @@ pub fn slot_value_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 }
 
 /// (make-instance class-name :slot1 val1 :slot2 val2 ...) → object
-pub fn make_instance_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() || args.len() % 2 != 1 {
         return Err(EvalError::wrong_arg_count_min(1, args.len()));
     }
@@ -96,20 +216,20 @@ pub fn make_instance_fn(args: Vector<Value>, engine: &dyn EvalEngine) -> Result<
         }
     }
 
-    Ok(Value::Object(Box::new(instance)))
+    Ok(Value::object(Box::new(instance)))
 }
 
 // ── ZOS Reflection API ─────────────────────────────────────────
 
 /// (class-of obj) → symbol
-pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_of_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let class_name = match &args[0] {
         Value::Object(o) => o.header().class.name.clone(),
         Value::Nil => "Nil".into(),
-        Value::Integer(_) => "Integer".into(),
+        Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
         Value::Float(_) => "Float".into(),
         Value::Boolean(_) => "Boolean".into(),
         Value::String(_) => "String".into(),
@@ -123,15 +243,17 @@ pub fn class_of_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Valu
         Value::Macro(_) => "Macro".into(),
         Value::Char(_) => "Character".into(),
         Value::Condition(_) => "Condition".into(),
+        Value::Package(_) => "Package".into(),
         Value::Buffer(_) => "Buffer".into(),
         Value::Future(_) => "Future".into(),
+        Value::Continuation(_) => "Continuation".into(),
         Value::Channel(_) => "Channel".into(),
     };
     Ok(Value::Symbol(class_name))
 }
 
 /// (class-name class) → symbol
-pub fn class_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -140,7 +262,7 @@ pub fn class_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
 }
 /// (class-direct-superclasses class) → list
 pub fn class_direct_superclasses_fn(
-    args: Vector<Value>,
+    args: &[Value],
     _engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -152,12 +274,12 @@ pub fn class_direct_superclasses_fn(
         .iter()
         .map(|c| Value::Symbol(c.name.clone()))
         .collect();
-    Ok(Value::List(supers))
+    Ok(Value::List(Arc::new(supers)))
 }
 
 /// (class-precedence-list class) → list of symbols
 pub fn class_precedence_list_fn(
-    args: Vector<Value>,
+    args: &[Value],
     _engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -169,11 +291,11 @@ pub fn class_precedence_list_fn(
         .iter()
         .map(|name| Value::Symbol(name.clone()))
         .collect();
-    Ok(Value::List(cpl))
+    Ok(Value::List(Arc::new(cpl)))
 }
 
 /// (class-slots class) → list of slot name symbols
-pub fn class_slots_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_slots_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -183,18 +305,17 @@ pub fn class_slots_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<V
         .iter()
         .map(|s| Value::Symbol(s.name.clone()))
         .collect();
-    Ok(Value::List(slots))
+    Ok(Value::List(Arc::new(slots)))
 }
 
 /// (generic-function-name gf) → symbol
-pub fn gf_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn gf_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
         Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.as_ref()) {
-                let gf = gf.borrow();
+            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
                 Ok(Value::Symbol(gf.name.clone()))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
@@ -205,16 +326,15 @@ pub fn gf_name_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value
 }
 
 /// (generic-function-methods gf) → list of method descriptions
-pub fn gf_methods_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
         Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.as_ref()) {
-                let gf = gf.borrow();
+            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
                 let mut methods: im::Vector<Value> = im::Vector::new();
-                for m in &gf.methods {
+                for m in &gf.methods() {
                     let specializers: im::Vector<Value> = m
                         .specializers
                         .iter()
@@ -231,10 +351,11 @@ pub fn gf_methods_fn(args: Vector<Value>, _engine: &dyn EvalEngine) -> Result<Va
                         crate::zos::gf::MethodQualifier::After => Value::Keyword("after".into()),
                         crate::zos::gf::MethodQualifier::Around => Value::Keyword("around".into()),
                     };
-                    let method_desc: im::Vector<Value> = vector![Value::List(specializers), qual,];
-                    methods.push_back(Value::List(method_desc));
+                    let method_desc: im::Vector<Value> =
+                        vector![Value::List(Arc::new(specializers)), qual,];
+                    methods.push_back(Value::List(Arc::new(method_desc)));
                 }
-                Ok(Value::List(methods))
+                Ok(Value::List(Arc::new(methods)))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
             }
@@ -251,51 +372,68 @@ fn value_to_class_ref(v: &Value) -> Result<crate::zos::object::ClassRef, EvalErr
     }
 }
 
-pub fn register(env: &Arc<Env>) {
+pub fn register(env: &Gc<Env>) {
     env.set(
         "slot-value".into(),
-        Value::NativeFunction(NativeFn::new("slot-value", slot_value_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("slot-value", slot_value_fn).with_metadata(&SLOT_VALUE_META),
+        )),
     );
     env.set(
         "make-instance".into(),
-        Value::NativeFunction(NativeFn::new("make-instance", make_instance_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("make-instance", make_instance_fn).with_metadata(&MAKE_INSTANCE_META),
+        )),
     );
     env.set(
         "class-of".into(),
-        Value::NativeFunction(NativeFn::new("class-of", class_of_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("class-of", class_of_fn).with_metadata(&CLASS_OF_META),
+        )),
     );
     env.set(
         "class-name".into(),
-        Value::NativeFunction(NativeFn::new("class-name", class_name_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("class-name", class_name_fn).with_metadata(&CLASS_NAME_META),
+        )),
     );
     env.set(
         "class-direct-superclasses".into(),
-        Value::NativeFunction(NativeFn::new(
-            "class-direct-superclasses",
-            class_direct_superclasses_fn,
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("class-direct-superclasses", class_direct_superclasses_fn)
+                .with_metadata(&CLASS_DIRECT_SUPERCLASSES_META),
         )),
     );
     env.set(
         "class-precedence-list".into(),
-        Value::NativeFunction(NativeFn::new(
-            "class-precedence-list",
-            class_precedence_list_fn,
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("class-precedence-list", class_precedence_list_fn)
+                .with_metadata(&CLASS_PRECEDENCE_LIST_META),
         )),
     );
     env.set(
         "class-slots".into(),
-        Value::NativeFunction(NativeFn::new("class-slots", class_slots_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("class-slots", class_slots_fn).with_metadata(&CLASS_SLOTS_META),
+        )),
     );
     env.set(
         "slot-definitions".into(),
-        Value::NativeFunction(NativeFn::new("slot-definitions", class_slots_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("slot-definitions", class_slots_fn).with_metadata(&SLOT_DEFINITIONS_META),
+        )),
     );
     env.set(
         "generic-function-name".into(),
-        Value::NativeFunction(NativeFn::new("generic-function-name", gf_name_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("generic-function-name", gf_name_fn).with_metadata(&GF_NAME_META),
+        )),
     );
     env.set(
         "generic-function-methods".into(),
-        Value::NativeFunction(NativeFn::new("generic-function-methods", gf_methods_fn)),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("generic-function-methods", gf_methods_fn)
+                .with_metadata(&GF_METHODS_META),
+        )),
     );
 }

@@ -8,6 +8,14 @@ use crate::env::Env;
 #[cfg(feature = "wasm")]
 use crate::error::EvalError;
 #[cfg(feature = "wasm")]
+use crate::gc::Gc;
+#[cfg(feature = "wasm")]
+use std::sync::Arc;
+
+#[cfg(feature = "wasm")]
+use im::Vector as ImVector;
+
+#[cfg(feature = "wasm")]
 use crate::value::{NativeFn, Value};
 
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
@@ -28,16 +36,28 @@ pub fn eval_zio(code: &str) -> String {
 #[cfg(feature = "wasm")]
 struct BrowserIoHost {
     files: crate::io::BufferIoHost,
+    /// Session-level capture sink for `eval_capture`: `Some(buffer)` while
+    /// a capture is running, `None` otherwise. print/println mirror to the
+    /// console in both modes, so plain `eval()` behavior is unchanged.
+    capture: parking_lot::Mutex<Option<String>>,
 }
 
 #[cfg(feature = "wasm")]
 impl crate::io::IoHost for BrowserIoHost {
     fn print(&self, message: &str) -> Result<(), EvalError> {
         web_sys::console::log_1(&JsValue::from_str(message));
+        if let Some(buffer) = self.capture.lock().as_mut() {
+            buffer.push_str(message);
+        }
         Ok(())
     }
     fn println(&self, message: &str) -> Result<(), EvalError> {
-        self.print(message)
+        web_sys::console::log_1(&JsValue::from_str(message));
+        if let Some(buffer) = self.capture.lock().as_mut() {
+            buffer.push_str(message);
+            buffer.push('\n');
+        }
+        Ok(())
     }
     fn read_line(&self) -> Result<String, EvalError> {
         Err(EvalError::custom("browser has no stdin capability"))
@@ -85,14 +105,13 @@ static NEXT_JS_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 #[cfg(feature = "wasm")]
 thread_local! {
-    static JS_OBJECT_CLASS: std::sync::Arc<crate::zos::object::Class> = std::sync::Arc::new(
-        crate::zos::object::Class {
+    static JS_OBJECT_CLASS: crate::gc::Gc<crate::zos::object::Class> =
+        crate::gc::Gc::new(crate::zos::object::Class {
             name: "js-object".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["js-object".into()],
-        },
-    );
+        });
 }
 
 #[cfg(feature = "wasm")]
@@ -133,6 +152,7 @@ impl crate::zos::object::ZosObject for ForeignJs {
     fn clone_box(&self) -> Box<dyn crate::zos::object::ZosObject> {
         Box::new(ForeignJs::new(self.value.clone()))
     }
+    fn trace(&self, _visit: &mut dyn FnMut(usize)) {}
 }
 
 /// Map a JS result into a Zio value: primitives become primitives,
@@ -152,7 +172,7 @@ fn js_to_value(value: JsValue) -> Value {
     } else if let Some(s) = value.as_string() {
         Value::String(s)
     } else {
-        Value::Object(Box::new(ForeignJs::new(value)))
+        Value::object(Box::new(ForeignJs::new(value)))
     }
 }
 
@@ -283,9 +303,8 @@ pub(crate) fn resolve_js_symbol(name: &str) -> Option<Value> {
     if final_value.is_instance_of::<js_sys::Function>() {
         let function: js_sys::Function = final_value.dyn_into().unwrap();
         let qualified = name.to_string();
-        Some(Value::NativeFunction(NativeFn::new(
-            "js-bound-call",
-            move |args, _| {
+        Some(Value::NativeFunction(
+            NativeFn::new("js-bound-call", move |args, _| {
                 let call_args: js_sys::Array = args
                     .iter()
                     .map(value_to_js)
@@ -296,8 +315,9 @@ pub(crate) fn resolve_js_symbol(name: &str) -> Option<Value> {
                     .apply(&parent, &call_args)
                     .map(js_to_value)
                     .map_err(|err| EvalError::custom(format!("{qualified} call error: {err:?}")))
-            },
-        )))
+            })
+            .into(),
+        ))
     } else {
         Some(js_to_value(final_value))
     }
@@ -309,164 +329,184 @@ pub fn parse_zio(source: &str, name: &str) -> Result<String, JsValue> {
     let map = crate::span::SourceMap::new();
     let nodes = crate::syntax::inspect_source(&map, name, source)
         .map_err(|e| js_error(e.into_eval(name)))?;
-    let value = Value::Vector(
+    let value = Value::Vector(Arc::new(
         nodes
             .iter()
             .map(crate::syntax::SyntaxNode::to_value)
-            .collect(),
-    );
+            .collect::<ImVector<Value>>(),
+    ));
     serde_json::to_string(&crate::builtins::json::to_json(&value).map_err(js_error)?)
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[cfg(feature = "wasm")]
-fn register_js_builtins(env: &std::sync::Arc<Env>) {
+fn register_js_builtins(env: &Gc<Env>) {
     // (js/eval code_str) — result maps to Zio values; JS objects stay
     // first-class handles so -> can chain into them.
     env.set(
         "js/eval".into(),
-        Value::NativeFunction(NativeFn::new("js/eval", |args, _| {
-            if args.len() != 1 {
-                return Err(EvalError::wrong_arg_count(1, args.len()));
-            }
-            let code = match &args[0] {
-                Value::String(s) => s,
-                other => return Err(EvalError::type_error("string", other.value_type())),
-            };
-            match js_sys::eval(code) {
-                Ok(val) => Ok(js_to_value(val)),
-                Err(err) => Err(EvalError::custom(format!("js/eval error: {err:?}"))),
-            }
-        })),
+        Value::NativeFunction(
+            NativeFn::new("js/eval", |args, _| {
+                if args.len() != 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
+                let code = match &args[0] {
+                    Value::String(s) => s,
+                    other => return Err(EvalError::type_error("string", other.value_type())),
+                };
+                match js_sys::eval(code) {
+                    Ok(val) => Ok(js_to_value(val)),
+                    Err(err) => Err(EvalError::custom(format!("js/eval error: {err:?}"))),
+                }
+            })
+            .into(),
+        ),
     );
 
     // (js/prop obj name) — property read; objects stay first-class.
     env.set(
         "js/prop".into(),
-        Value::NativeFunction(NativeFn::new("js/prop", |args, _| {
-            if args.len() != 2 {
-                return Err(EvalError::wrong_arg_count(2, args.len()));
-            }
-            let target = js_handle(&args[0])?;
-            let name = match &args[1] {
-                Value::String(s) => JsValue::from_str(s),
-                other => {
-                    return Err(EvalError::type_error(
-                        "property name string",
-                        other.value_type(),
-                    ));
+        Value::NativeFunction(
+            NativeFn::new("js/prop", |args, _| {
+                if args.len() != 2 {
+                    return Err(EvalError::wrong_arg_count(2, args.len()));
                 }
-            };
-            js_sys::Reflect::get(&target, &name)
-                .map(js_to_value)
-                .map_err(|err| EvalError::custom(format!("js/prop error: {err:?}")))
-        })),
+                let target = js_handle(&args[0])?;
+                let name = match &args[1] {
+                    Value::String(s) => JsValue::from_str(s),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "property name string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                js_sys::Reflect::get(&target, &name)
+                    .map(js_to_value)
+                    .map_err(|err| EvalError::custom(format!("js/prop error: {err:?}")))
+            })
+            .into(),
+        ),
     );
 
     // (js/set obj name value) — property write; returns true on success.
     env.set(
         "js/set".into(),
-        Value::NativeFunction(NativeFn::new("js/set", |args, _| {
-            if args.len() != 3 {
-                return Err(EvalError::wrong_arg_count(3, args.len()));
-            }
-            let target = js_handle(&args[0])?;
-            let name = match &args[1] {
-                Value::String(s) => JsValue::from_str(s),
-                other => {
-                    return Err(EvalError::type_error(
-                        "property name string",
-                        other.value_type(),
-                    ));
+        Value::NativeFunction(
+            NativeFn::new("js/set", |args, _| {
+                if args.len() != 3 {
+                    return Err(EvalError::wrong_arg_count(3, args.len()));
                 }
-            };
-            let payload = value_to_js(&args[2])?;
-            js_sys::Reflect::set(&target, &name, &payload)
-                .map(Value::Boolean)
-                .map_err(|err| EvalError::custom(format!("js/set error: {err:?}")))
-        })),
+                let target = js_handle(&args[0])?;
+                let name = match &args[1] {
+                    Value::String(s) => JsValue::from_str(s),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "property name string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                let payload = value_to_js(&args[2])?;
+                js_sys::Reflect::set(&target, &name, &payload)
+                    .map(Value::Boolean)
+                    .map_err(|err| EvalError::custom(format!("js/set error: {err:?}")))
+            })
+            .into(),
+        ),
     );
 
     // (js/call obj method & args) — invoke a method on a JS object with
     // Zio-typed arguments; the result maps back through js_to_value.
     env.set(
         "js/call".into(),
-        Value::NativeFunction(NativeFn::new("js/call", |args, _| {
-            if args.len() < 2 {
-                return Err(EvalError::wrong_arg_count(2, args.len()));
-            }
-            let target = js_handle(&args[0])?;
-            let method = match &args[1] {
-                Value::String(s) => JsValue::from_str(s),
-                other => {
-                    return Err(EvalError::type_error(
-                        "method name string",
-                        other.value_type(),
-                    ));
+        Value::NativeFunction(
+            NativeFn::new("js/call", |args, _| {
+                if args.len() < 2 {
+                    return Err(EvalError::wrong_arg_count(2, args.len()));
                 }
-            };
-            let function: js_sys::Function = js_sys::Reflect::get(&target, &method)
-                .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))?
-                .dyn_into()
-                .map_err(|_| {
-                    EvalError::custom(format!(
-                        "js/call: {} is not a function",
-                        method.as_string().unwrap_or_default()
-                    ))
-                })?;
-            let call_args: js_sys::Array = args
-                .iter()
-                .skip(2)
-                .map(value_to_js)
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .collect();
-            function
-                .apply(&target, &call_args)
-                .map(js_to_value)
-                .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))
-        })),
+                let target = js_handle(&args[0])?;
+                let method = match &args[1] {
+                    Value::String(s) => JsValue::from_str(s),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "method name string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                let function: js_sys::Function = js_sys::Reflect::get(&target, &method)
+                    .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))?
+                    .dyn_into()
+                    .map_err(|_| {
+                        EvalError::custom(format!(
+                            "js/call: {} is not a function",
+                            method.as_string().unwrap_or_default()
+                        ))
+                    })?;
+                let call_args: js_sys::Array = args
+                    .iter()
+                    .skip(2)
+                    .map(value_to_js)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .collect();
+                function
+                    .apply(&target, &call_args)
+                    .map(js_to_value)
+                    .map_err(|err| EvalError::custom(format!("js/call error: {err:?}")))
+            })
+            .into(),
+        ),
     );
 
     // (js/console-log msg)
     env.set(
         "js/console-log".into(),
-        Value::NativeFunction(NativeFn::new("js/console-log", |args, _| {
-            let msg = args
-                .iter()
-                .map(|v| format!("{v}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&msg));
-            Ok(Value::Nil)
-        })),
+        Value::NativeFunction(
+            NativeFn::new("js/console-log", |args, _| {
+                let msg = args
+                    .iter()
+                    .map(|v| format!("{v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&msg));
+                Ok(Value::Nil)
+            })
+            .into(),
+        ),
     );
 
     // (js/dom-set-text selector text)
     env.set(
         "js/dom-set-text".into(),
-        Value::NativeFunction(NativeFn::new("js/dom-set-text", |args, _| {
-            if args.len() != 2 {
-                return Err(EvalError::wrong_arg_count(2, args.len()));
-            }
-            let sel = match &args[0] {
-                Value::String(s) => s,
-                other => return Err(EvalError::type_error("selector string", other.value_type())),
-            };
-            let text = match &args[1] {
-                Value::String(s) => s.clone(),
-                _ => format!("{}", args[1]),
-            };
-            if let Some(window) = web_sys::window() {
-                if let Some(doc) = window.document() {
-                    if let Ok(Some(el)) = doc.query_selector(sel) {
-                        el.set_text_content(Some(&text));
-                        return Ok(Value::Boolean(true));
+        Value::NativeFunction(
+            NativeFn::new("js/dom-set-text", |args, _| {
+                if args.len() != 2 {
+                    return Err(EvalError::wrong_arg_count(2, args.len()));
+                }
+                let sel = match &args[0] {
+                    Value::String(s) => s,
+                    other => {
+                        return Err(EvalError::type_error("selector string", other.value_type()));
+                    }
+                };
+                let text = match &args[1] {
+                    Value::String(s) => s.clone(),
+                    _ => format!("{}", args[1]),
+                };
+                if let Some(window) = web_sys::window() {
+                    if let Some(doc) = window.document() {
+                        if let Ok(Some(el)) = doc.query_selector(sel) {
+                            el.set_text_content(Some(&text));
+                            return Ok(Value::Boolean(true));
+                        }
                     }
                 }
-            }
-            Ok(Value::Boolean(false))
-        })),
+                Ok(Value::Boolean(false))
+            })
+            .into(),
+        ),
     );
 }
 
@@ -487,6 +527,7 @@ impl ZioSession {
     pub fn new() -> Result<ZioSession, JsValue> {
         let io = std::sync::Arc::new(BrowserIoHost {
             files: crate::io::BufferIoHost::new(),
+            capture: parking_lot::Mutex::new(None),
         });
         let roots = crate::bootstrap::ModuleRoots::new_with_io(vec!["/zio".into()], io.as_ref())
             .map_err(js_error)?;
@@ -517,6 +558,47 @@ impl ZioSession {
         }
     }
 
+    /// Evaluate like `eval`, but return a JS record
+    /// `{ value: string, output: string, error: boolean }`: `value` is the
+    /// same last-value repr (or `Error: ...` string), `output` is the text
+    /// print/println emitted during *this* evaluation (println separates
+    /// lines with `\n`), and `error` marks an Error result. The console
+    /// mirror keeps running, so `eval` consumers are unaffected.
+    pub fn eval_capture(&self, code: &str) -> JsValue {
+        *self.io.capture.lock() = Some(String::new());
+        let result = self.eval_source(code, "<browser>");
+        let output = self.io.capture.lock().take().unwrap_or_default();
+        let (value, error) = match result {
+            Ok(value) => (value, false),
+            Err(error) => (
+                format!(
+                    "Error: {}",
+                    error
+                        .as_string()
+                        .unwrap_or_else(|| "evaluation failed".into())
+                ),
+                true,
+            ),
+        };
+        let record = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(
+            &record,
+            &JsValue::from_str("value"),
+            &JsValue::from_str(&value),
+        );
+        let _ = js_sys::Reflect::set(
+            &record,
+            &JsValue::from_str("output"),
+            &JsValue::from_str(&output),
+        );
+        let _ = js_sys::Reflect::set(
+            &record,
+            &JsValue::from_str("error"),
+            &JsValue::from_bool(error),
+        );
+        record.into()
+    }
+
     pub fn eval_source(&self, source: &str, name: &str) -> Result<String, JsValue> {
         crate::bytecode::run_source(&self.ctx, name, source)
             .map(|value| value.to_string())
@@ -532,12 +614,12 @@ impl ZioSession {
     pub fn parse(&self, source: &str, name: &str) -> Result<String, JsValue> {
         let nodes = crate::syntax::inspect_source(&self.ctx.source_map, name, source)
             .map_err(|e| js_error(e.into_eval(name)))?;
-        let value = Value::Vector(
+        let value = Value::Vector(Arc::new(
             nodes
                 .iter()
                 .map(crate::syntax::SyntaxNode::to_value)
-                .collect(),
-        );
+                .collect::<ImVector<Value>>(),
+        ));
         serde_json::to_string(&crate::builtins::json::to_json(&value).map_err(js_error)?)
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }

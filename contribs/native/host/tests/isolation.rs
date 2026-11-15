@@ -9,11 +9,12 @@ use std::sync::Arc;
 
 use zio_core::context::EvalContext;
 use zio_core::env::Env;
+use zio_core::gc::Gc;
 use zio_core::io::StdIoHost;
 use zio_core::value::Value;
 
 fn context() -> EvalContext {
-    let env = Arc::new(Env::new(None));
+    let env = Gc::new(Env::new(None));
     zio_core::builtins::setup_env(&env);
     EvalContext::with_io(env, Arc::new(StdIoHost))
 }
@@ -99,13 +100,13 @@ fn a_frozen_module_loads_and_a_non_frozen_one_does_not() {
     zio_host::install(&ctx, zio_host::HostPolicy::default()).expect("host install");
 
     let mut modules = FrozenModules::new();
-    // A module owns its exports: a bare `defn` is private to the module,
+    // A module owns its exports: a bare `defun`/`defn` is private to the module,
     // so the declaration has to say what leaves. That is the same rule
     // the real loader applies, and skipping it here would test a
     // different language than the one the program runs.
     modules.insert(
         "helper".to_string(),
-        b"(defn twice [x] (* 2 x))\n(export twice)".to_vec(),
+        b"(defun twice [x] (* 2 x))\n(export twice)".to_vec(),
     );
 
     let loaded = zio_host::execution::evaluate(

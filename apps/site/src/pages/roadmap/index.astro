@@ -1,0 +1,151 @@
+---
+import Base from '../../layouts/Base.astro';
+import FeatureExplorer from '../../components/FeatureExplorer.astro';
+import DocExecution from '../../components/DocExecution.astro';
+import { roadmapFeatures, roadmapStages } from '../../data/roadmap';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const featureTitles: Record<string, string> = Object.fromEntries(roadmapFeatures.map((feature) => [feature.id, feature.title]));
+---
+<Base title="Zio 路线图 — 从语言到多种交付形态" description="探索 Zio 的语言、自举、发行、嵌入与跨平台方向。区分已有能力、部分实现与规划，查看边界并在线运行核心语言示例。">
+  <div class="container roadmap-page">
+      <nav class="doc-crumbs" aria-label="面包屑"><a href="/">首页</a> › <b>路线图与特性</b></nav>
+  <section class="roadmap-intro" aria-labelledby="roadmap-title">
+      <div>
+        <p class="roadmap-kicker">ONE LANGUAGE · MANY FORMS</p>
+        <h1 id="roadmap-title">从一门 Lisp，<br />到更多运行之处。</h1>
+        <p class="roadmap-lead">Zio 先是一门语义独立的通用语言。自举让语言描述自身，可靠的运行机制让它能被嵌入，明确的产物与宿主边界再把它带到更多平台。</p>
+        <div class="roadmap-actions">
+          <a href="#feature-explorer-title" class="btn btn-primary">探索语言能力 ↓</a>
+          <a href={`${base}/plan/roadmap/`} class="btn btn-secondary">阅读实施路线 →</a>
+        </div>
+      </div>
+      <aside class="current-baseline" aria-labelledby="baseline-title">
+        <p class="baseline-label">当前发布基线</p>
+        <h2 id="baseline-title">0.2.2 <span>alpha</span></h2>
+        <p>语言与开发工具预览。现有合同和实验能力是真实起点，不代表整张路线图已经完成。</p>
+        <dl>
+          <div><dt>语言身份</dt><dd>通用 Lisp · 非 Rust DSL</dd></div>
+          <div><dt>当前原生发行</dt><dd>Linux x86_64 / aarch64</dd></div>
+          <div><dt>当前浏览器入口</dt><dd>WASM · 独立 Playground</dd></div>
+          <div><dt>推进依据</dt><dd>合同、依赖与真实验收</dd></div>
+        </dl>
+        <a href={`${base}/plan/release/`}>查看实际发行范围 →</a>
+      </aside>
+    </section>
+
+    <section class="roadmap-progression" aria-labelledby="progression-title">
+      <div class="progression-heading">
+        <div>
+          <p class="roadmap-kicker">DIRECTION, NOT A DEADLINE</p>
+          <h2 id="progression-title">沿着依赖推进，不按百分比猜进度</h2>
+        </div>
+        <p>下列顺序表示合同依赖，不是交付日期。仓库内工作从 plan 的路线与工作包开始；能力证据集中到特性矩阵，外部任务系统可用时关联原任务。</p>
+      </div>
+      <ol class="stage-list">
+        {roadmapStages.map((stage, index) => (
+          <li id={`stage-${stage.id}`} class="stage-item">
+            <span class="stage-marker" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+            <div class="stage-card">
+              <div class="stage-heading">
+                <h3>{stage.title}</h3>
+                <span class="stage-status" data-state={stage.status}>{stage.state}</span>
+              </div>
+              <p class="stage-description">{stage.description}</p>
+              <p class="stage-dependency"><span>前置合同</span>{stage.dependency}</p>
+              <p class="stage-outcome">{stage.outcome}</p>
+              <ul class="stage-features" aria-label={`${stage.title}相关能力`}>
+                {stage.features.map((id) => <li><a href={`#feature-${id}`} data-feature-link>{featureTitles[id]} <span aria-hidden="true">↗</span></a></li>)}
+              </ul>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p class="progression-note">这里的“已有合同覆盖”只描述能力证据，不是稳定发布承诺；“部分交付”明确包含尚未实现的部分；“规划中”没有可运行的新功能可供演示。</p>
+    </section>
+
+    <aside class="online-profile" aria-labelledby="online-profile-title">
+      <div>
+        <p class="roadmap-kicker">READ → EDIT → RUN</p>
+        <h2 id="online-profile-title">在线探索的是语言，不是整台宿主。</h2>
+      </div>
+      <div>
+        <p>带“浏览器可运行”标记的示例只有在你点击运行后，才会交给独立 Web Worker 中的现有 WASM 引擎；不会自动执行 URL、文档链接或代码片段。可以修改代码，再观察真实结果。</p>
+        <p>此环境没有直接的页面 DOM、原生文件系统、进程、设备或模型宿主。现有 JS 互操作仍可能访问 Worker API（包括网络），<strong>不是安全沙箱，只运行你信任的代码</strong>。停止或超时会终止 Worker 并丢弃该会话。</p>
+        <p>需要页面 DOM 的 JS 示例请前往<a href={`${base}/playground/`}>独立 Playground</a>；原生命令、应用构建、尚未实现的平台与固件后端不会伪装成本页可运行能力。</p>
+      </div>
+    </aside>
+
+    <FeatureExplorer />
+    <DocExecution />
+  </div>
+</Base>
+
+<style>
+  .roadmap-page { padding-top: 64px; }
+  .roadmap-intro { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .8fr); align-items: center; gap: 64px; padding-bottom: 72px; }
+  .roadmap-kicker { font: .75rem/1.6 var(--font-mono); letter-spacing: .12em; color: var(--accent-cyan); margin-bottom: 18px; }
+  .roadmap-intro h1 { font-size: clamp(2.4rem, 5vw, 3.9rem); letter-spacing: -.045em; line-height: 1.18; margin-bottom: 24px; }
+  .roadmap-lead { color: var(--text-muted); max-width: 620px; font-size: 1.05rem; line-height: 1.9; }
+  .roadmap-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+  .current-baseline { background: linear-gradient(145deg, rgba(0, 242, 254, .05), var(--bg-card) 55%); border: 1px solid var(--border-highlight); border-radius: 18px; padding: 28px; min-width: 0; }
+  .baseline-label { color: var(--text-muted); font-size: .8rem; }
+  .current-baseline h2 { font: 700 2.3rem/1.4 var(--font-mono); margin: 10px 0; }
+  .current-baseline h2 span { color: var(--accent-amber); font-size: .95rem; }
+  .current-baseline > p:not(.baseline-label) { color: var(--text-muted); font-size: .85rem; line-height: 1.8; }
+  .current-baseline dl { display: grid; gap: 12px; margin: 24px 0; padding-top: 20px; border-top: 1px solid var(--border-color); }
+  .current-baseline dl > div { display: grid; grid-template-columns: 106px minmax(0, 1fr); gap: 8px; font-size: .75rem; }
+  .current-baseline dt { color: var(--text-muted); }
+  .current-baseline dd { color: var(--text-main); }
+  .current-baseline > a { color: var(--accent-cyan); font-size: .8rem; text-underline-offset: 4px; }
+  .roadmap-progression { border-top: 1px solid var(--border-color); padding-top: 48px; padding-bottom: 48px; }
+  .progression-heading { display: grid; grid-template-columns: 1.2fr 1fr; gap: 40px; align-items: end; margin-bottom: 36px; }
+  .progression-heading .roadmap-kicker { margin-bottom: 10px; }
+  .progression-heading h2 { font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.4; }
+  .progression-heading > p { color: var(--text-muted); font-size: .85rem; line-height: 1.8; }
+  .stage-list { list-style: none; display: grid; gap: 24px; }
+  .stage-item { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 24px; position: relative; scroll-margin-top: 96px; }
+  .stage-item:not(:last-child)::before { content: ''; position: absolute; top: 48px; bottom: -24px; left: 23px; width: 1px; background: var(--border-highlight); }
+  .stage-marker { display: grid; place-items: center; align-self: start; width: 48px; height: 48px; border: 1px solid var(--border-highlight); border-radius: 50%; background: var(--bg-dark); color: var(--accent-cyan); font: .85rem var(--font-mono); }
+  .stage-card { border: 1px solid var(--border-color); border-radius: 14px; padding: 28px; background: var(--bg-card); min-width: 0; }
+  .stage-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .stage-heading h3 { font-size: 1.2rem; }
+  .stage-status { color: var(--accent-amber); border: 1px solid currentColor; border-radius: 5px; padding: 3px 9px; font-size: .7rem; }
+  .stage-status[data-state="experimental"] { color: var(--accent-cyan); }
+  .stage-status[data-state="planned"] { color: var(--text-muted); }
+  .stage-description { color: var(--text-main); font-size: .9rem; line-height: 1.8; margin-top: 16px; }
+  .stage-dependency { color: var(--text-muted); font-size: .8rem; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border-color); }
+  .stage-dependency span { color: var(--accent-cyan); font: .7rem var(--font-mono); margin-right: 12px; white-space: nowrap; }
+  .stage-outcome { color: var(--text-muted); font-size: .8rem; line-height: 1.8; margin-top: 8px; }
+  .stage-features { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .stage-features a { display: inline-flex; align-items: center; gap: 12px; color: var(--text-main); background: var(--bg-dark); border: 1px solid var(--border-color); padding: 7px 10px; border-radius: 6px; text-decoration: none; font-size: .75rem; }
+  .stage-features a:hover { border-color: var(--border-highlight); color: var(--accent-cyan); }
+  .stage-features span { color: var(--accent-cyan); }
+  .progression-note { margin: 24px 0 0 72px; color: var(--text-muted); font-size: .75rem; line-height: 1.8; }
+  .online-profile { display: grid; grid-template-columns: .75fr 1.25fr; gap: 36px; padding: 28px; margin-bottom: 48px; border: 1px solid var(--border-highlight); border-radius: 14px; background: rgba(0, 242, 254, .025); }
+  .online-profile h2 { font-size: 1.3rem; line-height: 1.5; }
+  .online-profile .roadmap-kicker { margin-bottom: 10px; }
+  .online-profile p:not(.roadmap-kicker) { color: var(--text-muted); font-size: .85rem; line-height: 1.9; }
+  .online-profile p + p { margin-top: 12px; }
+  .online-profile strong { color: var(--accent-amber); font-weight: 500; }
+  .online-profile a { color: var(--accent-cyan); text-underline-offset: 3px; }
+  .roadmap-page :is(a, button):focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 4px; }
+  @media (max-width: 900px) {
+    .roadmap-intro { grid-template-columns: minmax(0, 1fr); gap: 32px; padding-bottom: 48px; }
+    .current-baseline { max-width: 600px; }
+    .progression-heading { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .online-profile { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  }
+  @media (max-width: 640px) {
+    .roadmap-page { padding-top: 36px; }
+    .roadmap-lead { font-size: .95rem; }
+    .current-baseline, .online-profile { padding: 22px; }
+    .stage-item { grid-template-columns: 32px minmax(0, 1fr); gap: 12px; }
+    .stage-marker { width: 32px; height: 32px; font-size: .7rem; }
+    .stage-item:not(:last-child)::before { top: 32px; left: 15px; }
+    .stage-card { padding: 20px; }
+    .stage-heading h3 { font-size: 1.05rem; }
+    .stage-features a { font-size: .7rem; }
+    .progression-note { margin-left: 44px; }
+    .roadmap-actions .btn { font-size: .8rem; padding: 10px 14px; }
+  }
+</style>

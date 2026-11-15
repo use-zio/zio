@@ -226,9 +226,17 @@ fn nested_require_shares_source_registration() {
         .expect_err("undefined symbol inside module must fail");
     let span = expect_span(&err);
     assert_eq!(span.line, 1, "error must point at the module body");
+    // The resolver registers the canonical path (ModuleRoots::new
+    // canonicalizes the roots it is given). macOS symlinks /var into
+    // /private/var, so the expectation is canonicalized too rather than
+    // assumed to be the raw tempdir spelling.
+    let canonical_fixture = fx.dir.canonicalize().expect("canonical fixture dir");
     assert_eq!(
         ctx.source_map().source_name(span.source_id),
-        fx.dir.join("boom.zio").to_string_lossy().into_owned(),
+        canonical_fixture
+            .join("boom.zio")
+            .to_string_lossy()
+            .into_owned(),
         "error must be registered under the module's own source"
     );
 }
@@ -408,7 +416,10 @@ fn json_codec_refuses_lossy_boundaries_and_preserves_json_values() {
         "a keyword in value position must be tagged: {encoded}"
     );
     assert_eq!(
-        to_json(&Value::Vector(im::vector![Value::Keyword("a".into())])).unwrap(),
+        to_json(&Value::Vector(Arc::new(im::vector![Value::Keyword(
+            "a".into()
+        )])))
+        .unwrap(),
         serde_json::json!(["a"]),
         "a keyword in array position is unambiguous and stays a string"
     );
@@ -599,7 +610,7 @@ fn threading_threads_first_and_last_arguments() {
         // A bare form is called with the threaded value.
         ("(-> [1 2 3] rest (first))", "2"),
         // ->> threads as the last argument.
-        ("(->> [1 2 3] (map inc) (reduce + 0))", "9"),
+        ("(->> [1 2 3] (map #'inc) (reduce + 0))", "9"),
         ("(->> 10 (- 3))", "-7"),
         // Zero forms is identity.
         ("(-> 7)", "7"),
