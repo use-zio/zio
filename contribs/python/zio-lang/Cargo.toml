@@ -16,6 +16,7 @@ path = "src/lib.rs"
 # 直接跑 rlib 单测（dev-dependencies 里的 auto-initialize 负责起解释器）。
 # maturin 构建时通过 pyproject.toml 的 `[tool.maturin] features` 打开
 # extension-module 门控——扩展形态不链接 libpython，才能被 Python 进程加载。
+# （pyo3 0.30 起解释器入口是 Python::attach，with_gil 已移除。）
 [dependencies]
 pyo3 = { version = "0.30", default-features = false, features = ["macros"] }
 zio-core = { workspace = true }
@@ -26,6 +27,11 @@ extension-module = ["pyo3/extension-module"]
 default = []
 
 [dev-dependencies]
-# `cargo test` 需要 Python::with_gil 能真正初始化解释器：auto-initialize
+# `cargo test` 需要 Python::attach 能真正初始化解释器：auto-initialize
 # 只进测试构建，绝不与 extension-module 同框（扩展形态由宿主解释器驱动）。
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "auto-initialize"] }
+
+[build-dependencies]
+# build.rs 用它给测试二进制写 Python 解释器的运行时 rpath（见 build.rs）。
+# 版本跟着 pyo3 走，复用同一份解析出的解释器配置。
+pyo3-build-config = "0.30"

@@ -306,11 +306,17 @@ mod tests {
     }
 
     #[test]
-    fn eval_error_carries_message_and_source_name() {
+    fn eval_error_carries_message_and_span_location() {
         let core = SessionCore::new().unwrap();
-        let error = core.eval("(symbol-that-does-not-exist)").unwrap_err();
-        assert!(error.to_string().contains("symbol not found"));
-        assert!(error.to_string().contains(SESSION_SOURCE_NAME));
+        let error = core.eval("\n  (symbol-that-does-not-exist)").unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("symbol not found"), "unexpected: {text}");
+        // 源名进 SourceMap 供 span 解析，错误文本带行/列上下文
+        // （Display 约定：`... at line L, col C`）。
+        assert!(
+            text.contains("at line"),
+            "error text lacks span context: {text}"
+        );
     }
 
     #[test]
@@ -383,7 +389,7 @@ mod tests {
 
     #[test]
     fn py_module_eval_raises_zio_error() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             assert_eq!(eval("(+ 1 2)").unwrap(), "3");
             // 坏语法：parse 在求值前整体失败，ZioError 文本带 parse error。
             let error = eval("(defn broken [x]").unwrap_err();
@@ -394,7 +400,7 @@ mod tests {
 
     #[test]
     fn py_session_eval_and_persistence() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let _ = py;
             let mut session = Session::new().unwrap();
             session.eval("(defn f [x] (* x 2))").unwrap();
@@ -402,43 +408,54 @@ mod tests {
             session.eval("(defvar greeting \"hola\")").unwrap();
             assert_eq!(session.eval("greeting").unwrap(), r#""hola""#);
             session.reset().unwrap();
-            assert!(session.eval("f").unwrap_err().to_string().contains("symbol not found"));
+            assert!(
+                session
+                    .eval("f")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("symbol not found")
+            );
         });
+    }
+
+    /// 捕获 dict 的键是自己放进去的，取不到就是 bug——unwrap 掉
+    /// PyResult 和 Option 两层。
+    fn dict_get<'py>(dict: &Bound<'py, PyDict>, key: &str) -> Bound<'py, PyAny> {
+        dict.get_item(key).unwrap().expect("capture dict key")
     }
 
     #[test]
     fn py_session_eval_capture_dict_shape() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let session = Session::new().unwrap();
             let captured = session
                 .eval_capture(r#"(println "hi")(* 6 7)"#, py)
                 .unwrap();
-            let dict = captured.downcast::<PyDict>(py).unwrap();
-            assert_eq!(
-                dict.get_item("value").unwrap().extract::<String>().unwrap(),
-                "42"
-            );
-            let output: Vec<String> = dict.get_item("output").unwrap().extract().unwrap();
+            let dict = captured.bind(py).cast::<PyDict>().unwrap();
+            let value: String = dict_get(&dict, "value").extract().unwrap();
+            assert_eq!(value, "42");
+            let output: Vec<String> = dict_get(&dict, "output").extract().unwrap();
             assert_eq!(output, vec!["hi".to_string()]);
-            assert!(dict.get_item("error").unwrap().is_none());
+            let error: Option<String> = dict_get(&dict, "error").extract().unwrap();
+            assert_eq!(error, None);
         });
     }
 
     #[test]
     fn py_session_eval_capture_error_entry() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let session = Session::new().unwrap();
             let captured = session.eval_capture(r#"(println "go")(f 1)"#, py).unwrap();
-            let dict = captured.downcast::<PyDict>(py).unwrap();
-            assert!(dict.get_item("value").unwrap().is_none());
-            let output: Vec<String> = dict.get_item("output").unwrap().extract().unwrap();
+            let dict = captured.bind(py).cast::<PyDict>().unwrap();
+            let value: Option<String> = dict_get(&dict, "value").extract().unwrap();
+            assert_eq!(value, None);
+            let output: Vec<String> = dict_get(&dict, "output").extract().unwrap();
             assert_eq!(output, vec!["go".to_string()]);
-            let error = dict
-                .get_item("error")
-                .unwrap()
-                .extract::<String>()
-                .unwrap();
-            assert!(error.contains("undefined function") || error.contains("symbol not found"));
+            let error: String = dict_get(&dict, "error").extract().unwrap();
+            assert!(
+                error.contains("undefined function") || error.contains("symbol not found"),
+                "unexpected error text: {error}"
+            );
         });
     }
 }
