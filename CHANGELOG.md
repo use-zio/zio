@@ -3,7 +3,15 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
-## 未发布（0.6-dev）
+## 0.6.0 — 2026-11-15
+
+主题：**仓库与产品形态的 0.6 一轮**——组织收敛、产物自描述、站点产品化、WP-08 包管理、工具自宿。tag 与产物发布在 GitHub Actions 停用期间待手动执行（发布/部署后续参考 dokploy 路径）。
+
+### 自宿工具（脚本即示例）
+
+- **`tools/zio/` 工具目录**：仓库工具链用 zio 自己写——`export-symbol-map.zio`（自 tools/ 迁入）、`project-status.zio`（吸收 project-status.sh 的状态表核心：crate 数/特殊形式/可运行示例直接从文件算，cargo/rg 独占的两个事实由薄壳经 stdin 传入，stdin 为空时如实显示 "-"）、`pkg-registry.zio`（校验 registry/packs.zio 与 WP-08 合同一致：schema/source 模板/versions/universal·targets/sha256 十六进制形状，违规 (error) 带命名原因非零退出）。
+- **`manifest.tsv` 同一约定**：`file|status|stdout 标记`，example_contract 扩展为双树实跑（examples/ 与 tools/zio/ 同一 runner）。
+- **站点 `/tools/` 页**：tools 集合（zioLibDocs 同一 `;; doc:` 提取，指向 tools/zio/），每脚本一页：头文档 + 符号 + 可在线运行的示例块 + 仓库源码深链；导航新增"工具"。脚本即示例——工具、文档、合同测试一份源码三处受益。
 
 ### 包管理（WP-08）
 

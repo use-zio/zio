@@ -1,0 +1,97 @@
+;; ── registry 索引校验 ────────────────────────────────────────
+;; doc: `pkg-registry` — 校验 registry/packs.zio 与 WP-08 合同一致：
+;;      schema 为 1；source 模板（如有）含 {archive} 占位；每个 pack 有
+;;      非空 versions；每个版本条目有 universal 或 targets；每个归档
+;;      条目的 archive 非空且 sha256 是 64 位小写十六进制。全部通过
+;;      打印统计行并正常退出；任何违规 (error) 报出命名原因，退出码
+;;      非零；read-string 解析失败同样带原因退出。索引文件本身是
+;;      zio data——与语言同一语法，没有转换层。
+;; 用法（在仓库根运行；校验别的 registry 先 cd 过去）：
+;; zio tools/zio/pkg-registry.zio
+;; 在线可跑的最小读法（不依赖文件）：
+;;   (read-string "{:schema 1 :packs {}}")
+
+(def registry-path "registry/packs.zio")
+
+;; 一切违规走这里：(error) 中止求值，CLI 以非零码退出。
+(defn fail [msg] (error (str-join " " "pkg-registry:" msg)))
+
+;; 形状守卫：给错就 fail，给对就原样返回（可内联进 let）。
+(defn require-map [v what]
+  (if (map? v) v (fail (str-join " " what "must be a map"))))
+
+;; 单字符 hex 判定：把下标位置切成 1 字符子串查字符表。
+(defn hex? [s]
+  (every? (fn [i] (str-contains? "0123456789abcdef" (subs s i (+ i 1))))
+          (range 64)))
+
+;; 内容身份的形状合同：64 位小写十六进制。
+(defn sha256? [s]
+  (and (string? s) (= 64 (count s)) (hex? s)))
+
+;; 归档条目：archive 非空字符串 + sha256 内容身份。校验即计数——
+;; 违规 (error) 中止，通过则贡献 1，reduce 把两件事折成一次遍历。
+(defn check-archive [entry label]
+  (require-map entry (str-join " " label "archive entry"))
+  (unless (string? (get entry :archive))
+    (fail (str-join " " label ": archive must be a string")))
+  (unless (sha256? (get entry :sha256))
+    (fail (str-join " " label ": sha256 must be 64 lowercase hex chars")))
+  1)
+
+;; 版本条目：universal（源包）与 targets（按三元组的二进制包）至少
+;; 一者；返回它贡献的归档条目数。
+(defn check-version [entry label]
+  (require-map entry (str-join " " label "version entry"))
+  (let [universal (get entry :universal)
+        targets (get entry :targets)]
+    (when (and (nil? universal) (nil? targets))
+      (fail (str-join " " label ": neither universal nor targets")))
+    (+ (if (nil? universal)
+         0
+         (check-archive universal (str-join " " label "universal")))
+       (if (nil? targets)
+         0
+         (let [ts (require-map targets (str-join " " label "targets"))]
+           (reduce (fn [acc name]
+                     (+ acc (check-archive (get ts name)
+                                           (str-join " " label "target" name))))
+                   0
+                   (keys ts)))))))
+
+;; pack 条目：versions 非空；返回 1（pack 本身）+ 归档条目数。
+(defn check-pack [name entry]
+  (require-map entry (str-join " " "pack" name))
+  (let [versions (require-map (get entry :versions)
+                              (str-join " " "pack" name "versions"))]
+    (when (= 0 (count versions))
+      (fail (str-join " " "pack" name ": versions is empty")))
+    (reduce (fn [acc version]
+              (+ acc (check-version (get versions version)
+                                    (str-join " " "pack" name version))))
+            1
+            (keys versions))))
+
+(def registry (read-string (slurp registry-path)))
+
+(require-map registry "registry index")
+
+(unless (= 1 (get registry :schema))
+  (fail (str-join " " registry-path "schema must be 1, got"
+                  (get registry :schema))))
+
+(when (and (get registry :source)
+           (not (str-contains? (get registry :source) "{archive}")))
+  (fail (str-join " " registry-path ": source template lacks {archive}")))
+
+(let [packs (require-map (get registry :packs) "packs")
+      counts (reduce (fn [acc name]
+                       (let [archives (check-pack name (get packs name))]
+                         [(inc (get acc :packs))
+                          (+ (get acc :archives) archives)]))
+                     {:packs 0 :archives 0}
+                     (keys packs))]
+  (println (str-join " " "registry ok:"
+                     (get counts :packs) "packs,"
+                     (get counts :archives) "archive entries in"
+                     registry-path)))

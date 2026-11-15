@@ -1,12 +1,19 @@
 ;; ── 符号地图导出 ─────────────────────────────────────────────
-;; 分页扫描 (apropos "") 的全部 root 可见符号（native / stdlib 源码 /
-;; 宏 / 特殊形式），逐项投影为纯字符串字段的 JSON 记录（keyword 直接
-;; json-stringify 会编码成 {"$keyword":…}，故先经 name 转字符串）。
-;; Node 侧 apps/site/scripts/build-symbol-map.mjs 落盘为站点数据。
-;; L7 之后 native 元数据补齐，本脚本零改动即可受益。
+;; doc: `export-symbol-map` — 分页扫描 (apropos "") 的全部 root 可见
+;;      符号（native / stdlib 源码 / 宏 / 特殊形式），逐项投影为纯字符
+;;      串字段的 JSON 记录（keyword 直接 json-stringify 会编码成
+;;      {"$keyword":…}，故先经 name 转字符串）。Node 侧
+;;      apps/site/scripts/build-symbol-map.mjs 落盘为站点数据。
+;;      L7 之后 native 元数据补齐，本脚本零改动即可受益。
+;; 用法（Node 构建管线调用；stdout 是一行 JSON 数组）：
+;; zio tools/zio/export-symbol-map.zio
+;; 在线可跑的最小读法（同一个查询面，只取一页）：
+;;   (count (get (apropos "" 0 100) :items))
 
+;; keyword → 字符串；nil 原样（可选字段与 JSON null 对应）。
 (defn kw->str [v] (if (nil? v) nil (name v)))
 
+;; 单个符号 → 站点 schema 记录：字段全为字符串/向量，无 keyword。
 (defn sym->entry [s]
   {:name (get s :name)
    :kind (kw->str (get s :kind))
@@ -22,6 +29,7 @@
                nil
                {:name (get src :name) :line (get src :line)}))})
 
+;; 分页拉全 (apropos "")：next-offset 为 nil 即最后一页。
 (defn fetch-all [offset acc]
   (let [r (apropos "" offset 100)]
     (let [items (get r :items)

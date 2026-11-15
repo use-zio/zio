@@ -1,5 +1,5 @@
-// Build-time symbol map export: runs tools/export-symbol-map.zio through a
-// zio-cli binary, parses the JSON line, and writes it where the function-map
+// Build-time symbol map export: runs tools/zio/export-symbol-map.zio through
+// a zio-cli binary, parses the JSON line, and writes it where the function-map
 // page fetches it from. The zio binary comes from --cli, ZIO_CLI, or a
 // repo-relative target/release/zio-cli.
 //
@@ -27,7 +27,7 @@ if (!existsSync(cli)) {
   process.exit(1);
 }
 
-const script = join(repoRoot, 'tools', 'export-symbol-map.zio');
+const script = join(repoRoot, 'tools', 'zio', 'export-symbol-map.zio');
 const run = spawnSync(cli, [script], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 if (run.error || run.status !== 0) {
   console.error(`export failed (exit ${run.status}): ${run.stderr || run.error}`);

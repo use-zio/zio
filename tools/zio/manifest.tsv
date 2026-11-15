@@ -1,0 +1,5 @@
+# file|status|expected_stdout_marker — 与 examples/manifest.tsv 同一约定，
+# 由 langs/cli/tests/example_contract.rs 逐行实跑。
+export-symbol-map.zio|runnable|"origin"
+pkg-registry.zio|runnable|registry ok
+project-status.zio|runnable|Workspace crates
