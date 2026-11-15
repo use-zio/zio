@@ -202,6 +202,14 @@ for dir in docs examples; do
 done
 rm -rf "$TARGET/share/zio/docs/plan"
 
+# The pack registry index ships with the tree: `zio pkg add` resolves
+# against share/zio/registry/packs.json unless ZIO_REGISTRY says
+# otherwise (docs/design/packages.org).
+if [ -f "$ROOT/registry/packs.json" ]; then
+  mkdir -p "$TARGET/share/zio/registry"
+  cp "$ROOT/registry/packs.json" "$TARGET/share/zio/registry/packs.json"
+fi
+
 find "$TARGET/share/zio" -name '*.rs' -delete
 
 if [ -d "$ROOT/contribs/tensor" ]; then

@@ -1,0 +1,125 @@
+#+TITLE: 包与能力包分发
+#+DESCRIPTION: 项目清单、锁文件、registry 索引、缓存与离线复现；分发不碰授权。WP-08 的设计与合同。
+#+ORDER: 10
+
+本文定义 zio 包管理的分发层设计：项目如何声明依赖、版本如何解析锁定、包从哪里来、装到哪里、以及哪些事**明确不做**。语言层的符号 Package 与模块语义见 [[adrs.org][ADR-024]]；能力与授权见 [[plugins.org]]。本文对应工作包 WP-08（plan/work-packages.md），合同测试为 =langs/cli/tests/package_manager_contract.rs=。
+
+* 术语与分层
+
+四个概念各归其位，不得混用（ADR-024 的延伸）：
+
+| 概念 | 归属 | 本文范围 |
+|---+---+---|
+| 符号 Package | 语言层（堆身份对象） | 否 |
+| 模块 | 语言层（require 装载） | 只定义"pack 目录成为授权根" |
+| *能力包（pack）* | 分发层：版本化归档 + 内容身份 | **是** |
+| 发行包 | 发布产物（安装归档、release assets） | 交叉 |
+
+* 项目清单 =zio.json=
+
+项目根的可选文件；存在即声明"这是一个包管理项目"。
+
+#+BEGIN_SRC json
+{
+  "schema": 1,
+  "name": "my-app",
+  "deps": { "rill": "^0.5", "mcp": "0.5.0" },
+  "registry": "/path/to/dir-or-index.json"
+}
+#+END_SRC
+
+- =deps=：pack 名 → 版本约束。约束语法只有两种：精确 =X.Y.Z=​，与插入符 =^X.Y= / =^X.Y.Z=（≥ 指定版本、同主版本内升级）。其余语法拒绝并给出明确错误——约束语法是合同，不是解析器的宽容度。
+- =registry=：可选覆盖。指向一个*目录*（内含 =packs.json= 与归档文件，本地源）或一个 *URL*（返回索引 JSON）。缺省时按 =ZIO_REGISTRY= 环境变量 → 安装树 =share/zio/registry/packs.json= → 仓库 =./registry/packs.json= 的顺序解析。
+- 手写 =zio.json= 是允许的；它不是构建产物。
+
+* 锁文件 =zio.lock=
+
+解析结果的完整物化：每个 pack 的选定版本与*内容身份*。
+
+#+BEGIN_SRC json
+{ "schema": 1,
+  "packs": { "rill": { "version": "0.5.0", "sha256": "<hex64>" } } }
+#+END_SRC
+
+- 锁文件是构建产物：=add=​/​=update= 重写，其余命令只读。
+- =sha256= 是归档字节的内容身份；重装必须逐字节一致（可复现构建合同）。
+- =install --frozen= 拒绝改写锁文件——只按锁安装。
+
+* Registry 索引
+
+仓库内提交的 =registry/packs.json=（或本地源目录中的同名文件）：
+
+#+BEGIN_SRC json
+{ "schema": 1,
+  "source": "https://github.com/use-zio/zio/releases/download/{archive}",
+  "packs": {
+    "mcp": { "description": "MCP 执行服务",
+             "capabilities": ["process-spawn"],
+             "versions": { "0.5.0": {
+               "targets": { "aarch64-apple-darwin":
+                 { "archive": "pack-mcp-0.5.0-aarch64-apple-darwin.tar.gz",
+                   "sha256": "…" } } } } },
+    "rill": { "versions": { "0.5.0": {
+      "universal": { "archive": "pack-rill-0.5.0.tar.gz", "sha256": "…" } } } } } }
+#+END_SRC
+
+- =source= 模板含 ={archive}= 占位；本地目录源可省略（归档按文件名直接查）。
+- 版本条目二选一：=universal=（纯 zio 源包，平台无关）或 =targets=（二进制包，按 rust 目标三元组；无命中且无 universal 即明确报错）。
+- 不建中央服务（WP-08 边界）：registry 是一个文件；CI（release 流程）校验索引中的 sha256 与实际产物一致。
+
+* 归档与缓存
+
+归档 =tar.gz=，由 =zio pkg pack DIR -o ARCHIVE= 产出；DIR 内含 =PACK.json= 与包内容：
+
+#+BEGIN_SRC text
+PACK.json            { "name": "rill", "version": "0.5.0", "capabilities": [], "description": "…" }
+rill/cli.zio         模块文件：<name>/ 下，require 命名空间的根
+bin/zio-mcp          二进制包才有；PACK.json 可声明 "bin": "bin/zio-mcp"
+#+END_SRC
+
+缓存与安装布局（=ZIO_HOME= 覆盖，缺省 =~/.zio=​）：
+
+#+BEGIN_SRC text
+$ZIO_HOME/packs/<name>/<version>/PACK.json
+$ZIO_HOME/packs/<name>/<version>/<name>/*.zio    ← 模块授权根的上一层
+$ZIO_HOME/packs/<name>/<version>/bin/*           ← 二进制
+#+END_SRC
+
+=require :rill.cli= 由"锁文件项目"获得授权根 =$ZIO_HOME/packs/rill/0.5.0=​：解析落在 =<root>/rill/cli.zio=。逃逸与 symlink 拒绝沿用 [[plugins.org]] 的 ModuleRoots 语义，pack 根不是新机制。
+
+* 命令族
+
+#+BEGIN_SRC text
+zio pkg init                    写 zio.json 骨架（已存在则拒绝）
+zio pkg add NAME[@CONSTRAINT]   解析 → 下载 → 校验 → 装缓存 → 更新 zio.json + zio.lock
+zio pkg remove NAME             从 zio.json 与 zio.lock 移除（缓存保留：内容寻址，无 GC）
+zio pkg update                  对全部 deps 重新解析，刷新锁
+zio pkg install [--offline] [--frozen]   按锁物化；offline 只命中缓存；frozen 拒绝改锁
+zio pkg list                    deps × 锁 × 缓存 三态表
+zio pkg pack DIR -o ARCHIVE     打包并打印 sha256（release 与测试共用）
+zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直通）；缺包提示 add
+#+END_SRC
+
+* 授权边界（不破）
+
+- *安装 ≠ 授权*：装包只产生文件与模块根；能力仍由启动器授予。pack 的 =PACK.json capabilities= 与 registry 的 =capabilities= 是*需求声明*（供人与工具审阅），不授予任何东西。
+- *pack 根是普通授权根*：锁文件让 CLI 把缓存目录作为 =ModuleRoots= 传入——与 =--lib-dir= 同一机制，无新特权路径。
+- *pack 代码受运行授权约束*：pack 内 =host/*= 调用仍需应用启动器授权；缺面 unbound。
+- =zio mcp= 是启动器行为（用户显式运行），不是语言能力：exec 的二进制来自锁文件钉住的字节。
+
+* 网络与完整性
+
+- 下载器是 *CLI 基础设施网络*（自有 ureq agent，重定向 ≤5、超时、无环境代理），与语言能力面（=host/http-request= 的零重定向合同）**分开**——包管理是可信工具链，不是沙箱代码。
+- 完整性三道闸：registry 声明 sha256 → 下载后逐字节校验（不符即弃并明确报错）→ 锁文件复装再校验。
+- 解包拒绝：​=..=​ 路径分量、绝对路径、symlink 条目、顶层目录名与 pack 名不符、PACK.json 的 name/version 与请求不符。
+
+* 明确不做（WP-08 边界）
+
+- 不做传递依赖：pack 间依赖关系 v1 为空（真实需求出现前不加；schema 预留）。
+- 不做缓存 GC、不做依赖图冲突解析（deps 是平面 map，冲突 = 同名重复约束不成立）。
+- 不把 =load= 当包管理；不做假 registry 或空 resolver。
+- 不要求中央服务；不引入 dlopen。
+
+* 合同验收（WP-08）
+
+=langs/cli/tests/package_manager_contract.rs= 在临时项目、临时 HOME 与真实本地包源上运行最终 CLI（非测试 helper）：锁文件重装字节一致；断网（offline）命中缓存成功；缺包／校验失败／版本冲突明确失败；路径逃逸与 symlink 拒绝；安装一个真实 Zio 库（=libs/rill=）并运行其函数；测试输出记录最终命令与锁文件 hash。

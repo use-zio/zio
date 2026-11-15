@@ -26,9 +26,7 @@ impl BuildInfo {
             // to what the compiler knows about the host.
             target: option_env!("ZIO_BUILD_TARGET")
                 .map(str::to_string)
-                .unwrap_or_else(|| {
-                    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-                }),
+                .unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)),
             profile: if cfg!(debug_assertions) {
                 "debug"
             } else {
@@ -65,9 +63,7 @@ impl BuildInfo {
     /// pipeline (a tag, a commit hash, an ISO timestamp) but they are
     /// still quoted strings, so quote and escape them like any other.
     pub fn to_json(&self) -> String {
-        let field = |key: &str, value: &str| {
-            format!("\"{key}\": \"{}\"", escape_json(value))
-        };
+        let field = |key: &str, value: &str| format!("\"{key}\": \"{}\"", escape_json(value));
         let body = [
             field("name", "zio"),
             field("version", &self.version),
