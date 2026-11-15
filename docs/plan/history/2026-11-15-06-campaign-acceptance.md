@@ -59,7 +59,8 @@ build.rs + build_info.rs provenance（ZIO_BUILD_*）；`zio --version` / `zio ve
 | 版本 bump | workspace Cargo.toml 0.5.0→**0.6.0**（含内部依赖版本 4 处）；npm zio-core/zio → 0.6.0；pyo3 zio-lang pyproject → 0.6.0 |
 | CHANGELOG | 未发布（0.6-dev）升格 `## 0.6.0 — 2026-11-15`，补"自宿工具"节与 pkg 数据格式条目 |
 | status.md | **由自宿工具生成**（tools/zio/project-status.zio 经 wrapper）：9 crates / 874 tests / 46 特殊形式 / 147 natives / 11 runnable |
-| 全量回归 | `cargo test --workspace`：见下方终跑行（本记录提交前补记） |
+| 全量回归 | `cargo test --workspace`（2026-11-16 终跑）：**退出码 0，70 套件 / 874 tests 全绿，0 失败**（自宿固定点 + stdlib 合同在内）；874 与自宿工具生成的 status.md 完全一致——工具数出的数是真数 |
+| 终验门 | `tools/project-status.sh --check`（自宿引擎 + 证据链接检查）→ `status check ok` |
 | tag v0.6.0 | **未打**——GitHub Actions 停用期间发布手动执行（`git tag v0.6.0 && git push origin v0.6.0` 后按 dokploy 路径部署）；CHANGELOG/版本已就位 |
 
 ## 已知边界（如实声明）
