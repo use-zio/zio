@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/language-server"]
+members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/language-server", "contribs/native/py", "contribs/python/zio-lang"]
 
 [workspace.package]
 version = "0.5.0"

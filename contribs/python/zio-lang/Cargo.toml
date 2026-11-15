@@ -1,0 +1,15 @@
+[package]
+name = "zio-lang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Python bindings for the Zio Lisp engine (pyo3)"
+
+[lib]
+name = "zio_lang"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]

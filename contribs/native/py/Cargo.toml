@@ -1,0 +1,16 @@
+[package]
+name = "zio-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Python sidecar bridge for Zio: py/ natives over an NDJSON stdio protocol"
+
+[lib]
+name = "zio_py"
+path = "src/lib.rs"
+
+[dependencies]
+zio-core = { workspace = true }
+serde_json = "1"
