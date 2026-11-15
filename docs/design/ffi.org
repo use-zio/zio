@@ -1,0 +1,50 @@
+#+TITLE: 外语前缀与反向嵌入
+#+DESCRIPTION: js//py//rs/ 三个前缀族的真实语义：rs 是编译进引擎的 Rust 包、py 是 launcher 授权的 sidecar、js 在 wasm 与 native 是两个家族；反向面为 Rust/JS/Python 三向嵌入。授权边界见能力包设计。
+#+ORDER: 8
+
+前缀族回答：​*zio 代码如何直接复用外语世界的既有包，以及 zio 如何被其他语言嵌入？*​ 能力如何被发现与被授权见[[plugins.org][能力包]]；本文约定三族前缀的语义与边界。
+
+* 三族前缀
+
+** rs/ — 编译进引擎的 Rust 包
+
+=rs/xx= 是诚实命名：=xx= 是编译期链接进引擎的 Rust 包，以 native 形式暴露。首批族由 zio-host 提供（=rs/http-request=、=rs/db-*=、=rs/read-bytes=、=rs/write-atomic=、=rs/getenv=、=rs/tensor-*= 等），每个别名与对应 =host/= 名绑定*同一实现*——同一策略检查、同一能力执法、同一诊断词表（错误报告原始符号）。
+
+- 授权与 =host/= 完全一致：别名不新增任何能力，只是命名视角。
+- 声明式 cargo 依赖（项目清单里声明 rust-deps、构建期生成桥）是 WP-08 的后续工作，本设计不覆盖。
+
+** py/ — launcher 授权的 Python sidecar
+
+=py/start= / =py/eval= / =py/call= / =py/close=。解释器与桥脚本都是 launcher 决定（=--app-py-python= / =--app-py-bridge=，双授权缺一不可；半授权是 launcher 错误，先于任何应用代码拒绝）。
+
+- 传输：NDJSON 帧协议，=python -I -u= 起桥；进程组隔离、rlimits、双向超时、stderr 封顶、会话寿命（见 zio-py crate）。
+- 值：严格 JSON profile 直来直去——i64 内整数精确、非有限数拒绝、不可序列化类型化拒绝，永不 stringify 硬转。
+- 会话：单例同线程（ADR-014）；eval 只收表达式，跨 eval 状态用 =setattr= 表达式落位；=py/close= 幂等。
+- 复用包的边界：装在授权解释器里的任何包（标准库或三方）都可 =py/call=；包自己的副作用属于该解释器进程的授权范围。
+
+** js/ — 两个家族（如实分立）
+
+同一前缀、两个家族，语义*不*互为子集，由各自合同测试钉死：
+
+| | wasm 浏览器族 | native 引擎族（QuickJS） |
+|---+---+---|
+| 绑定 | globalThis 直通，无句柄 | 引擎句柄（js/new 建） |
+| 面 | js/eval、js/prop、js/set、js/call、js/console-log、js/dom-set-text、点分 =js/<global.path>= 符号 | js/new、js/eval(engine,src)、js/call、js/call-this、js/get、js/set、js/on、js/eval-property |
+| 值 | 原语直映射、复合经 JSON 深转、JS 对象为 opaque =#<js-object>= | i64 内精确、BigInt 精确、非有限数拒绝、对象为 =#js<engine>:<slot>= 句柄 |
+
+统一两族是 ZIO-030/031 的设计工作（同一 =js/eval= 在两族签名冲突，不能在此战役里强行翻面）；两族各自的真实边界由合同测试与 feature-matrix 声明。
+
+* 反向嵌入
+
+| 语言 | 面 | 状态 |
+|---+---+---|
+| Rust | crates.io =zio-core=：=language_context(roots)= + =eval_source=，或 harness =Session= | 发布面随 tag 自动发布 |
+| JS | npm =@lszio/zio-core=（wasm 引擎）：=ZioSession=（eval/eval_capture/eval_json/run_bundle） | 发布面随 tag 自动发布 |
+| Python | =zio-lang=（pyo3）：=zio.eval(source)=、=zio.Session=（eval/eval_capture/reset）、=zio.ZioError= | 本战役交付；PyPI 发布面为后续工作 |
+
+反向面默认零授权：ModuleRoots 空、CapabilitySet 空——语言面完整、能力面为零（fail-closed 默认形状）。需要能力由嵌入者显式授予。
+
+* 与路线图的关系
+
+- WP-09（双向 FFI 值/能力/错误合同）的值映射细则以本文件为坐标；两个 js/ 家族的统一与声明式 rs 依赖是它的前两个挂账。
+- ZIO-030（统一嵌入合同）落地时，Session/上下文生命周期与句柄释放在这里对齐。

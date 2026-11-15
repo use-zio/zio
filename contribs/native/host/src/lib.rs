@@ -177,5 +177,37 @@ pub fn install(ctx: &EvalContext, policy: HostPolicy) -> Result<(), EvalError> {
     // The teaching port arms only when the launcher granted its
     // environment name; absent that grant this is a no-op.
     teach::install(ctx, &policy);
+    install_rs_aliases(ctx);
     Ok(())
+}
+
+/// The `rs/` family names what these surfaces already are: Rust packages
+/// compiled into the engine and surfaced to Zio as natives. Each alias
+/// rebinds the exact implementation of its `host/` name — same policy
+/// checks, same capability enforcement, same diagnostics (errors report
+/// the original symbol, keeping one vocabulary). Aliases install only
+/// for natives that exist in this build, so a policy that omits a
+/// module leaves its `rs/` name unbound instead of lying about it.
+fn install_rs_aliases(ctx: &EvalContext) {
+    for (alias, target) in [
+        ("rs/http-request", "host/http-request"),
+        ("rs/db-open", "host/db-open"),
+        ("rs/db-query", "host/db-query"),
+        ("rs/db-execute", "host/db-execute"),
+        ("rs/db-transaction", "host/db-transaction"),
+        ("rs/db-close", "host/db-close"),
+        ("rs/read-bytes", "host/read-bytes"),
+        ("rs/write-atomic", "host/write-atomic"),
+        ("rs/mkdir", "host/mkdir"),
+        ("rs/list-dir", "host/list-dir"),
+        ("rs/remove", "host/remove"),
+        ("rs/getenv", "host/getenv"),
+        ("rs/tensor-start", "host/tensor-start"),
+        ("rs/tensor-call", "host/tensor-call"),
+        ("rs/tensor-close", "host/tensor-close"),
+    ] {
+        if let Some(native) = ctx.env.get(target) {
+            ctx.env.set(alias.into(), native);
+        }
+    }
 }

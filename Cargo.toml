@@ -27,6 +27,7 @@ categories = ["compilers", "development-tools"]
 zio-core = { version = "0.5.0", path = "langs/core", default-features = false }
 zio-host = { version = "0.5.0", path = "contribs/native/host" }
 zio-js = { version = "0.5.0", path = "contribs/native/js" }
+zio-py = { version = "0.5.0", path = "contribs/native/py" }
 
 # The published binaries: `zio` is the language entry point and `zio-lsp`
 # the language server. Everything else in the release tree is data

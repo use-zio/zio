@@ -1900,6 +1900,7 @@ dependencies = [
  "zio-core",
  "zio-host",
  "zio-js",
+ "zio-py",
 ]
 
 [[package]]
