@@ -50,6 +50,7 @@ build.rs + build_info.rs provenance（ZIO_BUILD_*）；`zio --version` / `zio ve
 | build-symbol-map.mjs 路径更新 | tools/zio/export-symbol-map.zio；站点构建期实跑正常（symbols.json 325 符号照常产出） |
 | 站点 /tools/ 页 | content.config 新 tools 集合（zioLibDocs 同一 `;; doc:` 提取指向 tools/zio/）；index + 每脚本一页（头文档+符号+可运行示例块+源码深链，与库参考同构）；导航新增"工具" |
 | 站点验证 | `bun run build` → 401 页；`node scripts/check-links.mjs dist` → missing: 0，语料路由 0 |
+| install.sh 随产物分发自宿工具链 | 文档打包循环加 `tools/zio`（bash wrapper 不随行——装好的树没有仓库语义）；release 树实测：`bash tools/install.sh /tmp/zio06-install` exit 0 → `share/zio/tools/zio/{三脚本+manifest.tsv}`，装后 `bin/zio share/zio/tools/zio/pkg-registry.zio` 实跑 `registry ok`；`bin/zio version --json` → version 0.6.0（本地无戳诚实报 dev）；smoke-toolchain-artifacts 全过 |
 
 ## 六、收官
 
