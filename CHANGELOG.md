@@ -5,6 +5,14 @@
 
 ## 未发布（0.6-dev）
 
+### 站点产品化
+
+- **函数独立页**：325 个符号每符号一页 `/reference/functions/<slug>/`——签名、文档、可运行示例（共享会话）、源码位置深链、同类符号导航；slug 层（symbol-slug.mjs）解决 73 个含 `? ! * ->` 等符号名的 URL 安全问题，构建端与列表端共用同一实现。
+- **语法参考升级**：`/syntax/` 页新增构建期生成的"特殊形式"章节（46 个逐一列签名与文档，由 L7 运行时导出的 symbols.json 投影，ADR-025 单一事实）。
+- **入门子页**：intro.org 展开为 7 页（什么是 zio / 五分钟上手 / 语言速览 / 设计理念 / 能力与授权 / 生态与互操作 + 枢纽页）；org `file:` 相对与绝对链接正确映射为站内路由。
+- **语言地图**：`/map/` 知识图谱——36 节点（8 分支：核心语义/类型数据/执行内存/能力边界/模块包/互操作/查询演化/生态交付），每节点"概念/设计思路/延伸知识"三段；Cytoscape + dagre 横向层次布局、分类着色、搜索聚光、hash 深链、右侧详情面板；`build-map-graph.mjs` 构建期校验（唯一根、悬空引用即失败）产出 map-graph.json；pages 集合同时为每节点生成静态 permalink 页；相关节点 RELATED 虚线边。
+- 导航重构：入门 · 语言地图 · 语法与函数 · 下载 · 在线运行 · 积木。
+
 ### 发布自描述
 
 - **构建 provenance 进二进制**：release 流程导出 `ZIO_BUILD_COMMIT/REF/TIME/TARGET`（`build.rs` rerun-if-env-changed 保证变更触发重编译），本地构建诚实报 `dev`；新增 `zio --version` 与 `zio version [--json]`（version_contract.rs 钉住无戳占位契约，release verify job 断言注入侧）。

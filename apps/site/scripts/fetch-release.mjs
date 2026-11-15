@@ -78,7 +78,7 @@ try {
       })),
     };
   }
-  info.fetched_at = new Date().toISOString();
+  // 不写 fetched_at：快照内容只随 release 变化，CI 的 diff 判断才有效。
   writeFileSync(dataUrl, JSON.stringify(info, null, 2) + '\n');
   console.log(`release metadata: ${info.tag} (${info.artifacts?.length ?? 0} artifacts)`);
 } catch (error) {

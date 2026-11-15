@@ -14,7 +14,7 @@ export default {
     const [, target, suffix = ''] = node.url.match(/^([^?#]*)(.*)$/);
     const path = relative(repositoryRoot, resolve(dirname(fileURLToPath(ctx.fileURL)), decodeURI(target))).split(sep).join('/');
     if (path.startsWith('../')) return;
-    const contentMatch = /^apps\/site\/content\/([^/]+)\.org$/.exec(path);
+    const contentMatch = /^apps\/site\/content\/(.+)\.org$/.exec(path);
     if (contentMatch) {
       ctx.setProperty(node, 'url', `/${contentMatch[1]}/${suffix}`);
       return;

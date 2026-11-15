@@ -1,0 +1,39 @@
+#+TITLE: 生态与互操作
+#+DESCRIPTION: rs/、py/、js/ 三座外语桥；反向嵌入让宿主语言调用 Zio；能力包负责分发。
+#+ORDER: 7
+
+Zio 不试图重写整个世界：数值、HTTP、机器学习这些领域，复用成熟生态是正确选择。桥接按外语前缀组织，每座桥都有显式的值映射与授权规则。
+
+* rs/——Rust 库，编译进引擎
+
+=rs/*= 与 =host/*= 是同一批 Rust 原语的两个名字（同实现、同策略、同诊断）：HTTP（ureq）、存储（rusqlite）、子进程、张量。缺哪个面就是 unbound，不假装存在。
+
+* py/——调用 Python 生态
+
+sidecar 进程跑真实解释器（=python -I=​）：NDJSON 帧协议、进程组隔离、严格 JSON 值映射。任何装进授权解释器的包都能用——numpy、requests、scikit-learn。
+
+#+BEGIN_SRC zio
+;; 需要 --app-py-python / --app-py-bridge 双授权
+(py/start)
+(py/call "math" "gcd" [48 18])
+;; => 6
+(py/close)
+#+END_SRC
+
+* js/——两个家族，如实分立
+
+原生宿主里是 QuickJS 引擎（值按句柄跨越边界，回调经 =js/on=​）；浏览器 WASM 里直连 =globalThis=（操作页面对象）。两家族签名不同、文档分开，不冒充统一。
+
+* 反向嵌入——宿主语言调用 Zio
+
+- Rust：=zio-core= crate，=language_context + eval_source=​，或走 harness 会话（预算/取消/输出捕获）；
+- 浏览器/Node：npm =@lszio/zio-core=​（WASM，=ZioSession=​——本站点的编辑器与 REPL 就是这么跑的）;
+- Python：pyo3 包 =zio=​，​=zio.eval(source)=​；默认零授权。
+
+* 能力包与分发
+
+=libs/plugins/= 是官方能力包的家（GitHub Issues 包装、协议进程编排）；require 按需装载、manifest 声明所需授权。现代包管理（锁定、离线复现、按需下载）是 0.6 战役的工作包方向——见[[/map/][语言地图]]的"模块与包"分支。
+
+* 仓库之外
+
+Agent 编排栈独立在 [use-zio/loom](https://github.com/use-zio/loom)（groiz 同模式）：消费者持有自己的业务，不反向定义语言语义。编辑器适配（VS Code / Neovim）与 tree-sitter 语法在仓库 =contribs/= 下。

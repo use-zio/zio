@@ -1,0 +1,88 @@
+#+TITLE: 语言速览
+#+DESCRIPTION: 一页走过值、函数、控制、宏、对象、模块与能力边界。
+#+ORDER: 4
+
+* 值与集合
+
+动态类型、默认不可变。向量、映射、集合与列表是一等公民，持久数据结构共享内部节点。
+
+#+BEGIN_SRC zio
+(def user {:name "zio" :tags #{:lisp :general}})
+(assoc user :version 0.6)
+;; 原值不变：
+user
+;; => {:name "zio" :tags #{:lisp :general}}
+#+END_SRC
+
+* 函数与闭包
+
+函数是一等值；=defn=​（CL 主面用 =defun=​）定义具名函数，=fn= 产生匿名函数。
+
+#+BEGIN_SRC zio
+(defn greet [name & prefixes]
+  (str (or (first prefixes) "Hello") ", " name "!"))
+(greet "zio" "Hi")
+;; => "Hi, zio!"
+
+(def adder [k] (fn [x] (+ x k)))
+((adder 10) 5)
+;; => 15
+#+END_SRC
+
+* 控制与恢复
+
+正确尾调用保证栈安全迭代；完整续体（=call-cc=​）与 condition/restart 恢复协议是语言核心，不是库模拟。
+
+#+BEGIN_SRC zio
+(loop [i 0 acc 0]
+  (if (= i 100) acc (recur (+ i 1) (+ acc i))))
+;; => 4950
+#+END_SRC
+
+* 宏
+
+代码即数据：引用保留结构，宏在求值前变换表达式。
+
+#+BEGIN_SRC zio
+(defmacro unless [test body]
+  (list 'if test nil body))
+(unless false 42)
+;; => 42
+#+END_SRC
+
+* ZOS 对象系统
+
+类描述对象，泛型函数按参数类型选择方法——多分派属于语言，不绑定某种宿主类型。
+
+#+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 10 :y 20))
+(slot-value p :x)
+;; => 10
+#+END_SRC
+
+* 模块
+
+点分名解析到授权根下的路径：=(require :std.cl)= 装载 =libs/std/cl.zio=。装载是 fail-closed 的：模块解析不出授权根就直接拒绝。
+
+#+BEGIN_SRC zio
+(require :rill.cli :refer [parse-args])
+#+END_SRC
+
+* 能力边界
+
+语言之内没有环境变量、文件与网络——它们都是启动器授予的宿主能力。有界运行（候选代码评价）天然零授权：
+
+#+BEGIN_SRC zio
+;; 纯表达式在任何宿主里行为一致
+(->> [1 2 3 4 5]
+     (filter even?)
+     (map (fn [x] (* x x))))
+;; => (4 16)
+#+END_SRC
+
+文件、网络与进程见[[file:capabilities.org][能力与授权]]；调用 Python/JS/Rust 库见[[file:ecosystem.org][生态与互操作]]。
+
+* 深入
+
+每个形状的完整语义在[[/syntax/][语法参考]]与[[/reference/functions/][函数地图]]；特性之间的设计关系在[[/map/][语言地图]]。

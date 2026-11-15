@@ -54,6 +54,12 @@ function toPosix(p) {
 // map it to a site route or a GitHub source URL. Returns null for URLs the
 // caller must leave untouched (absolute, scheme, fragment-only).
 function repositoryLink(href, fileDir) {
+  // org 惯例的 [[file:...]]：剥掉前缀后按同一套规则处理。file:/绝对路径
+  // 直接是站内路径；file:// 外链（真 URL scheme）保持跳过。
+  if (/^file:(?!\/\/)/i.test(href)) {
+    href = href.slice(5);
+    if (href.startsWith('/')) return href;
+  }
   if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(href)) return null;
   const [, target, suffix = ''] = href.match(/^([^?#]*)([\?#].*)?$/) ?? [];
   if (!target) return null;
@@ -72,7 +78,7 @@ function repositoryLink(href, fileDir) {
   }
   if (parts.length === 0) return null;
   const path = parts.join('/');
-  const content = path.match(/^apps\/site\/content\/([^/]+)\.org$/);
+  const content = path.match(/^apps\/site\/content\/(.+)\.org$/);
   if (content) return `/${content[1]}/${suffix}`;
   const githubPath = encodeURI(path);
   return `https://github.com/use-zio/zio/blob/main/${githubPath}${suffix}`;
@@ -243,10 +249,12 @@ function rehypeCJKVerbatim() {
   };
 }
 
-// Metadata keywords arrive as orgast 'keyword' nodes; these three are pulled
-// out before conversion so they never leak into the page body. Everything
-// else (notably #+HTML:, used for literal anchors in adrs) stays for uniorg.
-const metaKeys = new Set(['TITLE', 'DESCRIPTION', 'ORDER']);
+// Metadata keywords arrive as orgast 'keyword' nodes; these are pulled
+// out before conversion so they never leak into the page body. PARENT/
+// CATEGORY/SUMMARY carry the language-map graph structure (consumed by
+// build-map-graph.mjs before render). Everything else (notably #+HTML:,
+// used for literal anchors in adrs) stays for uniorg.
+const metaKeys = new Set(['TITLE', 'DESCRIPTION', 'ORDER', 'PARENT', 'CATEGORY', 'SUMMARY', 'RELATED']);
 
 export function renderOrg(source, { filePath } = {}) {
   const meta = {};

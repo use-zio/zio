@@ -1,0 +1,59 @@
+#+TITLE: 五分钟上手
+#+DESCRIPTION: 安装、第一个程序、REPL 与下一步方向。
+#+ORDER: 3
+
+* 安装
+
+三选一：
+
+1. *npm*（推荐）：​=~ npm install -g @lszio/zio=​——首次运行 =zio= 时自动下载平台二进制并校验 sha256。
+2. *直接下载*：到[[/download/][下载页]]取平台归档，​=source zio-env.sh=​ 设好 =PATH= 与 =ZIO_PATH=。
+3. *不安装*：直接用[[/playground/][在线运行]]，浏览器里就有完整语言内核（WASM）。
+
+验证：
+
+#+BEGIN_SRC sh
+zio version
+zio --version
+#+END_SRC
+
+每个二进制自带版本、git ref 与构建时间；本地开发构建这些字段诚实显示 =dev=。
+
+* 第一个程序
+
+#+BEGIN_SRC zio
+(println "Hello, Zio!")
+(defn square [x] (* x x))
+(println (square 7))
+#+END_SRC
+
+保存为 =hello.zio=，运行 =zio hello.zio=；不带参数的 =zio= 进入交互会话。
+
+* 认识交互会话
+
+REPL 与页面代码块共享语义：表达式求值返回值，=println= 系列产生输出。
+
+#+BEGIN_SRC zio
+(def languages ["zio" "lisp" "common-lisp"])
+(map (fn [lang] (count lang)) languages)
+;; => (3 4 11)
+
+(reduce + [1 2 3 4])
+;; => 10
+#+END_SRC
+
+* 查函数
+
+全部符号可查询——这也是页面上[[/reference/functions/][函数地图]]的数据来源：
+
+#+BEGIN_SRC zio
+(apropos "map" 0 10)
+(doc 'map)
+(describe-symbol 'map)
+#+END_SRC
+
+* 下一步
+
+- [[file:language-tour.org][语言速览]]：一页走过全部语言形状。
+- [[/blocks/][积木工坊]]：拖积木生成程序，看积木与代码的对应。
+- [[/reference/functions/][函数地图]]：325 个符号，每个都有签名、文档与可运行示例。

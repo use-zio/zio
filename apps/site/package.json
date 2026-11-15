@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "astro dev",
-    "build": "node scripts/fetch-release.mjs && astro build && pagefind --site dist",
+    "build": "node scripts/fetch-release.mjs && node scripts/build-map-graph.mjs && astro build && pagefind --site dist",
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {
@@ -17,6 +17,9 @@
     "@codemirror/view": "^6.43.15",
     "@lezer/highlight": "^1.2.5",
     "astro": "^7.3.5",
+    "cytoscape": "^3.35.0",
+    "cytoscape-dagre": "^4.1.0",
+    "dagre": "^0.8.5",
     "hast-util-to-string": "^3.0.1",
     "mermaid": "^12.1.0",
     "rehype-stringify": "^10.0.1",

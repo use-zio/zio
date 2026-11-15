@@ -2,6 +2,7 @@
 import { getCollection } from 'astro:content';
 import Base from '../layouts/Base.astro';
 import DocNav from '../components/DocNav.astro';
+import SyntaxForms from '../components/SyntaxForms.astro';
 import { locate } from '../lib/doc-tree.mjs';
 
 // Subpages are external .org files under apps/site/content/ — a new page is a
@@ -37,6 +38,7 @@ const crumb = entry.id === 'contribute' ? '贡献与开发' : '入门';
         {entry.id !== 'contribute' && <a href={`${base}/contribute/`} class="btn btn-secondary">参与开发</a>}
       </div>
       <div class="prose" data-zio-examples="" set:html={entry.data.html} />
+      {entry.id === 'syntax' && <SyntaxForms />}
       {(prev || next) && (
         <nav class="doc-pager" aria-label="上一篇下一篇">
           {prev && <a href={prev.href}><small>← 上一篇</small><b>{prev.title}</b></a>}

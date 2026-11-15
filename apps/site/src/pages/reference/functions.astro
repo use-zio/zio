@@ -72,6 +72,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
           <p class="fm-doc"></p>
           <div class="fm-examples"></div>
           <div class="fm-source"></div>
+          <a class="fm-detail-link">独立页 →</a>
         </section>
       </template>
     </article>
@@ -156,6 +157,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       transition: border-color var(--zt-motion-fast) var(--zt-ease), color var(--zt-motion-fast) var(--zt-ease);
     }
     .fm-detail-name:hover { border-color: var(--accent-primary); color: var(--accent-primary); }
+    .fm-detail-link { display: inline-block; margin-top: 10px; color: var(--accent-primary); font-size: var(--zt-fs-caption); text-underline-offset: 3px; }
 
     @media (max-width: 900px) {
       .fm-graph-stage { height: 440px; }
@@ -177,6 +179,12 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
     type FmGraphHandle = import('../../scripts/function-graph').FmGraphHandle;
     type GraphSelection = import('../../scripts/function-graph').GraphSelection;
+    import { symbolSlug, slugTable } from '../../lib/symbol-slug.mjs';
+
+    const SITE_BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
+    // 详情页 slug 表:与 [name].astro 的 getStaticPaths 共用 slugTable 实现,
+    // 链接才与生成页面一一对应。
+    let slugLookup: Map<string, string> = new Map();
 
     const KIND_LABEL: Record<string, string> = {
       function: '函数', macro: '宏', native: 'Native',
@@ -217,6 +225,10 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       const src = node.querySelector('.fm-source') as HTMLElement;
       src.textContent = s.source?.name ? `${s.source.name}:${s.source.line}` : '';
       src.hidden = !s.source?.name;
+      // 每个符号都有独立详情页;slug 表在 boot 时按同一实现构建。
+      const link = node.querySelector('.fm-detail-link') as HTMLAnchorElement;
+      const slug = slugLookup.get(s.name) ?? symbolSlug(s.name);
+      link.href = `${SITE_BASE}/reference/functions/${slug}/`;
     }
 
     function render(list: HTMLElement, tpl: HTMLTemplateElement, items: SymbolEntry[]) {
@@ -250,6 +262,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
         return;
       }
       symbols.sort((a, b) => a.name.localeCompare(b.name));
+      slugLookup = slugTable(symbols.map((s) => s.name));
 
       let kind = 'all';
       let view: 'list' | 'graph' = 'list';
