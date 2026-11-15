@@ -1,0 +1,128 @@
+---
+import Base from '../../layouts/Base.astro';
+import info from '../../data/release-latest.json';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+const humanSize = (bytes) => {
+  if (!Number.isFinite(bytes)) return '—';
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+};
+
+// Download URLs: release-info.json artifacts carry no URL — the release
+// tag builds the canonical download path; older-shape snapshots may carry
+// an explicit one from the release assets.
+const downloadUrl = (name) => {
+  const artifact = (info.artifacts ?? []).find((candidate) => candidate.name === name);
+  return artifact?.download ?? `https://github.com/use-zio/zio/releases/download/${info.tag}/${name}`;
+};
+const shaOf = (name) => {
+  const sidecar = (info.artifacts ?? []).find((candidate) => candidate.name === `${name}.sha256`);
+  if (sidecar?.sha256) return sidecar.sha256;
+  return null;
+};
+
+const archives = (info.artifacts ?? []).filter((candidate) => /\.(tar\.gz|zip)$/.test(candidate.name));
+const provenanceKeys = ['commit', 'build_time'] as const;
+const provenance = provenanceKeys
+  .map((key) => [key, (info as Record<string, unknown>)[key]])
+  .filter(([, value]) => Boolean(value) && value !== 'unknown') as [string, string][];
+const published = info.published_at ? info.published_at.slice(0, 10) : null;
+
+const npmInstall = 'npm install -g @lszio/zio';
+const curlExample = [
+  `curl -LO ${downloadUrl(archives[0]?.name ?? 'zio-<平台>.tar.gz')}`,
+  `tar -xzf ${(archives[0]?.name ?? 'zio.tar.gz')}`,
+  `source ${(archives[0]?.name ?? 'zio.tar.gz').replace(/\.(tar\.gz|zip)$/, '')}/bin/zio-env.sh`,
+  'zio version',
+].join('\n');
+---
+
+<Base title="下载 Zio — 版本与安装" description="下载当前 Zio 发行：平台产物、校验和与安装方式；每个二进制自带版本、git ref 与构建时间。">
+  <section class="hero hero-page-head">
+    <div class="container">
+      <h1>下载 Zio</h1>
+      <p>
+        当前发布 <b>v{info.version}</b>
+        {published && <span> · 发布于 {published}</span>}
+        {provenance.map(([key, value]) => <span> · {key === 'commit' ? 'commit' : '构建于'} <code>{String(value).slice(0, key === 'commit' ? 10 : undefined)}</code></span>)}
+      </p>
+      <div class="hero-cta">
+        <a href={`${base}/intro/`} class="btn btn-secondary">装好之后 → 入门</a>
+        <a href="https://github.com/use-zio/zio/releases" class="btn btn-secondary">GitHub Releases</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="section-header"><h2>安装</h2><p>npm 安装器会按平台自动下载对应产物并校验 sha256；直接下载也一样。</p></div>
+      <div class="dl-grid">
+        <div class="dl-card">
+          <h3>npm（推荐）</h3>
+          <pre><code>{npmInstall}</code></pre>
+          <p class="dl-note">首次运行 <code>zio</code> 时自动下载平台二进制并校验；<code>zio version</code> 立即验证安装。</p>
+        </div>
+        <div class="dl-card">
+          <h3>直接下载</h3>
+          <pre><code>{curlExample}</code></pre>
+          <p class="dl-note"><code>bin/zio-env.sh</code> 设好 <code>PATH</code> 与 <code>ZIO_PATH</code>；产物内含完整文档与库树。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-tight">
+    <div class="container">
+      <div class="section-header"><h2>平台产物</h2><p>每个归档内的 <code>manifest.json</code> 列出全部组件、字节与 sha256。</p></div>
+      <div class="table-wrap">
+        <table class="dl-table">
+          <thead>
+            <tr><th>产物</th><th>大小</th><th>校验</th><th>下载</th></tr>
+          </thead>
+          <tbody>
+            {archives.map((artifact) => (
+              <tr>
+                <td><code>{artifact.name}</code></td>
+                <td>{humanSize(artifact.bytes)}</td>
+                <td class="dl-sha">
+                  {shaOf(artifact.name)
+                    ? <span title={shaOf(artifact.name)}>{shaOf(artifact.name).slice(0, 12)}…</span>
+                    : <a href={downloadUrl(`${artifact.name}.sha256`)}>sha256 文件</a>}
+                </td>
+                <td><a href={downloadUrl(artifact.name)}>下载 →</a></td>
+              </tr>
+            ))}
+            {!archives.length && (
+              <tr><td colspan="4">当前快照没有平台归档——新版本发布后这里会自动更新。</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p class="section-link">
+        快照生成于 <code>{info.fetched_at ?? '未知'}</code>，发布后由 release 流程自动刷新；
+        实时清单以 <a href="https://github.com/use-zio/zio/releases">GitHub Releases</a> 为准。
+      </p>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .dl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .dl-card { border: 1px solid var(--border-color); border-radius: 14px; background: var(--bg-card); padding: 24px; min-width: 0; }
+  .dl-card h3 { margin-bottom: 14px; }
+  .dl-card pre { margin: 0 0 12px; padding: 14px; background: var(--bg-terminal); border: 1px solid var(--border-color); border-radius: 8px; overflow-x: auto; font: .8rem/1.8 var(--font-mono); color: var(--text-main); }
+  .dl-card pre code { font: inherit; }
+  .dl-note { color: var(--text-muted); font-size: .78rem; line-height: 1.8; }
+  .dl-note code, .section-link code { font: .95em var(--font-mono); color: var(--text-main); }
+  .dl-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+  .dl-table th, .dl-table td { padding: 12px 14px; border-bottom: 1px solid var(--border-color); text-align: left; }
+  .dl-table th { color: var(--text-muted); font-size: .75rem; font-weight: 500; }
+  .dl-table code { font: .95em var(--font-mono); }
+  .dl-sha { font: .95em var(--font-mono); color: var(--text-muted); }
+  .dl-table a { color: var(--accent-cyan); text-underline-offset: 3px; }
+  @media (max-width: 800px) {
+    .dl-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>

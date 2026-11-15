@@ -23,6 +23,7 @@ const links = [
   { href: `${base}/intro/`, label: '入门' },
   { href: `${base}/reference/functions/`, label: '函数地图' },
   { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/download/`, label: '下载' },
   { href: `${base}/roadmap/`, label: '能力路线' },
   { href: `${base}/playground/`, label: '在线运行' },
   { href: `${base}/blocks/`, label: '积木' },
@@ -39,6 +40,7 @@ const current = Astro.url.pathname;
 // Deep pages highlight their owning section.
 const AREA_PREFIXES: Record<string, string[]> = {
   [`${base}/intro/`]: ['/intro', '/syntax', '/tutorial', '/libraries', '/sicp-guide', '/cl-compat'],
+  [`${base}/download/`]: ['/download'],
   [`${base}/roadmap/`]: ['/roadmap', '/contribute'],
   [`${base}/playground/`]: ['/playground'],
   [`${base}/reference/`]: ['/reference'],

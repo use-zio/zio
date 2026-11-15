@@ -24,6 +24,7 @@ use zio_core::im::Vector;
 use zio_core::io::CapturingIoHost;
 use zio_core::value::Value;
 
+mod build_info;
 mod bundle;
 mod commands;
 
@@ -734,6 +735,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20        [--app-py-python FILE] [--app-py-bridge FILE]\n\
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
+       zio version [--json]\n\
        zio self-build [--verify] [--out-dir DIR]\n\
        zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n\
        zio image inspect IMAGE\n\
@@ -749,6 +751,16 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --args ARG       pass ARG to the application entry (repeatable)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
        '-'              read the source from stdin\n";
+
+/// `zio version [--json]` — this binary's build provenance.
+fn run_version(args: &[String]) {
+    let info = build_info::BuildInfo::current();
+    if args.iter().any(|arg| arg == "--json") {
+        println!("{}", info.to_json());
+    } else {
+        println!("{info}");
+    }
+}
 
 /// Build canonical compiler stages and exercise the latest portable compiler.
 fn run_self_build(output_dir: &Path, verify: bool) -> Result<(), EvalError> {
@@ -844,6 +856,14 @@ fn main() {
         return;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("{}", build_info::BuildInfo::current());
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "version") {
+        run_version(&args[1..]);
+        return;
+    }
     if args.first().is_some_and(|arg| arg == "build") {
         if let Err(error) = bundle::run_build(&args[1..]) {
             eprintln!("Error: {error}");

@@ -12,24 +12,30 @@
 #   tools/install.sh /opt/zio
 #
 # Environment:
-#   ZIO_PROFILE   build profile: release (default) or debug
-#   ZIO_TARGET    rust target triple. When set — and the release
-#                 workflow always sets it — the script builds FOR that
-#                 triple and installs from target/<triple>/<profile>.
-#                 It never silently installs the host binary in its
-#                 place: an x86_64 macOS archive that carries an arm64
-#                 binary is a wrong answer that looks like success.
+#   ZIO_PROFILE      build profile: release (default) or debug
+#   ZIO_TARGET       rust target triple. When set — and the release
+#                    workflow always sets it — the script builds FOR that
+#                    triple and installs from target/<triple>/<profile>.
+#                    It never silently installs the host binary in its
+#                    place: an x86_64 macOS archive that carries an arm64
+#                    binary is a wrong answer that looks like success.
+#   ZIO_BUILD_REF    provenance recorded in manifest.json (the release
+#                    pipeline sets it to the published tag)
+#   ZIO_BUILD_TIME   provenance recorded in manifest.json (ISO timestamp
+#                    of the build)
 #
 # Layout produced:
 #   <target>/bin/zio            the language CLI
 #   <target>/bin/zio-lsp        the language server
+#   <target>/bin/zio-mcp        the MCP execution service
 #   <target>/bin/zio-env.sh     PATH and ZIO_PATH for the installed tree
 #   <target>/bin/zio-env.ps1    the same for PowerShell (Windows targets)
 #   <target>/share/zio/...      stdlib, libraries, toolchain sources
 #   <target>/share/zio/grammar   Tree-sitter grammar and queries
 #   <target>/share/zio/docs      documentation
 #   <target>/share/tensor/      the tensor backend resource
-#   <target>/manifest.json      components with checksums and versions
+#   <target>/manifest.json      components with checksums, version and
+#                               build provenance
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,19 +68,23 @@ checksum() {
 # verifying an installed tree reads checksums from here instead of
 # trusting the filesystem.
 write_manifest() {
-  local version commit
+  local version commit ref build_time
   version="$(awk -F'"' '/^version/ {print $2; exit}' "$ROOT/Cargo.toml")"
   if [ -d "$ROOT/.git" ]; then
     commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
   else
     commit="unknown"
   fi
+  ref="${ZIO_BUILD_REF:-unknown}"
+  build_time="${ZIO_BUILD_TIME:-unknown}"
 
   {
     printf '{\n'
     printf '  "name": "zio",\n'
     printf '  "version": "%s",\n' "$version"
     printf '  "commit": "%s",\n' "$commit"
+    printf '  "ref": "%s",\n' "$ref"
+    printf '  "build_time": "%s",\n' "$build_time"
     printf '  "target": "%s",\n' "${TRIPLE:-host}"
     printf '  "profile": "%s",\n' "$PROFILE"
     printf '  "components": [\n'
@@ -107,7 +117,10 @@ echo "==> building (profile: $PROFILE, target: ${TRIPLE:-host})"
 # bash 3.2 (macOS system bash) treats an empty array expansion as unbound
 # under `set -u`; the conditional expansion keeps the debug profile (empty
 # CARGO_FLAGS) working there.
-cargo build -p zio-cli -p zio-lsp ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+# zio-mcp ships with the CLI pair: the archive is the distribution, and an
+# MCP service the tree never carried would be a capability the installed
+# language does not actually have.
+cargo build -p zio-cli -p zio-lsp -p zio-mcp ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 # When a triple is named, the binaries live under target/<triple>/…;
 # otherwise they are the host build's target/<profile>/….
@@ -121,7 +134,7 @@ echo "==> staging into $TARGET"
 rm -rf "$TARGET"
 mkdir -p "$TARGET/bin" "$TARGET/share/zio" "$TARGET/share/tensor"
 
-for name in zio-cli zio-lsp; do
+for name in zio-cli zio-lsp zio-mcp; do
   src="$BIN/$name$EXE"
   if [ ! -f "$src" ]; then
     echo "missing binary $src" >&2
@@ -129,7 +142,7 @@ for name in zio-cli zio-lsp; do
   fi
   case "$name" in
     zio-cli) installed="zio$EXE" ;;
-    *) installed="zio-lsp$EXE" ;;
+    *) installed="$name$EXE" ;;
   esac
   install -m 0755 "$src" "$TARGET/bin/$installed"
 done

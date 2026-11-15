@@ -86,6 +86,25 @@ jobs:
         run: |
           cargo build -p zio-lsp
           python3 tools/lsp_probe.py target/debug/zio-lsp
+      - name: Build provenance answers to the tag
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          export ZIO_BUILD_COMMIT="$COMMIT" ZIO_BUILD_REF="$TAG" \
+            ZIO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          info="$(cargo run -q -p zio-cli -- version --json)"
+          echo "$info"
+          node -e "
+            const assert = require('node:assert/strict');
+            const info = JSON.parse(process.argv[1]);
+            assert.equal(info.version, process.env.VERSION);
+            assert.equal(info.commit, process.env.COMMIT);
+            assert.equal(info.ref, process.env.TAG);
+            assert.notEqual(info.build_time, 'dev');
+          " "$info"
 
   native:
     name: ${{ matrix.target }}
@@ -128,8 +147,22 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Stamp the build
+        id: stamp
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build
-        run: cargo build --release -p zio-cli -p zio-lsp --target ${{ matrix.target }}
+        # zio-mcp ships in every archive: the tree is the distribution, and
+        # an MCP service the installed language never carried would be a
+        # capability it does not actually have.
+        run: cargo build --release -p zio-cli -p zio-lsp -p zio-mcp --target ${{ matrix.target }}
+        env:
+          # Build provenance compiled into the binary (`zio version`); the
+          # installer records the same ref/time in manifest.json.
+          ZIO_BUILD_COMMIT: ${{ github.sha }}
+          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
+          ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
+          ZIO_BUILD_TARGET: ${{ matrix.target }}
 
       - name: Assemble the distribution
         shell: bash
@@ -140,6 +173,8 @@ jobs:
           # target/<triple>/release. Without it the archives would carry
           # whichever binary the runner's host triple produced.
           ZIO_TARGET: ${{ matrix.target }}
+          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
+          ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
 
       - name: Package
         shell: bash
@@ -375,6 +410,8 @@ jobs:
     name: github release
     needs: [plan, verify, native]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -399,9 +436,59 @@ jobs:
             '${{ needs.plan.outputs.version }}' '${{ needs.plan.outputs.tag }}' "$(git rev-parse HEAD)" \
             > dist/zio-wasm/NOTICE.txt
           ls dist
+      - name: Generate the release info
+        # One machine-readable file the site download page and any
+        # installer can read: what shipped, how big it is, and which bytes
+        # each artifact's sha256 must match. build_time comes from the
+        # archives' own manifest.json — the native matrix stamped it, and
+        # the matrix jobs ran minutes apart at most.
+        run: |
+          set -euo pipefail
+          first_archive="$(find dist -maxdepth 1 \( -name '*.tar.gz' -o -name '*.zip' \) | sort | head -1)"
+          inner="$(basename "$first_archive")"
+          inner="${inner%.tar.gz}"; inner="${inner%.zip}"
+          case "$first_archive" in
+            *.zip) manifest="$(unzip -p "$first_archive" "$inner/manifest.json")" ;;
+            *) manifest="$(tar -xzOf "$first_archive" "$inner/manifest.json")" ;;
+          esac
+          build_time="$(printf '%s' "$manifest" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>console.log(JSON.parse(s).build_time))')"
+          BUILD_TIME="$build_time" node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const walk = (dir, prefix = "") => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+              const full = path.join(dir, entry.name);
+              return entry.isDirectory() ? walk(full, prefix + entry.name + "/") : [prefix + entry.name];
+            });
+            const names = walk("dist").filter((name) => name !== "release-info.json").sort();
+            const artifacts = names.map((name) => {
+              const full = path.join("dist", name);
+              return {
+                name,
+                bytes: fs.statSync(full).size,
+                sha256: crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex"),
+              };
+            });
+            const info = {
+              name: "zio",
+              version: process.env.VERSION,
+              tag: process.env.TAG,
+              commit: process.env.COMMIT,
+              build_time: process.env.BUILD_TIME,
+              generated_at: new Date().toISOString(),
+              artifacts,
+            };
+            fs.writeFileSync("dist/release-info.json", JSON.stringify(info, null, 2) + "\n");
+            console.log(JSON.stringify({ ...info, artifacts: info.artifacts.length }));
+          '
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ github.sha }}
       - name: Publish
         # A dry run stages every asset a release would carry (native
-        # archives, checksums, WASM payload) without creating the release.
+        # archives, checksums, WASM payload, release info) without
+        # creating the release.
         if: needs.plan.outputs.dry_run != 'true'
         uses: softprops/action-gh-release@v2
         with:
@@ -414,4 +501,28 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.sha256
+            dist/release-info.json
             dist/zio-wasm/**
+      - name: Refresh the download-page snapshot
+        # Best effort: the site falls back to its committed snapshot, so
+        # this only saves a manual `fetch-release.mjs` run. A protected
+        # main branch turns the push into a failure that is not a
+        # release failure.
+        continue-on-error: true
+        if: needs.plan.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout -B site-snapshot origin/main
+          node apps/site/scripts/fetch-release.mjs
+          if git diff --quiet apps/site/src/data/release-latest.json; then
+            echo "snapshot already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps/site/src/data/release-latest.json
+          git commit -m "chore(site): 刷新下载页发行快照（${{ needs.plan.outputs.tag }}）"
+          git push origin site-snapshot:main
