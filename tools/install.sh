@@ -190,11 +190,13 @@ if [ -d "$ROOT/contribs/tree-sitter-zio" ]; then
   fi
 fi
 
-# Documentation and examples travel with the tree: a language release
-# whose reference lives only in a git remote is not self-contained.
-# docs/ carries the language corpus (design/book/blog); docs/plan/ is
-# internal engineering planning and does not ship.
-for dir in docs examples; do
+# Documentation, examples and the self-hosted tooling travel with the
+# tree: a language release whose reference and tools live only in a git
+# remote is not self-contained. docs/ carries the language corpus
+# (design/book/blog); docs/plan/ is internal engineering planning and
+# does not ship; tools/zio/ is the zio-written toolchain (its bash
+# wrapper stays repo-side — an installed tree has no repo to check).
+for dir in docs examples tools/zio; do
   if [ -d "$ROOT/$dir" ]; then
     mkdir -p "$TARGET/share/zio/$(dirname "$dir")"
     cp -R "$ROOT/$dir" "$TARGET/share/zio/$(dirname "$dir")/"
