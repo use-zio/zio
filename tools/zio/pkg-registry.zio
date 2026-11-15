@@ -11,6 +11,7 @@
 ;; 在线可跑的最小读法（不依赖文件）：
 ;;   (read-string "{:schema 1 :packs {}}")
 
+;; 被校验的索引文件路径（相对当前目录）。
 (def registry-path "registry/packs.zio")
 
 ;; 一切违规走这里：(error) 中止求值，CLI 以非零码退出。
