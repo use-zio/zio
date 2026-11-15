@@ -1,12 +1,16 @@
 # 0.5 战役验收记录 —— main-only 收敛 + 能力包 + FFI 前缀 + MCP 实测
 
 - 日期：2026-11-15
-- revision：zio main `3ccd377`（PR #38 合并后）；本记录所在提交为验收修订
+- revision：zio main `3ccd377`（PR #38 合并后）；本记录所在提交为验收修订；整合门禁终跑于 `3ccd377`（结果见 §一前终跑行）
 - 工作区：本地检出 /Volumes/Data/Projects/zios/zio，工作树干净（除本记录提交）
 - OS/CPU：macOS 25.6.0（Darwin 25.6.0），arm64
 - 工具版本：rustc 1.99.1（58cf8f9c3）、cargo 1.99.1、node v26.13.0、python3 3.9.6（/usr/bin/python3）、GNU bash 3.2.57
 - profile：测试为 dev profile（`cargo test --workspace`，CI 同款）；发行树验收为 release profile（tools/install.sh）
 - 全部本地测试命令均带 `RUST_MIN_STACK=134217728`
+
+## 终跑：整合门禁（CI 同款全量）
+
+`RUST_MIN_STACK=134217728 cargo test --workspace`（CI 同款命令，不含 --all-features；zio-lang 的 pyo3 extension-module 与 --all-features 不兼容，见 CONTRIBUTING 待补注）on `3ccd377`：**退出码 0，68 个测试套件全绿，0 失败**（自举固定点等长跑用例含内）。
 
 ## 一、仓库收敛（T0）
 
