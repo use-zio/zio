@@ -10,8 +10,10 @@ Groiz 是独立项目（[use-zio/groiz](https://github.com/use-zio/groiz)），�
 | 环境 | Dokploy 栈 | 域名 | 分支 |
 | --- | --- | --- | --- |
 | 生产 | `zio` | zio.lszio.space | `main` |
-| 开发 | `zio-dev` | zio-dev.lszio.space | `dev` |
 | PR 预览 | 预览项目 | `zio-pr-<n>.<PREVIEW_ZONE>` | PR（`pull_request_target`，限同仓库 OWNER/MEMBER/COLLABORATOR 或 `workflow_dispatch`） |
+
+自 0.5.0 起仓库收敛为 main-only（dev 分支退役，发布走 `v*` 标签）；
+原 `zio-dev` 开发栈（跟踪 dev）随之失去跟踪目标，应在 Dokploy UI 删除。
 
 两个常驻栈与 PR 预览都部署同一个 `docker-compose.dokploy.yml`。
 
@@ -31,7 +33,7 @@ Dokploy 侧走内部网络按域名路由。
 
 ## 部署与域名绑定
 
-1. Dokploy 的 `zio` / `zio-dev` 栈分别指向 `main` / `dev` 的 `docker-compose.dokploy.yml`。
+1. Dokploy 的 `zio` 栈指向 `main` 的 `docker-compose.dokploy.yml`。
 2. 两个域名的上游都必须为服务 `site`、端口 `80`。2026-10-17 已完成旧服务名 `zio` → `site` 的绑定迁移；旧绑定会让 Dokploy 在构建前报 `service "zio" does not exist in the compose`，即使旧容器仍在运行。
 3. 部署后验证：`curl -fsS -o /dev/null -w '%{http_code}\n' https://zio.lszio.space/` 返回 `200`；`curl -fsS https://zio.lszio.space/examples/manifest.tsv` 返回示例清单。开发域名同样验证，并在浏览器运行 REPL；CI 通过或部署入队不代表线上已更新。
 
@@ -62,12 +64,13 @@ Dokploy 侧走内部网络按域名路由。
 
 ## CI 与预览
 
-- `.github/workflows/ci.yml`：push 覆盖 `main` 与 `dev`；jobs 为 `build and test`
+- `.github/workflows/ci.yml`：push 覆盖 `main`；jobs 为 `build and test`
   （含自举契约、fmt 与 clippy）、`wasm build`、`library contracts`、`language server`。
 - `.github/workflows/preview.yml` + `tools/preview-stack.sh`：PR 预览，走 Dokploy API。已验证的端点：`compose.one/create/update/saveEnvironment/deploy/delete`、`domain.byComposeId/create/delete`（`deleteByComposeId` 不存在）。必需 secrets/vars：`DOKPLOY_PROJECT_ID`、`DOKPLOY_ENVIRONMENT_ID`、`DOKPLOY_GITHUB_ID`、`DOKPLOY_API_TOKEN`；vars：`DOKPLOY_API_URL`（裸主机名，不带 `/api` 后缀）、`PREVIEW_ZONE`。删除预览会同时删除域名与 compose。
 
 ## 手动运维清单（未自动化）
 
-- [ ] GitHub 分支保护：`main`/`dev` 设必需检查——需在 GitHub 仓库设置手动配置。
+- [ ] GitHub 分支保护：`main` 设必需检查——需在 GitHub 仓库设置手动配置。
+- [ ] 删除 Dokploy `zio-dev` 栈与 zio-dev.lszio.space 域名上游（dev 分支已退役）。
 - [x] Dokploy 域名上游：`zio` 与 `zio-dev` 两个栈均绑定 `site:80`（2026-10-17）。
 - [ ] 预览所需 `DOKPLOY_*` secrets/vars 与 `PREVIEW_ZONE` 在 GitHub 仓库配置。

@@ -1,6 +1,6 @@
 {
   "name": "@lszio/zio",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Zio general-purpose Lisp toolchain for Linux: REPL, scripts, bytecode compiler, runtime images, formatter and language server",
   "license": "MIT",
   "repository": {
