@@ -3,6 +3,29 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 未发布（0.6-dev）
+
+### 能力包（插件）
+
+- **CapabilitySet::union / from_bits / is_empty**：多能力授予组合可表达（仍是 launcher 固定，harness 从不自授）；zio-mcp `create_session` 移除单能力限制。
+- **`(language-capabilities)` schema 2**：新增 `:engines` 表，按 js/py/host 三族报告入口符号是否已在当前 root 注册——presence 是注册真值，不等于授权。
+- **`buffer->string`**：UTF-8 解码 native（HTTP JSON 响应路径必需）。
+- **首批能力包** `libs/plugins/`：`:libs.plugins.gh-issues`（GitHub issues REST 包装，token 经 `--app-env GITHUB_TOKEN`）与 `:libs.plugins.procs`（NDJSON 协议 worker 编排）；`(plugin-manifest)` 内省约定；require 按需装载、fail-closed 拒绝（docs/design/plugins.org）。
+
+### FFI 前缀与反向嵌入
+
+- **zio-py（`py/` 族）**：launcher 双授权（`--app-py-python`/`--app-py-bridge`，半授权拒绝）的真实 Python sidecar——NDJSON 帧协议、进程组隔离 + rlimits、严格 JSON profile 值映射、单例会话同线程（ADR-014）；`py/start`·`eval`·`call`·`close`。
+- **rs/ 别名族（zio-host）**：15 个 `rs/*` 与 `host/*` 同实现绑定——同一策略、同一能力执法、同一诊断词表；缺面 unbound 不说谎。
+- **zio-lang（pyo3 0.30.1，Python 反向）**：`zio.eval(source)`、`zio.Session`（eval/eval_capture/reset，直持 EvalContext 对齐 wasm ZioSession 模式）、`zio.ZioError`；默认零授权（ModuleRoots 空 + CapabilitySet 空）；maturin venv 实测通过。
+- **zio-cli feature gate**：`js-engine` / `host-platform` / `py-bridge`（默认全开）——语言面永远完整，引擎族按构建选择；`--app` 无 host 面时显式拒绝。
+- js/ 在 wasm 与 native 是两个如实分立的家族（签名冲突，统一挂 ZIO-030/031，issue #32）；设计坐标见 docs/design/ffi.org。
+
+### 实测与流程
+
+- **tools/mcp_live_test.mjs**：零依赖 MCP 实测（initialize/tools/list/多轮修复流/多能力会话/预算熔断/会话拆除），11 断言全绿；抓出 Session 文件基座 per-run 重建缺口（issue #31）。
+- **仓库收敛**：dev 分支四面退役（zio/外层/groiz/loom），CI 与部署文档收敛 main-only，发布走 `v*` 标签（0.5.0 起生效）。
+- 修复 install.sh debug 档在 bash 3.2 的空数组展开崩溃（验收实测发现）。
+
 ## 0.5.0 — 2026-11-15
 
 主题：**文档平台**——docs/{design,manual,blog} org 统一、交互面四编辑器统一补全、函数地图、积木工坊，查询面（L7）真正落地；同时仓库流程收敛为 main-only + 标签发布（dev 分支退役）。
