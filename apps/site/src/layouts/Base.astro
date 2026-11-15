@@ -16,33 +16,33 @@ const { title, description } = Astro.props;
 // subpath, so every join below writes `${base}/…` explicitly rather than
 // relying on which shape it got.
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-// Four document responsibilities remain separate in navigation as in the repository.
+// The site renders the product surface only. The docs corpus
+// (docs/design, docs/book, docs/blog, docs/plan) is internal to the
+// repository and is deliberately not routed or linked here.
 const links = [
   { href: `${base}/intro/`, label: '入门' },
-  { href: `${base}/docs/`, label: '语言设计' },
-  { href: `${base}/book/`, label: '语法手册' },
-  { href: `${base}/blog/`, label: '设计阐述' },
-  { href: `${base}/plan/`, label: '实施计划' },
+  { href: `${base}/reference/functions/`, label: '函数地图' },
+  { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/roadmap/`, label: '能力路线' },
   { href: `${base}/playground/`, label: '在线运行' },
   { href: `${base}/blocks/`, label: '积木' },
-  { href: `${base}/reference/functions/`, label: '函数地图' },
 ];
 const footerLinks = [
   { href: `${base}/syntax/`, label: '语法' },
+  { href: `${base}/tutorial/`, label: '教程' },
   { href: `${base}/reference/`, label: '库与 API' },
   { href: `${base}/reference/functions/`, label: '函数地图' },
   { href: `${base}/contribute/`, label: '如何贡献' },
   { href: 'https://github.com/use-zio/zio', label: '源码' },
 ];
 const current = Astro.url.pathname;
-// Deep pages highlight their owning section, including archived implementation records.
+// Deep pages highlight their owning section.
 const AREA_PREFIXES: Record<string, string[]> = {
-  [`${base}/docs/`]: ['/docs'],
-  [`${base}/book/`]: ['/book', '/intro', '/syntax'],
-  [`${base}/blog/`]: ['/blog'],
-  [`${base}/plan/`]: ['/plan', '/roadmap', '/contribute'],
+  [`${base}/intro/`]: ['/intro', '/syntax', '/tutorial', '/libraries', '/sicp-guide', '/cl-compat'],
+  [`${base}/roadmap/`]: ['/roadmap', '/contribute'],
   [`${base}/playground/`]: ['/playground'],
-  [`${base}/reference/functions/`]: ['/reference'],
+  [`${base}/reference/`]: ['/reference'],
+  [`${base}/blocks/`]: ['/blocks'],
 };
 const stripBase = (p: string) => (base === '' ? p : p.startsWith(base) ? p.slice(base.length) : p);
 const path = stripBase(current).replace(/\/$/, '') || '/';

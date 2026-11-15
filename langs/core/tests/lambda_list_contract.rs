@@ -25,7 +25,7 @@ fn faces(probe: &str) -> Vec<(&'static str, Result<Value, String>)> {
         ),
         // ("vm", …) — B3.4: the Session::eval flow divergence, see the
         // ledger note; the CLI production path is covered by the corpus
-        // probes (plan/history/2026-11-11-surface-audit-b0.md).
+        // probes (docs/plan/history/2026-11-11-surface-audit-b0.md).
     ]
 }
 

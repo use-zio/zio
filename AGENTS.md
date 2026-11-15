@@ -4,37 +4,37 @@
 
 1. `docs/design/index.org`、`docs/design/language-map.org`：语言定义与设计边界。
 2. `docs/design/adrs.org`：已采纳、提议及被替代的决定；决策状态不是实现状态。
-3. `plan/README.md`、`plan/implementation-baseline.md`、`plan/work-packages.md`：实现基线、前置、下一步与验收。
-4. 修改语法时同时读 `docs/manual/syntax-reference.org` 与 `docs/manual/language-reference.org`。
+3. `docs/plan/README.md`、`docs/plan/implementation-baseline.md`、`docs/plan/work-packages.md`：实现基线、前置、下一步与验收。
+4. 修改语法时同时读 `docs/book/syntax-reference.org` 与 `docs/book/language-reference.org`。
 
 ## 文档职责（必须遵守）
 
-文档语料已统一为 org，全部位于 `docs/` 下，按栏目分子目录；站点按 `/docs/`（design）、`/book/`（manual）、`/blog/`（blog）路由发布。各文件以 `#+TITLE`／`#+DESCRIPTION`／`#+ORDER` 头部声明元数据，栏目入口固定为 `index.org`。
+文档语料已统一为 org，全部位于 `docs/` 下，按栏目分子目录。站点只渲染产品面（`apps/site/content/` 的入门/语法/参考页 + 从源码提取的 API 页）；`docs/` 语料是仓库内部内容，不再作为站点路由发布。各文件以 `#+TITLE`／`#+DESCRIPTION`／`#+ORDER` 头部声明元数据，栏目入口固定为 `index.org`。
 
 | 目录 | 内容 | 不放什么 |
 | --- | --- | --- |
 | `docs/design/` | 语言设计、架构、协议、术语与 ADR | 完成率、已实现/未实施清单、测试数量、发布与实跑记录、实施计划 |
+| `docs/book/` | 语法详解、用法、学习路径与示例 | Rust 实现教程、内部项目进度与历史验收日志 |
 | `docs/blog/` | 关键设计阐述、动机、取舍与有日期的历史叙事 | 第二份规范、实时进度台账 |
-| `docs/manual/` | 语法详解、用法、学习路径与示例 | Rust 实现教程、内部项目进度与历史验收日志 |
-| `plan/` | 实现基线、路线图、工作包、benchmark、发布、部署与验收 | 未采纳却假称生效的语言语义 |
-| `plan/history/` | 原文保留的旧规格、旧计划与历史记录 | 当前工作或规范的默认入口 |
+| `docs/plan/` | 实现基线、路线图、工作包、benchmark、发布、部署与验收 | 未采纳却假称生效的语言语义 |
+| `docs/plan/history/` | 原文保留的旧规格、旧计划与历史记录 | 当前工作或规范的默认入口 |
 
 - 语言先定义应当是什么，不按实现缺口删目标；完备、高性能、可扩展并重。不要求 GC 活动堆热切换。
 - 不凭文档改写宣称实现完成，不以源码存在或旧测试记录冒充本轮验证。
 - 正式决定集中到 `docs/design/adrs.org`；新决定注明提议/已采纳/被替代与理由，不保留竞争的决策台账。
-- 实现证据只在 `plan/` 更新，区分源码存在、合同、当轮实跑与发行验证。机器统计由 `tools/project-status.sh` 生成至 `plan/status.md`，不能当完成指标。
+- 实现证据只在 `docs/plan/` 更新，区分源码存在、合同、当轮实跑与发行验证。机器统计由 `tools/project-status.sh` 生成至 `docs/plan/status.md`，不能当完成指标。
 - 移动文档要迁移全部相对链接、锚点、站点路由、生成与发行工具；不保留兼容页、别名或 symlink。历史正文不抹掉，链接可随布局迁移。
-- 新计划放 `plan/`，不要重新创建 `docs/superpowers/plans/` 或在 `docs/` 写进度。
+- 新计划放 `docs/plan/`，不要重新创建 `docs/superpowers/plans/` 或把进度混进 design/book/blog。
 
 ## 工作入口与状态
 
-仓库内工作以 `plan/` 的基线、路线及工作包为入口。选切片前确认输入设计、真实依赖、行为验收与不做事项；没有设计结论的语义问题先作决定，不让代码偶然定案。
+仓库内工作以 `docs/plan/` 的基线、路线及工作包为入口。选切片前确认输入设计、真实依赖、行为验收与不做事项；没有设计结论的语义问题先作决定，不让代码偶然定案。
 
-已有 paca 项目 `84831034-2dfc-4d7b-8983-a2e2027d6530`（ZIO）可用时关联原任务、更新状态与证据，避免重复建项。paca 不可用时在 `plan/` 明确记录未同步，不伪造其状态，也不以访问失败阻止可执行的仓库内设计或文档工作。
+已有 paca 项目 `84831034-2dfc-4d7b-8983-a2e2027d6530`（ZIO）可用时关联原任务、更新状态与证据，避免重复建项。paca 不可用时在 `docs/plan/` 明确记录未同步，不伪造其状态，也不以访问失败阻止可执行的仓库内设计或文档工作。
 
 ## 代码与权限边界
 
-- `langs/` 持语言语义；`libs/` 持领域中立内置包（std/numa/rill + interop 边界）；`contribs/` 持可信宿主/引擎/传输；`apps/` 持应用。学习评价、发布治理、PLC 数据和 UI 不进入 core。
+- `langs/` 持语言语义；`libs/` 持领域中立内置包（std/numa/rill + interop 边界）；`contribs/` 持可信宿主/引擎/传输/编辑器与 npm 打包适配（node/）；`apps/` 持应用。学习评价、发布治理、PLC 数据和 UI 不进入 core。
 - 授权由启动器/宿主给定，候选代码、库、宏和 MOP 不得自行扩大文件根、可执行文件、环境变量或其他 grants。
 - fuel、deadline/取消、递归深度、进程隔离分别记账和验证，不能相互替代；不可抢占的 native 调用必须如实记录限制。
 - 静止镜像与活动续体、堆回收与外部资源清理、GC 与线程安全分别设计，不互相冒充。

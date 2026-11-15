@@ -767,7 +767,7 @@ impl Value {
 }
 
 /// Shared body of the `pretty_print` List/Vector branches: identical
-/// except for the bracket characters (plan/audit-remediation.md R7).
+/// except for the bracket characters (docs/plan/audit-remediation.md R7).
 fn pretty_seq(
     f: &mut impl std::fmt::Write,
     items: &Vector<Value>,

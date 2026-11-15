@@ -2,8 +2,8 @@
 //
 // npm publishes the files listed in `files`, rooted at the package, so a
 // file the wrapper expects beside it must survive that flattening. The
-// repository has npm/package.json next door, which is why
-// `require("../package.json")` looked correct here and resolved to
+// repository has contribs/node/zio-core/package.json next door, which is
+// why `require("../package.json")` looked correct here and resolved to
 // nothing once published: @lszio/zio@0.2.0 shipped a CLI that exited with
 // "Cannot find module '../package.json'" on its first invocation.
 //

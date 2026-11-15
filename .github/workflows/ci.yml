@@ -157,7 +157,7 @@ jobs:
       # @lszio/zio@0.2.0 requiring ../package.json: that resolves to the
       # engine package next door here, and to nothing once published, so
       # the CLI exited on its first invocation.
-      - run: node --test npm/zio/package-contract.test.mjs
+      - run: node --test contribs/node/zio/package-contract.test.mjs
 
   language-server:
     name: language server

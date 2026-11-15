@@ -113,7 +113,7 @@ jobs:
           # process execution (the jail) refuses with capability-denied
           # because it needs Linux namespaces — an implementation gap the
           # error names, not a stub that pretends to succeed. Windows
-          # stays named here and in plan/release.md rather than papered
+          # stays named here and in docs/plan/release.md rather than papered
           # over with a target that fails.
     steps:
       - uses: actions/checkout@v4
@@ -172,7 +172,7 @@ jobs:
     # Whole job is skipped on a dry run, unlike package-building jobs:
     # `cargo publish` resolves each crate from the registry as it goes,
     # so a local packaging dry-run cannot exercise the real dependency
-    # order and would be misleading. plan/release.md describes the
+    # order and would be misleading. docs/plan/release.md describes the
     # exception.
     if: needs.plan.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
@@ -246,8 +246,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/npm
-          cp npm/package.json dist/npm/
-          cp npm/README.md dist/npm/
+          cp contribs/node/zio-core/package.json dist/npm/
+          cp contribs/node/zio-core/README.md dist/npm/
           cp apps/site/public/wasm/zio_core.js \
              apps/site/public/wasm/zio_core.d.ts \
              apps/site/public/wasm/zio_core_bg.wasm \
@@ -294,9 +294,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/npm-cli
-          cp npm/zio/package.json npm/zio/README.md \
-             npm/zio/install.js dist/npm-cli/
-          cp -R npm/zio/bin dist/npm-cli/bin
+          cp contribs/node/zio/package.json contribs/node/zio/README.md \
+             contribs/node/zio/install.js dist/npm-cli/
+          cp -R contribs/node/zio/bin dist/npm-cli/bin
           node -e "
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('dist/npm-cli/package.json', 'utf8'));

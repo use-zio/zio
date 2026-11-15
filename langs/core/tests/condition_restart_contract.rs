@@ -1,5 +1,5 @@
 //! ZIO-006 Slice 1: condition / restart / cleanup contract on the AST
-//! executor (plan/history/specs/2026-10-16-zio-condition-restart-contract.md,
+//! executor (docs/plan/history/specs/2026-10-16-zio-condition-restart-contract.md,
 //! §13 verification matrix rows 1–6, 8, 11).
 //!
 //! Each check is a consumer-visible outcome: a final value, an error

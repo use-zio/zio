@@ -5,6 +5,14 @@
 
 ## 未发布（0.6-dev）
 
+### 仓库组织与站点
+
+- **内容收敛 `docs/` 单树**：`plan/` 整体迁入 `docs/plan/`（含 history/），`docs/manual/` 更名 `docs/book/`；根目录不再散落内容目录。
+- **站点只渲染产品面**：`docs/`（design/book/blog）与 `plan/` 语料全部下架（含 plan/history 不再生成页面）；导航收敛为入门/函数地图/库与 API/能力路线/在线运行/积木；语料深链改为仓库 GitHub 链接。
+- **`npm/` 迁入 `contribs/node/`**：`contribs/node/zio-core/`（wasm 引擎包）与 `contribs/node/zio/`（CLI 安装器）；release.yml/ci.yml 同步。
+- 发行同步：Dockerfile 不再拷贝/服务原文语料；install.sh 产物文档改为 docs + examples（plan 不随产物）。
+- **修复 project-status.sh**：rg 模式对齐 0.5 代码形状（`NativeFn::new(`，旧模式在 L7 重构后匹配 0 行且被 pipefail 静默杀死）+ rg 空匹配守护；`docs/plan/status.md` 重生成（9 crates / 862 tests / 46 特殊形式 / 147 natives）；feature-matrix 证据链接随布局迁移，loom/learning 分流项改指 use-zio/loom 与 use-zio/groiz 真实路径。
+
 ### 能力包（插件）
 
 - **CapabilitySet::union / from_bits / is_empty**：多能力授予组合可表达（仍是 launcher 固定，harness 从不自授）；zio-mcp `create_session` 移除单能力限制。

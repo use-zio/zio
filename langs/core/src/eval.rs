@@ -706,7 +706,7 @@ mod tests {
     use im::vector;
 
     use crate::error::ReaderError;
-    // Shared minimal test reader (plan/audit-remediation.md R3): one
+    // Shared minimal test reader (docs/plan/audit-remediation.md R3): one
     // implementation for the eval/control/letloop unit tests.
     use crate::testing::{test_read_tokens, test_tokenize};
 

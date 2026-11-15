@@ -1,5 +1,5 @@
 //! Zio MCP basic service (ZIO-009): stdio MCP over the harness
-//! (contract: plan/history/specs/2026-10-16-zio-execution-harness-contract.md §5–§15).
+//! (contract: docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md §5–§15).
 //!
 //! Wire format: one JSON-RPC 2.0 request per stdin line, one response
 //! line per request on stdout, flushed per response. stdout carries the

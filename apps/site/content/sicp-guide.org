@@ -4,7 +4,7 @@
 
 * 为什么用 SICP 检验一门语言
 
-SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手段**——一门语言是否"完备"，就看这些思想能否在它上面自然表达。zios 审核用它做了七项检验（S1–S7），全部程序实跑通过；本页给出每个思想的核心演示，完整推导与对照见[[/book/sicp-guide/][语法手册的完整章节]]。
+SICP 教的不是语法，而是三件事：**原语、组合手段、抽象手段**——一门语言是否"完备"，就看这些思想能否在它上面自然表达。zios 审核用它做了七项检验（S1–S7），全部程序实跑通过；本页给出每个思想的核心演示，完整推导与对照见[[https://github.com/use-zio/zio/blob/main/docs/book/sicp-guide.org][语法手册的完整章节]]。
 
 * S1 高阶抽象：sum、compose、不动点
 
@@ -270,7 +270,7 @@ SICP 的核心论断：=eval= / =apply= 两个函数构成的环就是语言语�
 
 #+END_SRC
 
-完整版（eval/apply 闭环：quote/if/fn/def/set!/do/cond + 调用，fact 10 = 3628800 在被解释语言里闭环）120 行，见[[/book/sicp-guide/][书稿 S6 节]]。
+完整版（eval/apply 闭环：quote/if/fn/def/set!/do/cond + 调用，fact 10 = 3628800 在被解释语言里闭环）120 行，见[[https://github.com/use-zio/zio/blob/main/docs/book/sicp-guide.org][书稿 S6 节]]。
 
 * S7 非确定性求值：CPS 版 amb
 
@@ -330,5 +330,5 @@ call-cc 版 amb 在嵌套跨帧回溯时有已知恢复点异常（0.3 边界，
 
 1. 先读[[/intro/][入门]]与[[/tutorial/][教程]]建立基本直觉；
 2. 用本页 S1–S7 逐个把玩——所有块共享一个会话，可以把 S5 的流喂给 S6 的元循环求值器；
-3. 语义边界与两处已知异常（跨 form 续体、amb 嵌套）见[[/language-reference/][语言参考]]；
-4. 想读完整推导与章节对照表，去[[/book/sicp-guide/][语法手册的完整章节]]。
+3. 语义边界与两处已知异常（跨 form 续体、amb 嵌套）见[[https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org][语言参考]]；
+4. 想读完整推导与章节对照表，去[[https://github.com/use-zio/zio/blob/main/docs/book/sicp-guide.org][语法手册的完整章节]]。
