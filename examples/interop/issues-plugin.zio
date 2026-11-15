@@ -1,0 +1,18 @@
+;; gh-issues 插件装载与 fail-closed 演示（无网络路径，CI 可重复）。
+;;   zio --lib-dir . examples/interop/issues-plugin.zio
+;;
+;; 真实读写 issue 需要 launcher 授权：Network 能力 + --app-env
+;; GITHUB_TOKEN；实测路径见 docs/design/plugins.org。本示例只证明两件
+;; 事：require 按需装载拿到 manifest 面；纯脚本上下文没有 host 平台
+;; natives，调用以 unbound-symbol 拒绝——插件装载了，能力没有，行为
+;; 如实分层，不静默降级。
+
+(require :libs.plugins.gh-issues :refer [plugin-manifest issues-list])
+
+(println "manifest:" (json-stringify (plugin-manifest)))
+
+(let [outcome (try (issues-list "use-zio/zio" {})
+                   (catch any (str *error*)))]
+  (println "capability probe:" outcome))
+
+(println "issues plugin done")

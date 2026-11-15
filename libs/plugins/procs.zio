@@ -1,0 +1,64 @@
+;; 协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`
+;; 才获得这一面。host 的进程传输是严格 NDJSON 帧协议（非 JSON 输出是
+;; protocol-violation），本插件把"启动 → 可选输入帧 → 收帧到 EOF → 收割
+;; 退出码"折叠成一次 proc-run，对齐 loom 外部适配器的 :subprocess 模式
+;; 与 groiz 的 worker jail 模式。
+;;
+;; 授权契约（launcher-owned）：ProcessSpawn 位 + executable 绝对路径授权
+;; （sidecar allowlist / jail 形状由 HostPolicy 决定）。环境变量名必须
+;; 在 policy.environment 白名单里，否则 capability-denied。
+;;
+;; config 形状（host/process-start 的 JSON 面）：
+;;   {:executable "/abs/path" :argv ["a" "b"] :cwd "/abs/dir"? :environment {NAME val}?}
+;; 收帧信封：{:status "frame"|"timeout"|"eof" :frame ...}。
+
+(export plugin-manifest proc-start proc-write proc-read proc-run proc-wait)
+
+(defn plugin-manifest []
+  {:name :procs
+   :capabilities [:process-spawn]
+   :description "NDJSON 协议 worker 的启动/收帧/收割——loom :subprocess 模式"
+   :host-natives ["host/process-start" "host/process-write" "host/process-read"
+                   "host/process-wait" "host/process-kill"]
+   :functions {:proc-run "spawn→write→read-until-eof→wait 的一次性编排"}})
+
+(defn proc-start [config]
+  (host/process-start config))
+
+(defn proc-write [handle frame]
+  (host/process-write handle frame))
+
+;; 读一帧。timeout-ms 缺省 5000；信封的 :status 见文件头。
+(defn proc-read
+  ([handle] (proc-read handle 5000))
+  ([handle timeout-ms]
+    (host/process-read handle timeout-ms)))
+
+;; 等待进程退出，返回退出码。
+(defn proc-wait [handle]
+  (host/process-wait handle))
+
+;; 一次性编排：spawn →（可选 :input 写一帧）→ 循环收帧到 EOF → wait。
+;; options：:input（帧值，写出前 json-stringify）、:timeout-ms（单帧读超时）。
+;; 返回 {:exit <退出码> :frames <帧值向量>}；读帧出错（协议违规/超时）
+;; 先收割退出码再抛出，现场不丢。
+(defn proc-run [config options]
+  (let [handle (host/process-start config)
+        timeout (get options :timeout-ms 5000)
+        input (get options :input nil)]
+    (when input
+      ;; 子进程在输入帧前退出时，写侧失败要让退出码说话。
+      (try (host/process-write handle input)
+        (catch any (do (host/process-kill handle)
+                        (error (str "procs: worker closed stdin before input: " *error*))))))
+    (let [frames (procs--drain handle timeout)
+          exit (host/process-wait handle)]
+      {:exit exit :frames frames})))
+
+;; 收帧循环：EOF/timeout 信封收敛即停，帧值进向量。
+(defn procs--drain [handle timeout]
+  (loop [acc (vector)]
+    (let [envelope (host/process-read handle timeout)]
+      (if (= (get envelope :status) "frame")
+        (recur (conj acc (get envelope :frame)))
+        acc))))

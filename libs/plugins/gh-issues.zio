@@ -1,0 +1,79 @@
+;; GitHub Issues 插件 —— capability pack 的一等示例：`(require :libs.plugins.gh-issues)`
+;; 才获得这一面，宿主按需装载而不是启动时全量携带。
+;;
+;; 授权契约（launcher-owned；本插件不授予任何东西）：
+;;   · Network      —— host 策略的 network 位（--app 授权面 / HostPolicy）；
+;;   · GITHUB_TOKEN —— --app-env GITHUB_TOKEN 经 host/getenv 读取。缺省时
+;;     只读调用以匿名配额发出，写调用被 GitHub 401 拒绝——两种失败都在
+;;     响应信封里如实呈现，不做静默降级。
+;;   · 前置面 —— 需要 host 平台 natives（host/http-request、host/getenv）。
+;;     未安装时这些符号 unbound，以 unbound-symbol 拒绝。
+;;
+;; 每次调用返回 {:status :json :raw}；:json 是响应体的 JSON 解码，
+;; :raw 是原文文本。非 2xx 以 http-status 错误拒绝，消息携带状态码与
+;; GitHub 的 message 字段（如可解析）。
+
+(export plugin-manifest issues-list issues-get issues-create issues-comment)
+
+(defn plugin-manifest []
+  {:name :gh-issues
+   :capabilities [:network :environment]
+   :description "GitHub issues 读写——host/http-request 的 REST 包装"
+   :host-natives ["host/http-request" "host/getenv"]
+   :functions {:issues-list "GET /repos/{repo}/issues（:state :per-page :page）"
+                :issues-get "GET /repos/{repo}/issues/{number}"
+                :issues-create "POST /repos/{repo}/issues（:title :body :labels）"
+                :issues-comment "POST /repos/{repo}/issues/{number}/comments（:body）"}})
+
+(defn gh--headers [token]
+  (if (nil? token)
+    {"Accept" "application/vnd.github+json"}
+    {"Accept" "application/vnd.github+json"
+      "Authorization" (str "Bearer " token)}))
+
+;; 统一请求/响应路径：构造信封、解码 body、把非 2xx 折叠成类型化错误。
+(defn gh--request [method url body-json]
+  (let [token (host/getenv "GITHUB_TOKEN")
+        request (if (nil? body-json)
+                  {:method method :url url :headers (gh--headers token)}
+                  {:method method :url url :headers (gh--headers token)
+                    :body (json-stringify body-json)})
+        response (host/http-request request)
+        status (get response :status)
+        raw (buffer->string (get response :body))]
+    (if (and (>= status 200) (< status 300))
+      {:status status :json (json-parse raw) :raw raw}
+      (let [detail (try (get (json-parse raw) "message")
+                        (catch any "（响应体不可解析为 JSON）"))]
+        (error (str "gh-issues: http-status " status " " method " " url " — " detail))))))
+
+;; 列出仓库 issues。repo 形如 "owner/repo"；options：:state（"open" 默认 |
+;; "closed" | "all"）、:per-page、:page。
+(defn issues-list [repo options]
+  (let [state (get options :state "open")
+        per-page (get options :per-page 30)
+        page (get options :page 1)
+        url (str "https://api.github.com/repos/" repo
+                  "/issues?state=" state "&per_page=" per-page "&page=" page)]
+    (gh--request "GET" url nil)))
+
+;; 读取单个 issue（含 body）。
+(defn issues-get [repo number]
+  (gh--request "GET"
+                (str "https://api.github.com/repos/" repo "/issues/" number)
+                nil))
+
+;; 创建 issue。fields：:title（必填）、:body、:labels（字符串向量）。
+(defn issues-create [repo fields]
+  (let [payload {"title" (get fields :title)
+                  "body" (get fields :body nil)
+                  "labels" (get fields :labels nil)}]
+    (gh--request "POST"
+                  (str "https://api.github.com/repos/" repo "/issues")
+                  payload)))
+
+;; 在 issue 上留言，fields：:body（必填）。
+(defn issues-comment [repo number fields]
+  (gh--request "POST"
+                (str "https://api.github.com/repos/" repo "/issues/" number "/comments")
+                {"body" (get fields :body)}))

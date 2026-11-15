@@ -367,6 +367,28 @@ fn cancel_with_wrong_or_stale_run_id_does_not_stop_the_inflight_run() {
 }
 
 #[test]
+fn create_session_grants_several_capabilities() {
+    // CapabilitySet::from_bits made multi-capability sessions expressible;
+    // the granted set must be exactly what the request named.
+    let mut server = ServerProcess::start();
+    let created = server.call_tool(
+        "create_session",
+        json!({ "capabilities": { "FileRead": true, "JsEngine": true } }),
+    );
+    let session_id = created["session_id"].as_u64().expect("session_id");
+    // A read that crosses the granted boundary stays denied, so the set is
+    // not "everything": FileWrite was never named.
+    let response = server.call_tool_raw(
+        "eval",
+        json!({ "session_id": session_id, "name": "spit", "source": r#"(spit "/tmp/zio-mcp-multi-cap-canary.txt" "x")"# }),
+    );
+    let payload = tool_payload(&response);
+    let error = &payload["error"];
+    assert_eq!(error["kind"], "CapabilityDenied", "payload: {payload}");
+    assert_eq!(error["capability"], "FileWrite");
+}
+
+#[test]
 fn capability_denied_maps_to_typed_error() {
     let mut server = ServerProcess::start();
     let created = server.call_tool("create_session", json!({ "capabilities": {} }));

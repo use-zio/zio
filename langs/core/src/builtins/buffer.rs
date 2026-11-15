@@ -61,6 +61,17 @@ idx 与 val 都必须是整数，val 按 u8 截断；越界是带长度信息的
     category: "buffer",
 };
 
+static BUFFER_TO_STRING_META: NativeMetadata = NativeMetadata {
+    params: &["buf"],
+    rest: None,
+    doc: "(buffer->string buf) — 把缓冲区 buf 按 UTF-8 解码为字符串。
+缓冲区内容不是合法 UTF-8 时类型化拒绝，不静默替换字节。
+
+  (buffer->string (bytes \"hi\"))
+  ;; => \"hi\"",
+    category: "buffer",
+};
+
 pub fn bytes_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
@@ -149,7 +160,31 @@ pub fn buffer_set_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
     }
 }
 
+pub fn buffer_to_string_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let buf = match &args[0] {
+        Value::Buffer(b) => b,
+        other => return Err(EvalError::type_error("buffer", other.value_type())),
+    };
+    let lock = buf.lock();
+    match std::str::from_utf8(&lock) {
+        Ok(text) => Ok(Value::String(text.to_string())),
+        Err(_) => Err(EvalError::custom(
+            "invalid-input: buffer is not valid UTF-8",
+        )),
+    }
+}
+
 pub fn register(env: &Gc<Env>) {
+    env.set(
+        "buffer->string".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("buffer->string", buffer_to_string_fn)
+                .with_metadata(&BUFFER_TO_STRING_META),
+        )),
+    );
     env.set(
         "bytes".into(),
         Value::NativeFunction(Arc::new(

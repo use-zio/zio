@@ -128,6 +128,26 @@ fn capability_set_immutable() {
     assert!(!s.capabilities().contains(Capability::Network));
 }
 
+#[test]
+fn capability_set_union_and_from_bits() {
+    // Multi-capability grants are still launcher-fixed: the set is exactly
+    // the union of what was named, nothing more.
+    let read = CapabilitySet::with(Capability::FileRead);
+    let net = CapabilitySet::from_bits([Capability::Network, Capability::JsEngine]);
+    let combined = read.union(&net);
+    assert!(combined.contains(Capability::FileRead));
+    assert!(combined.contains(Capability::Network));
+    assert!(combined.contains(Capability::JsEngine));
+    assert!(!combined.contains(Capability::FileWrite), "not granted");
+    assert!(!combined.contains(Capability::ProcessSpawn), "not granted");
+    assert!(!read.is_empty());
+    assert!(CapabilitySet::empty().is_empty());
+    assert!(CapabilitySet::from_bits([]).is_empty());
+    // union is pure: the inputs must survive unchanged.
+    assert!(!net.contains(Capability::FileRead));
+    assert_eq!(net, CapabilitySet::from_bits([Capability::Network, Capability::JsEngine]));
+}
+
 // ---- Slice 2: real EvalRuntime, output capture, budgets, image restore ----
 
 use std::time::{Duration, Instant};

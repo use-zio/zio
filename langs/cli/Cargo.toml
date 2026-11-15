@@ -8,11 +8,20 @@ authors.workspace = true
 description = "The Zio language entry point: REPL, script runner, bounded candidate runner, and application launcher"
 readme = "../../README.md"
 
+[features]
+default = ["js-engine", "host-platform"]
+# Lean builds: the language surface is always complete; these features
+# select which engine families are linked and registered at all. An app
+# launcher built without host-platform refuses --app instead of running
+# with a silently reduced surface.
+js-engine = ["dep:zio-js"]
+host-platform = ["dep:zio-host"]
+
 [dependencies]
 zio-core = { workspace = true }
-zio-host = { workspace = true }
+zio-host = { workspace = true, optional = true }
 # Native JS interop (J00): the engine binding plus its Zio surface.
-zio-js = { workspace = true }
+zio-js = { workspace = true, optional = true }
 im = "15.1.0"
 
 # The crate target stays `zio-cli` on purpose. Declaring `[[bin]] name =

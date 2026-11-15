@@ -28,9 +28,9 @@
 //!   mismatched or already-delivered id is a typed error;
 //! - `ValueRef`: integers as decimal strings (bigint precision, contract
 //!   §6 row 6); every other value is a to-string fallback;
-//! - `CapabilitySet` in zio-core has no union constructor yet, so
-//!   `create_session` grants a single capability or none and rejects a
-//!   request naming several true flags (never silently under-grants).
+//! - `create_session` grants exactly the capability flags the request
+//!   names (zero or several, via `CapabilitySet::from_bits`); the set is
+//!   fixed for the session's lifetime, as everywhere in the harness.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -732,11 +732,10 @@ fn name_and_source(params: &Json) -> Result<(String, &str), ()> {
     Ok((name, source))
 }
 
-/// Capability flags → `CapabilitySet` (contract §4). The harness API can
-/// express zero or one bit — zio-core `CapabilitySet` has no union
-/// constructor yet — so a request naming several true flags is rejected
-/// rather than silently under-granted; the set is exactly what was
-/// asked, or the request fails.
+/// Capability flags → `CapabilitySet` (contract §4). The request grants
+/// exactly the flags it names — zero or several, via
+/// `CapabilitySet::from_bits` — and the set is fixed for the session's
+/// lifetime; nothing is granted implicitly.
 fn parse_capabilities(params: &Json) -> Result<CapabilitySet, String> {
     let Some(capabilities) = params.get("capabilities") else {
         return Ok(CapabilitySet::empty());
@@ -756,15 +755,7 @@ fn parse_capabilities(params: &Json) -> Result<CapabilitySet, String> {
             granted.push(bit);
         }
     }
-    match granted.as_slice() {
-        [] => Ok(CapabilitySet::empty()),
-        [bit] => Ok(CapabilitySet::with(*bit)),
-        _ => Err(
-            "multiple capabilities requested, but zio-core CapabilitySet has no union \
-             constructor yet; grant a single capability"
-                .to_string(),
-        ),
-    }
+    Ok(CapabilitySet::from_bits(granted))
 }
 
 /// Budget fields → `Budgets` (contract §8). Every item is opt-in.

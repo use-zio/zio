@@ -54,8 +54,27 @@ impl CapabilitySet {
             bits: 1 << bit as u64,
         }
     }
+    /// Combine two granted sets. The union is still fixed by the caller
+    /// at session construction; the harness never grants a bit itself.
+    pub fn union(&self, other: &Self) -> Self {
+        Self {
+            bits: self.bits | other.bits,
+        }
+    }
+    /// Build a set from several capabilities at once (the multi-argument
+    /// counterpart of [`CapabilitySet::with`]).
+    pub fn from_bits(bits: impl IntoIterator<Item = Capability>) -> Self {
+        Self {
+            bits: bits
+                .into_iter()
+                .fold(0, |acc, bit| acc | (1 << bit as u64)),
+        }
+    }
     pub fn contains(&self, bit: Capability) -> bool {
         self.bits & (1 << bit as u64) != 0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bits == 0
     }
 }
 

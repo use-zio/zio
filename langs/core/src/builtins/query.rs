@@ -833,7 +833,7 @@ fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<
         return Err(EvalError::wrong_arg_count(0, args.len()));
     }
     let mut map = HashMap::new();
-    map.insert(map_key("schema-version"), Value::Integer(1));
+    map.insert(map_key("schema-version"), Value::Integer(2));
     map.insert(
         map_key("runtime-version"),
         Value::String(env!("CARGO_PKG_VERSION").to_string()),
@@ -848,6 +848,18 @@ fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<
     // The local query service is available; remote restart of a paused
     // run is not shipped and must not be claimed.
     map.insert(map_key("remote-restart"), Value::Boolean(false));
+    // Engines report live truth: an entry symbol exists in the root
+    // environment only when the embedding process registered that engine
+    // (registration is at install time; the engine itself is constructed
+    // on first use). Presence never asserts authorization — an installed
+    // engine without a granted capability still refuses.
+    let env = _engine.env();
+    let engine_present = |name: &str| Value::Boolean(env.get(name).is_some());
+    let mut engines = HashMap::new();
+    engines.insert(map_key("js"), engine_present("js/new"));
+    engines.insert(map_key("py"), engine_present("py/start"));
+    engines.insert(map_key("host"), engine_present("host/http-request"));
+    map.insert(map_key("engines"), Value::Map(engines));
     Ok(Value::Map(map))
 }
 
@@ -907,10 +919,12 @@ static LANGUAGE_CAPABILITIES_META: NativeMetadata = NativeMetadata {
     params: &[],
     rest: None,
     category: "query",
-    doc: "(language-capabilities) — 返回当前运行时声明的能力：schema/runtime 版本、编译目标、结构化查询可用性与 remote-restart: false。
-宿主 I/O 授权、pause 与 GC 不在此断言。
+    doc: "(language-capabilities) — 返回当前运行时声明的能力：schema/runtime 版本、编译目标、结构化查询可用性、remote-restart: false 与 :engines 探测表（schema 2）。
+:engines 按 js/py/host 三族报告对应入口符号是否已在当前 root 注册——注册即安装、引擎本体首次使用才构建；presence 不等于授权，未授予能力的引擎照样拒绝。宿主 I/O 授权、pause 与 GC 不在此断言。
   (get (language-capabilities) :remote-restart)
-  ;; => false",
+  ;; => false
+  (get (get (language-capabilities) :engines) :js)
+  ;; => true（cli/app 面）或 false（纯 core 嵌入）",
 };
 
 /// Install the query service bindings into the root environment.

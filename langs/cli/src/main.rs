@@ -63,6 +63,7 @@ fn repl_ctx() -> Result<EvalContext, EvalError> {
 
 fn repl_ctx_rc() -> Result<Rc<EvalContext>, EvalError> {
     let ctx = Rc::new(repl_ctx()?);
+    #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
     Ok(ctx)
 }
@@ -128,6 +129,7 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
         roots.push(parent.to_path_buf());
     }
     let ctx = Rc::new(make_ctx(language_roots(&roots)?)?);
+    #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
     Ok(ctx)
 }
@@ -510,56 +512,71 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
     // widen what an installed application loads.
     let ctx = make_ctx(ModuleRoots::new(roots)?)?;
 
-    let mut policy = zio_host::HostPolicy {
-        argv: std::env::args().skip(1).collect(),
-        network: true,
-        process: true,
-        tensor: launch.tensor_backend.is_some(),
-        stdio: true,
-        ..Default::default()
-    };
-    if let Some(data_root) = launch.data_root() {
-        policy.write_roots.push(data_root.to_path_buf());
-        policy.read_roots.push(data_root.to_path_buf());
+    // The host platform is an engine family, not the language surface: a
+    // binary built without it refuses the app path instead of running the
+    // application with a silently reduced capability set.
+    #[cfg(not(feature = "host-platform"))]
+    {
+        let _ = &launch;
+        let _ = &ctx;
+        return Err(EvalError::custom(
+            "capability-denied: --app requires a zio build with the host-platform feature",
+        ));
     }
-    if let Some(app_root) = &launch.app_root {
-        policy.read_roots.push(app_root.clone());
+
+    #[cfg(feature = "host-platform")]
+    {
+        let mut policy = zio_host::HostPolicy {
+            argv: std::env::args().skip(1).collect(),
+            network: true,
+            process: true,
+            tensor: launch.tensor_backend.is_some(),
+            stdio: true,
+            ..Default::default()
+        };
+        if let Some(data_root) = launch.data_root() {
+            policy.write_roots.push(data_root.to_path_buf());
+            policy.read_roots.push(data_root.to_path_buf());
+        }
+        if let Some(app_root) = &launch.app_root {
+            policy.read_roots.push(app_root.clone());
+        }
+        for share in &launch.app_share {
+            policy.read_roots.push(share.clone());
+        }
+        // The UI tree may sit beside the share rather than inside it, so it
+        // is granted on its own.
+        if let Some(web_root) = &launch.web_root {
+            policy.read_roots.push(web_root.clone());
+        }
+        // The worker's interpreter and script must be readable by the service
+        // to be mounted into the jail, and /usr is what any interpreter links
+        // against after pivot_root. These are launcher-decided grants, like
+        // the tensor backend: the config map cannot widen them.
+        policy.read_roots.push(PathBuf::from("/usr"));
+        for mount in &launch.worker_mounts {
+            policy.read_roots.push(mount.clone());
+        }
+        // The tensor backend and its interpreter are granted as fixed paths,
+        // and only here. The application passes a config map, but the map
+        // cannot widen what was granted: see `tensor::config`.
+        if let Some(backend) = &launch.tensor_backend {
+            policy.trusted_tensor_backend = Some(backend.clone());
+        }
+        if let Some(python) = &launch.tensor_python {
+            policy.trusted_tensor_python = Some(python.clone());
+        }
+        // Only the environment names the launcher declares are visible; every
+        // other read is refused by the host, so the application cannot widen
+        // its own view of the process environment.
+        for name in &launch.env_names {
+            policy.environment.insert(name.clone());
+        }
+        // Sidecar grants are exact executable paths the launcher named; the
+        // application's own config cannot add to this list.
+        policy.sidecars = launch.sidecars.clone();
+        zio_host::install(&ctx, policy)?;
     }
-    for share in &launch.app_share {
-        policy.read_roots.push(share.clone());
-    }
-    // The UI tree may sit beside the share rather than inside it, so it
-    // is granted on its own.
-    if let Some(web_root) = &launch.web_root {
-        policy.read_roots.push(web_root.clone());
-    }
-    // The worker's interpreter and script must be readable by the service
-    // to be mounted into the jail, and /usr is what any interpreter links
-    // against after pivot_root. These are launcher-decided grants, like
-    // the tensor backend: the config map cannot widen them.
-    policy.read_roots.push(PathBuf::from("/usr"));
-    for mount in &launch.worker_mounts {
-        policy.read_roots.push(mount.clone());
-    }
-    // The tensor backend and its interpreter are granted as fixed paths,
-    // and only here. The application passes a config map, but the map
-    // cannot widen what was granted: see `tensor::config`.
-    if let Some(backend) = &launch.tensor_backend {
-        policy.trusted_tensor_backend = Some(backend.clone());
-    }
-    if let Some(python) = &launch.tensor_python {
-        policy.trusted_tensor_python = Some(python.clone());
-    }
-    // Only the environment names the launcher declares are visible; every
-    // other read is refused by the host, so the application cannot widen
-    // its own view of the process environment.
-    for name in &launch.env_names {
-        policy.environment.insert(name.clone());
-    }
-    // Sidecar grants are exact executable paths the launcher named; the
-    // application's own config cannot add to this list.
-    policy.sidecars = launch.sidecars.clone();
-    zio_host::install(&ctx, policy)?;
     Ok(ctx)
 }
 
