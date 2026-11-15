@@ -104,7 +104,10 @@ if [ -n "$TRIPLE" ]; then
 fi
 
 echo "==> building (profile: $PROFILE, target: ${TRIPLE:-host})"
-cargo build -p zio-cli -p zio-lsp "${CARGO_FLAGS[@]}"
+# bash 3.2 (macOS system bash) treats an empty array expansion as unbound
+# under `set -u`; the conditional expansion keeps the debug profile (empty
+# CARGO_FLAGS) working there.
+cargo build -p zio-cli -p zio-lsp ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 # When a triple is named, the binaries live under target/<triple>/…;
 # otherwise they are the host build's target/<profile>/….
