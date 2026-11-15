@@ -3,13 +3,22 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
-## 未发布（0.6-dev）
+## 0.6.0 — 2026-11-15
+
+主题：**仓库与产品形态的 0.6 一轮**——组织收敛、产物自描述、站点产品化、WP-08 包管理、工具自宿。tag 与产物发布在 GitHub Actions 停用期间待手动执行（发布/部署后续参考 dokploy 路径）。
+
+### 自宿工具（脚本即示例）
+
+- **`tools/zio/` 工具目录**：仓库工具链用 zio 自己写——`export-symbol-map.zio`（自 tools/ 迁入）、`project-status.zio`（吸收 project-status.sh 的状态表核心：crate 数/特殊形式/可运行示例直接从文件算，cargo/rg 独占的两个事实由薄壳经 stdin 传入，stdin 为空时如实显示 "-"）、`pkg-registry.zio`（校验 registry/packs.zio 与 WP-08 合同一致：schema/source 模板/versions/universal·targets/sha256 十六进制形状，违规 (error) 带命名原因非零退出）。
+- **`manifest.tsv` 同一约定**：`file|status|stdout 标记`，example_contract 扩展为双树实跑（examples/ 与 tools/zio/ 同一 runner）。
+- **站点 `/tools/` 页**：tools 集合（zioLibDocs 同一 `;; doc:` 提取，指向 tools/zio/），每脚本一页：头文档 + 符号 + 可在线运行的示例块 + 仓库源码深链；导航新增"工具"。脚本即示例——工具、文档、合同测试一份源码三处受益。
 
 ### 包管理（WP-08）
 
-- **`zio pkg` 命令族**：init / add / remove / update / install [--offline] [--frozen] / list / pack——项目清单 `zio.json`（约束仅精确与 `^` 两式）、锁文件 `zio.lock`（版本 + 归档 sha256 内容身份）、仓库内 registry/packs.json 索引（universal 源包 + targets 二进制包）、缓存 `$ZIO_HOME/packs/<name>/<version>/`；锁文件重装字节一致、断网命中缓存、缺包/校验失败/冲突明确报错（WP-08 验收逐条，package_manager_contract.rs 9 测试在临时项目+临时 HOME+真实本地包源上跑真 CLI）。
-- **锁文件即授权根**：`language_roots` 把锁定的 pack 缓存目录作为普通 `ModuleRoots` 传入——与 `--lib-dir` 同一机制，无新特权；损坏的锁文件让运行失败而不是悄悄丢根。安装 ≠ 授权原则不破（PACK.json 的 capabilities 是需求声明）。
-- **解包防线**：`..`/绝对路径/ symlink/顶层白名单（PACK.json、`<name>/`、`bin/`）逐条拒绝；tar 权限位保留（二进制 pack 的可执行位不丢）；staging→rename 原子落位。
+- **pkg 数据文件是 zio data，不是 JSON**：项目清单 `zio.pkg`、锁文件 `zio.lock`、registry 索引 `registry/packs.zio`、pack 清单 `PACK.zio` 全部走与源码同一个 reader——零转换差异（自宿工具 `(read-syntax)` 直接吃），`;;` 注释合法（锁文件头部写明"生成物勿手改"），发射端键排序 + 72 列内联预算保证重生成零 diff；数据形状合同只收字符串/整数/布尔/向量/keyword 键 map，list/symbol/float/nil 拒绝并说明原因。Rust 侧不再依赖 serde_json。
+- **`zio pkg` 命令族**：init / add / remove / update / install [--offline] [--frozen] / list / pack——项目清单 `zio.pkg`（约束仅精确与 `^` 两式）、锁文件 `zio.lock`（版本 + 归档 sha256 内容身份）、仓库内 registry/packs.zio 索引（universal 源包 + targets 二进制包）、缓存 `$ZIO_HOME/packs/<name>/<version>/`；锁文件重装字节一致、断网命中缓存、缺包/校验失败/冲突明确报错（WP-08 验收逐条，package_manager_contract.rs 9 测试在临时项目+临时 HOME+真实本地包源上跑真 CLI，夹具与解析合同均以 zio data 表达）。
+- **锁文件即授权根**：`language_roots` 把锁定的 pack 缓存目录作为普通 `ModuleRoots` 传入——与 `--lib-dir` 同一机制，无新特权；损坏的锁文件让运行失败而不是悄悄丢根。安装 ≠ 授权原则不破（PACK.zio 的 capabilities 是需求声明）。
+- **解包防线**：`..`/绝对路径/ symlink/顶层白名单（PACK.zio、`<name>/`、`bin/`）逐条拒绝；tar 权限位保留（二进制 pack 的可执行位不丢）；staging→rename 原子落位。
 - **MCP 即 pack**：`zio mcp` 子命令从锁定的 mcp 包 exec `bin/zio-mcp`（stdio 直通，退出码透传）；缺包时提示 `zio pkg add mcp`。端到端实测：真 zio-mcp 二进制打包 → 本地 registry → `pkg add` → `zio mcp` initialize 握手返回 serverInfo。
 - **zio-mcp 修复**：stdin EOF 后 drain 响应通道再退出——一次性客户端（发一条请求即关管）不再丢最后一条响应。
 - 设计文档 docs/design/packages.org（术语分层/清单/锁/registry/缓存/命令/授权边界/明确不做/合同验收）；install.sh 把 registry 索引随产物分发到 share/zio/registry。

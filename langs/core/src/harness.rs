@@ -65,9 +65,7 @@ impl CapabilitySet {
     /// counterpart of [`CapabilitySet::with`]).
     pub fn from_bits(bits: impl IntoIterator<Item = Capability>) -> Self {
         Self {
-            bits: bits
-                .into_iter()
-                .fold(0, |acc, bit| acc | (1 << bit as u64)),
+            bits: bits.into_iter().fold(0, |acc, bit| acc | (1 << bit as u64)),
         }
     }
     pub fn contains(&self, bit: Capability) -> bool {

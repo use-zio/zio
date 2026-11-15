@@ -1,0 +1,70 @@
+;; ── 项目状态表 ───────────────────────────────────────────────
+;; doc: `project-status` — 生成 docs/plan/status.md 的事实表。zio 自己
+;;      算"能从文件里读到的一切"：workspace 成员数（Cargo.toml）、
+;;      特殊形式数（special/mod.rs 的注册臂）、可运行示例数
+;;      （examples/manifest.tsv）；只有 cargo/rg 才能给出的两个数字
+;;      （Rust 测试、native 绑定）由 tools/project-status.sh 从 stdin
+;;      传两行进来，stdin 为空（EOF）时如实显示 "-"——工具不编造它
+;;      看不到的事实。
+;; 用法（shell 侧只负责两个 cargo/rg 事实，两行 stdin 传入）：
+;; printf '%s\n%s\n' "$tests" "$natives" | zio tools/zio/project-status.zio
+;; 在线可跑的最小读法（不依赖 stdin，直接数 workspace 成员）：
+;;   (count (filter (fn [p] (str-contains? p "\""))
+;;                  (str-split "," "members = [\"langs/core\", \"langs/cli\"]")))
+
+(defn read-fact []
+  (let [line (read-line)]
+    (if (or (nil? line) (= "" line)) "-" line)))
+
+;; 整文件按行切开（str-split 的分隔符在前：sep 在前、s 在后）。
+(defn slurp-lines [path]
+  (str-split "\n" (slurp path)))
+
+;; members = [ ... ]：取 "members" 之后第一个 [ 到下一个 ] 之间的内容，
+;; 单行与多行写法都成立（假设数组内注释不含 ]，当前 workspace 清单满足）。
+(defn member-count [segment]
+  (count (filter (fn [piece] (str-contains? piece "\""))
+                 (str-split "," segment))))
+
+(defn count-members [cargo]
+  (let [head (str-index-of cargo "members")]
+    (if (< head 0)
+      0
+      (let [after (subs cargo (+ head (count "members")) (count cargo))
+            open (str-index-of after "[")
+            close (str-index-of after "]")]
+        (if (or (< open 0) (< close 0))
+          0
+          (member-count (subs after (+ open 1) close)))))))
+
+;; 注册臂形状："name" => …（行首引号 + " =>"）。与旧 shell 统计
+;; （rg '^\s*"[^"]+" =>'）同一语义，只是把正则换成字符串判断。
+(defn count-special-forms []
+  (count (filter (fn [line]
+                   (let [trimmed (str-trim line)]
+                     (and (str-starts-with? trimmed "\"")
+                          (str-contains? line "\" =>"))))
+                 (slurp-lines "langs/core/src/special/mod.rs"))))
+
+;; file|status|marker：第二列恰为 "runnable" 的行数。
+(defn count-runnable-examples []
+  (count (filter (fn [line]
+                   (let [fields (str-split "|" line)]
+                     (and (= 3 (count fields))
+                          (= "runnable" (str-trim (nth fields 1))))))
+                 (filter (fn [line]
+                           (not (str-starts-with? (str-trim line) "#")))
+                         (slurp-lines "examples/manifest.tsv")))))
+
+(println "# Zio Project Status")
+(println "")
+(println "> Generated with `tools/project-status.sh`. Verify with `tools/project-status.sh --check`.")
+(println "")
+(println "| Fact | Value |")
+(println "| --- | --- |")
+(println (str-join " " "| Workspace crates |"
+                   (count-members (slurp "Cargo.toml")) "|"))
+(println (str-join " " "| Rust tests |" (read-fact) "|"))
+(println (str-join " " "| Special forms |" (count-special-forms) "|"))
+(println (str-join " " "| Native bindings |" (read-fact) "|"))
+(println (str-join " " "| Runnable examples |" (count-runnable-examples) "|"))

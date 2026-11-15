@@ -48,4 +48,19 @@ const api = defineCollection({
   }),
 });
 
-export const collections = { pages, api };
+// The repo's own tooling, written in zio itself (tools/zio/). Same `;; doc:`
+// extraction as the library reference — the scripts ARE documentation and
+// runnable examples of scripting zio with zio.
+const tools = defineCollection({
+  loader: zioLibDocs([
+    { dir: fileURLToPath(new URL('../../../tools/zio/', import.meta.url)), prefix: '' },
+  ]),
+  schema: z.object({
+    title: z.string(),
+    file: z.string(),
+    symbolCount: z.number(),
+    symbols: z.array(z.object({ name: z.string(), kind: z.string() })),
+  }),
+});
+
+export const collections = { pages, api, tools };

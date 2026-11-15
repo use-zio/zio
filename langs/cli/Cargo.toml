@@ -30,7 +30,6 @@ im = "15.1.0"
 # checksums and tar.gz packs. ureq is CLI-infrastructure networking for
 # downloads — gated behind host-platform, deliberately separate from the
 # language's zero-redirect host/http-request capability surface.
-serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"
@@ -39,7 +38,6 @@ ureq = { version = "2", optional = true }
 # Package-manager contract tests craft real archives (including hostile
 # ones) and hash them; the crates are already dependencies of the CLI.
 [dev-dependencies]
-serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"

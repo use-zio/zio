@@ -1,7 +1,7 @@
 //! `zio pkg` — pack management: the distribution layer for capability
 //! packs (WP-08, docs/design/packages.org).
 //!
-//! Project manifest (`zio.json`) declares deps; the resolver picks the
+//! Project manifest (`zio.pkg`) declares deps; the resolver picks the
 //! highest registry version satisfying each constraint; the lockfile
 //! (`zio.lock`) records the chosen version and the archive's sha256 —
 //! the content identity a reinstall must reproduce byte for byte.
@@ -9,6 +9,13 @@
 //! ordinary module roots (the same `ModuleRoots` machinery as
 //! `--lib-dir`), and pack code still runs under whatever capabilities
 //! the launcher granted.
+//!
+//! Every file this layer reads or writes — manifest, lockfile, registry
+//! index, pack manifest — is a zio data literal parsed by the same
+//! reader as source code. One grammar, two consumers: the CLI here and
+//! any zio tool can `(read-syntax)` all of them, with no conversion
+//! layer in between. Emission is deterministic (keys sorted, fixed
+//! layout) so a regenerate never diffs.
 //!
 //! Networking here is CLI-infrastructure — a dedicated agent with
 //! redirects — deliberately separate from the language's zero-redirect
@@ -25,11 +32,14 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
-use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
+use zio_core::reader;
+use zio_core::sexp::Sexp;
 
-const MANIFEST: &str = "zio.json";
+const MANIFEST: &str = "zio.pkg";
 const LOCK: &str = "zio.lock";
+const PACK_MANIFEST: &str = "PACK.zio";
+const REGISTRY_INDEX: &str = "packs.zio";
 const REDIRECT_LIMIT: u32 = 5;
 
 // ── Shared plumbing ─────────────────────────────────────────────
@@ -61,19 +71,236 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn read_json(path: &Path) -> Result<Json, String> {
+// ── Data files: one zio data literal per file ───────────────────
+//
+// Manifest, lockfile, registry index and pack manifest share the
+// language's reader — the grammar a manifest accepts is the grammar
+// zio accepts, so there is no dialect to drift. The parse side is the
+// real `zio_core::reader`; the write side is a fixed-layout emitter
+// (sorted keys, 72-column inline budget) so regeneration is stable.
+
+/// The data shapes pkg files may contain. Lists, symbols, floats and
+/// nil are code-flavoured values, not pkg data, and are refused with
+/// the reason — the contract is the same strictness the constraint
+/// grammar keeps.
+enum Data {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Vec(Vec<Data>),
+    Map(BTreeMap<String, Data>),
+}
+
+impl Data {
+    fn get(&self, key: &str) -> Option<&Data> {
+        match self {
+            Data::Map(map) => map.get(key),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Data::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_int(&self) -> Option<i64> {
+        match self {
+            Data::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    fn as_map(&self) -> Option<&BTreeMap<String, Data>> {
+        match self {
+            Data::Map(map) => Some(map),
+            _ => None,
+        }
+    }
+}
+
+fn sexp_to_data(sexp: &Sexp, what: &str) -> Result<Data, String> {
+    match sexp {
+        Sexp::Boolean(b) => Ok(Data::Bool(*b)),
+        Sexp::Integer(i, _) => Ok(Data::Int(*i)),
+        Sexp::String(s, _) => Ok(Data::Str(s.clone())),
+        Sexp::Vector(items, _) => Ok(Data::Vec(
+            items
+                .iter()
+                .map(|item| sexp_to_data(item, what))
+                .collect::<Result<Vec<_>, String>>()?,
+        )),
+        Sexp::Map(entries, _) => {
+            let mut map = BTreeMap::new();
+            for (key, value) in entries {
+                let name = match key {
+                    // Keyword keys are the house style; string keys are
+                    // accepted for names a keyword cannot spell.
+                    Sexp::Keyword(name, _) | Sexp::String(name, _) => name.clone(),
+                    other => {
+                        return Err(format!(
+                            "{what}: map key {other:?} is not a keyword or string"
+                        ));
+                    }
+                };
+                map.insert(name, sexp_to_data(value, what)?);
+            }
+            Ok(Data::Map(map))
+        }
+        other => Err(format!(
+            "{what}: {other:?} is not pkg data (strings, integers, booleans, vectors, keyword-keyed maps)"
+        )),
+    }
+}
+
+/// Parse a pkg file: exactly one data literal, comments allowed.
+fn read_data(path: &Path) -> Result<Data, String> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
+    let what = path.display().to_string();
+    let forms =
+        reader::read_program(&text).map_err(|e| format!("{what} is not valid zio data: {e}"))?;
+    if forms.len() != 1 {
+        return Err(format!(
+            "{what}: expected exactly one data literal, found {}",
+            forms.len()
+        ));
+    }
+    sexp_to_data(&forms[0], &what)
 }
 
-fn write_json(path: &Path, value: &Json) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(path, text + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()))
+fn quote_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
-fn json_str<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Json::as_str)
+/// A name spelled as a keyword when the reader is guaranteed to give
+/// the same string back; anything else falls back to a string key.
+fn key_token(name: &str) -> String {
+    let keyword_safe = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+._!?$&*-".contains(c));
+    if keyword_safe {
+        format!(":{name}")
+    } else {
+        quote_string(name)
+    }
+}
+
+/// Inline rendering for small values; `None` once the line passes the
+/// budget, which is what pushes nested maps onto their own lines.
+fn render_inline(value: &Data) -> Option<String> {
+    const INLINE_BUDGET: usize = 72;
+    let text = match value {
+        Data::Bool(b) => b.to_string(),
+        Data::Int(i) => i.to_string(),
+        Data::Str(s) => quote_string(s),
+        Data::Vec(items) => {
+            let mut out = String::from("[");
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&render_inline(item)?);
+            }
+            out.push(']');
+            out
+        }
+        Data::Map(map) => {
+            let mut out = String::from("{");
+            for (index, (key, value)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&key_token(key));
+                out.push(' ');
+                out.push_str(&render_inline(value)?);
+            }
+            out.push('}');
+            out
+        }
+    };
+    (text.len() <= INLINE_BUDGET).then_some(text)
+}
+
+/// Pretty rendering: the first key hugs the opening brace, later keys
+/// hang at one space past it, and a child too wide for inline sits at
+/// the same column — `{:packs {:mcp {:version "…"}}}` prints as
+/// `{:packs\n {:mcp\n  {:version "…"}}}`.
+fn render_pretty(value: &Data, brace_col: usize) -> String {
+    match value {
+        Data::Map(map) => {
+            let entry_col = brace_col + 1;
+            let mut out = String::from("{");
+            for (index, (key, value)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push('\n');
+                    out.push_str(&" ".repeat(entry_col));
+                }
+                out.push_str(&key_token(key));
+                match render_inline(value) {
+                    Some(inline) => {
+                        out.push(' ');
+                        out.push_str(&inline);
+                    }
+                    None => {
+                        out.push('\n');
+                        out.push_str(&" ".repeat(entry_col));
+                        out.push_str(&render_pretty(value, entry_col));
+                    }
+                }
+            }
+            out.push('}');
+            out
+        }
+        Data::Vec(items) => {
+            let item_col = brace_col + 1;
+            let mut out = String::from("[");
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push('\n');
+                    out.push_str(&" ".repeat(item_col));
+                }
+                match render_inline(item) {
+                    Some(inline) => {
+                        out.push_str(&inline);
+                    }
+                    None => {
+                        out.push_str(&" ".repeat(item_col + 1));
+                        out.push_str(&render_pretty(item, item_col + 1));
+                    }
+                }
+            }
+            out.push(']');
+            out
+        }
+        _ => unreachable!("leaves always render inline"),
+    }
+}
+
+fn write_data(path: &Path, header: Option<&str>, value: &Data) -> Result<(), String> {
+    let mut text = String::new();
+    if let Some(header) = header {
+        text.push_str(&format!(";; {header}\n"));
+    }
+    text.push_str(&render_pretty(value, 0));
+    text.push('\n');
+    fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ── Version constraints ─────────────────────────────────────────
@@ -138,10 +365,10 @@ fn constraint_matches(constraint: &Constraint, version: &Version) -> bool {
 
 // ── Manifest and lockfile ───────────────────────────────────────
 
-fn read_manifest(project: &Path) -> Result<Json, String> {
+fn read_manifest(project: &Path) -> Result<Data, String> {
     let path = project.join(MANIFEST);
-    let value = read_json(&path)?;
-    if value.get("schema").and_then(Json::as_u64) != Some(1) {
+    let value = read_data(&path)?;
+    if value.get("schema").and_then(Data::as_int) != Some(1) {
         return Err(format!("{}: unsupported schema (want 1)", path.display()));
     }
     Ok(value)
@@ -162,7 +389,7 @@ fn manifest_deps(project: &Path) -> Result<BTreeMap<String, String>, String> {
     let manifest = read_manifest(project)?;
     let mut deps = BTreeMap::new();
     match manifest.get("deps") {
-        Some(Json::Object(map)) => {
+        Some(Data::Map(map)) => {
             for (name, constraint) in map {
                 let constraint = constraint
                     .as_str()
@@ -170,7 +397,7 @@ fn manifest_deps(project: &Path) -> Result<BTreeMap<String, String>, String> {
                 deps.insert(name.clone(), constraint.to_string());
             }
         }
-        Some(_) => return Err(format!("{MANIFEST}: \"deps\" must be an object")),
+        Some(_) => return Err(format!("{MANIFEST}: \"deps\" must be a map")),
         None => {}
     }
     Ok(deps)
@@ -178,7 +405,10 @@ fn manifest_deps(project: &Path) -> Result<BTreeMap<String, String>, String> {
 
 fn manifest_registry(project: &Path) -> Result<Option<String>, String> {
     let manifest = read_manifest(project)?;
-    Ok(json_str(&manifest, "registry").map(str::to_string))
+    Ok(manifest
+        .get("registry")
+        .and_then(Data::as_str)
+        .map(str::to_string))
 }
 
 /// Locked packs: name → (version, sha256). An empty map with no file.
@@ -187,65 +417,85 @@ fn read_lock(project: &Path) -> Result<BTreeMap<String, (String, String)>, Strin
     if !path.exists() {
         return Ok(BTreeMap::new());
     }
-    let value = read_json(&path)?;
-    if value.get("schema").and_then(Json::as_u64) != Some(1) {
+    let value = read_data(&path)?;
+    if value.get("schema").and_then(Data::as_int) != Some(1) {
         return Err(format!("{}: unsupported schema (want 1)", path.display()));
     }
     let mut packs = BTreeMap::new();
     match value.get("packs") {
-        Some(Json::Object(map)) => {
+        Some(Data::Map(map)) => {
             for (name, entry) in map {
-                let version = json_str(entry, "version")
+                let version = entry
+                    .get("version")
+                    .and_then(Data::as_str)
                     .ok_or_else(|| format!("{LOCK}: pack \"{name}\" has no version"))?
                     .to_string();
-                let sha256 = json_str(entry, "sha256")
+                let sha256 = entry
+                    .get("sha256")
+                    .and_then(Data::as_str)
                     .ok_or_else(|| format!("{LOCK}: pack \"{name}\" has no sha256"))?
                     .to_string();
                 packs.insert(name.clone(), (version, sha256));
             }
         }
-        Some(_) => return Err(format!("{LOCK}: \"packs\" must be an object")),
+        Some(_) => return Err(format!("{LOCK}: \"packs\" must be a map")),
         None => {}
     }
     Ok(packs)
 }
 
 fn write_lock(project: &Path, packs: &BTreeMap<String, (String, String)>) -> Result<(), String> {
-    let mut map = serde_json::Map::new();
+    let mut entries = BTreeMap::new();
     for (name, (version, sha256)) in packs {
-        map.insert(
+        entries.insert(
             name.clone(),
-            serde_json::json!({ "version": version, "sha256": sha256 }),
+            Data::Map(BTreeMap::from([
+                ("version".to_string(), Data::Str(version.clone())),
+                ("sha256".to_string(), Data::Str(sha256.clone())),
+            ])),
         );
     }
-    write_json(
+    let lock = Data::Map(BTreeMap::from([
+        ("schema".to_string(), Data::Int(1)),
+        ("packs".to_string(), Data::Map(entries)),
+    ]));
+    write_data(
         &project.join(LOCK),
-        &serde_json::json!({ "schema": 1, "packs": Json::Object(map) }),
+        Some("Generated by zio pkg — resolve deps in zio.pkg, not here."),
+        &lock,
     )
 }
 
+/// Rewrite the manifest with one dep added. Unknown keys survive the
+/// round trip; formatting is normalized by the emitter.
 fn set_manifest_dep(project: &Path, name: &str, constraint: &str) -> Result<(), String> {
     let path = project.join(MANIFEST);
-    let mut manifest = read_json(&path)?;
-    let object = manifest
-        .as_object_mut()
-        .ok_or_else(|| format!("{MANIFEST} is not a JSON object"))?;
-    let deps = object
-        .entry("deps")
-        .or_insert_with(|| Json::Object(serde_json::Map::new()));
-    deps.as_object_mut()
-        .ok_or_else(|| format!("{MANIFEST}: \"deps\" must be an object"))?
-        .insert(name.to_string(), Json::String(constraint.to_string()));
-    write_json(&path, &manifest)
+    let mut manifest = match read_data(&path)? {
+        Data::Map(map) => map,
+        _ => return Err(format!("{MANIFEST} is not a map")),
+    };
+    let deps = manifest
+        .entry("deps".to_string())
+        .or_insert_with(|| Data::Map(BTreeMap::new()));
+    match deps {
+        Data::Map(map) => {
+            map.insert(name.to_string(), Data::Str(constraint.to_string()));
+        }
+        _ => return Err(format!("{MANIFEST}: \"deps\" must be a map")),
+    }
+    write_data(&path, None, &Data::Map(manifest))
 }
 
 fn drop_manifest_dep(project: &Path, name: &str) -> Result<(), String> {
     let path = project.join(MANIFEST);
-    let mut manifest = read_json(&path)?;
-    if let Some(deps) = manifest.get_mut("deps").and_then(Json::as_object_mut) {
+    let mut manifest = match read_data(&path)? {
+        Data::Map(map) => map,
+        _ => return Err(format!("{MANIFEST} is not a map")),
+    };
+    if let Some(Data::Map(deps)) = manifest.get_mut("deps") {
         deps.remove(name);
     }
-    write_json(&path, &manifest)
+    write_data(&path, None, &Data::Map(manifest))
 }
 
 // ── Module roots: locked packs become granted roots ─────────────
@@ -269,7 +519,7 @@ pub fn locked_pack_roots(project: &Path) -> Result<Vec<PathBuf>, String> {
 // ── Registry ────────────────────────────────────────────────────
 
 enum RegistryLocation {
-    /// A local directory: index at <dir>/packs.json, archives beside it.
+    /// A local directory: index at <dir>/packs.zio, archives beside it.
     Dir(PathBuf),
     /// An explicit local index file; archives live beside it.
     File(PathBuf),
@@ -304,41 +554,56 @@ fn resolve_registry(project: Option<&Path>) -> Result<RegistryLocation, String> 
     // repository checkout.
     if let Some(paths) = std::env::var_os("ZIO_PATH") {
         if let Some(first) = std::env::split_paths(&paths).next() {
-            let candidate = first.join("registry/packs.json");
+            let candidate = first.join(format!("registry/{REGISTRY_INDEX}"));
             if candidate.exists() {
                 return Ok(RegistryLocation::File(candidate));
             }
         }
     }
-    let checkout = PathBuf::from("registry/packs.json");
+    let checkout = PathBuf::from("registry").join(REGISTRY_INDEX);
     if checkout.exists() {
         return Ok(RegistryLocation::File(checkout));
     }
-    Err("no registry: set ZIO_REGISTRY, \"registry\" in zio.json, or install a tree with share/zio/registry".to_string())
+    Err("no registry: set ZIO_REGISTRY, \"registry\" in zio.pkg, or install a tree with share/zio/registry".to_string())
 }
 
-fn load_registry(project: Option<&Path>) -> Result<(Json, RegistryLocation), String> {
+/// Parse a registry body fetched over HTTP (same one-literal contract
+/// as `read_data`, minus the filesystem).
+fn parse_registry_body(url: &str, body: &[u8]) -> Result<Data, String> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| format!("registry {url} is not valid zio data: not UTF-8"))?;
+    let forms = reader::read_program(text)
+        .map_err(|e| format!("registry {url} is not valid zio data: {e}"))?;
+    if forms.len() != 1 {
+        return Err(format!(
+            "registry {url}: expected exactly one data literal, found {}",
+            forms.len()
+        ));
+    }
+    sexp_to_data(&forms[0], &format!("registry {url}"))
+}
+
+fn load_registry(project: Option<&Path>) -> Result<(Data, RegistryLocation), String> {
     let location = resolve_registry(project)?;
     match &location {
         RegistryLocation::Url(url) => {
             let body = http_get(url)?;
-            let value: Json = serde_json::from_slice(&body)
-                .map_err(|e| format!("registry {url} is not valid JSON: {e}"))?;
+            let value = parse_registry_body(url, &body)?;
             Ok((value, location))
         }
         RegistryLocation::File(path) => {
             if !path.exists() {
                 return Err(format!("registry index not found: {}", path.display()));
             }
-            let value = read_json(path)?;
+            let value = read_data(path)?;
             Ok((value, location))
         }
         RegistryLocation::Dir(dir) => {
-            let index = dir.join("packs.json");
+            let index = dir.join(REGISTRY_INDEX);
             if !index.exists() {
                 return Err(format!("registry index not found: {}", index.display()));
             }
-            let value = read_json(&index)?;
+            let value = read_data(&index)?;
             Ok((value, location))
         }
     }
@@ -351,8 +616,8 @@ enum Source {
 
 /// The index file may carry its own "source" template; a local registry
 /// falls back to serving archives from its own directory.
-fn registry_source(value: &Json, location: &RegistryLocation) -> Result<Source, String> {
-    if let Some(template) = json_str(value, "source") {
+fn registry_source(value: &Data, location: &RegistryLocation) -> Result<Source, String> {
+    if let Some(template) = value.get("source").and_then(Data::as_str) {
         return Ok(Source::Url(template.to_string()));
     }
     match location {
@@ -371,12 +636,16 @@ struct ArchiveRef {
     sha256: String,
 }
 
-fn archive_of(entry: &Json, name: &str, version: &str) -> Result<ArchiveRef, String> {
+fn archive_of(entry: &Data, name: &str, version: &str) -> Result<ArchiveRef, String> {
     Ok(ArchiveRef {
-        archive: json_str(entry, "archive")
+        archive: entry
+            .get("archive")
+            .and_then(Data::as_str)
             .ok_or_else(|| format!("pack {name} {version}: entry has no archive"))?
             .to_string(),
-        sha256: json_str(entry, "sha256")
+        sha256: entry
+            .get("sha256")
+            .and_then(Data::as_str)
             .ok_or_else(|| format!("pack {name} {version}: entry has no sha256"))?
             .to_string(),
     })
@@ -395,7 +664,7 @@ fn current_target() -> String {
 /// archive: per-target builds first (exact triple, then universal),
 /// then a universal entry.
 fn find_archive(
-    registry: &Json,
+    registry: &Data,
     name: &str,
     constraint: &Constraint,
 ) -> Result<(String, ArchiveRef), String> {
@@ -405,7 +674,7 @@ fn find_archive(
         .ok_or_else(|| format!("registry has no pack \"{name}\""))?;
     let versions = pack
         .get("versions")
-        .and_then(Json::as_object)
+        .and_then(Data::as_map)
         .ok_or_else(|| format!("registry pack \"{name}\" has no versions"))?;
     let mut candidates: Vec<Version> = Vec::new();
     for key in versions.keys() {
@@ -430,7 +699,7 @@ fn find_archive(
     let version = format_version(&chosen);
     let entry = &versions[&version];
     let target = current_target();
-    let archive_ref = if let Some(targets) = entry.get("targets").and_then(Json::as_object) {
+    let archive_ref = if let Some(targets) = entry.get("targets").and_then(Data::as_map) {
         match targets.get(&target) {
             Some(entry) => archive_of(entry, name, &version)?,
             None => match entry.get("universal") {
@@ -453,7 +722,7 @@ fn find_archive(
 }
 
 fn find_locked_archive(
-    registry: &Json,
+    registry: &Data,
     name: &str,
     version: &str,
     locked_sha: &str,
@@ -465,7 +734,7 @@ fn find_locked_archive(
         .and_then(|versions| versions.get(version))
         .ok_or_else(|| format!("registry has no {name} {version} (locked)"))?;
     let target = current_target();
-    let picked = if let Some(targets) = entry.get("targets").and_then(Json::as_object) {
+    let picked = if let Some(targets) = entry.get("targets").and_then(Data::as_map) {
         targets.get(&target).or_else(|| entry.get("universal"))
     } else {
         entry.get("universal")
@@ -556,12 +825,12 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
 ///
 /// Every entry is checked before extraction: no absolute paths, no `..`
 /// components, no symlinks, and the only legal top-level entries are
-/// `PACK.json`, the pack's own directory and `bin/`. The laid-down
-/// PACK.json must agree with the request. The staging directory is
+/// `PACK.zio`, the pack's own directory and `bin/`. The laid-down
+/// PACK.zio must agree with the request. The staging directory is
 /// renamed into place only after all of that passes.
 fn unpack(archive_path: &Path, name: &str, version: &str) -> Result<PathBuf, String> {
     let final_dir = packs_dir().join(name).join(version);
-    if final_dir.join("PACK.json").exists() {
+    if final_dir.join(PACK_MANIFEST).exists() {
         // Already cached: the checksum gate ran at first install, and
         // the lockfile pins the identity — reuse without re-extracting.
         return Ok(final_dir);
@@ -599,11 +868,12 @@ fn unpack(archive_path: &Path, name: &str, version: &str) -> Result<PathBuf, Str
                     ));
                 }
             }
-            let legal =
-                path == Path::new("PACK.json") || path.starts_with(name) || path.starts_with("bin");
+            let legal = path == Path::new(PACK_MANIFEST)
+                || path.starts_with(name)
+                || path.starts_with("bin");
             if !legal {
                 return Err(format!(
-                    "archive entry {path:?} is outside PACK.json / {name}/ / bin/"
+                    "archive entry {path:?} is outside PACK.zio / {name}/ / bin/"
                 ));
             }
             let target = staging.join(&path);
@@ -626,18 +896,18 @@ fn unpack(archive_path: &Path, name: &str, version: &str) -> Result<PathBuf, Str
             }
         }
 
-        let pack_json = staging.join("PACK.json");
-        if !pack_json.exists() {
+        let pack_manifest = staging.join(PACK_MANIFEST);
+        if !pack_manifest.exists() {
             return Err(format!(
-                "archive has no PACK.json (expected for {name} {version})"
+                "archive has no PACK.zio (expected for {name} {version})"
             ));
         }
-        let pack = read_json(&pack_json)?;
-        let declared_name = json_str(&pack, "name").unwrap_or("");
-        let declared_version = json_str(&pack, "version").unwrap_or("");
+        let pack = read_data(&pack_manifest)?;
+        let declared_name = pack.get("name").and_then(Data::as_str).unwrap_or("");
+        let declared_version = pack.get("version").and_then(Data::as_str).unwrap_or("");
         if declared_name != name || declared_version != version {
             return Err(format!(
-                "PACK.json declares {declared_name} {declared_version}, requested {name} {version}"
+                "PACK.zio declares {declared_name} {declared_version}, requested {name} {version}"
             ));
         }
         Ok(())
@@ -666,7 +936,7 @@ fn resolve_and_install(
     let (registry, location) = load_registry(Some(project))?;
     let (version, archive_ref) = find_archive(&registry, name, &constraint)?;
     let cache = packs_dir().join(name).join(&version);
-    if cache.join("PACK.json").exists() {
+    if cache.join(PACK_MANIFEST).exists() {
         // Cache hit: the checksum gate ran at first install.
         return Ok((version, archive_ref.sha256));
     }
@@ -702,14 +972,12 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
-    write_json(
-        &path,
-        &serde_json::json!({
-            "schema": 1,
-            "name": name,
-            "deps": {},
-        }),
-    )?;
+    let manifest = Data::Map(BTreeMap::from([
+        ("schema".to_string(), Data::Int(1)),
+        ("name".to_string(), Data::Str(name)),
+        ("deps".to_string(), Data::Map(BTreeMap::new())),
+    ]));
+    write_data(&path, None, &manifest)?;
     println!(
         "wrote {} — add packs with `zio pkg add <name>[@constraint]`",
         path.display()
@@ -738,7 +1006,7 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
         if !packs_dir()
             .join(&name)
             .join(&version)
-            .join("PACK.json")
+            .join(PACK_MANIFEST)
             .exists()
         {
             if offline {
@@ -835,7 +1103,7 @@ fn cmd_install(args: &[String]) -> Result<(), String> {
     }
     for (name, (version, sha256)) in &packs {
         let cache = packs_dir().join(name).join(version);
-        if cache.join("PACK.json").exists() {
+        if cache.join(PACK_MANIFEST).exists() {
             println!("{name} {version}: cached");
             continue;
         }
@@ -883,7 +1151,7 @@ fn cmd_list() -> Result<(), String> {
             if packs_dir()
                 .join(name)
                 .join(version)
-                .join("PACK.json")
+                .join(PACK_MANIFEST)
                 .exists()
             {
                 "yes".to_string()
@@ -904,7 +1172,7 @@ fn cmd_list() -> Result<(), String> {
             let cached = packs_dir()
                 .join(name)
                 .join(version)
-                .join("PACK.json")
+                .join(PACK_MANIFEST)
                 .exists();
             println!(
                 "{:<16} {:<10} {:<10} {}",
@@ -936,12 +1204,16 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         out.ok_or_else(|| "usage: zio pkg pack <dir> -o <archive.tar.gz>".to_string())?,
     );
 
-    let pack_json = read_json(&dir.join("PACK.json"))?;
-    let name = json_str(&pack_json, "name")
-        .ok_or_else(|| "PACK.json has no name".to_string())?
+    let pack = read_data(&dir.join(PACK_MANIFEST))?;
+    let name = pack
+        .get("name")
+        .and_then(Data::as_str)
+        .ok_or_else(|| "PACK.zio has no name".to_string())?
         .to_string();
-    let version = json_str(&pack_json, "version")
-        .ok_or_else(|| "PACK.json has no version".to_string())?
+    let version = pack
+        .get("version")
+        .and_then(Data::as_str)
+        .ok_or_else(|| "PACK.zio has no version".to_string())?
         .to_string();
     parse_version(&version)?;
 
@@ -953,9 +1225,9 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         flate2::Compression::default(),
     );
     let mut builder = tar::Builder::new(gz);
-    // Deterministic layout: PACK.json first, then the tree in sorted
+    // Deterministic layout: PACK.zio first, then the tree in sorted
     // order — the same input always produces the same archive bytes.
-    append_into(&mut builder, &dir, Path::new("PACK.json"))?;
+    append_into(&mut builder, &dir, Path::new(PACK_MANIFEST))?;
     let mut entries: Vec<PathBuf> = Vec::new();
     collect_tree(&dir, &dir, &mut entries)?;
     entries.sort();

@@ -4,32 +4,28 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-emit_status() {
-  local tests special_forms native_bindings runnable_examples crates
+# Status table engine is self-hosted: tools/zio/project-status.zio derives
+# every fact it can read from the files themselves (workspace members,
+# special-form arms, runnable examples). This wrapper only supplies the
+# two numbers cargo/rg own — the test list and native-binding count — as
+# two stdin lines, and keeps the evidence-link check, which is shell-side
+# CI glue (rg over the matrix).
+supply_facts() {
   # rg exits 1 on zero matches, which would kill the script under
   # pipefail — a zero count is a legitimate snapshot, so guard the match
   # step and let wc report it.
+  local tests natives
   tests="$(cargo test --workspace -- --list 2>/dev/null | awk '/: test$/ { count += 1 } END { print count + 0 }')"
-  special_forms="$( (rg -n '^[[:space:]]*"[^"]+" =>' langs/core/src/special/mod.rs || true) | wc -l | tr -d ' ')"
-  native_bindings="$( (rg -n 'NativeFn::new\(' langs/core/src/builtins/ || true) | wc -l | tr -d ' ')"
-  runnable_examples="$(awk -F '|' '$1 !~ /^#/ && $2 == "runnable" { count += 1 } END { print count + 0 }' examples/manifest.tsv)"
-  # member count follows the workspace manifest, so adding a crate cannot
-  # silently leave a stale count behind
-  crates="$(python3 -c "
-import re, pathlib
-text = pathlib.Path('Cargo.toml').read_text()
-members = re.search(r'members\s*=\s*\[(.*?)\]', text, re.S).group(1)
-print(len([m for m in members.split(',') if m.strip().strip('\"')]))
-")"
+  natives="$( (rg -n 'NativeFn::new\(' langs/core/src/builtins/ || true) | wc -l | tr -d ' ')"
 
-  printf '# Zio Project Status\n\n'
-  printf '> Generated with `tools/project-status.sh`. Verify with `tools/project-status.sh --check`.\n\n'
-  printf '| Fact | Value |\n| --- | --- |\n'
-  printf '| Workspace crates | %s |\n' "$crates"
-  printf '| Rust tests | %s |\n' "$tests"
-  printf '| Special forms | %s |\n' "$special_forms"
-  printf '| Native bindings | %s |\n' "$native_bindings"
-  printf '| Runnable examples | %s |\n' "$runnable_examples"
+  # Repo build first, installed binary second, ZIO_BIN override last.
+  local zio_bin
+  if [ -x target/debug/zio-cli ]; then
+    zio_bin="${ZIO_BIN:-target/debug/zio-cli}"
+  else
+    zio_bin="${ZIO_BIN:-zio}"
+  fi
+  printf '%s\n%s\n' "$tests" "$natives" | "$zio_bin" tools/zio/project-status.zio
 }
 
 # Every markdown link target in the feature matrix must exist in the repo.
@@ -55,12 +51,12 @@ check_matrix_evidence() {
 
 case "${1:-}" in
   "")
-    emit_status
+    supply_facts
     ;;
   --check)
     temp_file="$(mktemp)"
     trap 'rm -f "$temp_file"' EXIT
-    emit_status > "$temp_file"
+    supply_facts > "$temp_file"
     if ! cmp -s "$temp_file" docs/plan/status.md; then
       printf 'docs/plan/status.md is stale; run tools/project-status.sh > docs/plan/status.md\n' >&2
       exit 1

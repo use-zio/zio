@@ -145,7 +145,10 @@ fn capability_set_union_and_from_bits() {
     assert!(CapabilitySet::from_bits([]).is_empty());
     // union is pure: the inputs must survive unchanged.
     assert!(!net.contains(Capability::FileRead));
-    assert_eq!(net, CapabilitySet::from_bits([Capability::Network, Capability::JsEngine]));
+    assert_eq!(
+        net,
+        CapabilitySet::from_bits([Capability::Network, Capability::JsEngine])
+    );
 }
 
 // ---- Slice 2: real EvalRuntime, output capture, budgets, image restore ----
