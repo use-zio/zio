@@ -23,7 +23,8 @@ fn workspace_root() -> Option<PathBuf> {
 /// demos) and `tools/zio/` (the self-hosted tooling — the tools ARE
 /// examples of scripting zio with zio). Same row convention, same
 /// runner, cwd = workspace root so repo-relative paths resolve.
-const MANIFEST_DIRS: &[(&str, &str)] = &[("examples", "manifest.tsv"), ("tools/zio", "manifest.tsv")];
+const MANIFEST_DIRS: &[(&str, &str)] =
+    &[("examples", "manifest.tsv"), ("tools/zio", "manifest.tsv")];
 
 fn run_example(root: &PathBuf, dir: &str, file: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_zio-cli"))

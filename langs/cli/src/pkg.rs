@@ -238,9 +238,9 @@ fn render_inline(value: &Data) -> Option<String> {
     (text.len() <= INLINE_BUDGET).then_some(text)
 }
 
-/// Pretty rendering: keys hang at one space past the opening brace, a
-/// child too wide for inline sits at the same column and indents from
-/// there — the shape `{:packs {:mcp {:version "…"}}}` prints as
+/// Pretty rendering: the first key hugs the opening brace, later keys
+/// hang at one space past it, and a child too wide for inline sits at
+/// the same column — `{:packs {:mcp {:version "…"}}}` prints as
 /// `{:packs\n {:mcp\n  {:version "…"}}}`.
 fn render_pretty(value: &Data, brace_col: usize) -> String {
     match value {
@@ -250,8 +250,8 @@ fn render_pretty(value: &Data, brace_col: usize) -> String {
             for (index, (key, value)) in map.iter().enumerate() {
                 if index > 0 {
                     out.push('\n');
+                    out.push_str(&" ".repeat(entry_col));
                 }
-                out.push_str(&" ".repeat(entry_col));
                 out.push_str(&key_token(key));
                 match render_inline(value) {
                     Some(inline) => {
@@ -274,10 +274,10 @@ fn render_pretty(value: &Data, brace_col: usize) -> String {
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
                     out.push('\n');
+                    out.push_str(&" ".repeat(item_col));
                 }
                 match render_inline(item) {
                     Some(inline) => {
-                        out.push_str(&" ".repeat(item_col));
                         out.push_str(&inline);
                     }
                     None => {
