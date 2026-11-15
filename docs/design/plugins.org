@@ -1,0 +1,52 @@
+#+TITLE: 能力包（插件）
+#+DESCRIPTION: 插件是 require 按需装载的 zio 包：manifest 是内省面，效果始终由 launcher 授权；不引入动态链接，不改变 fail-closed 边界。
+#+ORDER: 7
+
+插件（capability pack）回答：​*zio 如何按需提供能力（issues、进程编排、LSP/MCP、项目工具），而不是启动时完整装载所有？*​ 本设计是语言内可达的扩展面约定；宿主授权边界见[[zio-architecture.org][架构]]，查询面见 [[ai-language-interaction.org][探索设计]]。
+
+* 定位与不变量
+
+- 插件 = 一个 require 可装载的 zio 包，布局 =libs/plugins/<name>.zio=，require 名 =:libs.plugins.<name>=。装载即获得符号面；效果永远由 launcher 已授予的能力决定。
+- fail-closed：宿主没有安装对应引擎/native 时，插件函数以 unbound-symbol 拒绝；有 native 而未授予能力时，以 CapabilityDenied 拒绝。两种拒绝都不做静默降级。
+- 不引入 dlopen/dylib 动态加载。native 引擎（js、host、py）是编译期链接、运行期注册的面；引擎本体（QuickJS 实例、sidecar 进程、sqlite 连接）在首次使用时构建——注册是廉价的，资源是惰性的。
+- 插件不授予任何东西。manifest 声明的是*需要*什么授权，不是获得什么授权。
+
+* Manifest 约定
+
+每个插件导出 =(plugin-manifest)=，返回一张表：
+
+#+BEGIN_EXAMPLE
+{:name :gh-issues
+ :capabilities [:network :environment]   ; 需要的能力位（keyword）
+ :description "GitHub issues 读写——host/http-request 的 REST 包装"
+ :host-natives ["host/http-request" "host/getenv"]  ; 前置 native 面
+ :functions {:issues-list "GET /repos/{repo}/issues（:state :per-page :page）" ...}}
+#+END_EXAMPLE
+
+- =:capabilities= 用核心 Capability 位名的小写 keyword（:network、:process-spawn、:environment、:file-read、:file-write、:js-engine）。
+- =:host-natives= 列出前置 native 符号；语言内可用 =(describe-symbol 'host/http-request)= 区分"未注册"与"已注册未授权"。
+
+* 内省面
+
+- 装载状态走既有模块面：=(module-exports :libs.plugins.gh-issues)= 未装载返回 =:not-loaded=，装载后返回显式导出。
+- 引擎存在性走 =(language-capabilities)=（schema 2）的 =:engines= 表：按 js/py/host 三族报告对应入口符号（js/new、py/start、host/http-request）是否已在当前 root 注册。presence 是注册真值，不等于授权。
+- 插件身份走 =plugin-manifest=；调用方在 require 后先读 manifest 再决定调用，与工具的 capability 探测同构。
+
+* 内置插件
+
+| 插件 | require 名 | 能力位 | 说明 |
+|---+---+---+---|
+| gh-issues | =:libs.plugins.gh-issues= | :network :environment | GitHub issues 读写（REST 包装；token 经 --app-env GITHUB_TOKEN） |
+| procs | =:libs.plugins.procs= | :process-spawn | NDJSON 协议 worker 的启动/收帧/收割（loom :subprocess 模式） |
+
+外部能力以进程形态接入时（LSP、MCP、外部 agent），首选 loom 外部适配器的三种模式（:subprocess / :acp / :relay），进程由 launcher 授权、协议帧经 procs 插件或 external 适配器收发。
+
+* 嵌入者视角
+
+- 引擎注册面 =install(ctx, policy)= 按宿主策略调用（zio-host 的 HostPolicy、zio-py 的 PyPolicy、zio-js 的 interop::register）；注册多少、授权多少完全由嵌入者决定。
+- 纯 core 嵌入（ModuleRoots::empty + 零能力）时 =:engines= 三族全 false——语言面完整、能力面为零，这正是 fail-closed 的默认形状。
+
+* 与路线图的关系
+
+- WP-08（项目/依赖/锁定/离线安装）落在本布局上：包清单与版本解析是插件的下一步，不在本设计内。
+- ZIO-031（JS/Python 可 import 宿主模块）是 js//py/ 前缀族的设计位置；本设计只约定"能力如何被发现与被授权"，不约定外语值如何穿越。
