@@ -1,0 +1,35 @@
+#+TITLE: 反向嵌入
+#+PARENT: js-families
+#+CATEGORY: interop
+#+SUMMARY: 宿主语言调用 Zio：Rust crate、WASM 包、pyo3——嵌入者决定授权。
+#+ORDER: 29
+
+* 概念
+
+三个方向的外语宿主可以把 Zio 嵌进来：
+
+#+BEGIN_SRC rust
+// Rust: zio-core crate
+let ctx = language_context(ModuleRoots::empty())?;
+let value = eval_source(&ctx, "(+ 1 2)")?;
+#+END_SRC
+
+#+BEGIN_SRC js
+// 浏览器/Node: @lszio/zio-core（WASM）
+const session = new ZioSession();
+const { value, output } = session.eval_capture("(println \"hi\") (+ 1 2)");
+#+END_SRC
+
+#+BEGIN_SRC python
+# Python: pyo3 包 zio
+import zio
+result = zio.eval("(reduce + [1 2 3])")   # => 6
+#+END_SRC
+
+* 设计思路
+
+反向嵌入与正向调用的授权方向相反：正向是"Zio 程序拿外语能力"，反向是"外语宿主给 Zio 多少能力"。合同核心：*默认零授权*——=ModuleRoots::empty()= 与空能力集合起步，嵌入者显式加根与授权；会话生命周期（eval/eval_capture/reset）与预算、取消共享 harness 合同。本站点的全部编辑器、REPL 与函数地图示例就是 =@lszio/zio-core= 的真实用户。
+
+* 延伸知识
+
+"可嵌入语言"是语言设计的高阶考题：Lua 因为可嵌入成为游戏业事实标准；Python 嵌入难在 GIL 与全局解释器状态；Ruby 嵌入难在全局 GC 根。设计要点有三：多实例（一次进程多个独立会话）、零全局状态（不依赖环境变量/全局注册表）、授权显式（嵌入者拿到的是白板还是全权，必须由 API 决定而不是默认）。Zio 的答案三条全占——这决定了它适合 Agent 场景的多租户会话。

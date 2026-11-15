@@ -1,0 +1,23 @@
+#+TITLE: 自举
+#+PARENT: eval-pipeline
+#+CATEGORY: execution
+#+SUMMARY: 元循环解释器与编译器都是 .zio 源码；编译器编译自身并字节级验证。
+#+ORDER: 18
+
+* 概念
+
+Zio 的 reader、展开器、求值器与编译器前端都是 .zio 源码（=langs/core/assets/=​），由 Rust 内核引导装载。自宿验证：编译器编译自身，三个阶段的产物字节一致：
+
+#+BEGIN_SRC sh
+zio self-build --verify
+# Stage 0: interpreted Zio frontend -> Stage 1
+# Stage 1/2/3 canonical bytes equal: true
+#+END_SRC
+
+* 设计思路
+
+自宿的价值不在"不用 Rust"，而在两个可验证的性质。其一，*语言完备性的证明*：能表达编译器前端的语言，表达力没有隐藏上限。其二，*可继续使用的产物*：三阶段固定点验证编译器是自洽的——不是"跑通了一个例子"，而是"它编译自己得到自己"。保留的 Rust 内核（VM、GC、宿主桥）是刻意的：自宿不等于消除原生代码，性能关键面留在原生层，可表达性关键面交给 Zio。
+
+* 延伸知识
+
+自举是 Lisp 的百年传统（LISP 1.5 用 LISP 写解释器描述自身），SICP 元循环求值器一章是最佳教材——"用被解释语言写解释器"迫使你理解求值的最小核心。工程上的进阶形态是 fixed-point bootstrap（三阶段等价，防注入与不可复现构建，Guix 的 bootstrap 哲学同源）。Zio 的自宿树同时是测试夹具：contract tests 保证自宿 reader 与 Rust reader 行为逐条一致。

@@ -21,29 +21,29 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 // repository and is deliberately not routed or linked here.
 const links = [
   { href: `${base}/intro/`, label: '入门' },
-  { href: `${base}/reference/functions/`, label: '函数地图' },
-  { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/map/`, label: '语言地图' },
+  { href: `${base}/syntax/`, label: '语法与函数' },
   { href: `${base}/download/`, label: '下载' },
-  { href: `${base}/roadmap/`, label: '能力路线' },
   { href: `${base}/playground/`, label: '在线运行' },
   { href: `${base}/blocks/`, label: '积木' },
 ];
 const footerLinks = [
-  { href: `${base}/syntax/`, label: '语法' },
-  { href: `${base}/tutorial/`, label: '教程' },
-  { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/intro/`, label: '入门' },
   { href: `${base}/reference/functions/`, label: '函数地图' },
+  { href: `${base}/reference/`, label: '库与 API' },
+  { href: `${base}/roadmap/`, label: '能力路线' },
   { href: `${base}/contribute/`, label: '如何贡献' },
   { href: 'https://github.com/use-zio/zio', label: '源码' },
 ];
 const current = Astro.url.pathname;
 // Deep pages highlight their owning section.
 const AREA_PREFIXES: Record<string, string[]> = {
-  [`${base}/intro/`]: ['/intro', '/syntax', '/tutorial', '/libraries', '/sicp-guide', '/cl-compat'],
+  [`${base}/intro/`]: ['/intro', '/tutorial', '/libraries', '/sicp-guide', '/cl-compat'],
+  [`${base}/map/`]: ['/map'],
+  [`${base}/syntax/`]: ['/syntax', '/reference'],
   [`${base}/download/`]: ['/download'],
   [`${base}/roadmap/`]: ['/roadmap', '/contribute'],
   [`${base}/playground/`]: ['/playground'],
-  [`${base}/reference/`]: ['/reference'],
   [`${base}/blocks/`]: ['/blocks'],
 };
 const stripBase = (p: string) => (base === '' ? p : p.startsWith(base) ? p.slice(base.length) : p);

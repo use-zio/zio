@@ -1,0 +1,25 @@
+#+TITLE: 源码即文档
+#+PARENT: l7-query
+#+CATEGORY: evolution
+#+SUMMARY: ;; doc: 注释是文档唯一事实；站点参考页是它的投影。
+#+ORDER: 31
+
+* 概念
+
+库文档写在定义处：=;; doc:= 块紧跟定义，首行是签名摘要，缩进行成为可运行示例。
+
+#+BEGIN_SRC zio
+;; doc: (double x) — 返回 x 的两倍。
+;; doc:
+;; doc:   (double 3)
+;; doc:   ; 预期 6
+(defun double [x] (* x 2))
+#+END_SRC
+
+* 设计思路
+
+约定只有三条（libdoc 约定 + ADR-025）：注释紧贴定义（空行切断归属）、缩进产生示例块、不维护第二份文档。执行机制两遍落地：运行时 =doc_block= 从注册源码的 span 提取（=apropos= 可查）；构建期 =zio-lib-docs.mjs 直接解析源文件生成 /reference/ 页面。手写第二份同名说明被视为设计违规——它必然与源码分叉。
+
+* 延伸知识
+
+"文档腐烂"是所有软件生态的慢性病，根因是文档与代码是两套系统。已知的解法谱系：docstring（CL/Python——与代码同文件但无强制）、类型即文档（TypeScript/Haskell——签名强制但语义靠注释）、literate programming（Knuth——文档为主代码为辅）。Zio 选择的强制点在工具链：提取失败构建即失败，示例可运行且运行结果可见。收获：好的文档机制不是"鼓励写注释"，而是"让第二份文档无处安放"。

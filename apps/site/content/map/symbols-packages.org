@@ -1,0 +1,24 @@
+#+TITLE: 符号与 Package
+#+PARENT: reader
+#+CATEGORY: data
+#+SUMMARY: 符号是身份对象；Package 管理符号归属，与模块、发行包分层。
+#+ORDER: 13
+
+* 概念
+
+符号（symbol）不是字符串：它是*身份对象*——同样的拼写 intern 到同一个符号对象，比较是身份比较而非内容比较。Package 管理符号的归属与可见性：
+
+#+BEGIN_SRC zio
+(eq? 'abc 'abc)
+;; => true —— 同一 intern 身份
+(keyword? :abc)
+;; => true —— 关键字是自求值的符号近亲
+#+END_SRC
+
+* 设计思路
+
+Zio 把命名系统分成四个不同概念（ADR-024），各有生命周期：*符号*（堆身份）、*Package*（符号归属，一等值可传递查询）、*模块*（文件级装载单位，require 世界）、*发行包*（版本化制品，包管理世界）。合并它们是常见的设计事故——"require 装载的文件"与"符号归属"与"依赖版本"是三件事。当前实现状态：Package 是一等堆身份对象（可成环），符号解析按细则演进，发行包归包管理工作包。
+
+* 延伸知识
+
+Lisp-2 的名字问题本质是符号身份问题：宏展开时一个符号指向哪个 Package 的绑定？CL 的 package 系统（7 个内部包、import/export、阴影）是这个问题几十年的工程答案。现代对照：Racket 的 namespace 与 module 分层（module 屏蔽 package 层）、Clojure 用Var + namespace 简化。设计教训：把"名字"当成一个概念是万恶之源——身份、归属、装载、版本必须显式分层。

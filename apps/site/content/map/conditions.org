@@ -1,0 +1,27 @@
+#+TITLE: Condition 与 restart
+#+PARENT: call-cc
+#+CATEGORY: semantics
+#+SUMMARY: 错误不是终点：抛出点悬挂，恢复策略由上层现场选择。
+#+ORDER: 6
+
+* 概念
+
+condition/restart 把"出错"与"如何恢复"分离。抛出 condition 后程序在抛出点悬挂；上层安装的 handler 从一组*重启项*（restart）里选择恢复方式，恢复发生在抛出点现场。
+
+#+BEGIN_SRC zio
+;; 重启项在抛出点定义；handler 在外层选择
+(handle
+  (perform (restart-parse :fallback "0"))
+  (fn [c]
+    (case (condition-kind c)
+      :parse-failure (invoke-restart c :fallback)
+      :rethrow c)))
+#+END_SRC
+
+* 设计思路
+
+与常见异常的关键差异：异常把"处理逻辑"绑死在 catch 点，恢复只能"从头再来"；restart 把策略选择放在上层、恢复动作放在现场——交互式调试器、批处理重试、解析降级都不再需要重新设计控制流。Zio 的恢复协议是语言核心（ADR-007），与完整续体、=dynamic-wind= 清理、预算记账共同定义（ADR-023/021）：恢复不回滚已发生的 I/O，不复活已耗尽的预算。
+
+* 延伸知识
+
+这套设计直接继承 Common Lisp 的 condition system——CL 社区几十年的实践证明它优于 try/catch 的场景：交互式开发（SLIME 的 restart 菜单）、容错系统。理念源自"错误恢复是程序的一部分，不只是错误报告"。SICP 式的说法：异常处理回答"出错了怎么办"，condition 系统回答"在出错的地方，有哪些继续的可能"。

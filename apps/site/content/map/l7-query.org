@@ -1,0 +1,25 @@
+#+TITLE: L7 查询面
+#+PARENT: zio
+#+CATEGORY: evolution
+#+SUMMARY: 符号、文档、示例、能力都是运行时可查询的数据。
+#+ORDER: 30
+
+* 概念
+
+语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。
+
+#+BEGIN_SRC zio
+(apropos "map" 0 20)            ;; 分页列出匹配符号
+(describe-symbol 'map)          ;; 完整元数据
+(doc 'call-cc)                  ;; 打印文档
+(language-capabilities)         ;; 运行时版本 + 引擎注册真值
+(module-exports :std.cl)        ;; 模块导出集合
+#+END_SRC
+
+* 设计思路
+
+L7 的合同目标：*native 元数据全覆盖*——每个内置函数都携带参数表、文档与分类；.zio 源码函数按定义处注释提取（=doc_block= 从注册源码的 span 被动读取，不求值目标）。这份元数据是本站函数地图与语法参考的唯一数据源：=tools/export-symbol-map.zio=（一个 zio 脚本！）分页导出全表，站点构建管线消费它。文档与代码同源由此成为机制而非纪律。
+
+* 延伸知识
+
+自描述运行时的鼻祖是 Smalltalk（一切皆对象、一切可检查）与 CL（documentation property、describe）。设计挑战在于覆盖率的强制性：靠约定会腐烂，靠合同测试（全部符号 documentation: available 被测试钉死）才不腐烂。另一个收获：查询不求值——=apropos= 读元数据，永不执行目标函数，这让"查文档"在零授权会话里也安全。

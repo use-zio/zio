@@ -1,0 +1,28 @@
+#+TITLE: 尾调用与递归
+#+PARENT: lexical-binding
+#+CATEGORY: semantics
+#+SUMMARY: 尾位置的调用不增长栈；迭代用递归写，栈深度恒定。
+#+ORDER: 4
+
+* 概念
+
+尾位置（tail position）是一个表达式求值完毕后其值直接成为外层调用结果的位置。尾位置的调用*不保留当前栈帧*——递归写成尾形式就是迭代：
+
+#+BEGIN_SRC zio
+;; 线性递归（非尾形式）：栈深 O(n)
+(defn sum-naive [xs] (if (empty? xs) 0 (+ (first xs) (sum-naive (rest xs)))))
+;; 尾递归 + 累加器：栈深 O(1)
+(defn sum-tail [xs]
+  (loop [xs xs acc 0]
+    (if (empty? xs) acc (recur (rest xs) (+ acc (first xs))))))
+(sum-tail (range 100000))
+;; => 4999950000
+#+END_SRC
+
+* 设计思路
+
+"正确尾调用"（proper tail call）是语义承诺而不是优化：语言合同保证尾位置不随实现改变。这决定了它必须写进求值器与 VM 两端——Zio 的解释器、字节码 VM 与元循环解释器共同遵守同一尾位置合同。命名递归用 =recur= 显式标记（借自 Clojure 的清晰性）：编译器检查 =recur= 确实在尾位置，标记错了直接报错。
+
+* 延伸知识
+
+Scheme 是第一个把正确尾调用写进规范的语言（R5RS 起）；C 系语言至今没有此承诺，"递归爆栈"成为默认心智模型。有无尾调用决定了一门语言的迭代风格：循环原语（=for=​/​=while=）是必需品还是可选糖。代价是实现约束——VM 必须支持帧复用，与某些调试特性（全栈回溯）天然冲突；Zio 的取舍是栈回溯只保留到最近非尾边界。

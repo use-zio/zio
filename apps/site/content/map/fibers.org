@@ -1,0 +1,24 @@
+#+TITLE: Fiber 与效应
+#+PARENT: bytecode-vm
+#+CATEGORY: execution
+#+SUMMARY: perform/handle 结构化效应 + VM Fiber 调度；并发方向是独立 VM 与消息传递。
+#+ORDER: 16
+
+* 概念
+
+效应（effect）把"程序要什么"与"怎么给"分离：=perform= 请求效应，=handle= 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。
+
+#+BEGIN_SRC zio
+(handle
+  (perform (ask :name))
+  (fn [req] (case (:kind req) :ask "zio" ...)))
+;; 效应请求在 handle 处被解释——测试时换成 mock 解释器即可
+#+END_SRC
+
+* 设计思路
+
+效应层（ADR-043）与续体层（ADR-023）的关系：call/cc 是原始控制（表达力最大、实现最重），perform/handle 是结构化控制（可组合、易于推理）——前者进核心保证完备，后者面向日常程序。并发方向（ADR-014）独立于两者：独立 VM + 消息传递（CSP 风格），不做共享内存线程——堆不被共享，就没有数据竞争；Future/Channel 是消息协议，不是并发魔法。
+
+* 延伸知识
+
+algebraic effects 是近年语言设计的显学（Koka、OCaml 5、Eff）：把"副作用"从隐藏上下文变成可传值、可拦截的一等对象。与 async/await 的对比极具启发：async 是把一种效应（异步）硬编码进语言，effect handlers 是把"任意效应"变成库级可扩展。Zio 的独立 VM 并发路线与 Erlang/Go 同族——"share nothing" 是消灭数据竞争最简单的方式，代价是消息传递的序列化开销。

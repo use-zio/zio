@@ -1,0 +1,25 @@
+#+TITLE: 模块系统
+#+PARENT: zio
+#+CATEGORY: modules
+#+SUMMARY: require 按点名装载；解析只发生在授权根内，逃逸即拒绝。
+#+ORDER: 23
+
+* 概念
+
+模块是文件级装载单位：点分名映射到授权根下的路径，=require= 按需装载并缓存。
+
+#+BEGIN_SRC zio
+(require :std.cl)            ;; <root>/libs/std/cl.zio
+(require :numa.vector)
+(require :libs.plugins.procs :refer [plugin-manifest])
+(module-exports :libs.plugins.procs)
+;; 装载前 => :not-loaded；require 后列出导出
+#+END_SRC
+
+* 设计思路
+
+解析合同的三条硬规则。其一，*只在授权根内解析*（=ModuleRoots=​）：--lib-dir、ZIO_PATH、安装树都是显式根，点分名越出根即拒绝——模块路径不能成为文件读取的旁路。其二，*装载是语义事件*：require 的副作用与顺序、循环 require 的行为、导出集合的快照都有合同。其三，*符号身份与模块分离*（ADR-024）：require 解决的是"装载什么"，符号归属是 Package 的事——两套机制不互相冒充。
+
+* 延伸知识
+
+模块系统的设计空间：文件即模块（Python/Node）vs 显式模块语言（Racket 的 module 是语言构造）。"路径即模块名"的陷阱在 Zio 里被授权根规则封住——对比 Node 的相对路径解析历史漏洞（require 可触达任意文件）。设计收获：模块系统的安全属性（逃逸拒绝）应该像类型检查一样默认存在，而不是部署时的可选加固。

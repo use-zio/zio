@@ -1,0 +1,24 @@
+#+TITLE: 分层原则
+#+PARENT: zio
+#+CATEGORY: delivery
+#+SUMMARY: langs / libs / contribs / apps 四层；领域中立词汇进语言仓库。
+#+ORDER: 33
+
+* 概念
+
+仓库布局即架构边界：
+
+#+BEGIN_SRC text
+langs/     语言本体：core、cli、wasi、mcp
+libs/      领域中立内置包：std、numa、rill、interop、plugins
+contribs/  可信宿主/引擎/传输/编辑器适配 + npm 打包
+apps/      语言站点与应用消费者
+#+END_SRC
+
+* 设计思路
+
+分层的准入规则：=libs/= 只收"领域中立词汇"（持久集合、CLI 解析、数值——任何 Zio 程序都可能有用的东西）；业务领域包归各自仓库。=contribs/= 收"可信但有外语属性"的东西：Rust 引擎、Python 桥、编辑器扩展。消费者（loom/groiz——agent 编排栈）持有业务，不反向定义语言语义；学习评价、发布治理、应用状态机不进 core。这条边界防止了语言仓库变成万能仓库——多数语言生态的慢性病。
+
+* 延伸知识
+
+分层与治理的关系比与目录的关系重要：Racket 的发布单元、Rust workspace、Python 的 stdlib 膨胀争议，都是同一问题的不同答案。值得学的判断标准："换一个维护团队还能独立演进吗？"——numa 数值库可以独立发版（不绑 core 生命周期），contribs/native/py 可以按 Python 版本独立迭代。语言仓库只保留"语义一致性需要的部分"，其余皆为消费者。
