@@ -1958,7 +1958,6 @@ version = "0.5.0"
 dependencies = [
  "flate2",
  "im",
- "serde_json",
  "sha2",
  "tar",
  "ureq",

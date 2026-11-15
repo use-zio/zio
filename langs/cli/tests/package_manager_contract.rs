@@ -95,15 +95,20 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 
 /// Build a real pack from the workspace's own rill library, pack it with
 /// the real `zio pkg pack`, and index it in a local registry. Returns
-/// the archive sha256 the registry records.
+/// the archive sha256 the registry records. Every fixture is zio data —
+/// the same grammar the language parses.
 fn seed_rill_registry(sandbox: &Sandbox, override_sha: Option<String>) -> String {
     let staging = sandbox.registry.parent().unwrap().join("rill-staging");
     fs::create_dir_all(staging.join("rill")).expect("create pack staging");
     fs::write(
-        staging.join("PACK.json"),
-        r#"{"name": "rill", "version": "0.5.0", "capabilities": [], "description": "Data-driven CLI parsing"}"#,
+        staging.join("PACK.zio"),
+        r#"{:name "rill"
+ :version "0.5.0"
+ :capabilities []
+ :description "Data-driven CLI parsing"}
+"#,
     )
-    .expect("write PACK.json");
+    .expect("write PACK.zio");
     fs::copy(
         workspace_root().join("libs/rill/cli.zio"),
         staging.join("rill/cli.zio"),
@@ -138,10 +143,18 @@ fn seed_rill_registry(sandbox: &Sandbox, override_sha: Option<String>) -> String
         .to_string();
 
     let sha = override_sha.unwrap_or(real_sha);
-    let index = format!(
-        r#"{{"schema": 1, "packs": {{"rill": {{"description": "CLI parsing", "versions": {{"0.5.0": {{"universal": {{"archive": "pack-rill-0.5.0.tar.gz", "sha256": "{sha}"}}}}}}}}}}}}"#
-    );
-    fs::write(sandbox.registry.join("packs.json"), index).expect("write registry index");
+    let index = r#"{:schema 1
+ :packs
+ {:rill
+  {:description "CLI parsing"
+   :versions
+   {"0.5.0"
+    {:universal
+     {:archive "pack-rill-0.5.0.tar.gz"
+      :sha256 "SHA_PLACEHOLDER"}}}}}}
+"#
+    .replace("SHA_PLACEHOLDER", &sha);
+    fs::write(sandbox.registry.join("packs.zio"), index).expect("write registry index");
     sha
 }
 
@@ -178,9 +191,19 @@ fn init_add_and_run_a_real_library_function() {
     );
     println!("# zio.lock sha256: {}", sha256_bytes(lock.as_bytes()));
 
-    // Cache layout matches the design: packs/<name>/<version>/PACK.json.
-    assert!(sandbox.home.join("packs/rill/0.5.0/PACK.json").exists());
+    // Cache layout matches the design: packs/<name>/<version>/PACK.zio.
+    assert!(sandbox.home.join("packs/rill/0.5.0/PACK.zio").exists());
     assert!(sandbox.home.join("packs/rill/0.5.0/rill/cli.zio").exists());
+
+    // The zio-data payoff: manifest and lockfile parse with the
+    // language's own reader — no JSON dialect between pkg and zio.
+    let manifest_text =
+        fs::read_to_string(sandbox.project.join("zio.pkg")).expect("manifest exists");
+    let manifest =
+        zio_core::reader::read_program(&manifest_text).expect("manifest is valid zio data");
+    assert_eq!(manifest.len(), 1, "manifest is one data literal");
+    let lock_forms = zio_core::reader::read_program(&lock).expect("lockfile is valid zio data");
+    assert_eq!(lock_forms.len(), 1, "lockfile is one data literal");
 
     // The real library loads from the pack root and its function runs.
     let script = sandbox.project.join("app.zio");
@@ -204,15 +227,15 @@ fn reinstall_from_lockfile_is_byte_identical() {
     // materialize the identical tree.
     let second = Sandbox::fresh();
     fs::copy(
-        sandbox.project.join("zio.json"),
-        second.project.join("zio.json"),
+        sandbox.project.join("zio.pkg"),
+        second.project.join("zio.pkg"),
     )
     .expect("copy manifest");
     let lock_a = lockfile_text(&sandbox);
     fs::write(second.project.join("zio.lock"), &lock_a).expect("copy lockfile");
     fs::copy(
-        sandbox.registry.join("packs.json"),
-        second.registry.join("packs.json"),
+        sandbox.registry.join("packs.zio"),
+        second.registry.join("packs.zio"),
     )
     .expect("copy registry index");
     fs::copy(
@@ -235,7 +258,7 @@ fn reinstall_from_lockfile_is_byte_identical() {
         sha256_bytes(lock_a.as_bytes()),
         "lockfile hash is stable"
     );
-    assert!(second.home.join("packs/rill/0.5.0/PACK.json").exists());
+    assert!(second.home.join("packs/rill/0.5.0/PACK.zio").exists());
     let _ = sha;
 }
 
@@ -258,8 +281,8 @@ fn offline_install_hits_the_cache_and_misses_loudly() {
     // A cold HOME cannot reproduce the install offline — and says so.
     let cold = Sandbox::fresh();
     fs::copy(
-        sandbox.project.join("zio.json"),
-        cold.project.join("zio.json"),
+        sandbox.project.join("zio.pkg"),
+        cold.project.join("zio.pkg"),
     )
     .expect("copy manifest");
     fs::copy(
@@ -268,8 +291,8 @@ fn offline_install_hits_the_cache_and_misses_loudly() {
     )
     .expect("copy lockfile");
     fs::copy(
-        sandbox.registry.join("packs.json"),
-        cold.registry.join("packs.json"),
+        sandbox.registry.join("packs.zio"),
+        cold.registry.join("packs.zio"),
     )
     .expect("copy registry index");
     let error = cold.run_err(&["pkg", "install", "--offline"], &cold.project);
@@ -349,18 +372,18 @@ fn write_hostile_archive(path: &Path, escape: bool, symlink: bool) -> String {
     let file = fs::File::create(path).expect("create archive");
     let gz = GzEncoder::new(file, Compression::default());
     let mut builder = Builder::new(gz);
-    let pack_json = br#"{"name": "rill", "version": "0.5.0", "capabilities": []}"#;
+    let pack_data = br#"{:name "rill" :version "0.5.0" :capabilities []}"#;
     let mut header = tar::Header::new_gnu();
-    header.set_size(pack_json.len() as u64);
+    header.set_size(pack_data.len() as u64);
     header.set_cksum();
     builder
-        .append_data(&mut header, "PACK.json", &pack_json[..])
-        .expect("append PACK.json");
+        .append_data(&mut header, "PACK.zio", &pack_data[..])
+        .expect("append PACK.zio");
     let content = b"(defn ok [] 1)\n";
     if escape {
         // The tar crate refuses `..` paths at build time (its own
         // defense); this exercises OUR top-level whitelist instead —
-        // an entry outside PACK.json / <name>/ / bin/ must be refused
+        // an entry outside PACK.zio / <name>/ / bin/ must be refused
         // just the same.
         let mut header = tar::Header::new_gnu();
         header.set_size(content.len() as u64);
@@ -393,15 +416,22 @@ fn path_escape_and_symlink_entries_are_refused() {
             escape,
             symlink,
         );
-        let index = format!(
-            r#"{{"schema": 1, "packs": {{"rill": {{"versions": {{"0.5.0": {{"universal": {{"archive": "pack-rill-0.5.0.tar.gz", "sha256": "{sha}"}}}}}}}}}}}}"#
-        );
-        fs::write(sandbox.registry.join("packs.json"), index).expect("write index");
+        let index = r#"{:schema 1
+ :packs
+ {:rill
+  {:versions
+   {"0.5.0"
+    {:universal
+     {:archive "pack-rill-0.5.0.tar.gz"
+      :sha256 "SHA_PLACEHOLDER"}}}}}}
+"#
+        .replace("SHA_PLACEHOLDER", &sha);
+        fs::write(sandbox.registry.join("packs.zio"), index).expect("write index");
 
         let error = sandbox.run_err(&["pkg", "add", "rill@0.5.0"], &sandbox.project);
         println!("# command: zio pkg add rill@0.5.0 ({label} archive)");
         assert!(
-            error.contains("outside PACK.json") || error.contains("is a link"),
+            error.contains("outside PACK.zio") || error.contains("is a link"),
             "{label} is refused with its cause: {error}"
         );
         assert!(
@@ -426,10 +456,14 @@ fn mcp_launcher_roundtrips_the_locked_binary() {
     let staging = sandbox.registry.parent().unwrap().join("mcp-staging");
     fs::create_dir_all(staging.join("bin")).expect("create staging bin");
     fs::write(
-        staging.join("PACK.json"),
-        r#"{"name": "mcp", "version": "0.5.0", "capabilities": ["process-spawn"], "bin": "bin/zio-mcp"}"#,
+        staging.join("PACK.zio"),
+        r#"{:name "mcp"
+ :version "0.5.0"
+ :capabilities ["process-spawn"]
+ :bin "bin/zio-mcp"}
+"#,
     )
-    .expect("write PACK.json");
+    .expect("write PACK.zio");
     let stub = staging.join("bin/zio-mcp");
     fs::write(&stub, "#!/bin/sh\necho '{\"jsonrpc\":\"2.0\",\"id\":1}'\n").expect("write stub");
     let perms = fs::Permissions::from_mode(0o755);
@@ -455,10 +489,17 @@ fn mcp_launcher_roundtrips_the_locked_binary() {
         .unwrap()
         .trim_end_matches(')')
         .to_string();
-    let index = format!(
-        r#"{{"schema": 1, "packs": {{"mcp": {{"versions": {{"0.5.0": {{"universal": {{"archive": "pack-mcp-0.5.0.tar.gz", "sha256": "{sha}"}}}}}}}}}}}}"#
-    );
-    fs::write(sandbox.registry.join("packs.json"), index).expect("write index");
+    let index = r#"{:schema 1
+ :packs
+ {:mcp
+  {:versions
+   {"0.5.0"
+    {:universal
+     {:archive "pack-mcp-0.5.0.tar.gz"
+      :sha256 "SHA_PLACEHOLDER"}}}}}}
+"#
+    .replace("SHA_PLACEHOLDER", &sha);
+    fs::write(sandbox.registry.join("packs.zio"), index).expect("write index");
 
     // Without the pack, the launcher names the fix.
     let error = sandbox.run_err(&["mcp"], &sandbox.project);
@@ -507,7 +548,12 @@ fn list_reports_manifest_lock_and_cache_states() {
     // manifest). remove itself cleans both sides, so craft one directly.
     fs::write(
         sandbox.project.join("zio.lock"),
-        r#"{"schema": 1, "packs": {"rill": {"version": "0.5.0", "sha256": "abc"}}}"#,
+        r#"{:schema 1
+ :packs
+ {:rill
+  {:version "0.5.0"
+   :sha256 "abc"}}}
+"#,
     )
     .expect("hand-write an orphan lock");
     let out = sandbox.run_ok(&["pkg", "list"], &sandbox.project);
