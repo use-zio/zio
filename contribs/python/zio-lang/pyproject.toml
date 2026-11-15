@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "zio-lang"
+version = "0.5.0"
+description = "Python bindings for the Zio Lisp engine (import zio)"
+requires-python = ">=3.9"
+
+[tool.maturin]
+# Python 模块名是 zio（PyInit_zio 由 #[pymodule] fn zio 生成）；
+# crate 的 lib 名仍是 zio_lang，maturin 负责把构建产物改名成 zio.so。
+module-name = "zio"
+# 扩展形态显式开 pyo3/extension-module（不链接 libpython，宿主解释器
+# 提供 Python API）；rlib 测试走 default feature，见 Cargo.toml。
+features = ["extension-module"]
+include = [{ path = "zio.pyi", format = ["sdist", "wheel"] }]
