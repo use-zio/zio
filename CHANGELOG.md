@@ -5,6 +5,13 @@
 
 ## 未发布（0.6-dev）
 
+### 发布自描述
+
+- **构建 provenance 进二进制**：release 流程导出 `ZIO_BUILD_COMMIT/REF/TIME/TARGET`（`build.rs` rerun-if-env-changed 保证变更触发重编译），本地构建诚实报 `dev`；新增 `zio --version` 与 `zio version [--json]`（version_contract.rs 钉住无戳占位契约，release verify job 断言注入侧）。
+- **产物 manifest.json 增强**：新增 `ref`、`build_time` 字段；`bin/zio-mcp` 随归档分发（install.sh 构建 + staging 三二进制）。
+- **GitHub Release 附 release-info.json**：版本/tag/commit/build_time + 全部产物 bytes/sha256；发布后 best-effort 刷新站点下载页快照。
+- **站点 `/download/` 页**：构建期 `fetch-release.mjs` 拉最新 Release（gh → token → 匿名三级回落，失败落提交快照），展示版本、校验与平台产物表 + npm/直下两种安装方式。
+
 ### 仓库组织与站点
 
 - **内容收敛 `docs/` 单树**：`plan/` 整体迁入 `docs/plan/`（含 history/），`docs/manual/` 更名 `docs/book/`；根目录不再散落内容目录。
