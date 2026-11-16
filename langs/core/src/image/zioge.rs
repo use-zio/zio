@@ -326,9 +326,6 @@ impl ExternalEntry {
     }
 }
 
-/// Common fields every contract entry may carry.
-const EXTERNAL_COMMON_KEYS: &[&str] = &["id", "kind", "required", "interface", "requirements"];
-
 /// One entry in a kind's restricted field table: the shape its value
 /// must have when the field is present.
 #[derive(Clone, Copy)]
