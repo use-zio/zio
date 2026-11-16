@@ -6,7 +6,9 @@ release produces a native distribution built by `tools/install.sh` (two Linux
 archives, x86_64 and aarch64), a browser engine built by `tools/build-wasm.sh`
 (published as the `@lszio/zio-core` npm package and attached to the GitHub
 release), six crates, the `@lszio/zio` npm CLI wrapper that downloads the
-matching native archive, and a Docker image. All of it comes from the same
+matching native archive, a Docker image, and abi3 Python wheels
+(`zio-lang`, attached to the GitHub release; see
+[Python wheels](#python-wheels)). All of it comes from the same
 tagged commit; the tag is checked against the workspace version before
 anything is built. These are the existing release paths, not yet the unified
 complete developer distribution described below. Capability status is
@@ -209,16 +211,18 @@ Pushing the tag triggers `.github/workflows/release.yml`:
 | `plan` | Checks the tag equals `v<workspace version>`; stops otherwise |
 | `verify` | Full test suite, self-hosting contracts, LSP session |
 | `native` | Two Linux targets: x86_64 and aarch64 |
+| `python` | One abi3 wheel per native runner (cp39-abi3, every Python ≥ 3.9); artifacts for the GitHub release, no registry publish |
 | `crates` | Publishes `zio-core`, `zio-js`, `zio-host`, `zio-lsp`, `zio-wasi`, `zio-cli`, in that order; a version already on the registry is a skip, a rate limit is retried |
 | `npm` | Publishes `@lszio/zio-core`, the WASM engine |
 | `npm-cli` | Publishes `@lszio/zio`, the CLI wrapper that downloads the matching platform archive |
 | `docker` | Pushes `ghcr.io/use-zio/zio` |
-| `github-release` | Attaches the archives, checksums and the WASM payload (`manifest.json` travels inside each archive, not as a separate asset) |
+| `github-release` | Attaches the archives, checksums, abi3 wheels and the WASM payload (`manifest.json` travels inside each archive, not as a separate asset) |
 
 Every job is gated on `verify`, so a broken test run publishes nothing.
 `workflow_dispatch` with `dry_run: true` builds and packages everything —
-native archives, WASM and CLI npm staging, the Docker image and the GitHub
-release payload — but skips registry publishing: the `crates` job is skipped
+native archives, Python wheels, WASM and CLI npm staging, the Docker image
+and the GitHub release payload — but skips registry publishing: the `crates`
+job is skipped
 entirely in dry-run (its registry-order dependency chain is exactly what the
 dry run exists to avoid), and neither npm job publishes. It is the way to
 check every payload without cutting a release.
@@ -285,6 +289,112 @@ the rest — `github-release` needs `plan`, `verify` and `native`, so the
 archives and the GitHub release still appear, and the red job is what
 says which crate is missing.
 
+## Python wheels
+
+`contribs/python/zio-lang` is the Python reverse binding: a pyo3 extension
+module distributed as wheels under the package name `zio-lang`, importing
+as `import zio` (`zio.eval`, `zio.Session`, `zio.ZioError`, with `zio.pyi`
+shipped inside the wheel). The wheels ride the GitHub release; nothing is
+pushed to PyPI yet.
+
+### abi3: one wheel per platform, not per interpreter
+
+The crate enables pyo3's `abi3-py39` feature, so maturin emits a single
+`cp39-abi3` wheel per OS/arch that every Python 3.9+ interpreter loads —
+instead of a cp39/cp310/… matrix multiplying the same bytes by interpreter
+version on every platform. `requires-python = ">=3.9"` and the classifier
+range follow that floor (3.8 is EOL and not supported). The version is not
+duplicated in `pyproject.toml`: it is `dynamic`, and maturin reads the
+workspace `Cargo.toml` version — the same value the `plan` job validates
+the tag against.
+
+Verified locally (2026-11-16, maturin 1.16.0, Python 3.9.6, macOS arm64):
+
+- `maturin build --release` produced
+  `zio_lang-0.6.0-cp39-abi3-macosx_11_0_arm64.whl` (1,099,070 bytes) with
+  no limited-API incompatibility.
+- The wheel installed into a fresh venv: `import zio`,
+  `zio.eval("(+ 1 2)")` → `"3"`, a persistent `Session` answering `42`
+  after `(defn f [x] (* x 2))`, `eval_capture` returning the documented
+  dict, and a failed eval raising `ZioError` with the span text.
+- `cargo test -p zio-lang` stays green with the abi3 feature enabled
+  (13 tests): abi3 only lands in the maturin wheel build; the rlib test
+  build keeps `auto-initialize` and is unaffected.
+
+If a future pyo3 API ever breaks the limited ABI, the fallback is
+per-interpreter wheels (drop `abi3-py39`, maturin builds cpXY per version)
+with no other change to the job shape. That has not been needed.
+
+### Package name
+
+`zio-lang` is free on PyPI: `https://pypi.org/pypi/zio-lang/json` returns
+404 (checked 2026-11-16). This round deliberately does not register it —
+the name decision belongs to the user. If it is taken by the time PyPI
+publishing is decided, the candidate alternates are `zio-lisp` or a
+namespace-prefixed `lszio-zio-lang`; a rename touches only
+`pyproject.toml`'s `[project] name` (the import name `zio` and the crate
+name `zio-lang` are independent of the distribution name).
+
+### What the workflow does
+
+The `python` job mirrors the native matrix's runner set — ubuntu-latest,
+ubuntu-24.04-arm, macos-latest, macos-13 — and pins Python 3.9 (the abi3
+floor) only to drive maturin. Wheels land in `target/wheels/`, upload as
+`zio-python-wheel-<os>` artifacts, and `github-release` (which needs
+`python`) merges them into `dist/`, where the generic release-info walk
+picks them up with the same `name`/`bytes`/`sha256` fields as every other
+artifact. There is no per-wheel `.sha256` sidecar: that convention exists
+because the npm CLI fetches `<archive>.sha256`, and nothing fetches wheel
+sidecars. Windows is not built — the wheel does not even pull `zio-host`,
+but an unverified target is not a claim the release surface makes.
+
+### Manual path (no GitHub Actions required)
+
+After the tag exists (tagging is the user's call), build and attach the
+wheels by hand:
+
+```bash
+python3 -m venv /tmp/zio-pypi-venv
+/tmp/zio-pypi-venv/bin/pip install maturin
+cd contribs/python/zio-lang
+/tmp/zio-pypi-venv/bin/maturin build --release   # → ../../target/wheels/
+gh release upload v0.6.0 ../../target/wheels/zio_lang-*.whl
+```
+
+The wheel name embeds the `Cargo.toml` version, so a tag that disagrees
+with the workspace version produces wheels whose filename lies about their
+release — check the tag first, exactly what the workflow's `plan` job
+enforces. A smoke test before uploading:
+
+```bash
+python3 -m venv /tmp/zio-wheel-test-venv
+/tmp/zio-wheel-test-venv/bin/pip install ../../target/wheels/zio_lang-*.whl
+/tmp/zio-wheel-test-venv/bin/python -c "import zio; print(zio.eval('(+ 1 2)'))"
+```
+
+### Future PyPI path (not this round)
+
+When PyPI publishing is decided, the upload is a twine step over
+already-built artifacts:
+
+```bash
+/tmp/zio-pypi-venv/bin/pip install twine
+cd contribs/python/zio-lang
+/tmp/zio-pypi-venv/bin/maturin sdist    # source dist beside the wheels
+# token from pypi.org → account settings → API tokens
+export TWINE_USERNAME=__token__
+export TWINE_PASSWORD=pypi-...
+/tmp/zio-pypi-venv/bin/python -m twine upload \
+  ../../target/wheels/zio_lang-*.whl ../../target/wheels/zio_lang-*.tar.gz
+```
+
+The token lives in a repository secret (`PYPI_TOKEN`) if this is later
+wired into a workflow job, or in `~/.pypirc`/keyring for manual runs;
+PyPI trusted publishing (a pending publisher tied to the GitHub workflow,
+no static token) is the alternative to weigh before adding a publish job.
+The abi3 conclusion carries over: one `cp39-abi3` wheel per platform is
+the whole PyPI payload — the per-interpreter matrix for free.
+
 ## Publish surfaces
 
 | Surface | Artifact | Job |
@@ -294,6 +404,7 @@ says which crate is missing.
 | Rust execution library | [`zio-core`](https://crates.io/crates/zio-core), `zio-js`, `zio-host`, `zio-lsp`, `zio-wasi`, `zio-cli` on crates.io; the `wasm` feature builds the browser engine | `crates` (needs `CRATES_TOKEN`) |
 | npm CLI | `@lszio/zio` — on first run downloads the release archive matching the installed version, verifies it against the published checksum, unpacks and runs `zio` | `npm-cli` (needs `NPM_TOKEN`) |
 | npm engine | `@lszio/zio-core` — the four wasm-bindgen files (`zio_core.js`, `zio_core.d.ts`, `zio_core_bg.wasm`, `zio_core_bg.wasm.d.ts`), separate from the native archives; `ZioSession` locates and loads the Zio runtime in browsers and Node | `npm` (needs `NPM_TOKEN`) |
+| Python bindings | `zio_lang-<version>-cp39-abi3-<platform>.whl` attached to the GitHub release; `pip install <wheel>` then `import zio` — not on PyPI yet | `python` |
 | Single-file apps | `zio build INPUT --target native|browser|wasm-wasi -o APP` | produced by users |
 
 The npm job publishes only after `verify`; the version is synced from the

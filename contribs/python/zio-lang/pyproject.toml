@@ -4,9 +4,30 @@ build-backend = "maturin"
 
 [project]
 name = "zio-lang"
-version = "0.6.0"
+# 版本不在这里硬编码：`dynamic` 让 maturin 从 Cargo.toml 的 workspace 版本
+# 取值——wheel 文件名、包内元数据与 release.yml `plan` job 校验的 tag 同一
+# 份事实源，不会各说各话（npm job 那种 staging 改写版本在这里不需要）。
+dynamic = ["version"]
 description = "Python bindings for the Zio Lisp engine (import zio)"
+license = "MIT"
 requires-python = ">=3.9"
+# abi3-py39（见 Cargo.toml）：cp39-abi3 稳定 ABI wheel，一个二进制覆盖
+# 3.9 及以上的全部解释器小版本，分类器列 floor 与区间而不是逐版本枚举。
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+]
+
+[project.urls]
+Repository = "https://github.com/use-zio/zio"
+Issues = "https://github.com/use-zio/zio/issues"
 
 [tool.maturin]
 # Python 模块名是 zio（PyInit_zio 由 #[pymodule] fn zio 生成）；
@@ -14,5 +35,9 @@ requires-python = ">=3.9"
 module-name = "zio"
 # 扩展形态显式开 pyo3/extension-module（不链接 libpython，宿主解释器
 # 提供 Python API）；rlib 测试走 default feature，见 Cargo.toml。
+# 门控现状（本轮确认，未改动）：`cargo test` 直测 rlib 形态不受
+# abi3 影响——abi3 只落在 maturin 构建 wheel 的那一层。
 features = ["extension-module"]
+# zio.pyi 进 wheel 与 sdist：IDE 的类型提示来自它，纯二进制 wheel
+# 没有它就只剩运行时面。
 include = [{ path = "zio.pyi", format = ["sdist", "wheel"] }]

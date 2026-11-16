@@ -18,7 +18,11 @@ path = "src/lib.rs"
 # extension-module 门控——扩展形态不链接 libpython，才能被 Python 进程加载。
 # （pyo3 0.30 起解释器入口是 Python::attach，with_gil 已移除。）
 [dependencies]
-pyo3 = { version = "0.30", default-features = false, features = ["macros"] }
+# abi3-py39：走 Python 稳定 ABI，一个 cp39-abi3 wheel 覆盖 3.9 及以上的
+# 所有解释器小版本（否则要 cp39/cp310/… 逐版本 × 平台逐个出 wheel）。
+# requires-python = ">=3.9"（pyproject.toml）与这条特性对齐；3.8 已 EOL，
+# 不在支持面内。实测记录见 docs/plan/release.md 的「Python wheels」一节。
+pyo3 = { version = "0.30", default-features = false, features = ["macros", "abi3-py39"] }
 zio-core = { workspace = true }
 parking_lot = "0.12"
 
