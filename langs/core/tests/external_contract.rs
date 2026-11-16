@@ -355,6 +355,73 @@ fn bindings_must_match_declared_contract_ids() {
 }
 
 #[test]
+fn public_key_entries_bind_through_the_public_key_provider_only() {
+    let entries = vec![ExternalEntry {
+        id: "signing".into(),
+        kind: ExternalKind::PublicKey,
+        required: true,
+        interface: None,
+        requirements: None,
+        fields: [
+            (
+                "purpose".to_string(),
+                zio_core::image::zioge::ZData::Str("release verify".into()),
+            ),
+            (
+                "identity".to_string(),
+                zio_core::image::zioge::ZData::Str("ab".repeat(32)),
+            ),
+            (
+                "algorithm".to_string(),
+                zio_core::image::zioge::ZData::Str("ed25519".into()),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    }];
+
+    // 专用 public-key provider（ref 指向 PEM/DER 材料）。
+    let bindings = Bindings {
+        bindings: [(
+            "signing".to_string(),
+            Binding {
+                provider: Provider::PublicKey,
+                reference: "/etc/trusted/release.pem".into(),
+                secret: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    validate_bindings(&bindings, &entries_for(&entries), "bind").expect("matches");
+
+    // 通用 file provider 不服务公钥契约——来源机制冻结为专用名。
+    let bindings = Bindings {
+        bindings: [(
+            "signing".to_string(),
+            Binding {
+                provider: Provider::File,
+                reference: "/etc/trusted/release.pem".into(),
+                secret: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let error = validate_bindings(&bindings, &entries_for(&entries), "bind").unwrap_err();
+    let message = format!("{error}");
+    assert!(message.contains("provider") && message.contains("public-key"), "{message}");
+
+    // 值域：public-key 在 provider 枚举里可解析（emit→parse 稳定）。
+    let parsed = parse_bindings(
+        r#"{:schema 1 :bindings {"signing" {:provider "public-key" :ref "/etc/trusted/release.pem"}}}"#,
+        "b",
+    )
+    .expect("public-key provider parses");
+    assert_eq!(parsed.get("signing").unwrap().provider, Provider::PublicKey);
+}
+
+#[test]
 fn bindings_round_trip_and_reparse() {
     let bindings = parse_bindings(
         r#"{:schema 1 :bindings {"db-main" {:provider "env" :ref "DB_URL"}

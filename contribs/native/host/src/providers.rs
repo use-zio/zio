@@ -154,10 +154,179 @@ impl ZosObject for SecretHandle {
     }
 }
 
+// ── 公钥句柄 ─────────────────────────────────────────────────────
+//
+// 已验证的公钥/证书材料句柄（ADR-046 决定 4/5）。沿 secret 句柄先例：
+// 宿主侧 ZosObject 变体，P1 冻结的镜像编码器对未知 ZOS 对象带对象路径
+// 类型化拒绝。与 secret 的差别在语义——公钥材料本身是公开的，句柄
+// 携带的「验证结果」是身份指纹（材料字节 SHA-256）与声明的算法族；
+// Display/Debug 仍只出安全标识 `#<public-key {id}>`，材料原文不落任何
+// 展示面。
+
+pub struct PublicKeyHandle {
+    header: ObjectHeader,
+    /// 逻辑资源 id（契约 :id）——安全标识。
+    id: String,
+    /// 契约声明的算法族（ed25519 | rsa | ecdsa | x509）。
+    algorithm: String,
+    /// 已验证的材料字节 SHA-256（64 小写 hex）。公开信息，可进报告。
+    fingerprint: String,
+    /// PEM/DER 材料原文。公开内容，但不上任何展示/序列化面。
+    material: Vec<u8>,
+}
+
+impl PublicKeyHandle {
+    pub fn new(id: &str, algorithm: &str, fingerprint: &str, material: Vec<u8>) -> Self {
+        let class_name = format!("public-key {id}");
+        let class = Gc::new(Class {
+            name: class_name.clone(),
+            superclasses: Vec::new(),
+            slots: Vec::new(),
+            cpl: vec![class_name],
+        });
+        PublicKeyHandle {
+            header: ObjectHeader {
+                class,
+                flags: ObjectFlags::NONE,
+                identity: Some(NEXT_SECRET_IDENTITY.fetch_add(1, Ordering::Relaxed)),
+            },
+            id: id.to_string(),
+            algorithm: algorithm.to_string(),
+            fingerprint: fingerprint.to_string(),
+            material,
+        }
+    }
+
+    /// 安全标识：逻辑 id。
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// 声明的算法族。
+    pub fn algorithm(&self) -> &str {
+        &self.algorithm
+    }
+
+    /// 已验证的材料指纹（公开信息）。
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// 材料原文（PEM/DER 字节）。公开内容，仅供宿主侧验证用途。
+    pub fn material(&self) -> &[u8] {
+        &self.material
+    }
+
+    /// 从一个 Value 里取回句柄。不是句柄的值返回 None。
+    pub fn from_value(value: &Value) -> Option<&PublicKeyHandle> {
+        match value {
+            Value::Object(cell) => cell.inner().as_any().downcast_ref::<PublicKeyHandle>(),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for PublicKeyHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#<public-key {}>", self.id)
+    }
+}
+
+impl std::fmt::Display for PublicKeyHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#<public-key {}>", self.id)
+    }
+}
+
+impl ZosObject for PublicKeyHandle {
+    fn header(&self) -> &ObjectHeader {
+        &self.header
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn clone_box(&self) -> Box<dyn ZosObject> {
+        Box::new(PublicKeyHandle::new(
+            &self.id,
+            &self.algorithm,
+            &self.fingerprint,
+            self.material.clone(),
+        ))
+    }
+
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.header.class.trace(visit);
+    }
+}
+
+/// PEM 结构识别：`-----BEGIN {label}-----` 头、同名 END 尾、体行为
+/// base64 字符集。返回 Some(label) 表示有效 PEM；None 表示非 PEM
+///（按 DER 对待）；Err 是明确不是公钥材料的形状（截断的 PEM）。
+/// 指纹基于原始文件字节，本函数只验证结构，不解码 DER 载荷。
+fn pem_label_of(material: &[u8]) -> Result<Option<String>, String> {
+    let text = match std::str::from_utf8(material) {
+        Ok(text) => text,
+        Err(_) => return Ok(None), // 二进制 → DER
+    };
+    if !text.contains("-----BEGIN ") {
+        return Ok(None); // 文本但非 PEM → DER 检查族（空/超限已在前挡）
+    }
+    // 是 PEM 文本：结构必须完整，截断/错配是格式错误。
+    let mut label: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("-----BEGIN ") {
+            let label_text = rest.strip_suffix("-----").ok_or("unterminated BEGIN line")?;
+            if label_text.is_empty() {
+                return Err("empty PEM label".into());
+            }
+            if label.is_some() {
+                return Err("duplicate BEGIN line".into());
+            }
+            label = Some(label_text.to_string());
+        } else if line.starts_with("-----END ") {
+            let end_label = line
+                .strip_prefix("-----END ")
+                .and_then(|rest| rest.strip_suffix("-----"))
+                .ok_or("malformed END line")?;
+            match &label {
+                Some(start_label) if start_label == end_label => {}
+                _ => return Err("END label does not match BEGIN".into()),
+            }
+            return Ok(label);
+        } else if label.is_some() && !line.is_empty() {
+            let body_ok = !line.is_empty()
+                && line
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=');
+            if !body_ok {
+                return Err("body line is not base64".into());
+            }
+        }
+    }
+    Err("PEM text without a matching END line".into())
+}
+
+/// PEM 标签对应的算法族：SPKI（"PUBLIC KEY"）对 ed25519/rsa/ecdsa 皆
+/// 兼容（OID 不解析，如实返回 None）；专用标签给出确定的族。
+fn label_family(label: &str) -> Option<&'static str> {
+    match label {
+        "CERTIFICATE" => Some("x509"),
+        "ED25519 PUBLIC KEY" => Some("ed25519"),
+        "EC PUBLIC KEY" => Some("ecdsa"),
+        "RSA PUBLIC KEY" => Some("rsa"),
+        // SPKI 封装：内含 OID 决定族，此处不解析 OID——不冒称已校验。
+        "PUBLIC KEY" => None,
+        _ => None,
+    }
+}
+
 // ── 解析结果 ─────────────────────────────────────────────────────
 
-/// 一次成功绑定解析的结果。env 值、secret 句柄、archive 挂载与数据
-/// 库目标各占一类，消费者按资源类型组装。
+/// 一次成功绑定解析的结果。env 值、secret 句柄、archive 挂载、数据
+/// 库目标与公钥句柄各占一类，消费者按资源类型组装。
 pub enum Resolved {
     /// 环境变量注入值（按契约 :type 强制类型；非敏感绑定）。
     Env(EnvValue),
@@ -167,6 +336,8 @@ pub enum Resolved {
     Archive(PreparedArchive),
     /// 已验证的数据库连接目标（database kind）。
     Database(DatabaseTarget),
+    /// 已验证的公钥/证书材料句柄（public-key kind）。
+    PublicKey(Value),
 }
 
 pub struct EnvValue {
@@ -179,7 +350,7 @@ pub struct EnvValue {
 impl std::fmt::Debug for Resolved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // 调试面同样守纪律：数据库连接目标不打印（连接串敏感），
-        // secret 走句柄自身的安全标识。
+        // secret 与公钥走句柄自身的安全标识。
         match self {
             Resolved::Env(value) => f
                 .debug_struct("Env")
@@ -198,6 +369,7 @@ impl std::fmt::Debug for Resolved {
                 .field("id", &target.id)
                 .field("driver", &target.driver.as_str())
                 .finish_non_exhaustive(),
+            Resolved::PublicKey(value) => f.debug_tuple("PublicKey").field(value).finish(),
         }
     }
 }
@@ -279,11 +451,7 @@ impl ExternalResolver {
                 let target = database::bind_database(entry, binding, what)?;
                 Ok(Resolved::Database(target))
             }
-            ExternalKind::PublicKey => Err(EvalError::custom(format!(
-                "invalid-input: external resource {:?}: public-key provider is not delivered in this slice; \
-                 the contract kind is frozen but no provider backs it yet",
-                entry.id
-            ))),
+            ExternalKind::PublicKey => self.resolve_public_key(entry, binding, what),
         }
     }
 
@@ -428,6 +596,135 @@ impl ExternalResolver {
                 &entry.id,
                 &format!("{} {}", binding.provider.as_str(), binding.reference),
                 plaintext,
+            )),
+        )))))
+    }
+
+    // ── public-key ───────────────────────────────────────────────
+
+    /// 公钥/证书材料解析（zioge.org 外部环境契约 public-key 行）。
+    /// 材料 = 绑定 :ref 指向的 PEM/DER 文件（授予读根内）；验证结果 =
+    /// 材料字节的 SHA-256 指纹对契约 `:identity` 的比对，加上
+    /// `:algorithm` 声明的算法族对 PEM 标签的兼容检查。材料不进入
+    /// 语言面：返回不透明句柄（[`PublicKeyHandle`]，沿 secret 句柄
+    /// 先例），语言代码只能携带与传递，明文/DER 原文仅宿主可达。
+    /// 镜像签名信任根不在 provider 内自证——这里只验证材料身份与
+    /// 契约声明一致。
+    fn resolve_public_key(
+        &self,
+        entry: &ExternalEntry,
+        binding: &Binding,
+        what: &str,
+    ) -> Result<Resolved, EvalError> {
+        const MAX_MATERIAL_BYTES: u64 = 1024 * 1024;
+        let path = format!("{what}: external resource {:?}", entry.id);
+        if binding.provider != zio_core::bindings::Provider::PublicKey {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path}: binding provider {:?} does not serve public-key resources \
+                 (allowed: \"public-key\", ref names a PEM/DER material file)",
+                binding.provider.as_str()
+            )));
+        }
+        // 契约完备性：:identity = 期望的材料字节 SHA-256（64 小写 hex），
+        // :algorithm = 冻结的算法值域。形状在解析层已查，这里查语义。
+        let missing = |field: &str| {
+            EvalError::custom(format!(
+                "invalid-input: {path}: public-key contract requires :{field}"
+            ))
+        };
+        let expected_fingerprint = entry.str_field("identity").ok_or_else(|| missing("identity"))?;
+        if expected_fingerprint.len() != 64
+            || !expected_fingerprint
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path}: :identity must be the material's SHA-256 fingerprint \
+                 (64 lowercase hex characters)"
+            )));
+        }
+        let algorithm = entry.str_field("algorithm").ok_or_else(|| missing("algorithm"))?;
+        if !matches!(algorithm, "ed25519" | "rsa" | "ecdsa" | "x509") {
+            return Err(EvalError::custom(format!(
+                "invalid-input: {path}: unsupported :algorithm {algorithm:?} (delivered: ed25519, rsa, ecdsa, x509)"
+            )));
+        }
+
+        // 授权与存在性（同 secret file 族）。
+        let granted = self.granted_read_path(Path::new(&binding.reference), &path)?;
+        let material = match std::fs::read(&granted) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(EvalError::custom(format!(
+                    "artifact-unavailable: {path}: {}: {error}",
+                    binding.reference
+                )));
+            }
+        };
+        if material.is_empty() {
+            return Err(EvalError::custom(format!(
+                "public-key-verification-failed: {path}: material {} is empty",
+                binding.reference
+            )));
+        }
+        if material.len() as u64 > MAX_MATERIAL_BYTES {
+            return Err(EvalError::custom(format!(
+                "public-key-verification-failed: {path}: material {} exceeds the {MAX_MATERIAL_BYTES} byte limit",
+                binding.reference
+            )));
+        }
+
+        // 格式：PEM 结构验证（零依赖：头尾配对 + base64 体字符集），
+        // 其余按 DER 对待（如实不解析 OID——指纹是主要身份机制）。
+        let pem_label = pem_label_of(&material);
+        let pem_label = match pem_label {
+            Ok(label) => label,
+            Err(reason) => {
+                return Err(EvalError::custom(format!(
+                    "public-key-verification-failed: {path}: material {} is not valid PEM or DER: {reason}",
+                    binding.reference
+                )));
+            }
+        };
+        // PEM 私钥材料不是公钥资源——明确拒绝，不冒充可用。
+        if pem_label
+            .as_deref()
+            .is_some_and(|label| label.contains("PRIVATE KEY"))
+        {
+            return Err(EvalError::custom(format!(
+                "public-key-verification-failed: {path}: material {} carries private key material; \
+                 the public-key resource takes public material only",
+                binding.reference
+            )));
+        }
+        // 算法族兼容：PEM 标签能定位的族与 :algorithm 不一致即拒绝；
+        // DER 不带标签，如实跳过（指纹仍是对身份的主校验）。
+        if let Some(label) = pem_label {
+            let family = label_family(&label);
+            if let Some(family) = family {
+                if family != algorithm {
+                    return Err(EvalError::custom(format!(
+                        "public-key-verification-failed: {path}: material is {family} material (PEM \
+                         label {label:?}), contract declares :algorithm {algorithm:?}"
+                    )));
+                }
+            }
+        }
+
+        // 身份指纹：材料文件字节的 SHA-256，与契约 :identity 比对。
+        let fingerprint = format!("{:x}", Sha256::digest(&material));
+        if fingerprint != expected_fingerprint {
+            return Err(EvalError::custom(format!(
+                "public-key-verification-failed: {path}: material fingerprint {fingerprint}, \
+                 contract identity {expected_fingerprint}"
+            )));
+        }
+        Ok(Resolved::PublicKey(Value::Object(Gc::new(ObjectCell::new(
+            Box::new(PublicKeyHandle::new(
+                &entry.id,
+                algorithm,
+                &fingerprint,
+                material,
             )),
         )))))
     }

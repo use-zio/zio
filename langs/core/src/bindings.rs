@@ -30,7 +30,8 @@ use crate::image::zioge::{parse_zdata, ExternalEntry, ExternalKind, ZData};
 pub const BINDINGS_SCHEMA: i64 = 1;
 
 /// The frozen provider enum. `env` names an environment variable, `file`
-/// a local (protected) file, `sqlite`/`postgres` a database connection
+/// a local (protected) file, `public-key` a PEM/DER public-key or
+/// certificate material file, `sqlite`/`postgres` a database connection
 /// target, `embedded` a value carried inside the image itself (public
 /// material only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub enum Provider {
     Embedded,
     Sqlite,
     Postgres,
+    PublicKey,
 }
 
 impl Provider {
@@ -50,6 +52,7 @@ impl Provider {
             Provider::Embedded => "embedded",
             Provider::Sqlite => "sqlite",
             Provider::Postgres => "postgres",
+            Provider::PublicKey => "public-key",
         }
     }
 
@@ -60,8 +63,9 @@ impl Provider {
             "embedded" => Ok(Provider::Embedded),
             "sqlite" => Ok(Provider::Sqlite),
             "postgres" => Ok(Provider::Postgres),
+            "public-key" => Ok(Provider::PublicKey),
             other => Err(EvalError::invalid_form(format!(
-                "unknown provider {other:?} (allowed: env, file, embedded, sqlite, postgres)"
+                "unknown provider {other:?} (allowed: env, file, embedded, sqlite, postgres, public-key)"
             ))),
         }
     }
@@ -205,7 +209,10 @@ pub fn validate_bindings(
             ExternalKind::Env => &[Provider::Env],
             ExternalKind::Archive => &[Provider::File],
             ExternalKind::Secret => &[Provider::Env, Provider::File],
-            ExternalKind::PublicKey => &[Provider::Env, Provider::File, Provider::Embedded],
+            // 公钥/证书材料：专用 public-key provider（ref 指向 PEM/DER
+            // 材料文件）。embedded（镜像内置公共内容）是 zioge.org 的
+            // 方向，但装配面未交付前不冒称可用。
+            ExternalKind::PublicKey => &[Provider::PublicKey],
             ExternalKind::Database => &[Provider::Sqlite, Provider::Postgres],
         };
         if !allowed.contains(&binding.provider) {

@@ -21,7 +21,9 @@ use zio_core::image::ImageLimits;
 use zio_core::io::{BufferIoHost, IoHost};
 use zio_core::vfs::VfsHost;
 use zio_host::providers::database::{bind_database, check_database, DatabaseDriver};
-use zio_host::providers::{ExternalResolver, PreparedArchive, Resolved, SecretHandle};
+use zio_host::providers::{
+    ExternalResolver, PreparedArchive, PublicKeyHandle, Resolved, SecretHandle,
+};
 use zio_host::HostPolicy;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -889,6 +891,195 @@ fn sqlite_identifier_injection_is_typed_rejected() {
         Ok(_) => panic!("must fail"),
     };
     assert!(error.contains("invalid-input") && error.contains("identifier"), "{error}");
+}
+
+// ── public-key provider ──────────────────────────────────────────
+
+fn public_key_entry(fingerprint: &str, algorithm: &str) -> ExternalEntry {
+    entry(&format!(
+        r#"{{:id "signing" :kind "public-key" :purpose "release verify"
+            :identity {fingerprint:?} :algorithm {algorithm:?} :rotation "1y"}}"#
+    ))
+}
+
+/// 构造 PEM 材料（结构有效的假载荷——验证层检查结构 + 指纹，
+/// 不解码 DER 载荷）。
+fn write_pem(path: &Path, label: &str, body: &[&str]) -> String {
+    let mut content = format!("-----BEGIN {label}-----\n");
+    for line in body {
+        content.push_str(line);
+        content.push('\n');
+    }
+    content.push_str(&format!("-----END {label}-----\n"));
+    std::fs::write(path, content).expect("write pem");
+    sha256_file(path)
+}
+
+#[test]
+fn public_key_material_resolves_when_fingerprint_matches() {
+    let scratch = Scratch::new("public-key");
+    let material = scratch.root().join("release.pem");
+    let fingerprint = write_pem(
+        &material,
+        "PUBLIC KEY",
+        &["MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA", "aGVsbG8gc2lnbmluZyBtYXRlcmlhbA=="],
+    );
+    let r = resolver(&[], scratch.root());
+    let contract = public_key_entry(&fingerprint, "ed25519");
+    let bindings = one_binding("signing", "public-key", &material.to_string_lossy());
+    validate_bindings(&bindings, std::slice::from_ref(&contract), "bind").expect("binding");
+    let resolved = r.resolve(&contract, bindings.get("signing").unwrap(), "resolve")
+        .expect("resolve");
+    let Resolved::PublicKey(handle_value) = resolved else {
+        panic!("expected public-key handle");
+    };
+    // Display/Debug 只出安全标识；材料原文不落展示面。
+    assert_eq!(format!("{handle_value}"), "#<public-key signing>");
+    assert!(!format!("{handle_value:?}").contains("MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA"));
+    let handle = PublicKeyHandle::from_value(&handle_value).expect("handle");
+    assert_eq!(handle.fingerprint(), fingerprint);
+    assert_eq!(handle.algorithm(), "ed25519");
+    // 不可序列化。
+    let error = zio_core::builtins::json::to_json(&handle_value).unwrap_err();
+    assert!(format!("{error}").contains("unsupported JSON value"), "{error}");
+}
+
+#[test]
+fn public_key_failures_are_typed_and_distinguishable() {
+    let scratch = Scratch::new("public-key-neg");
+    let material = scratch.root().join("release.pem");
+    let fingerprint = write_pem(
+        &material,
+        "PUBLIC KEY",
+        &["MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA", "aGVsbG8gc2lnbmluZyBtYXRlcmlhbA=="],
+    );
+    let r = resolver(&[], scratch.root());
+    let reference = material.to_string_lossy().to_string();
+
+    // 指纹不符：类型化拒绝（两个指纹都是安全标识，可出现在文案里）。
+    let contract = public_key_entry(&"0".repeat(64), "ed25519");
+    let error = expect_error(resolve(&r, &contract, "public-key", &reference));
+    assert!(error.contains("public-key-verification-failed"), "{error}");
+    assert!(error.contains("fingerprint") && error.contains(&fingerprint), "{error}");
+
+    // 格式坏：PEM 有 BEGIN 无 END。
+    let broken = scratch.root().join("broken.pem");
+    std::fs::write(&broken, "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgk\n").expect("write");
+    let contract = public_key_entry(&sha256_file(&broken), "ed25519");
+    let error = expect_error(resolve(&r, &contract, "public-key", &broken.to_string_lossy()));
+    assert!(error.contains("public-key-verification-failed"), "{error}");
+    assert!(error.contains("not valid PEM or DER"), "{error}");
+
+    // 格式坏：体行不是 base64 字符集。
+    let junk = scratch.root().join("junk.pem");
+    std::fs::write(
+        &junk,
+        "-----BEGIN PUBLIC KEY-----\nnot base64!!\n-----END PUBLIC KEY-----\n",
+    )
+    .expect("write");
+    let contract = public_key_entry(&sha256_file(&junk), "ed25519");
+    let error = expect_error(resolve(&r, &contract, "public-key", &junk.to_string_lossy()));
+    assert!(error.contains("public-key-verification-failed"), "{error}");
+
+    // 空材料：格式族拒绝。
+    let empty = scratch.write("empty.pem", b"");
+    let contract = public_key_entry(&sha256_file(&empty), "ed25519");
+    let error = expect_error(resolve(&r, &contract, "public-key", &empty.to_string_lossy()));
+    assert!(error.contains("public-key-verification-failed"), "{error}");
+
+    // 算法族不兼容：PKCS#1 RSA 标签配 ecdsa 声明。
+    let rsa_material = scratch.root().join("rsa.pem");
+    let rsa_fingerprint = write_pem(
+        &rsa_material,
+        "RSA PUBLIC KEY",
+        &["MIIBCgKCAQEA", "cnNhIG1hdGVyaWFs"],
+    );
+    let contract = public_key_entry(&rsa_fingerprint, "ecdsa");
+    let error = expect_error(resolve(&r, &contract, "public-key", &rsa_material.to_string_lossy()));
+    assert!(error.contains("public-key-verification-failed"), "{error}");
+    assert!(error.contains("algorithm"), "{error}");
+
+    // 私钥材料：明确拒绝，不冒充公钥资源。
+    let private_material = scratch.root().join("private.pem");
+    let private_fingerprint = write_pem(
+        &private_material,
+        "PRIVATE KEY",
+        &["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQEA", "cHJpdmF0ZSBtYXRlcmlhbA=="],
+    );
+    let contract = public_key_entry(&private_fingerprint, "rsa");
+    let error = expect_error(resolve(&r, &contract, "public-key", &private_material.to_string_lossy()));
+    assert!(error.contains("public-key-verification-failed"), "{error}");
+    assert!(error.contains("private key material"), "{error}");
+
+    // 材料缺失：missing-required-resource，带逻辑 id。
+    let contract = public_key_entry(&fingerprint, "ed25519");
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &scratch.root().join("gone.pem").to_string_lossy(),
+    ));
+    assert!(error.contains("missing-required-resource"), "{error}");
+    assert!(error.contains("signing"), "{error}");
+
+    // 读根之外：capability-denied。
+    let outside = Scratch::new("public-key-outside");
+    let outside_material = outside.root().join("release.pem");
+    let outside_fingerprint = write_pem(&outside_material, "PUBLIC KEY", &["YQ=="]);
+    let contract = public_key_entry(&outside_fingerprint, "ed25519");
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &outside_material.to_string_lossy(),
+    ));
+    assert!(error.contains("capability-denied"), "{error}");
+
+    // :identity 形状错误（非 64 hex）：bind 时 invalid-input。
+    let contract = public_key_entry("releases@example", "ed25519");
+    let error = expect_error(resolve(&r, &contract, "public-key", &reference));
+    assert!(error.contains("invalid-input"), "{error}");
+    assert!(error.contains(":identity"), "{error}");
+
+    // :algorithm 值域外：bind 时 invalid-input。
+    let contract = public_key_entry(&fingerprint, "pke-magic");
+    let error = expect_error(resolve(&r, &contract, "public-key", &reference));
+    assert!(error.contains("invalid-input"), "{error}");
+    assert!(error.contains("unsupported :algorithm"), "{error}");
+
+    // file provider 不服务公钥契约（core 值域冻结）。这里绕过
+    // validate_bindings 直调 resolver，验证 resolver 的双重防线。
+    let contract = public_key_entry(&fingerprint, "ed25519");
+    let file_binding = one_binding("signing", "file", &reference);
+    let error = r
+        .resolve(&contract, file_binding.get("signing").unwrap(), "resolve")
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid-input"), "{error}");
+}
+
+#[test]
+fn public_key_handle_into_zioge_save_is_refused_with_object_path() {
+    let scratch = Scratch::new("public-key-save");
+    let material = scratch.root().join("release.pem");
+    let fingerprint = write_pem(&material, "PUBLIC KEY", &["c2lnbmluZyBtYXRlcmlhbA=="]);
+    let r = resolver(&[], scratch.root());
+    let contract = public_key_entry(&fingerprint, "ed25519");
+    let Resolved::PublicKey(handle) = resolve(&r, &contract, "public-key", &material.to_string_lossy())
+        .expect("resolve")
+    else {
+        panic!("expected handle");
+    };
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
+    let error = save_zioge(
+        &ctx,
+        &[("trust".to_string(), handle)],
+        &ImageLimits::default(),
+        &Default::default(),
+    )
+    .unwrap_err();
+    let message = format!("{error}");
+    assert!(message.contains("roots[0]"), "{message}");
+    assert!(message.contains("public-key signing"), "{message}");
 }
 
 // ── PostgreSQL 数据库 provider ───────────────────────────────────
