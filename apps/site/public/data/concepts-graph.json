@@ -1,0 +1,579 @@
+{
+  "schema": 1,
+  "versions": [
+    "v1",
+    "v2"
+  ],
+  "languages": [
+    "en",
+    "zh"
+  ],
+  "catalog": {
+    "v1": {
+      "concepts": 6,
+      "root": "values-and-expressions"
+    },
+    "v2": {
+      "concepts": 7,
+      "root": "values-and-expressions"
+    }
+  },
+  "concepts": [
+    {
+      "id": "bindings-and-scope",
+      "version": "v1",
+      "lang": "en",
+      "title": "Bindings and Scope",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "values-and-expressions"
+        }
+      ],
+      "experiments": [],
+      "html": "<h2 id=\"concept\">Concept</h2><p>Bindings give values names. <code class=\"inline-verbatim\">def</code> defines a name in the current scope; <code class=\"inline-verbatim\">let</code> establishes a bounded local binding — when the <code class=\"inline-verbatim\">let</code> body exits, the name and its value disappear together. <code class=\"inline-verbatim\">set!</code> updates the nearest existing binding and never crosses a scope boundary.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def greeting \"hello\")\n(println greeting)\n(println (let [x 2 y (+ x 3)] (* x y)))\n(let [greeting \"hi\"] (set! greeting \"modified\"))\n(println greeting)\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">hello\n10\nhello\n</code></pre><p>The third line's <code class=\"inline-verbatim\">set!</code> rewrites the local binding the <code class=\"inline-verbatim\">let</code> created; after the body exits, the outer <code class=\"inline-verbatim\">greeting</code> is untouched. Scope is lexical: a name resolves in the textual environment where it is <strong>defined</strong>, not where it is called. An inner binding with the same name shadows the outer one — but only within its own text.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def who \"top\")\n(defun greet [] (str \"hello \" who))\n(println (let [who \"inner\"] who))\n(println (greet))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">inner\nhello top\n</code></pre><p><code class=\"inline-verbatim\">greet</code>'s body reads <code class=\"inline-verbatim\">who</code> where it was defined — the global <code class=\"inline-verbatim\">\"top\"</code>; the shadowing <code class=\"inline-verbatim\">let</code> at the call site does not leak in. Closure capture is this same rule taken to its conclusion — see <a href=\"/concepts/v1/en/closures/\">Closures</a>.\n</p><h2 id=\"design-notes\">Design notes</h2><p>Lexical scope is \"text as contract\" made concrete: a name's meaning is fixed by the static structure of the text it sits in, so a reader can determine it without running the program. Dynamic scope (names following the call chain) turns every function call into an implicit parameter channel and was abandoned by the Lisp mainstream long ago; Zio keeps the lexical rule and hands explicit cross-layer passing to parameters, bindings and environments (see <a href=\"/concepts/v1/en/modules-and-capabilities/\">Modules and Capability Boundaries</a>). Both <code class=\"inline-verbatim\">let</code> and <code class=\"inline-verbatim\">let*</code> currently bind in sequence — each initializer sees the earlier names. That is the implemented behavior; do not write it up as parallel binding.\n</p><h2 id=\"going-further\">Going further</h2><p>The division of labor between binding and scope is a classic Lisp lesson: Scheme composes all naming behavior from a minimal set of forms (lambda, let, set!), and Clojure layers Var-versus-local distinctions on top. Zio's trio <code class=\"inline-verbatim\">def</code> / <code class=\"inline-verbatim\">let</code> / <code class=\"inline-verbatim\">set!</code> is equally minimal: define, bound, update — no fourth implicit channel. When mutation (<code class=\"inline-verbatim\">set!</code>) meets closures, \"shared state\" emerges — the topic of <a href=\"/concepts/v1/en/shared-state/\">Shared State</a>.\n</p>"
+    },
+    {
+      "id": "bindings-and-scope",
+      "version": "v1",
+      "lang": "zh",
+      "title": "绑定与作用域",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "values-and-expressions"
+        }
+      ],
+      "experiments": [],
+      "html": "<h2 id=\"概念\">概念</h2><p>绑定给值命名。<code class=\"inline-verbatim\">def</code> 在当前作用域定义名字，<code class=\"inline-verbatim\">let</code> 建立有边界的局部绑定——离开 <code class=\"inline-verbatim\">let</code> 的身体，名字与它携带的值一起消失。<code class=\"inline-verbatim\">set!</code> 更新最近已有的绑定，不越过作用域边界。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def greeting \"hello\")\n(println greeting)\n(println (let [x 2 y (+ x 3)] (* x y)))\n(let [greeting \"hi\"] (set! greeting \"modified\"))\n(println greeting)\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">hello\n10\nhello\n</code></pre><p>第三行的 <code class=\"inline-verbatim\">set!</code> 改写的是 <code class=\"inline-verbatim\">let</code> 建立的局部绑定；离开身体后，外层的 <code class=\"inline-verbatim\">greeting</code> 原样还在。作用域是词法的：名字在*定义处*的文本环境里解析，不在调用处。内层同名绑定遮蔽外层，但遮蔽只影响自己那层文本。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def who \"top\")\n(defun greet [] (str \"hello \" who))\n(println (let [who \"inner\"] who))\n(println (greet))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">inner\nhello top\n</code></pre><p><code class=\"inline-verbatim\">greet</code> 的身体在定义处读 <code class=\"inline-verbatim\">who</code>，读到的是全局的 <code class=\"inline-verbatim\">\"top\"</code>；调用点的 <code class=\"inline-verbatim\">let</code> 遮蔽传不进去。闭包捕获正是这条规则的延伸——见 <a href=\"/concepts/v1/zh/closures/\">闭包</a>。\n</p><h2 id=\"设计思路\">设计思路</h2><p>词法作用域是「文本即合同」的落实：一个名字的含义由它所在文本的静态结构决定，读者不执行程序也能确定它。动态作用域（名字跟调用链走）让每个函数调用都变成隐式参数通道，早已被 Lisp 主流放弃；Zio 沿用词法规则，把跨调用层的显式传值交给参数、绑定与环境（见 <a href=\"/concepts/v1/zh/modules-and-capabilities/\">模块与能力边界</a>）。<code class=\"inline-verbatim\">let</code> 与 <code class=\"inline-verbatim\">let*</code> 当前都按顺序绑定，initializer 能看到前面的名字——这是实现现状，不要写成并行语义。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>绑定与作用域的分工是 Lisp 设计的经典一课：Scheme 用最小的一组形式（lambda、let、set!）组合出全部命名行为，Clojure 在此之上区分 Var 与局部绑定。Zio 的 <code class=\"inline-verbatim\">def</code>／<code class=\"inline-verbatim\">let</code>／<code class=\"inline-verbatim\">set!</code> 三件套同样最小：定义、界定、更新各司其职，没有第四种隐式通道。变异（<code class=\"inline-verbatim\">set!</code>）与闭包相遇时产生「共享状态」——那是 <a href=\"/concepts/v1/zh/shared-state/\">共享状态</a> 的主题。\n</p>"
+    },
+    {
+      "id": "closures",
+      "version": "v1",
+      "lang": "en",
+      "title": "Closures",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "functions"
+        },
+        {
+          "kind": "related",
+          "target": "shared-state"
+        },
+        {
+          "kind": "contrast",
+          "target": "functions"
+        }
+      ],
+      "experiments": [
+        "closure-sharing-isolation"
+      ],
+      "html": "<h2 id=\"concept\">Concept</h2><p>A closure = a function value + a captured lexical environment. An <code class=\"inline-verbatim\">fn</code> remembers, at its definition site, the bindings it can see; wherever the function value travels afterwards, it still reads those same binding cells — not same-named ones at the call site. What is captured is the <strong>binding</strong>, not a copy of the value. That is precisely the contrast with an ordinary function: an ordinary function's output is determined by its input alone, while a closure's behavior also depends on the captured environment.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-adder [k] (fn [x] (+ x k)))\n(println ((make-adder 4) 3))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">7\n</code></pre><p>When <code class=\"inline-verbatim\">(make-adder 4)</code> returns, the parameter binding <code class=\"inline-verbatim\">k</code> should be gone; the closure keeps it alive. Captured bindings are mutable: <code class=\"inline-verbatim\">set!</code> updates the captured cell, and the closure thereby gains memory.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-counter []\n  (let [n 0]\n    (fn [] (set! n (+ n 1)) n)))\n(def c (make-counter))\n(println (c))\n(println (c))\n(def d (make-counter))\n(println (d))\n(println (c))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">1\n2\n1\n3\n</code></pre><p><code class=\"inline-verbatim\">c</code> and <code class=\"inline-verbatim\">d</code> each captured the <code class=\"inline-verbatim\">n</code> from a <strong>different call</strong>, so they do not interfere: when <code class=\"inline-verbatim\">c</code> has counted to 2, <code class=\"inline-verbatim\">d</code> starts at 1, and <code class=\"inline-verbatim\">c</code> continues with 3. Sharing versus isolation depends on which call performed the capture — see <a href=\"/concepts/v1/en/shared-state/\">Shared State</a>.\n</p><h2 id=\"design-notes\">Design notes</h2><p>Closures are lexical scope cashed out at runtime: bind time (the definition site) decides which binding cell a name reads; call time only supplies the arguments. Making closures capture bindings rather than copy values gives the language a first-class form of state for free — counters, caches and private ledgers need no object syntax. The price is lifetime: a captured binding cannot be reclaimed while any closure holding it lives, so the implementation must give captured environments storage (environment frames). Zio splits \"several closures sharing one binding cell\" into its own explicit topic because it is the root of isolation questions: whoever holds the same cell shares the same mutable history.\n</p><h2 id=\"going-further\">Going further</h2><p>The Scheme lambda paper (Sussman and Steele, \"Scheme: An Interpreter for Extended Lambda Calculus\") established closures as first-class citizens: the Mae West principle — \"when I go somewhere, I go along\" — the environment travels with the function. JavaScript's var-in-a-loop trap and Python's late-binding closure pitfall are accident reports from misreading \"captures the binding, not the value\". Zio's choice matches Scheme: capture bindings, keep behavior predictable; for isolation, call the factory again. The experiment <a href=\"/experiments/en/closure-sharing-isolation/\">Closure sharing and isolation</a> runs both paths side by side.\n</p>"
+    },
+    {
+      "id": "closures",
+      "version": "v1",
+      "lang": "zh",
+      "title": "闭包",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "functions"
+        },
+        {
+          "kind": "related",
+          "target": "shared-state"
+        },
+        {
+          "kind": "contrast",
+          "target": "functions"
+        }
+      ],
+      "experiments": [
+        "closure-sharing-isolation"
+      ],
+      "html": "<h2 id=\"概念\">概念</h2><p>闭包 <code class=\"inline-verbatim\"> 函数值 + 捕获的词法环境。=fn</code> 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——这正是它与普通函数的 contrast：普通函数的输出只由输入决定，闭包的行为还取决于捕获的环境。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-adder [k] (fn [x] (+ x k)))\n(println ((make-adder 4) 3))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">7\n</code></pre><p><code class=\"inline-verbatim\">(make-adder 4)</code> 返回后，参数绑定 <code class=\"inline-verbatim\">k</code> 本该消失；闭包让它继续活着。捕获的绑定可变：<code class=\"inline-verbatim\">set!</code> 更新的是被捕获的那一格，闭包因此有了记忆。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-counter []\n  (let [n 0]\n    (fn [] (set! n (+ n 1)) n)))\n(def c (make-counter))\n(println (c))\n(println (c))\n(def d (make-counter))\n(println (d))\n(println (c))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">1\n2\n1\n3\n</code></pre><p><code class=\"inline-verbatim\">c</code> 与 <code class=\"inline-verbatim\">d</code> 各自捕获*不同调用*产生的 <code class=\"inline-verbatim\">n</code>，互不干扰：<code class=\"inline-verbatim\">c</code> 数到 2 时 <code class=\"inline-verbatim\">d</code> 从 1 开始，<code class=\"inline-verbatim\">c</code> 继续 3。同源隔离还是共享，取决于捕获发生在哪次调用——见 <a href=\"/concepts/v1/zh/shared-state/\">共享状态</a>。\n</p><h2 id=\"设计思路\">设计思路</h2><p>闭包是词法作用域的执行期兑现：bind-time（定义处）决定读哪格绑定，call-time 只提供实参。让闭包捕获绑定而非拷贝值，语言就免费获得了状态的一等形式——计数器、缓存、私有账本都不需要对象语法。代价是生命周期：被捕获的绑定在最后一个闭包死亡前不能回收，实现必须为它们安排存储（环境帧）。Zio 把「多个闭包共享一格绑定」作为显式主题拆出，是因为它是隔离性问题的根源：谁持有同一格，谁就共享可变历史。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>Scheme 的 lambda 论文（Sussman 与 Steele，\"Scheme: An Interpreter for Extended Lambda Calculus\"）把闭包确立为一等公民：Mae West 原则——\"当我去哪里，我也去哪里\"，环境跟着函数走。JavaScript 的 var-循环陷阱、Python 的 late-binding 闭包坑，都是「捕获绑定而非值」被误解的事故现场。Zio 的选择与 Scheme 相同：捕获绑定，行为可预测；要隔离就再调一次工厂。实验 <a href=\"/experiments/zh/closure-sharing-isolation/\">闭包共享与隔离</a> 让这两条路径并排实跑。\n</p>"
+    },
+    {
+      "id": "closures",
+      "version": "v2",
+      "lang": "en",
+      "title": "Closures",
+      "revision": 2,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "functions"
+        },
+        {
+          "kind": "related",
+          "target": "shared-state"
+        },
+        {
+          "kind": "contrast",
+          "target": "functions"
+        }
+      ],
+      "experiments": [
+        "closure-sharing-isolation"
+      ],
+      "html": "<h2 id=\"concept\">Concept</h2><p>A closure = a function value + a captured lexical environment. An <code class=\"inline-verbatim\">fn</code> remembers, at its definition site, the bindings it can see; wherever the function value travels afterwards, it still reads those same binding cells — not same-named ones at the call site. What is captured is the <strong>binding</strong>, not a copy of the value. That is precisely the contrast with an ordinary function: an ordinary function's output is determined by its input alone, while a closure's behavior also depends on the captured environment.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-adder [k] (fn [x] (+ x k)))\n(println ((make-adder 4) 3))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">7\n</code></pre><p>Captured bindings are mutable: <code class=\"inline-verbatim\">set!</code> updates the captured cell, and the closure thereby gains memory. Each factory call produces <strong>independent</strong> parameter bindings — two adders do not share <code class=\"inline-verbatim\">k</code>, and no number of calls accumulates anything:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-adder [k] (fn [x] (+ x k)))\n(def add4 (make-adder 4))\n(def add10 (make-adder 10))\n(println (add4 1) (add10 1))\n(println (add4 1) (add10 1))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">5 11\n5 11\n</code></pre><p><code class=\"inline-verbatim\">k</code> is never touched by <code class=\"inline-verbatim\">set!</code>, so the captured bindings keep their initial values; each adder reads its own 4 and 10. Sharing presupposes mutability — see <a href=\"/concepts/v2/en/shared-state/\">Shared State</a>.\n</p><h2 id=\"revision-notes-v2\">Revision notes (v2)</h2><p>The v1 body demonstrated a single capture only; this version adds the \"adder family\" example, writing \"each call captures independently\" and \"sharing presupposes mutability\" into the body and aligning them with the sharing/isolation observations of <a href=\"/concepts/v2/en/shared-state/\">Shared State</a>. Relations and experiment attachments are unchanged.\n</p><h2 id=\"going-further\">Going further</h2><p>The Scheme lambda paper established closures as first-class citizens: the environment travels with the function. JavaScript's var-in-a-loop trap and Python's late-binding closure pitfall are accident reports from misreading \"captures the binding, not the value\". Zio's choice matches Scheme: capture bindings, keep behavior predictable; for isolation, call the factory again. The experiment <a href=\"/experiments/en/closure-sharing-isolation/\">Closure sharing and isolation</a> runs both paths side by side.\n</p>"
+    },
+    {
+      "id": "closures",
+      "version": "v2",
+      "lang": "zh",
+      "title": "闭包",
+      "revision": 2,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "functions"
+        },
+        {
+          "kind": "related",
+          "target": "shared-state"
+        },
+        {
+          "kind": "contrast",
+          "target": "functions"
+        }
+      ],
+      "experiments": [
+        "closure-sharing-isolation"
+      ],
+      "html": "<h2 id=\"概念\">概念</h2><p>闭包 <code class=\"inline-verbatim\"> 函数值 + 捕获的词法环境。=fn</code> 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——这正是它与普通函数的 contrast：普通函数的输出只由输入决定，闭包的行为还取决于捕获的环境。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-adder [k] (fn [x] (+ x k)))\n(println ((make-adder 4) 3))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">7\n</code></pre><p>捕获的绑定可变：<code class=\"inline-verbatim\">set!</code> 更新的是被捕获的那一格，闭包因此有了记忆。每个工厂调用产生*独立*的参数绑定——两个加法器互不共享 <code class=\"inline-verbatim\">k</code>，调用多少次也不累积：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-adder [k] (fn [x] (+ x k)))\n(def add4 (make-adder 4))\n(def add10 (make-adder 10))\n(println (add4 1) (add10 1))\n(println (add4 1) (add10 1))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">5 11\n5 11\n</code></pre><p><code class=\"inline-verbatim\">k</code> 没有被 <code class=\"inline-verbatim\">set!</code> 触碰，捕获的绑定保持初值；两个加法器各自读到自己的 4 与 10。共享必须以可变为前提——见 <a href=\"/concepts/v2/zh/shared-state/\">共享状态</a>。\n</p><h2 id=\"本版修订（v2）\">本版修订（v2）</h2><p>v1 版正文只演示单次捕获；本版新增「加法器家族」示例，把「每次调用独立捕获」与「可变才有共享」两点写进正文，并与 <a href=\"/concepts/v2/zh/shared-state/\">共享状态</a> 的共享/隔离观察对齐。关系与实验附着不变。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>Scheme 的 lambda 论文把闭包确立为一等公民：环境跟着函数走。JavaScript 的 var-循环陷阱、Python 的 late-binding 闭包坑，都是「捕获绑定而非值」被误解的事故现场。Zio 的选择与 Scheme 相同：捕获绑定，行为可预测；要隔离就再调一次工厂。实验 <a href=\"/experiments/zh/closure-sharing-isolation/\">闭包共享与隔离</a> 让这两条路径并排实跑。\n</p>"
+    },
+    {
+      "id": "functions",
+      "version": "v1",
+      "lang": "en",
+      "title": "Functions",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "bindings-and-scope"
+        }
+      ],
+      "experiments": [],
+      "html": "<h2 id=\"concept\">Concept</h2><p>Functions parameterize expressions. <code class=\"inline-verbatim\">fn</code> builds an anonymous function value; <code class=\"inline-verbatim\">defun</code> defines a global function slot. Fixed parameters match exactly, and <code class=\"inline-verbatim\">&#x26; rest</code> collects the remaining arguments into a list. Functions are first-class: they can be bound, passed around, and called on demand.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun square [x] (* x x))\n(println (square 6))\n(println (funcall #'square 7))\n(println ((fn [x y] (+ x y)) 3 4))\n(defun collect [head &#x26; remaining] [head remaining])\n(println (collect 1 2 3))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">36\n49\n7\n[1 (2 3)]\n</code></pre><p>Zio is a Lisp-2: names live in two namespaces, function slots and value slots. <code class=\"inline-verbatim\">#'square</code> (<code class=\"inline-verbatim\">(function square)</code>) reads the function value and <code class=\"inline-verbatim\">funcall</code> calls it; a <code class=\"inline-verbatim\">defun</code>'d <code class=\"inline-verbatim\">square</code> works in head position directly, while a bare reference in value position is a typed rejection — preventing \"passed a function name where a variable was meant\" from slipping through silently. Multiple body forms run in order and the last expression's value is the return value; <code class=\"inline-verbatim\">loop</code> / <code class=\"inline-verbatim\">recur</code> provide tail-position iteration (see the language reference).\n</p><h2 id=\"design-notes\">Design notes</h2><p>\"Functions are first-class values\" and \"function slots / value slots are separate\" are a deliberate pair of trade-offs: first-classness makes higher-order functions, callbacks and composition everyday tools, while Lisp-2 keeps a <code class=\"inline-verbatim\">defun</code>'d name callable no matter what variable shadows it. Common Lisp chose Lisp-2; Scheme and Clojure chose Lisp-1 — more uniform, at the cost that <code class=\"inline-verbatim\">(f x)</code> must find a function value under <code class=\"inline-verbatim\">f</code> in the environment. Zio offers both sides explicitly: <code class=\"inline-verbatim\">defun</code> (slot) and <code class=\"inline-verbatim\">defn</code> (value-semantics alias) make separate promises; see section 5 of the <a href=\"https://github.com/use-zio/zio/blob/main/apps/docs/book/syntax-reference.org\">syntax reference</a>.\n</p><h2 id=\"going-further\">Going further</h2><p>Parameterization is the minimal reuse mechanism: when \"add a constant\" becomes <code class=\"inline-verbatim\">(make-adder 4)</code>, the parameter <code class=\"inline-verbatim\">k</code> has left its argument expression behind yet stays alive inside the returned function — a binding that outlives the call is a closure, see <a href=\"/concepts/v1/en/closures/\">Closures</a>. The contrast edge between this concept and closures (input alone determines output vs. the captured environment also shapes behavior) is exactly what that edge exists to teach.\n</p>"
+    },
+    {
+      "id": "functions",
+      "version": "v1",
+      "lang": "zh",
+      "title": "函数",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "bindings-and-scope"
+        }
+      ],
+      "experiments": [],
+      "html": "<h2 id=\"概念\">概念</h2><p>函数把表达式参数化。<code class=\"inline-verbatim\">fn</code> 造匿名函数值；<code class=\"inline-verbatim\">defun</code> 定义全局函数槽；固定参数精确匹配，<code class=\"inline-verbatim\">&#x26; rest</code> 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun square [x] (* x x))\n(println (square 6))\n(println (funcall #'square 7))\n(println ((fn [x y] (+ x y)) 3 4))\n(defun collect [head &#x26; remaining] [head remaining])\n(println (collect 1 2 3))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">36\n49\n7\n[1 (2 3)]\n</code></pre><p>Zio 采用 Lisp-2：名字分函数槽与值槽两个命名空间。<code class=\"inline-verbatim\">#'square</code>（<code class=\"inline-verbatim\">(function square)</code>）读函数值，<code class=\"inline-verbatim\">funcall</code> 调用它；defun 定义的 <code class=\"inline-verbatim\">square</code> 在 head 位直接生效，值位裸写则类型化拒绝——这防止「把函数名当变量误传」静默通过。多个 body 顺序执行，最后一个表达式的值是返回值；<code class=\"inline-verbatim\">loop</code>／<code class=\"inline-verbatim\">recur</code> 提供尾位置迭代（见语言参考）。\n</p><h2 id=\"设计思路\">设计思路</h2><p>「函数是一等值」与「函数槽／值槽分离」是一对有意并存的取舍：一等性让高阶函数、回调与组合成为日常；Lisp-2 让 <code class=\"inline-verbatim\">defun</code> 的名字永远可调用，不必担心同名变量遮蔽掉一个全局函数。Common Lisp 选了 Lisp-2，Scheme 与 Clojure 选了 Lisp-1——后者更 uniform，代价是 <code class=\"inline-verbatim\">(f x)</code> 的 <code class=\"inline-verbatim\">f</code> 必须先在环境里查到函数值。Zio 两条都给：<code class=\"inline-verbatim\">defun</code>（槽）与 <code class=\"inline-verbatim\">defn</code>（值语义别名）分开承诺，见<a href=\"https://github.com/use-zio/zio/blob/main/apps/docs/book/syntax-reference.org\">语法速查</a>第 5 节。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>参数化是复用的最小机制：把「差一常数」的加法写成 <code class=\"inline-verbatim\">(make-adder 4)</code> 时，参数 k 离开了自己的实参表达式，却还活在返回的函数里——这个「活得比调用久」的绑定就是闭包，见 <a href=\"/concepts/v1/zh/closures/\">闭包</a>。函数与闭包的对照（输入决定输出 vs 捕获的环境也参与决定行为）是该概念与闭包的 contrast 边要讲的事。\n</p>"
+    },
+    {
+      "id": "modules-and-capabilities",
+      "version": "v1",
+      "lang": "en",
+      "title": "Modules and Capability Boundaries",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "shared-state"
+        }
+      ],
+      "experiments": [
+        "capability-denial"
+      ],
+      "html": "<h2 id=\"concept\">Concept</h2><p>Modules put bindings inside named fences: <code class=\"inline-verbatim\">module</code> defines bindings in a fresh scope and <code class=\"inline-verbatim\">:export</code> declares which names cross the wall; <code class=\"inline-verbatim\">require</code> imports public names, and an alias is a map from keywords to values. Mutable bindings inside a module still obey lexical rules — exported names are live, and re-registration is immediately visible.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(module :demo.wallet :export [balance deposit]\n  (def balance 0)\n  (defun deposit [x] (set! balance (+ balance x))))\n(require :demo.wallet :as wallet)\n(println (demo.wallet/deposit 5))\n(println demo.wallet/balance)\n(println ((get wallet :deposit) 10))\n(println demo.wallet/balance)\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">5\n5\n15\n15\n</code></pre><p><code class=\"inline-verbatim\">deposit</code> updates the module-scoped <code class=\"inline-verbatim\">balance</code> via <code class=\"inline-verbatim\">set!</code>; code outside the module can only touch it through the export surface — shared state inside a fence. Capabilities are the other boundary: what a program may touch (files, network, processes) is granted by the launcher and cannot grow at runtime. <code class=\"inline-verbatim\">(language-capabilities)</code> reports the current runtime's capability declaration surface; map printing order is not a language guarantee, so the example extracts fixed fields:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def caps (language-capabilities))\n(println (get caps :schema-version))\n(println (get caps :remote-restart))\n(println (get (get caps :engines) :js))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">2\nfalse\ntrue\n</code></pre><p>The <code class=\"inline-verbatim\">engines</code> table reports <strong>registration truth</strong> (it varies with host assembly — the same CLI inside a restored-image context reports <code class=\"inline-verbatim\">:js false</code>), not authorization state — presence ≠ authorization.\n</p><h2 id=\"design-notes\">Design notes</h2><p>Module boundaries and capability boundaries complement each other: modules govern \"may this name cross the wall\", capabilities govern \"may this effect happen\". Three anti-confusion principles run through the latter: presence ≠ authorization (an engine registered in root only means its symbols resolve); installation ≠ authorization (a package manifest is a declaration, not a grant); authorization cannot flow upward (libraries and macros cannot obtain authorization on the caller's behalf — it can only shrink along the call chain). File access is the most direct way to run this boundary: a restored image inherits no authority from the process that saved it, and every file access during evaluation is checked against the grants in force at that moment — see the experiment <a href=\"/experiments/en/capability-denial/\">Capability denial</a>.\n</p><h2 id=\"going-further\">Going further</h2><p>The object-capability principle \"the reference is the capability\" operates at two levels: module exports (you can change the ledger only if you hold <code class=\"inline-verbatim\">deposit</code>) and host grants (you can read a file only if you hold file-read). EROS/KeyKOS built it into a kernel, WASI into a syscall boundary, Zio into a language effect boundary — the three layers compose. The lesson for language designers: a security model is exactly as strong as \"every capability acquisition path is explicit\"; one implicit path (a global variable, environment probing) collapses the whole wall. For content organization across modules, see the map nodes <a href=\"/map/module-system/\">Module system</a> and <a href=\"/map/capabilities/\">Capabilities and authorization</a>.\n</p>"
+    },
+    {
+      "id": "modules-and-capabilities",
+      "version": "v1",
+      "lang": "zh",
+      "title": "模块与能力边界",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "shared-state"
+        }
+      ],
+      "experiments": [
+        "capability-denial"
+      ],
+      "html": "<h2 id=\"概念\">概念</h2><p>模块把绑定装进命名的围栏：<code class=\"inline-verbatim\">module</code> 在新作用域里定义绑定，<code class=\"inline-verbatim\">:export</code> 声明哪些名字出墙；<code class=\"inline-verbatim\">require</code> 导入公开名，alias 是关键字到值的映射。模块内的可变绑定仍在词法规则下运作——导出的名字是活的，重注册立即可见。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(module :demo.wallet :export [balance deposit]\n  (def balance 0)\n  (defun deposit [x] (set! balance (+ balance x))))\n(require :demo.wallet :as wallet)\n(println (demo.wallet/deposit 5))\n(println demo.wallet/balance)\n(println ((get wallet :deposit) 10))\n(println demo.wallet/balance)\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">5\n5\n15\n15\n</code></pre><p><code class=\"inline-verbatim\">deposit</code> 通过 <code class=\"inline-verbatim\">set!</code> 更新模块作用域里的 <code class=\"inline-verbatim\">balance</code>；模块外的代码只能经导出面触碰它——共享状态进了围栏。能力是另一条边：程序能碰什么（文件、网络、进程）由启动器授权，运行期不可扩大。<code class=\"inline-verbatim\">(language-capabilities)</code> 报告当前 runtime 的能力声明面；映射的打印顺序不是语言保证，示例只抽取固定字段：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def caps (language-capabilities))\n(println (get caps :schema-version))\n(println (get caps :remote-restart))\n(println (get (get caps :engines) :js))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">2\nfalse\ntrue\n</code></pre><p><code class=\"inline-verbatim\">engines</code> 表报告的是*注册真值*（随宿主装配变化——镜像恢复上下文里同一 CLI 会报 <code class=\"inline-verbatim\">:js false</code>），不是授权状态——presence ≠ 授权。\n</p><h2 id=\"设计思路\">设计思路</h2><p>模块边界与能力边界互补：模块管「名字出不出墙」，能力管「效果做不做」。三条防混原则贯穿后者：presence ≠ 授权（引擎注册进 root 只说明符号可解析）；安装 ≠ 授权（包 manifest 只是声明）；授权不可上行（库与宏不能替调用者获得授权——授权沿调用链只能缩小）。文件访问是这条边最直观的实跑：镜像恢复不继承保存它的进程的授权，eval 阶段每次文件访问都按当次授权集检查——见实验 <a href=\"/experiments/zh/capability-denial/\">能力拒绝</a>。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>对象能力模型（object-capability model）的原则「引用即能力」在两个层面生效：模块导出引用（拿到 <code class=\"inline-verbatim\">deposit</code> 才能改账本），宿主授权引用（拿到 file-read 才能读文件）。EROS/KeyKOS 把它做成内核，WASI 把它做成系统调用边界，Zio 把它做成语言效果边界——三层可叠加。语言设计者的收获：安全模型的强度取决于「能力获取路径是否全部显式」，任何一条隐式路径（全局变量、环境探测）都会瓦解整座墙。跨模块与跨版本的内容组织见地图 <a href=\"/map/module-system/\">模块系统</a> 与 <a href=\"/map/capabilities/\">能力与授权</a> 节点。\n</p>"
+    },
+    {
+      "id": "numbers-and-precision",
+      "version": "v2",
+      "lang": "en",
+      "title": "Numbers and Precision",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "values-and-expressions"
+        }
+      ],
+      "experiments": [],
+      "html": "<h2 id=\"concept\">Concept</h2><p>Numeric literals carry a precise contract: hexadecimal / binary forms and <code class=\"inline-verbatim\">_</code> digit grouping are writing sugar equal to their decimal counterparts; integer arithmetic inside i64 range raises a typed error on overflow instead of silently wrapping; integer literals beyond i64 are exact arbitrary-precision integers. Floats and integers are never equal, and only mixed arithmetic converts to float.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println 0xff_ff)\n(println 1_000_000)\n(println 18446744073709551616)\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">65535\n1000000\n18446744073709551616\n</code></pre><p>Division and modulo truncate toward zero: <code class=\"inline-verbatim\">(mod -7 2)</code> is <code class=\"inline-verbatim\">-1</code> (C / Common Lisp <code class=\"inline-verbatim\">rem</code> semantics; a floor-semantics mod borrowed by name would give 1). Mixing in a float converts to float, and <code class=\"inline-verbatim\">(</code> 1 1.0)= is always <code class=\"inline-verbatim\">false</code> — integers and floats are two value domains.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (/ 7 2) (mod -7 2))\n(println (/ 7 2.0))\n(println (= 1 1.0))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">3 -1\n3.5\nfalse\n</code></pre><p>The overflow boundary, run for real: adding one to the i64 upper bound produces a typed error and a non-zero exit; the program produces no value.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (+ 9223372036854775807 1))\n</code></pre><p>Expected result (non-zero exit, stderr):\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">Error: integer overflow: (+ 9223372036854775807 1) is outside the 64-bit integer range at line 1, col 10\n</code></pre><h2 id=\"design-notes\">Design notes</h2><p>Both numeric contracts are chosen to avoid pretending to know better. First, i64 overflow errors instead of wrapping — wrapping lets errors lurk inside data. Second, literals beyond i64 are exact bigints, not doubles that \"happen not to have overflowed yet\" — precision is not lost because a literal got big. The contract also states its own limits honestly: scenarios where out-of-range literals may lose precision (host numbers, serialization round trips) must not be used to fake bignum arithmetic; for exact math, take the bigint path explicitly.\n</p><h2 id=\"going-further\">Going further</h2><p>Numeric representation is a classic \"convenience vs correctness\" battleground in language design: JavaScript's Number turns everything into a double (the famous <code class=\"inline-verbatim\">0.1+0.2≠0.3</code> accident), Python 3 eliminated a whole class of overflow bugs with arbitrary-precision integers, and Common Lisp defaults to bignums as well. Zio's position sits in the middle: small integers run at machine speed (i64), out-of-range stays exact (bigint), mixing is explicit (int ≠ float), truncation is stated (toward zero). This concept was split out of <a href=\"/concepts/v2/en/values-and-expressions/\">Values and Expressions</a> at v2 — see <a href=\"/concepts/version-maps/\">version maps</a>.\n</p>"
+    },
+    {
+      "id": "numbers-and-precision",
+      "version": "v2",
+      "lang": "zh",
+      "title": "数值与精度",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "values-and-expressions"
+        }
+      ],
+      "experiments": [],
+      "html": "<h2 id=\"概念\">概念</h2><p>数值字面量有自己的精确合同：十六进制／二进制与 <code class=\"inline-verbatim\">_</code> 分组是书写糖，等价于对应十进制；i64 范围内的整数运算溢出是类型化错误，不静默回绕；超出 i64 的整数字面量是精确的任意精度整数。浮点与整数永不相等，混合运算才转浮点。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println 0xff_ff)\n(println 1_000_000)\n(println 18446744073709551616)\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">65535\n1000000\n18446744073709551616\n</code></pre><p>除法与取模向零截断：<code class=\"inline-verbatim\">(mod -7 2)</code> 是 <code class=\"inline-verbatim\">-1</code>（C／Common Lisp 的 rem 语义；按名套用 floor 语义的 mod 会得 1）。混入浮点转浮点；<code class=\"inline-verbatim\">(</code> 1 1.0)= 恒为 <code class=\"inline-verbatim\">false</code>——整数与浮点是两个值域。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (/ 7 2) (mod -7 2))\n(println (/ 7 2.0))\n(println (= 1 1.0))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">3 -1\n3.5\nfalse\n</code></pre><p>溢出的边界实跑：i64 上界加一得到类型化错误与非零退出，程序不产出值。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (+ 9223372036854775807 1))\n</code></pre><p>预期结果（非零退出，stderr）：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">Error: integer overflow: (+ 9223372036854775807 1) is outside the 64-bit integer range at line 1, col 10\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>两条数值合同的取舍都指向「不装懂」：其一，i64 溢出报错而不是回绕——回绕让错误在数据里潜伏；其二，超出 i64 的字面量是精确 bigint 而不是「碰巧没溢出的 double」——精度不因字面量变大而丢失。但合同也如实标注边界：超范围字面量可能丢精度的场景（读取宿主数字、序列化往返）不应拿来模拟大整数运算，需要精确算术就显式走大整数路径。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>数值表示是语言设计里「便利 vs 正确」的经典战场：JavaScript 的 Number 把一切都变成 double（<code class=\"inline-verbatim\">0.1+0.2≠0.3</code> 的著名事故），Python 3 用任意精度整数消灭了一整类溢出 bug，Common Lisp 同样默认 bignum。Zio 的立场居中：小整数走机器速度（i64），越界精确（bigint），混合显式（int ≠ float），截断明示（向零）。本概念由 <a href=\"/concepts/v2/zh/values-and-expressions/\">值与表达式</a> 在 v2 拆分而来——见 <a href=\"/concepts/version-maps/\">版本映射</a>。\n</p>"
+    },
+    {
+      "id": "shared-state",
+      "version": "v1",
+      "lang": "en",
+      "title": "Shared State",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "closures"
+        }
+      ],
+      "experiments": [
+        "closure-sharing-isolation"
+      ],
+      "html": "<h2 id=\"concept\">Concept</h2><p>Shared state = several closures holding the same binding cell. State attaches not to objects or global variables but to <strong>bindings</strong>: whoever captured it at definition time can read and write it. Closures from one factory call share; closures from different calls are isolated. Isolation and sharing are two outcomes of the same capture rule, not two mechanisms.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-pair []\n  (let [n 0]\n    [(fn [] (set! n (+ n 1)) n)\n     (fn [] n)]))\n(def pair (make-pair))\n(def tick (get pair 0))\n(def peek (get pair 1))\n(println (tick))\n(println (tick))\n(println (peek))\n(def other (make-pair))\n(def opeek (get other 1))\n(println (opeek))\n(println (peek))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">1\n2\n2\n0\n2\n</code></pre><p><code class=\"inline-verbatim\">tick</code> and <code class=\"inline-verbatim\">peek</code> came from the same <code class=\"inline-verbatim\">(make-pair)</code> and read/write the same <code class=\"inline-verbatim\">n</code>: after the two increments, <code class=\"inline-verbatim\">peek</code> sees 2. <code class=\"inline-verbatim\">other</code> is a second call whose own <code class=\"inline-verbatim\">n</code> starts at 0; the original pair's <code class=\"inline-verbatim\">peek</code> still reports 2. Writing \"an account with a private ledger\" needs no object system — one <code class=\"inline-verbatim\">let</code> and two <code class=\"inline-verbatim\">fn</code> forms.\n</p><h2 id=\"design-notes\">Design notes</h2><p>Hanging state on closures rather than mutable globals gives two safety properties. First, <strong>closed by default</strong>: if no closure escapes, nobody can reach the binding — the state's very existence is private. Second, <strong>sharing must be explicit</strong>: making two functions share a cell requires letting them be born from the same capture. This is the reverse of object systems, where any reference holder can touch a field and encapsulation rests on discipline. Capability languages apply \"the reference is the capability\" to closures: returning a closure = returning a capability — see <a href=\"/concepts/v1/en/modules-and-capabilities/\">Modules and Capability Boundaries</a>.\n</p><h2 id=\"going-further\">Going further</h2><p>SICP chapter 3 introduces local state through a balance counter: state is necessary for modeling and a source of trouble, because the same expression now yields different values at different times and referential transparency is lost. The functional camp (Haskell) pushes state into types; the Lisp camp keeps assignment but demands explicit boundaries. Zio's position: the capture rule already defines the minimal unit of sharing (one binding cell); boundaries across sessions and modules belong to modules and authorization. The experiment <a href=\"/experiments/en/closure-sharing-isolation/\">Closure sharing and isolation</a> lays the \"shared\" and \"isolated\" observations side by side on the same code.\n</p>"
+    },
+    {
+      "id": "shared-state",
+      "version": "v1",
+      "lang": "zh",
+      "title": "共享状态",
+      "revision": 1,
+      "relations": [
+        {
+          "kind": "prerequisite",
+          "target": "closures"
+        }
+      ],
+      "experiments": [
+        "closure-sharing-isolation"
+      ],
+      "html": "<h2 id=\"概念\">概念</h2><p>共享状态 = 多个闭包持有同一格绑定。状态不依附对象或全局变量，而依附*绑定*：谁在定义处捕获了它，谁就能读写它。同一工厂调用产出的闭包共享；不同调用产出的闭包隔离——隔离与共享是同一条捕获规则的两个结果，不是两种机制。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-pair []\n  (let [n 0]\n    [(fn [] (set! n (+ n 1)) n)\n     (fn [] n)]))\n(def pair (make-pair))\n(def tick (get pair 0))\n(def peek (get pair 1))\n(println (tick))\n(println (tick))\n(println (peek))\n(def other (make-pair))\n(def opeek (get other 1))\n(println (opeek))\n(println (peek))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">1\n2\n2\n0\n2\n</code></pre><p><code class=\"inline-verbatim\">tick</code> 与 <code class=\"inline-verbatim\">peek</code> 来自同一次 <code class=\"inline-verbatim\">(make-pair)</code>，读写同一格 <code class=\"inline-verbatim\">n</code>：两次自增后 <code class=\"inline-verbatim\">peek</code> 看到 2。<code class=\"inline-verbatim\">other</code> 是第二次调用，自己的 <code class=\"inline-verbatim\">n</code> 从 0 开始；原对的 <code class=\"inline-verbatim\">peek</code> 仍是 2。写出「带私有账本的账户」不需要对象系统——一个 <code class=\"inline-verbatim\">let</code> 加两个 <code class=\"inline-verbatim\">fn</code>。\n</p><h2 id=\"设计思路\">设计思路</h2><p>把状态挂在闭包而不是可变全局上有两条安全性质：其一，*默认封闭*——没有返回闭包，就没有人能碰到这格绑定，状态的存在是私有的；其二，*共享必须显式*——要让两个函数共享一格，必须让它们出自同一次捕获。这与对象系统相反：对象的字段默认可被任何拿到引用者触碰，封装靠纪律。能力语言把「引用即能力」用在闭包上：返回闭包 = 返回能力，见 <a href=\"/concepts/v1/zh/modules-and-capabilities/\">模块与能力边界</a>。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>SICP 第 3 章用 <code class=\"inline-verbatim\">(balance)</code> 计数器引入「局部状态是建模的必需也是麻烦的来源」：状态让同一表达式在不同时刻有不同值，引用透明性就此失效。函数式阵营（Haskell）用单调性把状态赶进类型；Lisp 阵营选择保留赋值但要求显式边界。Zio 的立场：捕获规则已经给出共享的最小单位（一格绑定），跨会话、跨模块的状态边界交给模块与授权。实验 <a href=\"/experiments/zh/closure-sharing-isolation/\">闭包共享与隔离</a> 用同一份代码把「共享」与「隔离」两个观察并排摆出。\n</p>"
+    },
+    {
+      "id": "values-and-expressions",
+      "version": "v1",
+      "lang": "en",
+      "title": "Values and Expressions",
+      "revision": 1,
+      "relations": [],
+      "experiments": [
+        "macro-expansion"
+      ],
+      "html": "<h2 id=\"concept\">Concept</h2><p>A Zio program is a sequence of expressions; every expression evaluates to a value. Values have kinds but no implicit coercions — integers, floats, strings, characters, keywords, booleans and nil are the scalar starting point; vectors, maps and sets organize them. A call form <code class=\"inline-verbatim\">(head argument...)</code> evaluates the head first, then the arguments left to right.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println 42 3.5 \"text\" #\\a :ready true nil)\n(println [1 2 3] {:a 1})\n(println (+ 1 2) (* 3 4))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">42 3.5 text #\\a :ready true nil\n[1 2 3] {:a 1}\n3 12\n</code></pre><p>Evaluation has typed failure boundaries: integer arithmetic overflow raises an error instead of silently wrapping, integer division truncates toward zero, and <code class=\"inline-verbatim\">mod</code> truncates like division. Only <code class=\"inline-verbatim\">nil</code> and <code class=\"inline-verbatim\">false</code> are falsy; every other value — including 0 — is truthy.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (/ 7 2) (mod -7 2))\n(println (if nil \"yes\" \"no\") (if 0 \"yes\" \"no\"))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">3 -1\nno yes\n</code></pre><p>Code itself is data: quote suspends evaluation, quasiquote assembles structure from a template, and <code class=\"inline-verbatim\">eval</code> hands the data back to the evaluator. That round trip — code ↔ data — is the ground macros stand on.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println '(+ 1 2))\n(println (let [x 3] `(+ ~x 1)))\n(println (eval '(+ 1 2)))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">(+ 1 2)\n(+ 3 1)\n3\n</code></pre><h2 id=\"design-notes\">Design notes</h2><p>The claim of an expression language: all of a computation's meaning is \"what value comes out\", and the statement/expression split is a second syntax nobody needs. Zio folds failures into the same claim — overflow, truncation and truthiness edges are typed errors or explicit contracts, not accidents of the host's word size. The details of numeric literals, precision and overflow are split into the standalone concept <a href=\"/concepts/v2/en/numbers-and-precision/\">Numbers and Precision</a> at v2; this concept keeps only the evaluation model.\n</p><h2 id=\"going-further\">Going further</h2><p>\"Everything is an expression\" is the shared stance of the Lisp family: Scheme, Clojure and Common Lisp all refuse to admit statements without values. The price is that a reader must distinguish \"forms that evaluate to values\" from \"data that does not evaluate\" — quote and its edges are therefore the first lesson. Next: <a href=\"/concepts/v1/en/bindings-and-scope/\">Bindings and Scope</a> — how values get named and how long a name lives. For a runnable experiment, see <a href=\"/experiments/en/macro-expansion/\">the macro expansion experiment</a>.\n</p>"
+    },
+    {
+      "id": "values-and-expressions",
+      "version": "v1",
+      "lang": "zh",
+      "title": "值与表达式",
+      "revision": 1,
+      "relations": [],
+      "experiments": [
+        "macro-expansion"
+      ],
+      "html": "<h2 id=\"概念\">概念</h2><p>Zio 是表达式语言：程序由顶层表达式组成，每个表达式求值得到一个值。值有类别而无隐式转换——整数、浮点、字符串、字符、关键字、布尔与 nil 是标量起点；向量、映射与集合把值组织起来。调用形式 <code class=\"inline-verbatim\">(head argument...)</code> 先求 head 再从左到右求实参。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println 42 3.5 \"text\" #\\a :ready true nil)\n(println [1 2 3] {:a 1})\n(println (+ 1 2) (* 3 4))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">42 3.5 text #\\a :ready true nil\n[1 2 3] {:a 1}\n3 12\n</code></pre><p>表达式求值有类型化的失败边界：整数算术溢出报错而不是静默回绕，整数除法向零截断，<code class=\"inline-verbatim\">mod</code> 与除法同为向零截断。真假只有 <code class=\"inline-verbatim\">nil</code> 与 <code class=\"inline-verbatim\">false</code> 为假，其余值（含 0）为真。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (/ 7 2) (mod -7 2))\n(println (if nil \"yes\" \"no\") (if 0 \"yes\" \"no\"))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">3 -1\nno yes\n</code></pre><p>代码本身也是数据：quote 不求值，quasiquote 用模板拼装结构，<code class=\"inline-verbatim\">eval</code> 把数据交回求值器。这条「代码 ↔ 数据」的往返是宏的地基。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println '(+ 1 2))\n(println (let [x 3] `(+ ~x 1)))\n(println (eval '(+ 1 2)))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">(+ 1 2)\n(+ 3 1)\n3\n</code></pre><h2 id=\"设计思路\">设计思路</h2><p>表达式语言的主张：计算的全部意义在于「求值出什么值」，语句与表达式的分界是不必要的第二语法。Zio 把失败也纳入这条主张——溢出、截断、真假边界都是类型化错误或明确合同，而不是依赖宿主位宽的偶然行为。数值字面量、精度与溢出细则在 v2 拆分为独立概念 <a href=\"/concepts/v2/zh/numbers-and-precision/\">数值与精度</a>，本概念只保留求值模型本身。\n</p><h2 id=\"延伸知识\">延伸知识</h2><p>「一切皆表达式」是 Lisp 家族的共同立场：Scheme、Clojure 与 Common Lisp 都不接受「没有值的语句」。代价是读者必须区分「求值出值的形式」与「不求值的数据」——quote 与它的边界因此成为要学的第一课。下一步进入 <a href=\"/concepts/v1/zh/bindings-and-scope/\">绑定与作用域</a>：值如何被命名、名字能活多久。可执行实验见 <a href=\"/experiments/zh/macro-expansion/\">宏展开实验</a>。\n</p>"
+    },
+    {
+      "id": "values-and-expressions",
+      "version": "v2",
+      "lang": "en",
+      "title": "Values and Expressions",
+      "revision": 2,
+      "relations": [],
+      "experiments": [
+        "macro-expansion"
+      ],
+      "html": "<h2 id=\"concept\">Concept</h2><p>A Zio program is a sequence of expressions; every expression evaluates to a value. Values have kinds but no implicit coercions — scalars (integers, floats, strings, characters, keywords, booleans, nil) and composites (vectors, maps, sets). A call form <code class=\"inline-verbatim\">(head argument...)</code> evaluates the head first, then the arguments left to right.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (let [x 2] (+ x 40)))\n(println (if nil \"yes\" \"no\") (if 0 \"yes\" \"no\"))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">42\nno yes\n</code></pre><p>There is exactly one truthiness edge: <code class=\"inline-verbatim\">nil</code> and <code class=\"inline-verbatim\">false</code> are falsy, everything else — including 0 — is truthy. Failure is part of the evaluation contract too: a typed error is a boundary event of the value world, never a silent fallback.\n</p><h2 id=\"revision-notes-v2\">Revision notes (v2)</h2><p>The shapes of numeric literals, precision and overflow rules are split into the standalone concept <a href=\"/concepts/v2/en/numbers-and-precision/\">Numbers and Precision</a> as of this version: integer overflow errors, truncation toward zero, the <code class=\"inline-verbatim\">mod</code> sign convention, <code class=\"inline-verbatim\">0x</code> / <code class=\"inline-verbatim\">_</code> literal forms and exact arbitrary-precision integers beyond i64 all live there. This concept keeps the evaluation model itself and no longer carries numeric detail. See the mapping entry in <a href=\"/concepts/version-maps/\">version maps</a>.\n</p><p>Code itself is data: quote suspends evaluation, quasiquote assembles structure from a template, and <code class=\"inline-verbatim\">eval</code> hands the data back to the evaluator. That round trip — code ↔ data — is the ground macros stand on.\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println '(+ 1 2))\n(println (let [x 3] `(+ ~x 1)))\n(println (eval '(+ 1 2)))\n</code></pre><p>Expected stdout:\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">(+ 1 2)\n(+ 3 1)\n3\n</code></pre><h2 id=\"going-further\">Going further</h2><p>\"Everything is an expression\" is the shared stance of the Lisp family; the price is that a reader must distinguish \"forms that evaluate to values\" from \"data that does not evaluate\". Next: <a href=\"/concepts/v1/en/bindings-and-scope/\">Bindings and Scope</a> — how values get named and how long a name lives. For a runnable experiment, see <a href=\"/experiments/en/macro-expansion/\">the macro expansion experiment</a>.\n</p>"
+    },
+    {
+      "id": "values-and-expressions",
+      "version": "v2",
+      "lang": "zh",
+      "title": "值与表达式",
+      "revision": 2,
+      "relations": [],
+      "experiments": [
+        "macro-expansion"
+      ],
+      "html": "<h2 id=\"概念\">概念</h2><p>Zio 是表达式语言：程序由顶层表达式组成，每个表达式求值得到一个值。值有类别而无隐式转换——标量（整数、浮点、字符串、字符、关键字、布尔、nil）与复合（向量、映射、集合）。调用形式 <code class=\"inline-verbatim\">(head argument...)</code> 先求 head 再从左到右求实参。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (let [x 2] (+ x 40)))\n(println (if nil \"yes\" \"no\") (if 0 \"yes\" \"no\"))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">42\nno yes\n</code></pre><p>真假边界只有一条：<code class=\"inline-verbatim\">nil</code> 与 <code class=\"inline-verbatim\">false</code> 为假，其余值（含 0）为真。失败也是求值合同的一部分——类型化错误是值世界的边界事件，不是静默回退。\n</p><h2 id=\"本版修订（v2）\">本版修订（v2）</h2><p>数值字面量的形态、精度与溢出细则自本版起拆分为独立概念 <a href=\"/concepts/v2/zh/numbers-and-precision/\">数值与精度</a>：整数溢出报错、向零截断、<code class=\"inline-verbatim\">mod</code> 符号、<code class=\"inline-verbatim\">0x</code>／<code class=\"inline-verbatim\">_</code> 字面量与超 i64 精确大整数都归入那里。本概念保持求值模型本身，不再承担数值细则。映射条目见 <a href=\"/concepts/version-maps/\">版本映射</a>。\n</p><p>代码本身也是数据：quote 不求值，quasiquote 用模板拼装结构，<code class=\"inline-verbatim\">eval</code> 把数据交回求值器。这条「代码 ↔ 数据」的往返是宏的地基。\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println '(+ 1 2))\n(println (let [x 3] `(+ ~x 1)))\n(println (eval '(+ 1 2)))\n</code></pre><p>预期 stdout：\n</p><pre class=\"src-block\" data-language=\"text\"><code class=\"language-text\">(+ 1 2)\n(+ 3 1)\n3\n</code></pre><h2 id=\"延伸知识\">延伸知识</h2><p>「一切皆表达式」是 Lisp 家族的共同立场；代价是读者必须区分「求值出值的形式」与「不求值的数据」。下一步进入 <a href=\"/concepts/v1/zh/bindings-and-scope/\">绑定与作用域</a>：值如何被命名、名字能活多久。可执行实验见 <a href=\"/experiments/zh/macro-expansion/\">宏展开实验</a>。\n</p>"
+    }
+  ],
+  "graphs": {
+    "v1": [
+      {
+        "from": "closures",
+        "to": "functions",
+        "kind": "contrast"
+      },
+      {
+        "from": "bindings-and-scope",
+        "to": "values-and-expressions",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "closures",
+        "to": "functions",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "functions",
+        "to": "bindings-and-scope",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "modules-and-capabilities",
+        "to": "shared-state",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "shared-state",
+        "to": "closures",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "closures",
+        "to": "shared-state",
+        "kind": "related"
+      }
+    ],
+    "v2": [
+      {
+        "from": "closures",
+        "to": "functions",
+        "kind": "contrast"
+      },
+      {
+        "from": "bindings-and-scope",
+        "to": "values-and-expressions",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "closures",
+        "to": "functions",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "functions",
+        "to": "bindings-and-scope",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "modules-and-capabilities",
+        "to": "shared-state",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "numbers-and-precision",
+        "to": "values-and-expressions",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "shared-state",
+        "to": "closures",
+        "kind": "prerequisite"
+      },
+      {
+        "from": "closures",
+        "to": "shared-state",
+        "kind": "related"
+      }
+    ]
+  },
+  "experiments": [
+    {
+      "id": "capability-denial",
+      "lang": "en",
+      "title": "Experiment: Capability Denial",
+      "concept": "modules-and-capabilities",
+      "reset": "Resetting destroys this experiment session and restores the static environment of the note-image (saved from a real run of the seed program below); the grant set returns to what was declared at session creation — =--grant-dir= roots seen during the experiment are not inherited, and bindings and output of old evaluations are discarded. The experiment restarts from Step 1.",
+      "initEnv": "The initial environment comes from the zioge image =note-image.zioge= (saved via =zio image save= from the program in this file's \"Seed code\" section; the image revision is that seed run's product). A restored image inherits no authority from the process that saved it: file access during evaluation is checked against the =--grant-dir= declared at that launch. The experiment directory =/tmp/zioge-p6a-demo/= and the empty grant directory =empty-grants/= are prepared by the step commands.",
+      "steps": [
+        {
+          "title": "Step 1: Observe the capability declaration surface (presence ≠ authorization)",
+          "codeBlocks": 1,
+          "observation": "stdout is =false= then =false= (followed by the eval's final value =nil=), exit code 0. The =engines= table reports registration truth (it varies with host assembly — in plain script mode the same CLI reports =:js true=), not authorization state: resolvable symbols do not mean executable effects."
+        },
+        {
+          "title": "Step 2: A read outside the grants is typed-refused",
+          "codeBlocks": 1,
+          "observation": "non-zero exit (exit 1), stderr =Error: slurp error: file access denied: /tmp/zioge-p6a-demo/note.txt is outside every granted root at line 1, col 10=, no stdout. The refusal happens, typed, at the effect boundary — the restored image inherited no authority from the saving process, and the path's existence does not matter."
+        },
+        {
+          "title": "Step 3: The same expression passes once the right root is granted",
+          "codeBlocks": 1,
+          "observation": "stdout is =written-at-prepare-time= followed by the final value =nil=, exit code 0. Grants are declared per launch: same eval, same image — with =--grant-dir= at the right root the read passes; there is no channel for \"growing grants mid-experiment\"."
+        }
+      ],
+      "html": "<p>Capability denial is the negative path of the capability boundary, run for real: same expression, same image, only the grant set changes — observe the typed refusal and the granted pass side by side (see <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/en/modules-and-capabilities.org\">Modules and Capability Boundaries</a>). All observations come from real zioge CLI runs.\n</p><h2 id=\"seed-code\">Seed code</h2><p>The seed program saved into the image — it runs once at <code class=\"inline-verbatim\">image save</code> time, writing the note to a host file; the image itself stores static bindings only, carries neither file contents nor any authority:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(spit \"/tmp/zioge-p6a-demo/note.txt\" \"written-at-prepare-time\\n\")\n</code></pre><p>Preparation commands (host shell):\n</p><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image save seed-note.zio -o note-image.zioge\nmkdir -p empty-grants    # an empty grant directory = zero grants\ncat /tmp/zioge-p6a-demo/note.txt   # confirm the prepare artifact exists\n</code></pre><p>Expected observation: <code class=\"inline-verbatim\">image save</code> prints <code class=\"inline-verbatim\">saved note-image.zioge (694 bytes, 1 roots)</code>; <code class=\"inline-verbatim\">cat</code> shows <code class=\"inline-verbatim\">written-at-prepare-time</code>.\n</p><h2 id=\"steps\">Steps</h2><h3 id=\"step-1-observe-the-capability-declaration-surface-presence-≠-authorization\">Step 1: Observe the capability declaration surface (presence ≠ authorization)</h3><p>Read the runtime's capability declaration inside the restored image session; map printing order is not a language guarantee, so the observation extracts fixed fields:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def caps (language-capabilities))\n(println (get caps :remote-restart))\n(println (get (get caps :engines) :js))\n</code></pre><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image run note-image.zioge --eval '(def caps (language-capabilities)) (println (get caps :remote-restart)) (println (get (get caps :engines) :js))'\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">false</code> then <code class=\"inline-verbatim\">false</code> (followed by the eval's final value <code class=\"inline-verbatim\">nil</code>), exit code 0. The <code class=\"inline-verbatim\">engines</code> table reports registration truth (it varies with host assembly — in plain script mode the same CLI reports <code class=\"inline-verbatim\">:js true</code>), not authorization state: resolvable symbols do not mean executable effects.\n</p><h3 id=\"step-2-a-read-outside-the-grants-is-typed-refused\">Step 2: A read outside the grants is typed-refused</h3><p>Same image, zero-grant directory, evaluating a read of the prepare artifact:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))\n</code></pre><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image run note-image.zioge --eval '(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))' --grant-dir empty-grants\n</code></pre><p>Expected observation: non-zero exit (exit 1), stderr <code class=\"inline-verbatim\">Error: slurp error: file access denied: /tmp/zioge-p6a-demo/note.txt is outside every granted root at line 1, col 10</code>, no stdout. The refusal happens, typed, at the effect boundary — the restored image inherited no authority from the saving process, and the path's existence does not matter.\n</p><h3 id=\"step-3-the-same-expression-passes-once-the-right-root-is-granted\">Step 3: The same expression passes once the right root is granted</h3><p>The only change: point the grant directory at the file's root. The eval expression is the same as Step 2's:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))\n</code></pre><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image run note-image.zioge --eval '(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))' --grant-dir /tmp/zioge-p6a-demo\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">written-at-prepare-time</code> followed by the final value <code class=\"inline-verbatim\">nil</code>, exit code 0. Grants are declared per launch: same eval, same image — with <code class=\"inline-verbatim\">--grant-dir</code> at the right root the read passes; there is no channel for \"growing grants mid-experiment\".\n</p>"
+    },
+    {
+      "id": "capability-denial",
+      "lang": "zh",
+      "title": "实验：能力拒绝",
+      "concept": "modules-and-capabilities",
+      "reset": "重置销毁本实验会话并恢复 note-image 镜像的静态环境（镜像保存于下方种子程序实跑时）；授权集回到会话创建时声明的集合——实验期间出现过的 =--grant-dir= 不被继承，旧 eval 的绑定与输出废弃。重置后从步骤 1 重新开始。",
+      "initEnv": "初始环境来自 zioge 镜像 =note-image.zioge=（由本文件「种子代码」节的程序 =zio image save= 保存；镜像修订即种子程序实跑产物）。镜像恢复不继承保存它的进程的授权：eval 阶段文件访问按当次启动器声明的 =--grant-dir= 检查。实验目录 =/tmp/zioge-p6a-demo/= 与空授权目录 =empty-grants/= 由步骤命令准备。",
+      "steps": [
+        {
+          "title": "步骤 1：观察能力声明面（presence ≠ 授权）",
+          "codeBlocks": 1,
+          "observation": "stdout 依次为 =false=、=false=（其后是 eval 最终值 =nil=），退出码 0。=engines= 表报告的是注册真值（随宿主装配变化——普通脚本模式下同一 CLI 报 =:js true=），不是授权状态：符号可解析不等于效果可执行。"
+        },
+        {
+          "title": "步骤 2：授权外的读取被类型化拒绝",
+          "codeBlocks": 1,
+          "observation": "非零退出（exit 1），stderr 为 =Error: slurp error: file access denied: /tmp/zioge-p6a-demo/note.txt is outside every granted root at line 1, col 10=，无 stdout。拒绝在效果边界处类型化发生——镜像恢复没有继承保存进程的授权，文件路径存在与否都不放行。"
+        },
+        {
+          "title": "步骤 3：授予正确根后同一表达式放行",
+          "codeBlocks": 1,
+          "observation": "stdout 为 =written-at-prepare-time= 与最终值 =nil=，退出码 0。授权是按次声明的：同一 eval、同一镜像，=--grant-dir= 指向正确根即放行；不存在「实验中途扩大授权」的通道。"
+        }
+      ],
+      "html": "<p>能力拒绝是能力边界的负路径实跑：同一表达式、同一镜像，只改授权集，观察类型化拒绝与放行的差别（见 <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/zh/modules-and-capabilities.org\">模块与能力边界</a>）。所有观察值来自 zioge CLI 实跑。\n</p><h2 id=\"种子代码\">种子代码</h2><p>保存镜像用的种子程序——它在 <code class=\"inline-verbatim\">image save</code> 时实跑一次，把便签写入宿主文件；镜像本身只保存静态绑定，不携带文件内容，也不携带任何授权：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(spit \"/tmp/zioge-p6a-demo/note.txt\" \"written-at-prepare-time\\n\")\n</code></pre><p>准备命令（宿主 shell）：\n</p><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image save seed-note.zio -o note-image.zioge\nmkdir -p empty-grants    # 授权目录留空 = 零授权\ncat /tmp/zioge-p6a-demo/note.txt   # 确认 prepare 产物存在\n</code></pre><p>预期观察：<code class=\"inline-verbatim\">image save</code> 输出 <code class=\"inline-verbatim\">saved note-image.zioge (694 bytes, 1 roots)</code>；<code class=\"inline-verbatim\">cat</code> 显示 <code class=\"inline-verbatim\">written-at-prepare-time</code>。\n</p><h2 id=\"步骤\">步骤</h2><h3 id=\"步骤-1：观察能力声明面（presence-≠-授权）\">步骤 1：观察能力声明面（presence ≠ 授权）</h3><p>在恢复的镜像会话里读 runtime 能力声明；映射打印顺序不是语言保证，观察抽取固定字段：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def caps (language-capabilities))\n(println (get caps :remote-restart))\n(println (get (get caps :engines) :js))\n</code></pre><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image run note-image.zioge --eval '(def caps (language-capabilities)) (println (get caps :remote-restart)) (println (get (get caps :engines) :js))'\n</code></pre><p>预期观察：stdout 依次为 <code class=\"inline-verbatim\">false</code>、<code class=\"inline-verbatim\">false</code>（其后是 eval 最终值 <code class=\"inline-verbatim\">nil</code>），退出码 0。<code class=\"inline-verbatim\">engines</code> 表报告的是注册真值（随宿主装配变化——普通脚本模式下同一 CLI 报 <code class=\"inline-verbatim\">:js true</code>），不是授权状态：符号可解析不等于效果可执行。\n</p><h3 id=\"步骤-2：授权外的读取被类型化拒绝\">步骤 2：授权外的读取被类型化拒绝</h3><p>同一镜像、零授权目录，eval 读取 prepare 产物：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))\n</code></pre><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image run note-image.zioge --eval '(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))' --grant-dir empty-grants\n</code></pre><p>预期观察：非零退出（exit 1），stderr 为 <code class=\"inline-verbatim\">Error: slurp error: file access denied: /tmp/zioge-p6a-demo/note.txt is outside every granted root at line 1, col 10</code>，无 stdout。拒绝在效果边界处类型化发生——镜像恢复没有继承保存进程的授权，文件路径存在与否都不放行。\n</p><h3 id=\"步骤-3：授予正确根后同一表达式放行\">步骤 3：授予正确根后同一表达式放行</h3><p>唯一改动：把授权目录指向文件所在根。eval 的表达式与步骤 2 相同：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))\n</code></pre><pre class=\"src-block\" data-language=\"shell\"><code class=\"language-shell\">zio image run note-image.zioge --eval '(println (slurp \"/tmp/zioge-p6a-demo/note.txt\"))' --grant-dir /tmp/zioge-p6a-demo\n</code></pre><p>预期观察：stdout 为 <code class=\"inline-verbatim\">written-at-prepare-time</code> 与最终值 <code class=\"inline-verbatim\">nil=，退出码 0。授权是按次声明的：同一 eval、同一镜像，</code>--grant-dir= 指向正确根即放行；不存在「实验中途扩大授权」的通道。\n</p>"
+    },
+    {
+      "id": "closure-sharing-isolation",
+      "lang": "en",
+      "title": "Experiment: Closure Sharing and Isolation",
+      "concept": "closures",
+      "reset": "Resetting destroys every binding of this experiment session (make-counter, make-pair, c, d, pair, tick, peek, ...) along with the closure environments, and restores the initial environment — an empty session plus a replay of this file's \"Seed code\" section; the experiment then restarts from Step 1. The old session's binding values, output and external handles are discarded together; no state survives a reset.",
+      "initEnv": "The initial environment is an empty zioge session plus a replay of this file's \"Seed code\" section (two factory definitions); it references no image revision, reads no file, and requests no host capability. All experimental state is produced in-session by the step code.",
+      "steps": [
+        {
+          "title": "Step 1: Closures from one factory call share one binding cell",
+          "codeBlocks": 1,
+          "observation": "stdout is =1=, =2=, =2= in turn. =tick= and =peek= captured the same =n= established by that one call: after two increments the observer sees 2 from the same cell — a write is immediately visible to the other closure of the same factory call."
+        },
+        {
+          "title": "Step 2: Different factory calls are isolated",
+          "codeBlocks": 1,
+          "observation": "stdout is =0=, =1=, =1=, =2= in turn. =other='s ledger starts at 0 (its own =n=) and its increment only reaches 1; the original account's =peek= still reports 2. Isolation needs no explicit action — the call that performed the capture owns the state."
+        },
+        {
+          "title": "Step 3: Cross-calling counters (independent increments)",
+          "codeBlocks": 1,
+          "observation": "stdout is =1=, =2=, =1=, =3= in turn. =c= increments continuously (1→2→3) while =d=, interleaved between its calls, still starts at 1 — the two counters hold different binding cells and do not perceive each other. Sharing requires the same capture; for isolation, call the factory again."
+        }
+      ],
+      "html": "<p>\"Sharing\" and \"isolation\" are not two mechanisms but two observations of one capture rule: closures born of one factory call share a binding; closures born of different calls are isolated. This experiment runs both paths side by side on the same code; observed values come from real zioge CLI runs (see the concept bodies <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/en/closures.org\">Closures</a> and <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/en/shared-state.org\">Shared State</a>).\n</p><h2 id=\"seed-code\">Seed code</h2><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-counter []\n  (let [n 0]\n    (fn [] (set! n (+ n 1)) n)))\n(defun make-pair []\n  (let [n 0]\n    [(fn [] (set! n (+ n 1)) n)\n     (fn [] n)]))\n</code></pre><h2 id=\"steps\">Steps</h2><h3 id=\"step-1-closures-from-one-factory-call-share-one-binding-cell\">Step 1: Closures from one factory call share one binding cell</h3><p>Take the incrementer and the observer out of a single <code class=\"inline-verbatim\">(make-pair)</code> call and alternate writes and reads:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def pair (make-pair))\n(def tick (get pair 0))\n(def peek (get pair 1))\n(println (tick))\n(println (tick))\n(println (peek))\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">1</code>, <code class=\"inline-verbatim\">2</code>, <code class=\"inline-verbatim\">2</code> in turn. <code class=\"inline-verbatim\">tick</code> and <code class=\"inline-verbatim\">peek</code> captured the same <code class=\"inline-verbatim\">n</code> established by that one call: after two increments the observer sees 2 from the same cell — a write is immediately visible to the other closure of the same factory call.\n</p><h3 id=\"step-2-different-factory-calls-are-isolated\">Step 2: Different factory calls are isolated</h3><p>Mint a second account and observe both ledgers interleaved:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def other (make-pair))\n(def otick (get other 0))\n(def opeek (get other 1))\n(println (opeek))\n(println (otick))\n(println (opeek))\n(println (peek))\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">0</code>, <code class=\"inline-verbatim\">1</code>, <code class=\"inline-verbatim\">1</code>, <code class=\"inline-verbatim\">2</code> in turn. <code class=\"inline-verbatim\">other</code>'s ledger starts at 0 (its own <code class=\"inline-verbatim\">n</code>) and its increment only reaches 1; the original account's <code class=\"inline-verbatim\">peek</code> still reports 2. Isolation needs no explicit action — the call that performed the capture owns the state.\n</p><h3 id=\"step-3-cross-calling-counters-independent-increments\">Step 3: Cross-calling counters (independent increments)</h3><p>Cross-check two closures' private memories with <code class=\"inline-verbatim\">make-counter</code>:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def c (make-counter))\n(def d (make-counter))\n(println (c))\n(println (c))\n(println (d))\n(println (c))\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">1</code>, <code class=\"inline-verbatim\">2</code>, <code class=\"inline-verbatim\">1</code>, <code class=\"inline-verbatim\">3</code> in turn. <code class=\"inline-verbatim\">c</code> increments continuously (1→2→3) while <code class=\"inline-verbatim\">d</code>, interleaved between its calls, still starts at 1 — the two counters hold different binding cells and do not perceive each other. Sharing requires the same capture; for isolation, call the factory again.\n</p>"
+    },
+    {
+      "id": "closure-sharing-isolation",
+      "lang": "zh",
+      "title": "实验：闭包共享与隔离",
+      "concept": "closures",
+      "reset": "重置销毁本实验会话的全部绑定（make-counter、make-pair、c、d、pair、tick、peek 等）与闭包环境，恢复初始环境——一个空会话加本文件「种子代码」的重放；随后从步骤 1 重新开始。旧会话的绑定值、输出与外部句柄一并废弃，不存在跨重置的残留状态。",
+      "initEnv": "初始环境是空 zioge 会话加本文件「种子代码」节的重放（两个工厂函数定义）；不引用镜像修订、不读取文件、不申请任何宿主能力。全部实验状态由步骤代码在会话内产生。",
+      "steps": [
+        {
+          "title": "步骤 1：同一工厂调用的闭包共享一格绑定",
+          "codeBlocks": 1,
+          "observation": "stdout 依次为 =1=、=2=、=2=。=tick= 与 =peek= 捕获的是同一次调用建立的 =n=：两次自增后观察器看到同一格的 2——写入对同一工厂调用的其他闭包立即可见。"
+        },
+        {
+          "title": "步骤 2：不同工厂调用相互隔离",
+          "codeBlocks": 1,
+          "observation": "stdout 依次为 =0=、=1=、=1=、=2=。=other= 的账本从 0 开始（自己的 =n=），自增只到 1；原账户的 =peek= 仍是 2。隔离不需要显式动作——捕获发生在哪一次调用，状态就归哪一次调用。"
+        },
+        {
+          "title": "步骤 3：交叉调用计数器（独立递增）",
+          "codeBlocks": 1,
+          "observation": "stdout 依次为 =1=、=2=、=1=、=3=。=c= 连续递增（1→2→3），=d= 插入其中仍从 1 开始——两个计数器持有不同的绑定格，互不感知。要共享就必须出自同一次捕获；要隔离就再调一次工厂。"
+        }
+      ],
+      "html": "<p>「共享」与「隔离」不是两种机制，而是同一条捕获规则的两个观察：同一工厂调用产出的闭包共享绑定；不同调用产出的闭包相互隔离。本实验用同一份代码把两条路径并排实跑，观察值来自 zioge CLI 实跑（见 <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/zh/closures.org\">闭包</a> 与 <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/zh/shared-state.org\">共享状态</a> 概念正文）。\n</p><h2 id=\"种子代码\">种子代码</h2><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defun make-counter []\n  (let [n 0]\n    (fn [] (set! n (+ n 1)) n)))\n(defun make-pair []\n  (let [n 0]\n    [(fn [] (set! n (+ n 1)) n)\n     (fn [] n)]))\n</code></pre><h2 id=\"步骤\">步骤</h2><h3 id=\"步骤-1：同一工厂调用的闭包共享一格绑定\">步骤 1：同一工厂调用的闭包共享一格绑定</h3><p>从同一次 <code class=\"inline-verbatim\">(make-pair)</code> 调用取出递增器与观察器，交替读写：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def pair (make-pair))\n(def tick (get pair 0))\n(def peek (get pair 1))\n(println (tick))\n(println (tick))\n(println (peek))\n</code></pre><p>预期观察：stdout 依次为 <code class=\"inline-verbatim\">1</code>、<code class=\"inline-verbatim\">2</code>、<code class=\"inline-verbatim\">2</code>。<code class=\"inline-verbatim\">tick</code> 与 <code class=\"inline-verbatim\">peek</code> 捕获的是同一次调用建立的 <code class=\"inline-verbatim\">n</code>：两次自增后观察器看到同一格的 2——写入对同一工厂调用的其他闭包立即可见。\n</p><h3 id=\"步骤-2：不同工厂调用相互隔离\">步骤 2：不同工厂调用相互隔离</h3><p>再造一个账户，交叉观察两个账户的账本：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def other (make-pair))\n(def otick (get other 0))\n(def opeek (get other 1))\n(println (opeek))\n(println (otick))\n(println (opeek))\n(println (peek))\n</code></pre><p>预期观察：stdout 依次为 <code class=\"inline-verbatim\">0</code>、<code class=\"inline-verbatim\">1</code>、<code class=\"inline-verbatim\">1</code>、<code class=\"inline-verbatim\">2</code>。<code class=\"inline-verbatim\">other</code> 的账本从 0 开始（自己的 <code class=\"inline-verbatim\">n</code>），自增只到 1；原账户的 <code class=\"inline-verbatim\">peek</code> 仍是 2。隔离不需要显式动作——捕获发生在哪一次调用，状态就归哪一次调用。\n</p><h3 id=\"步骤-3：交叉调用计数器（独立递增）\">步骤 3：交叉调用计数器（独立递增）</h3><p>用 <code class=\"inline-verbatim\">make-counter</code> 交叉验证两个闭包各自的记忆：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(def c (make-counter))\n(def d (make-counter))\n(println (c))\n(println (c))\n(println (d))\n(println (c))\n</code></pre><p>预期观察：stdout 依次为 <code class=\"inline-verbatim\">1</code>、<code class=\"inline-verbatim\">2</code>、<code class=\"inline-verbatim\">1</code>、<code class=\"inline-verbatim\">3</code>。<code class=\"inline-verbatim\">c</code> 连续递增（1→2→3），<code class=\"inline-verbatim\">d</code> 插入其中仍从 1 开始——两个计数器持有不同的绑定格，互不感知。要共享就必须出自同一次捕获；要隔离就再调一次工厂。\n</p>"
+    },
+    {
+      "id": "macro-expansion",
+      "lang": "en",
+      "title": "Experiment: Macro Expansion",
+      "concept": "values-and-expressions",
+      "reset": "Resetting destroys every binding of this experiment session (twice, choose-first, ...) and their macro definitions, and restores the initial environment — an empty session plus a replay of this file's \"Seed code\" section; the experiment then restarts from Step 1. The expander's session-global environment returns to the seed state; no expansion history participates in later evaluation.",
+      "initEnv": "The initial environment is an empty zioge session plus a replay of this file's \"Seed code\" section; it references no image revision, reads no file, and requests no host capability. Macro definitions are introduced in-session by the Step 1 code.",
+      "steps": [
+        {
+          "title": "Step 1: Define a macro and expand once (without evaluating)",
+          "codeBlocks": 1,
+          "observation": "stdout is =(+ 3 3)=. What =macroexpand-1= returns is *data* — a list; the argument =3= was spliced into the template, but no addition has happened. The expander captures no call-site locals and performs no evaluation at this point."
+        },
+        {
+          "title": "Step 2: Only the expansion result enters evaluation",
+          "codeBlocks": 1,
+          "observation": "stdout is =12=. The evaluator sees the equivalent of Step 1's expansion =(+ 6 6)= — the macro rewrites code *before* evaluation, and the two occurrences of =6= mean it will be evaluated twice (here a pure expression, no side effects)."
+        },
+        {
+          "title": "Step 3: The branch that was not expanded never runs",
+          "codeBlocks": 1,
+          "observation": "stdout is =7=, with no division-by-zero error and exit code 0. =(/ 1 0)= never entered evaluation — the macro expansion discarded it. Were =(choose-first 7 (/ 1 0))= an ordinary function call, its arguments would evaluate before the call and the division would necessarily happen; that is precisely the line between macros and functions."
+        }
+      ],
+      "html": "<p>A macro receives unevaluated code and returns data convertible back into expressions; only the expansion result enters evaluation. This experiment uses macroexpand-1 to observe \"expansion\" and \"evaluation\" separately: expansion is a data transformation; evaluation is what produces values (see the \"code is data\" section of <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/en/values-and-expressions.org\">Values and Expressions</a>).\n</p><h2 id=\"steps\">Steps</h2><h3 id=\"step-1-define-a-macro-and-expand-once-without-evaluating\">Step 1: Define a macro and expand once (without evaluating)</h3><p>Define <code class=\"inline-verbatim\">twice</code>, then expand without executing:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defmacro twice [e] `(+ ~e ~e))\n(println (macroexpand-1 '(twice 3)))\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">(+ 3 3)</code>. What <code class=\"inline-verbatim\">macroexpand-1</code> returns is <strong>data</strong> — a list; the argument <code class=\"inline-verbatim\">3</code> was spliced into the template, but no addition has happened. The expander captures no call-site locals and performs no evaluation at this point.\n</p><h3 id=\"step-2-only-the-expansion-result-enters-evaluation\">Step 2: Only the expansion result enters evaluation</h3><p>Apply the same macro at a call position:\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (twice 6))\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">12</code>. The evaluator sees the equivalent of Step 1's expansion <code class=\"inline-verbatim\">(+ 6 6)</code> — the macro rewrites code <strong>before</strong> evaluation, and the two occurrences of <code class=\"inline-verbatim\">6</code> mean it will be evaluated twice (here a pure expression, no side effects).\n</p><h3 id=\"step-3-the-branch-that-was-not-expanded-never-runs\">Step 3: The branch that was not expanded never runs</h3><p>Prove with a syntax-rules macro that \"an expression left out of the expansion is not evaluated\":\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defmacro choose-first (syntax-rules () ((_ x y) x)))\n(println (choose-first 7 (/ 1 0)))\n</code></pre><p>Expected observation: stdout is <code class=\"inline-verbatim\">7</code>, with no division-by-zero error and exit code 0. <code class=\"inline-verbatim\">(/ 1 0)</code> never entered evaluation — the macro expansion discarded it. Were <code class=\"inline-verbatim\">(choose-first 7 (/ 1 0))</code> an ordinary function call, its arguments would evaluate before the call and the division would necessarily happen; that is precisely the line between macros and functions.\n</p>"
+    },
+    {
+      "id": "macro-expansion",
+      "lang": "zh",
+      "title": "实验：宏展开",
+      "concept": "values-and-expressions",
+      "reset": "重置销毁本实验会话的全部绑定（twice、choose-first 等）与宏定义，恢复初始环境——一个空会话加本文件「种子代码」的重放；随后从步骤 1 重新开始。宏展开器的会话全局环境回到种子状态，旧展开历史不参与后续求值。",
+      "initEnv": "初始环境是空 zioge 会话加本文件「种子代码」节的重放；不引用镜像修订、不读取文件、不申请任何宿主能力。宏定义由步骤 1 的代码在会话内引入。",
+      "steps": [
+        {
+          "title": "步骤 1：定义宏，展开一次（不求值）",
+          "codeBlocks": 1,
+          "observation": "stdout 为 =(+ 3 3)=。=macroexpand-1= 返回的是*数据*——一个列表；参数 =3= 被拼进模板，但没有任何加法发生。展开器不捕获调用点局部变量，也不在此刻执行任何求值。"
+        },
+        {
+          "title": "步骤 2：展开结果才进入求值",
+          "codeBlocks": 1,
+          "observation": "stdout 为 =12=。求值器看到的是步骤 1 展开产物 =(+ 6 6)= 的等价形式——宏在求值*之前*重写代码，两次出现 =6= 意味着它将被求值两次（本例是纯表达式，无副作用）。"
+        },
+        {
+          "title": "步骤 3：未展开的分支不会执行",
+          "codeBlocks": 1,
+          "observation": "stdout 为 =7=，且没有除零错误、退出码 0。=(/ 1 0)= 从未进入求值——宏展开丢弃了它。若 =(choose-first 7 (/ 1 0))= 是普通函数调用，实参先于调用求值，除零必然发生；这正是宏与函数的分界线。"
+        }
+      ],
+      "html": "<p>宏接收未求值的代码、返回可转回表达式的数据；展开结果才进入求值。本实验用 macroexpand-1 把「展开」与「求值」拆开观察：展开是数据变换，求值才产生值（见 <a href=\"https://github.com/use-zio/zio/blob/main/apps/site/v1/zh/values-and-expressions.org\">值与表达式</a> 的「代码是数据」节）。\n</p><h2 id=\"步骤\">步骤</h2><h3 id=\"步骤-1：定义宏，展开一次（不求值）\">步骤 1：定义宏，展开一次（不求值）</h3><p>定义 <code class=\"inline-verbatim\">twice</code>，然后只展开不执行：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defmacro twice [e] `(+ ~e ~e))\n(println (macroexpand-1 '(twice 3)))\n</code></pre><p>预期观察：stdout 为 <code class=\"inline-verbatim\">(+ 3 3)</code>。<code class=\"inline-verbatim\">macroexpand-1</code> 返回的是*数据*——一个列表；参数 <code class=\"inline-verbatim\">3</code> 被拼进模板，但没有任何加法发生。展开器不捕获调用点局部变量，也不在此刻执行任何求值。\n</p><h3 id=\"步骤-2：展开结果才进入求值\">步骤 2：展开结果才进入求值</h3><p>把同一个宏用在调用位置：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(println (twice 6))\n</code></pre><p>预期观察：stdout 为 <code class=\"inline-verbatim\">12</code>。求值器看到的是步骤 1 展开产物 <code class=\"inline-verbatim\">(+ 6 6)</code> 的等价形式——宏在求值*之前*重写代码，两次出现 <code class=\"inline-verbatim\">6</code> 意味着它将被求值两次（本例是纯表达式，无副作用）。\n</p><h3 id=\"步骤-3：未展开的分支不会执行\">步骤 3：未展开的分支不会执行</h3><p>用 syntax-rules 宏证明「未参与展开的表达式不求值」：\n</p><pre class=\"src-block\" data-language=\"zio\" data-zio-block=\"\"><code class=\"language-zio\">(defmacro choose-first (syntax-rules () ((_ x y) x)))\n(println (choose-first 7 (/ 1 0)))\n</code></pre><p>预期观察：stdout 为 <code class=\"inline-verbatim\">7</code>，且没有除零错误、退出码 0。<code class=\"inline-verbatim\">(/ 1 0)</code> 从未进入求值——宏展开丢弃了它。若 <code class=\"inline-verbatim\">(choose-first 7 (/ 1 0))</code> 是普通函数调用，实参先于调用求值，除零必然发生；这正是宏与函数的分界线。\n</p>"
+    }
+  ],
+  "mappings": [
+    {
+      "kind": "split",
+      "source": "values-and-expressions",
+      "targets": [
+        "numbers-and-precision"
+      ],
+      "from": "v1",
+      "to": "v2"
+    }
+  ]
+}
