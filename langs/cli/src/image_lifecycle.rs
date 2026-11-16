@@ -783,8 +783,26 @@ fn prepare_impl(
                     already += 1;
                     continue;
                 }
+                // Files this prepare creates are its own temporary
+                // artifacts: a failing action cleans them so a failed
+                // prepare leaves no half-ready library behind.
+                // Pre-existing files are never in cleanup scope.
+                let created: Vec<PathBuf> = actions
+                    .iter()
+                    .filter_map(|action| match &action.action {
+                        PrepAction::SqliteCreate { path, .. }
+                        | PrepAction::SqliteReset { path, .. } => Some(path.clone()),
+                        _ => None,
+                    })
+                    .filter(|path| !path.exists())
+                    .collect();
                 for item in actions {
-                    execute_sqlite_action(item, what)?;
+                    if let Err(error) = execute_sqlite_action(item, what) {
+                        for path in &created {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        return Err(error);
+                    }
                     executed += 1;
                     println!(
                         "execute {} database: {} [{}]",
@@ -1252,6 +1270,22 @@ fn sqlite_plan_from(entry: &ExternalEntry, what: &str) -> Result<SqlitePlan, Eva
                         ))
                     })?
                     .to_string();
+                // The seeded table must be able to hold its own marker:
+                // a marker column outside the declared :columns would
+                // fail only at execute time.
+                let declared = plan
+                    .columns
+                    .iter()
+                    .find(|(table, _)| *table == name)
+                    .map(|(_, columns)| columns);
+                if let Some(columns) = declared {
+                    if !columns.iter().any(|present| present == &column) {
+                        return Err(EvalError::custom(format!(
+                            "invalid-input: {path}: :datasets {name:?} marker column {column:?} is not \
+                             among the table's declared :schema :columns"
+                        )));
+                    }
+                }
                 plan.markers.push((name, column, value));
             }
         }

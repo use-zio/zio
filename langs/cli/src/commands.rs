@@ -390,11 +390,9 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
     let args = parse_run(argv)?;
     let bytes = std::fs::read(&args.image)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", args.image)))?;
-    // Transitional dual read (P4 will gate the legacy path behind
-    // `convert`): a ZIP container opens through the zioge manifest
-    // chain; a UTF-8 JSON text stays the legacy zio-image v1 graph.
-    // Nothing here is an implicit promotion — each format keeps its
-    // own validation chain.
+    // Lean-build plain run: a ZIP container opens through the zioge
+    // manifest chain; a UTF-8 JSON text is the legacy zio-image v1
+    // graph, which keeps exactly one door — `zio image convert`.
     let image = if bytes.starts_with(b"PK\x03\x04") {
         zioge::open_zioge(bytes, &ImageLimits::default(), "image run")
             .map_err(|error| EvalError::custom(format!("image run: {error}")))?

@@ -460,7 +460,7 @@ fn capability_gate_still_wraps_session_substrate() {
 #[test]
 fn run_image_not_found_returns_clear_error() {
     let s = session();
-    let result = s.run_image(std::path::Path::new("/nonexistent/path.zio-image"));
+    let result = s.run_image(std::path::Path::new("/nonexistent/path.zioge"));
     assert!(result.error.is_some(), "missing image must report an error");
     assert!(result.value.is_none());
     assert!(
@@ -478,7 +478,7 @@ fn cancel_flag_before_run_image() {
     // reports the real failure instead of inheriting the stale token.
     let s = session();
     s.cancel();
-    let missing = std::path::Path::new("/nonexistent/path.zio-image");
+    let missing = std::path::Path::new("/nonexistent/path.zioge");
     let cancelled = s.run_image(missing);
     match &cancelled.error {
         Some(EvalError::Cancelled { fuel_spent: 0, .. }) => {}

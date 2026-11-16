@@ -646,6 +646,53 @@ fn prepare_prints_plan_and_executes_non_destructive_actions() {
 }
 
 #[test]
+fn prepare_refuses_marker_columns_outside_the_declared_schema() {
+    let work = Sandbox::fresh("prepare-marker");
+    // The marker column "flags" is not among the declared columns: the
+    // seeded table could not hold its own marker, which is a plan-time
+    // shape rejection, never a mid-execute backend surprise.
+    let contract = r#"{:id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
+  :schema {:version {:table "meta" :column "version" :expected "3"}
+           :tables ["users"]
+           :columns {"users" ["id"]}}
+  :datasets [{:name "users" :marker {:column "flags" :value "on"}}]}"#
+        .to_string();
+    let sha = make_archive(&work.path("assets.tar.gz"), "data.txt", "asset payload for p4");
+    let image = build_container(
+        &work.root,
+        "marker",
+        "(def status :ready)",
+        &["status"],
+        &[archive_contract(&sha), contract],
+        &[],
+    );
+    let bindings = work.path("bindings-marker.zio");
+    fs::write(
+        &bindings,
+        format!(
+            r#"{{:schema 1
+ :bindings {{"assets" {{:provider "file" :ref "{archive}"}}
+            "store"   {{:provider "sqlite" :ref "{db}"}}}}}}
+"#,
+            archive = work.path("assets.tar.gz").display(),
+            db = work.path("store.sqlite").display(),
+        ),
+    )
+    .expect("write bindings");
+    let args = prepare_command(&work, &image, &bindings, &[]);
+    let text = work.run_err(
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        &[],
+    );
+    assert!(text.contains("invalid-input"), "{text}");
+    assert!(text.contains("marker column"), "{text}");
+    assert!(
+        !work.path("store.sqlite").exists(),
+        "a refused prepare must not leave a database"
+    );
+}
+
+#[test]
 fn prepare_rerun_is_idempotent_with_zero_diff() {
     let work = Sandbox::fresh("prepare-idempotent");
     let (image, bindings, _sha) = standard_image(&work.root, "app", sqlite_full_contract());

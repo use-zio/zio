@@ -173,7 +173,7 @@ fn long_session_live_cells_reach_steady_state() {
 #[test]
 fn failed_restore_leaves_no_residual() {
     let missing = std::env::temp_dir().join(format!(
-        "zio-heap-contract-missing-{}.zio-image",
+        "zio-heap-contract-missing-{}.zioge",
         std::process::id()
     ));
     let s = session();
