@@ -4,8 +4,8 @@
 
 | Fact | Value |
 | --- | --- |
-| Workspace crates | 9 |
-| Rust tests | 874 |
+| Workspace crates | 10 |
+| Rust tests | 892 |
 | Special forms | 46 |
 | Native bindings | 147 |
 | Runnable examples | 11 |
