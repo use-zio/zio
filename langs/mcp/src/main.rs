@@ -9,10 +9,21 @@
 //!
 //! Standard MCP lifecycle on that stream: `initialize` →
 //! `notifications/initialized` → `tools/list` → `tools/call`. The eight
-//! tools are `create_session`, `compile`, `eval`, `run`, `cancel`,
+//! harness tools are `create_session`, `compile`, `eval`, `run`, `cancel`,
 //! `pause`, `resume`, `close_session` (contract §13); every operation goes through
 //! `tools/call`, and each result is the harness envelope serialized as
 //! text in the standard `content` array.
+//!
+//! P6-b experiment tools (ADR-048 决定 5，计划 §7.2/§7.3):
+//! `experiment_describe/create_session/run/observe/cancel/reset/close` —
+//! 有状态实验会话，执行经 **受限 runner 子进程**（zio-proc 防线：进程
+//! 组 setpgid + rlimits + env_clear 零白名单 + 帧帽/输出帽 + lifetime
+//! 组杀）。语言代码永远不在 MCP 服务进程里求值；实验会话不继承 SSR
+//! 环境或生产资源绑定（子进程环境清零）。步数预算与进程 rlimits 双层
+//! 都在；取消 = 进程组 SIGKILL——会话随之死亡是如实可观察事实
+//! （后续操作类型化拒绝）。runner 二进制定位：`ZIO_EXPERIMENT_RUNNER`
+//! 环境变量优先，其次与 zio-mcp 同目录的 `zio-experiment-runner`。
+//! 远程传输（受认证 Streamable HTTP）归 P7A，本文件 stdio 现状即边界。
 //!
 //! Sessions live server-side, keyed by the harness-generated `SessionId`;
 //! a reconnect within the same server process reuses the id. Remote
@@ -21,8 +32,8 @@
 //!
 //! Caveats:
 //! - line-delimited JSON, not Content-Length framing;
-//! - `eval`/`run` execute on a worker thread so `cancel` can be serviced
-//!   while a run is in flight; other tools answer inline;
+//! - `eval`/`run`/`experiment_run` execute on a worker thread so `cancel`
+//!   can be serviced while a run is in flight; other tools answer inline;
 //! - `cancel` is addressed by `SessionId + RunId` (contract §3/§9): the
 //!   token is armed only when the id names the in-flight run; a
 //!   mismatched or already-delivered id is a typed error;
@@ -38,10 +49,12 @@
 //!   only), nothing touches the real filesystem, and other sessions
 //!   never see the files.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufWriter, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
@@ -56,6 +69,10 @@ use zio_core::value::Value;
 use zio_core::{
     Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunId, RunResult, Session,
     SessionDefaults,
+};
+use zio_host::runner::{
+    CancelHandle, ExperimentRunner, ExitClass, RunnerBudgets, RunnerCapabilities, RunnerLimits,
+    RunnerSeed,
 };
 
 // JSON-RPC 2.0 standard codes.
@@ -75,6 +92,11 @@ const CODE_SESSION_NOT_FOUND: i64 = -32000;
 /// never assigned to this session, or its result was already delivered
 /// (contract §3/§9). The running eval is not interrupted.
 const CODE_RUN_NOT_FOUND: i64 = -32005;
+/// P6-b experiment tool-level error: the experiment session is not
+/// known, or the runner refused a typed operation (dead session,
+/// no observation yet, protocol violation). Details travel in the
+/// message; language-level results ride inside experiment_run payloads.
+const CODE_EXPERIMENT_ERROR: i64 = -32006;
 
 // MCP protocol versions this server speaks; `initialize` echoes a
 // client's version only when it is one of these, else answers with the
@@ -124,12 +146,53 @@ struct SessionHandle {
     in_flight: Arc<Mutex<Option<RunId>>>,
 }
 
+/// 一个 P6-b 实验会话：受限 runner 进程（Arc 共享——方法全部 &self，
+/// 内部 Mutex 护管道；cancel 不需要锁）+ 创建期固化的预算/能力/初始
+/// 环境面（describe 如实报告）。
+struct ExperimentEntry {
+    runner: Arc<ExperimentRunner>,
+    budgets: RunnerBudgets,
+    capabilities: RunnerCapabilities,
+    initial_environment: &'static str,
+    cancel: CancelHandle,
+}
+
 /// Server state (contract §2/§13): sessions keyed by harness-generated
 /// `SessionId`. Each session owns a thread, so `cancel` is serviced while
-/// an eval is in flight without moving the `!Send` runtime.
+/// an eval is in flight without moving the `!Send` runtime. Experiment
+/// sessions live in their own map, keyed by a server-assigned id.
 #[derive(Default)]
 struct Server {
     sessions: Mutex<HashMap<u64, SessionHandle>>,
+    experiments: Mutex<HashMap<u64, ExperimentEntry>>,
+}
+
+static NEXT_EXPERIMENT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Locate the restricted runner binary: `ZIO_EXPERIMENT_RUNNER` first,
+/// then next to this binary. Absent is a typed tool error — never a
+/// silent in-process fallback (语言代码不在服务进程求值是硬边界).
+fn runner_binary_path() -> Result<PathBuf, String> {
+    if let Ok(path) = std::env::var("ZIO_EXPERIMENT_RUNNER") {
+        let path = PathBuf::from(path);
+        if path.exists() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "ZIO_EXPERIMENT_RUNNER points at a missing file: {}",
+            path.display()
+        ));
+    }
+    let alongside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("zio-experiment-runner")));
+    match alongside {
+        Some(path) if path.exists() => Ok(path),
+        other => Err(format!(
+            "restricted runner binary not found (looked at {:?}); set ZIO_EXPERIMENT_RUNNER",
+            other
+        )),
+    }
 }
 
 fn main() {
@@ -306,6 +369,10 @@ impl Server {
             "type": "integer",
             "description": "Session id returned by create_session.",
         });
+        let experiment_id_property = json!({
+            "type": "integer",
+            "description": "Experiment session id returned by experiment_create_session.",
+        });
         result_response(
             id,
             json!({
@@ -422,6 +489,103 @@ impl Server {
                             "required": ["session_id"],
                         },
                     },
+                    // ── P6-b 实验会话（ADR-048 决定 5）：受限 runner 子进程。
+                    // 语言代码不在服务进程求值；会话不继承 SSR 环境或生产
+                    // 资源绑定（子进程 env 清零）；预算与能力在创建期固化。
+                    {
+                        "name": "experiment_create_session",
+                        "description": "Create an experiment session; returns experiment_id and the runner subprocess pid. Execution runs in a RESTRICTED SUBPROCESS (own process group, CPU/process rlimits, environment cleared to nothing) — the MCP server process never evaluates experiment source, and the session inherits no SSR environment or production bindings. Capabilities and budgets are granted at creation and are immutable. Steps share one session (bindings and definitions persist across steps); different experiment sessions are isolated processes. stdout is protocol-only; remote transport is not supported (stdio only).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "seed_source": {
+                                    "type": "string",
+                                    "description": "Seed source evaluated once at creation/reset to build the initial environment. Mutually exclusive with seed_image.",
+                                },
+                                "seed_image": {
+                                    "type": "string",
+                                    "description": "Path of a .zioge container whose roots are restored as the initial environment (no entry execution). Mutually exclusive with seed_source.",
+                                },
+                                "capabilities": {
+                                    "type": "object",
+                                    "description": "Capability flags to grant: FileRead/FileWrite/Network/ProcessSpawn/JsEngine booleans; nothing is granted implicitly.",
+                                },
+                                "budgets": {
+                                    "type": "object",
+                                    "description": "Per-step budgets: fuel (integer), max_duration_ms (integer), max_output_bytes (integer), depth (integer), workspace_quota (integer). Process-level rlimits and lifetime apply regardless.",
+                                },
+                            },
+                            "required": [],
+                        },
+                    },
+                    {
+                        "name": "experiment_describe",
+                        "description": "Describe an experiment session without side effects: experiment_id, runner subprocess pid, whether the session process is dead, the budgets and capabilities fixed at creation, and the initial-environment kind. stdout is protocol-only; remote transport is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "experiment_id": experiment_id_property.clone(),
+                            },
+                            "required": ["experiment_id"],
+                        },
+                    },
+                    {
+                        "name": "experiment_run",
+                        "description": "Run one experiment step (a source string evaluated on the session's persistent environment; bindings and definitions persist across steps). The response payload carries value_text/output/error_kind/error_message/revision/fuel_spent plus the runner record (pid, budgets, fuel_spent, exit_class, signal). Output and value serialization are bounded at the configured budgets and explicitly flagged when truncated. Cancelling, timeouts, process death and protocol violations are structured exit classes, never fabricated results. stdout is protocol-only; remote transport is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "experiment_id": experiment_id_property.clone(),
+                                "name": { "type": "string", "description": "Step name for diagnostics." },
+                                "source": { "type": "string", "description": "Zio source of this step." },
+                            },
+                            "required": ["experiment_id", "source"],
+                        },
+                    },
+                    {
+                        "name": "experiment_observe",
+                        "description": "Return the most recent observation of an experiment session without re-running anything (repeated observation never replays side effects). Typed refusal when no step has run yet. stdout is protocol-only; remote transport is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "experiment_id": experiment_id_property.clone(),
+                            },
+                            "required": ["experiment_id"],
+                        },
+                    },
+                    {
+                        "name": "experiment_cancel",
+                        "description": "Cancel an experiment session by SIGKILLing its process group: the in-flight step stops immediately (this does not rely on cooperative fuel), and the session process is DEAD afterwards — later operations on the same experiment_id are typed refusals; create a new session to continue. stdout is protocol-only; remote transport is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "experiment_id": experiment_id_property.clone(),
+                            },
+                            "required": ["experiment_id"],
+                        },
+                    },
+                    {
+                        "name": "experiment_reset",
+                        "description": "Reset an experiment session to its exact initial environment: the old context and workspace are destroyed (bindings, definitions, macros, files dropped), the revision counter returns to zero, and the observation history clears. Failed steps are not rolled back transactionally — reset is the only recovery. stdout is protocol-only; remote transport is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "experiment_id": experiment_id_property.clone(),
+                            },
+                            "required": ["experiment_id"],
+                        },
+                    },
+                    {
+                        "name": "experiment_close",
+                        "description": "Close an experiment session: the runner subprocess is terminated and reaped, and the experiment_id becomes invalid. stdout is protocol-only; remote transport is not supported.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "experiment_id": experiment_id_property.clone(),
+                            },
+                            "required": ["experiment_id"],
+                        },
+                    },
                 ]
             }),
         )
@@ -461,6 +625,26 @@ impl Server {
             "resume" => self.resume(&arguments, id, out),
             "close_session" => {
                 let _ = out.send(self.close_session(&arguments, id));
+            }
+            // ── P6-b 实验会话 ─────────────────────────────────────
+            "experiment_create_session" => {
+                let _ = out.send(self.experiment_create_session(&arguments, id));
+            }
+            "experiment_describe" => {
+                let _ = out.send(self.experiment_describe(&arguments, id));
+            }
+            "experiment_run" => self.experiment_run(&arguments, id, out),
+            "experiment_observe" => {
+                let _ = out.send(self.experiment_observe(&arguments, id));
+            }
+            "experiment_cancel" => {
+                let _ = out.send(self.experiment_cancel(&arguments, id));
+            }
+            "experiment_reset" => {
+                let _ = out.send(self.experiment_reset(&arguments, id));
+            }
+            "experiment_close" => {
+                let _ = out.send(self.experiment_close(&arguments, id));
             }
             _ => {
                 let _ = out.send(tool_error(
@@ -731,6 +915,230 @@ impl Server {
             None => Err(tool_error(id, CODE_SESSION_NOT_FOUND, "session not found")),
         }
     }
+
+    // ── P6-b 实验会话工具 ─────────────────────────────────────────
+
+    /// Spawn 一次实验会话的受限 runner 进程（预算/能力/初始环境在创建
+    /// 期固化）。runner 二进制定位失败是类型化错误——绝不静默回退到
+    /// 服务进程内求值。
+    fn experiment_create_session(&self, params: &Json, id: Json) -> Json {
+        let executable = match runner_binary_path() {
+            Ok(path) => path,
+            Err(message) => return tool_error(id, CODE_EXPERIMENT_ERROR, message),
+        };
+        let budgets = parse_experiment_budgets(params);
+        let capabilities = parse_experiment_capabilities(params);
+        let seed_source = params
+            .get("seed_source")
+            .and_then(Json::as_str)
+            .map(|s| s.to_string());
+        let seed_image = params
+            .get("seed_image")
+            .and_then(Json::as_str)
+            .map(PathBuf::from);
+        if seed_source.is_some() && seed_image.is_some() {
+            return tool_error(
+                id,
+                CODE_INVALID_PARAMS,
+                "invalid params: seed_source and seed_image are mutually exclusive",
+            );
+        }
+        let initial_environment = if seed_image.is_some() {
+            "seed-image"
+        } else {
+            "seed-source"
+        };
+        let seed = RunnerSeed {
+            source: seed_source,
+            image: seed_image,
+        };
+        let runner = match ExperimentRunner::spawn(
+            &executable,
+            &seed,
+            &budgets,
+            &capabilities,
+            RunnerLimits::default(),
+            std::env::temp_dir(),
+        ) {
+            Ok(runner) => runner,
+            Err(error) => {
+                return tool_error(
+                    id,
+                    CODE_EXPERIMENT_ERROR,
+                    format!("experiment runner spawn failed: {error}"),
+                );
+            }
+        };
+        let experiment_id = NEXT_EXPERIMENT_ID.fetch_add(1, Ordering::SeqCst);
+        let pid = runner.pid();
+        let cancel = runner.cancel_handle();
+        let runner = Arc::new(runner);
+        self.experiments.lock().insert(
+            experiment_id,
+            ExperimentEntry {
+                runner,
+                budgets,
+                capabilities,
+                initial_environment,
+                cancel,
+            },
+        );
+        tool_result(
+            id,
+            json!({
+                "experiment_id": experiment_id,
+                "pid": pid,
+                "initial_environment": initial_environment,
+                "execution": "restricted subprocess (process group + rlimits + cleared environment)",
+            }),
+        )
+    }
+
+    /// 查询无副作用：runner 进程身份与创建期固化的预算/能力面。
+    fn experiment_describe(&self, params: &Json, id: Json) -> Json {
+        let Some(entry) = self.with_experiment(params, id.clone()) else {
+            return tool_error(id, CODE_EXPERIMENT_ERROR, "experiment not found");
+        };
+        tool_result(
+            id,
+            json!({
+                "experiment_id": params.get("experiment_id").and_then(Json::as_u64),
+                "pid": entry.runner.pid(),
+                "dead": entry.runner.is_dead(),
+                "initial_environment": entry.initial_environment,
+                "budgets": serde_json::to_value(&entry.budgets).unwrap_or(Json::Null),
+                "capabilities": serde_json::to_value(&entry.capabilities).unwrap_or(Json::Null),
+                "execution": "restricted subprocess (process group + rlimits + cleared environment)",
+            }),
+        )
+    }
+
+    /// 一个实验步骤：worker 线程执行（run 持 runner 内部管道锁），使
+    /// experiment_cancel 在运行中可达。语言级结果（成功/失败）在载荷
+    /// 里；进程级故障是结构化 exit_class，绝无编造结果。
+    fn experiment_run(&self, params: &Json, id: Json, out: &Sender<Json>) {
+        let entry = match self.with_experiment(params, id.clone()) {
+            Some(entry) => entry,
+            None => {
+                let _ = out.send(tool_error(
+                    id,
+                    CODE_EXPERIMENT_ERROR,
+                    "experiment not found",
+                ));
+                return;
+            }
+        };
+        let Some(source) = params.get("source").and_then(Json::as_str) else {
+            let _ = out.send(tool_error(
+                id,
+                CODE_INVALID_PARAMS,
+                "invalid params: source is a string",
+            ));
+            return;
+        };
+        let name = params
+            .get("name")
+            .and_then(Json::as_str)
+            .unwrap_or("experiment-step")
+            .to_string();
+        let source = source.to_string();
+        let runner = entry.runner.clone();
+        let out = out.clone();
+        thread::spawn(move || {
+            let outcome = runner.run(&name, &source);
+            let payload = experiment_outcome_payload(&outcome);
+            let _ = out.send(tool_result(id, payload));
+        });
+    }
+
+    /// 最近观察：runner 子进程缓存面，不重放求值。
+    fn experiment_observe(&self, params: &Json, id: Json) -> Json {
+        let entry = match self.with_experiment(params, id.clone()) {
+            Some(entry) => entry,
+            None => return tool_error(id, CODE_EXPERIMENT_ERROR, "experiment not found"),
+        };
+        match entry.runner.observe() {
+            Ok(Some(observation)) => {
+                let payload = serde_json::to_value(&observation).unwrap_or(Json::Null);
+                tool_result(id, payload)
+            }
+            Ok(None) => tool_result(
+                id,
+                json!({ "observation": Json::Null, "error_kind": "NoObservation" }),
+            ),
+            Err(error) => tool_error(
+                id,
+                CODE_EXPERIMENT_ERROR,
+                format!("experiment observe failed: {error}"),
+            ),
+        }
+    }
+
+    /// 取消：组 SIGKILL（不依赖 cooperative fuel）；会话死亡是如实
+    /// 可观察事实。
+    fn experiment_cancel(&self, params: &Json, id: Json) -> Json {
+        let entry = match self.with_experiment(params, id.clone()) {
+            Some(entry) => entry,
+            None => return tool_error(id, CODE_EXPERIMENT_ERROR, "experiment not found"),
+        };
+        entry.cancel.cancel();
+        tool_result(
+            id,
+            json!({
+                "ok": true,
+                "pid": entry.runner.pid(),
+                "note": "process group killed; the experiment session is dead",
+            }),
+        )
+    }
+
+    /// 重置：销毁旧状态按初始环境重建（旧工作区与外部句柄销毁）。
+    fn experiment_reset(&self, params: &Json, id: Json) -> Json {
+        let entry = match self.with_experiment(params, id.clone()) {
+            Some(entry) => entry,
+            None => return tool_error(id, CODE_EXPERIMENT_ERROR, "experiment not found"),
+        };
+        match entry.runner.reset() {
+            Ok(()) => tool_result(id, json!({ "ok": true, "revision": 0 })),
+            Err(error) => tool_error(
+                id,
+                CODE_EXPERIMENT_ERROR,
+                format!("experiment reset failed: {error}"),
+            ),
+        }
+    }
+
+    /// 关闭：终止并收尸 runner 进程，experiment_id 失效。
+    fn experiment_close(&self, params: &Json, id: Json) -> Json {
+        let Some(experiment_id) = params.get("experiment_id").and_then(Json::as_u64) else {
+            return tool_error(
+                id,
+                CODE_INVALID_PARAMS,
+                "invalid params: experiment_id is a non-negative integer",
+            );
+        };
+        match self.experiments.lock().remove(&experiment_id) {
+            None => tool_error(id, CODE_EXPERIMENT_ERROR, "experiment not found"),
+            Some(entry) => {
+                entry.runner.close();
+                tool_result(id, json!({ "ok": true }))
+            }
+        }
+    }
+
+    /// Look up the experiment named by `params.experiment_id`; returns a
+    /// cheap clone of the entry (runner behind an Arc).
+    fn with_experiment(&self, params: &Json, _id: Json) -> Option<ExperimentEntry> {
+        let experiment_id = params.get("experiment_id").and_then(Json::as_u64)?;
+        let guard = self.experiments.lock();
+        guard.get(&experiment_id).map(|entry| ExperimentEntry {
+            runner: entry.runner.clone(),
+            budgets: entry.budgets.clone(),
+            capabilities: entry.capabilities,
+            initial_environment: entry.initial_environment,
+            cancel: entry.cancel.clone(),
+        })
+    }
 }
 
 /// The `name` + `source` pair shared by `compile` and `eval`.
@@ -799,6 +1207,80 @@ fn opt_u64(object: &serde_json::Map<String, Json>, key: &str) -> Result<Option<u
             .ok_or_else(|| format!("budgets.{key} must be a non-negative integer")),
     }
 }
+
+// ── P6-b 实验工具的线格式助手 ─────────────────────────────────────
+
+/// budgets JSON → runner 预算（缺字段 = 该项不设限；进程防线独立生效）。
+fn parse_experiment_budgets(params: &Json) -> RunnerBudgets {
+    let Some(object) = params.get("budgets").and_then(Json::as_object) else {
+        return RunnerBudgets::none();
+    };
+    let field = |key: &str| object.get(key).and_then(Json::as_u64);
+    RunnerBudgets {
+        fuel: field("fuel"),
+        max_duration_ms: field("max_duration_ms"),
+        max_output_bytes: field("max_output_bytes").map(|bytes| bytes as usize),
+        depth: field("depth"),
+        workspace_quota: field("workspace_quota"),
+    }
+}
+
+/// capabilities JSON → runner 能力（零隐式授予）。
+fn parse_experiment_capabilities(params: &Json) -> RunnerCapabilities {
+    let Some(object) = params.get("capabilities").and_then(Json::as_object) else {
+        return RunnerCapabilities::none();
+    };
+    let flag = |key: &str| object.get(key).and_then(Json::as_bool).unwrap_or(false);
+    RunnerCapabilities {
+        file_read: flag("FileRead"),
+        file_write: flag("FileWrite"),
+        network: flag("Network"),
+        process_spawn: flag("ProcessSpawn"),
+        js_engine: flag("JsEngine"),
+    }
+}
+
+/// exit_class 的线格式名（结构化类别，不靠消息文本猜）。
+fn exit_class_name(class: &ExitClass) -> &'static str {
+    match class {
+        ExitClass::Completed => "Completed",
+        ExitClass::LanguageError => "LanguageError",
+        ExitClass::Cancelled => "Cancelled",
+        ExitClass::TimedOut => "TimedOut",
+        ExitClass::ProcessDied => "ProcessDied",
+        ExitClass::OutputCap => "OutputCap",
+        ExitClass::ProtocolViolation => "ProtocolViolation",
+        ExitClass::SessionDead => "SessionDead",
+    }
+}
+
+/// 一次实验 run 的响应载荷：观察面（值/输出/错误/修订/消耗/截断标记）
+/// + runner 身份记录（pid/预算/实际消耗/退出类别/信号）。
+fn experiment_outcome_payload(
+    outcome: &zio_host::runner::ExperimentRunOutcome,
+) -> Json {
+    let observation = match &outcome.observation {
+        Some(observation) => serde_json::to_value(observation).unwrap_or(Json::Null),
+        None => Json::Null,
+    };
+    let record = &outcome.record;
+    json!({
+        "observation": observation,
+        "record": {
+            "pid": record.pid,
+            "request_id": record.request_id,
+            "budgets": serde_json::to_value(&record.budgets).unwrap_or(Json::Null),
+            "fuel_spent": record.fuel_spent,
+            "exit_class": exit_class_name(&record.exit_class),
+            "signal": record.signal,
+            "detail": record.detail,
+        },
+    })
+}
+
+/// 环境变量的 BTreeMap 预留（runner spawn 零白名单；未来白名单注入
+/// 走这里，不越过 env_clear 纪律）。
+type EnvironmentGrants = BTreeMap<String, String>;
 
 // ── Wire serializers ──────────────────────────────────────────────
 

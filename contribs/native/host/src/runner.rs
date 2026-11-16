@@ -326,6 +326,12 @@ impl ExperimentRunner {
         self.pid
     }
 
+    /// 会话是否已死（取消/崩溃/关闭之后）：describe 与 MCP 工具面的
+    /// 如实报告用。
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::SeqCst)
+    }
+
     /// 线程安全取消：run 阻塞在读上时，另一线程经此对组 SIGKILL。
     pub fn cancel_handle(&self) -> CancelHandle {
         CancelHandle {
@@ -544,6 +550,7 @@ impl ExperimentRunner {
                 let class = match observation.error_kind.as_deref() {
                     None => ExitClass::Completed,
                     Some("Cancelled") => ExitClass::Cancelled,
+                    Some("TimedOut") => ExitClass::TimedOut,
                     Some("SessionClosed") | Some("SessionDead") => ExitClass::SessionDead,
                     Some(_) => ExitClass::LanguageError,
                 };
