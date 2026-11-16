@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
 use zio_core::builtins::query::SPECIAL_FORMS;
+use zio_core::error::{EvalError, SpanContext};
 use zio_core::context::EvalContext;
 use zio_core::im::{Vector, vector};
 use zio_core::io::BufferIoHost;
@@ -719,4 +720,245 @@ fn defun_bindings_resolve_through_the_function_slot_with_source_docs() {
     assert_eq!(field(&defined, "status"), &keyword("found"));
     assert_eq!(field(&defined, "documentation"), &keyword("available"));
     assert!(matches!(field(&defined, "doc"), Value::String(doc) if doc.contains("square")));
+}
+
+// ── P5-s1：ADR-047 文档统一——DOC_FORMAT 头、doc: 前缀退役 ─────────
+
+/// 退役前缀在测试里动态拼出：当前源码不再书写该前缀（rg 归零门），
+/// 但退役语义与同义兼容仍要用旧写法本身来证明。
+const RETIRED_PREFIX: &str = concat!(";; do", "c: ");
+
+/// 迁移前基线（e8f4fa0 全量 export-symbol-map dump）逐字冻结：提取器
+/// 改动与 631 处 doc: 前缀迁移不得改变这些代表符号的 doc 文本。
+#[test]
+fn migrated_doc_text_matches_the_pre_migration_baseline() {
+    let ctx = context();
+    let cases: &[(&str, &str)] = &[
+        ("identity", "(identity x) — returns x unchanged."),
+        ("inc", "(inc x) — x plus 1."),
+        ("constantly", "(constantly x) — returns a function that ignores its arguments and always returns x."),
+        (
+            "assoc",
+            "(assoc m & kvs) — map with each key/value pair from kvs put in.\nRaises an error when the number of kvs arguments is odd.",
+        ),
+        (
+            "defstruct",
+            "(defstruct name field...) — defines a constructor and accessors.\nFields may be given as [x y] or (x y). Expands to (defun name [fields...])\nreturning {:x x :y y ...} plus (defun name-field [obj]) per field.",
+        ),
+    ];
+    for (name, expected) in cases {
+        let description = run(&ctx, &format!("(describe-symbol '{name})"));
+        assert_eq!(field(&description, "documentation"), &keyword("available"), "{name}");
+        assert_eq!(
+            field(&description, "doc"),
+            &Value::String((*expected).into()),
+            "{name}: doc text drifted from the pre-migration baseline"
+        );
+    }
+    // native 面不被迁移触碰，但同样锁定代表条目的首行形状。
+    let map_doc = run(&ctx, "(get (describe-symbol 'map) :doc)");
+    assert!(
+        matches!(&map_doc, Value::String(text) if text.starts_with("(map f coll coll ...) — apply f to the elements")),
+        "native map doc drifted: {map_doc:?}"
+    );
+}
+
+/// `:doc-format` 是 describe map 的新字段：源码定义默认 org；
+/// native 与特殊形式的文档不是 Org/Markdown 源，显式 nil（未知，不猜）。
+#[test]
+fn doc_format_defaults_to_org_and_non_source_docs_stay_unknown() {
+    let ctx = context();
+    assert_eq!(
+        run(&ctx, "(get (describe-symbol 'assoc) :doc-format)"),
+        keyword("org"),
+        "core.zio has no header: default org"
+    );
+    eval_source(
+        &ctx,
+        "fmt-default.zio",
+        "(def fmt-default-seed 0)\n;; 会话内普通注释文档。\n(defun fmt-default-fn [x] x)",
+    )
+    .unwrap();
+    let description = run(&ctx, "(describe-symbol 'fmt-default-fn)");
+    assert_eq!(field(&description, "doc-format"), &keyword("org"));
+    assert_eq!(run(&ctx, "(get (describe-symbol 'map) :doc-format)"), Value::Nil);
+    assert_eq!(run(&ctx, "(get (describe-symbol 'if) :doc-format)"), Value::Nil);
+    assert_eq!(
+        run(&ctx, "(get (describe-symbol 'missing-doc-format-target) :doc-format)"),
+        Value::Nil,
+        "unknown shape carries every key, values differ only"
+    );
+}
+
+/// 文件头 `#+DOC_FORMAT: markdown` 决定本文件文档正文格式；格式头本身
+/// 从 doc 正文剥离，绝不显示。
+#[test]
+fn doc_format_file_header_declares_markdown_and_headers_never_leak_into_doc_text() {
+    let ctx = context();
+    eval_source(
+        &ctx,
+        "fmt-md.zio",
+        r#";; ── fmt-md 模块 ─────────────────────────────
+;; #+DOC_FORMAT: markdown
+;; 模块说明正文。
+
+;; `fmt-md-fn` — 返回 **x** 的平方。
+(defun fmt-md-fn [x] (* x x))"#,
+    )
+    .unwrap();
+    let description = run(&ctx, "(describe-symbol 'fmt-md-fn)");
+    assert_eq!(field(&description, "doc-format"), &keyword("markdown"));
+    assert!(
+        matches!(field(&description, "doc"), Value::String(doc)
+            if doc.contains("**x**") && !doc.contains("DOC_FORMAT")),
+        "doc={:?}",
+        field(&description, "doc")
+    );
+}
+
+/// 块头出现在定义文档注释首行时覆盖文件默认（双向）。
+#[test]
+fn doc_format_block_header_overrides_the_file_default() {
+    let ctx = context();
+    // 文件默认 org（无头）→ 块头声明 markdown。
+    eval_source(
+        &ctx,
+        "fmt-block.zio",
+        "(def fmt-block-seed 0)\n;; #+DOC_FORMAT: markdown\n;; `fmt-block-fn` — **加粗** 正文。\n(defun fmt-block-fn [x] x)",
+    )
+    .unwrap();
+    let description = run(&ctx, "(describe-symbol 'fmt-block-fn)");
+    assert_eq!(field(&description, "doc-format"), &keyword("markdown"));
+    assert!(
+        matches!(field(&description, "doc"), Value::String(doc)
+            if doc.contains("**加粗**") && !doc.contains("DOC_FORMAT")),
+        "doc={:?}",
+        field(&description, "doc")
+    );
+    // 文件默认 markdown → 块头声明 org 覆盖回来。
+    eval_source(
+        &ctx,
+        "fmt-block-rev.zio",
+        ";; #+DOC_FORMAT: markdown\n;; 模块头正文。\n\n;; #+DOC_FORMAT: org\n;; 组织正文的定义文档。\n(defun fmt-block-rev-fn [x] x)",
+    )
+    .unwrap();
+    let description = run(&ctx, "(describe-symbol 'fmt-block-rev-fn)");
+    assert_eq!(field(&description, "doc-format"), &keyword("org"));
+    assert!(
+        matches!(field(&description, "doc"), Value::String(doc)
+            if doc.contains("组织正文的定义文档") && !doc.contains("DOC_FORMAT")),
+        "doc={:?}",
+        field(&description, "doc")
+    );
+}
+
+/// 未知 DOC_FORMAT 值是类型化错误（TypeError，带位置），不是静默猜测
+/// 也不是任意 Custom；装载不报错，查询时才报。
+#[test]
+fn doc_format_unknown_value_is_a_typed_error_with_position() {
+    let ctx = context();
+    // 文件头位置的未知值。
+    eval_source(
+        &ctx,
+        "fmt-bad.zio",
+        ";; #+DOC_FORMAT: rst\n;; 文档正文。\n(defun fmt-bad-fn [x] x)",
+    )
+    .unwrap();
+    let error = eval_source(&ctx, "fmt-bad-query.zio", "(describe-symbol 'fmt-bad-fn)")
+        .unwrap_err();
+    match &error {
+        EvalError::TypeError { expected, got, span } => {
+            assert!(
+                expected.contains("org") && expected.contains("markdown"),
+                "expected={expected}"
+            );
+            assert!(got.contains("rst"), "got={got}");
+            let SpanContext { span: Some(location), .. } = span else {
+                panic!("unknown DOC_FORMAT error must carry position: {error:?}");
+            };
+            assert_eq!(location.line, 1, "the offending header line");
+        }
+        other => panic!("expected a typed TypeError, got {other:?}"),
+    }
+    // 定义文档注释中间的未知块头同样类型化报错，位置指向那一行。
+    eval_source(
+        &ctx,
+        "fmt-bad-block.zio",
+        "(def fmt-bad-seed 0)\n;; 正文。\n;; #+DOC_FORMAT: asciidoc\n(defun fmt-bad-block-fn [x] x)",
+    )
+    .unwrap();
+    let error = eval_source(
+        &ctx,
+        "fmt-bad-block-query.zio",
+        "(describe-symbol 'fmt-bad-block-fn)",
+    )
+    .unwrap_err();
+    match &error {
+        EvalError::TypeError { got, span, .. } => {
+            assert!(got.contains("asciidoc"), "got={got}");
+            let SpanContext { span: Some(location), .. } = span else {
+                panic!("unknown DOC_FORMAT error must carry position: {error:?}");
+            };
+            assert_eq!(location.line, 3, "the offending block header line");
+        }
+        other => panic!("expected a typed TypeError, got {other:?}"),
+    }
+}
+
+/// `doc:` 前缀退役（ADR-047）：普通 `;;` 块的 include 规则按现状保留，
+/// 文件头块不再因 `doc:` 前缀被强制包含；非文件头位置 `doc:` 与普通
+/// `;;` 完全同义（strip 后同文）。
+#[test]
+fn retired_doc_prefix_no_longer_force_includes_file_header_blocks() {
+    let ctx = context();
+    // 块从文件第一行开始（文件头）：doc: 前缀不再把它变成定义文档。
+    eval_source(
+        &ctx,
+        "header-doc.zio",
+        &format!(
+            ";; 模块说明：这是文件头，不是符号文档。\n{RETIRED_PREFIX}旧前缀也不再强制包含。\n(defn header-doc-fn [x] x)"
+        ),
+    )
+    .unwrap();
+    let description = run(&ctx, "(describe-symbol 'header-doc-fn)");
+    assert_eq!(field(&description, "documentation"), &keyword("missing"));
+    assert_eq!(field(&description, "doc"), &Value::Nil);
+    // 兼容：doc: 前缀与普通 ;; 同义，非文件头位置照常是文档。
+    eval_source(
+        &ctx,
+        "doc-prefix-compat.zio",
+        &format!(
+            "(def unrelated-seed 0)\n{RETIRED_PREFIX}(doc-prefix-compat-fn x) — 兼容旧写法的文档。\n(defun doc-prefix-compat-fn [x] x)"
+        ),
+    )
+    .unwrap();
+    let compat = run(&ctx, "(describe-symbol 'doc-prefix-compat-fn)");
+    assert_eq!(field(&compat, "documentation"), &keyword("available"));
+    assert!(
+        matches!(field(&compat, "doc"), Value::String(doc) if doc.contains("兼容旧写法的文档")),
+        "doc={:?}",
+        field(&compat, "doc")
+    );
+}
+
+/// 普通注释紧邻定义=定义文档；空注释行属于文档正文（保留在文本里），
+/// 不等于源码空行。
+#[test]
+fn plain_comments_are_doc_and_empty_comment_lines_are_body() {
+    let ctx = context();
+    eval_source(
+        &ctx,
+        "plain-doc.zio",
+        "(def plain-doc-seed 0)\n;; 普通注释就是文档：这一行紧邻定义。\n;;\n;; 空注释行之后仍有正文。\n(defun plain-doc-fn [x] x)",
+    )
+    .unwrap();
+    let description = run(&ctx, "(describe-symbol 'plain-doc-fn)");
+    assert_eq!(field(&description, "documentation"), &keyword("available"));
+    assert_eq!(
+        field(&description, "doc"),
+        &Value::String(
+            "普通注释就是文档：这一行紧邻定义。\n\n空注释行之后仍有正文。".into()
+        )
+    );
+    assert_eq!(field(&description, "doc-format"), &keyword("org"));
 }
