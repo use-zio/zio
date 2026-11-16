@@ -694,10 +694,13 @@ impl Session {
         }
     }
 
-    /// Run a `.zio-image` (contract §14): parse the wire image, restore
-    /// it into a fresh context whose only authority is the session's
-    /// granted capabilities, bind each root by name, and eval the first
-    /// root as the entry point.
+    /// Run a still image (contract §14): a `.zioge` container opens
+    /// through the zioge chain, a legacy `zio-image` v1 text is refused
+    /// with the conversion pointer (ADR-045 决定 7 — the old name keeps
+    /// only history and the conversion boundary). The image restores
+    /// into a fresh context whose only authority is the session's
+    /// granted capabilities, binds each root by name, and evals the
+    /// first root as the entry point.
     pub fn run_image(&self, image_path: &Path) -> RunResult {
         let run_id = RunId::new();
         let _in_flight = self.mark_in_flight(run_id);
@@ -714,15 +717,23 @@ impl Session {
                 );
             }
         };
-        let text = match String::from_utf8(bytes) {
-            Ok(t) => t,
-            Err(_) => {
-                return RunResult::err(run_id, EvalError::invalid_form("image is not UTF-8"));
+        let image = if bytes.starts_with(b"PK\x03\x04") {
+            match crate::image::zioge::open_zioge(
+                bytes,
+                &crate::image::ImageLimits::default(),
+                "image run",
+            ) {
+                Ok(product) => product.graph,
+                Err(e) => return RunResult::err(run_id, EvalError::load_error(e.to_string())),
             }
-        };
-        let image = match crate::image::wire::Image::parse(&text) {
-            Ok(i) => i,
-            Err(e) => return RunResult::err(run_id, EvalError::load_error(e.to_string())),
+        } else {
+            return RunResult::err(
+                run_id,
+                EvalError::invalid_form(
+                    "legacy zio-image v1 images are no longer run; convert once with \
+                     `zio image convert OLD -o NEW.zioge` and run the zioge container",
+                ),
+            );
         };
 
         // Restore does not inherit authority: the fresh context gets the

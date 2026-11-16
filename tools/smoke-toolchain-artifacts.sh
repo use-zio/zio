@@ -27,18 +27,18 @@ printf 'top secret canary\n' > "$work/canary-secret.txt"
 token='super-secret-token'
 ZIO_SESSION_TOKEN="$token" "$bin" image save \
   examples/toolchain/image-session.zio \
-  -o "$work/session.zio-image" \
+  -o "$work/session.zioge" \
   || fail 'image save failed'
-grep -q "$token" "$work/session.zio-image" \
+grep -q "$token" "$work/session.zioge" \
   && fail 'env token leaked into the image'
-grep -q 'canary-secret' "$work/session.zio-image" \
+grep -q 'canary-secret' "$work/session.zioge" \
   && fail 'canary path leaked into the image'
 
 # ── Process B: inspect (metadata only) ───────────────────────────
-inspect_out="$(cd "$work" && "$bin" image inspect "$work/session.zio-image")" \
+inspect_out="$(cd "$work" && "$bin" image inspect "$work/session.zioge")" \
   || fail 'image inspect failed'
 case "$inspect_out" in
-  *"format: zio-image"*) ;;
+  *"format: zioge"*) ;;
   *) fail "inspect did not report the format: $inspect_out" ;;
 esac
 case "$inspect_out" in
@@ -52,12 +52,12 @@ esac
 printf 'inspect ok\n'
 
 # ── Process B: run outside the source tree, empty module roots ────
-run_out="$(cd "$work" && "$bin" image run "$work/session.zio-image" \
+run_out="$(cd "$work" && "$bin" image run "$work/session.zioge" \
   --eval '(do ((get root-0 :bump)) ((get root-0 :get)))')" \
   || fail 'image run failed'
 [ "$run_out" = "1" ] || fail "restored shared binding did not carry: $run_out"
 
-canary_out="$(cd "$work" && "$bin" image run "$work/session.zio-image" \
+canary_out="$(cd "$work" && "$bin" image run "$work/session.zioge" \
   --eval "(slurp \"$work/canary-secret.txt\")" 2>&1)" \
   && fail 'canary file was readable without a grant'
 case "$canary_out" in
@@ -65,12 +65,32 @@ case "$canary_out" in
   *) fail "canary refusal did not name the grant boundary: $canary_out" ;;
 esac
 
-granted_out="$(cd "$work" && "$bin" image run "$work/session.zio-image" \
+granted_out="$(cd "$work" && "$bin" image run "$work/session.zioge" \
   --grant-dir "$work/granted" \
   --eval "(slurp \"$work/granted/resource.txt\")")" \
   || fail 'granted file was not readable'
 [ "$granted_out" = '"granted payload"' ] \
   || fail "granted resource returned: $granted_out"
+
+# ── Legacy conversion boundary ───────────────────────────────────
+# The old name keeps one door: write a legacy graph, convert it once,
+# and the container runs. The legacy graph itself is refused by name.
+ZIO_SESSION_TOKEN="$token" "$bin" image save \
+  examples/toolchain/image-session.zio \
+  -o "$work/legacy.zio-image" \
+  || fail 'legacy conversion-boundary save failed'
+legacy_refused="$(cd "$work" && "$bin" image run "$work/legacy.zio-image" 2>&1)" \
+  && fail 'legacy image ran'
+case "$legacy_refused" in
+  *"zio image convert"*) ;;
+  *) fail "legacy refusal did not point at the conversion boundary: $legacy_refused" ;;
+esac
+"$bin" image convert "$work/legacy.zio-image" -o "$work/converted.zioge" \
+  || fail 'legacy convert failed'
+converted_out="$(cd "$work" && "$bin" image run "$work/converted.zioge" \
+  --eval '(do ((get root-0 :bump)) ((get root-0 :get)))')" \
+  || fail 'converted image run failed'
+[ "$converted_out" = "1" ] || fail "converted image returned: $converted_out"
 
 # ── compile to a portable module ─────────────────────────────────
 "$bin" compile examples/toolchain/semantics.zio -o "$work/semantics.zioc" \
@@ -94,7 +114,7 @@ case "$app_out" in
 esac
 
 # Image app: the entry restores the still image and keeps its state.
-"$bin" build "$work/session.zio-image" --target native -o "$work/img-app" \
+"$bin" build "$work/session.zioge" --target native -o "$work/img-app" \
   --entry '((get root-0 :bump))' || fail 'image bundle build failed'
 img_out="$(cd "$work" && env -i PATH=/usr/bin:/bin HOME="$HOME" ./img-app)" \
   || fail 'bundled image app failed'
@@ -134,4 +154,4 @@ for component in manifest["components"]:
 print("PASS installed manifest component sizes and hashes")
 PY
 
-printf 'PASS toolchain artifacts: save/inspect/run, grants, canary, compile, bundled apps\n'
+printf 'PASS toolchain artifacts: save/inspect/run (.zioge), convert boundary, grants, canary, compile, bundled apps\n'

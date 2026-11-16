@@ -201,7 +201,7 @@ fn image_roots_survive_forced_collection() {
 
     let dir = std::env::temp_dir().join(format!("zio-heap-contract-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let image_path = dir.join("roots.zio-image");
+    let image_path = dir.join("roots.zioge");
 
     // Build an image the way the CLI save command does: production
     // context, named root, canonical JSON on disk.
@@ -223,7 +223,15 @@ fn image_roots_survive_forced_collection() {
         &zio_core::image::ImageLimits::default(),
     )
     .unwrap();
-    std::fs::write(&image_path, image.canonical().unwrap().as_bytes()).unwrap();
+    // The product rides the zioge container (ADR-045): the fixture wraps
+    // the same graph the save produced and runs it through the session.
+    let bytes = zio_core::image::zioge::container_from_graph(
+        &image,
+        &zio_core::image::ImageLimits::default(),
+        "heap fixture",
+    )
+    .unwrap();
+    std::fs::write(&image_path, &bytes).unwrap();
     drop(ctx);
     gc::force_collect();
 
