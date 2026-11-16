@@ -7,6 +7,8 @@ pub mod im {
     pub use ::im::*;
 }
 pub mod archive;
+pub mod archive_tar;
+pub mod bindings;
 pub mod bootstrap;
 pub mod builtins;
 pub mod bundle;

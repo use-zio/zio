@@ -66,33 +66,56 @@ pub enum ZData {
 }
 
 impl ZData {
-    fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             ZData::Str(s) => Some(s),
             _ => None,
         }
     }
 
-    fn as_int(&self) -> Option<i64> {
+    pub fn as_int(&self) -> Option<i64> {
         match self {
             ZData::Int(i) => Some(*i),
             _ => None,
         }
     }
 
-    fn as_vec(&self) -> Option<&[ZData]> {
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            ZData::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_vec(&self) -> Option<&[ZData]> {
         match self {
             ZData::Vec(items) => Some(items),
             _ => None,
         }
     }
 
-    fn as_map(&self) -> Option<&BTreeMap<String, ZData>> {
+    pub fn as_map(&self) -> Option<&BTreeMap<String, ZData>> {
         match self {
             ZData::Map(map) => Some(map),
             _ => None,
         }
     }
+}
+
+/// Parse restricted Zio data from text: exactly one literal, the same
+/// reader rules zio.pkg keeps. This is the entry point for deployment
+/// bindings files and any other restricted-data document built on the
+/// manifest's data model.
+pub fn parse_zdata(text: &str, what: &str) -> Result<ZData, EvalError> {
+    let forms = reader::read_program(text)
+        .map_err(|error| EvalError::invalid_form(format!("{what} is not valid zio data: {error}")))?;
+    if forms.len() != 1 {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: expected exactly one data literal, found {}",
+            forms.len()
+        )));
+    }
+    sexp_to_zdata(&forms[0], what)
 }
 
 fn sexp_to_zdata(sexp: &Sexp, what: &str) -> Result<ZData, EvalError> {
@@ -210,10 +233,328 @@ pub fn emit_zdata(value: &ZData, indent: usize) -> String {
     }
 }
 
-/// The typed manifest view. `external`, `hooks` and `provenance` ride as
-/// validated restricted data — their per-kind shapes are frozen by the
-/// external-contract (P3) and lifecycle (P4) work packages, and this layer
-/// refuses to guess them.
+/// The external-resource kinds a contract entry may declare (ADR-046
+/// 决定 4). The enum is frozen: an unknown kind is a typed rejection, not
+/// an extension point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalKind {
+    Archive,
+    Env,
+    Secret,
+    PublicKey,
+    Database,
+}
+
+impl ExternalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExternalKind::Archive => "archive",
+            ExternalKind::Env => "env",
+            ExternalKind::Secret => "secret",
+            ExternalKind::PublicKey => "public-key",
+            ExternalKind::Database => "database",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, EvalError> {
+        match text {
+            "archive" => Ok(ExternalKind::Archive),
+            "env" => Ok(ExternalKind::Env),
+            "secret" => Ok(ExternalKind::Secret),
+            "public-key" => Ok(ExternalKind::PublicKey),
+            "database" => Ok(ExternalKind::Database),
+            other => Err(EvalError::invalid_form(format!(
+                "unknown external kind {other:?} (allowed: archive, env, secret, public-key, database)"
+            ))),
+        }
+    }
+}
+
+/// One typed external-contract entry (ADR-046 外部环境契约). Common
+/// fields are `:id :kind :required :interface :requirements`; the
+/// kind-restricted fields live in `fields`, shape-validated per kind by
+/// [`parse_external`]. Nothing here authorizes anything: a contract
+/// declares what the image needs, the deployment binding (outside the
+/// image) decides where it comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalEntry {
+    pub id: String,
+    pub kind: ExternalKind,
+    /// Defaults to `true`: a resource is required unless the image
+    /// explicitly declares otherwise (fail-closed by default).
+    pub required: bool,
+    /// `:interface` — what the resource must expose (open map).
+    pub interface: Option<ZData>,
+    /// `:requirements` — permissions and state preconditions (open map).
+    pub requirements: Option<ZData>,
+    /// Kind-restricted fields, each validated against the kind's field
+    /// table. Keys are the frozen names; values keep their restricted
+    /// scalar/shape form.
+    pub fields: BTreeMap<String, ZData>,
+}
+
+impl ExternalEntry {
+    pub fn str_field(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).and_then(ZData::as_str)
+    }
+
+    pub fn int_field(&self, key: &str) -> Option<i64> {
+        self.fields.get(key).and_then(ZData::as_int)
+    }
+
+    pub fn bool_field(&self, key: &str) -> Option<bool> {
+        self.fields.get(key).and_then(ZData::as_bool)
+    }
+
+    pub fn str_vec_field(&self, key: &str) -> Option<Vec<&str>> {
+        self.fields.get(key).and_then(|value| {
+            value.as_vec().map(|items| {
+                items
+                    .iter()
+                    .filter_map(ZData::as_str)
+                    .collect::<Vec<&str>>()
+            })
+        })
+    }
+
+    pub fn map_field(&self, key: &str) -> Option<&BTreeMap<String, ZData>> {
+        self.fields.get(key).and_then(ZData::as_map)
+    }
+
+    pub fn vec_field(&self, key: &str) -> Option<&[ZData]> {
+        self.fields.get(key).and_then(ZData::as_vec)
+    }
+}
+
+/// One entry in a kind's restricted field table: the shape its value
+/// must have when the field is present.
+#[derive(Clone, Copy)]
+enum FieldShape {
+    Str,
+    Int,
+    Bool,
+    StrVec,
+    Map,
+    /// A vector whose entries are keyword maps.
+    MapVec,
+}
+
+/// The kind-restricted field tables (zioge.org 外部环境契约). A field
+/// outside the entry kind's table is an unknown field and rejected; a
+/// present field must match its declared shape.
+fn kind_field_table(kind: ExternalKind) -> &'static [(&'static str, FieldShape)] {
+    match kind {
+        ExternalKind::Archive => &[
+            ("sha256", FieldShape::Str),
+            ("max-bytes", FieldShape::Int),
+            ("formats", FieldShape::StrVec),
+            ("mount-point", FieldShape::Str),
+            ("read-only", FieldShape::Bool),
+        ],
+        ExternalKind::Env => &[
+            ("name", FieldShape::Str),
+            ("type", FieldShape::Str),
+            ("default", FieldShape::Str),
+            ("scope", FieldShape::Str),
+        ],
+        ExternalKind::Secret => &[("purpose", FieldShape::Str), ("rotation", FieldShape::Str)],
+        ExternalKind::PublicKey => &[
+            ("purpose", FieldShape::Str),
+            ("identity", FieldShape::Str),
+            ("algorithm", FieldShape::Str),
+            ("rotation", FieldShape::Str),
+        ],
+        ExternalKind::Database => &[
+            ("driver", FieldShape::Str),
+            ("permissions", FieldShape::StrVec),
+            ("schema", FieldShape::Map),
+            ("extensions", FieldShape::StrVec),
+            ("datasets", FieldShape::MapVec),
+        ],
+    }
+}
+
+fn shape_name(shape: FieldShape) -> &'static str {
+    match shape {
+        FieldShape::Str => "a string",
+        FieldShape::Int => "an integer",
+        FieldShape::Bool => "a boolean",
+        FieldShape::StrVec => "a vector of strings",
+        FieldShape::Map => "a keyword map",
+        FieldShape::MapVec => "a vector of keyword maps",
+    }
+}
+
+fn check_shape(value: &ZData, shape: FieldShape) -> bool {
+    match shape {
+        FieldShape::Str => value.as_str().is_some(),
+        FieldShape::Int => value.as_int().is_some(),
+        FieldShape::Bool => value.as_bool().is_some(),
+        FieldShape::StrVec => value
+            .as_vec()
+            .is_some_and(|items| items.iter().all(|item| item.as_str().is_some())),
+        FieldShape::Map => value.as_map().is_some(),
+        FieldShape::MapVec => value
+            .as_vec()
+            .is_some_and(|items| items.iter().all(|item| item.as_map().is_some())),
+    }
+}
+
+/// Parse and type the `:external` vector: every entry a keyword map with
+/// an id, a known kind, boolean-or-absent `:required`, only fields its
+/// kind's table knows, each present field in the declared shape, and
+/// unique ids across the vector. Every rejection names the entry id and
+/// the surrounding document (`what`).
+pub fn parse_external(value: &ZData, what: &str) -> Result<Vec<ExternalEntry>, EvalError> {
+    let items = value.as_vec().ok_or_else(|| {
+        EvalError::invalid_form(format!("{what}: :external must be a vector of keyword maps"))
+    })?;
+    let mut entries: Vec<ExternalEntry> = Vec::with_capacity(items.len());
+    let mut seen: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let map = item.as_map().ok_or_else(|| {
+            EvalError::invalid_form(format!(
+                "{what}: :external entries must be keyword maps, found {}",
+                describe_zdata(item)
+            ))
+        })?;
+        let id = map
+            .get("id")
+            .and_then(ZData::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "{what}: external entry requires a non-empty string :id"
+                ))
+            })?
+            .to_string();
+        let path = format!("{what}: external entry {id:?}");
+        let kind_text = map
+            .get("kind")
+            .and_then(ZData::as_str)
+            .ok_or_else(|| EvalError::invalid_form(format!("{path}: :kind must be a string")))?
+            .to_string();
+        let kind = ExternalKind::parse(&kind_text)
+            .map_err(|error| EvalError::invalid_form(format!("{path}: {error}")))?;
+        let table = kind_field_table(kind);
+        let mut required = true;
+        let mut interface = None;
+        let mut requirements = None;
+        let mut fields = BTreeMap::new();
+        for (key, value) in map {
+            let name = key.as_str();
+            match name {
+                "id" | "kind" => {}
+                "required" => {
+                    required = value.as_bool().ok_or_else(|| {
+                        EvalError::invalid_form(format!("{path}: :required must be a boolean"))
+                    })?;
+                }
+                "interface" => match value.as_map() {
+                    Some(_) => interface = Some(value.clone()),
+                    None => {
+                        return Err(EvalError::invalid_form(format!(
+                            "{path}: :interface must be a keyword map"
+                        )))
+                    }
+                },
+                "requirements" => match value.as_map() {
+                    Some(_) => requirements = Some(value.clone()),
+                    None => {
+                        return Err(EvalError::invalid_form(format!(
+                            "{path}: :requirements must be a keyword map"
+                        )))
+                    }
+                },
+                _ => {
+                    let shape = table
+                        .iter()
+                        .find(|(field, _)| *field == name)
+                        .map(|(_, shape)| *shape)
+                        .ok_or_else(|| {
+                            EvalError::invalid_form(format!(
+                                "{path}: unknown field :{key} for kind {:?} (allowed: {})",
+                                kind.as_str(),
+                                table
+                                    .iter()
+                                    .map(|(field, _)| format!(":{field}"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            ))
+                        })?;
+                    if !check_shape(value, shape) {
+                        return Err(EvalError::invalid_form(format!(
+                            "{path}: :{key} must be {}",
+                            shape_name(shape)
+                        )));
+                    }
+                    fields.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        if seen.iter().any(|prior| prior == &id) {
+            return Err(EvalError::invalid_form(format!(
+                "{path}: duplicate external id {id:?}"
+            )));
+        }
+        seen.push(id.clone());
+        entries.push(ExternalEntry {
+            id,
+            kind,
+            required,
+            interface,
+            requirements,
+            fields,
+        });
+    }
+    Ok(entries)
+}
+
+/// Re-emit typed entries as restricted data. This is the inverse of
+/// [`parse_external`] on validated shapes: keys sorted, common fields
+/// always present (`:required` in its canonical default included), so
+/// emit→parse→emit is stable.
+pub fn external_to_zdata(entries: &[ExternalEntry]) -> ZData {
+    ZData::Vec(
+        entries
+            .iter()
+            .map(|entry| {
+                let mut map = BTreeMap::new();
+                map.insert("id".to_string(), ZData::Str(entry.id.clone()));
+                map.insert(
+                    "kind".to_string(),
+                    ZData::Str(entry.kind.as_str().to_string()),
+                );
+                map.insert("required".to_string(), ZData::Bool(entry.required));
+                if let Some(interface) = &entry.interface {
+                    map.insert("interface".to_string(), interface.clone());
+                }
+                if let Some(requirements) = &entry.requirements {
+                    map.insert("requirements".to_string(), requirements.clone());
+                }
+                for (key, value) in &entry.fields {
+                    map.insert(key.clone(), value.clone());
+                }
+                ZData::Map(map)
+            })
+            .collect(),
+    )
+}
+
+fn describe_zdata(value: &ZData) -> &'static str {
+    match value {
+        ZData::Bool(_) => "boolean",
+        ZData::Int(_) => "integer",
+        ZData::Str(_) => "string",
+        ZData::Vec(_) => "vector",
+        ZData::Map(_) => "map",
+    }
+}
+
+/// The typed manifest view. `hooks` and `provenance` ride as validated
+/// restricted data — their shapes are frozen by the lifecycle (P4) work
+/// package, and this layer refuses to guess them; `:external` is typed
+/// through [`parse_external`] (P3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZiogeManifest {
     pub kind: ImageKind,
@@ -227,7 +568,7 @@ pub struct ZiogeManifest {
     /// Every container entry except the manifest itself: path, size,
     /// SHA-256. The product digest is over the final bytes (ADR-045).
     pub contents: Vec<ContentEntry>,
-    pub external: Option<ZData>,
+    pub external: Option<Vec<ExternalEntry>>,
     pub hooks: Option<ZData>,
     pub provenance: Option<ZData>,
 }
@@ -436,6 +777,10 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
             None => Ok(None),
         }
     };
+    let external = match map.get("external") {
+        Some(value) => Some(parse_external(value, what)?),
+        None => None,
+    };
     Ok(ZiogeManifest {
         kind,
         entry,
@@ -446,7 +791,7 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
         snapshot_sha256,
         snapshot_nodes,
         contents,
-        external: raw("external")?,
+        external,
         hooks: raw("hooks")?,
         provenance: raw("provenance")?,
     })
@@ -510,12 +855,18 @@ pub fn emit_manifest(manifest: &ZiogeManifest) -> String {
         ),
     );
     for (key, value) in [
-        ("external", &manifest.external),
-        ("hooks", &manifest.hooks),
-        ("provenance", &manifest.provenance),
+        (
+            "external",
+            manifest
+                .external
+                .as_ref()
+                .map(|entries| external_to_zdata(entries)),
+        ),
+        ("hooks", manifest.hooks.clone()),
+        ("provenance", manifest.provenance.clone()),
     ] {
         if let Some(value) = value {
-            map.insert(key.to_string(), value.clone());
+            map.insert(key.to_string(), value);
         }
     }
     format!(
@@ -532,6 +883,11 @@ pub struct SaveSpec {
     pub features: Vec<String>,
     pub target: Option<String>,
     pub provenance: Option<ZData>,
+    /// External-contract entries as already-shaped restricted data. The
+    /// save side validates them once more through [`parse_external`]
+    /// before they enter the manifest — a malformed contract never
+    /// reaches a `.zioge` product.
+    pub external: Vec<ZData>,
     /// Application resources and hooks (validated by name rules). The
     /// snapshot and manifest are composed by this layer.
     pub extra_entries: Vec<ArchiveEntry>,
@@ -565,6 +921,7 @@ pub fn save_zioge(
     }
 
     let graph = save::save_named_image(ctx, roots, limits)?;
+    let external = parse_external(&ZData::Vec(spec.external.clone()), what)?;
     let snapshot_bytes = graph.canonical()?.into_bytes();
     let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
 
@@ -593,7 +950,11 @@ pub fn save_zioge(
         snapshot_sha256: snapshot_sha,
         snapshot_nodes: graph.nodes.len() as u64,
         contents,
-        external: None,
+        external: if external.is_empty() {
+            None
+        } else {
+            Some(external)
+        },
         hooks: None,
         provenance: spec.provenance.clone(),
     };

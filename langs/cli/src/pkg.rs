@@ -29,9 +29,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
-
 use sha2::{Digest, Sha256};
 use zio_core::reader;
 use zio_core::sexp::Sexp;
@@ -823,11 +820,15 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
 
 /// Unpack a pack archive into `<cache>/<name>/<version>/`.
 ///
-/// Every entry is checked before extraction: no absolute paths, no `..`
-/// components, no symlinks, and the only legal top-level entries are
-/// `PACK.zio`, the pack's own directory and `bin/`. The laid-down
-/// PACK.zio must agree with the request. The staging directory is
-/// renamed into place only after all of that passes.
+/// The per-entry defense line (no absolute paths, no `..`, no links, no
+/// NFC collisions, bounded sizes, mode preservation) is the shared
+/// `zio_core::archive_tar` extraction — the same code the zioge archive
+/// provider runs, so the pack cache and the resource mounts cannot
+/// drift apart. Pack-specific policy lives here as the allow list: the
+/// only legal entries are `PACK.zio`, the pack's own directory and
+/// `bin/`. The laid-down PACK.zio must agree with the request. The
+/// staging directory is renamed into place only after all of that
+/// passes.
 fn unpack(archive_path: &Path, name: &str, version: &str) -> Result<PathBuf, String> {
     let final_dir = packs_dir().join(name).join(version);
     if final_dir.join(PACK_MANIFEST).exists() {
@@ -840,61 +841,26 @@ fn unpack(archive_path: &Path, name: &str, version: &str) -> Result<PathBuf, Str
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
     let result = (|| {
-        let gz = flate2::read::GzDecoder::new(File::open(archive_path).map_err(|e| e.to_string())?);
-        let mut archive = tar::Archive::new(gz);
-        for entry in archive
-            .entries()
-            .map_err(|e| format!("archive unreadable: {e}"))?
-        {
-            let mut entry = entry.map_err(|e| format!("archive entry unreadable: {e}"))?;
-            let path = entry.path().map_err(|e| e.to_string())?.to_path_buf();
-            if path.is_absolute()
-                || path
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-            {
-                return Err(format!("archive entry {path:?} escapes the pack directory"));
-            }
-            match entry.header().entry_type() {
-                tar::EntryType::Symlink | tar::EntryType::Link => {
-                    return Err(format!(
-                        "archive entry {path:?} is a link; packs contain plain files only"
-                    ));
+        let file = File::open(archive_path).map_err(|e| e.to_string())?;
+        zio_core::archive_tar::extract_tar_gz(
+            file,
+            &staging,
+            &|path: &Path| {
+                let legal = path == Path::new(PACK_MANIFEST)
+                    || path.starts_with(name)
+                    || path.starts_with("bin");
+                if legal {
+                    Ok(())
+                } else {
+                    Err(zio_core::error::EvalError::invalid_form(format!(
+                        "archive entry {path:?} is outside PACK.zio / {name}/ / bin/"
+                    )))
                 }
-                tar::EntryType::Directory | tar::EntryType::Regular => {}
-                other => {
-                    return Err(format!(
-                        "archive entry {path:?} has unsupported type {other:?}"
-                    ));
-                }
-            }
-            let legal = path == Path::new(PACK_MANIFEST)
-                || path.starts_with(name)
-                || path.starts_with("bin");
-            if !legal {
-                return Err(format!(
-                    "archive entry {path:?} is outside PACK.zio / {name}/ / bin/"
-                ));
-            }
-            let target = staging.join(&path);
-            if entry.header().entry_type() == tar::EntryType::Directory {
-                fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-                continue;
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            fs::write(&target, bytes).map_err(|e| e.to_string())?;
-            // Preserve the archive's mode bits: a binary pack's launcher
-            // entry is only a launcher if it stays executable.
-            #[cfg(unix)]
-            if entry.header().entry_type() == tar::EntryType::Regular {
-                let mode = entry.header().mode().unwrap_or(0o644) & 0o7777;
-                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
-            }
-        }
+            },
+            &zio_core::archive_tar::TarLimits::default(),
+            "zio pkg install",
+        )
+        .map_err(|e| e.to_string())?;
 
         let pack_manifest = staging.join(PACK_MANIFEST);
         if !pack_manifest.exists() {
