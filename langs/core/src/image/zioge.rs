@@ -722,3 +722,52 @@ pub fn runtime_compatible(image_runtime: &str) -> bool {
         _ => false,
     }
 }
+
+/// One-time explicit conversion from a legacy `zio-image` v1 text to the
+/// zioge container (ADR-045 决定 7). The legacy graph is validated in
+/// isolation — this parses and repacks, it never evaluates, initializes
+/// or grants anything — and the product is re-opened before returning so
+/// a conversion that would not restore is refused here.
+pub fn convert_legacy(
+    text: &str,
+    limits: &ImageLimits,
+    what: &str,
+) -> Result<Vec<u8>, EvalError> {
+    let graph = wire::Image::parse(text).map_err(|error| {
+        EvalError::invalid_form(format!("{what}: not a legacy zio-image v1 graph: {error}"))
+    })?;
+    let snapshot_bytes = graph.canonical()?.into_bytes();
+    let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
+    let manifest = ZiogeManifest {
+        kind: ImageKind::Env,
+        entry: None,
+        runtime: graph.header.runtime.clone(),
+        features: Vec::new(),
+        target: None,
+        snapshot_path: SNAPSHOT_ENTRY.to_string(),
+        snapshot_sha256: snapshot_sha.clone(),
+        snapshot_nodes: graph.nodes.len() as u64,
+        contents: vec![ContentEntry {
+            path: SNAPSHOT_ENTRY.to_string(),
+            size: snapshot_bytes.len() as u64,
+            sha256: snapshot_sha,
+        }],
+        external: None,
+        hooks: None,
+        provenance: None,
+    };
+    let entries = [
+        ArchiveEntry::new(MANIFEST_NAME, emit_manifest(&manifest)),
+        ArchiveEntry::new(SNAPSHOT_ENTRY, snapshot_bytes),
+    ];
+    let bytes = write_archive(&entries, what)?;
+    // Self-check: a conversion that would not open is refused here, in
+    // the same isolated pass.
+    let product = open_zioge(bytes.clone(), limits, what)?;
+    if product.graph != graph {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: converted graph does not round-trip; refusing"
+        )));
+    }
+    Ok(bytes)
+}

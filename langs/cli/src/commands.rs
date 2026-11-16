@@ -15,16 +15,16 @@ use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::image::{ImageLimits, restore, save, wire};
+use zio_core::image::{ImageLimits, restore, save, wire, zioge};
 use zio_core::io::IoHost;
 use zio_core::value::Value;
 
-pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n       zio image inspect IMAGE\n       zio image run IMAGE [--eval EXPR] [--grant-dir DIR]...\n       zio compile PROGRAM.zio -o OUT\n\
+pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n       zio image inspect IMAGE\n       zio image run IMAGE [--eval EXPR] [--grant-dir DIR]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
        \n\
        save      evaluate PROGRAM and write a still image; roots default to the\n\
        \x20        program result (name root-0); --root NAME stores the binding NAME\n       inspect   print header, roots, modules and required capabilities (no restore)\n       run       restore IMAGE into an empty-root context, bind each root by name,\n\
        \x20        then evaluate --eval (default: the first root); file access is\n\
-       \x20        limited to --grant-dir roots\n       compile   compile PROGRAM to a portable module at -o\n";
+       \x20        limited to --grant-dir roots\n       convert   one-time explicit legacy zio-image v1 → zioge repack; parses\n       \x20        and validates in isolation, never evaluates or grants\n       compile   compile PROGRAM to a portable module at -o\n";
 
 /// Entry for both subcommands; unknown subcommands are a usage error.
 pub fn run_image(argv: &[String]) -> Result<(), EvalError> {
@@ -35,6 +35,7 @@ pub fn run_image(argv: &[String]) -> Result<(), EvalError> {
         "save" => save_command(&argv[1..]),
         "inspect" => inspect_command(&argv[1..]),
         "run" => run_command(&argv[1..]),
+        "convert" => convert_command(&argv[1..]),
         _ => Err(usage()),
     }
 }
@@ -124,12 +125,94 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
     Ok(())
 }
 
+/// `zio image convert LEGACY -o OUT.zioge`: one-time explicit legacy
+/// repack (ADR-045 决定 7). Isolated parse+validate+repack; nothing
+/// evaluates and nothing is granted. Not a long-term fallback: legacy
+/// images the runtime cannot convert are reported with the re-export
+/// guidance.
+fn convert_command(argv: &[String]) -> Result<(), EvalError> {
+    let mut input: Option<String> = None;
+    let mut output: Option<std::path::PathBuf> = None;
+    let mut iter = argv.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-o" => {
+                let value = iter.next().ok_or_else(|| {
+                    EvalError::invalid_form("image convert: -o requires a path")
+                })?;
+                output = Some(std::path::PathBuf::from(value));
+            }
+            other if input.is_none() && !other.starts_with('-') => {
+                input = Some(other.to_string());
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "image convert: unexpected argument {other:?}"
+                )));
+            }
+        }
+    }
+    let Some(input) = input else {
+        return Err(EvalError::invalid_form(
+            "image convert: LEGACY image path is required",
+        ));
+    };
+    let Some(output) = output else {
+        return Err(EvalError::invalid_form(
+            "image convert: -o OUT.zioge is required",
+        ));
+    };
+    let text = std::fs::read_to_string(&input)
+        .map_err(|error| EvalError::custom(format!("cannot read {input}: {error}")))?;
+    let bytes = zioge::convert_legacy(&text, &ImageLimits::default(), "image convert")?;
+    std::fs::write(&output, &bytes).map_err(|error| {
+        EvalError::custom(format!("cannot write {}: {error}", output.display()))
+    })?;
+    println!(
+        "converted {} -> {} ({} bytes)",
+        input,
+        output.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
 fn inspect_command(argv: &[String]) -> Result<(), EvalError> {
     let path = argv
         .first()
         .ok_or_else(|| EvalError::invalid_form("image inspect: IMAGE is required"))?;
     let bytes = std::fs::read(path)
         .map_err(|error| EvalError::custom(format!("cannot read {path}: {error}")))?;
+    // Metadata only — zioge containers print their manifest, legacy
+    // graphs print their header; neither runs the restorer.
+    if bytes.starts_with(b"PK\x03\x04") {
+        let product = zioge::open_zioge(bytes, &ImageLimits::default(), "image inspect")
+            .map_err(|error| EvalError::custom(format!("image inspect: {error}")))?;
+        let manifest = &product.manifest;
+        println!("format: {} v{}", zioge::ZIOGE_FORMAT, zioge::ZIOGE_VERSION);
+        println!("kind: {}", if manifest.kind == zioge::ImageKind::Env { "env" } else { "app" });
+        if let Some(entry) = &manifest.entry {
+            println!("entry: {entry}");
+        }
+        println!("runtime: {}", manifest.runtime);
+        if !manifest.features.is_empty() {
+            println!("features: {}", manifest.features.join(", "));
+        }
+        if let Some(target) = &manifest.target {
+            println!("target: {target}");
+        }
+        println!(
+            "snapshot: {} nodes, sha256 {}",
+            manifest.snapshot_nodes, manifest.snapshot_sha256
+        );
+        for entry in &manifest.contents {
+            println!("content: {} ({} bytes)", entry.path, entry.size);
+        }
+        if manifest.external.is_some() {
+            println!("external contracts: declared (see manifest.zio)");
+        }
+        return Ok(());
+    }
     let text = String::from_utf8(bytes)
         .map_err(|error| EvalError::custom(format!("image is not UTF-8: {error}")))?;
     // Metadata only: parse validates structure and bounds, and never
@@ -221,9 +304,20 @@ fn run_command(argv: &[String]) -> Result<(), EvalError> {
     let args = parse_run(argv)?;
     let bytes = std::fs::read(&args.image)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", args.image)))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|error| EvalError::custom(format!("image is not UTF-8: {error}")))?;
-    let image = wire::Image::parse(&text)?;
+    // Transitional dual read (P4 will gate the legacy path behind
+    // `convert`): a ZIP container opens through the zioge manifest
+    // chain; a UTF-8 JSON text stays the legacy zio-image v1 graph.
+    // Nothing here is an implicit promotion — each format keeps its
+    // own validation chain.
+    let image = if bytes.starts_with(b"PK\x03\x04") {
+        zioge::open_zioge(bytes, &ImageLimits::default(), "image run")
+            .map_err(|error| EvalError::custom(format!("image run: {error}")))?
+            .graph
+    } else {
+        let text = String::from_utf8(bytes)
+            .map_err(|error| EvalError::custom(format!("image is not UTF-8: {error}")))?;
+        wire::Image::parse(&text)?
+    };
 
     // Grants are stated before any resource exists: the restore context
     // gets the granted host, never the source-tree one.

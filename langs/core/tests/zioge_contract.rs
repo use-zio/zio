@@ -10,7 +10,7 @@ use zio_core::context::EvalContext;
 use zio_core::image::restore::restore_image;
 use zio_core::image::wire::Image;
 use zio_core::image::zioge::{
-    emit_manifest, open_zioge, parse_manifest, runtime_compatible, save_zioge,
+    convert_legacy, emit_manifest, open_zioge, parse_manifest, runtime_compatible, save_zioge,
     ImageKind, SaveSpec, MANIFEST_NAME, SNAPSHOT_ENTRY,
 };
 use zio_core::image::ImageLimits;
@@ -427,4 +427,62 @@ fn extra_entries_carry_digests_and_name_rules() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("reserved"), "{error}");
+}
+
+// ── Legacy conversion (ADR-045 决定 7, P4 前置片) ────────────────
+
+#[test]
+fn legacy_images_convert_explicitly_and_round_trip() {
+    // The legacy v1 graph (bare JSON) converts once, explicitly, and the
+    // product restores to the same behavior. Conversion never evaluates.
+    let ctx = context();
+    let module = bytecode::compile_source(
+        &ctx,
+        "counters.zio",
+        "(def c ((fn [start] (fn [amount] (+ start amount))) 10))",
+    )
+    .unwrap();
+    bytecode::execute_module(&ctx, &module).unwrap();
+    let root = ctx.env.get("c").expect("binding");
+    let legacy = zio_core::image::save::save_named_image(
+        &ctx,
+        &[("c".to_string(), root)],
+        &limits(),
+    )
+    .unwrap();
+    assert_eq!(legacy.header.format, "zio-image");
+    let legacy_text = legacy.canonical().unwrap();
+
+    let bytes = convert_legacy(&legacy_text, &limits(), "convert").expect("convert");
+    let product = open_zioge(bytes, &limits(), "converted").unwrap();
+    assert_eq!(product.graph, legacy, "converted graph is byte-identical");
+    assert_eq!(product.manifest.kind, ImageKind::Env);
+
+    // The converted product restores and behaves like the original.
+    let ctx2 = context();
+    let roots = restore_image(&ctx2, &product.graph, &limits()).expect("restore");
+    ctx2.env.set("c".to_string(), roots[0].clone());
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(c 5)").unwrap();
+    assert_eq!(out, Value::Integer(15));
+}
+
+#[test]
+fn legacy_conversion_refuses_non_legacy_input() {
+    // A zioge container is not a legacy image: feeding it to convert is
+    // a named rejection, never a silent double read.
+    let ctx = context();
+    let root = bootstrap::eval_source(&ctx, "r.zio", "[1]").unwrap();
+    let bytes = save_zioge(&ctx, &[("root".to_string(), root)], &limits(), &spec()).unwrap();
+    let error = convert_legacy(
+        std::str::from_utf8(&bytes).unwrap_or("not utf8"),
+        &limits(),
+        "convert",
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("not a legacy zio-image"),
+        "{error}"
+    );
+    let error = convert_legacy("{}", &limits(), "convert").unwrap_err();
+    assert!(error.to_string().contains("not a legacy zio-image"), "{error}");
 }
