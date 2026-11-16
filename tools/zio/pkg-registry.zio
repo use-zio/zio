@@ -1,5 +1,5 @@
 ;; ── registry 索引校验 ────────────────────────────────────────
-;; doc: `pkg-registry` — 校验 registry/packs.zio 与 WP-08 合同一致：
+;; `pkg-registry` — 校验 registry/packs.zio 与 WP-08 合同一致：
 ;;      schema 为 1；source 模板（如有）含 {archive} 占位；每个 pack 有
 ;;      非空 versions；每个版本条目有 universal 或 targets；每个归档
 ;;      条目的 archive 非空且 sha256 是 64 位小写十六进制。全部通过

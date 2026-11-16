@@ -1,4 +1,5 @@
 ;; ── Zio Core Standard Library ──────────────────────────────────
+;; #+DOC_FORMAT: org
 ;; Auto-loaded at startup. Defines fundamental combinators,
 ;; sequence operations, and type utilities.
 ;;
@@ -7,21 +8,21 @@
 
 ;; ── Basic Combinators ─────────────────────────────────────────
 
-;; doc: (identity x) — returns x unchanged.
+;; (identity x) — returns x unchanged.
 (defun identity [x] x)
-;; doc: (constantly x) — returns a function that ignores its arguments and always returns x.
+;; (constantly x) — returns a function that ignores its arguments and always returns x.
 (defun constantly [x] (fn [_] x))
 
-;; doc: (inc x) — x plus 1.
+;; (inc x) — x plus 1.
 (defun inc [x] (+ x 1))
-;; doc: (dec x) — x minus 1.
+;; (dec x) — x minus 1.
 (defun dec [x] (- x 1))
 
 ;; ── Data Structures ───────────────────────────────────────────
 
-;; doc: (defstruct name field...) — defines a constructor and accessors.
-;; doc: Fields may be given as [x y] or (x y). Expands to (defun name [fields...])
-;; doc: returning {:x x :y y ...} plus (defun name-field [obj]) per field.
+;; (defstruct name field...) — defines a constructor and accessors.
+;; Fields may be given as [x y] or (x y). Expands to (defun name [fields...])
+;; returning {:x x :y y ...} plus (defun name-field [obj]) per field.
 (defmacro defstruct [name fields]
   ;; Accept [x y] or (x y); convert to list for uniform processing
   (let* [flds (if (vector? fields) (apply list fields) fields)
@@ -41,8 +42,8 @@
           flds)]
     ;; (cons 'do (cons defn-form accessor-forms)) → (do defn-form acc1 acc2 ...)
     (cons 'do (cons defn-form accessor-forms))))
-;; doc: (assoc m & kvs) — map with each key/value pair from kvs put in.
-;; doc: Raises an error when the number of kvs arguments is odd.
+;; (assoc m & kvs) — map with each key/value pair from kvs put in.
+;; Raises an error when the number of kvs arguments is odd.
 (defun assoc [m & kvs]
   (if (not (= 0 (mod (count kvs) 2)))
     (error "assoc requires an even number of key-value arguments")
@@ -51,34 +52,34 @@
         (recur (+ i 2) (put acc (nth kvs i) (nth kvs (+ i 1))))
         acc))))
 
-;; doc: (set & items) → map-backed set; the reader expands #{a b c} to (set a b c).
-;; doc: Membership is (get s item nil); conj/disj/merge and friends live in libs/std/persistent.zio.
+;; (set & items) → map-backed set; the reader expands #{a b c} to (set a b c).
+;; Membership is (get s item nil); conj/disj/merge and friends live in libs/std/persistent.zio.
 (defun set [& items]
   (reduce (fn [acc item] (put acc item true)) {} items))
 
-;; doc: (reduce-kv f init m) — reduces map m with f taking (acc key val).
-;; doc: Iteration order follows (keys m) and is not defined.
+;; (reduce-kv f init m) — reduces map m with f taking (acc key val).
+;; Iteration order follows (keys m) and is not defined.
 (defun reduce-kv [f init m]
   ;; (reduce-kv f init map) — f takes (acc key val). Iteration order
   ;; follows (keys m) and is not defined.
   (reduce (fn [acc k] (f acc k (get m k))) init (keys m)))
 
-;; doc: (get-in m ks) — value at the nested key path ks, nil if any level is missing.
+;; (get-in m ks) — value at the nested key path ks, nil if any level is missing.
 (defun get-in [m ks]
   (if (or (nil? ks) (= (count ks) 0))
     m
     (get-in (get m (first ks)) (rest ks))))
 
-;; doc: (assoc-in m ks v) — map with v placed at the nested key path ks;
-;; doc: missing intermediate levels are created as empty maps.
+;; (assoc-in m ks v) — map with v placed at the nested key path ks;
+;; missing intermediate levels are created as empty maps.
 (defun assoc-in [m ks v]
   (if (= (count ks) 1)
     (assoc m (first ks) v)
     (assoc m (first ks) (assoc-in (get m (first ks) {}) (rest ks) v))))
 
-;; doc: (merge & maps) → map — left-to-right overlay of every map, later
-;; doc: maps winning. Unlike Clojure, a non-map argument is a typed
-;; doc: refusal, not something to skip (ADR-035).
+;; (merge & maps) → map — left-to-right overlay of every map, later
+;; maps winning. Unlike Clojure, a non-map argument is a typed
+;; refusal, not something to skip (ADR-035).
 (defun merge [& maps]
   (reduce (fn [acc m]
             (if (map? m)
@@ -86,18 +87,18 @@
               (error "merge requires map arguments; a non-map value was passed")))
           {} maps))
 
-;; doc: (update m k f & args) → map — m with k now holding
-;; doc: (apply f (get m k) args). A missing key is a typed refusal — the
-;; doc: same one `get` raises — not nil handed to f (ADR-035).
+;; (update m k f & args) → map — m with k now holding
+;; (apply f (get m k) args). A missing key is a typed refusal — the
+;; same one `get` raises — not nil handed to f (ADR-035).
 (defun update [m k f & args]
   (if (map? m)
     (put m k (apply f (cons (get m k) args)))
     (error "update requires a map")))
 
-;; doc: (update-in m ks f & args) → map — updates the value at the nested
-;; doc: key path ks (a non-empty vector) with f. A missing key anywhere
-;; doc: along the path, a non-map at an intermediate level, or a path
-;; doc: that is not a non-empty vector is a typed refusal (ADR-035).
+;; (update-in m ks f & args) → map — updates the value at the nested
+;; key path ks (a non-empty vector) with f. A missing key anywhere
+;; along the path, a non-map at an intermediate level, or a path
+;; that is not a non-empty vector is a typed refusal (ADR-035).
 (defun update-in [m ks f & args]
   (if (or (not (vector? ks)) (= (count ks) 0))
     (error "update-in requires a non-empty vector key path")
@@ -106,11 +107,11 @@
       (update m (first ks)
         (fn [v] (apply #'update-in (cons v (cons (rest ks) (cons f args)))))))))
 
-;; doc: (contains? coll key) → boolean — true when a map holds key (a
-;; doc: map-backed set holds it as a member) or a vector index is in
-;; doc: range; anything else is a typed refusal. Map presence is decided
-;; doc: by dissoc shrinking the map, so a stored nil still counts as
-;; doc: present.
+;; (contains? coll key) → boolean — true when a map holds key (a
+;; map-backed set holds it as a member) or a vector index is in
+;; range; anything else is a typed refusal. Map presence is decided
+;; by dissoc shrinking the map, so a stored nil still counts as
+;; present.
 (defun contains? [coll key]
   (if (map? coll)
     (not (= (count (dissoc coll key)) (count coll)))
@@ -122,12 +123,12 @@
 
 ;; ── Logical ──────────────────────────────────────────────────
 
-;; doc: (not x) — true when x is falsy, false otherwise.
+;; (not x) — true when x is falsy, false otherwise.
 (defun not [x] (if x false true))
 
-;; doc: (and & args) — false on the first falsy argument, else the last
-;; doc: argument; returns true with no arguments. Not short-circuit at the
-;; doc: reader level — all arguments are evaluated before the call.
+;; (and & args) — false on the first falsy argument, else the last
+;; argument; returns true with no arguments. Not short-circuit at the
+;; reader level — all arguments are evaluated before the call.
 (defun and [& args]
   (if (= (count args) 0)
     true
@@ -137,8 +138,8 @@
         (apply #'and (rest args)))
       false)))
 
-;; doc: (or & args) — first truthy argument, else nil; returns nil with no
-;; doc: arguments. All arguments are evaluated before the call.
+;; (or & args) — first truthy argument, else nil; returns nil with no
+;; arguments. All arguments are evaluated before the call.
 (defun or [& args]
   (if (= (count args) 0)
     nil
@@ -146,57 +147,57 @@
       (first args)
       (apply #'or (rest args)))))
 
-;; doc: (when test & body) — evaluates body when test is truthy and
-;; doc: returns its last value; nil otherwise. The body is not evaluated
-;; doc: at all when the test fails.
+;; (when test & body) — evaluates body when test is truthy and
+;; returns its last value; nil otherwise. The body is not evaluated
+;; at all when the test fails.
 (defmacro when [test & body]
   (list 'if test (cons 'do body) nil))
 
-;; doc: (unless test & body) — evaluates body when test is falsy and
-;; doc: returns its last value; nil otherwise. The body is not evaluated
-;; doc: at all when the test passes.
+;; (unless test & body) — evaluates body when test is falsy and
+;; returns its last value; nil otherwise. The body is not evaluated
+;; at all when the test passes.
 (defmacro unless [test & body]
   (list 'if test nil (cons 'do body)))
 
 ;; ── Sequence ─────────────────────────────────────────────────
 
-;; doc: (first coll) — first element: car of a list, index 0 of a vector;
-;; doc: nil for nil, the empty sequence (aligned with Clojure).
-;; doc:
-;; doc:   (first [1 2 3])
-;; doc:   ; 预期 1
-;; doc:   (first nil)
-;; doc:   ; 预期 nil
+;; (first coll) — first element: car of a list, index 0 of a vector;
+;; nil for nil, the empty sequence (aligned with Clojure).
+;;
+;;   (first [1 2 3])
+;;   ; 预期 1
+;;   (first nil)
+;;   ; 预期 nil
 (defun first [coll]
   (if (nil? coll)
     nil
     (if (list? coll) (car coll) (get coll 0))))
 
-;; doc: (second coll) — second element of coll, nil when absent.
+;; (second coll) — second element of coll, nil when absent.
 (defun second [coll]
   (first (rest coll)))
 
-;; doc: (rest coll) — coll without its first element: cdr of a list,
-;; doc: otherwise a slice from index 1 to the end; nil for nil (the
-;; doc: empty sequence, aligned with Clojure).
-;; doc:
-;; doc:   (rest [1 2 3])
-;; doc:   ; 预期 [2 3]
-;; doc:   (rest nil)
-;; doc:   ; 预期 nil
+;; (rest coll) — coll without its first element: cdr of a list,
+;; otherwise a slice from index 1 to the end; nil for nil (the
+;; empty sequence, aligned with Clojure).
+;;
+;;   (rest [1 2 3])
+;;   ; 预期 [2 3]
+;;   (rest nil)
+;;   ; 预期 nil
 (defun rest [coll]
   (if (nil? coll)
     nil
     (if (list? coll) (cdr coll) (slice coll 1 (count coll)))))
 
-;; doc: (last coll) — last element: index count-1 of a vector, otherwise
-;; doc: the final element via list traversal; nil for nil and for an
-;; doc: empty collection (aligned with Clojure).
-;; doc:
-;; doc:   (last [1 2 3])
-;; doc:   ; 预期 3
-;; doc:   (last nil)
-;; doc:   ; 预期 nil
+;; (last coll) — last element: index count-1 of a vector, otherwise
+;; the final element via list traversal; nil for nil and for an
+;; empty collection (aligned with Clojure).
+;;
+;;   (last [1 2 3])
+;;   ; 预期 3
+;;   (last nil)
+;;   ; 预期 nil
 (defun last [coll]
   (if (or (nil? coll) (= (count coll) 0))
     nil
@@ -206,16 +207,16 @@
         (car coll)
         (last (cdr coll))))))
 
-;; doc: (nth coll n) — n-th element of coll (0-based); nil when coll is
-;; doc: nil, and nil when a LIST has no element at n (the historical walk
-;; doc: behavior, kept for compatibility). A vector index beyond the
-;; doc: length, or a negative index on any collection, is a typed error
-;; doc: carrying the real index and the real length.
-;; doc:
-;; doc:   (nth [1 2 3] 1)
-;; doc:   ; 预期 2
-;; doc:   (nth [1 2] 5)
-;; doc:   ; 预期 index out of bounds: index 5 but length is 2
+;; (nth coll n) — n-th element of coll (0-based); nil when coll is
+;; nil, and nil when a LIST has no element at n (the historical walk
+;; behavior, kept for compatibility). A vector index beyond the
+;; length, or a negative index on any collection, is a typed error
+;; carrying the real index and the real length.
+;;
+;;   (nth [1 2 3] 1)
+;;   ; 预期 2
+;;   (nth [1 2] 5)
+;;   ; 预期 index out of bounds: index 5 but length is 2
 (defun nth [coll n]
   (if (nil? coll)
     nil
@@ -231,29 +232,29 @@
 
 ;; ── Higher-order ─────────────────────────────────────────────
 
-;; doc: (partial f & args) — function that calls f with args prepended to
-;; doc: the arguments it receives. zio apply spreads its LAST argument, so
-;; doc: the prepended args and the call-time args are concatenated into
-;; doc: one vector first — a plain list wrap here would hand f the vector
-;; doc: itself as a positional argument.
-;; doc:
-;; doc:   ((partial + 1) 2)
-;; doc:   ; 预期 3
-;; doc:   ((partial list 1) 2 3)
-;; doc:   ; 预期 (1 2 3)
+;; (partial f & args) — function that calls f with args prepended to
+;; the arguments it receives. zio apply spreads its LAST argument, so
+;; the prepended args and the call-time args are concatenated into
+;; one vector first — a plain list wrap here would hand f the vector
+;; itself as a positional argument.
+;;
+;;   ((partial + 1) 2)
+;;   ; 预期 3
+;;   ((partial list 1) 2 3)
+;;   ; 预期 (1 2 3)
 (defun partial [f & args]
   (fn [& more-args]
     (apply f (concat args more-args))))
 
-;; doc: (every? f coll) → boolean — true when f is truthy for every
-;; doc: element of coll; an empty collection (or nil) is true.
+;; (every? f coll) → boolean — true when f is truthy for every
+;; element of coll; an empty collection (or nil) is true.
 (defun every? [f coll]
   (if (nil? coll)
     true
     (reduce (fn [acc x] (if acc (if (f x) true false) false)) true coll)))
 
-;; doc: (some f coll) — the first truthy result of f over coll, nil when
-;; doc: there is none (an empty collection or nil gives nil).
+;; (some f coll) — the first truthy result of f over coll, nil when
+;; there is none (an empty collection or nil gives nil).
 (defun some [f coll]
   (if (nil? coll)
     nil
@@ -261,36 +262,36 @@
 
 ;; ── Predicate ────────────────────────────────────────────────
 
-;; doc: (zero? x) — true when x equals 0.
+;; (zero? x) — true when x equals 0.
 (defun zero? [x] (= x 0))
-;; doc: (pos? x) — true when 0 < x.
+;; (pos? x) — true when 0 < x.
 (defun pos? [x] (< 0 x))
-;; doc: (neg? x) — true when x < 0.
+;; (neg? x) — true when x < 0.
 (defun neg? [x] (< x 0))
-;; doc: (even? x) — true when x mod 2 is 0.
+;; (even? x) — true when x mod 2 is 0.
 (defun even? [x] (= (mod x 2) 0))
-;; doc: (odd? x) — true when x is not even.
+;; (odd? x) — true when x is not even.
 (defun odd? [x] (not (even? x)))
 
-;; doc: (empty? coll) — true when coll is nil or has zero elements.
+;; (empty? coll) — true when coll is nil or has zero elements.
 (defun empty? [coll]
   (or (nil? coll)
       (= (count coll) 0)))
 
-;; doc: (some? x) — true when x is not nil.
+;; (some? x) — true when x is not nil.
 (defun some? [x] (not (nil? x)))
 
 ;; ── Sequence Operations ──────────────────────────────────────
 
-;; doc: (take n coll) — the first n elements of coll, in a NEW collection
-;; doc: of coll's own kind: vector in → vector out, list in → list out,
-;; doc: nil in → nil. This kind rule holds for take, drop and filter
-;; doc: alike. n beyond the length stops at the length.
-;; doc:
-;; doc:   (take 2 [1 2 3])
-;; doc:   ; 预期 [1 2]
-;; doc:   (take 2 '(1 2 3))
-;; doc:   ; 预期 (1 2)
+;; (take n coll) — the first n elements of coll, in a NEW collection
+;; of coll's own kind: vector in → vector out, list in → list out,
+;; nil in → nil. This kind rule holds for take, drop and filter
+;; alike. n beyond the length stops at the length.
+;;
+;;   (take 2 [1 2 3])
+;;   ; 预期 [1 2]
+;;   (take 2 '(1 2 3))
+;;   ; 预期 (1 2)
 (defun take [n coll]
   (if (nil? coll)
     nil
@@ -301,31 +302,31 @@
           (if (list? coll) (apply list acc) acc)
           (recur (+ i 1) (vector-conj acc (get coll i))))))))
 
-;; doc: (drop n coll) — coll without its first n elements; kind follows
-;; doc: the same rule as take (vector in → vector out, list in → list
-;; doc: out, nil in → nil); an exhausted list ends at nil, the empty
-;; doc: list.
-;; doc:
-;; doc:   (drop 2 [1 2 3])
-;; doc:   ; 预期 [3]
-;; doc:   (drop 2 '(1 2 3))
-;; doc:   ; 预期 (3)
+;; (drop n coll) — coll without its first n elements; kind follows
+;; the same rule as take (vector in → vector out, list in → list
+;; out, nil in → nil); an exhausted list ends at nil, the empty
+;; list.
+;;
+;;   (drop 2 [1 2 3])
+;;   ; 预期 [3]
+;;   (drop 2 '(1 2 3))
+;;   ; 预期 (3)
 (defun drop [n coll]
   (if (or (nil? coll) (= n 0))
     coll
     (drop (dec n) (rest coll))))
 
-;; doc: (filter pred coll) — the elements of coll for which pred is
-;; doc: truthy, preserving order, in a collection of coll's own kind:
-;; doc: vector in → vector out, list in → list out, nil in → nil (the
-;; doc: same kind rule as take/drop). pred is invoked through apply, so
-;; doc: a macro value in the pred slot is the same typed refusal the
-;; doc: other higher-order natives give, not an expansion.
-;; doc:
-;; doc:   (filter even? [1 2 3 4])
-;; doc:   ; 预期 [2 4]
-;; doc:   (filter odd? '(1 2 3))
-;; doc:   ; 预期 (1 3)
+;; (filter pred coll) — the elements of coll for which pred is
+;; truthy, preserving order, in a collection of coll's own kind:
+;; vector in → vector out, list in → list out, nil in → nil (the
+;; same kind rule as take/drop). pred is invoked through apply, so
+;; a macro value in the pred slot is the same typed refusal the
+;; other higher-order natives give, not an expansion.
+;;
+;;   (filter even? [1 2 3 4])
+;;   ; 预期 [2 4]
+;;   (filter odd? '(1 2 3))
+;;   ; 预期 (1 3)
 (defun filter [pred coll]
   (if (nil? coll)
     nil
@@ -336,10 +337,10 @@
           (recur (rest c)
                  (if (apply pred [x]) (vector-conj acc x) acc)))))))
 
-;; doc: (range-list end) or (range-list start end) → list — the range
-;; doc: sequence as a list, so car/cdr accept it: the list counterpart
-;; doc: of range's vector (ADR-041). Elements are exactly range's and
-;; doc: refusals are range's own typed errors.
+;; (range-list end) or (range-list start end) → list — the range
+;; sequence as a list, so car/cdr accept it: the list counterpart
+;; of range's vector (ADR-041). Elements are exactly range's and
+;; refusals are range's own typed errors.
 (defun range-list [start & more]
   (if (= (count more) 0)
     (apply list (range start))
@@ -347,8 +348,8 @@
       (apply list (range start (first more)))
       (error "range-list takes one or two arguments"))))
 
-;; doc: (reverse coll) → vector — the elements of coll (list or vector;
-;; doc: nil is empty) in reverse order, in a new vector.
+;; (reverse coll) → vector — the elements of coll (list or vector;
+;; nil is empty) in reverse order, in a new vector.
 (defun reverse [coll]
   (if (nil? coll)
     []
@@ -357,9 +358,9 @@
         acc
         (recur (dec i) (vector-conj acc (get coll i)))))))
 
-;; doc: (into to from) — to with every element of from added: lists get
-;; doc: elements appended in order, vectors get them conjed; returns to
-;; doc: unchanged when from is nil.
+;; (into to from) — to with every element of from added: lists get
+;; elements appended in order, vectors get them conjed; returns to
+;; unchanged when from is nil.
 (defun into [to from]
   (if (nil? from)
     to
@@ -376,16 +377,16 @@
 ;; Multi-collection walkers (ADR-036). All of them return vectors and
 ;; walk with first/rest, so lists and vectors both work.
 
-;; doc: (core--zip-row colls i) → vector — the i-th element of every
-;; doc: collection, left to right. Internal helper for zip.
+;; (core--zip-row colls i) → vector — the i-th element of every
+;; collection, left to right. Internal helper for zip.
 (defun core--zip-row [colls i]
   (if (nil? colls)
     []
     (into [(nth (first colls) i)] (core--zip-row (rest colls) i))))
 
-;; doc: (zip & colls) → vector of vectors — each row holds the elements
-;; doc: at one index across every collection, stopping at the shortest
-;; doc: collection's length.
+;; (zip & colls) → vector of vectors — each row holds the elements
+;; at one index across every collection, stopping at the shortest
+;; collection's length.
 (defun zip [& colls]
   (if (empty? colls)
     []
@@ -397,16 +398,16 @@
           (recur (+ i 1) (into acc [(core--zip-row colls i)]))
           acc)))))
 
-;; doc: (concat & colls) → vector — every element of every collection
-;; doc: laid flat into one new vector; nil arguments contribute nothing.
+;; (concat & colls) → vector — every element of every collection
+;; laid flat into one new vector; nil arguments contribute nothing.
 (defun concat [& colls]
   (if (empty? colls)
     []
     (reduce (fn [acc c] (if (nil? c) acc (into acc c))) [] colls)))
 
-;; doc: (core--flatten-into acc coll) → vector — acc with every element
-;; doc: of coll appended, nested lists/vectors spliced in their place and
-;; doc: nil elements skipped. Internal helper for flatten.
+;; (core--flatten-into acc coll) → vector — acc with every element
+;; of coll appended, nested lists/vectors spliced in their place and
+;; nil elements skipped. Internal helper for flatten.
 (defun core--flatten-into [acc coll]
   (if (nil? coll)
     acc
@@ -419,15 +420,15 @@
             (vector-conj a x))))
       acc coll)))
 
-;; doc: (flatten coll) → vector — coll with nested lists/vectors spliced
-;; doc: flat in place and nil elements skipped (aligned with Clojure);
-;; doc: any other element, a string included, is kept as-is.
+;; (flatten coll) → vector — coll with nested lists/vectors spliced
+;; flat in place and nil elements skipped (aligned with Clojure);
+;; any other element, a string included, is kept as-is.
 (defun flatten [coll]
   (core--flatten-into [] coll))
 
-;; doc: (partition n coll) → vector of vectors — consecutive chunks of n
-;; doc: elements; the final short chunk is kept. n must be a positive
-;; doc: integer.
+;; (partition n coll) → vector of vectors — consecutive chunks of n
+;; elements; the final short chunk is kept. n must be a positive
+;; integer.
 (defun partition [n coll]
   (if (or (not (integer? n)) (< n 1))
     (error "partition requires a positive integer n")
@@ -437,8 +438,8 @@
         (let [k (min n (count c))]
           (recur (drop k c) (into acc [(into [] (slice c 0 k))])))))))
 
-;; doc: (group-by f coll) → map — each element under the key (f x);
-;; doc: elements sharing a key collect into one vector, in coll's order.
+;; (group-by f coll) → map — each element under the key (f x);
+;; elements sharing a key collect into one vector, in coll's order.
 (defun group-by [f coll]
   (if (nil? coll)
     {}
@@ -449,8 +450,8 @@
                k (f x)]
           (recur (rest c) (put acc k (vector-conj (get acc k []) x))))))))
 
-;; doc: (frequencies coll) → map — each distinct element mapped to how
-;; doc: many times it occurs in coll.
+;; (frequencies coll) → map — each distinct element mapped to how
+;; many times it occurs in coll.
 (defun frequencies [coll]
   (if (nil? coll)
     {}
@@ -460,8 +461,8 @@
         (let [x (first c)]
           (recur (rest c) (put acc x (+ 1 (get acc x 0)))))))))
 
-;; doc: (interpose sep coll) → vector — coll's elements with sep placed
-;; doc: between each adjacent pair.
+;; (interpose sep coll) → vector — coll's elements with sep placed
+;; between each adjacent pair.
 (defun interpose [sep coll]
   (if (or (nil? coll) (= (count coll) 0))
     []
@@ -477,16 +478,16 @@
 ;; (inc (slot-value p :x)); the ZOS call convention (gf obj args) plus
 ;; -> is the supported chaining story — see ADR-020.
 
-;; doc: (core--snoc coll x) — coll with x appended in last position.
-;; doc: Internal helper for ->>; nil is the empty list here.
+;; (core--snoc coll x) — coll with x appended in last position.
+;; Internal helper for ->>; nil is the empty list here.
 (defun core--snoc [coll x]
   (if (nil? coll)
     (list x)
     (cons (car coll) (core--snoc (cdr coll) x))))
 
-;; doc: (-> x & forms) — thread x as the FIRST argument of each form.
-;; doc: (-> p (slot-value :x) inc) → (inc (slot-value p :x)); a bare form
-;; doc: is called with x: (-> coll first) → (first coll). No forms → x.
+;; (-> x & forms) — thread x as the FIRST argument of each form.
+;; (-> p (slot-value :x) inc) → (inc (slot-value p :x)); a bare form
+;; is called with x: (-> coll first) → (first coll). No forms → x.
 (defmacro -> [x & forms]
   (if (or (nil? forms) (= (count forms) 0))
     x
@@ -499,9 +500,9 @@
         stepped
         (cons '-> (cons stepped more))))))
 
-;; doc: (->> x & forms) — thread x as the LAST argument of each form.
-;; doc: (->> [1 2 3] (map #'inc) (reduce #'+ 0)); bare forms append x as the
-;; doc: sole argument (function values pass as #'name, ADR-044). No forms → x.
+;; (->> x & forms) — thread x as the LAST argument of each form.
+;; (->> [1 2 3] (map #'inc) (reduce #'+ 0)); bare forms append x as the
+;; sole argument (function values pass as #'name, ADR-044). No forms → x.
 (defmacro ->> [x & forms]
   (if (or (nil? forms) (= (count forms) 0))
     x
@@ -520,11 +521,11 @@
 ;; expression is evaluated exactly once. case is an expansion of `=`
 ;; comparisons, not a compile-time jump table.
 
-;; doc: (core--case-expand g clauses) → form — the nested if-chain that
-;; doc: compares g against each test value with =, ending at the (else
-;; doc: ...) default clause. A dangling test value, or a default clause
-;; doc: not written last, is refused. Internal helper for case; runs at
-;; doc: expansion time.
+;; (core--case-expand g clauses) → form — the nested if-chain that
+;; compares g against each test value with =, ending at the (else
+;; ...) default clause. A dangling test value, or a default clause
+;; not written last, is refused. Internal helper for case; runs at
+;; expansion time.
 (defun core--case-expand [g clauses]
   (if (empty? clauses)
     nil
@@ -540,16 +541,16 @@
                 (second clauses)
                 (core--case-expand g (rest (rest clauses)))))))))
 
-;; doc: (case e & clauses) — the body of the clause whose test value
-;; doc: equals e; test values are data, not evaluated. The optional
-;; doc: default is written (else body...) like cond's default clause.
-;; doc: No match and no default gives nil.
+;; (case e & clauses) — the body of the clause whose test value
+;; equals e; test values are data, not evaluated. The optional
+;; default is written (else body...) like cond's default clause.
+;; No match and no default gives nil.
 (defmacro case [expr & clauses]
   (let [g (gensym)]
     (list 'let (vector g expr) (core--case-expand g clauses))))
 
-;; doc: (core--letfn-bindings specs) → vector — let bindings binding each
-;; doc: spec's name to its fn form. Internal helper for letfn.
+;; (core--letfn-bindings specs) → vector — let bindings binding each
+;; spec's name to its fn form. Internal helper for letfn.
 (defun core--letfn-bindings [specs]
   (if (empty? specs)
     []
@@ -557,29 +558,29 @@
       (into [(first s) (cons 'fn (rest s))]
             (core--letfn-bindings (rest specs))))))
 
-;; doc: (letfn [(f [x] body...) & more-specs] body...) — let binding each
-;; doc: name to its fn value; earlier names are visible to later specs,
-;; doc: and no mutual reference is promised beyond what let gives.
+;; (letfn [(f [x] body...) & more-specs] body...) — let binding each
+;; name to its fn value; earlier names are visible to later specs,
+;; and no mutual reference is promised beyond what let gives.
 (defmacro letfn [specs & body]
   (if (empty? specs)
     (cons 'do body)
     (list 'let (core--letfn-bindings specs) (cons 'do body))))
 
-;; doc: (as-> expr name & forms) — threads expr through the forms with
-;; doc: each result bound to name: (as-> 5 x (+ x 1) (* x 2)) reads as
-;; doc: (let [x 5] (let [x (+ x 1)] (* x 2))). No forms → expr.
+;; (as-> expr name & forms) — threads expr through the forms with
+;; each result bound to name: (as-> 5 x (+ x 1) (* x 2)) reads as
+;; (let [x 5] (let [x (+ x 1)] (* x 2))). No forms → expr.
 (defmacro as-> [expr name & forms]
   (if (empty? forms)
     expr
     (list 'let (vector name expr)
           (cons 'as-> (cons (first forms) (cons name (rest forms)))))))
 
-;; doc: (core--cond-thread g clauses thread-first) → form — the nested
-;; doc: if-chain threading g through each truthy test's form, inserted as
-;; doc: the form's first argument when thread-first, else appended last.
-;; doc: The tests are evaluated as written, never threaded, and a falsy
-;; doc: test skips only its own form — the walk continues. Internal
-;; doc: helper for cond-> and cond->>.
+;; (core--cond-thread g clauses thread-first) → form — the nested
+;; if-chain threading g through each truthy test's form, inserted as
+;; the form's first argument when thread-first, else appended last.
+;; The tests are evaluated as written, never threaded, and a falsy
+;; test skips only its own form — the walk continues. Internal
+;; helper for cond-> and cond->>.
 (defun core--cond-thread [g clauses thread-first]
   (if (empty? clauses)
     g
@@ -596,23 +597,23 @@
             (list 'let (vector g stepped) inner)
             inner))))
 
-;; doc: (cond-> expr test1 form1 ...) — threads expr through each form
-;; doc: whose test (evaluated as written, in order) is truthy, inserted
-;; doc: as the form's first argument.
+;; (cond-> expr test1 form1 ...) — threads expr through each form
+;; whose test (evaluated as written, in order) is truthy, inserted
+;; as the form's first argument.
 (defmacro cond-> [expr & clauses]
   (let [g (gensym)]
     (list 'let (vector g expr) (core--cond-thread g clauses true))))
 
-;; doc: (cond->> expr test1 form1 ...) — threads expr through each form
-;; doc: whose test (evaluated as written, in order) is truthy, appended
-;; doc: as the form's last argument.
+;; (cond->> expr test1 form1 ...) — threads expr through each form
+;; whose test (evaluated as written, in order) is truthy, appended
+;; as the form's last argument.
 (defmacro cond->> [expr & clauses]
   (let [g (gensym)]
     (list 'let (vector g expr) (core--cond-thread g clauses false))))
 
-;; doc: (dotimes [i n] & body) — runs body n times with i bound to 0, 1,
-;; doc: ... n-1, as a loop/recur expansion; returns nil. The binding must
-;; doc: be a two-element vector.
+;; (dotimes [i n] & body) — runs body n times with i bound to 0, 1,
+;; ... n-1, as a loop/recur expansion; returns nil. The binding must
+;; be a two-element vector.
 (defmacro dotimes [binding & body]
   (if (or (not (vector? binding)) (not= (count binding) 2))
     (error "dotimes requires a two-element [i n] vector binding")
@@ -626,17 +627,17 @@
                   (cons 'do (core--snoc body (list 'recur (list '+ i 1) g)))
                   nil)))))
 
-;; doc: (when-let [name expr] & body) — evaluates expr once; when the
-;; doc: value is non-nil, binds it to name and evaluates body, returning
-;; doc: the last body value; nil otherwise. The binding must be a
-;; doc: two-element vector; the name slot accepts a destructuring
-;; doc: pattern. Unlike Clojure, a false value is non-nil here and so
-;; doc: binds (zio's boundary: the check is nil, not truthiness).
-;; doc:
-;; doc:   (when-let [x 5] (* x 2))
-;; doc:   ; 预期 10
-;; doc:   (when-let [x nil] :ran)
-;; doc:   ; 预期 nil
+;; (when-let [name expr] & body) — evaluates expr once; when the
+;; value is non-nil, binds it to name and evaluates body, returning
+;; the last body value; nil otherwise. The binding must be a
+;; two-element vector; the name slot accepts a destructuring
+;; pattern. Unlike Clojure, a false value is non-nil here and so
+;; binds (zio's boundary: the check is nil, not truthiness).
+;;
+;;   (when-let [x 5] (* x 2))
+;;   ; 预期 10
+;;   (when-let [x nil] :ran)
+;;   ; 预期 nil
 (defmacro when-let [binding & body]
   (if (or (not (vector? binding)) (not= (count binding) 2))
     (error "when-let requires a two-element [name expr] vector binding")
@@ -646,16 +647,16 @@
                   (list 'let (vector (nth binding 0) g) (cons 'do body))
                   nil)))))
 
-;; doc: (if-let [name expr] then else?) — evaluates expr once; non-nil
-;; doc: binds it to name and evaluates then; otherwise evaluates else,
-;; doc: or nil when the else branch is absent. The binding must be a
-;; doc: two-element vector; the name slot accepts a destructuring
-;; doc: pattern. Same non-nil boundary as when-let.
-;; doc:
-;; doc:   (if-let [x 5] :yes :no)
-;; doc:   ; 预期 :yes
-;; doc:   (if-let [x nil] :yes :no)
-;; doc:   ; 预期 :no
+;; (if-let [name expr] then else?) — evaluates expr once; non-nil
+;; binds it to name and evaluates then; otherwise evaluates else,
+;; or nil when the else branch is absent. The binding must be a
+;; two-element vector; the name slot accepts a destructuring
+;; pattern. Same non-nil boundary as when-let.
+;;
+;;   (if-let [x 5] :yes :no)
+;;   ; 预期 :yes
+;;   (if-let [x nil] :yes :no)
+;;   ; 预期 :no
 (defmacro if-let [binding & then-else]
   (if (or (not (vector? binding)) (not= (count binding) 2))
     (error "if-let requires a two-element [name expr] vector binding")
@@ -676,16 +677,16 @@
 ;; vector of one-character strings; a lone brace is neither a placeholder
 ;; nor an escape, so it is refused.
 
-;; doc: (core--string-chars s) → vector — s as one-character strings.
-;; doc: Internal helper for format.
+;; (core--string-chars s) → vector — s as one-character strings.
+;; Internal helper for format.
 (defun core--string-chars [s]
   (if (= (count s) 0)
     []
     (slice (str-split "" s) 1 (dec (count (str-split "" s))))))
 
-;; doc: (core--format-scan chars i) → integer — the number of `{}`
-;; doc: placeholders from index i on, refusing lone braces. Internal
-;; doc: helper for format.
+;; (core--format-scan chars i) → integer — the number of `{}`
+;; placeholders from index i on, refusing lone braces. Internal
+;; helper for format.
 (defun core--format-scan [chars i]
   (if (>= i (count chars))
     0
@@ -703,10 +704,10 @@
             (error "format: a lone '}' is not valid; use '}}' for a literal brace"))
           (core--format-scan chars (+ i 1)))))))
 
-;; doc: (core--format-render chars i args) → vector — the output pieces
-;; doc: from index i on, consuming args as placeholders are met. The
-;; doc: caller has already matched placeholder and argument counts.
-;; doc: Internal helper for format.
+;; (core--format-render chars i args) → vector — the output pieces
+;; from index i on, consuming args as placeholders are met. The
+;; caller has already matched placeholder and argument counts.
+;; Internal helper for format.
 (defun core--format-render [chars i args]
   (if (>= i (count chars))
     []
@@ -720,11 +721,11 @@
           (into ["}"] (core--format-render chars (+ i 2) args))
           (into [c] (core--format-render chars (+ i 1) args)))))))
 
-;; doc: (format fmt & args) → string — fmt with each {} placeholder
-;; doc: replaced by (str arg), left to right; {{ and }} render literal
-;; doc: braces. A placeholder/argument count mismatch, a lone brace, or a
-;; doc: non-string fmt is a typed refusal. Returns the string; nothing
-;; doc: is printed.
+;; (format fmt & args) → string — fmt with each {} placeholder
+;; replaced by (str arg), left to right; {{ and }} render literal
+;; braces. A placeholder/argument count mismatch, a lone brace, or a
+;; non-string fmt is a typed refusal. Returns the string; nothing
+;; is printed.
 (defun format [fmt & args]
   (if (string? fmt)
     (let* [chars (core--string-chars fmt)
@@ -743,8 +744,8 @@
 ;; rendered a collection argument as its printed form instead of
 ;; joining it.
 
-;; doc: (core--join-from items sep) → string — items joined with sep,
-;; doc: each rendered with str. Internal helper for str-join.
+;; (core--join-from items sep) → string — items joined with sep,
+;; each rendered with str. Internal helper for str-join.
 (defun core--join-from [items sep]
   (loop [c items acc "" first? true]
     (if (or (nil? c) (= (count c) 0))
@@ -753,17 +754,17 @@
         (recur (rest c) (str (first c)) false)
         (recur (rest c) (str acc sep (first c)) false)))))
 
-;; doc: (str-join sep coll) / (str-join sep item ...) → string — join
-;; doc: with sep. A two-argument call whose second argument is a list or
-;; doc: vector joins that collection's elements (each rendered with
-;; doc: str); any other call shape is variadic over the arguments after
-;; doc: sep, the pre-0.3 form, kept for compatibility. A non-string sep
-;; doc: is a typed refusal.
-;; doc:
-;; doc:   (str-join "-" ["a" "b"])
-;; doc:   ; 预期 "a-b"
-;; doc:   (str-join "-" "a" "b")
-;; doc:   ; 预期 "a-b"
+;; (str-join sep coll) / (str-join sep item ...) → string — join
+;; with sep. A two-argument call whose second argument is a list or
+;; vector joins that collection's elements (each rendered with
+;; str); any other call shape is variadic over the arguments after
+;; sep, the pre-0.3 form, kept for compatibility. A non-string sep
+;; is a typed refusal.
+;;
+;;   (str-join "-" ["a" "b"])
+;;   ; 预期 "a-b"
+;;   (str-join "-" "a" "b")
+;;   ; 预期 "a-b"
 (defun str-join [sep & parts]
   (if (not (string? sep))
     (error "str-join requires a string separator")
@@ -782,8 +783,8 @@
 ;; packages use) and cells print as their function form; the :get/:set!
 ;; dispatch protocol is an implementation detail.
 
-;; doc: (make-cell v) → cell — a fresh mutable box holding v. Two cells
-;; doc: are never the same unit, even when their contents are equal.
+;; (make-cell v) → cell — a fresh mutable box holding v. Two cells
+;; are never the same unit, even when their contents are equal.
 (defun make-cell [v]
   (let [val v]
     (fn [msg & args]
@@ -795,18 +796,18 @@
             (error "cell dispatch of :set! takes exactly one value"))
           (error "cell: unknown message; use cell-get or cell-set!"))))))
 
-;; doc: (cell-get c) → the cell's current value. Anything that is not a
-;; doc: function is refused by name; telling a non-cell function apart
-;; doc: would mean calling it, so that boundary is documented rather
-;; doc: than enforced (ADR-041).
+;; (cell-get c) → the cell's current value. Anything that is not a
+;; function is refused by name; telling a non-cell function apart
+;; would mean calling it, so that boundary is documented rather
+;; than enforced (ADR-041).
 (defun cell-get [c]
   (if (fn? c)
     (c :get)
     (error "cell-get requires a cell (make-cell)")))
 
-;; doc: (cell-set! c v) → v — writes v into the cell, visible to the
-;; doc: next cell-get, and returns it: the same value set! itself
-;; doc: yields. Same non-function refusal as cell-get.
+;; (cell-set! c v) → v — writes v into the cell, visible to the
+;; next cell-get, and returns it: the same value set! itself
+;; yields. Same non-function refusal as cell-get.
 (defun cell-set! [c v]
   (if (fn? c)
     (c :set! v)
@@ -821,35 +822,35 @@
 ;; at construction time; their expansions introduce no bindings, so no
 ;; gensym hygiene is needed.
 
-;; doc: (core--memo-proc p) → zero-argument function — calls p on the
-;; doc: first invocation, caches the result, and hands back the cache
-;; doc: afterwards. Internal helper behind delay/cons-stream.
+;; (core--memo-proc p) → zero-argument function — calls p on the
+;; first invocation, caches the result, and hands back the cache
+;; afterwards. Internal helper behind delay/cons-stream.
 (defun core--memo-proc [p]
   (let [ran? false result nil]
     (fn []
       (if ran? result
         (do (set! result (p)) (set! ran? true) result)))))
 
-;; doc: (delay expr) → promise — a memoized zero-argument function; expr
-;; doc: runs on the first (force ...) and its value is reused afterwards.
+;; (delay expr) → promise — a memoized zero-argument function; expr
+;; runs on the first (force ...) and its value is reused afterwards.
 (defmacro delay [expr]
   (list 'core--memo-proc (list 'fn '[] expr)))
 
-;; doc: (force p) → the promise's value, computed exactly once per
-;; doc: promise. Forcing a non-function is the call machinery's own
-;; doc: not-a-function refusal.
+;; (force p) → the promise's value, computed exactly once per
+;; promise. Forcing a non-function is the call machinery's own
+;; not-a-function refusal.
 (defun force [p] (p))
 
-;; doc: (cons-stream a b) → stream — the [a (delay b)] binary table: a
-;; doc: is evaluated now, b only when the tail is first forced.
+;; (cons-stream a b) → stream — the [a (delay b)] binary table: a
+;; is evaluated now, b only when the tail is first forced.
 (defmacro cons-stream [a b]
   (list 'list a (list 'core--memo-proc (list 'fn '[] b))))
 
-;; doc: (stream-car s) → the head of stream s. The empty stream (nil)
-;; doc: and non-stream values hit car's own typed refusal.
+;; (stream-car s) → the head of stream s. The empty stream (nil)
+;; and non-stream values hit car's own typed refusal.
 (defun stream-car [s] (car s))
 
-;; doc: (stream-cdr s) → the forced tail of s, the next stream cell.
+;; (stream-cdr s) → the forced tail of s, the next stream cell.
 (defun stream-cdr [s] ((car (cdr s))))
 
 ;; ── Module export marker ─────────────────────────────────────

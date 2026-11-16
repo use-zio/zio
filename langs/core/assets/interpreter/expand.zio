@@ -1,4 +1,4 @@
-;; doc: One-step macro expansion. The evaluator invokes this only at reached calls.
+;; One-step macro expansion. The evaluator invokes this only at reached calls.
 ;; Source syntax retains its spans; code manufactured from plain data has none.
 (def zi--hygiene-counter 0)
 
@@ -47,7 +47,7 @@
       (recur (+ i 1)
         (vector-conj out (zi--expand-data-node (get items i) by call-span))))))
 
-;; doc: Convert data-only values to validated syntax, without fabricating spans.
+;; Convert data-only values to validated syntax, without fabricating spans.
 ;; call-span locates conversion errors, never the generated node itself.
 (defun zi-expand-data [data by call-span]
   (let [node (zi--expand-data-node data by call-span)]
@@ -301,7 +301,7 @@
                       (if (nil? bindings) (recur (+ i 1))
                         (get (zi--expand-template (get pair 1) bindings literals {} []) 0)))))))))))))
 
-;; doc: Expand exactly one macro call using its definition environment. Procedural
+;; Expand exactly one macro call using its definition environment. Procedural
 ;; bodies enter zi-apply at runtime, allowing reader/expand/evaluator load order.
 ;; The returned tree records the macro call-site without replacing definition spans.
 (defun zi-expand [descriptor args-nodes call-node]

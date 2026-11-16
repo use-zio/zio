@@ -1,7 +1,7 @@
 // Documentation rich-text layer, loaded sitewide from Base.astro.
 // Four upgrades, all client-side so they apply uniformly to Astro's markdown
-// pipeline (docs/book/blog) and the reference pages built from `;; doc:`
-// comments:
+// pipeline (docs/book/blog) and the reference pages built from the `;;`
+// doc-comment blocks in Zio sources:
 //   1. Lisp-family code blocks get a real highlighter — Shiki's lisp grammar
 //      paints everything one color, so zio/lisp/clojure blocks are re-tokenized
 //      here with nesting-depth rainbow parens.
