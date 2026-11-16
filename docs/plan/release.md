@@ -117,9 +117,10 @@ The planned complete developer package includes the interpreter, compiler,
 LSP, syntax resources, WASM and documentation in one release and one version.
 The unified CLI target covers `compile/build/image/self-build/fmt/lsp/mcp`;
 `zio mcp` is not implemented yet (current entry: standalone `zio-mcp`).
-The public WASM filename target is `zio_core.wasm`; current wasm-bindgen
-output is still `zio_core_bg.wasm` with its glue. This round does not rename
-assets, migrate registries or republish 0.2.2.
+The public WASM filename is `zio_core.wasm`; issue #33 renames wasm-bindgen's
+`zio_core_bg.wasm` default onto the public name at build time (breaking — no
+legacy alias is kept). This round does not migrate registries or republish
+0.2.2.
 External interpreted and compiled languages integrate through engine libraries;
 `inline` denotes foreign-code entry, not necessarily immediate `eval`.
 Native JavaScript is already bundled this way (J00: a QuickJS realm via the

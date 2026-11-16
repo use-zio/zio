@@ -21,8 +21,8 @@
   "files": [
     "zio_core.js",
     "zio_core.d.ts",
-    "zio_core_bg.wasm",
-    "zio_core_bg.wasm.d.ts"
+    "zio_core.wasm",
+    "zio_core.wasm.d.ts"
   ],
   "publishConfig": {
     "access": "public"

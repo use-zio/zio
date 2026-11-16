@@ -95,7 +95,7 @@ export const roadmapFeatures: Feature[] = [
     id: 'embedding', title: '直接嵌入 Rust 与 JavaScript 应用', status: 'planned',
     environments: ['native', 'browser', 'foreign'],
     description: '在已有 Rust core 与浏览器 WASM 入口上，建立清晰的公共嵌入接口、值转换、会话与权限生命周期，而不要求应用启动完整开发工具。',
-    limitation: '统一、稳定的公共嵌入合同尚待交付；目标 zio_core.wasm 不是当前 wasm-bindgen 产物 zio_core_bg.wasm 的已完成更名。',
+    limitation: '统一、稳定的公共嵌入合同尚待交付；wasm 产物命名已统一为公开名 zio_core.wasm，嵌入 API 本身仍是目标。',
     links: [{ label: '嵌入与发行方向', path: 'https://github.com/use-zio/zio/blob/main/docs/plan/roadmap.md' }, { label: '当前接口边界', path: 'https://github.com/use-zio/zio/blob/main/docs/plan/feature-matrix.md' }],
   },
   {
