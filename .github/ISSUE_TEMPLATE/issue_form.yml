@@ -1,0 +1,84 @@
+name: 问题报告
+description: 按 zio issue 规范提交——说明 / 场景 / 复现 / 关联
+labels: ["type/bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        规范见 AGENTS.md「Issue 规范」节。标题保持 `[域] 一句话主张` 格式，
+        域与 area 标签同名（如 `[harness]`、`[wp-08]`）。四个块：说明主张先行、
+        场景交代真实使用面、复现给最小步骤、关联挂既有材料。
+  - type: textarea
+    id: description
+    attributes:
+      label: 说明
+      description: 是什么、为什么是问题。主张一句话讲清，证据（行为/日志/代码位置）随后。
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 场景
+      description: 谁在什么真实使用场景撞上它。没有用户场景的理论问题写明"仅设计洁癖"并解释为什么仍值得修。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现
+      description: 最小步骤（命令/代码），期望 vs 实际。不可复现的设计主张在说明里给出论据代替。
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: 关联
+      description: 相关 PR / issue / 设计文档（docs/design/...）。无则留空。
+    validations:
+      required: false
+  - type: dropdown
+    id: type
+    attributes:
+      label: 类型
+      description: 决定 type/* 标签；默认缺陷，可改。
+      options:
+        - label: 缺陷（type/bug）
+          labels: ["type/bug"]
+        - label: 新能力（type/feature）
+          labels: ["type/feature"]
+        - label: 重构（type/refactor）
+          labels: ["type/refactor"]
+        - label: 设计决策/合同草稿（type/design）
+          labels: ["type/design"]
+        - label: 发布与产物面（type/release）
+          labels: ["type/release"]
+        - label: 验收挂账（type/acceptance）
+          labels: ["type/acceptance"]
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 领域
+      description: 决定 area/* 标签。
+      options:
+        - label: 核心（area/core）
+          labels: ["area/core"]
+        - label: CLI（area/cli）
+          labels: ["area/cli"]
+        - label: MCP（area/mcp）
+          labels: ["area/mcp"]
+        - label: 三方语言桥（area/ffi）
+          labels: ["area/ffi"]
+        - label: wasm（area/wasm）
+          labels: ["area/wasm"]
+        - label: 站点（area/site）
+          labels: ["area/site"]
+        - label: 包管理（area/pkg）
+          labels: ["area/pkg"]
+        - label: 发布面（area/publish）
+          labels: ["area/publish"]
+        - label: 执行基座（area/harness）
+          labels: ["area/harness"]
+    validations:
+      required: true
