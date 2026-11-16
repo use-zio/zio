@@ -403,7 +403,7 @@ the whole PyPI payload — the per-interpreter matrix for free.
 | Executable container | `ghcr.io/use-zio/zio` with `zio` on PATH | `docker` |
 | Rust execution library | [`zio-core`](https://crates.io/crates/zio-core), `zio-js`, `zio-host`, `zio-lsp`, `zio-wasi`, `zio-cli` on crates.io; the `wasm` feature builds the browser engine | `crates` (needs `CRATES_TOKEN`) |
 | npm CLI | `@lszio/zio` — on first run downloads the release archive matching the installed version, verifies it against the published checksum, unpacks and runs `zio` | `npm-cli` (needs `NPM_TOKEN`) |
-| npm engine | `@lszio/zio-core` — the four wasm-bindgen files (`zio_core.js`, `zio_core.d.ts`, `zio_core_bg.wasm`, `zio_core_bg.wasm.d.ts`), separate from the native archives; `ZioSession` locates and loads the Zio runtime in browsers and Node | `npm` (needs `NPM_TOKEN`) |
+| npm engine | `@lszio/zio-core` — the four wasm-bindgen files (`zio_core.js`, `zio_core.d.ts`, `zio_core.wasm`, `zio_core.wasm.d.ts`), separate from the native archives; `ZioSession` locates and loads the Zio runtime in browsers and Node | `npm` (needs `NPM_TOKEN`) |
 | Python bindings | `zio_lang-<version>-cp39-abi3-<platform>.whl` attached to the GitHub release; `pip install <wheel>` then `import zio` — not on PyPI yet | `python` |
 | Single-file apps | `zio build INPUT --target native|browser|wasm-wasi -o APP` | produced by users |
 
