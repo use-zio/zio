@@ -1,0 +1,114 @@
+#+TITLE: 统一嵌入合同（ZIO-030）
+#+DESCRIPTION: js/ 双家族的冲突来源与统一合同：arity 分派 + (js/new {:global? true}) 全局会话形态——wasm 族成为 native 族的特例，值语义跟会话形态走。
+#+ORDER: 9
+#+STATUS: 草稿（待评审）
+
+同一 =js/= 前缀在 wasm 浏览器面与 native 引擎面是*两个语义不互为子集的家族*：同名不同义、单参/双参签名直接冲突，同一份 zio 代码在两面之间不可移植。本文是[[https://github.com/use-zio/zio/issues/32][issue #32]] 的设计草稿：先摆出冲突（全部按当前代码行为记录），再给出统一合同。双家族现状的如实分立记录见[[ffi.org][外语前缀与反向嵌入]]；本文不改变其"合同测试钉死各自边界"的方法，只把两族收进一个合同。
+
+* 现状：同名不同义
+
+两族都叫 =js/eval=，但下面每一行都来自实际代码：
+
+- wasm 浏览器族（=langs/core/src/wasm.rs=）：=js/eval= 严格单参，走 =js_sys::eval=——求值落在 *globalThis* 上，没有引擎概念，没有句柄。JS 对象没有自然 Zio 映射的，落为 opaque 的 ZOS 对象（类 =js-object=，打印形如 =#<js-object>=），可以经 =->= 串进下一次 =js/prop=。
+- native 引擎族（=contribs/native/js=）：=js/new= 建 QuickJS 引擎（一个 runtime 加一个 context），返回引擎 id；=js/eval= 要求双参 =(js/eval engine source)=。对象落为句柄字符串 =#js<engine>:<slot>=，句柄带引擎身份——跨引擎使用以名字报错，引擎销毁句柄即死。
+
+| | wasm 浏览器族 | native 引擎族（QuickJS） |
+|---+---+---|
+| 绑定 | globalThis 直通，无会话对象 | 引擎句柄（=js/new= 建，值即引擎 id） |
+| =js/eval= | 单参 =(js/eval code)= | 双参 =(js/eval engine source)= |
+| 成员面 | js/prop、js/set、js/call、js/console-log、js/dom-set-text、点分 =js/<global.path>= 符号 | js/call、js/call-this、js/get、js/set、js/on、js/eval-property |
+| JS 对象 | opaque =#<js-object>= | 句柄 =#js<engine>:<slot>= |
+| 整数 | Zio Integer 进 JS 走 double | i32 内 int、出界 BigInt 进；返回侧安全整数内 Integer、>2^53 经 BigInt 精确 |
+| 复合值 | 双向 JSON 深转（数据形） | 入参拒绝（无 JS 参数形式） |
+
+三处硬伤由此而来：
+
+1. *arity 冲突*：=(js/eval "…")= 在 wasm 面求值成功，native 面以 wrong-arg-count 拒绝——参数数不同即失败，这是 issue 场景的正体。
+2. *值语义冲突*：同一个 JS 对象，wasm 面给 opaque 值、native 面给句柄；同一个大整数，wasm 面进 JS 走 double、native 面走 BigInt。
+3. *同名异义*：=js/set= 第一参一面是 JS 对象、一面是引擎 id；=js/call= 一面是 =(js/call obj method & args)=、一面是 =(js/call engine handle args)=。
+
+统一不是把一族"翻面"成另一族——两族各自的真实边界由合同测试钉着，强行翻面破坏既有消费者。统一是给两族一个共同的合同，使同名同语义成立。
+
+* 统一合同：会话形态与 arity 分派
+
+原则一句话：*会话形态决定值语义，arity 决定落在哪个会话形态。*
+
+** 全局会话形态
+
+native 侧引入全局会话形态：=(js/new {:global? true})=。
+
+- 建立一个与当前 root 同寿命的隐式引擎，其 realm 的全局对象*就是*全局对象——绑定走 globalThis 直通，*无句柄语义*：求值结果不产生 =#js<engine>:<slot>= 句柄，JS 对象落为 opaque 值，与 wasm 族同规格。
+- 返回 nil。全局会话不是值：不可传递、不可引用，一个 root 至多一个。
+- 重复建立幂等：已存在全局会话的 root 上再次 =(js/new {:global? true})= 返回 nil，不新建。
+
+wasm 侧没有"建立"动作——=ZioSession= 构造即隐式拥有全局会话（恒有）。为使可移植代码两侧同名同接受，wasm 面的 =(js/new {:global? true})= 合法且是幂等 no-op。
+
+** arity 分派
+
+=js/eval= 按参数数分派，不按类型分派：
+
+| 调用形态 | 语义 | wasm 面 | native 面 |
+|---+---+---|---|
+| =(js/eval code)= | 当前全局会话求值 | 恒可用（隐式全局会话） | 未建全局会话时明确报错（文案见下） |
+| =(js/eval engine source)= | 引擎句柄求值（现状不变） | 不接受 | 现状不变 |
+
+native 面单参拒绝的文案指路（对齐既有英文错误词表）：
+
+#+BEGIN_SRC text
+js/eval with one argument requires a global session; create one with (js/new {:global? true})
+#+END_SRC
+
+** 值语义跟会话形态走
+
+| 跨界 | 全局会话形态 | 引擎会话形态 |
+|---+---+---|
+| Zio → JS 整数 | double（>2^53 失真，见下） | i32 内 int，出界 BigInt，精确 |
+| Zio → JS 复合值 | JSON 深转（数据形） | 拒绝 |
+| Zio → JS 对象 | opaque 值原样回传；ZOS 对象拒绝 | 拒绝 |
+| JS → Zio 整数 | 整值 double → Integer | 安全整数内 Integer，>2^53 经 BigInt 精确 |
+| JS → Zio 复合值 | opaque =#<js-object>= | =#js<engine>:<slot>= 句柄 |
+
+"会话形态决定值语义"使同名同语义成立：=js/eval= 不再一词三义，而是*一词两形*，每一形的值语义由形态唯一决定。代码在两面之间可移植的充要条件是"只依赖全局会话形态"——这正是 wasm 消费者已经写出的代码形状。
+
+一处有意的收紧：wasm 现状里 JS → Zio 的非有限数（NaN、±Infinity）落为 Float，与引擎族"拒绝并指名"不同。全局会话合同按引擎族收紧为*拒绝*。这是冻结面里唯一的收紧点：报错优于 NaN 静默传播，且依赖 NaN 传播的代码本就在两族合同之外。
+
+** wasm 族成为 native 族的特例
+
+统一后两族的关系可以一句话说完：*wasm 浏览器族 = native 引擎族在"恒有隐式全局会话、无引擎句柄面"下的特例。*
+
+- 值语义：全局会话形态的规则表与 wasm 现状逐条一致（除上述一处收紧）。
+- 面：全局会话形态下，wasm 的成员面 =js/prop= / =js/set= / =js/call=（=obj= first）与点分 =js/<global.path>= 符号解析按同规格在 native 全局会话形态提供；native 独有的 =js/on= / =js/call-this= / =js/eval-property= 属引擎会话形态，wasm 不声明。
+- 引擎会话形态在 wasm 面不存在（浏览器不提供第二 realm），feature-matrix 按面声明。
+
+** js/new 的参数面
+
+native =(js/new)= 零参 = 引擎会话（现状不变）；=(js/new opts)= 带数据 map = 会话形态选择，v1 只认 =:global?=。两侧接受面汇总：
+
+| 调用 | wasm | native |
+|---+---+---|
+| =(js/new)= | 不存在 | 引擎会话，返回引擎 id |
+| =(js/new {:global? true})= | 幂等 no-op | 建立全局会话，返回 nil |
+
+* 迁移路径
+
+| 消费者 | 现状 | 统一后 | 需要的动作 |
+|---+---+---|---|
+| npm =@lszio/zio-core= 单参用法 | 隐式全局会话 | 同左（合同冻结） | *零迁移* |
+| native 双参 =(js/eval engine source)= | 引擎句柄形态 | 同左 | *零迁移* |
+| native 想用单参 | wrong-arg-count 拒绝 | 先 =(js/new {:global? true})= | 新增一行建立会话 |
+
+新增面只有 =(js/new {:global? true})= 一项。没有签名改写，没有值语义翻转，没有弃用期。
+
+* 与 ZIO-031 的关系
+
+ZIO-030（统一嵌入合同）与 ZIO-031（JS/Python 可 import 宿主模块）在 feature-matrix 均为 Planned。本设计是 ZIO-030 的 js/ 维度：arity 分派与会话语义先落地，统一后的全局会话形态同时是 ZIO-031 的承载面——import 进来的宿主模块面向全局对象说话，不必每模块一个引擎句柄。ZIO-031 的设计以本合同的落地为前置。
+
+* 开放问题
+
+- *全局会话的生命周期归属*：全局会话挂在 root、EvalContext 还是进程上？与 harness 会话寿命、WP-05 的 owner/释放合同如何对接；root 关闭时在途 JS 对象的收尾次序。
+- *宿主异常 → zio 错误映射*：JS 异常文本与 QuickJS 错误对象如何进 EvalError 词表。现状两侧错误面粗糙（wasm =debug= 格式化、native 字符串拼接），统一错误词表挂 WP-09 的错误合同，本文不预设。
+- *js/new 参数面的统一程度*：=:memory-limit= / =:time-budget= 等引擎选项是否进 opts map；wasm 面对未知 opts 是拒绝还是忽略。v1 只收 =:global?=，其余待真实需求。
+
+* 状态
+
+草稿（待评审）——[[https://github.com/use-zio/zio/issues/32][issue #32]]，2026-11-16。实现待独立战役；两族的合同测试在此期间继续是各自边界的真值，本文落地时由统一合同测试替换。
