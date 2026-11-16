@@ -191,7 +191,7 @@ struct Session {
 type SessionCell = Rc<RefCell<Option<Session>>>;
 
 fn spawn_session(policy: &PyPolicy) -> Result<Session, EvalError> {
-    let (python, bridge, _, _, lifetime) = policy.spawn_config()?;
+    let (python, bridge, _, write_timeout, lifetime) = policy.spawn_config()?;
     // The bridge enforces the same frame cap the Rust side does; the cap
     // travels with the spawn so the two sides cannot drift apart.
     let mut argv = policy.argv.clone();
@@ -203,6 +203,7 @@ fn spawn_session(policy: &PyPolicy) -> Result<Session, EvalError> {
         &argv,
         &policy.environment,
         policy.max_frame_bytes,
+        write_timeout,
         lifetime,
     )?;
     Ok(Session {
@@ -243,10 +244,7 @@ fn conduct(
     operation: &Json,
     policy: &PyPolicy,
 ) -> Result<Value, EvalError> {
-    sidecar.write(
-        &json!({"id": id, "operation": operation}),
-        Duration::from_millis(policy.write_timeout_ms),
-    )?;
+    sidecar.write(&json!({"id": id, "operation": operation}))?;
     match sidecar.read(Duration::from_millis(policy.call_timeout_ms))? {
         Reply::Frame(frame) => validate_reply(frame, id),
         Reply::Timeout => Err(EvalError::custom(

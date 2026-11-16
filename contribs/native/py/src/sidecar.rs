@@ -1,39 +1,88 @@
-//! Bounded sidecar transport for the Python bridge: the spawn discipline
-//! and the NDJSON frame contract, mirroring the trusted tensor backend's
-//! shape (zio-host's `Process::start_trusted_backend` is crate-private, so
-//! this crate cannot reuse it — see the report on the API gap; the frame
-//! vocabulary here is kept identical so the two sidecars stay reviewable
-//! as one pattern).
+//! The Python bridge's bounded sidecar session.
 //!
-//! Every spawn is launcher-owned: the interpreter path and the bridge
-//! script come from `PyPolicy`, never from source data or application
-//! configuration. The child runs in its own process group under rlimits,
-//! speaks one JSON object per newline-delimited frame, and every read,
-//! write and the session as a whole is bounded by a deadline.
+//! The transport itself — process group, rlimits, nonblocking pipes,
+//! monitor thread, NDJSON frames, deadlines, group kill — lives in
+//! `zio-proc`, shared with zio-host. What stays here is what is
+//! Python-shaped: the launcher's authority turned into a spawn (the
+//! interpreter and bridge paths come from `PyPolicy`, never from source
+//! data), the `-I -u` interpreter flags, the frame vocabulary, and this
+//! crate's own error wording for the shared transport's structured
+//! failures.
+//!
+//! The frame contract is unchanged: one JSON object per
+//! newline-delimited frame, every read, write and the session as a
+//! whole bounded by a deadline.
 
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value as Json;
 use zio_core::error::EvalError;
+use zio_proc::{BoundedProcess, BoundedSpawnConfig, ProcBackend, ProcError, ProcessRead};
 
 /// How long a `shutdown`d or killed child may take to reap before the
 /// reaper gives up waiting for the exit status.
 const REAP_DEADLINE: Duration = Duration::from_secs(2);
-const READ_CHUNK: usize = 8192;
 
 fn invalid(message: impl AsRef<str>) -> EvalError {
     EvalError::custom(format!("invalid-input: {}", message.as_ref()))
 }
 
-fn backend(error: impl std::fmt::Display) -> EvalError {
-    EvalError::custom(format!("backend-failed: {error}"))
+/// Map the shared transport's structured failures onto this crate's
+/// error vocabulary. The class prefixes are promises made to callers;
+/// the wording stays owned here.
+fn map_error(error: ProcError) -> EvalError {
+    let backend = |message: String| EvalError::custom(format!("backend-failed: {message}"));
+    match error {
+        ProcError::Backend(backend_error) => map_backend(backend_error),
+        ProcError::FrameTooLarge => {
+            EvalError::custom("protocol-violation: sidecar frame exceeds byte limit")
+        }
+        ProcError::OutboundFrameTooLarge => {
+            EvalError::custom("resource-limit: outbound frame exceeds the byte limit")
+        }
+        ProcError::InvalidFrame(error) => {
+            EvalError::custom(format!("protocol-violation: invalid JSON frame: {error}"))
+        }
+        ProcError::TruncatedFrame => {
+            EvalError::custom("protocol-violation: truncated sidecar frame at EOF")
+        }
+        ProcError::StderrCapExceeded => {
+            EvalError::custom("protocol-violation: sidecar stderr exceeds byte limit")
+        }
+        ProcError::OutputCapExceeded => backend("sidecar stdout exceeds byte limit".into()),
+        ProcError::LifetimeExceeded => {
+            EvalError::custom("timeout: python sidecar exceeded its session lifetime")
+        }
+        ProcError::WriteDeadline => EvalError::custom("timeout: sidecar write deadline"),
+        ProcError::ExitFailure(_) => {
+            // Callers route this variant through `exit_failure`, which
+            // carries the child's stderr tail; this arm only exists so
+            // the mapping is total.
+            backend("python sidecar exited unsuccessfully".into())
+        }
+    }
+}
+
+fn map_backend(error: ProcBackend) -> EvalError {
+    let backend = |message: String| EvalError::custom(format!("backend-failed: {message}"));
+    match error {
+        ProcBackend::Spawn(error) => backend(format!("python sidecar spawn: {error}")),
+        ProcBackend::MissingStdin => backend("missing sidecar stdin".into()),
+        ProcBackend::MissingStdout => backend("missing sidecar stdout".into()),
+        ProcBackend::MissingStderr => backend("missing sidecar stderr".into()),
+        ProcBackend::Nonblocking(error) => backend(error.to_string()),
+        ProcBackend::StdinClosed => backend("sidecar stdin is closed".into()),
+        ProcBackend::StdoutClosed => backend("sidecar stdout is closed".into()),
+        ProcBackend::StderrClosed => backend("sidecar stderr is closed".into()),
+        ProcBackend::Io(error) => backend(error.to_string()),
+        ProcBackend::Serde(error) => backend(error.to_string()),
+        ProcBackend::ZeroWrite => backend("sidecar stdin returned a zero write".into()),
+        ProcBackend::ReapTimeout => backend("killed sidecar could not be reaped".into()),
+        ProcBackend::Reap(message) => backend(message),
+        ProcBackend::StderrIo(message) => backend(message),
+    }
 }
 
 /// One reply frame from the sidecar.
@@ -44,28 +93,7 @@ pub(crate) enum Reply {
 }
 
 pub(crate) struct Sidecar {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
-    stderr: Option<ChildStderr>,
-    /// Assembled bytes of the frame currently being read.
-    buffered: Vec<u8>,
-    /// Capped tail of everything the child wrote to stderr, for
-    /// diagnosability when a frame never arrives.
-    stderr_tail: Vec<u8>,
-    max_frame_bytes: usize,
-    max_stderr_bytes: usize,
-    lifetime: Instant,
-    eof: bool,
-}
-
-impl Drop for Sidecar {
-    /// A session dropped without `shutdown` still must not leak the
-    /// process group: SIGKILL the group and reap, best effort.
-    fn drop(&mut self) {
-        self.kill_group();
-        let _ = self.child.wait();
-    }
+    process: BoundedProcess,
 }
 
 impl Sidecar {
@@ -73,13 +101,15 @@ impl Sidecar {
     /// the bridge script's own directory; the environment is empty except
     /// for the launcher's grant. `-I` keeps the repository's modules and
     /// user startup files out of the interpreter; `-u` keeps replies from
-    /// sitting in a stdout buffer.
+    /// sitting in a stdout buffer. The process-group, rlimit, deadline
+    /// and kill discipline come from `zio-proc`.
     pub(crate) fn spawn(
         python: &Path,
         bridge: &Path,
         argv: &[String],
         environment: &BTreeMap<String, String>,
         max_frame_bytes: usize,
+        write_timeout: Duration,
         lifetime: Duration,
     ) -> Result<Self, EvalError> {
         let cwd = bridge
@@ -98,160 +128,50 @@ impl Sidecar {
                 bridge.display()
             )));
         }
-        let mut command = Command::new(python);
-        command
-            .args(["-I", "-u"])
-            .arg(bridge)
-            .args(argv)
-            .current_dir(cwd)
-            .env_clear()
-            .envs(environment)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Own process group: a SIGKILL to the group reaches interpreter
-        // children too, and nothing survives as an orphan.
-        command.process_group(0);
-        // The interpreter is launcher-trusted but still bounded. The CPU
-        // ceiling follows the session lifetime: a launcher that extends
-        // the session is extending the compute it paid for.
-        let cpu_seconds = lifetime.as_secs().max(1);
-        unsafe {
-            command.pre_exec(move || {
-                let limits = [
-                    (libc::RLIMIT_CPU, cpu_seconds),
-                    (libc::RLIMIT_NPROC, 64),
-                    (libc::RLIMIT_NOFILE, 256),
-                    (libc::RLIMIT_CORE, 0),
-                ];
-                for (kind, limit) in limits {
-                    let limit = libc::rlimit {
-                        rlim_cur: limit as libc::rlim_t,
-                        rlim_max: limit as libc::rlim_t,
-                    };
-                    if libc::setrlimit(kind, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| backend(format!("python sidecar spawn: {error}")))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| backend("missing sidecar stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| backend("missing sidecar stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| backend("missing sidecar stderr"))?;
-        // Nonblocking descriptors: every wait below is a poll with a
-        // deadline, never an unbounded block on a wedged child.
-        if let Err(error) = set_nonblocking(stdin.as_raw_fd())
-            .and_then(|_| set_nonblocking(stdout.as_raw_fd()))
-            .and_then(|_| set_nonblocking(stderr.as_raw_fd()))
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(backend(error));
-        }
-        Ok(Self {
-            child,
-            stdin: Some(stdin),
-            stdout: Some(stdout),
-            stderr: Some(stderr),
-            buffered: Vec::new(),
-            stderr_tail: Vec::new(),
+        let mut arguments = vec!["-I".into(), "-u".into()];
+        arguments.push(bridge.to_string_lossy().into_owned());
+        arguments.extend(argv.iter().cloned());
+        let config = BoundedSpawnConfig {
+            executable: python.to_path_buf(),
+            argv: arguments,
+            cwd: cwd.to_path_buf(),
+            environment: environment.clone(),
             max_frame_bytes,
+            // The bridge's replies are bounded per frame; a session may
+            // legitimately stream more than any cumulative cap.
+            max_output_bytes: None,
             max_stderr_bytes: 64 << 10,
-            lifetime: Instant::now() + lifetime,
-            eof: false,
-        })
+            lifetime,
+            write_timeout,
+            max_address_space: None,
+            // The CPU ceiling follows the session lifetime: a launcher
+            // that extends the session is extending the compute it paid for.
+            max_cpu_seconds: lifetime.as_secs().max(1),
+            max_processes: 64,
+            close_inherited_fds: false,
+        };
+        let process = BoundedProcess::spawn(&config).map_err(map_error)?;
+        Ok(Self { process })
     }
 
-    /// Write one NDJSON frame. The frame cap is checked before the first
-    /// byte moves; a child that stops reading is bounded by the write
-    /// deadline, after which the session is killed rather than hung.
-    pub(crate) fn write(&mut self, frame: &Json, write_timeout: Duration) -> Result<(), EvalError> {
-        self.lifetime_check()?;
-        let mut wire = serde_json::to_vec(frame).map_err(backend)?;
-        if wire.len() > self.max_frame_bytes {
-            return Err(EvalError::custom(
-                "resource-limit: outbound frame exceeds the byte limit",
-            ));
-        }
-        wire.push(b'\n');
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| backend("sidecar stdin is closed"))?;
-        let deadline = Instant::now() + write_timeout;
-        let mut position = 0;
-        while position < wire.len() {
-            match stdin.write(&wire[position..]) {
-                Ok(0) => {
-                    self.kill()?;
-                    return Err(backend("sidecar stdin returned a zero write"));
-                }
-                Ok(written) => position += written,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        self.kill()?;
-                        return Err(EvalError::custom("timeout: sidecar write deadline"));
-                    }
-                    poll_one(stdin.as_raw_fd(), libc::POLLOUT, remaining).map_err(backend)?;
-                }
-                Err(error) => {
-                    self.kill()?;
-                    return Err(backend(error));
-                }
-            }
-        }
-        Ok(())
+    /// Write one request frame. The frame cap is checked before the
+    /// first byte moves; a child that stops reading is bounded by the
+    /// write deadline, after which the session is killed rather than hung.
+    pub(crate) fn write(&mut self, frame: &Json) -> Result<(), EvalError> {
+        self.process.write(frame).map_err(map_error)
     }
 
     /// Read one reply frame, bounded by `timeout`. Transport failure,
-    /// protocol violation, child exit or lifetime expiry all kill the
+    /// protocol violation, child exit or lifetime expiry all end the
     /// session: the channel cannot be trusted after any of them.
     pub(crate) fn read(&mut self, timeout: Duration) -> Result<Reply, EvalError> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            self.lifetime_check()?;
-            if let Some(frame) = self.next_buffered()? {
-                return Ok(Reply::Frame(frame));
-            }
-            if self.eof {
-                if !self.buffered.is_empty() {
-                    let _ = self.kill();
-                    return Err(EvalError::custom(
-                        "protocol-violation: truncated sidecar frame at EOF",
-                    ));
-                }
-                return Err(self.exit_failure());
-            }
-            if self.child.try_wait().map_err(backend)?.is_some() {
-                self.drain_stdout()?;
-                return Err(self.exit_failure());
-            }
-            self.drain_stderr()?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(Reply::Timeout);
-            }
-            let slice = remaining.min(Duration::from_millis(10));
-            let (stdout_ready, _) =
-                poll_both(self.stdout_fd()?, self.stderr_fd()?, slice).map_err(backend)?;
-            if stdout_ready {
-                self.read_stdout()?;
-            }
+        match self.process.read(timeout) {
+            Ok(ProcessRead::Frame(frame)) => Ok(Reply::Frame(frame)),
+            Ok(ProcessRead::Timeout) => Ok(Reply::Timeout),
+            // A sidecar that goes silent has failed the RPC, whether it
+            // exited cleanly or not; its stderr tail names why.
+            Ok(ProcessRead::Eof) | Err(ProcError::ExitFailure(_)) => Err(self.exit_failure()),
+            Err(error) => Err(map_error(error)),
         }
     }
 
@@ -259,47 +179,20 @@ impl Sidecar {
     /// signal), give the child a grace period, then SIGKILL the group and
     /// reap either way.
     pub(crate) fn shutdown(&mut self) -> Result<(), EvalError> {
-        self.stdin.take();
-        let deadline = Instant::now() + REAP_DEADLINE;
-        loop {
-            match self.child.try_wait().map_err(backend)? {
-                Some(_) => {
-                    self.drain_stderr()?;
-                    return Ok(());
-                }
-                None if Instant::now() >= deadline => break,
-                None => std::thread::sleep(Duration::from_millis(5)),
-            }
-        }
-        self.kill()?;
-        Ok(())
-    }
-
-    /// Kill the process group and reap. Returns the child's stderr tail so
-    /// a silent death still carries its diagnosis.
-    pub(crate) fn kill(&mut self) -> Result<(), EvalError> {
-        self.stdin.take();
-        self.stdout.take();
-        self.eof = true;
-        self.kill_group();
-        let deadline = Instant::now() + REAP_DEADLINE;
-        loop {
-            match self.child.try_wait().map_err(backend)? {
-                Some(_) => {
-                    self.drain_stderr()?;
-                    return Ok(());
-                }
-                None if Instant::now() >= deadline => {
-                    return Err(backend("killed sidecar could not be reaped"));
-                }
-                None => std::thread::sleep(Duration::from_millis(5)),
-            }
+        self.process.close_stdin();
+        match self.process.wait(REAP_DEADLINE) {
+            Ok(Some(_)) => Ok(()),
+            // Still alive at the grace deadline — or a monitor failure
+            // recorded on the way (the monitor has already killed a child
+            // it capped or timed out): reap through the group kill.
+            _ => self.process.kill().map(|_| ()).map_err(map_error),
         }
     }
 
     /// The capped stderr tail, for error messages.
-    pub(crate) fn stderr_text(&self) -> String {
-        let text = String::from_utf8_lossy(&self.stderr_tail);
+    fn stderr_text(&self) -> String {
+        let tail = self.process.stderr_tail();
+        let text = String::from_utf8_lossy(&tail);
         text.lines()
             .last()
             .unwrap_or("")
@@ -308,139 +201,14 @@ impl Sidecar {
             .collect()
     }
 
-    fn stdout_fd(&self) -> Result<RawFd, EvalError> {
-        self.stdout
-            .as_ref()
-            .map(|out| out.as_raw_fd())
-            .ok_or_else(|| backend("sidecar stdout is closed"))
-    }
-
-    fn stderr_fd(&self) -> Result<RawFd, EvalError> {
-        self.stderr
-            .as_ref()
-            .map(|err| err.as_raw_fd())
-            .ok_or_else(|| backend("sidecar stderr is closed"))
-    }
-
-    fn kill_group(&mut self) {
-        let pid = self.child.id();
-        if pid != 0 {
-            // Negative pid: signal the whole process group set at spawn.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.kill();
-    }
-
-    fn lifetime_check(&mut self) -> Result<(), EvalError> {
-        if Instant::now() >= self.lifetime {
-            let _ = self.kill();
-            return Err(EvalError::custom(
-                "timeout: python sidecar exceeded its session lifetime",
-            ));
-        }
-        Ok(())
-    }
-
-    fn read_stdout(&mut self) -> Result<(), EvalError> {
-        let stdout = self
-            .stdout
-            .as_mut()
-            .ok_or_else(|| backend("sidecar stdout is closed"))?;
-        let mut chunk = [0u8; READ_CHUNK];
-        match stdout.read(&mut chunk) {
-            Ok(0) => self.eof = true,
-            Ok(read) => self.buffered.extend_from_slice(&chunk[..read]),
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => return Err(backend(error)),
-        }
-        Ok(())
-    }
-
-    /// Drain stdout to EOF after the child has exited, so a final
-    /// truncated frame is diagnosed rather than lost.
-    fn drain_stdout(&mut self) -> Result<(), EvalError> {
-        while !self.eof {
-            let stdout = self
-                .stdout
-                .as_mut()
-                .ok_or_else(|| backend("sidecar stdout is closed"))?;
-            let mut chunk = [0u8; READ_CHUNK];
-            match stdout.read(&mut chunk) {
-                Ok(0) => self.eof = true,
-                Ok(read) => self.buffered.extend_from_slice(&chunk[..read]),
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) => return Err(backend(error)),
-            }
-        }
-        Ok(())
-    }
-
-    /// Collect everything the child wrote to stderr so far. stderr is a
-    /// diagnostic channel, never a data channel: crossing the byte cap is
-    /// a protocol violation and ends the session.
-    fn drain_stderr(&mut self) -> Result<(), EvalError> {
-        let Some(stderr) = self.stderr.as_mut() else {
-            return Ok(());
-        };
-        let mut chunk = [0u8; READ_CHUNK];
-        loop {
-            match stderr.read(&mut chunk) {
-                Ok(0) => return Ok(()),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => return Err(backend(error)),
-                Ok(read) => {
-                    if self.stderr_tail.len() + read > self.max_stderr_bytes {
-                        let _ = self.kill();
-                        return Err(EvalError::custom(
-                            "protocol-violation: sidecar stderr exceeds byte limit",
-                        ));
-                    }
-                    self.stderr_tail.extend_from_slice(&chunk[..read]);
-                }
-            }
-        }
-    }
-
-    fn next_buffered(&mut self) -> Result<Option<Json>, EvalError> {
-        let Some(newline) = self.buffered.iter().position(|byte| *byte == b'\n') else {
-            if self.buffered.len() > self.max_frame_bytes {
-                let _ = self.kill();
-                return Err(EvalError::custom(
-                    "protocol-violation: sidecar frame exceeds byte limit",
-                ));
-            }
-            return Ok(None);
-        };
-        if newline > self.max_frame_bytes {
-            let _ = self.kill();
-            return Err(EvalError::custom(
-                "protocol-violation: sidecar frame exceeds byte limit",
-            ));
-        }
-        let frame = serde_json::from_slice(&self.buffered[..newline]).map_err(|error| {
-            EvalError::custom(format!("protocol-violation: invalid JSON frame: {error}"))
-        })?;
-        self.buffered.drain(..newline + 1);
-        Ok(Some(frame))
-    }
-
+    /// The error for a sidecar that died before replying: the exit
+    /// summary plus the last line it said on stderr, so a silent death
+    /// is still diagnosed.
     fn exit_failure(&mut self) -> EvalError {
-        let _ = self.kill();
-        let status = self.child.try_wait();
-        let summary = match status {
-            Ok(Some(exit)) => format!(
-                "code {:?} signal {:?}",
-                exit.code(),
-                std::os::unix::process::ExitStatusExt::signal(&exit)
-            ),
-            _ => "unavailable".to_string(),
+        let killed = self.process.kill().ok();
+        let summary = match killed {
+            Some(exit) => format!("code {:?} signal {:?}", exit.code, exit.signal),
+            None => "unavailable".to_string(),
         };
         let stderr = self.stderr_text();
         EvalError::custom(if stderr.is_empty() {
@@ -448,83 +216,5 @@ impl Sidecar {
         } else {
             format!("backend-failed: python sidecar EOF ({summary}): {stderr}")
         })
-    }
-}
-
-fn set_nonblocking(fd: RawFd) -> std::io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn poll_one(fd: RawFd, events: i16, timeout: Duration) -> std::io::Result<bool> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let mut descriptor = libc::pollfd {
-            fd,
-            events,
-            revents: 0,
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let ready = unsafe {
-            libc::poll(
-                &mut descriptor,
-                1,
-                remaining.as_millis().min(i32::MAX as u128) as i32,
-            )
-        };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
-        return Ok(ready > 0 && descriptor.revents & (events | libc::POLLHUP | libc::POLLERR) != 0);
-    }
-}
-
-/// Poll both pipe descriptors for readability; returns which are ready.
-/// POLLHUP/POLLERR count as ready so a closed pipe is discovered by
-/// reading it, never by hanging on a poll that never fires.
-fn poll_both(stdout: RawFd, stderr: RawFd, timeout: Duration) -> std::io::Result<(bool, bool)> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let mut descriptors = [
-            libc::pollfd {
-                fd: stdout,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: stderr,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let ready = unsafe {
-            libc::poll(
-                descriptors.as_mut_ptr(),
-                2,
-                remaining.as_millis().min(i32::MAX as u128) as i32,
-            )
-        };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
-        let events = |revents: i16| {
-            revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
-        };
-        return Ok((
-            events(descriptors[0].revents),
-            events(descriptors[1].revents),
-        ));
     }
 }

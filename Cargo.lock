@@ -1999,6 +1999,7 @@ dependencies = [
  "tokio",
  "ureq",
  "zio-core",
+ "zio-proc",
 ]
 
 [[package]]
@@ -2038,12 +2039,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "zio-py"
+name = "zio-proc"
 version = "0.6.0"
 dependencies = [
  "libc",
  "serde_json",
+]
+
+[[package]]
+name = "zio-py"
+version = "0.6.0"
+dependencies = [
+ "serde_json",
  "zio-core",
+ "zio-proc",
 ]
 
 [[package]]
