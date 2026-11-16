@@ -657,3 +657,30 @@ image identity, current-package context, and macro-phase resolution each
 have a contract test. Not done, and requiring a new 细则 first: symbols
 carrying package identity through reader/wire/image (the reading side of
 ADR-024's "参与读取").
+
+## zioge campaign P1/P2/P5-s1 acceptance (ADR-045/046/047) — 2026-11-17
+
+The 0.7 zioge campaign's first three implementation slices landed on
+`feat/zioge-live-exploration`: P0 froze the contracts (ADR-045～048,
+`docs/design/zioge.org`, `docs/design/exploration.org`), P1 delivered the
+zioge container and closed the snapshot gaps, P2 delivered the unified
+I/O resource layer, and P5-s1 retired the `doc:` prefix under the frozen
+doc contract. Acceptance details live in
+`plan/history/2026-11-17-zioge-p1-p2-acceptance.md`.
+
+| Executed check | Observed result | Boundary |
+| --- | --- | --- |
+| `cargo test -p zio-core --test archive_contract` | 13 passed: deterministic byte-identical archives, frozen path rules (NFC/case/reserved/drive/dot-segment) enforced at write and read, per-entry byte budget, compression-ratio bomb rejection (100×), symlink and unknown-method fail-closed, stable sha256 | Ratio cap and entry budgets are the frozen defaults; per-caller limits are injectable |
+| `cargo test -p zio-core --test zioge_contract` | 11 passed: container roundtrip preserves closure behavior; manifest emit→parse fixed point; tampered snapshot bytes rejected on digest; kind env/app × entry consistency both directions; runtime compatibility is major.minor (ADR-045 决定 5), replacing the exact-string gate; unnamed compiled functions restore by `fn_index`; compiled macros restore compiled (previously a guaranteed `malformed reference` failure — real defect fixed); legacy `zio-image` graph codec unchanged inside the container | CLI still writes/consumes the legacy `.zio-image` surface until P4's command switchover |
+| `cargo test -p zio-core --test vfs_contract` + `cargo test -p zio-host --test mount_contract` | 24 + 4 passed: byte files round-trip (PNG header sequence), mirror hit = bytes, mirror miss = nonexistent (never a host fallback — pinned against a real host file), write to a mount = typed `ReadOnlyPath` regardless of entry existence, quota covers text+byte writes, resource reads need no FileRead while host reads do, `require` never loads code from the mirror mount, mount matching is segment-bounded | Host-side `external_mounts` maps granted dirs as mounts; non-NFC granted spellings are rejected by the path rules (launcher must grant NFC) |
+| `cargo test -p zio-core --test query_contract` + `--test stdlib_surface_contract` | 26 + 43 passed after P5-s1: `#+DOC_FORMAT:` file header (org default, markdown declaration, block-level override, unknown value = typed error with span), describe map gains `:doc-format` (natives/special forms: nil), `doc:` prefix retired to a plain-comment synonym (force-include removed) | Markdown is declaration/strip/propagate only — fenced-code body semantics belong to the DocRecord model and are NOT claimed |
+| Full migration comparison (P5-s1) | 326 symbol doc texts, documentation status, and example texts byte-identical before vs after the 631-place `;; doc:` retirement; only example source line numbers +1 from core.zio's new format-header line | Self-build `--verify` exit 0 on the migrated assets; std-core site reference page 15→78 symbols (defun extraction gap fixed) |
+| `RUST_MIN_STACK=134217728 cargo test --workspace --all-features --exclude zio-lang` | exit 0, 73 suites / 903 passed / 0 failed (P1 gate); merged P1+P2+P5 tree gate rerun recorded in the acceptance file | `zio-lang` excluded: pre-existing pyo3/libpython link gap on this machine (reproduced at e8f4fa0, pre-campaign); maturin release path unaffected; fix belongs to the release work package |
+| `tools/project-status.sh` regenerated | 10 crates / 948 tests / 151 natives / 46 special forms, `--check` ok | +24 tests (P1 contracts), +4 natives (`slurp-bytes`, `spit-bytes`, `resource-slurp`, `resource-list`), +28 (P2 vfs 24 + mount 4) |
+
+Not done and honestly pending: P1c (image-carried doc metadata, waits for
+the P5 extractor contract to settle — now unblocked), P3 external
+contract providers (SQLite/PostgreSQL), P4 lifecycle commands
+(`check`/`prepare`/`convert`, bundle→zioge payload switch), and the
+P5-s2 single-authority exporter (blocked on per-file module-entry
+surface: only 2/10 libs files currently carry module entries).

@@ -29,6 +29,12 @@
 - **ZIO-030 统一嵌入合同设计草稿**（#32，PR #48；docs/design/embed-contract.org）：js/ 双家族统一合同——arity 分派 + `(js/new {:global? true})` 全局会话形态，wasm 族成为 native 族特例，单参/双参用法双零迁移；实现待后续战役。
 - **rs/ 声明式 cargo 依赖设计草稿**（#35，PR #48；docs/design/rust-deps.org）：`:rust-deps` 清单 + 桥 crate 生成（挂进既有 `zio build` 流程）+ 锁文件/离线对齐 WP-08；先决 WP-09 值合同，实现待独立战役。
 - **zioge 0.7 战役 P0 合同冻结**（feat/zioge-live-exploration）：ADR-045～048（单一 ZIP 容器 `.zioge` + 受限 Zio data 清单 + 显式旧格式转换；统一 I/O 四模型与外部环境契约；`;; doc:` 前缀退役 + 默认 Org + DOC_FORMAT 头 + 单一文档模型；统一探索协议 + MCP stdio/Streamable HTTP + llms.txt + Agent 权限不继承）；新设计文档 docs/design/{zioge,exploration}.org；计划文档 §2 勘误、§10.4 性能预算登记、§14 冻结表；P0 冻结记录 docs/plan/history/2026-11-16-zioge-p0-freeze.md。实现自 P1 起，本文不宣称能力交付。
+- **ADR-047 文档统一落地（P5-s1）**：`;; doc:` 前缀全仓退役 631→0（迁移前后 326 符号 doc 文本逐字节一致）；DOC_FORMAT 头（org/markdown、块级覆盖、未知值类型化报错）+ describe `:doc-format` 字段；**行为变化：`doc:` 不再 force-include 注释块**——文件头位置的注释块不再因前缀变成定义文档（仓库源码经核对无依赖，测试 fixture 已随迁移）；站点提取器对齐（defun 入面——std-core 参考页 15→78 符号）、教学页新约定、symbols.json 运行时导出重建；self-build --verify 固定点绿。markdown 仅声明/剥离/透传层，正文语义属 DocRecord 模型未宣称完整。提取语义单一权威（s2）挂账：运行时模块面仅覆盖 2/10 libs 文件，需先补模块入口面。
+
+### zioge 战役（0.7，进行中）
+
+- **P1 zioge 容器与快照缺口**（aea318c）：`langs/core/src/archive.rs` 确定性 ZIP 容器（stored+deflate、固定时间戳、NFC/大小写/保留名/盘符路径规则、逐条目预算 512MB/压缩比 100×、symlink 与未知压缩方法 fail-closed）；`image/zioge.rs` manifest 受限 Zio data 解析（不 eval）+ 确定性发射（emit→parse 固定点）+ kind env/app 一致性 + open 五层校验（预算→清单→逐条目 sha256→图结构→runtime major.minor 兼容）；快照缺口闭合：fn_index 编址（无名编译函数可恢复）+ 编译宏恢复（旧实现必报 malformed reference 的实证缺陷）；合同 `archive_contract` 13 + `zioge_contract` 11。全量门（exclude zio-lang 口径）73 套件/903 全绿。
+- **P2 资源文件系统**（3f215fb）：BufferIoHost 字节化 + 字节/资源 trait 方法与类型化 `ReadOnlyPath`/`QuotaExceeded`/`EncodingError`；`vfs.rs` 组合层（MirrorMount 只读挂载 + VfsHost 路由 + ExternalMount + `Session::with_mounts/with_workspace`）；新 native `slurp-bytes`/`spit-bytes`/`resource-slurp`/`resource-list`（147→151）；`ModuleRoots` 拒绝非 NFC 模块名；zio-host `external_mounts` 授权目录适配（P2-b）+ `mount_contract`。合同：资源读取不需 FileRead、无宿主回退、require 不从镜像加载代码、段边界挂载匹配。status 948 tests / 151 natives。
 
 ### 仓库约定
 

@@ -454,6 +454,7 @@ PR 可按真实依赖交错，但不得将未迁移消费者或不安全的公�
 cargo test -p zio-core --test image_contract
 cargo test -p zio-core --test archive_contract
 cargo test -p zio-core --test zioge_contract
+cargo test -p zio-core --test vfs_contract
 cargo test -p zio-core --test query_contract
 cargo test -p zio-core --test harness_contract
 cargo test -p zio-core --test heap_lifecycle_contract
@@ -461,6 +462,7 @@ cargo test -p zio-cli --test bundle_contract
 cargo test -p zio-cli --test modules
 cargo test -p zio-cli --test package_manager_contract
 cargo test -p zio-cli --test example_contract
+cargo test -p zio-host --test mount_contract
 ```
 
 新合同文件与命令由对应工作包创建并登记，不能复制一个不存在的测试名当验证。最终集成运行 `cargo test --workspace --all-features`；CLI 必须真实启动，Web 必须在真实浏览器操作并保留截图／关键 DOM 与实际输出证据。新构建命令在替代 Astro 前落入 `apps/site/package.json` 或统一工具入口，不能在计划里假定现有 `bun run build` 已验证 Zio SSR。
