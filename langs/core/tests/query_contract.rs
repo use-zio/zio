@@ -772,7 +772,7 @@ fn doc_format_defaults_to_org_and_non_source_docs_stay_unknown() {
     assert_eq!(
         run(&ctx, "(get (describe-symbol 'assoc) :doc-format)"),
         keyword("org"),
-        "core.zio has no header: default org"
+        "core.zio declares #+DOC_FORMAT: org in its header"
     );
     eval_source(
         &ctx,

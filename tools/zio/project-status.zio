@@ -1,5 +1,5 @@
 ;; ── 项目状态表 ───────────────────────────────────────────────
-;; doc: `project-status` — 生成 docs/plan/status.md 的事实表。zio 自己
+;; `project-status` — 生成 docs/plan/status.md 的事实表。zio 自己
 ;;      算"能从文件里读到的一切"：workspace 成员数（Cargo.toml）、
 ;;      特殊形式数（special/mod.rs 的注册臂）、可运行示例数
 ;;      （examples/manifest.tsv）；只有 cargo/rg 才能给出的两个数字
