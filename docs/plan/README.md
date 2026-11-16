@@ -4,7 +4,7 @@
 
 ## 下一版本重构
 
-[zioge 通用环境镜像与可执行概念空间](next-release-zioge-live-site.md)：覆盖通用镜像、虚拟 I/O、配套外部环境与数据库状态、统一源码文档、Zio SSR、概念探索与实验、匿名／登录、多版本／语言、2D／3D 展示及 Agent 的 MCP／llms.txt 入口。当前为实施计划草案；候选版本 0.7.0，正式语义仍以 ADR 为准，不表示已经实现或发布。
+[zioge 通用环境镜像与可执行概念空间](next-release-zioge-live-site.md)：覆盖通用镜像、虚拟 I/O、配套外部环境与数据库状态、统一源码文档、Zio SSR、概念探索与实验、匿名／登录、多版本／语言、2D／3D 展示及 Agent 的 MCP／llms.txt 入口。P0 合同冻结已完成（ADR-045～048，设计见 [zioge](../design/zioge.org) 与[统一探索协议](../design/exploration.org)）；候选版本 0.7.0，实现自 P1 起，不表示已经实现或发布。
 
 ## 阅读顺序
 

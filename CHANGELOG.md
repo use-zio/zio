@@ -28,6 +28,7 @@
 
 - **ZIO-030 统一嵌入合同设计草稿**（#32，PR #48；docs/design/embed-contract.org）：js/ 双家族统一合同——arity 分派 + `(js/new {:global? true})` 全局会话形态，wasm 族成为 native 族特例，单参/双参用法双零迁移；实现待后续战役。
 - **rs/ 声明式 cargo 依赖设计草稿**（#35，PR #48；docs/design/rust-deps.org）：`:rust-deps` 清单 + 桥 crate 生成（挂进既有 `zio build` 流程）+ 锁文件/离线对齐 WP-08；先决 WP-09 值合同，实现待独立战役。
+- **zioge 0.7 战役 P0 合同冻结**（feat/zioge-live-exploration）：ADR-045～048（单一 ZIP 容器 `.zioge` + 受限 Zio data 清单 + 显式旧格式转换；统一 I/O 四模型与外部环境契约；`;; doc:` 前缀退役 + 默认 Org + DOC_FORMAT 头 + 单一文档模型；统一探索协议 + MCP stdio/Streamable HTTP + llms.txt + Agent 权限不继承）；新设计文档 docs/design/{zioge,exploration}.org；计划文档 §2 勘误、§10.4 性能预算登记、§14 冻结表；P0 冻结记录 docs/plan/history/2026-11-16-zioge-p0-freeze.md。实现自 P1 起，本文不宣称能力交付。
 
 ### 仓库约定
 

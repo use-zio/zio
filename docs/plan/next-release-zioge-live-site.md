@@ -1,10 +1,9 @@
 # 下一版本重构计划：zioge 通用环境镜像与可执行概念空间
 
 - 日期：2026-11-16。
-- 状态：实施计划草案。用户已确认的方向与本文建议的实现决策分开列出；本文不冒充正式 ADR 或已实现能力。
-- 版本：当前 workspace 为 0.6.0，CHANGELOG 同时存在 0.6.0 与未发布变更。建议下一次特性版本为 0.7.0；正式版本号在发布工作包确认，本计划不修改版本、tag 或发布状态。
-- 本轮交付：计划与入口链接；不实现 runtime、站点或部署变更，不提交、不发布。
-- 在线任务：本轮未读取或更新 paca；执行时按 [实施入口](README.md) 关联真实任务。
+- 状态：实施计划。P0「合同冻结与基线」已完成：格式、I/O、外部契约、文档与探索/站点边界已冻结为 [ADR-045](../design/adrs.org#adr-045)～[ADR-048](../design/adrs.org#adr-048)，设计合同见 [zioge 设计](../design/zioge.org)与[统一探索协议](../design/exploration.org)；核对证据、勘误与性能基线见 [P0 冻结记录](history/2026-11-16-zioge-p0-freeze.md)。实现尚未开始，本文不冒充已实现能力。
+- 版本：当前 workspace 为 0.6.0，CHANGELOG 同时存在 0.6.0 与未发布变更。候选版本 0.7.0；正式版本号在发布工作包确认，本计划不修改版本、tag 或发布状态。
+- 在线任务：P0 未读取或更新 paca；后续执行时按 [实施入口](README.md) 关联真实任务。
 
 ## 1. 目标与范围
 
@@ -61,6 +60,15 @@
 | 验证 | `langs/core/tests/`、`langs/cli/tests/`、`tools/` | 已有 image、bundle、query、harness、modules、包管理与浏览器验收入口，应优先扩展已有行为合同 |
 
 与 [原工作包](work-packages.md)、[基线](implementation-baseline.md)、[路线图](roadmap.md) 并行关联；不把旧完成标记当作新合同通过。实现开工必须通过可用 LSP 查询导出符号的引用与受影响消费者。
+
+### 2.1 P0 核对勘误（2026-11-16，证据见 [P0 冻结记录](history/2026-11-16-zioge-p0-freeze.md)）
+
+逐文件核对修正本节与 §4.1 的三处偏差，冻结时按实际情况执行：
+
+1. **VM 编译函数今天已可保存与恢复**——编译闭包编码为 module artifact 引用＋捕获 cell（`image/mod.rs:449-483`、`restore.rs:456-511`）。P1 的真实缺口是：宏恢复一律降级 AST（`restore.rs:514-529` 硬编码 `compiled: None`）、无名编译函数拒绝恢复、镜像不含文档元数据（`ModuleRecord` 无 doc 字段）。
+2. **保存内容比 §2 表格更宽**：还保存一等 Package、类／实例／GF／方法、绑定 cell、env 函数槽（ADR-044）与导入台账、`root_names`。§4.1 的语义完整性清单按此为准。
+3. **两条授权通道并存**：CLI `--grant-dir`（`GrantIoHost`）与 harness `CapabilitySet`（`CapabilityEnforcingIoHost`）。冻结决定（ADR-046）：CapabilitySet 是语言面权威，`--grant-dir` 是 launcher 便利层，映射到同一通道。
+4. **Buffer 编码是 JSON 数字数组**（每字节一个数），大资源按需访问前先解决字节保真与资源区——P2 的基线事实。
 
 ## 3. 架构与归属
 
@@ -359,6 +367,21 @@ Agent 不需要理解 Three.js 坐标即可完成：读取索引 → 发现准�
 
 P0 采集当前站点与 runtime 基线，并在实现前登记具体性能预算；P10 对同一场景比较，不在完成后倒填阈值。至少覆盖 1,000 次短实验创建／关闭及取消／异常路径，检查存活对象与句柄是否持续增长；以预先登记的容差判断，不用一次 RSS 波动宣布泄漏或无泄漏。首屏不加载 Three.js，关闭观察不分配事件载荷，每次请求不恢复整份公共镜像。
 
+### 10.4 性能预算登记（P0，2026-11-16）
+
+测量口径沿用[测量合同](benchmarks.md)：release 构建、固定机器（2026-11 基准＝开发机 M4 arm64）、镜像摘要、负载与观测方式逐条记录。基线与预算同时登记，实现完成后对同一场景比较；未实现场景只登记预算，不伪造基线。
+
+| 场景 | 实测基线（0.6.0，release，M4） | 预算（0.7.0 验收门） |
+| --- | --- | --- |
+| 镜像 roundtrip（291 节点代表镜像） | save 35ms；restore+eval 34ms | 站点级镜像（约 5–10k 节点）冷恢复 ≤ 2s；同进程重复恢复 ≤ 200ms |
+| 实验会话创建／重置 | 未实现（无基线） | 创建 p50 ≤ 100ms、重置 p50 ≤ 150ms（本地、站点级镜像） |
+| SSR 首字节 | 未实现（无基线） | 本地 p50 ≤ 150ms、p95 ≤ 400ms |
+| 1,000 次会话创建／关闭 | 未实现 | 存活对象与句柄趋势斜率 ≈0（容差 ≤2% 总量增长），关闭后无残留句柄 |
+| 大归档按项读取 | 未实现（现行 Buffer 为 JSON 数组，非二进制） | 100MB 归档读取单个 10MB 条目 ≤ 200ms，不触碰其余条目解压字节；压缩比上限 100×、单条目解压上限 512MB |
+| 站点首屏 JS（不含 Three.js） | 首屏脚本 gzip ≈151KB；wasm 引擎 gzip ≈657KB | 首屏 JS（gzip）≤ 300KB；Three.js 按需懒加载，首屏请求不含它 |
+| llms-full.txt | 不存在 | 字节预算默认 2MB（可配置），超限分卷并在索引列出 |
+| 3D 帧时间 | 未实现 | 参考场景 p95 ≤ 33ms；参考设备与场景在 P9 开工前登记 |
+
 ## 11. 工作包与依赖
 
 所有工作包包含：实现、受影响消费者迁移、必要行为合同、示例、设计／用法／变更记录同步和当轮验收证据。表内未存在的文件或命令均是交付目标；不能称为当前可运行。
@@ -455,19 +478,37 @@ cargo test -p zio-cli --test example_contract
 
 ## 14. 决策登记与主要风险
 
-正式决定集中于 [ADRs](../design/adrs.org)。本节只是 P0 的输入，不建立另一份已采纳决策台账。
+正式决定集中于 [ADRs](../design/adrs.org)：镜像格式与兼容＝[ADR-045](../design/adrs.org#adr-045)，I/O 与外部契约＝[ADR-046](../design/adrs.org#adr-046)，文档统一＝[ADR-047](../design/adrs.org#adr-047)，探索协议与站点边界＝[ADR-048](../design/adrs.org#adr-048)。P0 已把本计划 §1.2 的实施建议转入上述 ADR（含依据实测对建议的修正）；本节记录 plan 层面的其余冻结项与验收边界，不建立第二份决策台账。
 
-| 待冻结项 | 本计划建议 | 需要的证据／限制 |
+### 14.1 已冻结（P0，2026-11-16）
+
+| 冻结项 | 决定 | 证据／边界 |
 | --- | --- | --- |
-| 版本与支持 profile | 下一特性版候选 0.7.0；各 native／browser／WASI 明确能力 | 先核对 0.6 未发布变更与真实发行状态 |
-| 容器与清单 | 单一 ZIP 容器、受限 Zio data 清单、逻辑对象图 | 按需大资源读取、确定构建、限额与跨平台路径冲突 |
-| 旧镜像 | 显式一次性转换，新 runtime 无隐式双读 | 所有当前消费者迁移，历史内容原样保留 |
-| 外部 provider | 资源归档、环境变量、不透明密钥、公钥、SQLite／PostgreSQL | 最小权限、真实数据库、失败关闭与隔离夹具 |
-| 身份提供者 | OIDC，不自建密码系统 | 选择实际可达 provider 与凭据注入方式，不用 mock 冒充登录 |
-| 文档格式 | 默认 Org，统一 DOC_FORMAT 头，可块级覆盖 | 当前文档全迁移与所有消费者一致性 |
-| 展示与语言 | 默认 2D，真实 3D 可切换；核心路径中英两种 | 无 JS／WebGL 降级、人工审校、共享内容 ID |
-| Agent 接入 | 统一探索协议、stdio 与受认证 Streamable HTTP、llms.txt／固定版本文本 | 复用现有 MCP；握手与授权合同、索引限额、公开／私有边界及真实客户端证据 |
-| 性能预算 | P0 先测量并登记，后续按固定场景比较 | 不凭主观体验宣布快；不以关掉隔离换性能 |
+| 候选版本 | 0.7.0（workspace 仍 0.6.0，发布面不动） | 0.6 未发布变更与 tag 状态不被本战役误写 |
+| CLI 命令族 | `zio image save\|inspect\|check\|prepare\|run\|convert` + `--bindings ENV`；`zio build --target native\|browser\|wasm-wasi` 保留，载荷改 zioge | ADR-045 决定 8；现行 save/inspect/run 之上新增，不新增 load |
+| 容器与清单 | ZIP（stored+deflate）＋受限 Zio data 清单＋JSON 逻辑图快照；保留名 manifest.zio、snapshot/、hooks/ | ADR-045；tar.gz 无按项访问已否证；读取预算见 §10.4 |
+| 旧镜像 | `zio image convert` 一次性显式转换；新 runtime 无隐式双读 | ADR-045 决定 7；历史文档保留原事实 |
+| 授权通道 | harness CapabilitySet（5 能力位）为语言面权威；`--grant-dir` 是 launcher 便利层 | ADR-046 决定 2；镜像资源读取不需要文件授权 |
+| 路径规范 | UTF-8、NFC、大小写敏感、`/` 分隔；NFC 冲突拒绝 | ADR-046 决定 3 |
+| 外部 provider | archive（tar.gz 安全解包复用）／env（白名单）／secret（不透明句柄）／public-key／SQLite＋PostgreSQL | ADR-046 决定 5；数据库验收用隔离夹具，不以 SQLite 模拟网络库 |
+| 身份提供者 | OIDC Authorization Code + PKCE，provider 无关配置（issuer/discovery/client 凭据经部署绑定注入）；不自建密码库 | GitHub OAuth2 非 OIDC（无 id_token）不采用；候选验证 provider＝Auth0／Google／自托管 Keycloak，P7 真实验证，未验证前 P7 不得关账，也不用 mock 冒充登录 |
+| 文档格式 | 默认 Org，`#+DOC_FORMAT:` 文件头（org/markdown）+ 块级覆盖；`;; doc:` 前缀退役（631 处同批迁移） | ADR-047；提取器三面收敛单一语义权威 |
+| 展示与语言 | 默认 2D 手绘地图；Three.js 为真实第二渲染器；核心路径中英双语人工审校 | 用户确认方向 6＋1.2；无 JS／WebGL 降级路径为验收门 |
+| Agent 接入 | 统一操作面（describe/search/read/experiment 系列）；MCP 现有 8 工具保名 + 6 只读新工具 + experiment 系列；stdio + 受认证 Streamable HTTP；`/llms.txt` + `/llms-full.txt`（不保留单数别名） | ADR-048；真实客户端闭环 + smoke 两类证据分列 |
+| URL 规则 | `/v/<version>/<lang>/…` 前缀路由表达版本/语言/概念；无前缀＝默认镜像默认语言（旧扁平路由兼容期保留）；展示用查询参数；hash 深链 301 重定向 | ADR-048 决定 7；P8 落地迁移矩阵（旧路由全集见 P0 冻结记录） |
+| 支持矩阵 | native：macOS aarch64（开发实测）＋ Linux x86_64/aarch64（release 矩阵）；browser wasm32：zioge 读取＋内存 VFS 实验；WASI：继承 0.6 能力面＋授予 FS 资源；Windows：工具链构建目标，zioge 运行不声明 | ADR-029 平台合同；GitHub Actions billing 未恢复前发布走手动/dokploy 路径 |
+
+### 14.2 主要风险及处置
+
+- **镜像范围过宽**：明确 profile 和外部契约，既不冒称进程检查点，也不把通用镜像缩成站点归档。
+- **普通值中的 secret 无法可靠识别**：构建与生产隔离、默认不透明句柄；明文出口显式风险，不以扫描作保证。
+- **数据库状态漂移／回滚失效**：兼容范围、只读检查、运行期错误与独立迁移／备份策略共同负责。
+- **任意代码执行冲击 SSR**：不同宿主环境、独立进程与预算；没有隔离证据不得公开服务端执行。
+- **双解析器和双站点长期并存**：先定义单一文档／内容协议，按消费者全量切换，完成后删旧权威。
+- **3D 变成第二套产品**：只允许渲染器不同，内容、URL、会话和实验协议共用，交叉浏览器实测。
+- **Agent 成为权限旁路或第二份知识库**：所有入口消费同一身份／元数据与运行服务；索引不暴露私有数据，协议标签与文档指令不产生权限。
+- **重命名遗漏消费者**：`zio-image` 21 个消费文件、`.zio-image` 18 个消费文件、`;; doc:` 631 处已盘点（P0 冻结记录）；导出符号先查 LSP 引用，发行和下游产物清单逐项签收；不把 grep 零命中当行为完成。
+- **外部服务不可达**：可先完成本地可运行部分，登录／外部数据库未真实验证则相关包不能记完成；需缩小范围时由用户明确批准。
 
 主要风险及处置：
 

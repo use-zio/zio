@@ -1256,3 +1256,130 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 *约束*​：合同先行——effect_contract 红先于实现；五门照旧；wire 三层；​~RUST_MIN_STACK=134217728~​；三面落地照旧（Rust special forms＋compiler.zio/evaluator.zio 资产臂——S1 钉同步语义三面同构，S2 只换分派后端不改表单形状）；验收门含续体安全边界重审清单（run_token×fiber、帧序回归、栈序 callee×handle clause、amb O-4 在 effect 下的走向）。实施切片与台账见 [[../../plan/0.4-campaign.md][plan/0.4-campaign.md]]（T2＝S1~S3）。
 
 *实施增补注（S1~S3 关账，2026-11-13）*​：S1（585d976）＝VM-only（ADR-021 stage-0 先例）：EffectHandler/Perform/EndEffectHandler/DeliverPending 四指令进字节码与 wire（49→53，三件套照旧）；deliver 双位点——子句 Return 交付在 [:perform] 后，slice 完成交付经 =zio--body-end=​ 标记在 body-closure 收尾位；pending 按 LIFO 弹交（pending_exit 存 DynFrame.exit 供嵌套 perform 复用）；slice 帧捕获 skip(holder) 取绝对深度坐标；resume＝delimited slice 普通可调用（funcall 即续行），multi-shot 照 WP-06。S2（5a5740a）＝ParkEffect 冻结通道（复用 ADR-032 pause 形状：unwind 不跑 cleanup、不派发 condition、extent 不弃置）；Scheduler 状态住 thread-local 注册表（整数句柄），CURRENT 发布经 thread-local 而非穿帧；协作式 run_quiescent（ready 队列＋定时器线性选取——S2 毫秒 sleep 无需堆）；resumed 快照 dyn_base=0（整链归快照所有，修复 EndDynamicWind 在恢复 extent 内误判）。S3（a209af5）＝scope 树住 SchedulerState（id→parent）；取消标记子树＋收割 parked/timer/ready fiber；scope_exit 脱离子树；Fiber.scope 经 CURRENT_SCOPE 在 park 时戳记；enter/exit 与 dynamic-wind 语义对接（取消点在 extent 内 after 必跑）。​*已知边界（如实声明）*​：perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝；活动子句内 pause 丢弃 pending_resumes。二者挂 plan/audit-remediation.md 随 0.4+ 检讨。
+
+#+HTML: <a id="adr-045"></a>
+
+* ADR-045：zioge 通用环境镜像——单一 ZIP 容器、受限清单与显式旧格式转换
+
+*状态：已采纳方向（格式与合同冻结，2026-11-16）。*​ 实现契约细节见 [[zioge.org][zioge 设计]]。
+
+** 背景
+
+现行 =zio-image=​ v1 是裸 JSON 逻辑对象图（​=langs/core/src/image/wire.rs=​）：保存 roots、环境（含函数槽与导入台账）、模块（含编译 artifact 节点）、一等 Package、类／GF／方法、绑定单元、字节缓冲与 =native-binding=​ 资源要求；活动句柄（condition/future/channel/continuation）按对象路径拒绝。它不是归档文件系统：无资源区、无按项索引、Buffer 以 JSON 数字数组编码、镜像不含文档元数据。0.7 战役以 zioge 为通用环境镜像，落地页、2D／3D、MCP 与 llms.txt 消费同一镜像；需要冻结容器、清单与兼容合同。
+
+** 决定
+
+1. *命名*​：产物与格式标识统一为 =zioge=​（扩展名 =.zioge=​，manifest =:format "zioge"=​，=:format-version 1=​）；新写入只产生 zioge，运行、build、inspect、发行元数据及全部消费者同期迁移，不留双轨。=zio-image=​ 旧名只存于历史文档与转换边界。
+2. *容器*​：单一 ZIP 容器（PKWARE APPNOTE），压缩方法仅 stored（0）与 deflate（8），UTF-8 文件名，无加密分卷。否证记录：tar.gz 任一条目读取需流式解压全部前缀，无按项访问；纯 tar 无压缩；双格式违反唯一格式要求。按需读取预算（大归档单条目读取、压缩比、解压字节上限）登记 plan 性能预算表，由资源文件系统工作包实测兑现；若实测否证 ZIP 满足读取需求，以新 ADR 重开格式决定。
+3. *布局与清单*​：保留名 =manifest.zio=​（受限 Zio data，解析不 eval、形状合同同 zio.pkg——只收 string/int/bool/vector/keyword-map）、​=snapshot/=​（逻辑对象图快照）、​=hooks/=​（可选恢复钩子）；资源区路径由应用决定，占用保留名构建期拒绝。清单携带全部归档条目的路径／尺寸／SHA-256；镜像整体身份为产物字节摘要；同输入+锁文件+显式 provenance 生成字节一致产物。
+4. *镜像种类*​：​=:kind=​ 区分 =env=​（无入口）与 =app=​（声明 =:entry=​）；独立可执行程序复用同一 zioge 载荷与目标平台 runtime 组合，不是第三种格式。应用打包 payload 的 =EntrySpec::Image=​ 改携带 zioge，runtime+payload 组合机制（ZIOBNDL1 footer）保留迁移。
+5. *兼容性*​：格式版本、runtime 版本、所需特性（​=:features=​）、宿主 ABI（含平台资源时的 =:target=​）分开检查；任一不满足类型化拒绝。图预算沿用现行默认（节点 1M／边 2M／字节 256MB／深度 256），新增逐条目解压预算。
+6. *快照缺口补齐清单（P1 合同）*​：宏编译产物恢复（现行恢复一律降级 AST）、无名编译函数恢复、镜像携带文档元数据、资源区与字节保真资源读取；语义完整性以“恢复后行为与保存前相符”为准绳，共享／循环／闭包／Package／类／方法保真为硬门。
+7. *旧格式*​：新 runtime 不隐式读取 =zio-image=​；一次性显式转换 =zio image convert=​（离线、隔离校验、不执行初始化、不取得权限、失败逐项列出并指引旧版重导出）。转换是迁移工具，不是长期回退。
+8. *CLI 冻结*​：​=zio image save|inspect|check|prepare|run|convert=​（现行 save/inspect/run 之上新增 check/prepare/convert；不新增 load——恢复入口是 run 与应用载荷）。=--bindings ENV=​ 为外部绑定旗标。
+
+** 理由
+
+ZIP 是唯一同时满足“压缩 + 按项随机访问 + wasm 可用”的通用容器惯例（wheel/OCAP/jar 先例）；受限 Zio data 清单延续 0.6 的零转换差异决策；旧格式显式转换延续“不静默当成新格式”与 fail-closed 纪律。镜像种类三分（env／app／独立可执行）落实用户确认的方向 3。
+
+** 代价
+
+新增 ZIP 读写依赖（flate2 已在树内）；​=zio-image=​ 21 个源码/测试/工具消费点与 18 个扩展名消费点同批迁移；转换工具与旧格式验收是纯成本（无行为收益）；镜像携带文档元数据增大产物（以索引按需读取缓解）。
+
+** 约束
+
+快照先保留逻辑图表示，不为二进制化重写值语义；活动栈／事务／打开连接不进入镜像（沿 ADR-032 非目标）；不建中央 registry；zioge 不规定站点目录——内容、路由、展示属于应用（ADR-048）。格式决定冻结后，任何放宽（第二格式、隐式旧读）须新 ADR。
+
+#+HTML: <a id="adr-046"></a>
+
+* ADR-046：统一 I/O 模型与外部环境契约——镜像挂载、绑定与授权分离
+
+*状态：已采纳方向（合同冻结，2026-11-16）。*​
+
+** 背景
+
+现行 I/O 面：​=IoHost=​ 九方法文本接口；​=BufferIoHost=​ 是字符串→字符串内存表（session 级共享、per-run 输出隔离，无权限位、无二进制语义）；CLI =--grant-dir=​ 与 harness =CapabilitySet=​（FileRead/FileWrite/Network/ProcessSpawn/JsEngine 五位）两条授权通道并存。zioge 要求资源只读挂载、会话工作区、外部契约（资源包／环境变量／secret／公钥／数据库）与生命周期命令，需要冻结 I/O 与外部契约合同。
+
+** 决定
+
+1. *四模型*​：镜像挂载（不可变共享、字节保真、不需要文件授权——镜像数据访问不绕过 HostPolicy，但也不需要 FileRead）、会话工作区（可写、限额、会话隔离、关闭即清理）、外部挂载／服务（宿主绑定授予）、标准流（独立于文件）。现行文本 API 不强迫迁移；字节资源 API 新增，BufferIoHost 演进为会话工作区实现（含字节文件）。
+2. *授权通道统一*​：harness =CapabilitySet=​ 是语言面权威；CLI =--grant-dir=​ 是 launcher 便利层，映射到同一 CapabilitySet/IoHost 组合。镜像路径找不到不回退宿主文件系统；只读错误与不存在错误分开。
+3. *路径规范*​：UTF-8、NFC、大小写敏感、​=/=​ 分隔；NFC 冲突即拒绝。跨平台行为以此保证一致。
+4. *外部契约*​：镜像声明逻辑资源 ID、接口与版本、必需性、用途、权限需求、状态前置与失败策略（公共字段 =:id :kind :required :interface :requirements=​）；声明不是授权，不含生产凭据。部署绑定位于镜像外（受限 Zio data，解析不执行）。必需缺失即失败；可选资源必须应用声明并验证降级路径。
+5. *provider 目标*​：资源归档（复用 WP-08 安全归档读取防线）、环境变量（白名单注入）、不透明 secret 句柄（不可序列化——镜像 Savability Refused 家族扩展，Display/Trace 只出安全标识）、公钥、SQLite + PostgreSQL 数据库（驱动归可信宿主，真实外部数据库，不以 SQLite 模拟网络数据库）。
+6. *生命周期*​：inspect（零执行零联网）→ check（只读连接）→ prepare（唯一可变阶段，破坏性动作另需授权）→ run（不下载不迁移）；失败逆序清理本次资源，不删既有持久数据；就绪前不接流量。
+7. *数据库状态*​：兼容状态（schema 版本范围）、业务前置（具名数据集）、精确快照（外部制品摘要）三类分别检查与恢复；恢复是显式准备动作，不是连接时自动覆盖；实验从镜像种子建独立可写副本。
+
+** 理由
+
+镜像数据访问与宿主授权分离是“绑定由宿主提供”的必然推论；声明／绑定／就绪三层分离使同一镜像可绑定两套环境并可负面验收；secret 不透明句柄延续“普通值中的 secret 无法可靠识别”风险处置。
+
+** 代价
+
+IoHost 面扩展（字节 API、资源视图、工作区配额）；两条既有授权通道的统一迁移；数据库 provider 引入宿主依赖（rusqlite／postgres 等，随 P3 评估选择）；契约解析与检查器是新故障面（fail-closed 纪律覆盖）。
+
+** 约束
+
+不建密钥管理服务与云编排；隐式 overlay、隐式下载、隐式回退全部禁止；检查成功不构成永久锁（运行期仍处理断连与权限撤销）；跨进程快照仍是非目标。
+
+#+HTML: <a id="adr-047"></a>
+
+* ADR-047：源码文档统一——=doc:=​ 前缀退役、默认 Org 与单一文档模型
+
+*状态：已采纳方向（合同冻结，2026-11-16）。*​
+
+** 背景
+
+现行文档提取三面并行：core =query_metadata.rs=​（​=;;=​ 与 =;; doc:=​ 等价、banner/文件头不算 doc、缩进 ≥2 为示例）、站点 =zio-lib-docs.mjs=​（第二份独立解析器，DEFFORM 正则 + markdown 渲染）、运行时导出 =export-symbol-map.zio=​（apropos → symbols.json）。全仓 =;; doc:=​ 631 处（langs 321／libs 301／tools 3／examples 6）。计划确认：源码文档不再要求 =doc:=​ 前缀，默认 Org，可切换 Markdown，查询与站点共用文档模型。
+
+** 决定
+
+1. *书写规则*​：保留普通 =;;=​；=doc:=​ 前缀退役（全部当前源码同批迁移，历史文章保留当时语法）。文件顶部连续注释属于模块（以空行与定义文档分开）；紧邻定义的注释属于该定义；空行断开；空注释行属于文档正文；节标题不吞入符号文档。
+2. *格式头*​：默认 Org；​=#+DOC_FORMAT: org|markdown=​ 文件头决定默认，块头可覆盖；格式头由公共解析层剥离，未知值类型化报错，不自动猜测。
+3. *单一模型*​：统一文档记录（内部设计名 DocRecord，不预先承诺导出 API）：定义身份、来源修订／位置、原文、格式、结构化正文、签名、示例（显式 Org source block 或 Markdown fenced code block，标注语言与可执行性）、schema 版本。core 提供定义归属与元数据权威；Org／Markdown 高层组织与渲染可由 Zio 公共库承担。三套提取器收敛到同一语义权威——站点构建管线可保留，但语义字段不另立正则。
+4. *消费者同批迁移*​：CLI help／describe、LSP、MCP、symbol-map、站点提取、镜像文档元数据（ADR-045）共用此模型；重定义不显示旧文档；脱离源码的镜像查询可用。
+5. *示例与执行*​：示例显式标注可执行性、依赖／profile 与可选期望结果；shell／伪代码不交给 Zio 执行；查询不执行示例（沿 ADR-025）。
+
+** 理由
+
+631 处 =doc:=​ 与三套解析器是双权威漂移的实证；默认 Org 与站点 org 管线一致（uniorg 已是站点渲染器）；统一模型使镜像（无源码）与站点（有源码）对同一定义给出一致答案。
+
+** 代价
+
+一次性迁移 631 处注释与三套消费面；Org／Markdown 双格式解析的实现与测试面；格式头为每个文件增加一行约定（可省略＝默认 Org）。
+
+** 约束
+
+签名、参数与来源由实际定义提取；不根据缺失文档推断纯函数或零权限；HTML 输出禁任意脚本注入，不可信正文转义；不执行构建钩子；历史 =doc:=​ 文档不回写。
+
+#+HTML: <a id="adr-048"></a>
+
+* ADR-048：统一探索协议——人／Agent 共用操作面、MCP 传输与文本入口
+
+*状态：已采纳方向（合同冻结，2026-11-16）。*​
+
+** 背景
+
+现状：MCP 仅 stdio（8 工具：create_session/compile/eval/run/cancel/pause/resume/close_session）；=host/http-listen=​ 无任何 Zio 消费者；无 llms.txt／robots.txt；站点 100% 静态（Astro 构建期渲染 + nginx）；地图深链是 hash（=#node=​）。计划要求：除人类 2D／3D 界面外，Agent 对同一环境与内容可发现、查询、遍历、受控执行与观察；MCP 适配与 LLM 文本索引共用内容身份。
+
+** 决定
+
+1. *统一操作面*​：所有消费者（语义阅读、2D 地图、3D 空间、MCP、文本索引）共用稳定操作集：describe、search（游标分页）、list-modules/read-module、read-definition/read-doc、read-resource、relations、experiment.{describe,create,run,observe,cancel,reset,close}。响应携带镜像摘要、内容／定义 ID、修订、语言与规范链接；游标绑定目录修订。概念关系与学习进度是站点应用扩展，不强加给通用镜像。
+2. *MCP 工具面*​：现有 8 工具保名；新增 describe_environment、search、read_definition、read_resource、list_modules、relations 六个只读工具与 experiment 系列有状态工具；不为每个函数注册独立 tool。resources／resource templates 承载只读描述；tools 承担显式操作与会话控制。
+3. *传输*​：stdio 保持；新增受认证 Streamable HTTP（协议版本与 capabilities 握手声明；token audience／scope、Origin 校验、会话绑定、拒 token 透传与混淆代理、日志不暴露 token；连接／认证主体／会话／运行身份分开，断线按租约处理）。
+4. *文本入口*​：​=/llms.txt=​ 规范入口（概述、版本与语言、索引、能力边界、MCP 接入说明）+​=/llms-full.txt=​ 显式聚合（字节预算内，超限分卷列出，不静默截断）；per-镜像摘要+语言不可变索引；不保留单数拼写别名；robots.txt 与标签不是访问控制。
+5. *Agent 边界*​：默认只读发现，查询无副作用；实验会话显式创建并携带镜像、profile、预算与能力申请，*不继承 SSR 或生产绑定*；secret 明文不出 Agent 面；工具输出视为不可信数据；重复请求不重放副作用；网页会话仅经显式授权交接。
+6. *站点 SSR 边界*​：Zio 请求期负责路由、语义 HTML、内容选择、实验接口与用户状态；请求期不依赖 Astro SSR／Node 渲染进程；构建期 JS 工具链保留（Three.js／CSS／字体／编辑器资源装入 zioge）。无 JS 可阅读导航搜索；WebGL 失败换渲染器不丢内容；替换 Pagefind 须交付等价搜索。
+7. *URL 规则（P8 实施迁移矩阵）*​：路径表达版本、语言与概念（​=/v/<version>/<lang>/…=​ 前缀路由；无前缀＝默认镜像默认语言，旧扁平路由兼容）；展示选择用查询参数；hash 深链（​=#node=​）映射到 301 重定向；规范 URL 唯一，不保留第二套页面／加载器。
+
+** 理由
+
+多种消费者共用以“内容身份、查询与实验协议一致”为验收（用户确认方向 11）；操作面冻结使 MCP／站点／文本索引不各自长出私有协议；Agent 权限不继承是执行隔离的硬边界。
+
+** 代价
+
+MCP 工具面扩展与远程传输实现（含鉴权）；llms.txt 生成管线；URL 迁移矩阵与重定向维护；SSR 引擎建设（P7 主体成本）。
+
+** 约束
+
+索引与工具输出不暴露私有资源存在性；文本端点不写入用户态内容；摘要不编造运行结果；未知／缺失／不支持／权限不足分开表示；无头闭环用确定性客户端协议验收 + 实际 Agent 客户端 smoke，两类证据分别记录。
