@@ -173,7 +173,7 @@ impl MirrorMount {
         if self.mount_point == "/" {
             format!("/{entry}")
         } else {
-            format!("{}{entry}", self.mount_point)
+            format!("{}/{}", self.mount_point, entry)
         }
     }
 
@@ -471,7 +471,11 @@ mod tests {
         assert_eq!(mirror.mount_point(), "/res");
         assert_eq!(mirror.route("res/a.txt"), "/res/res/a.txt");
         assert_eq!(mirror.entry_for("/res/res/a.txt").as_deref(), Some("res/a.txt"));
-        assert!(mirror.entry_for("/res/res/b.txt").is_none());
+        // entry_for 是纯路由映射：路径在挂载点下就给出条目名，存在性由
+        // contains 单独回答。
+        assert_eq!(mirror.entry_for("/res/res/b.txt").as_deref(), Some("res/b.txt"));
+        assert!(!mirror.contains("res/b.txt"));
+        assert!(mirror.entry_for("/res").is_none());
     }
 
     #[test]
