@@ -37,10 +37,13 @@ ureq = { version = "2", optional = true }
 
 # Package-manager contract tests craft real archives (including hostile
 # ones) and hash them; the crates are already dependencies of the CLI.
+# The lifecycle contract seeds real SQLite databases — the same bundled
+# build the host's database provider already compiles.
 [dev-dependencies]
 sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # The crate target stays `zio-cli` on purpose. Declaring `[[bin]] name =
 # "zio"` would rename the target, and cargo only sets
