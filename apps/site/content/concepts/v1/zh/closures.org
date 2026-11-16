@@ -1,0 +1,56 @@
+#+DOC_FORMAT: org
+#+ID: closures
+#+VERSION: v1
+#+LANG: zh
+#+TITLE: 闭包
+#+REVISION: 1
+#+RELATIONS: prerequisite: functions, related: shared-state, contrast: functions
+#+EXPERIMENTS: closure-sharing-isolation
+
+* 概念
+
+闭包 = 函数值 + 捕获的词法环境。=fn= 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——这正是它与普通函数的 contrast：普通函数的输出只由输入决定，闭包的行为还取决于捕获的环境。
+
+#+BEGIN_SRC zio
+(defun make-adder [k] (fn [x] (+ x k)))
+(println ((make-adder 4) 3))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+7
+#+END_SRC
+
+=(make-adder 4)= 返回后，参数绑定 =k= 本该消失；闭包让它继续活着。捕获的绑定可变：=set!= 更新的是被捕获的那一格，闭包因此有了记忆。
+
+#+BEGIN_SRC zio
+(defun make-counter []
+  (let [n 0]
+    (fn [] (set! n (+ n 1)) n)))
+(def c (make-counter))
+(println (c))
+(println (c))
+(def d (make-counter))
+(println (d))
+(println (c))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+1
+2
+1
+3
+#+END_SRC
+
+=c= 与 =d= 各自捕获*不同调用*产生的 =n=，互不干扰：=c= 数到 2 时 =d= 从 1 开始，=c= 继续 3。同源隔离还是共享，取决于捕获发生在哪次调用——见 [[shared-state.org][共享状态]]。
+
+* 设计思路
+
+闭包是词法作用域的执行期兑现：bind-time（定义处）决定读哪格绑定，call-time 只提供实参。让闭包捕获绑定而非拷贝值，语言就免费获得了状态的一等形式——计数器、缓存、私有账本都不需要对象语法。代价是生命周期：被捕获的绑定在最后一个闭包死亡前不能回收，实现必须为它们安排存储（环境帧）。Zio 把「多个闭包共享一格绑定」作为显式主题拆出，是因为它是隔离性问题的根源：谁持有同一格，谁就共享可变历史。
+
+* 延伸知识
+
+Scheme 的 lambda 论文（Sussman 与 Steele，"Scheme: An Interpreter for Extended Lambda Calculus"）把闭包确立为一等公民：Mae West 原则——"当我去哪里，我也去哪里"，环境跟着函数走。JavaScript 的 var-循环陷阱、Python 的 late-binding 闭包坑，都是「捕获绑定而非值」被误解的事故现场。Zio 的选择与 Scheme 相同：捕获绑定，行为可预测；要隔离就再调一次工厂。实验 [[../../../experiments/zh/closure-sharing-isolation.org][闭包共享与隔离]] 让这两条路径并排实跑。

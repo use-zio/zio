@@ -1,0 +1,61 @@
+#+DOC_FORMAT: org
+#+ID: numbers-and-precision
+#+VERSION: v2
+#+LANG: zh
+#+TITLE: 数值与精度
+#+REVISION: 1
+#+RELATIONS: prerequisite: values-and-expressions
+
+* 概念
+
+数值字面量有自己的精确合同：十六进制／二进制与 =_= 分组是书写糖，等价于对应十进制；i64 范围内的整数运算溢出是类型化错误，不静默回绕；超出 i64 的整数字面量是精确的任意精度整数。浮点与整数永不相等，混合运算才转浮点。
+
+#+BEGIN_SRC zio
+(println 0xff_ff)
+(println 1_000_000)
+(println 18446744073709551616)
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+65535
+1000000
+18446744073709551616
+#+END_SRC
+
+除法与取模向零截断：=(mod -7 2)= 是 =-1=（C／Common Lisp 的 rem 语义；按名套用 floor 语义的 mod 会得 1）。混入浮点转浮点；=(= 1 1.0)= 恒为 =false=——整数与浮点是两个值域。
+
+#+BEGIN_SRC zio
+(println (/ 7 2) (mod -7 2))
+(println (/ 7 2.0))
+(println (= 1 1.0))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+3 -1
+3.5
+false
+#+END_SRC
+
+溢出的边界实跑：i64 上界加一得到类型化错误与非零退出，程序不产出值。
+
+#+BEGIN_SRC zio
+(println (+ 9223372036854775807 1))
+#+END_SRC
+
+预期结果（非零退出，stderr）：
+
+#+BEGIN_SRC text
+Error: integer overflow: (+ 9223372036854775807 1) is outside the 64-bit integer range at line 1, col 10
+#+END_SRC
+
+* 设计思路
+
+两条数值合同的取舍都指向「不装懂」：其一，i64 溢出报错而不是回绕——回绕让错误在数据里潜伏；其二，超出 i64 的字面量是精确 bigint 而不是「碰巧没溢出的 double」——精度不因字面量变大而丢失。但合同也如实标注边界：超范围字面量可能丢精度的场景（读取宿主数字、序列化往返）不应拿来模拟大整数运算，需要精确算术就显式走大整数路径。
+
+* 延伸知识
+
+数值表示是语言设计里「便利 vs 正确」的经典战场：JavaScript 的 Number 把一切都变成 double（=0.1+0.2≠0.3= 的著名事故），Python 3 用任意精度整数消灭了一整类溢出 bug，Common Lisp 同样默认 bignum。Zio 的立场居中：小整数走机器速度（i64），越界精确（bigint），混合显式（int ≠ float），截断明示（向零）。本概念由 [[values-and-expressions.org][值与表达式]] 在 v2 拆分而来——见 [[../../version-maps.org][版本映射]]。
