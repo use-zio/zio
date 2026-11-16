@@ -30,7 +30,13 @@
 //!   §6 row 6); every other value is a to-string fallback;
 //! - `create_session` grants exactly the capability flags the request
 //!   names (zero or several, via `CapabilitySet::from_bits`); the set is
-//!   fixed for the session's lifetime, as everywhere in the harness.
+//!   fixed for the session's lifetime, as everywhere in the harness;
+//! - the virtual file substrate is the session's, not the run's: files
+//!   written by one run are readable by later runs of the same session
+//!   and are dropped when the session closes. It is an in-memory FS —
+//!   paths are virtual (canonicalize accepts absolute virtual paths
+//!   only), nothing touches the real filesystem, and other sessions
+//!   never see the files.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -306,7 +312,7 @@ impl Server {
                 "tools": [
                     {
                         "name": "create_session",
-                        "description": "Create a session; returns session_id. Capabilities and budgets are granted at creation and are immutable for the session's lifetime. stdout is protocol-only; remote restart is not supported.",
+                        "description": "Create a session; returns session_id. Capabilities and budgets are granted at creation and are immutable for the session's lifetime. The virtual file substrate is the session's: files written by one run are readable by later runs of the same session (paths are virtual; nothing touches the real filesystem). stdout is protocol-only; remote restart is not supported.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {

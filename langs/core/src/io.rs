@@ -189,6 +189,19 @@ impl BufferIoHost {
         }
     }
 
+    /// A fork that keeps this host's virtual filesystem but starts from
+    /// clean output and input buffers. The harness uses this to make the
+    /// file map a session-level substrate while every run of the session
+    /// still begins with empty stdout capture and an empty stdin queue —
+    /// files persist across runs, streams never do.
+    pub fn fork_with_shared_files(&self) -> Self {
+        BufferIoHost {
+            output: Arc::new(Mutex::new(String::new())),
+            input: Arc::new(Mutex::new(Vec::new())),
+            files: Arc::clone(&self.files),
+        }
+    }
+
     pub fn get_output(&self) -> String {
         self.output.lock().clone()
     }
