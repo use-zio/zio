@@ -6,6 +6,7 @@ mod vm;
 pub mod im {
     pub use ::im::*;
 }
+pub mod archive;
 pub mod bootstrap;
 pub mod builtins;
 pub mod bundle;

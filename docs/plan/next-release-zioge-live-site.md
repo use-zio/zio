@@ -452,6 +452,8 @@ PR 可按真实依赖交错，但不得将未迁移消费者或不安全的公�
 
 ```sh
 cargo test -p zio-core --test image_contract
+cargo test -p zio-core --test archive_contract
+cargo test -p zio-core --test zioge_contract
 cargo test -p zio-core --test query_contract
 cargo test -p zio-core --test harness_contract
 cargo test -p zio-core --test heap_lifecycle_contract
