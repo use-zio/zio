@@ -3,6 +3,36 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 未发布（0.6-dev）
+
+本节汇总 issue 批次（#31–#37）的可观察差异；各条对应一个独立 PR，合并顺序不限。
+
+### 执行基座
+
+- **会话级虚拟文件基座**（#31，PR #50）：harness Session 的 `BufferIoHost` 文件表按 session 建而非按 run 建——MCP 多 run 工作流（run 1 `spit`、后续 run `slurp`）不再丢失；跨 session 依旧互相不可见；能力门（FileRead/FileWrite）每 run 照旧包裹不回退；输出捕获与 stdin 仍严格 per-run（每 run fork 全新缓冲，只共享文件表）。仍是纯内存虚拟 FS，canonicalize 虚拟路径语义不变。MCP `create_session` 文档与工具描述同步；合同测试 +3（跨 run 持久 / 跨 session 隔离 / 授权门不回退）。
+
+### 传输层
+
+- **受控进程传输抽 `zio-proc` 小 crate**（#37，PR #51）：spawn 纪律（setpgid 进程组 + rlimits + env_clear + 关继承 fd）、NDJSON 帧有界读写（deadline）、stderr monitor 封顶、组杀/收尸单源化到 `contribs/native/proc`（依赖恰好 libc + serde_json，无 tokio/rusqlite/ureq）；zio-host `transport/process.rs` 839→558 行（-33%）、zio-py `sidecar.rs` 530→220 行（-58%），两侧只剩授权检查与错误文案映射（结构化 `ProcError` 枚举保错误前缀逐字不变）。纪律差异以 config 字段承载（RLIMIT_AS/CPU/NPROC/关 fd/stdout 累计封顶），py 侧随共享变强（空闲期 stderr 也封顶、lifetime 空闲也杀）。新 crate 15 单测，host/py 现有测试全绿。
+
+### wasm 与站点
+
+- **wasm bundle 命名统一**（#33，PR #47）：公开产物 `zio_core_bg.wasm` → `zio_core.wasm`（含 `zio_core.wasm.d.ts`；glue 兜底 URL 同步补丁，二进制 import 命名空间 key `./zio_core_bg.js` 属 wasm-bindgen 内部契约保留）。**Breaking**：直接断旧名，不留兼容（消费者基本只有站点；npm @lszio/zio-core 0.6.0 files 字段随新名）。tools/build-wasm.sh、站点 engine.ts、npm 包、CI/release 工作流、bundle 合同同步。
+- **A01 真浏览器 DOM 验收完成**（#34，PR #47；挂账自 2026-10-12）：真 Chromium 逐面驱动五站点面全过——REPL 挂载+交互执行（49/42）、函数页 DocExecution 运行（`=> "1-:x"`）、agent 场景 eval_capture 输出面板、语言地图 canvas 点击（`#node=l7-query` 深链 + 详情面板）、积木工坊拼装+运行输出（`你好, 世界` / `[0 2 4 6 8]`）；feature-matrix A01 行升 Accepted。记录见 docs/plan/history/2026-11-16-a01-real-browser-acceptance.md。
+
+### 发布面
+
+- **zio-lang（pyo3）PyPI 发布面备好**（#36，PR #49）：wheel 策略定稿 **abi3-py39**（每平台一个 cp39-abi3 wheel；maturin 1.16 实测一次通过，wheel 装机冒烟 eval/Session/eval_capture/ZioError 全过）；pyproject 元数据补齐 + version 动态取自 workspace；release.yml 新 `python` job（四平台矩阵，与 native 同 runner 集合，wheel 失败阻塞 release）并纳入 release-info.json。GitHub Actions 停用期间走手动路径（tag 后 maturin build → `gh release upload`），步骤见 docs/plan/release.md「Python wheels」；PyPI 包名 zio-lang 查证可用（2026-11-16 404），上传等账号/token。
+
+### 设计
+
+- **ZIO-030 统一嵌入合同设计草稿**（#32，PR #48；docs/design/embed-contract.org）：js/ 双家族统一合同——arity 分派 + `(js/new {:global? true})` 全局会话形态，wasm 族成为 native 族特例，单参/双参用法双零迁移；实现待后续战役。
+- **rs/ 声明式 cargo 依赖设计草稿**（#35，PR #48；docs/design/rust-deps.org）：`:rust-deps` 清单 + 桥 crate 生成（挂进既有 `zio build` 流程）+ 锁文件/离线对齐 WP-08；先决 WP-09 值合同，实现待独立战役。
+
+### 仓库约定
+
+- **Issue 规范**（PR #46）：GitHub 表单四块结构（说明 / 场景 / 复现 / 关联）+ `type/*` 与 `area/*` 两级标签 + AGENTS.md 规范节；#31–#37 正文按四块回填并打标签。
+
 ## 0.6.0 — 2026-11-15
 
 主题：**仓库与产品形态的 0.6 一轮**——组织收敛、产物自描述、站点产品化、WP-08 包管理、工具自宿。tag 与产物发布在 GitHub Actions 停用期间待手动执行（发布/部署后续参考 dokploy 路径）。
