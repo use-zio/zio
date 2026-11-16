@@ -1902,7 +1902,10 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::LoadError(_, span)
         | EvalError::Condition { span, .. }
         | EvalError::RestartRequested { span, .. }
-        | EvalError::WithCleanupError { span, .. } => span,
+        | EvalError::WithCleanupError { span, .. }
+        | EvalError::ReadOnlyPath { span, .. }
+        | EvalError::QuotaExceeded { span, .. }
+        | EvalError::EncodingError { span, .. } => span,
     }
 }
 
