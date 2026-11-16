@@ -389,6 +389,31 @@ fn external_mount_delegates_within_its_scope() {
     assert_eq!(vfs.read_file("/local.txt").unwrap(), "workspace");
 }
 
+#[test]
+fn mount_points_match_at_segment_boundaries() {
+    let mirror = Arc::new(test_mirror("/mirror"));
+    let external = ExternalMount {
+        mount_point: "/host".to_string(),
+        host: Arc::new(BufferIoHost::with_files(vec![(
+            "data.txt".to_string(),
+            "host data".to_string(),
+        )])),
+    };
+    let vfs = VfsHost::new(BufferIoHost::new(), Some(mirror), vec![external]).unwrap();
+    // "/mirrorx" 不是 "/mirror" 下的路径——不进镜像，落回工作区。
+    let err = vfs.read_file("/mirrorres/x.png").unwrap_err();
+    assert!(format!("{err}").contains("no such file"), "{err}");
+    // "/hostage.txt" 同理不进外部挂载。
+    let err = vfs.read_file("/hostage.txt").unwrap_err();
+    assert!(format!("{err}").contains("no such file"), "{err}");
+    // 挂载点本身不是文件条目。
+    let err = vfs.read_file("/mirror").unwrap_err();
+    assert!(format!("{err}").contains("no such file"), "{err}");
+    // 但目录判定成立。
+    assert!(vfs.is_directory("/mirror").unwrap());
+    assert!(vfs.is_directory("/host").unwrap());
+}
+
 // ── 路径规范与模块根边界 ─────────────────────────────────────────
 
 #[test]

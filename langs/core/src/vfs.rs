@@ -151,16 +151,19 @@ impl MirrorMount {
     }
 
     /// The archive entry a VFS path addresses, if it routes here. `/`
-    /// mounts strip nothing: `/res/x.png` is entry `res/x.png`.
+    /// mounts strip nothing: `/res/x.png` is entry `res/x.png`. The
+    /// mount point matches at segment boundaries: `/mirror` does not
+    /// route `/mirrorx`.
     pub fn entry_for(&self, path: &str) -> Option<String> {
         let rest = if self.mount_point == "/" {
             path.strip_prefix('/')?
         } else {
-            path.strip_prefix(&self.mount_point)?
+            let rest = path.strip_prefix(&self.mount_point)?;
+            if !rest.starts_with('/') {
+                return None; // `/mirrorx` is not under `/mirror`
+            }
+            rest
         };
-        if rest.is_empty() {
-            return None;
-        }
         let name = rest.strip_prefix('/').unwrap_or(rest);
         if name.is_empty() {
             return None;
@@ -343,15 +346,22 @@ enum Route<'a> {
 }
 
 /// Strip `mount_point` off `path`, returning the binding-relative path
-/// with no leading slash. The caller has matched the prefix already.
+/// with no leading slash. The mount point matches at segment boundaries:
+/// `/host` does not strip `/hostage.txt`. An empty `Some` names the
+/// mount point itself (the binding root).
 fn strip_mount(mount_point: &str, path: &str) -> Option<String> {
     let rest = if mount_point == "/" {
         path.strip_prefix('/')?
+    } else if path == mount_point {
+        ""
     } else {
-        path.strip_prefix(mount_point)?
+        let rest = path.strip_prefix(mount_point)?;
+        if !rest.starts_with('/') {
+            return None; // `/hostage.txt` is not under `/host`
+        }
+        rest
     };
-    let rest = rest.strip_prefix('/').unwrap_or(rest);
-    Some(rest.to_string())
+    Some(rest.strip_prefix('/').unwrap_or(rest).to_string())
 }
 
 impl IoHost for VfsHost {
