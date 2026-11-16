@@ -246,6 +246,59 @@ fn snapshot_graph_keeps_the_legacy_codec_identity() {
 // ── P1 snapshot gaps ─────────────────────────────────────────────
 
 #[test]
+fn restored_modules_answer_doc_queries_without_source_checkout() {
+    // P1c (ADR-045): the image carries each module's source text; the
+    // restored context re-registers it under the recorded file name, so
+    // describe/doc work with no checkout — and never from a same-named
+    // file that happens to exist later. File modules use the CLI loader
+    // convention: top-level definitions plus `(export ...)`.
+    let dir = std::env::temp_dir().join(format!("zioge-p1c-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp root");
+    let module_path = dir.join("helpers.zio");
+    std::fs::write(
+        &module_path,
+        ";; Module helpers.\n;; #+DOC_FORMAT: org\n\n;; (twice x)\n;; Doubles the value.\n(defun twice [x] (* 2 x))\n(export twice)\n",
+    )
+    .expect("write module");
+    let ctx = bootstrap::language_context(
+        bootstrap::ModuleRoots::new(vec![dir.clone()]).expect("roots"),
+    )
+    .expect("bootstrap");
+    bootstrap::eval_source(&ctx, "q.zio", "(require :helpers)").expect("require");
+
+    let bytes = save_zioge(&ctx, &[("m".to_string(), Value::Integer(1))], &limits(), &spec())
+        .expect("save");
+    let product = open_zioge(bytes, &limits(), "docs").unwrap();
+    let record = product
+        .graph
+        .modules
+        .iter()
+        .find(|record| record.name == "helpers")
+        .expect("module record");
+    assert!(
+        record
+            .source_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("Doubles the value"),
+        "image carries the module source text"
+    );
+
+    let ctx2 = context();
+    let roots = restore_image(&ctx2, &product.graph, &limits()).expect("restore");
+    let _ = roots;
+    // The restored module answers doc queries without any checkout.
+    let describe = bootstrap::eval_source(&ctx2, "q2.zio", "(describe-symbol 'helpers/twice)")
+        .expect("describe restored symbol");
+    let text = format!("{describe}");
+    assert!(
+        text.contains("Doubles the value"),
+        "restored describe carries the doc text: {text}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn unnamed_compiled_functions_restore_by_fn_index() {
     let ctx = context();
     let module = bytecode::compile_source(

@@ -113,12 +113,32 @@ pub fn restore_image(
 
     // Commit point: everything above built without touching `ctx`.
     for (record, env) in image.modules.iter().zip(module_envs) {
+        // P1c (ADR-045): source text captured at save time re-registers
+        // under its recorded file name, so describe/doc queries work in
+        // the restored context without the original checkout. Never
+        // inferred from a name alone — no text, no registration.
+        let source = record.source_text.as_ref().and_then(|text| {
+            record
+                .source
+                .as_ref()
+                .map(|name| ctx.source_map.register(name.clone(), text.clone()))
+        });
         ctx.modules.borrow_mut().modules.push(Module {
             name: record.name.split('.').map(str::to_string).collect(),
             env,
             exports: record.exports.clone(),
-            source: None,
+            source,
         });
+    }
+    // P1c (ADR-045): bind every restored artifact's provenance to this
+    // context's source map, so describe/doc resolve compiled members
+    // against the carried source text exactly as they did at compile
+    // time — the wire already embeds the text; only the registration
+    // was missing.
+    for artifact in builder.modules.values() {
+        if let Some(source) = &artifact.source {
+            source.bind(&artifact.name, ctx)?;
+        }
     }
     // Restored packages register under their names (WP-07 slice 2):
     // same-name entries in the target context are replaced, matching

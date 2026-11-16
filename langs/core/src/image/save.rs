@@ -35,9 +35,9 @@ pub fn save_image(
     for module in &modules {
         let path = format!("modules/{}", module.display_name());
         let env_id = encoder.env(&module.env, &path)?;
-        let source = module
-            .source
-            .and_then(|id| ctx.source_map.get(id).map(|file| file.name.clone()));
+        let file = module.source.and_then(|id| ctx.source_map.get(id));
+        let source = file.as_ref().map(|file| file.name.clone());
+        let source_text = file.map(|file| file.source);
         records.push(wire::ModuleRecord {
             name: module.display_name(),
             exports: {
@@ -47,6 +47,7 @@ pub fn save_image(
             },
             env: Some(env_id),
             source,
+            source_text,
         });
     }
 
