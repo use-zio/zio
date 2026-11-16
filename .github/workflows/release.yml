@@ -201,6 +201,68 @@ jobs:
             dist/${{ matrix.archive }}.*
           if-no-files-found: error
 
+  python:
+    name: python wheel (${{ matrix.os }})
+    needs: [plan, verify]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
+          - os: macos-latest
+          - os: macos-13
+    # The runner set mirrors the native matrix. Windows stays out for a
+    # different reason than native: the wheel does not even pull zio-host,
+    # but nobody has verified a Windows build either, and an unverified
+    # target is not a claim the release surface should make.
+    #
+    # The structural difference from native is abi3 (pyo3's abi3-py39):
+    # one cp39-abi3 wheel per OS/arch covers every Python 3.9+ interpreter,
+    # where a non-abi3 build would need a cp39/cp310/... matrix per runner.
+    # Verified locally with maturin 1.16 against Python 3.9.6: the abi3
+    # build compiles clean, the 13 rlib tests stay green, and the wheel
+    # imports with `zio.eval` answering. docs/plan/release.md records the
+    # evidence and the manual publish path.
+    #
+    # There is no PyPI publish step: this round the wheels ride the GitHub
+    # release only, and a future twine upload is a manual step until the
+    # package name decision is made.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: python-wheel
+
+      # abi3 still needs one interpreter to drive maturin; pin the floor
+      # (3.9) so the wheel is built against the oldest supported Python,
+      # matching abi3-py39 and requires-python.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - run: pip install "maturin>=1.7,<2.0"
+
+      # Wheels land in <workspace-root>/target/wheels/ — maturin walks up
+      # to the cargo workspace root, which is the checkout root here.
+      - name: Build the wheel
+        working-directory: contribs/python/zio-lang
+        run: maturin build --release
+
+      # Platform tags keep the filenames distinct (manylinux x86_64 vs
+      # aarch64, macos arm64 vs x86_64), so merge-multiple in
+      # github-release never collides.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zio-python-wheel-${{ matrix.os }}
+          path: target/wheels/*.whl
+          if-no-files-found: error
+
   crates:
     name: publish crates
     needs: [plan, verify]
@@ -408,7 +470,7 @@ jobs:
 
   github-release:
     name: github release
-    needs: [plan, verify, native]
+    needs: [plan, verify, native, python]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -487,8 +549,11 @@ jobs:
           COMMIT: ${{ github.sha }}
       - name: Publish
         # A dry run stages every asset a release would carry (native
-        # archives, checksums, WASM payload, release info) without
-        # creating the release.
+        # archives, checksums, abi3 wheels, WASM payload, release info)
+        # without creating the release. The wheels need no per-file
+        # checksum asset: release-info.json already carries name/bytes/
+        # sha256 for every artifact, and the sidecar `<archive>.sha256`
+        # convention exists only because the npm CLI fetches it.
         if: needs.plan.outputs.dry_run != 'true'
         uses: softprops/action-gh-release@v2
         with:
@@ -501,6 +566,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.sha256
+            dist/*.whl
             dist/release-info.json
             dist/zio-wasm/**
       - name: Refresh the download-page snapshot
