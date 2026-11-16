@@ -32,7 +32,6 @@ use zio_core::image::zioge::{ExternalEntry, ExternalKind, ImageKind, ZiogeProduc
 use zio_core::image::{ImageLimits, restore, zioge};
 use zio_core::io::IoHost;
 use zio_core::value::Value;
-use sha2::Digest as _;
 
 use crate::commands::{GrantIoHost, IMAGE_USAGE};
 
@@ -211,7 +210,6 @@ enum Resolved {
     },
     Opaque {
         id: String,
-        kind: &'static str,
         handle: Value,
     },
     Database {
@@ -230,14 +228,6 @@ impl Resolved {
         }
     }
 
-    fn kind(&self) -> &'static str {
-        match self {
-            Resolved::Archive { .. } => "archive",
-            Resolved::Env { .. } => "env",
-            Resolved::Opaque { kind, .. } => kind,
-            Resolved::Database { .. } => "database",
-        }
-    }
 }
 
 /// Reverse-order cleanup of everything this invocation created: staging
@@ -320,7 +310,6 @@ fn resolve_all(
             Ok(zio_host::providers::Resolved::Secret(handle)) => {
                 resolved.push(Resolved::Opaque {
                     id: entry.id.clone(),
-                    kind: "secret",
                     handle,
                 });
                 results.push((entry.id.clone(), "secret", Outcome::Ready));
@@ -328,7 +317,6 @@ fn resolve_all(
             Ok(zio_host::providers::Resolved::PublicKey(handle)) => {
                 resolved.push(Resolved::Opaque {
                     id: entry.id.clone(),
-                    kind: "public-key",
                     handle,
                 });
                 results.push((entry.id.clone(), "public-key", Outcome::Ready));
