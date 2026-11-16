@@ -1,0 +1,59 @@
+#+DOC_FORMAT: org
+#+ID: modules-and-capabilities
+#+VERSION: v1
+#+LANG: zh
+#+TITLE: 模块与能力边界
+#+REVISION: 1
+#+RELATIONS: prerequisite: shared-state
+#+EXPERIMENTS: capability-denial
+
+* 概念
+
+模块把绑定装进命名的围栏：=module= 在新作用域里定义绑定，=:export= 声明哪些名字出墙；=require= 导入公开名，alias 是关键字到值的映射。模块内的可变绑定仍在词法规则下运作——导出的名字是活的，重注册立即可见。
+
+#+BEGIN_SRC zio
+(module :demo.wallet :export [balance deposit]
+  (def balance 0)
+  (defun deposit [x] (set! balance (+ balance x))))
+(require :demo.wallet :as wallet)
+(println (demo.wallet/deposit 5))
+(println demo.wallet/balance)
+(println ((get wallet :deposit) 10))
+(println demo.wallet/balance)
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+5
+5
+15
+15
+#+END_SRC
+
+=deposit= 通过 =set!= 更新模块作用域里的 =balance=；模块外的代码只能经导出面触碰它——共享状态进了围栏。能力是另一条边：程序能碰什么（文件、网络、进程）由启动器授权，运行期不可扩大。=(language-capabilities)= 报告当前 runtime 的能力声明面；映射的打印顺序不是语言保证，示例只抽取固定字段：
+
+#+BEGIN_SRC zio
+(def caps (language-capabilities))
+(println (get caps :schema-version))
+(println (get caps :remote-restart))
+(println (get (get caps :engines) :js))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+2
+false
+true
+#+END_SRC
+
+=engines= 表报告的是*注册真值*（随宿主装配变化——镜像恢复上下文里同一 CLI 会报 =:js false=），不是授权状态——presence ≠ 授权。
+
+* 设计思路
+
+模块边界与能力边界互补：模块管「名字出不出墙」，能力管「效果做不做」。三条防混原则贯穿后者：presence ≠ 授权（引擎注册进 root 只说明符号可解析）；安装 ≠ 授权（包 manifest 只是声明）；授权不可上行（库与宏不能替调用者获得授权——授权沿调用链只能缩小）。文件访问是这条边最直观的实跑：镜像恢复不继承保存它的进程的授权，eval 阶段每次文件访问都按当次授权集检查——见实验 [[../../../experiments/zh/capability-denial.org][能力拒绝]]。
+
+* 延伸知识
+
+对象能力模型（object-capability model）的原则「引用即能力」在两个层面生效：模块导出引用（拿到 =deposit= 才能改账本），宿主授权引用（拿到 file-read 才能读文件）。EROS/KeyKOS 把它做成内核，WASI 把它做成系统调用边界，Zio 把它做成语言效果边界——三层可叠加。语言设计者的收获：安全模型的强度取决于「能力获取路径是否全部显式」，任何一条隐式路径（全局变量、环境探测）都会瓦解整座墙。跨模块与跨版本的内容组织见地图 [[../../../map/module-system.org][模块系统]] 与 [[../../../map/capabilities.org][能力与授权]] 节点。

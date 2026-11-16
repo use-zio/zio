@@ -1,0 +1,63 @@
+#+DOC_FORMAT: org
+#+ID: values-and-expressions
+#+VERSION: v1
+#+LANG: en
+#+TITLE: Values and Expressions
+#+REVISION: 1
+#+EXPERIMENTS: macro-expansion
+
+* Concept
+
+A Zio program is a sequence of expressions; every expression evaluates to a value. Values have kinds but no implicit coercions — integers, floats, strings, characters, keywords, booleans and nil are the scalar starting point; vectors, maps and sets organize them. A call form =(head argument...)= evaluates the head first, then the arguments left to right.
+
+#+BEGIN_SRC zio
+(println 42 3.5 "text" #\a :ready true nil)
+(println [1 2 3] {:a 1})
+(println (+ 1 2) (* 3 4))
+#+END_SRC
+
+Expected stdout:
+
+#+BEGIN_SRC text
+42 3.5 text #\a :ready true nil
+[1 2 3] {:a 1}
+3 12
+#+END_SRC
+
+Evaluation has typed failure boundaries: integer arithmetic overflow raises an error instead of silently wrapping, integer division truncates toward zero, and =mod= truncates like division. Only =nil= and =false= are falsy; every other value — including 0 — is truthy.
+
+#+BEGIN_SRC zio
+(println (/ 7 2) (mod -7 2))
+(println (if nil "yes" "no") (if 0 "yes" "no"))
+#+END_SRC
+
+Expected stdout:
+
+#+BEGIN_SRC text
+3 -1
+no yes
+#+END_SRC
+
+Code itself is data: quote suspends evaluation, quasiquote assembles structure from a template, and =eval= hands the data back to the evaluator. That round trip — code ↔ data — is the ground macros stand on.
+
+#+BEGIN_SRC zio
+(println '(+ 1 2))
+(println (let [x 3] `(+ ~x 1)))
+(println (eval '(+ 1 2)))
+#+END_SRC
+
+Expected stdout:
+
+#+BEGIN_SRC text
+(+ 1 2)
+(+ 3 1)
+3
+#+END_SRC
+
+* Design notes
+
+The claim of an expression language: all of a computation's meaning is "what value comes out", and the statement/expression split is a second syntax nobody needs. Zio folds failures into the same claim — overflow, truncation and truthiness edges are typed errors or explicit contracts, not accidents of the host's word size. The details of numeric literals, precision and overflow are split into the standalone concept [[../../v2/en/numbers-and-precision.org][Numbers and Precision]] at v2; this concept keeps only the evaluation model.
+
+* Going further
+
+"Everything is an expression" is the shared stance of the Lisp family: Scheme, Clojure and Common Lisp all refuse to admit statements without values. The price is that a reader must distinguish "forms that evaluate to values" from "data that does not evaluate" — quote and its edges are therefore the first lesson. Next: [[bindings-and-scope.org][Bindings and Scope]] — how values get named and how long a name lives. For a runnable experiment, see [[../../../experiments/en/macro-expansion.org][the macro expansion experiment]].

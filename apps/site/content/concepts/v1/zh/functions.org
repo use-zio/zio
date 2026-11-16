@@ -1,0 +1,39 @@
+#+DOC_FORMAT: org
+#+ID: functions
+#+VERSION: v1
+#+LANG: zh
+#+TITLE: 函数
+#+REVISION: 1
+#+RELATIONS: prerequisite: bindings-and-scope
+
+* 概念
+
+函数把表达式参数化。=fn= 造匿名函数值；=defun= 定义全局函数槽；固定参数精确匹配，=& rest= 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。
+
+#+BEGIN_SRC zio
+(defun square [x] (* x x))
+(println (square 6))
+(println (funcall #'square 7))
+(println ((fn [x y] (+ x y)) 3 4))
+(defun collect [head & remaining] [head remaining])
+(println (collect 1 2 3))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+36
+49
+7
+[1 (2 3)]
+#+END_SRC
+
+Zio 采用 Lisp-2：名字分函数槽与值槽两个命名空间。=#'square=（=(function square)=）读函数值，=funcall= 调用它；defun 定义的 =square= 在 head 位直接生效，值位裸写则类型化拒绝——这防止「把函数名当变量误传」静默通过。多个 body 顺序执行，最后一个表达式的值是返回值；=loop=／=recur= 提供尾位置迭代（见语言参考）。
+
+* 设计思路
+
+「函数是一等值」与「函数槽／值槽分离」是一对有意并存的取舍：一等性让高阶函数、回调与组合成为日常；Lisp-2 让 =defun= 的名字永远可调用，不必担心同名变量遮蔽掉一个全局函数。Common Lisp 选了 Lisp-2，Scheme 与 Clojure 选了 Lisp-1——后者更 uniform，代价是 =(f x)= 的 =f= 必须先在环境里查到函数值。Zio 两条都给：=defun=（槽）与 =defn=（值语义别名）分开承诺，见[[../../../../../docs/book/syntax-reference.org][语法速查]]第 5 节。
+
+* 延伸知识
+
+参数化是复用的最小机制：把「差一常数」的加法写成 =(make-adder 4)= 时，参数 k 离开了自己的实参表达式，却还活在返回的函数里——这个「活得比调用久」的绑定就是闭包，见 [[closures.org][闭包]]。函数与闭包的对照（输入决定输出 vs 捕获的环境也参与决定行为）是该概念与闭包的 contrast 边要讲的事。

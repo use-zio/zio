@@ -1,0 +1,43 @@
+#+DOC_FORMAT: org
+#+ID: macro-expansion
+#+CONCEPT: values-and-expressions
+#+LANG: zh
+#+TITLE: 实验：宏展开
+#+RESET: 重置销毁本实验会话的全部绑定（twice、choose-first 等）与宏定义，恢复初始环境——一个空会话加本文件「种子代码」的重放；随后从步骤 1 重新开始。宏展开器的会话全局环境回到种子状态，旧展开历史不参与后续求值。
+#+INIT_ENV: 初始环境是空 zioge 会话加本文件「种子代码」节的重放；不引用镜像修订、不读取文件、不申请任何宿主能力。宏定义由步骤 1 的代码在会话内引入。
+
+宏接收未求值的代码、返回可转回表达式的数据；展开结果才进入求值。本实验用 macroexpand-1 把「展开」与「求值」拆开观察：展开是数据变换，求值才产生值（见 [[../../../v1/zh/values-and-expressions.org][值与表达式]] 的「代码是数据」节）。
+
+* 步骤
+
+** 步骤 1：定义宏，展开一次（不求值）
+
+定义 =twice=，然后只展开不执行：
+
+#+BEGIN_SRC zio
+(defmacro twice [e] `(+ ~e ~e))
+(println (macroexpand-1 '(twice 3)))
+#+END_SRC
+
+预期观察：stdout 为 =(+ 3 3)=。=macroexpand-1= 返回的是*数据*——一个列表；参数 =3= 被拼进模板，但没有任何加法发生。展开器不捕获调用点局部变量，也不在此刻执行任何求值。
+
+** 步骤 2：展开结果才进入求值
+
+把同一个宏用在调用位置：
+
+#+BEGIN_SRC zio
+(println (twice 6))
+#+END_SRC
+
+预期观察：stdout 为 =12=。求值器看到的是步骤 1 展开产物 =(+ 6 6)= 的等价形式——宏在求值*之前*重写代码，两次出现 =6= 意味着它将被求值两次（本例是纯表达式，无副作用）。
+
+** 步骤 3：未展开的分支不会执行
+
+用 syntax-rules 宏证明「未参与展开的表达式不求值」：
+
+#+BEGIN_SRC zio
+(defmacro choose-first (syntax-rules () ((_ x y) x)))
+(println (choose-first 7 (/ 1 0)))
+#+END_SRC
+
+预期观察：stdout 为 =7=，且没有除零错误、退出码 0。=(/ 1 0)= 从未进入求值——宏展开丢弃了它。若 =(choose-first 7 (/ 1 0))= 是普通函数调用，实参先于调用求值，除零必然发生；这正是宏与函数的分界线。

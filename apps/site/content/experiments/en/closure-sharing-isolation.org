@@ -1,0 +1,69 @@
+#+DOC_FORMAT: org
+#+ID: closure-sharing-isolation
+#+CONCEPT: closures
+#+LANG: en
+#+TITLE: Experiment: Closure Sharing and Isolation
+#+RESET: Resetting destroys every binding of this experiment session (make-counter, make-pair, c, d, pair, tick, peek, ...) along with the closure environments, and restores the initial environment — an empty session plus a replay of this file's "Seed code" section; the experiment then restarts from Step 1. The old session's binding values, output and external handles are discarded together; no state survives a reset.
+#+INIT_ENV: The initial environment is an empty zioge session plus a replay of this file's "Seed code" section (two factory definitions); it references no image revision, reads no file, and requests no host capability. All experimental state is produced in-session by the step code.
+
+"Sharing" and "isolation" are not two mechanisms but two observations of one capture rule: closures born of one factory call share a binding; closures born of different calls are isolated. This experiment runs both paths side by side on the same code; observed values come from real zioge CLI runs (see the concept bodies [[../../../v1/en/closures.org][Closures]] and [[../../../v1/en/shared-state.org][Shared State]]).
+
+* Seed code
+
+#+BEGIN_SRC zio
+(defun make-counter []
+  (let [n 0]
+    (fn [] (set! n (+ n 1)) n)))
+(defun make-pair []
+  (let [n 0]
+    [(fn [] (set! n (+ n 1)) n)
+     (fn [] n)]))
+#+END_SRC
+
+* Steps
+
+** Step 1: Closures from one factory call share one binding cell
+
+Take the incrementer and the observer out of a single =(make-pair)= call and alternate writes and reads:
+
+#+BEGIN_SRC zio
+(def pair (make-pair))
+(def tick (get pair 0))
+(def peek (get pair 1))
+(println (tick))
+(println (tick))
+(println (peek))
+#+END_SRC
+
+Expected observation: stdout is =1=, =2=, =2= in turn. =tick= and =peek= captured the same =n= established by that one call: after two increments the observer sees 2 from the same cell — a write is immediately visible to the other closure of the same factory call.
+
+** Step 2: Different factory calls are isolated
+
+Mint a second account and observe both ledgers interleaved:
+
+#+BEGIN_SRC zio
+(def other (make-pair))
+(def otick (get other 0))
+(def opeek (get other 1))
+(println (opeek))
+(println (otick))
+(println (opeek))
+(println (peek))
+#+END_SRC
+
+Expected observation: stdout is =0=, =1=, =1=, =2= in turn. =other='s ledger starts at 0 (its own =n=) and its increment only reaches 1; the original account's =peek= still reports 2. Isolation needs no explicit action — the call that performed the capture owns the state.
+
+** Step 3: Cross-calling counters (independent increments)
+
+Cross-check two closures' private memories with =make-counter=:
+
+#+BEGIN_SRC zio
+(def c (make-counter))
+(def d (make-counter))
+(println (c))
+(println (c))
+(println (d))
+(println (c))
+#+END_SRC
+
+Expected observation: stdout is =1=, =2=, =1=, =3= in turn. =c= increments continuously (1→2→3) while =d=, interleaved between its calls, still starts at 1 — the two counters hold different binding cells and do not perceive each other. Sharing requires the same capture; for isolation, call the factory again.

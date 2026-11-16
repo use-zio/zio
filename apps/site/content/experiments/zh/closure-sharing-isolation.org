@@ -1,0 +1,69 @@
+#+DOC_FORMAT: org
+#+ID: closure-sharing-isolation
+#+CONCEPT: closures
+#+LANG: zh
+#+TITLE: 实验：闭包共享与隔离
+#+RESET: 重置销毁本实验会话的全部绑定（make-counter、make-pair、c、d、pair、tick、peek 等）与闭包环境，恢复初始环境——一个空会话加本文件「种子代码」的重放；随后从步骤 1 重新开始。旧会话的绑定值、输出与外部句柄一并废弃，不存在跨重置的残留状态。
+#+INIT_ENV: 初始环境是空 zioge 会话加本文件「种子代码」节的重放（两个工厂函数定义）；不引用镜像修订、不读取文件、不申请任何宿主能力。全部实验状态由步骤代码在会话内产生。
+
+「共享」与「隔离」不是两种机制，而是同一条捕获规则的两个观察：同一工厂调用产出的闭包共享绑定；不同调用产出的闭包相互隔离。本实验用同一份代码把两条路径并排实跑，观察值来自 zioge CLI 实跑（见 [[../../../v1/zh/closures.org][闭包]] 与 [[../../../v1/zh/shared-state.org][共享状态]] 概念正文）。
+
+* 种子代码
+
+#+BEGIN_SRC zio
+(defun make-counter []
+  (let [n 0]
+    (fn [] (set! n (+ n 1)) n)))
+(defun make-pair []
+  (let [n 0]
+    [(fn [] (set! n (+ n 1)) n)
+     (fn [] n)]))
+#+END_SRC
+
+* 步骤
+
+** 步骤 1：同一工厂调用的闭包共享一格绑定
+
+从同一次 =(make-pair)= 调用取出递增器与观察器，交替读写：
+
+#+BEGIN_SRC zio
+(def pair (make-pair))
+(def tick (get pair 0))
+(def peek (get pair 1))
+(println (tick))
+(println (tick))
+(println (peek))
+#+END_SRC
+
+预期观察：stdout 依次为 =1=、=2=、=2=。=tick= 与 =peek= 捕获的是同一次调用建立的 =n=：两次自增后观察器看到同一格的 2——写入对同一工厂调用的其他闭包立即可见。
+
+** 步骤 2：不同工厂调用相互隔离
+
+再造一个账户，交叉观察两个账户的账本：
+
+#+BEGIN_SRC zio
+(def other (make-pair))
+(def otick (get other 0))
+(def opeek (get other 1))
+(println (opeek))
+(println (otick))
+(println (opeek))
+(println (peek))
+#+END_SRC
+
+预期观察：stdout 依次为 =0=、=1=、=1=、=2=。=other= 的账本从 0 开始（自己的 =n=），自增只到 1；原账户的 =peek= 仍是 2。隔离不需要显式动作——捕获发生在哪一次调用，状态就归哪一次调用。
+
+** 步骤 3：交叉调用计数器（独立递增）
+
+用 =make-counter= 交叉验证两个闭包各自的记忆：
+
+#+BEGIN_SRC zio
+(def c (make-counter))
+(def d (make-counter))
+(println (c))
+(println (c))
+(println (d))
+(println (c))
+#+END_SRC
+
+预期观察：stdout 依次为 =1=、=2=、=1=、=3=。=c= 连续递增（1→2→3），=d= 插入其中仍从 1 开始——两个计数器持有不同的绑定格，互不感知。要共享就必须出自同一次捕获；要隔离就再调一次工厂。
