@@ -324,6 +324,7 @@ fn unknown_common() -> HashMap<Value, Value> {
     map.insert(map_key("rest"), Value::Nil);
     map.insert(map_key("doc"), Value::Nil);
     map.insert(map_key("documentation"), keyword("unknown"));
+    map.insert(map_key("doc-format"), Value::Nil);
     map.insert(map_key("source"), Value::Nil);
     map.insert(map_key("examples"), Value::Vector(Arc::new(Vector::new())));
     map
@@ -340,15 +341,15 @@ fn binding_description(
     name: &str,
     module: Option<&str>,
     value: &Value,
-) -> HashMap<Value, Value> {
+) -> Result<HashMap<Value, Value>, EvalError> {
     let mut map = base_fields(
         format!("binding:{name}"),
         name.to_string(),
         module.map(str::to_string),
         "found",
     );
-    merge_into(&mut map, describe_value(value, engine));
-    map
+    merge_into(&mut map, describe_value(value, engine)?);
+    Ok(map)
 }
 
 fn special_form_description(name: &str) -> HashMap<Value, Value> {
@@ -404,7 +405,10 @@ fn unloaded_module_description(parts: &[String]) -> HashMap<Value, Value> {
     map
 }
 
-fn module_description(engine: &dyn EvalEngine, module: &Module) -> HashMap<Value, Value> {
+fn module_description(
+    engine: &dyn EvalEngine,
+    module: &Module,
+) -> Result<HashMap<Value, Value>, EvalError> {
     let display = module.display_name();
     let mut map = module_common_fields(&module.name, "found");
     let mut exports: Vec<(String, Value)> = Vec::new();
@@ -419,23 +423,23 @@ fn module_description(engine: &dyn EvalEngine, module: &Module) -> HashMap<Value
                     &qualified,
                     Some(&display),
                     &value,
-                )),
+                )?),
             ));
         }
     }
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let export_values: Vector<Value> = exports.into_iter().map(|(_, value)| value).collect();
     map.insert(map_key("exports"), Value::Vector(Arc::new(export_values)));
-    map
+    Ok(map)
 }
 
 // ── Name resolution ────────────────────────────────────────────────
 
-fn describe_named(engine: &dyn EvalEngine, name: &str) -> HashMap<Value, Value> {
+fn describe_named(engine: &dyn EvalEngine, name: &str) -> Result<HashMap<Value, Value>, EvalError> {
     // The interpreter dispatches special forms before environment lookup;
     // queries must agree with that precedence.
     if is_special_form(name) {
-        return special_form_description(name);
+        return Ok(special_form_description(name));
     }
     // ADR-044 Lisp-2: `defun` installs into the function slot, so a
     // value-slot lookup alone misses the whole stdlib surface. The
@@ -453,7 +457,7 @@ fn describe_named(engine: &dyn EvalEngine, name: &str) -> HashMap<Value, Value> 
             .unwrap_or_default();
         return binding_description(engine, name, Some(&module_ns), &value);
     }
-    not_found_description(name)
+    Ok(not_found_description(name))
 }
 
 fn module_parts_from(name: &str) -> Result<Vec<String>, EvalError> {
@@ -483,12 +487,12 @@ fn describe_arg(engine: &dyn EvalEngine, arg: &Value) -> Result<HashMap<Value, V
     match arg {
         Value::Keyword(name) => {
             let parts = module_parts_from(name)?;
-            Ok(match engine.find_module(&parts) {
+            match engine.find_module(&parts) {
                 Some(module) => module_description(engine, &module),
-                None => unloaded_module_description(&parts),
-            })
+                None => Ok(unloaded_module_description(&parts)),
+            }
         }
-        Value::Symbol(name) | Value::String(name) => Ok(describe_named(engine, name)),
+        Value::Symbol(name) | Value::String(name) => describe_named(engine, name),
         other => Err(EvalError::type_error(
             "symbol, string, or keyword",
             other.value_type(),
@@ -759,10 +763,8 @@ fn apropos_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
             // at query time.
             let unique = by_name.get(&name);
             if unique.is_none() {
-                by_name.insert(
-                    name.clone(),
-                    binding_description(engine, &name, None, &value),
-                );
+                let description = binding_description(engine, &name, None, &value)?;
+                by_name.insert(name.clone(), description);
             }
         }
         scope = current.parent();
@@ -821,7 +823,7 @@ fn module_exports_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
     }
     let parts = module_parts(&args[0])?;
     Ok(match engine.find_module(&parts) {
-        Some(module) => Value::Map(module_description(engine, &module)),
+        Some(module) => Value::Map(module_description(engine, &module)?),
         None => Value::Map(unloaded_module_description(&parts)),
     })
 }

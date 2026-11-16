@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, eval_source, language_context};
 use zio_core::builtins::query::SPECIAL_FORMS;
-use zio_core::error::{EvalError, SpanContext};
 use zio_core::context::EvalContext;
+use zio_core::error::{EvalError, SpanContext};
 use zio_core::im::{Vector, vector};
 use zio_core::io::BufferIoHost;
 use zio_core::value::{NativeFn, Value};
@@ -55,9 +55,9 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
         &ctx,
         r#"
 (def query-touched 0)
-;; doc: Dangerous example, documentation only.
-;; doc:
-;; doc:   (set! query-touched 99)
+;; Dangerous example, documentation only.
+;;
+;;   (set! query-touched 99)
 (defn query-danger [x] (set! query-touched x))
 (defmacro query-macro [x] (do (set! query-touched 88) x))
 (describe-symbol 'query-danger)
@@ -128,7 +128,7 @@ fn documentation_keeps_original_revision_across_redefinition_and_aliases() {
     eval_source(
         &ctx,
         "same.zio",
-        ";; doc: Original π documentation.\n(defn π [x] x)\n(def saved-π π)",
+        "(def unrelated-seed 0)\n;; Original π documentation.\n(defn π [x] x)\n(def saved-π π)",
     )
     .unwrap();
     let old = run(&ctx, "(describe-symbol 'saved-π)");
@@ -159,7 +159,7 @@ fn search_is_sorted_paged_and_matches_docs_without_leaking_stale_metadata() {
         &ctx,
         r#"
 (defn qpage-c [] 3)
-;; doc: unique-query-needle
+;; unique-query-needle
 (defn qpage-a [] 1)
 (defn qpage-b [] 2)
 "#,
@@ -275,7 +275,7 @@ fn help_uses_host_output_without_invoking_the_described_function() {
         .unwrap();
     let result = run(
         &ctx,
-        ";; doc: Human-readable identity description.\n(defn query-help [x] (error \"must not run\"))\n(help 'query-help)",
+        "(def unrelated-seed 0)\n;; Human-readable identity description.\n(defn query-help [x] (error \"must not run\"))\n(help 'query-help)",
     );
     assert_eq!(result, Value::Nil);
     let text = output.get_output();
@@ -286,7 +286,7 @@ fn help_uses_host_output_without_invoking_the_described_function() {
 
 #[test]
 fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
-    let original = ";; doc: Portable original documentation.\n(defn portable-q [x] x)\n(def saved-portable-q portable-q)";
+    let original = "(def unrelated-seed 0)\n;; Portable original documentation.\n(defn portable-q [x] x)\n(def saved-portable-q portable-q)";
     let producer = context();
     let module =
         zio_core::bytecode::compile_source(&producer, "portable-docs.zio", original).unwrap();
@@ -297,7 +297,7 @@ fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
     eval_source(
         &ctx,
         "portable-docs.zio",
-        ";; doc: Replacement, not original.\n(defn portable-q [y] y)",
+        ";; Replacement, not original.\n(defn portable-q [y] y)",
     )
     .unwrap();
     let reader_calls = Rc::new(Cell::new(0));
@@ -332,7 +332,7 @@ fn enclosing_function_docs_are_not_taken_from_its_function_valued_body() {
     let ctx = context();
     run(
         &ctx,
-        ";; doc: Outer factory documentation.\n(defn query-factory [] (fn [x] x))",
+        "(def unrelated-seed 0)\n;; Outer factory documentation.\n(defn query-factory [] (fn [x] x))",
     );
     let outer = run(&ctx, "(describe-symbol 'query-factory)");
     assert!(matches!(field(&outer, "doc"), Value::String(doc) if doc.contains("Outer factory")));
@@ -354,7 +354,7 @@ fn plain_comment_docs_are_equivalent_and_headers_and_inner_functions_do_not_inhe
     assert!(matches!(field(&plain, "doc"), Value::String(doc) if doc.contains("Plain documented")));
     run(
         &ctx,
-        ";; doc: Only outer factory.\n(defn factory-doc [] (fn [x] x))\n(def inner-doc (factory-doc))",
+        "(def unrelated-seed 0)\n;; Only outer factory.\n(defn factory-doc [] (fn [x] x))\n(def inner-doc (factory-doc))",
     );
     let inner = run(&ctx, "(describe-symbol 'inner-doc)");
     assert_eq!(field(&inner, "doc"), &Value::Nil);
@@ -649,10 +649,11 @@ fn doc_primitive_prints_doc_text_examples_and_explicit_missing() {
     eval_source(
         &ctx,
         "doc-with.zio",
-        r#";; doc: doc-with-fn 的文档。
-;; doc:
-;; doc:   (doc-with-fn 1)
-;; doc:   ;; => 1
+        r#"(def unrelated-seed 0)
+;; doc-with-fn 的文档。
+;;
+;;   (doc-with-fn 1)
+;;   ;; => 1
 (defn doc-with-fn [x] x)"#,
     )
     .unwrap();
@@ -703,7 +704,7 @@ fn defun_bindings_resolve_through_the_function_slot_with_source_docs() {
     // ADR-044: `defun` installs into the function slot. The query service
     // must resolve it in the interpreter's callable order (function slot
     // first, value fallback) — a value-slot-only lookup misses the whole
-    // defun surface, stdlib included — and `;; doc:` extraction must
+    // defun surface, stdlib included — and doc extraction must
     // recognize `defun` definition heads.
     let ctx = context();
     let description = run(&ctx, "(describe-symbol 'assoc)");
@@ -715,7 +716,7 @@ fn defun_bindings_resolve_through_the_function_slot_with_source_docs() {
     // A defun defined in the session is describable with its source doc too.
     let defined = run(
         &ctx,
-        ";; doc: (square x) — the square of x.\n(defun square [x] (* x x))\n(describe-symbol 'square)",
+        "(def unrelated-seed 0)\n;; (square x) — the square of x.\n(defun square [x] (* x x))\n(describe-symbol 'square)",
     );
     assert_eq!(field(&defined, "status"), &keyword("found"));
     assert_eq!(field(&defined, "documentation"), &keyword("available"));
