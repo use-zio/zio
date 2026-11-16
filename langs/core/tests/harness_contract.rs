@@ -393,6 +393,71 @@ fn capability_granted_distinguishes_from_denied() {
 }
 
 #[test]
+fn session_files_persist_across_runs_of_one_session() {
+    // The file substrate is the session's, not the run's: run 1 spits,
+    // run 2 slurps. This is the MCP multi-run workflow (write in one
+    // run, read back in a later run) that motivated the session-level
+    // substrate; before it, every run saw an empty virtual FS and the
+    // write reported success while the read failed.
+    let caps =
+        CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
+    let s = Session::new(caps, SessionDefaults::default());
+    let written = s.eval("write-it", r#"(spit "canary.txt" "hello-mcp")"#);
+    assert!(
+        written.error.is_none(),
+        "spit must succeed: {:?}",
+        written.error
+    );
+    let read = s.eval("read-it", r#"(slurp "canary.txt")"#);
+    assert!(
+        read.error.is_none(),
+        "a later run of the same session must read the file back: {:?}",
+        read.error
+    );
+    assert_eq!(read.value, Some(Value::String("hello-mcp".into())));
+}
+
+#[test]
+fn session_files_do_not_leak_across_sessions() {
+    // Session-level, not process-level: another session starts from an
+    // empty virtual FS. Session isolation is the boundary; the process
+    // is not.
+    let caps =
+        CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
+    let writer = Session::new(caps.clone(), SessionDefaults::default());
+    let written = writer.eval("write-it", r#"(spit "canary.txt" "secret")"#);
+    assert!(
+        written.error.is_none(),
+        "spit must succeed: {:?}",
+        written.error
+    );
+    let reader = Session::new(caps, SessionDefaults::default());
+    let read = reader.eval("read-it", r#"(slurp "canary.txt")"#);
+    let err = read
+        .error
+        .expect("another session must not see this session's files");
+    assert!(
+        format!("{err}").contains("no such file"),
+        "expected a missing-file failure, got: {err}"
+    );
+}
+
+#[test]
+fn capability_gate_still_wraps_session_substrate() {
+    // The gate is per-run and outermost: a session without FileWrite
+    // must refuse spit even though the substrate is now shared between
+    // its own runs. Sharing the substrate never widens the grant.
+    let s = session();
+    let written = s.eval("write-it", r#"(spit "canary.txt" "x")"#);
+    match &written.error {
+        Some(EvalError::CapabilityDenied { capability, .. }) => {
+            assert_eq!(capability, "FileWrite");
+        }
+        other => panic!("expected CapabilityDenied for FileWrite, got {:?}", other),
+    }
+}
+
+#[test]
 fn run_image_not_found_returns_clear_error() {
     let s = session();
     let result = s.run_image(std::path::Path::new("/nonexistent/path.zio-image"));

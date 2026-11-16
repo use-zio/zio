@@ -217,8 +217,12 @@ impl SessionDefaults {
 /// Session state (contract §2).
 ///
 /// Sessions hold almost no state: the immutable capability set, budget
-/// defaults, the cancel flag, and a poison marker. Each run executes in a
-/// fresh `language_context`, so no user-visible state leaks between runs.
+/// defaults, the cancel flag, a poison marker, and the session-level
+/// virtual file substrate — the one piece of state a run leaves behind.
+/// Files written by one run are readable by the next run of the same
+/// session; other sessions never see them. Each run still executes in a
+/// fresh `language_context`, so no other user-visible state leaks
+/// between runs.
 /// A parked paused run (WP-06 slice 3, ADR-032): the capture context, the
 /// resumable state, the output probe, and the token identity. Same-thread
 /// by the session's ownership discipline (ADR-014); the context and the
@@ -236,6 +240,18 @@ pub struct Session {
     pub id: SessionId,
     capabilities: CapabilitySet,
     defaults: SessionDefaults,
+    /// Session-level virtual file substrate: the `BufferIoHost` file map
+    /// lives for the session, not the run. A run that `spit`s a file is
+    /// readable by the next run of the same session (the MCP multi-run
+    /// workflow: write in one run, read back in a later run), and other
+    /// sessions never see it. Still a pure in-memory FS — canonicalize
+    /// keeps its virtual-paths-only semantics, nothing touches the real
+    /// filesystem. Output capture and stdin stay per-run: every run
+    /// forks the substrate with fresh output/input buffers, so print
+    /// capture and `read_line` are exactly as per-run as before. The
+    /// map grows unboundedly for the session's lifetime; a byte budget
+    /// on the substrate is a later slice, not this one.
+    substrate: BufferIoHost,
     cancel_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     /// The parked paused run, if any. Monotonic version source for the
@@ -263,6 +279,7 @@ impl Session {
             id: SessionId(NEXT.fetch_add(1, Ordering::Relaxed)),
             capabilities,
             defaults,
+            substrate: BufferIoHost::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             pause_flag: Arc::new(AtomicBool::new(false)),
             paused: RefCell::new(None),
@@ -363,8 +380,10 @@ impl Session {
 
         // Substrate, budget wrapper, capability gate — the gate is
         // outermost so a denied call never touches the capture, and the
-        // budget wraps the substrate so every print is accounted.
-        let inner: Arc<dyn IoHost> = Arc::new(BufferIoHost::new());
+        // budget wraps the substrate so every print is accounted. The
+        // file map is the session's substrate; the fork gives this run
+        // fresh output capture and stdin on top of it.
+        let inner: Arc<dyn IoHost> = Arc::new(self.substrate.fork_with_shared_files());
         let budgeted = BudgetedIoHost::new(inner, self.defaults.max_output_bytes);
         let probe = budgeted.clone();
         let gated = CapabilityEnforcingIoHost::new(Arc::new(budgeted), self.capabilities.clone());
@@ -647,8 +666,10 @@ impl Session {
         };
 
         // Restore does not inherit authority: the fresh context gets the
-        // session's grants and nothing else (contract §4/§14).
-        let inner: Arc<dyn IoHost> = Arc::new(BufferIoHost::new());
+        // session's grants and nothing else (contract §4/§14). The file
+        // substrate is still the session's — an image run and an eval
+        // run of one session see the same virtual files.
+        let inner: Arc<dyn IoHost> = Arc::new(self.substrate.fork_with_shared_files());
         let gated = CapabilityEnforcingIoHost::new(inner, self.capabilities.clone());
         let io: Arc<dyn IoHost> = Arc::new(gated);
         let mut ctx = match crate::bootstrap::language_context_with_io(
