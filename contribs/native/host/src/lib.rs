@@ -14,6 +14,9 @@ pub mod tensor;
 pub mod transport;
 pub mod values;
 
+// P2-b（ADR-046 外部挂载）：授权目录 → VFS 外部挂载的适配入口。
+pub use storage::external_mounts;
+
 #[derive(Clone, Debug, Default)]
 pub struct HostPolicy {
     pub read_roots: Vec<PathBuf>,
