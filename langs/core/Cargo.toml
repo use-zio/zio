@@ -27,6 +27,10 @@ serde_json = "1"
 # rust_backend (miniz_oxide) is the wasm32-safe choice.
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Safe tar.gz extraction shared by pack install (WP-08) and the zioge
+# archive provider (ADR-046): one defense line, no drifting copies.
+# Pure Rust; the rust_backend flate2 above keeps it wasm-safe.
+tar = "0.4"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 wasm-bindgen = { version = "0.2", optional = true }

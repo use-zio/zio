@@ -2004,6 +2004,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stacker",
+ "tar",
  "thiserror",
  "unicode-normalization",
  "wasm-bindgen",
