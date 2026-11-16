@@ -70,13 +70,13 @@
 
 ** 结构化注释即文档（ADR-025）
 
-紧邻定义的连续 =;;= 行成为符号文档；缩进 ≥2 空格的行成为示例块，help/describe-symbol/函数地图全部从它读取。
+紧邻定义的连续普通 =;;= 行成为符号文档；缩进 ≥2 空格的行成为示例块，help/describe-symbol/函数地图全部从它读取。文件头可用 =#+DOC_FORMAT:= 声明文档正文格式（默认 Org）；历史上的 =doc:= 前缀已退役，与普通注释没有语义差别。
 
 #+BEGIN_SRC zio
-;; doc: (double x) — 返回 x 的两倍。
-;; doc:
-;; doc:   (double 21)
-;; doc:   ; 预期 42
+;; (double x) — 返回 x 的两倍。
+;;
+;;   (double 21)
+;;   ; 预期 42
 (defun double [x] (* x x))
 (describe-symbol (quote double))
 #+END_SRC
@@ -380,5 +380,5 @@ trace
 | set 打印 | #{1 2} 打印为 map 形状 |
 | cond/case 子句 | cond 列表子句；case 尾 (else ...) |
 | catch 变量 | (catch type ...) 加 *error* 绑定 |
-| 文档通道 | ;; doc: 注释（ADR-025），无 docstring 形状 |
+| 文档通道 | 紧邻定义的 ;; 注释 + #+DOC_FORMAT: 格式头（ADR-025/047），无 docstring 形状 |
 | 特殊形式 help | help / describe-symbol / apropos 探索（部分对象元数据 0.3 补齐） |
