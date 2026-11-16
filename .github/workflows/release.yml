@@ -285,8 +285,8 @@ jobs:
           cp contribs/node/zio-core/README.md dist/npm/
           cp apps/site/public/wasm/zio_core.js \
              apps/site/public/wasm/zio_core.d.ts \
-             apps/site/public/wasm/zio_core_bg.wasm \
-             apps/site/public/wasm/zio_core_bg.wasm.d.ts dist/npm/
+             apps/site/public/wasm/zio_core.wasm \
+             apps/site/public/wasm/zio_core.wasm.d.ts dist/npm/
           node -e "
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('dist/npm/package.json', 'utf8'));

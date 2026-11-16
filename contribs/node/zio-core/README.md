@@ -29,7 +29,7 @@ import init, { ZioSession } from '@lszio/zio-core';
 // The web-target glue fetches by URL; in Node, pass the module bytes.
 const require = createRequire(import.meta.url);
 await init({ module_or_path: readFileSync(
-  require.resolve('@lszio/zio-core/zio_core_bg.wasm')) });
+  require.resolve('@lszio/zio-core/zio_core.wasm')) });
 
 const session = new ZioSession();
 session.eval('(defn sq [x] (* x x)) (sq 7)'); // => "49"
@@ -39,12 +39,12 @@ session.eval('(defn sq [x] (* x x)) (sq 7)'); // => "49"
 
 ```js
 import init, { ZioSession } from '@lszio/zio-core';
-await init(); // fetches zio_core_bg.wasm next to the glue
+await init(); // fetches zio_core.wasm next to the glue
 const session = new ZioSession();
 ```
 
 The `.wasm` file is a static asset: in a bundler build, make sure
-`zio_core_bg.wasm` is emitted and served alongside the JS (or load it
+`zio_core.wasm` is emitted and served alongside the JS (or load it
 from your own URL via `init({ module_or_path })`), with an
 `application/wasm` MIME type so `WebAssembly.instantiateStreaming` works.
 

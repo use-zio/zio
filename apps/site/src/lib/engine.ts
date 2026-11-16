@@ -24,6 +24,6 @@ export async function loadEngine(): Promise<ZioSession> {
   const commit = (import.meta.env.ZIO_BUILD_INFO as { commit?: string | null })?.commit;
   const bust = commit ? `?v=${commit.slice(0, 12)}` : '?v=dev';
   const mod = await import(/* @vite-ignore */ `${base}/wasm/zio_core.js${bust}`);
-  await mod.default(`${base}/wasm/zio_core_bg.wasm${bust}`);
+  await mod.default(`${base}/wasm/zio_core.wasm${bust}`);
   return new mod.ZioSession();
 }

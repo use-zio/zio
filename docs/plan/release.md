@@ -117,9 +117,10 @@ The planned complete developer package includes the interpreter, compiler,
 LSP, syntax resources, WASM and documentation in one release and one version.
 The unified CLI target covers `compile/build/image/self-build/fmt/lsp/mcp`;
 `zio mcp` is not implemented yet (current entry: standalone `zio-mcp`).
-The public WASM filename target is `zio_core.wasm`; current wasm-bindgen
-output is still `zio_core_bg.wasm` with its glue. This round does not rename
-assets, migrate registries or republish 0.2.2.
+The public WASM filename is `zio_core.wasm`; issue #33 renames wasm-bindgen's
+`zio_core_bg.wasm` default onto the public name at build time (breaking — no
+legacy alias is kept). This round does not migrate registries or republish
+0.2.2.
 External interpreted and compiled languages integrate through engine libraries;
 `inline` denotes foreign-code entry, not necessarily immediate `eval`.
 Native JavaScript is already bundled this way (J00: a QuickJS realm via the
@@ -293,7 +294,7 @@ says which crate is missing.
 | Executable container | `ghcr.io/use-zio/zio` with `zio` on PATH | `docker` |
 | Rust execution library | [`zio-core`](https://crates.io/crates/zio-core), `zio-js`, `zio-host`, `zio-lsp`, `zio-wasi`, `zio-cli` on crates.io; the `wasm` feature builds the browser engine | `crates` (needs `CRATES_TOKEN`) |
 | npm CLI | `@lszio/zio` — on first run downloads the release archive matching the installed version, verifies it against the published checksum, unpacks and runs `zio` | `npm-cli` (needs `NPM_TOKEN`) |
-| npm engine | `@lszio/zio-core` — the four wasm-bindgen files (`zio_core.js`, `zio_core.d.ts`, `zio_core_bg.wasm`, `zio_core_bg.wasm.d.ts`), separate from the native archives; `ZioSession` locates and loads the Zio runtime in browsers and Node | `npm` (needs `NPM_TOKEN`) |
+| npm engine | `@lszio/zio-core` — the four wasm-bindgen files (`zio_core.js`, `zio_core.d.ts`, `zio_core.wasm`, `zio_core.wasm.d.ts`), separate from the native archives; `ZioSession` locates and loads the Zio runtime in browsers and Node | `npm` (needs `NPM_TOKEN`) |
 | Single-file apps | `zio build INPUT --target native|browser|wasm-wasi -o APP` | produced by users |
 
 The npm job publishes only after `verify`; the version is synced from the

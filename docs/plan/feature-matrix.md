@@ -31,9 +31,11 @@ One public Rust integration/bootstrap package (name unchosen), two npm packages
 `@zio-lang/zio-cli` / `@zio-lang/zio-core`, and same-version GitHub full developer
 distributions plus a WASM subset are targets. Current publication remains six
 crates and `@lszio/zio` / `@lszio/zio-core`; no registry migration happened here.
-The public WASM target is `zio_core.wasm`; current output remains
-`zio_core_bg.wasm`. No checkout-only facade with private path dependencies
-satisfies the Rust package acceptance; internal crates need not collapse.
+The public WASM artifact is `zio_core.wasm`; wasm-bindgen's default
+`zio_core_bg.wasm` naming is renamed to the public name at build time
+(issue #33, breaking — no legacy alias). No checkout-only facade with private
+path dependencies satisfies the Rust package acceptance; internal crates need
+not collapse.
 
 Status meanings:
 
@@ -170,7 +172,7 @@ commands were exercised on 2026-10-16.
 | M01 save/restore | Historically accepted | 2026-10-12 | `image/` `save.rs`/`restore.rs`; `image_contract.rs` (22); [`examples/toolchain/image-session.zio`](../../examples/toolchain/image-session.zio) | `cargo test -p zio-core --test image_contract` |
 | M02 image CLI + restore grants | Historically accepted | 2026-10-12 | [`langs/cli/src/commands.rs`](../../langs/cli/src/commands.rs) (`image save/inspect/run`, `compile -o`); `image_contract.rs` (23); [`tools/smoke-toolchain-artifacts.sh`](../../tools/smoke-toolchain-artifacts.sh) (save 538,764 B, 350 nodes; canary refusal; grant file read) | `bash tools/smoke-toolchain-artifacts.sh`; `zio image save/inspect/run` against `examples/toolchain/image-session.zio` |
 | A00 native bundle | Historically accepted | 2026-10-12 | [`langs/cli/src/bundle.rs`](../../langs/cli/src/bundle.rs); [`bundle_contract.rs`](../../langs/cli/tests/bundle_contract.rs) (4): 49 + dynamic eval 50, checksum refusal, undeclared-module build refusal | `zio build examples/toolchain/app.zio --target native -o /tmp/zio-app && /tmp/zio-app`; `cargo test -p zio-cli --test bundle_contract` |
-| A01 browser bundle | Partially accepted — real-browser DOM acceptance **outstanding** | 2026-10-12 | [`langs/core/src/bundle.rs`](../../langs/core/src/bundle.rs) + `ZioSession.run_bundle`; [`tools/a01-browser-harness.mjs`](../../tools/a01-browser-harness.mjs) (49/50 through the shipped engine, Node WASM channel — not browser rendering) | Build HTML with `cargo run -p zio-cli -- build examples/toolchain/app.zio --target browser -o /tmp/zio-app.html`, then `node tools/a01-browser-harness.mjs "$PWD/apps/site/public/wasm/zio_core.js" "$PWD/apps/site/public/wasm/zio_core_bg.wasm" /tmp/zio-app.html`; outstanding: load HTML in a real browser and observe DOM + console |
+| A01 browser bundle | Partially accepted — real-browser DOM acceptance **outstanding** | 2026-10-12 | [`langs/core/src/bundle.rs`](../../langs/core/src/bundle.rs) + `ZioSession.run_bundle`; [`tools/a01-browser-harness.mjs`](../../tools/a01-browser-harness.mjs) (49/50 through the shipped engine, Node WASM channel — not browser rendering) | Build HTML with `cargo run -p zio-cli -- build examples/toolchain/app.zio --target browser -o /tmp/zio-app.html`, then `node tools/a01-browser-harness.mjs "$PWD/apps/site/public/wasm/zio_core.js" "$PWD/apps/site/public/wasm/zio_core.wasm" /tmp/zio-app.html`; outstanding: load HTML in a real browser and observe DOM + console |
 | A02 WASI bundle | Historically accepted (wasmtime-cli 24.0.0) | 2026-10-13 | [`langs/wasi`](../../langs/wasi) (`zio-wasi`, WASI-imports-only); [`tools/build-wasi.sh`](../../tools/build-wasi.sh) (43 KB runtime template); `bundle_contract.rs` (9: native 4, engine 1, WASI 3, refusal 1) | `zio build examples/toolchain/app.zio --target wasm-wasi -o /tmp/zio-app.wasm && wasmtime run /tmp/zio-app.wasm`; `bash tools/build-wasi.sh` |
 | J00 native QuickJS engine | Historically accepted (rquickjs 0.11 / QuickJS, MIT) | 2026-10-13 | [`contribs/native/js`](../../contribs/native/js) (`zio-js`; identity-checked handles, BigInt, limits, no host authority); [`js_contract.rs`](../../contribs/native/js/tests/js_contract.rs) (11) + [`interop_contract.rs`](../../contribs/native/js/tests/interop_contract.rs) (5); [`examples/interop/js.zio`](../../examples/interop/js.zio) | `cargo run -p zio-cli -- examples/interop/js.zio`; `cargo test -p zio-js` |
 | J01 JS cross-execution parity | Not implemented | — | plan J01 checklists unstarted (compiled-parity, browser DOM/Worker isolation) | none yet; continuation → ZIO-015 |

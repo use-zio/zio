@@ -182,7 +182,7 @@ fn browser_bundle_runs_through_the_wasm_engine() {
         .current_dir(workspace_root())
         .arg("tools/a01-browser-harness.mjs")
         .arg(wasm_dir.join("zio_core.js"))
-        .arg(wasm_dir.join("zio_core_bg.wasm"))
+        .arg(wasm_dir.join("zio_core.wasm"))
         .arg(&html)
         .output()
         .expect("node harness runs");
