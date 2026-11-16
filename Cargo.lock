@@ -2368,6 +2368,7 @@ version = "0.6.0"
 dependencies = [
  "flate2",
  "im",
+ "rusqlite",
  "sha2 0.10.9",
  "tar",
  "ureq",

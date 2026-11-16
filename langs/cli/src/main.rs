@@ -27,6 +27,10 @@ use zio_core::value::Value;
 mod build_info;
 mod bundle;
 mod commands;
+// The lifecycle module consumes the trusted-host providers (check /
+// prepare / run pre-validation); lean builds keep the plain run only.
+#[cfg(feature = "host-platform")]
+mod image_lifecycle;
 mod pkg;
 
 // ── Context setup ───────────────────────────────────────────────

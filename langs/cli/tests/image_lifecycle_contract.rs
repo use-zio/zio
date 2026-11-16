@@ -68,6 +68,12 @@ impl Sandbox {
     /// the launcher grants exactly the named environment variables, so a
     /// test that forgets a grant sees the capability refusal, not a leak.
     fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
+        self.run_tracked(args, envs).0
+    }
+
+    /// Run the real CLI and also report the child's pid, so residue
+    /// assertions can scope temp-dir staging to exactly this invocation.
+    fn run_tracked(&self, args: &[&str], envs: &[(&str, &str)]) -> (Output, u32) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_zio-cli"));
         command.args(args).current_dir(&self.root);
         command.env_remove("ZIO_PATH");
@@ -78,7 +84,15 @@ impl Sandbox {
         for (name, value) in envs {
             command.env(name, value);
         }
-        command.output().expect("run zio-cli")
+        // Unlike Command::output(), spawn() does not pipe by default:
+        // an unpiped child would inherit the test runner's streams and
+        // the contract would compare against nothing.
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().expect("run zio-cli");
+        let pid = child.id();
+        let output = child.wait_with_output().expect("zio-cli exits");
+        (output, pid)
     }
 
     fn run_ok(&self, args: &[&str], envs: &[(&str, &str)]) -> String {
@@ -122,17 +136,20 @@ fn sha256_file(path: &Path) -> String {
     format!("{:x}", Sha256::digest(&bytes))
 }
 
-/// Count leftover archive staging directories in the shared temp dir
-/// (`zio-archive-<id>-<pid>-<n>`). Tests compare before/after so residue
-/// from unrelated processes does not produce flakes.
-fn archive_staging_count() -> usize {
+/// Count archive staging directories left in the temp dir by one exact
+/// CLI invocation: staging names carry the creating process's pid
+/// (`zio-archive-<resource>-<pid>-<n>`), so a before/after comparison
+/// around that invocation is race-free by construction — concurrent
+/// tests cannot be mistaken for this run's residue.
+fn archive_staging_count_for(pid: u32) -> usize {
+    let marker = format!("-{pid}-");
     fs::read_dir(std::env::temp_dir())
         .expect("temp dir")
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("zio-archive-") && entry.path().is_dir()
+            name.starts_with("zio-archive-") && name.contains(&marker) && entry.path().is_dir()
         })
         .count()
 }
@@ -297,8 +314,8 @@ fn env_integer_contract() -> String {
 
 fn archive_contract(sha: &str) -> String {
     format!(
-        r#":id "assets" :kind "archive" :required true
-  :sha256 "{sha}" :max-bytes 1048576 :formats ["tar.gz"] :mount-point "/res" :read-only true"#
+        r#"{{:id "assets" :kind "archive" :required true
+  :sha256 "{sha}" :max-bytes 1048576 :formats ["tar.gz"] :mount-point "/res" :read-only true}}"#
     )
 }
 
@@ -311,11 +328,11 @@ fn secret_contract() -> String {
 /// columns and a marker dataset — everything prepare can seed and check
 /// can verify read-only.
 fn sqlite_full_contract() -> String {
-    r#":id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
+    r#"{:id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
   :schema {:version {:table "meta" :column "version" :expected "3"}
            :tables ["users"]
-           :columns {"users" ["id" "name" "initialized"]}
-           :datasets [{:name "users" :marker {:column "initialized" :value "yes"}}]}"#
+           :columns {"users" ["id" "name" "initialized"]}}
+  :datasets [{:name "users" :marker {:column "initialized" :value "yes"}}]}"#
         .to_string()
 }
 
@@ -323,10 +340,10 @@ fn sqlite_full_contract() -> String {
 /// the seeded fixture (which lacks it) this is schema migration on a
 /// non-empty table — the destructive-authorization case.
 fn sqlite_email_contract() -> String {
-    r#":id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
+    r#"{:id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
   :schema {:version {:table "meta" :column "version" :expected "3"}
            :tables ["users"]
-           :columns {"users" ["id" "name" "initialized" "email"]}}"#
+           :columns {"users" ["id" "name" "initialized" "email"]}}}"#
         .to_string()
 }
 
@@ -334,11 +351,11 @@ fn sqlite_email_contract() -> String {
 fn write_bindings(work: &Path, name: &str, db_file: &str) -> PathBuf {
     let path = work.join(format!("bindings-{name}.zio"));
     let text = format!(
-        r#"(:schema 1
+        r#"{{:schema 1
  :bindings {{"app-env" {{:provider "env" :ref "P4_APP_MODE"}}
             "assets"  {{:provider "file" :ref "{archive}"}}
             "api-key" {{:provider "env" :ref "P4_API_KEY" :secret true}}
-            "store"   {{:provider "sqlite" :ref "{db}"}}}})
+            "store"   {{:provider "sqlite" :ref "{db}"}}}}}}
 "#,
         archive = work.join("assets.tar.gz").display(),
         db = work.join(db_file).display(),
@@ -415,7 +432,7 @@ fn check_reports_ready_for_every_resource_and_masks_secrets() {
     assert!(stdout.contains("ready app-env kind=env"), "{stdout}");
     assert!(stdout.contains("ready assets kind=archive"), "{stdout}");
     assert!(stdout.contains("ready api-key kind=secret"), "{stdout}");
-    assert!(stdout.contains("ready store kind=sqlite"), "{stdout}");
+    assert!(stdout.contains("ready store kind=database"), "{stdout}");
 
     // Secrets stay masked: neither the env value nor the secret value
     // appears anywhere in the output.
@@ -462,9 +479,19 @@ fn check_missing_required_resource_fails_with_category_and_zero_residue() {
     let grants: &[(&str, &str)] = &[("P4_API_KEY", "sk-super-secret-value")];
     let mut args = check_command(&image, &bindings);
     args.push(work.root.display().to_string());
-    let text = work.run_err(
+    let (output, pid) = work.run_tracked(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         grants,
+    );
+    assert!(
+        !output.status.success(),
+        "check unexpectedly succeeded: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(text.contains("missing-required-resource"), "{text}");
     assert!(text.contains("app-env"), "{text}");
@@ -475,7 +502,7 @@ fn check_missing_required_resource_fails_with_category_and_zero_residue() {
     // the check (staging is created for verification and cleaned).
     assert_eq!(db_digest_before, sha256_file(&db), "check left the db changed");
     assert_eq!(
-        archive_staging_count(),
+        archive_staging_count_for(pid),
         0,
         "archive staging survived check"
     );
@@ -497,20 +524,24 @@ fn check_env_type_mismatch_is_typed() {
     fs::write(
         &bindings,
         format!(
-            r#"(:schema 1
+            r#"{{:schema 1
  :bindings {{"app-env" {{:provider "env" :ref "P4_APP_MODE"}}
-            "assets"  {{:provider "file" :ref "{archive}"}}}})
+            "assets"  {{:provider "file" :ref "{archive}"}}}}}}
 "#,
             archive = work.path("assets.tar.gz").display(),
         ),
     )
     .expect("write bindings");
+    // APP_MODE is declared integer; "not-a-number" is a typed
+    // invalid-input with the logical id, not a silent coercion.
     let grants: &[(&str, &str)] = &[("P4_APP_MODE", "not-a-number")];
     let mut args = check_command(&image, &bindings);
-    args.pop(); // drop the trailing --grant-dir value slot from the helper
-    args.push("--grant-dir".into());
     args.push(work.root.display().to_string());
-    args.retain(|arg| arg != "P4_API_KEY");
+    // The helper grants P4_API_KEY too; drop it (no secret contract here).
+    if let Some(pos) = args.iter().position(|arg| arg == "P4_API_KEY") {
+        args.remove(pos);
+        args.remove(pos - 1); // its --env flag
+    }
     let text = work.run_err(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         grants,
@@ -737,9 +768,19 @@ fn run_fails_closed_on_missing_resources_and_never_prepares() {
     assert!(!db.exists());
 
     let args = run_command(&work, &image, &bindings, &["--eval", "status"]);
-    let text = work.run_err(
+    let (output, pid) = work.run_tracked(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         ENV_GRANTS,
+    );
+    assert!(
+        !output.status.success(),
+        "run unexpectedly succeeded: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(text.contains("missing-required-resource"), "{text}");
     assert!(text.contains("store"), "{text}");
@@ -748,7 +789,7 @@ fn run_fails_closed_on_missing_resources_and_never_prepares() {
     assert!(!db.exists(), "run created the missing database (prepared)");
     assert!(!work.path("prepare").exists(), "run built a prepare tree");
     assert_eq!(
-        archive_staging_count(),
+        archive_staging_count_for(pid),
         0,
         "run left archive staging behind on failure"
     );
@@ -783,8 +824,8 @@ fn run_executes_hooks_in_depends_order_before_the_entry() {
     fs::write(
         &bindings,
         format!(
-            r#"(:schema 1
- :bindings {{"assets" {{:provider "file" :ref "{archive}"}}}})
+            r#"{{:schema 1
+ :bindings {{"assets" {{:provider "file" :ref "{archive}"}}}}}}
 "#,
             archive = work.path("assets.tar.gz").display(),
         ),
@@ -826,8 +867,8 @@ fn run_injects_env_binding_under_the_contract_name() {
     let bindings = work.path("bindings-env.zio");
     fs::write(
         &bindings,
-        r#"(:schema 1
- :bindings {"app-env" {:provider "env" :ref "P4_APP_MODE"}})
+        r#"{:schema 1
+ :bindings {"app-env" {:provider "env" :ref "P4_APP_MODE"}}}
 "#,
     )
     .expect("write bindings");
@@ -866,14 +907,33 @@ fn hook_failure_cleans_staging_and_keeps_persistent_data() {
     );
     let db = work.path("store.sqlite");
     seed_database(&db);
-    let bindings = write_bindings(&work.root, "hookfail", "store.sqlite");
+    let bindings = work.path("bindings-hookfail.zio");
+    fs::write(
+        &bindings,
+        format!(
+            r#"{{:schema 1
+ :bindings {{"assets" {{:provider "file" :ref "{archive}"}}}}}}
+"#,
+            archive = work.path("assets.tar.gz").display(),
+        ),
+    )
+    .expect("write bindings");
     let digest_before = sha256_file(&db);
-    let staging_before = archive_staging_count();
 
     let args = run_command(&work, &image, &bindings, &["--eval", "status"]);
-    let text = work.run_err(
+    let (output, pid) = work.run_tracked(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         ENV_GRANTS,
+    );
+    assert!(
+        !output.status.success(),
+        "run unexpectedly succeeded: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(text.contains("hooks/boom.zio"), "failure did not name the hook: {text}");
     assert!(text.contains("hook-explosion"), "{text}");
@@ -882,8 +942,8 @@ fn hook_failure_cleans_staging_and_keeps_persistent_data() {
     // byte-identical, and the staging created for this run is gone.
     assert_eq!(digest_before, sha256_file(&db), "hook failure damaged the database");
     assert_eq!(
-        archive_staging_count(),
-        staging_before,
+        archive_staging_count_for(pid),
+        0,
         "hook failure left archive staging behind"
     );
 }

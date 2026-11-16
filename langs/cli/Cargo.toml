@@ -15,7 +15,10 @@ default = ["js-engine", "host-platform", "py-bridge"]
 # launcher built without host-platform refuses --app instead of running
 # with a silently reduced surface.
 js-engine = ["dep:zio-js"]
-host-platform = ["dep:zio-host", "dep:ureq"]
+# The lifecycle commands (image check/prepare, --bindings resolution)
+# consume the trusted-host providers, and prepare seeds real SQLite
+# databases — the same bundled build the host's provider compiles.
+host-platform = ["dep:zio-host", "dep:ureq", "dep:rusqlite"]
 py-bridge = ["dep:zio-py"]
 
 [dependencies]
@@ -34,6 +37,7 @@ sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"
 ureq = { version = "2", optional = true }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 
 # Package-manager contract tests craft real archives (including hostile
 # ones) and hash them; the crates are already dependencies of the CLI.
