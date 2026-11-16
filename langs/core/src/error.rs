@@ -255,7 +255,7 @@ pub enum EvalError {
         fuel_spent: u64,
         span: SpanContext,
     },
-    /// A `.zio-image` could not be parsed or restored (harness contract
+    /// A still image (`.zioge`) could not be parsed or restored (harness contract
     /// §14). The image is malformed, from another runtime version, or
     /// demands a native registration the target context lacks.
     LoadError(String, SpanContext),
@@ -746,7 +746,7 @@ impl EvalError {
         }
     }
 
-    /// A `.zio-image` could not be parsed or restored (harness contract
+    /// A still image (`.zioge`) could not be parsed or restored (harness contract
     /// §14).
     pub fn load_error(msg: impl Into<String>) -> Self {
         EvalError::LoadError(msg.into(), SpanContext::DUMMY)

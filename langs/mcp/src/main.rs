@@ -356,12 +356,12 @@ impl Server {
                     },
                     {
                         "name": "run",
-                        "description": "Run a .zio-image by path in a fresh context; returns the result envelope (value/error/output/events/fuel_spent/run_id), with stdout output captured into the envelope. stdout is protocol-only; remote restart is not supported.",
+                        "description": "Run a still image by path in a fresh context (.zioge containers only; legacy zio-image v1 is refused with `zio image convert` guidance); returns the result envelope (value/error/output/events/fuel_spent/run_id), with stdout output captured into the envelope. stdout is protocol-only; remote restart is not supported.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "session_id": session_id_property.clone(),
-                                "image_path": { "type": "string", "description": "Path of the .zio-image to run." },
+                                "image_path": { "type": "string", "description": "Path of the .zioge container to run." },
                             },
                             "required": ["session_id", "image_path"],
                         },
@@ -577,7 +577,7 @@ impl Server {
         }
     }
 
-    /// Run a `.zio-image` (contract §14) on the session's thread.
+    /// Run a still image (contract §14; zioge container) on the session's thread.
     fn spawn_run(&self, params: &Json, id: Json, out: &Sender<Json>) {
         let handle = match self.with_session(params, id.clone()) {
             Ok(handle) => handle,

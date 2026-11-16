@@ -911,7 +911,10 @@ impl ExternalResolver {
     /// 规则；provider 不自行扩大文件根）。文件不存在是
     /// `missing-required-resource`（绑定指向的资源缺席），读不到才
     /// 是 `artifact-unavailable`。
-    fn granted_read_path(&self, path: &Path, what: &str) -> Result<PathBuf, EvalError> {
+    ///
+    /// P4 接口增补（向后兼容）：生命周期 prepare 需要对绑定资源文件
+    /// 做同一授权检查后再落盘，故将此方法对消费者开放；语义不变。
+    pub fn granted_read_path(&self, path: &Path, what: &str) -> Result<PathBuf, EvalError> {
         let canonical = match path.canonicalize() {
             Ok(canonical) => canonical,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1106,7 +1109,10 @@ impl IoHost for ArchiveDirHost {
 
 /// 数据库标识符合法性：契约来自镜像数据，但最终拼进 SQL——只收
 /// `[A-Za-z_][A-Za-z0-9_]*`，其余形状类型化拒绝（注入面 fail-closed）。
-pub(crate) fn validate_sql_identifier(name: &str) -> Result<(), EvalError> {
+///
+/// P4 接口增补（向后兼容）：生命周期 prepare 从契约条目推导建表/
+/// 加列计划时需要同一注入面防线，故对消费者开放；规则不变。
+pub fn validate_sql_identifier(name: &str) -> Result<(), EvalError> {
     let ok = !name.is_empty()
         && name
             .chars()

@@ -10,21 +10,30 @@
 //! context's I/O is the granted host — never the source-tree one.
 
 use std::path::{Path, PathBuf};
+// The plain run path is lean-build only; default builds run through the
+// lifecycle module.
+#[cfg(not(feature = "host-platform"))]
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
+use zio_core::bootstrap::ModuleRoots;
+#[cfg(not(feature = "host-platform"))]
+use zio_core::bootstrap::language_context_with_io;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::image::{ImageLimits, restore, save, wire, zioge};
+#[cfg(not(feature = "host-platform"))]
+use zio_core::image::restore;
+use zio_core::image::{ImageLimits, save, wire, zioge};
 use zio_core::io::IoHost;
 use zio_core::value::Value;
 
-pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n       zio image inspect IMAGE\n       zio image run IMAGE [--eval EXPR] [--grant-dir DIR]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
+pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n       zio image inspect IMAGE\n       zio image check IMAGE --bindings ENV [--env NAME]... [--grant-dir DIR]...\n       zio image prepare IMAGE --bindings ENV [--prepare-root DIR] [--authorize-destructive]\n       zio image run IMAGE [--bindings ENV] [--eval EXPR] [--grant-dir DIR]... [--env NAME]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
        \n\
        save      evaluate PROGRAM and write a still image; roots default to the\n\
-       \x20        program result (name root-0); --root NAME stores the binding NAME\n       inspect   print header, roots, modules and required capabilities (no restore)\n       run       restore IMAGE into an empty-root context, bind each root by name,\n\
-       \x20        then evaluate --eval (default: the first root); file access is\n\
-       \x20        limited to --grant-dir roots\n       convert   one-time explicit legacy zio-image v1 → zioge repack; parses\n       \x20        and validates in isolation, never evaluates or grants\n       compile   compile PROGRAM to a portable module at -o\n";
+       \x20        program result (name root-0); --root NAME stores the binding NAME\n       inspect   print header, roots, modules and required capabilities (no restore)\n       check     resolve every external contract against its binding and verify\n\
+       \x20        read-only; never modifies external data; reports per resource\n       prepare   the only phase that expands, creates, imports or migrates; prints\n\
+       \x20        the operation plan; destructive actions need --authorize-destructive\n       run       verify preconditions (read-only), restore, execute recovery hooks\n\
+       \x20        (depends+order, step budget), then evaluate --eval (default: the\n\
+       \x20        first root, or the app entry); run never downloads or migrates\n       convert   one-time explicit legacy zio-image v1 → zioge repack; parses\n       \x20        and validates in isolation, never evaluates or grants\n       compile   compile PROGRAM to a portable module at -o\n";
 
 /// Entry for both subcommands; unknown subcommands are a usage error.
 pub fn run_image(argv: &[String]) -> Result<(), EvalError> {
@@ -34,7 +43,9 @@ pub fn run_image(argv: &[String]) -> Result<(), EvalError> {
     match sub {
         "save" => save_command(&argv[1..]),
         "inspect" => inspect_command(&argv[1..]),
-        "run" => run_command(&argv[1..]),
+        "check" => image_check(&argv[1..]),
+        "prepare" => image_prepare(&argv[1..]),
+        "run" => image_run(&argv[1..]),
         "convert" => convert_command(&argv[1..]),
         _ => Err(usage()),
     }
@@ -42,6 +53,40 @@ pub fn run_image(argv: &[String]) -> Result<(), EvalError> {
 
 fn usage() -> EvalError {
     EvalError::invalid_form(IMAGE_USAGE.to_string())
+}
+
+#[cfg(feature = "host-platform")]
+fn image_check(argv: &[String]) -> Result<(), EvalError> {
+    crate::image_lifecycle::check_command(argv)
+}
+
+#[cfg(not(feature = "host-platform"))]
+fn image_check(_argv: &[String]) -> Result<(), EvalError> {
+    Err(EvalError::custom(
+        "capability-denied: image check requires a zio build with the host-platform feature",
+    ))
+}
+
+#[cfg(feature = "host-platform")]
+fn image_prepare(argv: &[String]) -> Result<(), EvalError> {
+    crate::image_lifecycle::prepare_command(argv)
+}
+
+#[cfg(not(feature = "host-platform"))]
+fn image_prepare(_argv: &[String]) -> Result<(), EvalError> {
+    Err(EvalError::custom(
+        "capability-denied: image prepare requires a zio build with the host-platform feature",
+    ))
+}
+
+#[cfg(feature = "host-platform")]
+fn image_run(argv: &[String]) -> Result<(), EvalError> {
+    crate::image_lifecycle::run_command(argv)
+}
+
+#[cfg(not(feature = "host-platform"))]
+fn image_run(argv: &[String]) -> Result<(), EvalError> {
+    run_command(argv)
 }
 
 struct SaveArgs {
@@ -110,17 +155,48 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
             })
             .collect::<Result<_, _>>()?
     };
-    let image = save::save_named_image(&ctx, &roots, &ImageLimits::default())?;
-    let canonical = image.canonical()?;
-    std::fs::write(&args.output, canonical.as_bytes()).map_err(|error| {
+    let is_legacy = args
+        .output
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e == "zio-image");
+    if is_legacy {
+        // The old extension remains writable only as the conversion
+        // boundary: the graph is exactly what `zio image convert` reads.
+        let image = save::save_named_image(&ctx, &roots, &ImageLimits::default())?;
+        let canonical = image.canonical()?;
+        std::fs::write(&args.output, canonical.as_bytes()).map_err(|error| {
+            EvalError::custom(format!("cannot write {}: {error}", args.output.display()))
+        })?;
+        println!(
+            "saved {} ({} bytes, {} roots, {} nodes)",
+            args.output.display(),
+            canonical.len(),
+            image.roots.len(),
+            image.nodes.len()
+        );
+        println!("note: .zio-image is the legacy conversion boundary; convert once with `zio image convert` to run it");
+        return Ok(());
+    }
+    let spec = zioge::SaveSpec {
+        kind: Some(zioge::ImageKind::Env),
+        entry: None,
+        features: Vec::new(),
+        target: None,
+        provenance: None,
+        external: Vec::new(),
+        hooks: Vec::new(),
+        extra_entries: Vec::new(),
+    };
+    let bytes = zioge::save_zioge(&ctx, &roots, &ImageLimits::default(), &spec)?;
+    std::fs::write(&args.output, &bytes).map_err(|error| {
         EvalError::custom(format!("cannot write {}: {error}", args.output.display()))
     })?;
     println!(
-        "saved {} ({} bytes, {} roots, {} nodes)",
+        "saved {} ({} bytes, {} roots)",
         args.output.display(),
-        canonical.len(),
-        image.roots.len(),
-        image.nodes.len()
+        bytes.len(),
+        roots.len()
     );
     Ok(())
 }
@@ -211,53 +287,62 @@ fn inspect_command(argv: &[String]) -> Result<(), EvalError> {
         if manifest.external.is_some() {
             println!("external contracts: declared (see manifest.zio)");
         }
+        if manifest.hooks.is_some() {
+            println!("recovery hooks: declared (see manifest.zio)");
+        }
+        // Static graph metadata (no restore, no execution): the same
+        // report surface the legacy inspect kept — roots, modules and
+        // required capabilities — read from the parsed snapshot.
+        let graph = &product.graph;
+        for (index, id) in graph.roots.iter().enumerate() {
+            let name = graph
+                .root_names
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| format!("root-{index}"));
+            let kind = graph.nodes[*id].kind.clone();
+            println!("root: {name} -> node {id} ({kind})");
+        }
+        for module in &graph.modules {
+            let source = module.source.clone().unwrap_or_else(|| "<memory>".into());
+            println!(
+                "module: {} exports {} (source {source})",
+                module.name,
+                module.exports.len()
+            );
+        }
+        if graph.resources.is_empty() {
+            println!("required capabilities: none");
+        } else {
+            for resource in &graph.resources {
+                println!("required capability: {} {}", resource.kind, resource.name);
+            }
+        }
         return Ok(());
     }
+    // ADR-045 决定 7: the old format keeps no runtime track. Metadata
+    // inspection of a legacy graph is refused with the one-time
+    // conversion pointer instead of being served.
     let text = String::from_utf8(bytes)
         .map_err(|error| EvalError::custom(format!("image is not UTF-8: {error}")))?;
-    // Metadata only: parse validates structure and bounds, and never
-    // runs the restorer or touches the context.
-    let image = wire::Image::parse(&text)?;
-    println!(
-        "format: {} v{}",
-        image.header.format, image.header.format_version
-    );
-    println!("runtime: {}", image.header.runtime);
-    println!("profile: {}", image.header.profile);
-    println!("nodes: {}", image.nodes.len());
-    for (index, id) in image.roots.iter().enumerate() {
-        let name = image
-            .root_names
-            .get(index)
-            .cloned()
-            .unwrap_or_else(|| format!("root-{index}"));
-        let kind = image.nodes[*id].kind.clone();
-        println!("root: {name} -> node {id} ({kind})");
-    }
-    for module in &image.modules {
-        let source = module.source.clone().unwrap_or_else(|| "<memory>".into());
-        println!(
-            "module: {} exports {} (source {source})",
-            module.name,
-            module.exports.len()
-        );
-    }
-    if image.resources.is_empty() {
-        println!("required capabilities: none");
-    } else {
-        for resource in &image.resources {
-            println!("required capability: {} {}", resource.kind, resource.name);
-        }
-    }
-    Ok(())
+    let _ = wire::Image::parse(&text)?;
+    Err(EvalError::custom(
+        "image inspect: legacy zio-image v1 graphs are no longer inspected; convert once with \
+         `zio image convert OLD -o NEW.zioge` and inspect the zioge container",
+    ))
 }
 
+/// Lean-build plain run (no host-platform): default builds run through
+/// the lifecycle module; this keeps the reduced surface working without
+/// pretending external contracts resolve.
+#[cfg(not(feature = "host-platform"))]
 struct RunArgs {
     image: String,
     eval_expr: Option<String>,
     grant_dirs: Vec<PathBuf>,
 }
 
+#[cfg(not(feature = "host-platform"))]
 fn parse_run(argv: &[String]) -> Result<RunArgs, EvalError> {
     let mut image = None;
     let mut eval_expr = None;
@@ -300,15 +385,14 @@ fn parse_run(argv: &[String]) -> Result<RunArgs, EvalError> {
     })
 }
 
+#[cfg(not(feature = "host-platform"))]
 fn run_command(argv: &[String]) -> Result<(), EvalError> {
     let args = parse_run(argv)?;
     let bytes = std::fs::read(&args.image)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", args.image)))?;
-    // Transitional dual read (P4 will gate the legacy path behind
-    // `convert`): a ZIP container opens through the zioge manifest
-    // chain; a UTF-8 JSON text stays the legacy zio-image v1 graph.
-    // Nothing here is an implicit promotion — each format keeps its
-    // own validation chain.
+    // Lean-build plain run: a ZIP container opens through the zioge
+    // manifest chain; a UTF-8 JSON text is the legacy zio-image v1
+    // graph, which keeps exactly one door — `zio image convert`.
     let image = if bytes.starts_with(b"PK\x03\x04") {
         zioge::open_zioge(bytes, &ImageLimits::default(), "image run")
             .map_err(|error| EvalError::custom(format!("image run: {error}")))?
@@ -417,9 +501,9 @@ pub fn run_compile(argv: &[String]) -> Result<(), EvalError> {
 /// The restored context's I/O: stdio passes through, but every file
 /// operation must land inside a granted directory. A canary outside a
 /// grant is refused — restore inherits no authority of its own.
-struct GrantIoHost {
-    inner: zio_core::io::StdIoHost,
-    roots: Vec<PathBuf>,
+pub(crate) struct GrantIoHost {
+    pub(crate) inner: zio_core::io::StdIoHost,
+    pub(crate) roots: Vec<PathBuf>,
 }
 
 impl GrantIoHost {

@@ -10,6 +10,8 @@
 
 use std::collections::BTreeMap;
 
+use unicode_normalization::UnicodeNormalization;
+
 use super::{save, wire, ImageLimits};
 use crate::archive::{
     validate_entry_name, write_archive, ArchiveEntry, ArchiveReader, ArchiveLimits,
@@ -551,10 +553,218 @@ fn describe_zdata(value: &ZData) -> &'static str {
     }
 }
 
-/// The typed manifest view. `hooks` and `provenance` ride as validated
-/// restricted data — their shapes are frozen by the lifecycle (P4) work
-/// package, and this layer refuses to guess them; `:external` is typed
-/// through [`parse_external`] (P3).
+/// One recovery hook (ADR-045 归档布局 hooks/ 区，P4 生命周期冻结):
+/// a Zio source file inside the container, executed by the restore side
+/// in depends+order with a budget. `depends` entries are paths of other
+/// declared hooks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookEntry {
+    /// Container path; must live under the reserved `hooks/` prefix.
+    pub path: String,
+    /// SHA-256 of the hook source bytes (64 lowercase hex).
+    pub sha256: String,
+    /// Tie-break order among hooks whose dependencies are satisfied.
+    pub order: i64,
+    /// Paths of hooks that must run first.
+    pub depends: Vec<String>,
+}
+
+const HOOK_KEYS: &[&str] = &["path", "sha256", "order", "depends"];
+
+/// Validate hook paths and the depends graph: every path lives under the
+/// reserved `hooks/` prefix with archive-name path rules, digests are
+/// 64-hex, dependencies reference declared hooks, and the graph is
+/// acyclic (Kahn). Duplicate paths are rejected.
+pub fn validate_hook_entries(hooks: &[HookEntry], what: &str) -> Result<(), EvalError> {
+    let fail = |reason: String| {
+        Err(EvalError::invalid_form(format!("{what}: hook: {reason}")))
+    };
+    let mut seen: Vec<&str> = Vec::with_capacity(hooks.len());
+    for hook in hooks {
+        if seen.contains(&hook.path.as_str()) {
+            return fail(format!("duplicate hook path {:?}", hook.path));
+        }
+        seen.push(&hook.path);
+        let rest = hook.path.strip_prefix("hooks/").ok_or_else(|| {
+            EvalError::invalid_form(format!(
+                "{what}: hook path {:?} must live under the reserved \"hooks/\" prefix",
+                hook.path
+            ))
+        })?;
+        if rest.is_empty() {
+            return fail("empty hook path under \"hooks/\"".into());
+        }
+        // Path rules are the archive entry rules minus the reserved
+        // rejection (the hooks/ prefix is this entry's home).
+        if hook.path.chars().nfc().ne(hook.path.chars()) {
+            return fail(format!("hook path {:?} is not NFC-normalized", hook.path));
+        }
+        if hook.path.contains('\\') || hook.path.contains('\0') || hook.path.contains(':') {
+            return fail(format!(
+                "hook path {:?} carries a separator or drive-like character outside the '/' convention",
+                hook.path
+            ));
+        }
+        if hook.path.as_bytes().iter().any(|b| *b < 0x20) {
+            return fail(format!("hook path {:?} carries a control character", hook.path));
+        }
+        for segment in rest.split('/') {
+            if segment.is_empty() || segment == "." || segment == ".." {
+                return fail(format!(
+                    "hook path {:?} carries an empty or dot path segment",
+                    hook.path
+                ));
+            }
+        }
+        if hook.sha256.len() != 64
+            || !hook
+                .sha256
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return fail(format!(
+                "hook {:?}: :sha256 must be 64 lowercase hex characters",
+                hook.path
+            ));
+        }
+    }
+    for hook in hooks {
+        for dependency in &hook.depends {
+            if !seen.contains(&dependency.as_str()) {
+                return fail(format!(
+                    "hook {:?} depends on {:?}, which is not a declared hook",
+                    hook.path, dependency
+                ));
+            }
+        }
+    }
+    // Kahn: every accepted node is one whose dependencies all ran.
+    let mut pending: Vec<&HookEntry> = hooks.iter().collect();
+    let mut satisfied: Vec<&str> = Vec::with_capacity(hooks.len());
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|hook| {
+            let ready = hook
+                .depends
+                .iter()
+                .all(|dependency| satisfied.contains(&dependency.as_str()));
+            if ready {
+                satisfied.push(&hook.path);
+            }
+            !ready
+        });
+        if pending.len() == before {
+            return fail(format!(
+                "hook dependency cycle among {:?}",
+                pending.iter().map(|hook| hook.path.as_str()).collect::<Vec<_>>()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse the manifest's `:hooks` vector (P4 shape: `{:path :sha256
+/// :order :depends}` per entry). Unknown fields, wrong shapes and a
+/// cyclic or dangling depends graph are named rejections.
+pub fn parse_hooks(value: &ZData, what: &str) -> Result<Vec<HookEntry>, EvalError> {
+    let items = value.as_vec().ok_or_else(|| {
+        EvalError::invalid_form(format!("{what}: :hooks must be a vector of keyword maps"))
+    })?;
+    let mut hooks = Vec::with_capacity(items.len());
+    for item in items {
+        let map = item.as_map().ok_or_else(|| {
+            EvalError::invalid_form(format!("{what}: :hooks entries must be keyword maps"))
+        })?;
+        for key in map.keys() {
+            if !HOOK_KEYS.contains(&key.as_str()) {
+                return Err(EvalError::invalid_form(format!(
+                    "{what}: unknown :hooks field :{key} (allowed: path, sha256, order, depends)"
+                )));
+            }
+        }
+        let path = map
+            .get("path")
+            .and_then(ZData::as_str)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "{what}: :hooks entries require a non-empty string :path"
+                ))
+            })?
+            .to_string();
+        let sha256 = map
+            .get("sha256")
+            .and_then(ZData::as_str)
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "{what}: hook {path:?}: :sha256 must be a string"
+                ))
+            })?
+            .to_string();
+        let order = map
+            .get("order")
+            .and_then(ZData::as_int)
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "{what}: hook {path:?}: :order must be an integer"
+                ))
+            })?;
+        let depends = match map.get("depends") {
+            Some(value) => value
+                .as_vec()
+                .ok_or_else(|| {
+                    EvalError::invalid_form(format!(
+                        "{what}: hook {path:?}: :depends must be a vector of strings"
+                    ))
+                })?
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            EvalError::invalid_form(format!(
+                                "{what}: hook {path:?}: :depends entries must be strings"
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>, EvalError>>()?,
+            None => Vec::new(),
+        };
+        hooks.push(HookEntry {
+            path,
+            sha256,
+            order,
+            depends,
+        });
+    }
+    validate_hook_entries(&hooks, what)?;
+    Ok(hooks)
+}
+
+/// Emit typed hooks back into restricted data; the inverse of
+/// [`parse_hooks`] on validated shapes (emit→parse→emit stable).
+pub fn hooks_to_zdata(hooks: &[HookEntry]) -> ZData {
+    ZData::Vec(
+        hooks
+            .iter()
+            .map(|hook| {
+                let mut map = BTreeMap::new();
+                map.insert("path".to_string(), ZData::Str(hook.path.clone()));
+                map.insert("sha256".to_string(), ZData::Str(hook.sha256.clone()));
+                map.insert("order".to_string(), ZData::Int(hook.order));
+                map.insert(
+                    "depends".to_string(),
+                    ZData::Vec(hook.depends.iter().cloned().map(ZData::Str).collect()),
+                );
+                ZData::Map(map)
+            })
+            .collect(),
+    )
+}
+
+/// The typed manifest view. `:external` is typed through
+/// [`parse_external`] (P3), `:hooks` through [`parse_hooks`] (P4);
+/// `provenance` rides as validated restricted data.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZiogeManifest {
     pub kind: ImageKind,
@@ -569,7 +779,7 @@ pub struct ZiogeManifest {
     /// SHA-256. The product digest is over the final bytes (ADR-045).
     pub contents: Vec<ContentEntry>,
     pub external: Option<Vec<ExternalEntry>>,
-    pub hooks: Option<ZData>,
+    pub hooks: Option<Vec<HookEntry>>,
     pub provenance: Option<ZData>,
 }
 
@@ -781,6 +991,10 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
         Some(value) => Some(parse_external(value, what)?),
         None => None,
     };
+    let hooks = match map.get("hooks") {
+        Some(value) => Some(parse_hooks(value, what)?),
+        None => None,
+    };
     Ok(ZiogeManifest {
         kind,
         entry,
@@ -792,7 +1006,7 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
         snapshot_nodes,
         contents,
         external,
-        hooks: raw("hooks")?,
+        hooks,
         provenance: raw("provenance")?,
     })
 }
@@ -862,7 +1076,10 @@ pub fn emit_manifest(manifest: &ZiogeManifest) -> String {
                 .as_ref()
                 .map(|entries| external_to_zdata(entries)),
         ),
-        ("hooks", manifest.hooks.clone()),
+        (
+            "hooks",
+            manifest.hooks.as_ref().map(|hooks| hooks_to_zdata(hooks)),
+        ),
         ("provenance", manifest.provenance.clone()),
     ] {
         if let Some(value) = value {
@@ -888,8 +1105,14 @@ pub struct SaveSpec {
     /// before they enter the manifest — a malformed contract never
     /// reaches a `.zioge` product.
     pub external: Vec<ZData>,
-    /// Application resources and hooks (validated by name rules). The
-    /// snapshot and manifest are composed by this layer.
+    /// Recovery hooks (P4): recorded as typed manifest `:hooks` entries.
+    /// Each hook's source must ride in `extra_entries` under the same
+    /// path with matching bytes; the save side verifies path rules, the
+    /// depends graph and the digests.
+    pub hooks: Vec<HookEntry>,
+    /// Application resources (validated by name rules) and hook sources
+    /// under `hooks/`. The snapshot and manifest are composed by this
+    /// layer.
     pub extra_entries: Vec<ArchiveEntry>,
 }
 
@@ -922,6 +1145,9 @@ pub fn save_zioge(
 
     let graph = save::save_named_image(ctx, roots, limits)?;
     let external = parse_external(&ZData::Vec(spec.external.clone()), what)?;
+    // Hook declarations are validated here, not just at parse time: a
+    // malformed depends graph never reaches a `.zioge` product.
+    validate_hook_entries(&spec.hooks, what)?;
     let snapshot_bytes = graph.canonical()?.into_bytes();
     let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
 
@@ -931,13 +1157,39 @@ pub fn save_zioge(
         size: snapshot_bytes.len() as u64,
         sha256: snapshot_sha.clone(),
     });
+    // Declared hook paths are the only extras allowed under the reserved
+    // prefixes: they live in the hooks/ region the layout reserves for
+    // them, and their digests must match the manifest entries exactly.
+    let hook_paths: Vec<&str> = spec.hooks.iter().map(|hook| hook.path.as_str()).collect();
     for entry in &spec.extra_entries {
-        validate_entry_name(&entry.name, what)?;
+        if !hook_paths.contains(&entry.name.as_str()) {
+            validate_entry_name(&entry.name, what)?;
+        }
+        let digest = crate::archive::sha256_hex(&entry.bytes);
         contents.push(ContentEntry {
             path: entry.name.clone(),
             size: entry.bytes.len() as u64,
-            sha256: crate::archive::sha256_hex(&entry.bytes),
+            sha256: digest,
         });
+    }
+    for hook in &spec.hooks {
+        let entry = spec
+            .extra_entries
+            .iter()
+            .find(|entry| entry.name == hook.path)
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "{what}: hook {:?} has no container entry carrying its source",
+                    hook.path
+                ))
+            })?;
+        let digest = crate::archive::sha256_hex(&entry.bytes);
+        if digest != hook.sha256 {
+            return Err(EvalError::invalid_form(format!(
+                "{what}: hook {:?} digest mismatch (declared {}, source {digest})",
+                hook.path, hook.sha256
+            )));
+        }
     }
 
     let manifest = ZiogeManifest {
@@ -955,7 +1207,11 @@ pub fn save_zioge(
         } else {
             Some(external)
         },
-        hooks: None,
+        hooks: if spec.hooks.is_empty() {
+            None
+        } else {
+            Some(spec.hooks.clone())
+        },
         provenance: spec.provenance.clone(),
     };
     let manifest_text = emit_manifest(&manifest);
@@ -964,9 +1220,12 @@ pub fn save_zioge(
     entries.push(ArchiveEntry::new(MANIFEST_NAME, manifest_text));
     entries.push(ArchiveEntry::new(SNAPSHOT_ENTRY, snapshot_bytes));
     for entry in &spec.extra_entries {
-        // Name rules were checked for the contents table above; reject
-        // NFC collisions between extras and the reserved entries here.
-        validate_entry_name(&entry.name, what)?;
+        // Name rules were checked for the contents table above (hook
+        // sources excepted — they own the hooks/ region); reject NFC
+        // collisions between extras and the reserved entries here.
+        if !hook_paths.contains(&entry.name.as_str()) {
+            validate_entry_name(&entry.name, what)?;
+        }
         entries.push(entry.clone());
     }
     write_archive(&entries, what)
@@ -1082,6 +1341,52 @@ pub fn runtime_compatible(image_runtime: &str) -> bool {
         (Some(image), Some((major, minor))) => image == (major, minor),
         _ => false,
     }
+}
+
+/// Wrap an already-encoded graph into a zioge container without a live
+/// context — the host-side assembly path (P4 接口增补，向后兼容)：hosts
+/// that hold a parsed graph (harness fixtures, migration tools) compose
+/// the manifest around it through the same chain `convert_legacy` uses,
+/// and the product is re-opened before returning so a container that
+/// would not open is refused here.
+pub fn container_from_graph(
+    image: &wire::Image,
+    limits: &ImageLimits,
+    what: &str,
+) -> Result<Vec<u8>, EvalError> {
+    image.validate(limits)?;
+    let snapshot_bytes = image.canonical()?.into_bytes();
+    let snapshot_sha = crate::archive::sha256_hex(&snapshot_bytes);
+    let manifest = ZiogeManifest {
+        kind: ImageKind::Env,
+        entry: None,
+        runtime: image.header.runtime.clone(),
+        features: Vec::new(),
+        target: None,
+        snapshot_path: SNAPSHOT_ENTRY.to_string(),
+        snapshot_sha256: snapshot_sha.clone(),
+        snapshot_nodes: image.nodes.len() as u64,
+        contents: vec![ContentEntry {
+            path: SNAPSHOT_ENTRY.to_string(),
+            size: snapshot_bytes.len() as u64,
+            sha256: snapshot_sha,
+        }],
+        external: None,
+        hooks: None,
+        provenance: None,
+    };
+    let entries = [
+        ArchiveEntry::new(MANIFEST_NAME, emit_manifest(&manifest)),
+        ArchiveEntry::new(SNAPSHOT_ENTRY, snapshot_bytes),
+    ];
+    let bytes = write_archive(&entries, what)?;
+    let product = open_zioge(bytes.clone(), limits, what)?;
+    if &product.graph != image {
+        return Err(EvalError::invalid_form(format!(
+            "{what}: wrapped graph does not round-trip; refusing"
+        )));
+    }
+    Ok(bytes)
 }
 
 /// One-time explicit conversion from a legacy `zio-image` v1 text to the

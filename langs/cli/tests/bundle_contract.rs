@@ -71,7 +71,7 @@ fn bundled_source_app_runs_without_a_checkout() {
 #[test]
 fn bundled_image_app_keeps_restored_state() {
     let work = scratch("image");
-    let image = work.join("session.zio-image");
+    let image = work.join("session.zioge");
     let app = work.join("img-app");
     let save = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
         .current_dir(workspace_root())
@@ -256,7 +256,7 @@ fn wasi_image_entry_keeps_restored_state() {
         return;
     }
     let work = scratch("wasi-image");
-    let image = work.join("session.zio-image");
+    let image = work.join("session.zioge");
     let save = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
         .current_dir(workspace_root())
         .args([
