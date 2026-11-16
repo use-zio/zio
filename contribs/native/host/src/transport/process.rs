@@ -1,21 +1,26 @@
+//! Host process resources: authorization, config parsing and the jail's
+//! framing face. The spawn discipline itself — process group, rlimits,
+//! nonblocking pipes, monitor thread, NDJSON frames, group kill — lives
+//! in `zio-proc` and is shared with `zio-py`. Everything policy-shaped
+//! stays here: the capability checks, the path grants, the frame
+//! identity, and the content-length framing this crate speaks to
+//! JSON-RPC peers.
+
 use super::{
     backend, framing,
     isolation::{self, ReadOnlyMount},
 };
 use crate::{HostPolicy, values};
-use parking_lot::Mutex;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::process::Command;
 use std::time::{Duration, Instant};
 use zio_core::error::EvalError;
 use zio_core::value::Value;
+use zio_proc::{BoundedProcess, BoundedSpawnConfig, ProcBackend, ProcError, RawRead};
+
+pub use zio_proc::{ProcessExit, ProcessRead};
 
 #[derive(Clone, Debug)]
 pub struct ProcessConfig {
@@ -40,6 +45,9 @@ pub struct ProcessConfig {
 fn invalid(message: impl AsRef<str>) -> EvalError {
     EvalError::custom(format!("invalid-input: {}", message.as_ref()))
 }
+fn protocol(message: impl std::fmt::Display) -> EvalError {
+    EvalError::custom(format!("protocol-violation: {message}"))
+}
 fn bound(config: &Json, key: &str, default: u64, maximum: u64) -> Result<u64, EvalError> {
     let number = config.get(key).map_or(Ok(default), |value| {
         value
@@ -60,6 +68,48 @@ fn text(config: &Json, key: &str) -> Result<String, EvalError> {
         return Err(invalid(format!("invalid {key}")));
     }
     Ok(text.into())
+}
+
+/// Map the shared transport's structured failures onto this crate's
+/// error vocabulary. The class prefixes are promises made to callers;
+/// the wording stays owned here.
+fn map_error(error: ProcError) -> EvalError {
+    match error {
+        ProcError::Backend(backend_error) => map_backend(backend_error),
+        ProcError::FrameTooLarge => protocol("NDJSON frame exceeds byte limit"),
+        ProcError::OutboundFrameTooLarge => protocol("outbound frame exceeds byte limit"),
+        ProcError::InvalidFrame(error) => protocol(format!("invalid JSON frame: {error}")),
+        ProcError::TruncatedFrame => protocol("truncated process frame at EOF"),
+        ProcError::StderrCapExceeded => protocol("stderr exceeds byte limit"),
+        ProcError::OutputCapExceeded => protocol("stdout exceeds byte limit"),
+        ProcError::LifetimeExceeded => {
+            EvalError::custom("timeout: process exceeded lifetime deadline")
+        }
+        ProcError::WriteDeadline => EvalError::custom("timeout: process write deadline"),
+        ProcError::ExitFailure(exit) => backend(format!("process exited unsuccessfully: {exit:?}")),
+    }
+}
+
+fn map_backend(error: ProcBackend) -> EvalError {
+    let backend = |message: String| EvalError::custom(format!("backend-failed: {message}"));
+    match error {
+        ProcBackend::Spawn(error) => backend(error.to_string()),
+        ProcBackend::MissingStdin => backend("missing process stdin".into()),
+        ProcBackend::MissingStdout => backend("missing process stdout".into()),
+        ProcBackend::MissingStderr => backend("missing process stderr".into()),
+        ProcBackend::Nonblocking(error) => backend(error.to_string()),
+        ProcBackend::StdinClosed => backend("process stdin is closed".into()),
+        ProcBackend::StdoutClosed => backend("process stdout is closed".into()),
+        ProcBackend::StderrClosed => backend("process stderr is closed".into()),
+        ProcBackend::Io(error) => backend(error.to_string()),
+        ProcBackend::Serde(error) => backend(error.to_string()),
+        ProcBackend::ZeroWrite => backend("process stdin returned zero write".into()),
+        ProcBackend::ReapTimeout => {
+            backend("killed process could not be reaped within deadline".into())
+        }
+        ProcBackend::Reap(message) => backend(format!("reap: {message}")),
+        ProcBackend::StderrIo(message) => backend(format!("stderr: {message}")),
+    }
 }
 
 impl ProcessConfig {
@@ -211,84 +261,39 @@ impl ProcessConfig {
             max_processes: bound(&config, "max-processes", 64, 4096)?,
         })
     }
-}
 
-#[derive(Debug)]
-pub enum ProcessRead {
-    Frame(Json),
-    Timeout,
-    Eof,
-}
-#[derive(Clone, Debug)]
-pub struct ProcessExit {
-    pub success: bool,
-    pub code: Option<i32>,
-    pub signal: Option<i32>,
-    pub stderr: Vec<u8>,
-}
-struct Life {
-    child: Child,
-    exit: Option<ProcessExit>,
-    failure: Option<(String, String)>,
-    cancelled: bool,
-    stderr: Vec<u8>,
-}
-
-pub struct Process {
-    life: Arc<Mutex<Life>>,
-    monitor: Option<JoinHandle<()>>,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
-    config: ProcessConfig,
-    buffered: Vec<u8>,
-    output_bytes: usize,
-    eof: bool,
-    stage: Option<PathBuf>,
-}
-
-pub(crate) fn nonblocking(fd: RawFd) -> std::io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-pub(crate) fn poll_fd(fd: RawFd, events: i16, timeout: Duration) -> std::io::Result<bool> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let mut descriptor = libc::pollfd {
-            fd,
-            events,
-            revents: 0,
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let result = unsafe {
-            libc::poll(
-                &mut descriptor,
-                1,
-                remaining.as_millis().min(i32::MAX as u128) as i32,
-            )
-        };
-        if result < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
+    /// The shared transport's view of this config: the same limits,
+    /// with the host's spawn discipline (close inherited fds, address
+    /// space cap on Linux) requested explicitly.
+    fn bounded(&self) -> BoundedSpawnConfig {
+        BoundedSpawnConfig {
+            executable: self.executable.clone(),
+            argv: self.argv.clone(),
+            cwd: self.cwd.clone(),
+            environment: self.environment.clone(),
+            max_frame_bytes: self.max_frame_bytes,
+            max_output_bytes: Some(self.max_output_bytes),
+            max_stderr_bytes: self.max_stderr_bytes,
+            lifetime: self.timeout,
+            write_timeout: self.write_timeout,
+            max_address_space: Some(self.max_address_space),
+            max_cpu_seconds: self.max_cpu_seconds,
+            max_processes: self.max_processes,
+            close_inherited_fds: true,
         }
-        return Ok(result > 0
-            && descriptor.revents & (events | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)
-                != 0);
     }
 }
-fn signal(life: &mut Life) {
-    if life.exit.is_some() {
-        return;
-    }
-    unsafe {
-        libc::kill(-(life.child.id() as i32), libc::SIGKILL);
-    }
-    let _ = life.child.kill();
+
+/// The host's process resource: a `zio-proc` bounded transport plus the
+/// host-shaped state the transport must not know about — the staging
+/// directory of a jail and the content-length framing face.
+pub struct Process {
+    inner: BoundedProcess,
+    config: ProcessConfig,
+    /// Assembled bytes of the frame currently being read in
+    /// content-length mode; NDJSON buffering lives in zio-proc.
+    buffered: Vec<u8>,
+    stage: Option<PathBuf>,
 }
 
 impl Process {
@@ -300,10 +305,10 @@ impl Process {
         let mut process = Self::launch(command, config, Some(stage))?;
         // This marker is emitted only after pivot_root and setpriv succeeded.
         // Always NDJSON for the bootstrap marker, even for JSON-RPC children.
-        let framing = process.config.content_length;
+        let framing_mode = process.config.content_length;
         process.config.content_length = false;
         let ready = process.read(Duration::from_secs(15).min(config.timeout));
-        process.config.content_length = framing;
+        process.config.content_length = framing_mode;
         match ready {
             Ok(ProcessRead::Frame(frame))
                 if frame == serde_json::json!({"__zio_jail_ready":true}) =>
@@ -395,199 +400,27 @@ impl Process {
         config: &ProcessConfig,
         stage: Option<PathBuf>,
     ) -> Result<Self, EvalError> {
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         if stage.is_some() {
             command.env_clear().env("PATH", "/usr/bin:/bin");
         }
-        let address = config.max_address_space;
-        let cpu = config.max_cpu_seconds;
-        let processes = config.max_processes;
-        // RLIMIT_AS accepts a finite cap on Linux only: Darwin rejects
-        // one with EINVAL, so the address-space ceiling is a documented
-        // platform gap on macOS — CPU, NPROC, NOFILE still bind there,
-        // and the reader caps output bytes independently.
-        #[cfg(target_os = "macos")]
-        let _ = address;
-        #[cfg(target_os = "macos")]
-        let limits = [
-            (libc::RLIMIT_CPU, cpu),
-            (libc::RLIMIT_NPROC, processes),
-            (libc::RLIMIT_NOFILE, 256),
-            (libc::RLIMIT_CORE, 0),
-        ];
-        #[cfg(not(target_os = "macos"))]
-        let limits = [
-            (libc::RLIMIT_AS, address),
-            (libc::RLIMIT_CPU, cpu),
-            (libc::RLIMIT_NPROC, processes),
-            (libc::RLIMIT_NOFILE, 256),
-            (libc::RLIMIT_CORE, 0),
-        ];
-        unsafe {
-            command.pre_exec(move || {
-                if libc::setpgid(0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                for (kind, limit) in limits {
-                    let limit = libc::rlimit {
-                        rlim_cur: limit as libc::rlim_t,
-                        rlim_max: limit as libc::rlim_t,
-                    };
-                    if libc::setrlimit(kind, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                // CLOEXEC keeps Rust's spawn error pipe until exec while closing
-                // every unrelated inherited capability at the exec boundary.
-                #[cfg(target_os = "macos")]
-                {
-                    // No close_range syscall on macOS: mark every descriptor
-                    // above the stdio trio close-on-exec up to the limit that
-                    // RLIMIT_NOFILE just set — the same exec-boundary effect
-                    // CLOSE_RANGE_CLOEXEC produces on Linux.
-                    let limit = libc::getdtablesize();
-                    for fd in 3..limit {
-                        let flags = libc::fcntl(fd, libc::F_GETFD);
-                        if flags >= 0 {
-                            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-                        }
-                    }
-                }
-                #[cfg(not(target_os = "macos"))]
-                if libc::syscall(
-                    libc::SYS_close_range,
-                    3u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let bounded = config.bounded();
+        let inner = match BoundedProcess::spawn_command(command, &bounded) {
+            Ok(inner) => inner,
             Err(error) => {
-                if let Some(stage) = stage {
+                if let Some(stage) = &stage {
                     let _ = std::fs::remove_dir_all(stage);
                 }
-                return Err(backend(error));
+                return Err(map_error(error));
             }
         };
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| backend("missing process stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| backend("missing process stdout"))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| backend("missing process stderr"))?;
-        if let Err(error) = nonblocking(stdin.as_raw_fd())
-            .and_then(|_| nonblocking(stdout.as_raw_fd()))
-            .and_then(|_| nonblocking(stderr.as_raw_fd()))
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(backend(error));
-        }
-        let life = Arc::new(Mutex::new(Life {
-            child,
-            exit: None,
-            failure: None,
-            cancelled: false,
-            stderr: Vec::new(),
-        }));
-        let monitor_life = life.clone();
-        let deadline = Instant::now() + config.timeout;
-        let cap = config.max_stderr_bytes;
-        let monitor = thread::spawn(move || {
-            let mut chunk = [0u8; 4096];
-            loop {
-                let mut life = monitor_life.lock();
-                loop {
-                    match stderr.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if life.stderr.len().saturating_add(n) > cap {
-                                let remaining = cap.saturating_sub(life.stderr.len());
-                                life.stderr.extend_from_slice(&chunk[..remaining]);
-                                life.failure = Some((
-                                    "protocol-violation".into(),
-                                    "stderr exceeds byte limit".into(),
-                                ));
-                                signal(&mut life);
-                                break;
-                            }
-                            life.stderr.extend_from_slice(&chunk[..n]);
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(error) => {
-                            life.failure =
-                                Some(("backend-failed".into(), format!("stderr: {error}")));
-                            signal(&mut life);
-                            break;
-                        }
-                    }
-                }
-                if life.cancelled {
-                    signal(&mut life);
-                }
-                if Instant::now() >= deadline && life.failure.is_none() && !life.cancelled {
-                    life.failure = Some((
-                        "timeout".into(),
-                        "process exceeded lifetime deadline".into(),
-                    ));
-                    signal(&mut life);
-                }
-                match life.child.try_wait() {
-                    Ok(Some(status)) => {
-                        life.exit = Some(ProcessExit {
-                            success: status.success(),
-                            code: status.code(),
-                            signal: status.signal(),
-                            stderr: life.stderr.clone(),
-                        });
-                        break;
-                    }
-                    Ok(None) => (),
-                    Err(error) => {
-                        life.failure = Some(("backend-failed".into(), format!("reap: {error}")));
-                        signal(&mut life);
-                    }
-                }
-                drop(life);
-                thread::sleep(Duration::from_millis(5));
-            }
-        });
         Ok(Self {
-            life,
-            monitor: Some(monitor),
-            stdin: Some(stdin),
-            stdout: Some(stdout),
+            inner,
             config: config.clone(),
             buffered: Vec::new(),
-            output_bytes: 0,
-            eof: false,
             stage,
         })
     }
 
-    fn failure(&self) -> Result<(), EvalError> {
-        if let Some((class, message)) = &self.life.lock().failure {
-            Err(EvalError::custom(format!("{class}: {message}")))
-        } else {
-            Ok(())
-        }
-    }
     fn verify(&self, frame: &Json) -> Result<(), EvalError> {
         if !frame.is_object() {
             return Err(EvalError::custom(
@@ -603,235 +436,121 @@ impl Process {
         }
         Ok(())
     }
-    fn next_buffered(&mut self) -> Result<Option<Json>, EvalError> {
-        let (start, end, consumed) = if self.config.content_length {
-            let Some(headers_end) = self
-                .buffered
-                .windows(4)
-                .position(|bytes| bytes == b"\r\n\r\n")
-                .map(|index| index + 4)
-            else {
-                if self.buffered.len() > 16384 {
-                    return Err(EvalError::custom(
-                        "protocol-violation: frame headers exceed byte limit",
-                    ));
-                }
-                return Ok(None);
-            };
-            if headers_end > 16384 {
-                return Err(EvalError::custom(
-                    "protocol-violation: frame headers exceed byte limit",
-                ));
-            }
-            let length =
-                framing::content_length(&self.buffered[..headers_end], self.config.max_frame_bytes)
-                    .map_err(|error| EvalError::custom(format!("protocol-violation: {error}")))?;
-            if self.buffered.len() < headers_end + length {
-                return Ok(None);
-            }
-            (headers_end, headers_end + length, headers_end + length)
-        } else {
-            let Some(newline) = self.buffered.iter().position(|byte| *byte == b'\n') else {
-                if self.buffered.len() > self.config.max_frame_bytes {
-                    return Err(EvalError::custom(
-                        "protocol-violation: NDJSON frame exceeds byte limit",
-                    ));
-                }
-                return Ok(None);
-            };
-            if newline > self.config.max_frame_bytes {
-                return Err(EvalError::custom(
-                    "protocol-violation: NDJSON frame exceeds byte limit",
-                ));
-            }
-            (0, newline, newline + 1)
-        };
-        let frame = serde_json::from_slice(&self.buffered[start..end]).map_err(|error| {
-            EvalError::custom(format!("protocol-violation: invalid JSON frame: {error}"))
-        })?;
-        self.verify(&frame)?;
-        if self.config.content_length {
-            framing::validate_rpc(&frame)
-                .map_err(|error| EvalError::custom(format!("protocol-violation: {error}")))?;
-        }
-        self.buffered.drain(..consumed);
-        Ok(Some(frame))
-    }
+
     pub fn read(&mut self, timeout: Duration) -> Result<ProcessRead, EvalError> {
-        let result = self.read_inner(timeout);
-        if result.is_err() {
-            let _ = self.kill();
-        }
-        result
-    }
-    fn read_inner(&mut self, timeout: Duration) -> Result<ProcessRead, EvalError> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            self.failure()?;
-            if let Some(frame) = self.next_buffered()? {
-                return Ok(ProcessRead::Frame(frame));
-            }
-            if self.eof {
-                if !self.buffered.is_empty() {
-                    return Err(EvalError::custom(
-                        "protocol-violation: truncated process frame at EOF",
-                    ));
-                }
-                let life = self.life.lock();
-                if life.exit.as_ref().is_some_and(|exit| !exit.success) {
-                    return Err(backend(format!(
-                        "process exited unsuccessfully: {:?}",
-                        life.exit
-                    )));
-                }
-                return Ok(ProcessRead::Eof);
-            }
-            let mut chunk = [0u8; 8192];
-            let stdout = self
-                .stdout
-                .as_mut()
-                .ok_or_else(|| backend("process stdout is closed"))?;
-            match stdout.read(&mut chunk) {
-                Ok(0) => {
-                    self.eof = true;
-                    continue;
-                }
-                Ok(n) => {
-                    self.output_bytes = self.output_bytes.saturating_add(n);
-                    if self.output_bytes > self.config.max_output_bytes {
-                        return Err(EvalError::custom(
-                            "protocol-violation: stdout exceeds byte limit",
-                        ));
-                    }
-                    self.buffered.extend_from_slice(&chunk[..n]);
-                    continue;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
-                Err(error) => return Err(backend(error)),
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(ProcessRead::Timeout);
-            }
-            poll_fd(
-                stdout.as_raw_fd(),
-                libc::POLLIN,
-                remaining.min(Duration::from_millis(10)),
-            )
-            .map_err(backend)?;
-        }
-    }
-    pub fn readable(&self) -> Result<bool, EvalError> {
-        self.failure()?;
-        Ok(!self.buffered.is_empty()
-            || self.eof
-            || self
-                .stdout
-                .as_ref()
-                .map_or(Ok(true), |out| {
-                    poll_fd(out.as_raw_fd(), libc::POLLIN, Duration::ZERO)
-                })
-                .map_err(backend)?)
-    }
-    pub fn write(&mut self, frame: &Json) -> Result<(), EvalError> {
-        self.failure()?;
-        self.verify(frame)?;
-        let mut wire = Vec::new();
         if self.config.content_length {
-            framing::write_content_length(&mut wire, frame, self.config.max_frame_bytes)
-                .map_err(|error| EvalError::custom(format!("protocol-violation: {error}")))?;
+            self.read_content_length(timeout)
         } else {
-            wire = serde_json::to_vec(frame).map_err(backend)?;
-            if wire.len() > self.config.max_frame_bytes {
-                return Err(EvalError::custom(
-                    "protocol-violation: outbound frame exceeds byte limit",
-                ));
-            }
-            wire.push(b'\n');
+            self.read_ndjson(timeout)
         }
-        let deadline = Instant::now() + self.config.write_timeout;
-        let mut position = 0;
-        while position < wire.len() {
-            self.failure()?;
-            let stdin = self
-                .stdin
-                .as_mut()
-                .ok_or_else(|| backend("process stdin is closed"))?;
-            match stdin.write(&wire[position..]) {
-                Ok(0) => {
-                    let _ = self.kill();
-                    return Err(backend("process stdin returned zero write"));
-                }
-                Ok(n) => position += n,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        let _ = self.kill();
-                        return Err(EvalError::custom("timeout: process write deadline"));
-                    }
-                    poll_fd(
-                        stdin.as_raw_fd(),
-                        libc::POLLOUT,
-                        remaining.min(Duration::from_millis(10)),
-                    )
-                    .map_err(backend)?;
-                }
+    }
+
+    fn read_ndjson(&mut self, timeout: Duration) -> Result<ProcessRead, EvalError> {
+        match self.inner.read(timeout) {
+            Ok(ProcessRead::Frame(frame)) => match self.verify(&frame) {
+                Ok(()) => Ok(ProcessRead::Frame(frame)),
                 Err(error) => {
                     let _ = self.kill();
-                    return Err(backend(error));
+                    Err(error)
                 }
-            }
+            },
+            Ok(other) => Ok(other),
+            Err(error) => Err(map_error(error)),
         }
-        Ok(())
     }
-    pub fn wait(&mut self, timeout: Duration) -> Result<Option<ProcessExit>, EvalError> {
+
+    /// The content-length face: this crate's framing over the shared
+    /// bounded pipes. Frame parsing, JSON-RPC validation and identity
+    /// stay here; deadlines, caps and lifecycle stay in zio-proc.
+    fn read_content_length(&mut self, timeout: Duration) -> Result<ProcessRead, EvalError> {
         let deadline = Instant::now() + timeout;
         loop {
-            self.failure()?;
-            if let Some(exit) = self.life.lock().exit.clone() {
-                return Ok(Some(exit));
+            match self.next_rpc_frame() {
+                Ok(Some(frame)) => return Ok(ProcessRead::Frame(frame)),
+                Ok(None) => (),
+                Err(error) => {
+                    let _ = self.kill();
+                    return Err(error);
+                }
             }
-            if Instant::now() >= deadline {
-                return Ok(None);
+            match self
+                .inner
+                .read_raw(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(RawRead::Bytes(bytes)) => self.buffered.extend_from_slice(&bytes),
+                Ok(RawRead::Timeout) => return Ok(ProcessRead::Timeout),
+                Ok(RawRead::Eof) => {
+                    if !self.buffered.is_empty() {
+                        let error = protocol("truncated process frame at EOF");
+                        let _ = self.kill();
+                        return Err(error);
+                    }
+                    return Ok(ProcessRead::Eof);
+                }
+                Err(error) => return Err(map_error(error)),
             }
-            thread::sleep(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(5)),
-            );
         }
     }
+
+    fn next_rpc_frame(&mut self) -> Result<Option<Json>, EvalError> {
+        let Some(headers_end) = self
+            .buffered
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .map(|index| index + 4)
+        else {
+            if self.buffered.len() > 16384 {
+                return Err(protocol("frame headers exceed byte limit"));
+            }
+            return Ok(None);
+        };
+        if headers_end > 16384 {
+            return Err(protocol("frame headers exceed byte limit"));
+        }
+        let length =
+            framing::content_length(&self.buffered[..headers_end], self.config.max_frame_bytes)
+                .map_err(protocol)?;
+        if self.buffered.len() < headers_end + length {
+            return Ok(None);
+        }
+        let frame = serde_json::from_slice(&self.buffered[headers_end..headers_end + length])
+            .map_err(|error| protocol(format!("invalid JSON frame: {error}")))?;
+        self.verify(&frame)?;
+        framing::validate_rpc(&frame).map_err(protocol)?;
+        self.buffered.drain(..headers_end + length);
+        Ok(Some(frame))
+    }
+
+    pub fn readable(&self) -> Result<bool, EvalError> {
+        self.inner.readable().map_err(map_error)
+    }
+
+    pub fn write(&mut self, frame: &Json) -> Result<(), EvalError> {
+        self.inner.check().map_err(map_error)?;
+        self.verify(frame)?;
+        if self.config.content_length {
+            let mut wire = Vec::new();
+            framing::write_content_length(&mut wire, frame, self.config.max_frame_bytes)
+                .map_err(protocol)?;
+            self.inner.write_wire(&wire).map_err(map_error)
+        } else {
+            self.inner.write(frame).map_err(map_error)
+        }
+    }
+
+    pub fn wait(&mut self, timeout: Duration) -> Result<Option<ProcessExit>, EvalError> {
+        self.inner.wait(timeout).map_err(map_error)
+    }
+
     pub fn kill(&mut self) -> Result<ProcessExit, EvalError> {
-        self.stdin.take();
-        self.stdout.take();
-        self.eof = true;
-        {
-            let mut life = self.life.lock();
-            life.cancelled = true;
-            signal(&mut life);
+        let exit = self.inner.kill().map_err(map_error)?;
+        if let Some(stage) = self.stage.take() {
+            std::fs::remove_dir_all(stage).map_err(backend)?;
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if let Some(exit) = self.life.lock().exit.clone() {
-                if let Some(monitor) = self.monitor.take() {
-                    let _ = monitor.join();
-                }
-                if let Some(stage) = self.stage.take() {
-                    std::fs::remove_dir_all(stage).map_err(backend)?;
-                }
-                return Ok(exit);
-            }
-            if Instant::now() >= deadline {
-                return Err(backend(
-                    "killed process could not be reaped within deadline",
-                ));
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+        Ok(exit)
     }
 }
+
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.kill();

@@ -1,0 +1,791 @@
+//! Bounded child-process transport: the spawn discipline, frame contract
+//! and lifecycle limits shared by every Zio child process.
+//!
+//! One discipline, two consumers: `zio-host` (jailed workers, trusted
+//! tensor backends, granted sidecars) and `zio-py` (the Python bridge)
+//! each used to carry a private copy of this code. The crate holds the
+//! *mechanism* only — nothing here decides who may spawn what or with
+//! which paths; that authorization stays with each consumer's policy
+//! (`HostPolicy` / `PyPolicy`), which wraps [`BoundedProcess`] in its
+//! own checked constructors. Identity fields on frames are likewise a
+//! consumer concern: they are verified by the wrapper, not here.
+//!
+//! What a spawn gets, every time:
+//!
+//! * its own process group (`setpgid`), so a group `SIGKILL` reaches
+//!   interpreter children too and nothing survives as an orphan;
+//! * rlimits — CPU, NPROC, NOFILE, CORE, and address space on Linux
+//!   ([`BoundedSpawnConfig::max_address_space`]) — applied before
+//!   `exec`, so no window exists without them;
+//! * inherited descriptors closed at the exec boundary when
+//!   [`BoundedSpawnConfig::close_inherited_fds`] is set, the same
+//!   exec-boundary effect `CLOSE_RANGE_CLOEXEC` produces on Linux;
+//! * nonblocking stdio pipes: every wait is a poll with a deadline,
+//!   never an unbounded block on a wedged child;
+//! * a monitor thread that caps stderr while nobody is watching,
+//!   enforces the lifetime deadline, and reaps the exit status;
+//! * NDJSON framing on stdout/stdin with byte caps on frames in both
+//!   directions ([`BoundedProcess::read_raw`] exposes raw bounded reads
+//!   for consumers with their own framing, e.g. content-length);
+//! * a [`Drop`] that kills the group and reaps as a last resort.
+//!
+//! Errors are structured ([`ProcError`]); each consumer maps them onto
+//! its own error vocabulary, so message text stays owned by the crate
+//! that made the promise to its callers.
+
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde_json::Value as Json;
+
+/// How long a killed child may take to reap before the reaper gives up
+/// waiting for the exit status.
+const REAP_DEADLINE: Duration = Duration::from_secs(2);
+const READ_CHUNK: usize = 8192;
+const STDERR_CHUNK: usize = 4096;
+/// Open-file ceiling every child gets. Both consumers agreed on 256 at
+/// extraction time, so it is part of the discipline, not a config knob.
+const MAX_OPEN_FILES: u64 = 256;
+/// How long a poll may sleep before the loops re-check lifecycle state
+/// (monitor failures, cancellation): the deadline is the bound, this is
+/// only the heartbeat.
+const POLL_SLICE: Duration = Duration::from_millis(10);
+
+/// Everything a bounded spawn needs. The fields carry the superset of
+/// the two consumers' disciplines: whichever knob a consumer never set
+/// is expressed as `None`/`false`, not silently changed.
+#[derive(Clone, Debug)]
+pub struct BoundedSpawnConfig {
+    pub executable: PathBuf,
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    /// Granted on top of an empty environment: the child sees nothing
+    /// the parent did not name here.
+    pub environment: BTreeMap<String, String>,
+    /// NDJSON frame cap, checked on both sides of the pipe.
+    pub max_frame_bytes: usize,
+    /// Cumulative stdout cap across the session. `None` leaves the
+    /// stream unbounded (per-frame caps still apply).
+    pub max_output_bytes: Option<usize>,
+    /// Cap on the retained stderr tail; crossing it is a protocol
+    /// violation and ends the session.
+    pub max_stderr_bytes: usize,
+    /// Whole-process lifetime; the monitor kills at expiry.
+    pub lifetime: Duration,
+    /// Deadline for writing one frame.
+    pub write_timeout: Duration,
+    /// Address-space rlimit; Linux only (Darwin rejects a finite
+    /// `RLIMIT_AS` with EINVAL), so `None` on macOS is not a gap.
+    pub max_address_space: Option<u64>,
+    pub max_cpu_seconds: u64,
+    pub max_processes: u64,
+    /// Close every descriptor above the stdio trio at the exec boundary.
+    /// Consumers that hand the child no other capabilities set this;
+    /// consumers whose child legitimately inherits descriptors do not.
+    pub close_inherited_fds: bool,
+}
+
+/// One exit, with the capped stderr tail the child produced, for
+/// diagnosability when a frame never arrives.
+#[derive(Clone, Debug)]
+pub struct ProcessExit {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stderr: Vec<u8>,
+}
+
+/// One bounded read of a framed session.
+#[derive(Debug)]
+pub enum ProcessRead {
+    Frame(Json),
+    /// The read deadline passed before a complete frame arrived.
+    Timeout,
+    /// Clean end of stream: no buffered frame, no recorded failure.
+    Eof,
+}
+
+/// One bounded read of raw bytes, for consumers with their own framing.
+#[derive(Debug)]
+pub enum RawRead {
+    Bytes(Vec<u8>),
+    Timeout,
+    Eof,
+}
+
+/// Which OS-level operation failed. Consumers map these onto their own
+/// `backend-failed` wording.
+#[derive(Debug)]
+pub enum ProcBackend {
+    Spawn(std::io::Error),
+    MissingStdin,
+    MissingStdout,
+    MissingStderr,
+    Nonblocking(std::io::Error),
+    StdinClosed,
+    StdoutClosed,
+    StderrClosed,
+    /// A pipe read or write failed outside the WouldBlock path.
+    Io(std::io::Error),
+    /// The outbound frame could not be serialized.
+    Serde(serde_json::Error),
+    /// stdin returned a zero write; the pipe is gone.
+    ZeroWrite,
+    /// The group was killed but no exit status arrived in time.
+    ReapTimeout,
+    /// The exit could not be waited on (message is the OS error text).
+    Reap(String),
+    /// stderr could not be read (message is the OS error text).
+    StderrIo(String),
+}
+
+/// A failure of the bounded transport. Spawn authorization and frame
+/// identity live with the consumers; everything that can go wrong after
+/// the grant is one of these.
+#[derive(Debug)]
+pub enum ProcError {
+    Backend(ProcBackend),
+    /// An inbound frame crossed `max_frame_bytes`.
+    FrameTooLarge,
+    /// The outbound frame crossed `max_frame_bytes`.
+    OutboundFrameTooLarge,
+    /// An inbound frame was not valid JSON.
+    InvalidFrame(String),
+    /// The stream ended mid-frame.
+    TruncatedFrame,
+    /// stderr crossed `max_stderr_bytes`.
+    StderrCapExceeded,
+    /// Cumulative stdout crossed `max_output_bytes`.
+    OutputCapExceeded,
+    /// The whole-process lifetime expired.
+    LifetimeExceeded,
+    /// The write deadline passed before the frame fit the pipe.
+    WriteDeadline,
+    /// The child exited unsuccessfully at end of stream.
+    ExitFailure(ProcessExit),
+}
+
+/// A monitor-thread failure, recorded for the next lifecycle check.
+/// OS errors are stringified at record time so the record stays cheap
+/// to hand out under lock.
+#[derive(Debug)]
+enum Failure {
+    StderrCap,
+    StderrIo(String),
+    Reap(String),
+    Lifetime,
+}
+
+struct Life {
+    child: Child,
+    exit: Option<ProcessExit>,
+    failure: Option<Failure>,
+    cancelled: bool,
+    stderr: Vec<u8>,
+}
+
+/// A child under the full discipline: own process group, rlimits,
+/// nonblocking pipes, a monitor thread and NDJSON framing, with every
+/// wait bounded by a deadline and a Drop that reaps as a last resort.
+pub struct BoundedProcess {
+    life: Arc<Mutex<Life>>,
+    monitor: Option<JoinHandle<()>>,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    config: BoundedSpawnConfig,
+    /// Assembled bytes of the frame currently being read (NDJSON mode).
+    buffered: Vec<u8>,
+    output_bytes: usize,
+    eof: bool,
+}
+
+fn lock(life: &Mutex<Life>) -> MutexGuard<'_, Life> {
+    // The monitor thread does no panicking work under the lock; a poison
+    // would mean one already happened, and the state is still usable.
+    life.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn signal(life: &mut Life) {
+    if life.exit.is_some() {
+        return;
+    }
+    let pid = life.child.id();
+    if pid != 0 {
+        // Negative pid: signal the whole process group set at spawn, so
+        // interpreter children die with the bridge.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let _ = life.child.kill();
+}
+
+fn nonblocking(fd: RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Poll one descriptor. POLLHUP/POLLERR/POLLNVAL count as ready so a
+/// closed pipe is discovered by reading it, never by hanging on a poll
+/// that never fires.
+fn poll_fd(fd: RawFd, events: i16, timeout: Duration) -> std::io::Result<bool> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut descriptor = libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let result = unsafe {
+            libc::poll(
+                &mut descriptor,
+                1,
+                remaining.as_millis().min(i32::MAX as u128) as i32,
+            )
+        };
+        if result < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        return Ok(result > 0
+            && descriptor.revents & (events | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)
+                != 0);
+    }
+}
+
+/// Assemble the next newline-delimited frame. Returns `Ok(None)` while
+/// the frame is still incomplete; a frame that grows past the cap
+/// without ending is a protocol violation, not an unbounded buffer.
+fn next_ndjson(buffered: &mut Vec<u8>, max_frame_bytes: usize) -> Result<Option<Json>, ProcError> {
+    let Some(newline) = buffered.iter().position(|byte| *byte == b'\n') else {
+        if buffered.len() > max_frame_bytes {
+            return Err(ProcError::FrameTooLarge);
+        }
+        return Ok(None);
+    };
+    if newline > max_frame_bytes {
+        return Err(ProcError::FrameTooLarge);
+    }
+    let frame = serde_json::from_slice(&buffered[..newline])
+        .map_err(|error| ProcError::InvalidFrame(error.to_string()))?;
+    buffered.drain(..newline + 1);
+    Ok(Some(frame))
+}
+
+/// Serialize one outbound frame; the cap is checked before the first
+/// byte moves.
+fn encode_ndjson(frame: &Json, max_frame_bytes: usize) -> Result<Vec<u8>, ProcError> {
+    let mut wire =
+        serde_json::to_vec(frame).map_err(|error| ProcError::Backend(ProcBackend::Serde(error)))?;
+    if wire.len() > max_frame_bytes {
+        return Err(ProcError::OutboundFrameTooLarge);
+    }
+    wire.push(b'\n');
+    Ok(wire)
+}
+
+impl BoundedSpawnConfig {
+    /// The standard child command: empty environment plus the grant.
+    /// Callers that need a shaped command (a jail wrapper, for instance)
+    /// build their own and use [`BoundedProcess::spawn_command`].
+    pub fn build_command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
+            .args(&self.argv)
+            .current_dir(&self.cwd)
+            .env_clear()
+            .envs(&self.environment);
+        command
+    }
+}
+
+impl BoundedProcess {
+    /// Spawn the standard command shape for `config`: `executable` with
+    /// `argv` in `cwd`, environment cleared down to the grant.
+    pub fn spawn(config: &BoundedSpawnConfig) -> Result<Self, ProcError> {
+        Self::spawn_command(config.build_command(), config)
+    }
+
+    /// Spawn a caller-shaped command under the full discipline. The
+    /// stdio pipes are forced to piped and nonblocking; the process
+    /// group, rlimits and exec-boundary descriptor hygiene are applied
+    /// in `pre_exec` before the child can draw breath; the monitor
+    /// thread takes over from there.
+    pub fn spawn_command(
+        mut command: Command,
+        config: &BoundedSpawnConfig,
+    ) -> Result<Self, ProcError> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let address = config.max_address_space;
+        let cpu = config.max_cpu_seconds;
+        let processes = config.max_processes;
+        let close_inherited = config.close_inherited_fds;
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let set_rlimit = |kind: i32, limit: u64| -> Result<(), std::io::Error> {
+                    let limit = libc::rlimit {
+                        rlim_cur: limit as libc::rlim_t,
+                        rlim_max: limit as libc::rlim_t,
+                    };
+                    if libc::setrlimit(kind, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                };
+                // RLIMIT_AS accepts a finite cap on Linux only: Darwin
+                // rejects one with EINVAL, so the address-space ceiling
+                // is a documented platform gap on macOS — CPU, NPROC,
+                // NOFILE still bind there, and the reader caps output
+                // bytes independently.
+                #[cfg(not(target_os = "macos"))]
+                if let Some(address) = address {
+                    set_rlimit(libc::RLIMIT_AS, address)?;
+                }
+                #[cfg(target_os = "macos")]
+                let _ = address;
+                set_rlimit(libc::RLIMIT_CPU, cpu)?;
+                set_rlimit(libc::RLIMIT_NPROC, processes)?;
+                set_rlimit(libc::RLIMIT_NOFILE, MAX_OPEN_FILES)?;
+                set_rlimit(libc::RLIMIT_CORE, 0)?;
+                if close_inherited {
+                    // CLOEXEC keeps Rust's spawn error pipe until exec
+                    // while closing every unrelated inherited capability
+                    // at the exec boundary.
+                    #[cfg(target_os = "macos")]
+                    {
+                        // No close_range syscall on macOS: mark every
+                        // descriptor above the stdio trio close-on-exec
+                        // up to the limit RLIMIT_NOFILE just set.
+                        let limit = libc::getdtablesize();
+                        for fd in 3..limit {
+                            let flags = libc::fcntl(fd, libc::F_GETFD);
+                            if flags >= 0 {
+                                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                            }
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    if libc::syscall(
+                        libc::SYS_close_range,
+                        3u32,
+                        u32::MAX,
+                        libc::CLOSE_RANGE_CLOEXEC,
+                    ) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| ProcError::Backend(ProcBackend::Spawn(error)))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or(ProcError::Backend(ProcBackend::MissingStdin))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(ProcError::Backend(ProcBackend::MissingStdout))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or(ProcError::Backend(ProcBackend::MissingStderr))?;
+        if let Err(error) = nonblocking(stdin.as_raw_fd())
+            .and_then(|_| nonblocking(stdout.as_raw_fd()))
+            .and_then(|_| nonblocking(stderr.as_raw_fd()))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ProcError::Backend(ProcBackend::Nonblocking(error)));
+        }
+        let life = Arc::new(Mutex::new(Life {
+            child,
+            exit: None,
+            failure: None,
+            cancelled: false,
+            stderr: Vec::new(),
+        }));
+        let monitor_life = life.clone();
+        let deadline = Instant::now() + config.lifetime;
+        let cap = config.max_stderr_bytes;
+        let monitor = thread::spawn(move || {
+            let mut chunk = [0u8; STDERR_CHUNK];
+            loop {
+                let mut life = lock(&monitor_life);
+                // stderr is a diagnostic channel, never a data channel:
+                // it is drained even while nobody is reading frames, so
+                // a chatty child cannot hide behind an idle pipe.
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if life.stderr.len().saturating_add(n) > cap {
+                                let remaining = cap.saturating_sub(life.stderr.len());
+                                life.stderr.extend_from_slice(&chunk[..remaining]);
+                                life.failure = Some(Failure::StderrCap);
+                                signal(&mut life);
+                                break;
+                            }
+                            life.stderr.extend_from_slice(&chunk[..n]);
+                        }
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                        Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            life.failure = Some(Failure::StderrIo(error.to_string()));
+                            signal(&mut life);
+                            break;
+                        }
+                    }
+                }
+                if life.cancelled {
+                    signal(&mut life);
+                }
+                if Instant::now() >= deadline && life.failure.is_none() && !life.cancelled {
+                    life.failure = Some(Failure::Lifetime);
+                    signal(&mut life);
+                }
+                match life.child.try_wait() {
+                    Ok(Some(status)) => {
+                        // One last drain: the pipe may still hold the
+                        // final bytes a dying child flushed.
+                        loop {
+                            match stderr.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    if life.stderr.len().saturating_add(n) > cap {
+                                        let remaining = cap.saturating_sub(life.stderr.len());
+                                        life.stderr.extend_from_slice(&chunk[..remaining]);
+                                        life.failure = Some(Failure::StderrCap);
+                                        break;
+                                    }
+                                    life.stderr.extend_from_slice(&chunk[..n]);
+                                }
+                                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                                Err(error) => {
+                                    life.failure = Some(Failure::StderrIo(error.to_string()));
+                                    break;
+                                }
+                            }
+                        }
+                        life.exit = Some(ProcessExit {
+                            success: status.success(),
+                            code: status.code(),
+                            signal: status.signal(),
+                            stderr: life.stderr.clone(),
+                        });
+                        break;
+                    }
+                    Ok(None) => (),
+                    Err(error) => {
+                        life.failure = Some(Failure::Reap(error.to_string()));
+                        signal(&mut life);
+                    }
+                }
+                drop(life);
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Ok(Self {
+            life,
+            monitor: Some(monitor),
+            stdin: Some(stdin),
+            stdout: Some(stdout),
+            config: config.clone(),
+            buffered: Vec::new(),
+            output_bytes: 0,
+            eof: false,
+        })
+    }
+
+    /// Surface a monitor failure (stderr cap, lifetime, reap) recorded
+    /// since the last lifecycle check.
+    pub fn check(&self) -> Result<(), ProcError> {
+        self.failure()
+    }
+
+    /// The process id; the group leader, since the child called
+    /// `setpgid(0, 0)` before `exec`.
+    pub fn pid(&self) -> u32 {
+        lock(&self.life).child.id()
+    }
+
+    /// The capped stderr tail so far, including anything drained by the
+    /// monitor after a kill — for error messages when a frame never
+    /// arrives.
+    pub fn stderr_tail(&self) -> Vec<u8> {
+        lock(&self.life).stderr.clone()
+    }
+
+    fn failure(&self) -> Result<(), ProcError> {
+        let life = lock(&self.life);
+        match &life.failure {
+            Some(Failure::StderrCap) => Err(ProcError::StderrCapExceeded),
+            Some(Failure::StderrIo(message)) => {
+                Err(ProcError::Backend(ProcBackend::StderrIo(message.clone())))
+            }
+            Some(Failure::Reap(message)) => {
+                Err(ProcError::Backend(ProcBackend::Reap(message.clone())))
+            }
+            Some(Failure::Lifetime) => Err(ProcError::LifetimeExceeded),
+            None => Ok(()),
+        }
+    }
+
+    /// Read one NDJSON frame, bounded by `timeout`. Transport failure,
+    /// protocol violation or lifetime expiry kill the session: the
+    /// channel cannot be trusted after any of them.
+    pub fn read(&mut self, timeout: Duration) -> Result<ProcessRead, ProcError> {
+        let result = self.read_frames(timeout);
+        if result.is_err() {
+            let _ = self.kill();
+        }
+        result
+    }
+
+    fn read_frames(&mut self, timeout: Duration) -> Result<ProcessRead, ProcError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.failure()?;
+            if let Some(frame) = next_ndjson(&mut self.buffered, self.config.max_frame_bytes)? {
+                return Ok(ProcessRead::Frame(frame));
+            }
+            if self.eof {
+                return self.at_eof().map(|()| ProcessRead::Eof);
+            }
+            if let Some(bytes) = self.read_stdout_chunk()? {
+                self.buffered.extend_from_slice(&bytes);
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(ProcessRead::Timeout);
+            }
+            self.poll_stdout(remaining)?;
+        }
+    }
+
+    /// Read raw stdout bytes bounded by `timeout`, for consumers with
+    /// their own framing on top of the same bounded pipes.
+    pub fn read_raw(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
+        let result = self.read_bytes(timeout);
+        if result.is_err() {
+            let _ = self.kill();
+        }
+        result
+    }
+
+    fn read_bytes(&mut self, timeout: Duration) -> Result<RawRead, ProcError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.failure()?;
+            if self.eof {
+                return self.at_eof().map(|()| RawRead::Eof);
+            }
+            if let Some(bytes) = self.read_stdout_chunk()? {
+                return Ok(RawRead::Bytes(bytes));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(RawRead::Timeout);
+            }
+            self.poll_stdout(remaining)?;
+        }
+    }
+
+    /// One nonblocking stdout read. `Ok(Some(bytes))` — data arrived;
+    /// `Ok(None)` — the pipe is dry and the caller should poll.
+    fn read_stdout_chunk(&mut self) -> Result<Option<Vec<u8>>, ProcError> {
+        let cap = self.config.max_output_bytes;
+        let stdout = self
+            .stdout
+            .as_mut()
+            .ok_or(ProcError::Backend(ProcBackend::StdoutClosed))?;
+        let mut chunk = [0u8; READ_CHUNK];
+        match stdout.read(&mut chunk) {
+            Ok(0) => {
+                self.eof = true;
+                Ok(None)
+            }
+            Ok(n) => {
+                self.output_bytes = self.output_bytes.saturating_add(n);
+                if let Some(cap) = cap
+                    && self.output_bytes > cap
+                {
+                    return Err(ProcError::OutputCapExceeded);
+                }
+                Ok(Some(chunk[..n].to_vec()))
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(ProcError::Backend(ProcBackend::Io(error))),
+        }
+    }
+
+    fn poll_stdout(&mut self, remaining: Duration) -> Result<(), ProcError> {
+        let stdout = self
+            .stdout
+            .as_ref()
+            .ok_or(ProcError::Backend(ProcBackend::StdoutClosed))?;
+        poll_fd(stdout.as_raw_fd(), libc::POLLIN, remaining.min(POLL_SLICE))
+            .map(|_ready| ())
+            .map_err(|error| ProcError::Backend(ProcBackend::Io(error)))
+    }
+
+    /// End of stream: a half-assembled frame is a protocol violation,
+    /// and a recorded unsuccessful exit is a backend failure.
+    fn at_eof(&self) -> Result<(), ProcError> {
+        if !self.buffered.is_empty() {
+            return Err(ProcError::TruncatedFrame);
+        }
+        let life = lock(&self.life);
+        if let Some(exit) = &life.exit
+            && !exit.success
+        {
+            return Err(ProcError::ExitFailure(exit.clone()));
+        }
+        Ok(())
+    }
+
+    /// Is a frame (or an end) already available without waiting?
+    pub fn readable(&self) -> Result<bool, ProcError> {
+        self.failure()?;
+        Ok(!self.buffered.is_empty()
+            || self.eof
+            || self
+                .stdout
+                .as_ref()
+                .map_or(Ok(true), |out| {
+                    poll_fd(out.as_raw_fd(), libc::POLLIN, Duration::ZERO)
+                })
+                .map_err(|error| ProcError::Backend(ProcBackend::Io(error)))?)
+    }
+
+    /// Write one NDJSON frame. The frame cap is checked before the
+    /// first byte moves; a child that stops reading is bounded by the
+    /// write deadline, after which the session is killed rather than
+    /// hung.
+    pub fn write(&mut self, frame: &Json) -> Result<(), ProcError> {
+        let wire = encode_ndjson(frame, self.config.max_frame_bytes)?;
+        self.write_wire(&wire)
+    }
+
+    /// Write raw bytes through the same bounded stdin path — the
+    /// content-length and other consumer-side framing lives here.
+    pub fn write_wire(&mut self, wire: &[u8]) -> Result<(), ProcError> {
+        let deadline = Instant::now() + self.config.write_timeout;
+        let mut position = 0;
+        while position < wire.len() {
+            self.failure()?;
+            let stdin = self
+                .stdin
+                .as_mut()
+                .ok_or(ProcError::Backend(ProcBackend::StdinClosed))?;
+            match stdin.write(&wire[position..]) {
+                Ok(0) => {
+                    let _ = self.kill();
+                    return Err(ProcError::Backend(ProcBackend::ZeroWrite));
+                }
+                Ok(n) => position += n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        let _ = self.kill();
+                        return Err(ProcError::WriteDeadline);
+                    }
+                    poll_fd(stdin.as_raw_fd(), libc::POLLOUT, remaining.min(POLL_SLICE))
+                        .map_err(|error| ProcError::Backend(ProcBackend::Io(error)))?;
+                }
+                Err(error) => {
+                    let _ = self.kill();
+                    return Err(ProcError::Backend(ProcBackend::Io(error)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Wait for the exit status, bounded by `timeout`; `None` if it did
+    /// not arrive in time.
+    pub fn wait(&mut self, timeout: Duration) -> Result<Option<ProcessExit>, ProcError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.failure()?;
+            if let Some(exit) = lock(&self.life).exit.clone() {
+                return Ok(Some(exit));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(5)),
+            );
+        }
+    }
+
+    /// Close stdin — for an orderly child that treats EOF as its exit
+    /// signal — before a bounded [`BoundedProcess::wait`].
+    pub fn close_stdin(&mut self) {
+        self.stdin.take();
+    }
+
+    /// Kill the process group and reap. Returns the child's exit with
+    /// its stderr tail so a silent death still carries its diagnosis.
+    pub fn kill(&mut self) -> Result<ProcessExit, ProcError> {
+        self.stdin.take();
+        self.stdout.take();
+        self.eof = true;
+        {
+            let mut life = lock(&self.life);
+            life.cancelled = true;
+            signal(&mut life);
+        }
+        let deadline = Instant::now() + REAP_DEADLINE;
+        loop {
+            if let Some(exit) = lock(&self.life).exit.clone() {
+                if let Some(monitor) = self.monitor.take() {
+                    let _ = monitor.join();
+                }
+                return Ok(exit);
+            }
+            if Instant::now() >= deadline {
+                return Err(ProcError::Backend(ProcBackend::ReapTimeout));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for BoundedProcess {
+    /// A session dropped without an explicit kill still must not leak
+    /// the process group: SIGKILL the group and reap, best effort.
+    fn drop(&mut self) {
+        let _ = self.kill();
+    }
+}

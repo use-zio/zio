@@ -1,0 +1,16 @@
+[package]
+name = "zio-proc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Bounded child-process transport for Zio: spawn discipline, NDJSON frames, deadlines and group kill shared by zio-host and zio-py"
+
+[lib]
+name = "zio_proc"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"

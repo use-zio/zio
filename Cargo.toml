@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/language-server", "contribs/native/py", "contribs/python/zio-lang"]
+members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py", "contribs/python/zio-lang"]
 
 [workspace.package]
 version = "0.6.0"
@@ -28,6 +28,7 @@ zio-core = { version = "0.6.0", path = "langs/core", default-features = false }
 zio-host = { version = "0.6.0", path = "contribs/native/host" }
 zio-js = { version = "0.6.0", path = "contribs/native/js" }
 zio-py = { version = "0.6.0", path = "contribs/native/py" }
+zio-proc = { version = "0.6.0", path = "contribs/native/proc" }
 
 # The published binaries: `zio` is the language entry point and `zio-lsp`
 # the language server. Everything else in the release tree is data
