@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getBuildInfo } from '../src/lib/build-info.mjs';
+import { getBuildInfo, UNKNOWN } from '../src/lib/build-info.mjs';
 
 const siteRoot = fileURLToPath(new URL('../', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -94,14 +94,15 @@ check('身份字段齐全且类型正确', () => {
   }
   assert.equal(live.name, 'zio');
   assert.equal(typeof live.version, 'string');
-  assert.ok(live.commit === null || COMMIT_HASH.test(live.commit), 'commit 不是 40/64 位 hex，也不是 null');
-  assert.ok(live.ref === null || typeof live.ref === 'string', 'ref 必须是字符串或 null');
-  assert.ok(live.build_time === null || typeof live.build_time === 'string', 'build_time 必须是字符串或 null');
+  // 拿不到的事实是占位串 "dev"（与 Rust 侧同一个字面量），不是 null。
+  assert.ok(live.commit === UNKNOWN || COMMIT_HASH.test(live.commit), 'commit 不是 40/64 位 hex，也不是占位串');
+  assert.ok(live.ref === UNKNOWN || (typeof live.ref === 'string' && live.ref.length > 0), 'ref 必须是分支/tag 或占位串');
+  assert.ok(live.build_time === UNKNOWN || typeof live.build_time === 'string', 'build_time 必须是字符串或占位串');
   assert.equal(typeof live.target, 'string');
   assert.ok(live.target.length > 0, 'target 不能为空');
   assert.equal(typeof live.profile, 'string');
   assert.ok(live.profile.length > 0, 'profile 不能为空');
-  assert.ok(live.dirty === null || typeof live.dirty === 'boolean', 'dirty 必须是布尔或 null');
+  assert.ok(live.dirty === UNKNOWN || typeof live.dirty === 'boolean', 'dirty 必须是布尔或占位串');
 });
 
 check('version 等于 Cargo.toml 的 workspace version', () => {
@@ -111,6 +112,10 @@ check('version 等于 Cargo.toml 的 workspace version', () => {
 
 check('build_time 是秒精度的 UTC ISO-8601', () => {
   assert.match(live.build_time, ISO_UTC);
+  // 时间一律是 UTC 的 Z 形式：不带 +08:00 这样的偏移，同一个提交在任何时区
+  // 构建都得到同一个字符串。
+  assert.ok(live.build_time.endsWith('Z'), 'build_time 必须以 Z 结尾');
+  assert.ok(!live.build_time.includes('+'), 'build_time 不得带时区偏移');
 });
 
 checkWithGit('ZIO_BUILD_TIME 优先于提交自身时间', () => {
@@ -159,20 +164,20 @@ checkWithGit('ZIO_BUILD_TIME 优先于 SOURCE_DATE_EPOCH', () => {
 checkWithGit('非法的 ZIO_BUILD_COMMIT 不会变成假提交号', () => {
   const root = gitFixture();
   try {
-    assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, null);
-    assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, null);
-    assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, null);
+    assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, UNKNOWN);
+    assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, UNKNOWN);
+    assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, UNKNOWN);
     assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(40) }).commit, 'a'.repeat(40));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-check('判不出脏不脏时是 null 而不是 false', () => {
+check('判不出脏不脏时是占位串而不是 false', () => {
   const root = mkdtempSync(join(tmpdir(), 'zio-build-info-check-'));
   try {
     writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n');
-    assert.equal(getBuildInfo(root, {}).dirty, null);
+    assert.equal(getBuildInfo(root, {}).dirty, UNKNOWN);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -183,17 +188,20 @@ check('页脚读的是 ref 而不是旧的 branch 键', () => {
   assert.ok(layout.includes('buildInfo.ref'), '页脚没有读 buildInfo.ref');
   assert.ok(!layout.includes('buildInfo.branch'), '页脚仍在读旧的 buildInfo.branch');
   assert.ok(
-    layout.includes("buildInfo.ref ?? (buildInfo.commit ? 'detached HEAD' : '信息不可用')"),
-    '页脚的 ref 兜底文案不对',
+    layout.includes("buildInfo.ref !== 'dev'"),
+    '页脚没有显式排除占位串 "dev"（它是真值，会被显示出来）',
   );
 });
 
-check('页脚在构建时间存在时才显示它', () => {
+check('页脚用显式的 !== \"dev\" 判断，而不是真值判断', () => {
   const layout = readFileSync(join(siteRoot, 'src/layouts/Base.astro'), 'utf8');
-  assert.ok(
-    layout.includes('buildInfo.build_time ?'),
-    '页脚没有对 build_time 做存在性判断（缺失时会显示空行）',
-  );
+  // 占位串 "dev" 是真值：拿真值判断（{buildInfo.commit ? ... }）会把占位串印
+  // 给读者。每一行都要显式比较。
+  assert.ok(layout.includes("buildInfo.commit !== 'dev'"), 'commit 行没有显式排除占位串');
+  assert.ok(layout.includes("buildInfo.build_time !== 'dev'"), '构建时间行没有显式排除占位串');
+  assert.ok(!/buildInfo\.commit\s*\?/.test(layout), 'commit 行仍在用真值判断');
+  assert.ok(!/buildInfo\.build_time\s*\?/.test(layout), '构建时间行仍在用真值判断');
+  assert.ok(!/buildInfo\.ref\s*\?/.test(layout), 'ref 行仍在用真值判断');
 });
 
 if (failures.length > 0) {

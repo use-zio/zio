@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { collectBuildInfo, repoRoot, writeBuildInfo } from './scripts/build-info.mjs';
+import { collectBuildInfo, repoRoot, UNKNOWN, writeBuildInfo } from './scripts/build-info.mjs';
 import { getBuildInfo } from '../../../apps/site/src/lib/build-info.mjs';
 
 const pkgDir = dirname(fileURLToPath(import.meta.url));
@@ -68,14 +68,15 @@ test('the committed identity file carries the whole contract', () => {
   assert.deepEqual(Object.keys(info), CONTRACT_FIELDS);
   assert.equal(info.name, 'zio');
   assert.equal(typeof info.version, 'string');
-  assert.ok(info.commit === null || COMMIT_HASH.test(info.commit), 'commit 不是 40/64 位 hex，也不是 null');
-  assert.ok(info.ref === null || typeof info.ref === 'string', 'ref 必须是字符串或 null');
-  assert.match(info.build_time, ISO_UTC);
+  // 拿不到的事实是占位串 "dev"（与 Rust 侧同一个字面量），不是 null。
+  assert.ok(info.commit === UNKNOWN || COMMIT_HASH.test(info.commit), 'commit 不是 40/64 位 hex，也不是占位串');
+  assert.ok(info.ref === UNKNOWN || (typeof info.ref === 'string' && info.ref.length > 0), 'ref 必须是分支/tag 或占位串');
+  assert.ok(info.build_time === UNKNOWN || ISO_UTC.test(info.build_time), 'build_time 必须是 ISO-8601 UTC 或占位串');
   assert.equal(typeof info.target, 'string');
   assert.ok(info.target.length > 0);
   assert.equal(typeof info.profile, 'string');
   assert.ok(info.profile.length > 0);
-  assert.ok(info.dirty === null || typeof info.dirty === 'boolean', 'dirty 必须是布尔或 null');
+  assert.ok(info.dirty === UNKNOWN || typeof info.dirty === 'boolean', 'dirty 必须是布尔或占位串');
 });
 
 test('the identity version is the workspace version, and so is the package', () => {
@@ -146,20 +147,20 @@ test('the build time follows the same priority on the npm side', { skip: without
 test('an unusable commit is never invented', { skip: withoutGit }, () => {
   const root = gitFixture();
   try {
-    assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, null);
-    assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, null);
-    assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, null);
+    assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, UNKNOWN);
+    assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, UNKNOWN);
+    assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, UNKNOWN);
     assert.equal(collectBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(40) }).commit, 'a'.repeat(40));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('a tree that cannot be judged is dirty=null, not dirty=false', () => {
+test('a tree that cannot be judged is dirty=dev, not dirty=false', () => {
   const root = mkdtempSync(join(tmpdir(), 'zio-npm-build-info-bare-'));
   try {
     writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n');
-    assert.equal(collectBuildInfo(root, {}).dirty, null);
+    assert.equal(collectBuildInfo(root, {}).dirty, UNKNOWN);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -184,6 +185,20 @@ test('regenerating the identity file twice gives the same bytes', { skip: withou
     assert.deepEqual(second, first);
     assert.equal(secondBytes, firstBytes, '连跑两次生成的字节必须相同');
     assert.equal(first.dirty, false, '身份文件被改写不算工作树脏');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the commit time is UTC whatever the committer timezone is', { skip: withoutGit }, () => {
+  // 提交时间是提交者本地时区下的同一瞬间；取 %ct 再转 UTC，同一个提交在任何
+  // 时区构建都得到同一个字符串（%cI 会带 +08:00 这样的偏移，破坏可比性）。
+  const root = gitFixture('2026-01-02T11:04:05+08:00');
+  try {
+    const info = collectBuildInfo(root, {});
+    assert.equal(info.build_time, '2026-01-02T03:04:05Z');
+    assert.ok(info.build_time.endsWith('Z'), 'build_time 必须以 Z 结尾');
+    assert.ok(!info.build_time.includes('+'), 'build_time 不得带时区偏移');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

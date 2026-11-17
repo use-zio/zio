@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { getBuildInfo } from './build-info.mjs';
+import { getBuildInfo, UNKNOWN } from './build-info.mjs';
 
 // 合同形状：站点与 npm 包（contribs/node/zio-core/build-info.json）共用同一组
 // 字段名，一个读取器可以不看来源就解析任一产物的身份。
@@ -67,7 +67,11 @@ test('only a matching clean tagged commit is a release', { skip: withoutGit }, (
 test('archives expose missing provenance; CI metadata restores it without Git', (t) => {
   const root = fixture(t);
   const archive = getBuildInfo(root, {});
-  assert.equal(archive.commit, null);
+  // 拿不到的事实是占位串 "dev"（与 Rust 侧同一个字面量），不是 null：发布管线
+  // 按 `!== 'dev'` 判断有没有打戳，两侧必须一致。
+  assert.equal(archive.commit, UNKNOWN);
+  assert.equal(archive.ref, UNKNOWN);
+  assert.equal(archive.dirty, UNKNOWN);
   assert.equal(archive.release, false);
   const commit = 'a'.repeat(40);
   const ci = getBuildInfo(root, { ZIO_BUILD_COMMIT: commit, ZIO_BUILD_BRANCH: 'release/0.2', ZIO_BUILD_TAG: 'v0.2.0', ZIO_BUILD_DIRTY: 'false' });
@@ -111,7 +115,7 @@ test('the provenance carries every contracted field', { skip: withoutGit }, (t) 
 
 test('the build time follows the fixed priority', { skip: withoutGit }, (t) => {
   const { root } = gitFixture(t);
-  // 3) 提交自身时间（提交日期带 +00:00 偏移，落到秒精度的 UTC）
+  // 3) 提交自身时间（取 Unix 秒再转 UTC，恒为 Z 形式）
   assert.equal(getBuildInfo(root, {}).build_time, '2026-01-02T03:04:05Z');
   // 2) SOURCE_DATE_EPOCH（可复现构建约定）压过提交时间。
   //    1764399000 的真实对应是 2025-11-29T06:50:00Z（与系统日历核对过）；
@@ -141,9 +145,9 @@ test('the build time follows the fixed priority', { skip: withoutGit }, (t) => {
 
 test('an unusable commit is never invented', { skip: withoutGit }, (t) => {
   const { root } = gitFixture(t);
-  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, null);
-  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, null);
-  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, null);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, UNKNOWN);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, UNKNOWN);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, UNKNOWN);
   assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(40) }).commit, 'a'.repeat(40));
   assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(64) }).commit, 'a'.repeat(64));
 });
@@ -159,9 +163,9 @@ test('the ref is the branch, and the tag answers when there is no branch', { ski
   assert.equal(getBuildInfo(root, { ZIO_BUILD_BRANCH: 'release/0.2' }).ref, 'release/0.2');
 });
 
-test('a tree that cannot be judged is dirty=null, not dirty=false', (t) => {
+test('a tree that cannot be judged is dirty=dev, not dirty=false', (t) => {
   const root = fixture(t);
-  assert.equal(getBuildInfo(root, {}).dirty, null);
+  assert.equal(getBuildInfo(root, {}).dirty, UNKNOWN);
 });
 
 test('the identity file itself does not make the tree dirty', { skip: withoutGit }, (t) => {
@@ -177,4 +181,14 @@ test('the identity file itself does not make the tree dirty', { skip: withoutGit
   assert.equal(getBuildInfo(root, {}).dirty, false, '身份文件被改写不算工作树脏');
   writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n# 改动\n');
   assert.equal(getBuildInfo(root, {}).dirty, true, '别的文件被改动仍然算脏');
+});
+
+test('the commit time is UTC whatever the committer timezone is', { skip: withoutGit }, (t) => {
+  // 提交时间是提交者本地时区下的同一瞬间；取 %ct 再转 UTC，同一个提交在任何
+  // 时区构建都得到同一个字符串（%cI 会带 +08:00 这样的偏移，破坏可比性）。
+  const { root } = gitFixture(t, '2026-01-02T11:04:05+08:00');
+  const info = getBuildInfo(root, {});
+  assert.equal(info.build_time, '2026-01-02T03:04:05Z');
+  assert.ok(info.build_time.endsWith('Z'), 'build_time 必须以 Z 结尾');
+  assert.ok(!info.build_time.includes('+'), 'build_time 不得带时区偏移');
 });

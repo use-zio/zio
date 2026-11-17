@@ -3,21 +3,26 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // 构建产物身份（build provenance）：这份 JSON 形状在站点与 npm 包
-// （contribs/node/zio-core/build-info.json）之间共用，一个读取器不看来源就能
-// 解析任一产物的身份。
+// （contribs/node/zio-core/build-info.json）之间共用，也与 Rust 侧
+// （langs/core/src/build.rs）的 `zio version --json` 共用，一个读取器不看来源
+// 就能解析任一产物的身份。
 //
 // 两条纪律贯穿全文件：
 //
-// 1. **绝不伪造。** 拿不到的事实就是 null —— 不是 false、不是空串、更不是编
-//    出来的提交号或时间。一个承认自己不知道来源的产物，好过一个声称了无法
-//    证明的来源的产物。
+// 1. **绝不伪造。** 拿不到的事实就是占位串 "dev" —— 不是空串、更不是编出来的
+//    提交号或时间。一个承认自己不知道来源的产物，好过一个声称了无法证明的
+//    来源的产物。占位串与 Rust 侧的 UNKNOWN 同一个字面量：发布管线按
+//    `info.build_time !== 'dev'` 判断「有没有打戳」，两侧必须一致。
 // 2. **时间只有一个会漂移的来源。** build_time 的四级来源里，前三级都与提
 //    交绑定（管线注入 → SOURCE_DATE_EPOCH → 提交自身时间），只有最后一级是
 //    墙钟；它也只在连提交时间都读不到时才被使用。
 //
-// `dirty` 在判不出来时是 null 而不是 false：「没检查过」与「检查过，干净的」
-// 是两件事，不能互相冒充。
+// `dirty` 是三态：true（脏）/ false（干净）/ "dev"（判不出来）。「没检查过」
+// 与「检查过，干净的」是两件事，不能互相冒充；因此显示侧必须显式比较，
+// 不能拿真值判断 —— "dev" 是真值。
 const PROJECT_NAME = 'zio';
+// 未知值的占位串：与 Rust 侧 `zio_core::build::UNKNOWN` 同一个字面量。
+export const UNKNOWN = 'dev';
 const COMMIT_HASH = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 // 构建时间统一为秒精度的 UTC ISO-8601：没有毫秒，没有时区偏移。
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
@@ -57,7 +62,7 @@ export function getBuildInfo(root, env = process.env) {
     }
   };
   const rawCommit = env.ZIO_BUILD_COMMIT ?? git('rev-parse', 'HEAD');
-  const commit = COMMIT_HASH.test(rawCommit ?? '') ? rawCommit : null;
+  const commit = COMMIT_HASH.test(rawCommit ?? '') ? rawCommit : UNKNOWN;
   const tag = (env.ZIO_BUILD_TAG ?? git('tag', '--points-at', 'HEAD')) || null;
   // ref 是分支名或 tag。优先级：管线注入的 ZIO_BUILD_REF（发布管线给的是
   // tag）→ 站点旧键 ZIO_BUILD_BRANCH → 工作树的当前分支 → HEAD 上的 tag。
@@ -66,15 +71,15 @@ export function getBuildInfo(root, env = process.env) {
     env.ZIO_BUILD_BRANCH,
     git('branch', '--show-current'),
     tag?.split('\n')[0],
-  );
+  ) ?? UNKNOWN;
   const status = env.ZIO_BUILD_DIRTY ?? git('status', '--porcelain', '--untracked-files=normal');
   const dirty = env.ZIO_BUILD_DIRTY !== undefined
-    ? status === 'true' ? true : status === 'false' ? false : null
+    ? status === 'true' ? true : status === 'false' ? false : UNKNOWN
     : dirtyFromStatus(status);
   const buildTime = resolveBuildTime(env, git);
   const target = resolveTarget(env);
   const profile = resolveProfile(env);
-  const release = !!commit && dirty === false && !!tag?.split('\n').includes(`v${version}`);
+  const release = commit !== UNKNOWN && dirty === false && !!tag?.split('\n').includes(`v${version}`);
   const prerelease = release && version.includes('-');
   return {
     name: PROJECT_NAME,
@@ -95,12 +100,15 @@ export function getBuildInfo(root, env = process.env) {
 //
 // 1. ZIO_BUILD_TIME —— 发布管线注入，最高优先。
 // 2. SOURCE_DATE_EPOCH —— Unix 秒，可复现构建的约定。
-// 3. git log -1 --format=%cI —— 提交自身时间；与 commit 绑定，同一个提交
-//    永远是同一个时间。
+// 3. git log -1 --format=%ct —— 提交自身时间（Unix 秒）；与 commit 绑定，同一
+//    个提交永远是同一个时间。用 %ct 而不是 %cI：%cI 带提交者的本地时区偏移
+//    （如 2026-11-17T15:14:17+08:00），同一个提交在不同时区构建会得到不同的
+//    字符串，破坏可比性与排序；取 Unix 秒再转 UTC，输出恒为 Z 形式。
 // 4. 墙钟 —— 唯一会漂移的来源：两次构建可能得到不同结果，前三级都不会。
 //
 // 注入的时间若不是 ISO-8601，就不是时间：忽略它并退到下一级，而不是把它
-// 原样传出去冒充一个时间戳。
+// 原样传出去冒充一个时间戳。四级都拿不到时是占位串 UNKNOWN（“没打戳”），
+// 不是编出来的时间。
 function resolveBuildTime(env, git) {
   const injected = firstNonEmpty(env.ZIO_BUILD_TIME);
   if (injected) {
@@ -113,12 +121,12 @@ function resolveBuildTime(env, git) {
     const stamp = epochToIsoUtc(Number(epoch));
     if (stamp) return stamp;
   }
-  const commitTime = git('log', '-1', '--format=%cI');
-  if (commitTime) {
-    const stamp = toIsoUtc(commitTime);
+  const commitTime = git('log', '-1', '--format=%ct');
+  if (commitTime && /^-?\d+$/.test(commitTime)) {
+    const stamp = epochToIsoUtc(Number(commitTime));
     if (stamp) return stamp;
   }
-  return epochToIsoUtc(Math.floor(Date.now() / 1000));
+  return epochToIsoUtc(Math.floor(Date.now() / 1000)) ?? UNKNOWN;
 }
 
 // 目标平台：管线注入的 ZIO_BUILD_TARGET 优先，否则按构建这台机器推导。
@@ -131,10 +139,10 @@ function resolveTarget(env) {
 }
 
 // 构建 profile：站点与 npm 资产不是 cargo 产物，没有 cargo profile 可言，
-// 默认取合同规定的 "debug"；发布管线用 ZIO_BUILD_PROFILE=release 把它改写
-// 成事实。
+// 默认 "release" —— 站点与 npm 包都不存在 debug 变体，标成 debug 会误导；
+// 发布管线仍可用 ZIO_BUILD_PROFILE 覆盖。
 function resolveProfile(env) {
-  return firstNonEmpty(env.ZIO_BUILD_PROFILE) ?? 'debug';
+  return firstNonEmpty(env.ZIO_BUILD_PROFILE) ?? 'release';
 }
 
 // 第一个非空字符串；全空则 null（不返回空串冒充“有值”）。
@@ -147,12 +155,12 @@ function firstNonEmpty(...values) {
 }
 
 // git status --porcelain 的输出 → 工作树脏不脏。判不出来（拿不到 git 输出）
-// 时是 null，不是 false。
+// 时是占位串 UNKNOWN，不是 false —— 「没检查过」与「检查过，干净的」是两件事。
 //
 // porcelain 每行的格式是「两个状态字符 + 一个空格 + 路径」，重命名是
 // 「旧路径 -> 新路径」。身份文件自身不算脏（见 IDENTITY_FILE）。
 function dirtyFromStatus(status) {
-  if (status === null) return null;
+  if (status === null) return UNKNOWN;
   const lines = status.split('\n').filter((line) => line.trim() !== '');
   const relevant = lines.filter((line) => !isIdentityEntry(line));
   return relevant.length > 0;

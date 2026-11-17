@@ -166,13 +166,15 @@ const isActive = (href: string) => (AREA_PREFIXES[href] ?? []).some(
     </div>
     <div class="container build-provenance" aria-label="文档构建版本">
       <span>文档对应此构建 · v{buildInfo.version} · {buildLabel}</span>
-      <span>分支：{buildInfo.ref ?? (buildInfo.commit ? 'detached HEAD' : '信息不可用')}</span>
-      {buildInfo.commit
+      {/* 未知值的占位串是 "dev"（与 Rust 侧同一个字面量），不是 null：显示侧
+          必须显式比较 —— 占位串本身是真值，拿真值判断会把它印给读者。 */}
+      <span>分支：{buildInfo.ref !== 'dev' ? buildInfo.ref : (buildInfo.commit !== 'dev' ? 'detached HEAD' : '信息不可用')}</span>
+      {buildInfo.commit !== 'dev'
         ? <a href={`https://github.com/use-zio/zio/commit/${buildInfo.commit}`}>commit {buildInfo.commit.slice(0, 8)}</a>
         : <span>Git 构建信息不可用</span>}
       {buildInfo.dirty === true && <span>包含未提交修改</span>}
-      {/* 构建时间：拿不到就整行不显示，不写“null”也不留空标签。 */}
-      {buildInfo.build_time ? <span>构建：{buildInfo.build_time}</span> : null}
+      {/* 构建时间：占位串时整行不显示，不把 "dev" 印给读者，也不留空标签。 */}
+      {buildInfo.build_time !== 'dev' ? <span>构建：{buildInfo.build_time}</span> : null}
     </div>
   </footer>
   <script is:inline>
