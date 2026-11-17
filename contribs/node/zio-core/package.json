@@ -22,8 +22,13 @@
     "zio_core.js",
     "zio_core.d.ts",
     "zio_core.wasm",
-    "zio_core.wasm.d.ts"
+    "zio_core.wasm.d.ts",
+    "build-info.json"
   ],
+  "scripts": {
+    "build:info": "node scripts/build-info.mjs",
+    "check:build-info": "node build-info.test.mjs"
+  },
   "publishConfig": {
     "access": "public"
   }
