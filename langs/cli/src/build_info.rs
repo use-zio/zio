@@ -39,7 +39,24 @@ pub fn current() -> BuildInfo {
 /// The wall clock is the last resort: it is the only source that moves
 /// between two builds of the same tree, so a caller that needs a stable
 /// artifact supplies `SOURCE_DATE_EPOCH` instead.
-pub fn resolve_from_worktree(mut info: BuildInfo, root: &Path) -> BuildInfo {
+pub fn resolve_from_worktree(info: BuildInfo, root: &Path) -> BuildInfo {
+    let epoch = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    resolve_from_worktree_with_epoch(info, root, epoch)
+}
+
+/// The same resolution, with the reproducible-build epoch passed in
+/// rather than read from the environment.
+///
+/// Taking the epoch as data keeps the resolution testable without
+/// mutating process-wide state, and keeps the environment read in one
+/// place.
+fn resolve_from_worktree_with_epoch(
+    mut info: BuildInfo,
+    root: &Path,
+    source_date_epoch: Option<i64>,
+) -> BuildInfo {
     if !info.has_commit() {
         if let Some(commit) = git(root, &["rev-parse", "HEAD"]) {
             if zio_core::build::is_commit_hash(&commit) {
@@ -59,10 +76,7 @@ pub fn resolve_from_worktree(mut info: BuildInfo, root: &Path) -> BuildInfo {
         }
     }
     if !info.has_build_time() {
-        if let Some(seconds) = std::env::var("SOURCE_DATE_EPOCH")
-            .ok()
-            .and_then(|value| value.trim().parse::<i64>().ok())
-        {
+        if let Some(seconds) = source_date_epoch {
             if let Some(stamp) = epoch_to_iso8601(seconds) {
                 info.build_time = stamp;
             }
@@ -177,11 +191,33 @@ mod tests {
             target: "macos-arm64".to_string(),
             profile: "debug".to_string(),
         };
-        // The repository root is not consulted here: the epoch wins over
-        // every git fact, so the stamp stays reproducible.
-        std::env::set_var("SOURCE_DATE_EPOCH", "1794900600");
-        let resolved = resolve_from_worktree(info, Path::new("/nonexistent-path"));
-        std::env::remove_var("SOURCE_DATE_EPOCH");
+        // The epoch wins over every git fact, so the stamp stays
+        // reproducible. The repository root is not consulted at all.
+        let resolved = resolve_from_worktree_with_epoch(
+            info,
+            Path::new("/nonexistent-path"),
+            Some(1_794_900_600),
+        );
         assert_eq!(resolved.build_time, "2026-11-17T07:30:00Z");
+    }
+
+    #[test]
+    fn an_unreadable_tree_keeps_the_placeholder() {
+        let info = BuildInfo {
+            version: "0.6.0".to_string(),
+            commit: "dev".to_string(),
+            git_ref: "dev".to_string(),
+            build_time: "dev".to_string(),
+            target: "macos-arm64".to_string(),
+            profile: "debug".to_string(),
+        };
+        // No git, no epoch: the commit fields stay placeholders rather
+        // than becoming invented values. The build time falls back to
+        // the wall clock, which is a fact about now, not about a source.
+        let resolved =
+            resolve_from_worktree_with_epoch(info.clone(), Path::new("/nonexistent-path"), None);
+        assert_eq!(resolved.commit, "dev");
+        assert_eq!(resolved.git_ref, "dev");
+        assert!(resolved.build_time != "dev");
     }
 }
