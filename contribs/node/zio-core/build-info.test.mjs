@@ -12,7 +12,7 @@
 // 还不够，同一份工作树读出来的事实也得相同。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -160,6 +160,30 @@ test('a tree that cannot be judged is dirty=null, not dirty=false', () => {
   try {
     writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n');
     assert.equal(collectBuildInfo(root, {}).dirty, null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('regenerating the identity file twice gives the same bytes', { skip: withoutGit }, () => {
+  // 身份文件是构建写出的产物，不是构建的输入：它被改写不算工作树脏，否则连跑
+  // 两次生成脚本，第二次会把第一次的输出当成未提交修改，身份就变了。
+  const root = gitFixture();
+  try {
+    const identity = join(root, 'contribs/node/zio-core/build-info.json');
+    mkdirSync(join(root, 'contribs/node/zio-core'), { recursive: true });
+    writeFileSync(identity, '{}\n');
+    const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    run(['add', '.']);
+    run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'identity']);
+
+    const first = writeBuildInfo(root, process.env, identity);
+    const firstBytes = readFileSync(identity, 'utf8');
+    const second = writeBuildInfo(root, process.env, identity);
+    const secondBytes = readFileSync(identity, 'utf8');
+    assert.deepEqual(second, first);
+    assert.equal(secondBytes, firstBytes, '连跑两次生成的字节必须相同');
+    assert.equal(first.dirty, false, '身份文件被改写不算工作树脏');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

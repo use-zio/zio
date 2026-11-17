@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -162,4 +162,19 @@ test('the ref is the branch, and the tag answers when there is no branch', { ski
 test('a tree that cannot be judged is dirty=null, not dirty=false', (t) => {
   const root = fixture(t);
   assert.equal(getBuildInfo(root, {}).dirty, null);
+});
+
+test('the identity file itself does not make the tree dirty', { skip: withoutGit }, (t) => {
+  const { root, run } = gitFixture(t);
+  // 身份文件（npm 包的 build-info.json）是构建写出的产物，不是构建的输入：
+  // 它被改写不算工作树脏，否则生成脚本连跑两次会得到不同的身份。
+  mkdirSync(join(root, 'contribs/node/zio-core'), { recursive: true });
+  writeFileSync(join(root, 'contribs/node/zio-core/build-info.json'), '{}\n');
+  run(['add', '.']);
+  run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'identity']);
+  assert.equal(getBuildInfo(root, {}).dirty, false);
+  writeFileSync(join(root, 'contribs/node/zio-core/build-info.json'), '{"changed":true}\n');
+  assert.equal(getBuildInfo(root, {}).dirty, false, '身份文件被改写不算工作树脏');
+  writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n# 改动\n');
+  assert.equal(getBuildInfo(root, {}).dirty, true, '别的文件被改动仍然算脏');
 });

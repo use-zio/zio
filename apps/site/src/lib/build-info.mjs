@@ -38,6 +38,11 @@ const ARCH_NAMES = {
   s390x: 's390x',
   riscv64: 'riscv64',
 };
+// npm 包的 build-info.json 就是身份文件本身：它是构建写出的产物，不是构建的
+// 输入。它被改写（每次重新生成都会改写）不算工作树脏，否则生成脚本会把自己的
+// 输出算成未提交修改，连跑两次得到的身份就不同了。站点侧与 npm 侧用同一条
+// 规则，两边对账时读到的是同一件事。
+const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
 
 export function getBuildInfo(root, env = process.env) {
   const cargo = readFileSync(join(root, 'Cargo.toml'), 'utf8');
@@ -65,7 +70,7 @@ export function getBuildInfo(root, env = process.env) {
   const status = env.ZIO_BUILD_DIRTY ?? git('status', '--porcelain', '--untracked-files=normal');
   const dirty = env.ZIO_BUILD_DIRTY !== undefined
     ? status === 'true' ? true : status === 'false' ? false : null
-    : status === null ? null : status !== '';
+    : dirtyFromStatus(status);
   const buildTime = resolveBuildTime(env, git);
   const target = resolveTarget(env);
   const profile = resolveProfile(env);
@@ -139,6 +144,27 @@ function firstNonEmpty(...values) {
     if (text) return text;
   }
   return null;
+}
+
+// git status --porcelain 的输出 → 工作树脏不脏。判不出来（拿不到 git 输出）
+// 时是 null，不是 false。
+//
+// porcelain 每行的格式是「两个状态字符 + 一个空格 + 路径」，重命名是
+// 「旧路径 -> 新路径」。身份文件自身不算脏（见 IDENTITY_FILE）。
+function dirtyFromStatus(status) {
+  if (status === null) return null;
+  const lines = status.split('\n').filter((line) => line.trim() !== '');
+  const relevant = lines.filter((line) => !isIdentityEntry(line));
+  return relevant.length > 0;
+}
+
+// 剥掉 porcelain 行的状态码，取出路径。git 的输出在这里被 trim 过，首行的
+// 状态码少了一个空格，所以用正则剥而不是按固定下标切。
+function isIdentityEntry(line) {
+  const path = line.replace(/^\s*\S+\s+/, '');
+  return path === IDENTITY_FILE
+    || path.startsWith(`${IDENTITY_FILE} -> `)
+    || path.endsWith(` -> ${IDENTITY_FILE}`);
 }
 
 // Unix 秒 → 秒精度的 UTC ISO-8601。
