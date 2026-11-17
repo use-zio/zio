@@ -1383,3 +1383,34 @@ MCP 工具面扩展与远程传输实现（含鉴权）；llms.txt 生成管线�
 ** 约束
 
 索引与工具输出不暴露私有资源存在性；文本端点不写入用户态内容；摘要不编造运行结果；未知／缺失／不支持／权限不足分开表示；无头闭环用确定性客户端协议验收 + 实际 Agent 客户端 smoke，两类证据分别记录。
+
+#+HTML: <a id="adr-049"></a>
+
+* ADR-049：构建产物身份——版本、来源引用与构建时间随产物同行
+
+*状态：已采纳（2026-11-17，P7-0 实施）。*
+** 背景
+
+现状分裂：CLI 有 =zio version=（版本／commit／ref／build_time／target／profile，编译期 =ZIO_BUILD_*= 注入，未打戳时为 =dev= 占位），站点有独立的 =getBuildInfo=（版本／分支／commit／tag／dirty／release），而**构建产物本身不带任何身份**：=zio build= 的 native／browser／WASI 载荷只有 {format, version, entry, modules}；WASM 引擎与 npm 包同样不声明自己由哪次构建产生。后果有三：发布出去的二进制无法自证来源，缓存层（计划 §8.3「HTML、WASM、脚本、索引及实验基线固定同一摘要」）缺少可绑定的身份，界面只能显示自己进程的环境信息而非所加载产物的身份。发布侧已有 =release-info.json=（name/version/tag/commit/build_time/artifacts），但它描述"发布了什么"，不描述"这个产物是谁构建的"，两者不是同一件事。
+
+** 决定
+
+1. *一份戳形状*：所有产物携带同一 JSON 形状——=name/version/commit/ref/build_time/target/profile/dirty=。字段名与 CLI 的 =zio version --json= 文档一致（=ref= 取代 =branch=，指分支或 tag），一个读取器用同一组键解析任何产物的来源。
+2. *两种填充策略，同一结果*：编译期戳（管线注入 =ZIO_BUILD_COMMIT/ZIO_BUILD_REF/ZIO_BUILD_TIME/ZIO_BUILD_TARGET=）与构建期戳（=zio build= 从工作树补齐缺项）产出同一形状，消费者不需要知道拿到的是哪一种。
+3. *不伪造*：拿不到的字段一律为 =dev= 字符串占位，绝不编造 hash 或时间。已发布管线的 =release.yml= 以 =assert.notEqual(info.build_time, 'dev')= 校验打戳侧，该占位语义是既有合同的一部分。
+4. *时间形状与来源*：build_time 恒为 UTC ISO-8601（=2026-11-17T07:30:00Z=），来源优先级 =ZIO_BUILD_TIME= > =SOURCE_DATE_EPOCH= > commit 自身时间 > 墙钟。commit 时间以 Unix 时间戳换算（git =%ct=）而非 =%cI=——后者带提交者本地时区偏移，同一 commit 会因构建者时区产出不同字符串。可复现构建由 =SOURCE_DATE_EPOCH= 提供；未固定时两次构建的戳可能不同，这由调用方选择而非隐式承诺。
+5. *载体*：bundle 载荷新增可选 =build= 字段（缺省即无戳，旧载荷照常解码运行）；WASM 引擎导出 =build_info()=；npm 包随包携带 =build-info.json=；站点在构建期把同一形状注入 =ZIO_BUILD_INFO=。载荷中的戳是**可选**字段：没有戳的旧产物不是坏产物。
+6. *界面呈现*：页面显示所加载产物的版本、来源引用与构建时间；任一字段为 =dev= 时该字段整行不显示（不显示 "null"、空标签或 =dev= 本身）。产物身份文件自身被改写不算工作树脏——否则生成脚本连跑两次状态翻转，发布出去的身份永远是 dirty。
+7. *发布流程*：发布产物携带同一形状；npm 打包步骤必须把 =build-info.json= 收入包内，否则发布的包缺自身身份。
+
+** 理由
+
+产物自证身份是缓存按摘要绑定（计划 §8.3）与"发布物与文档一致"（战役完成定义）的共同前提；把来源问题在产物内部解决，而不是让每个消费者各自去问环境；占位而非空值让同一形状既能承载已知事实也能承载"不知道"，且不破坏既有发布管线的校验。
+
+** 代价
+
+bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、WASM 四处产出处需要各自实现同一来源优先级，漂移由对账测试挡住；构建期戳使本地重复构建不再字节相同（可复现构建须显式设置 =SOURCE_DATE_EPOCH=）。
+
+** 约束
+
+戳不含任何凭据或环境机密；产物内不写构建机器路径；未知值一律 =dev=；时间恒 UTC；不新增第二套戳格式，也不让各产物自定义字段名；界面显示的必须是所加载产物的身份，不是服务端进程的环境。
