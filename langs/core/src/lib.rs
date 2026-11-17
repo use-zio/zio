@@ -10,6 +10,7 @@ pub mod archive;
 pub mod archive_tar;
 pub mod bindings;
 pub mod bootstrap;
+pub mod build;
 pub mod builtins;
 pub mod bundle;
 pub mod context;
