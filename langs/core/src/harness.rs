@@ -825,7 +825,10 @@ impl Session {
 }
 
 impl RunId {
-    fn new() -> Self {
+    /// Mint a fresh run id. Crate-visible so the experiment session
+    /// (P6-b) issues run ids from the same counter — behavior unchanged,
+    /// one id space per process.
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }

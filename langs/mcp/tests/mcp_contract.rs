@@ -22,12 +22,19 @@ struct ServerProcess {
 
 impl ServerProcess {
     fn start() -> ServerProcess {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zio-mcp"))
+        Self::start_with_envs(&[])
+    }
+
+    fn start_with_envs(envs: &[(&str, &str)]) -> ServerProcess {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zio-mcp"));
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn zio-mcp");
+            .stderr(Stdio::null());
+        for (name, value) in envs {
+            command.env(name, value);
+        }
+        let mut child = command.spawn().expect("spawn zio-mcp");
         let stdout = BufReader::new(child.stdout.take().expect("child stdout"));
         let stdin = child.stdin.take().expect("child stdin");
         ServerProcess {
@@ -116,6 +123,40 @@ fn tool_payload(result: &Value) -> Value {
     serde_json::from_str(text).expect("tools/call text payload is valid JSON")
 }
 
+// ── P6-b experiment 工具面的夹具 ─────────────────────────────────
+
+/// Locate (and if necessary build) the restricted runner binary. The MCP
+/// server resolves it via ZIO_EXPERIMENT_RUNNER; a standalone
+/// `cargo test -p zio-mcp` may not have zio-host's bins built yet, so the
+/// fixture builds it once through the same cargo the test runs under.
+fn runner_binary() -> String {
+    let mcp_exe = env!("CARGO_BIN_EXE_zio-mcp");
+    let target_dir = std::path::Path::new(mcp_exe)
+        .parent()
+        .expect("zio-mcp sits in the target dir");
+    let runner = target_dir.join("zio-experiment-runner");
+    if !runner.exists() {
+        let workspace_manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root above langs/mcp")
+            .join("Cargo.toml");
+        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .args(["build", "-p", "zio-host", "--bin", "zio-experiment-runner"])
+            .arg("--manifest-path")
+            .arg(&workspace_manifest)
+            .status()
+            .expect("run cargo build for the runner fixture");
+        assert!(status.success(), "building zio-experiment-runner fixture");
+    }
+    runner.to_string_lossy().into_owned()
+}
+
+fn experiment_server() -> ServerProcess {
+    let runner = runner_binary();
+    ServerProcess::start_with_envs(&[("ZIO_EXPERIMENT_RUNNER", runner.as_str())])
+}
+
 #[test]
 fn stdio_lifecycle_and_run_id_round_trip() {
     let mut server = ServerProcess::start();
@@ -164,7 +205,16 @@ fn stdio_lifecycle_and_run_id_round_trip() {
             "cancel",
             "pause",
             "resume",
-            "close_session"
+            "close_session",
+            // P6-b 实验会话（ADR-048 决定 5）：七个有状态工具，命名
+            // 沿既有风格；工具面保持精简，不为每个函数注册独立 tool。
+            "experiment_create_session",
+            "experiment_describe",
+            "experiment_run",
+            "experiment_observe",
+            "experiment_cancel",
+            "experiment_reset",
+            "experiment_close"
         ]
     );
     for tool in tools {
@@ -175,7 +225,8 @@ fn stdio_lifecycle_and_run_id_round_trip() {
             tool["name"]
         );
         assert!(
-            description.contains("remote restart is not supported"),
+            description.contains("remote restart is not supported")
+                || description.contains("remote transport is not supported"),
             "tool {} description: {description}",
             tool["name"]
         );
@@ -611,4 +662,294 @@ fn pause_resume_typed_rejections_over_the_wire() {
     assert_eq!(wrong["isError"], true, "delivered run id: {wrong}");
     let text = wrong["content"][0]["text"].as_str().expect("error text");
     assert!(text.contains("not in flight"), "{text}");
+}
+
+// ── P6-b experiment 工具面（ADR-048 决定 5，计划 §7.2/§7.3） ────────
+
+/// 七个 experiment 工具如实出现在 tools/list，描述声明受限子进程边界。
+#[test]
+fn experiment_tools_are_listed() {
+    let mut server = experiment_server();
+    let init = server.call(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "zio-tests", "version": "0" },
+        }),
+    );
+    assert!(init.get("error").is_none(), "initialize: {init}");
+    let listed = server.call("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools array");
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for expected in [
+        "experiment_describe",
+        "experiment_create_session",
+        "experiment_run",
+        "experiment_observe",
+        "experiment_cancel",
+        "experiment_reset",
+        "experiment_close",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "experiment tool {expected} must be listed, got {names:?}"
+        );
+    }
+    // 边界如实声明：受限子进程执行 + 无远程传输。
+    let create = tools
+        .iter()
+        .find(|tool| tool["name"] == "experiment_create_session")
+        .expect("create tool");
+    let description = create["description"].as_str().expect("description");
+    assert!(
+        description.contains("RESTRICTED SUBPROCESS"),
+        "工具描述声明受限子进程边界"
+    );
+}
+
+/// 完整生命周期走线：create → describe → run（值往返）→ observe →
+/// reset → run → close → 类型化拒绝。
+#[test]
+fn experiment_lifecycle_over_the_wire() {
+    let mut server = experiment_server();
+    let created = server.call_tool(
+        "experiment_create_session",
+        json!({
+            "seed_source": "(def base 40)",
+            "budgets": { "fuel": 1000000, "max_duration_ms": 5000 },
+        }),
+    );
+    let experiment_id = created["experiment_id"].as_u64().expect("experiment_id");
+    assert!(
+        created["pid"].as_u64().expect("pid") > 0,
+        "runner 子进程 pid 如实返回"
+    );
+
+    let described = server.call_tool(
+        "experiment_describe",
+        json!({ "experiment_id": experiment_id }),
+    );
+    assert_eq!(described["dead"], json!(false));
+    assert_eq!(described["initial_environment"], json!("seed-source"));
+    assert_eq!(described["budgets"]["fuel"], json!(1000000));
+
+    // 一个步骤：值经受限子进程求值并返回。
+    let step = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": experiment_id, "source": "(+ base 2)" }),
+    );
+    let observation = &step["observation"];
+    assert_eq!(observation["value_text"], json!("42"));
+    assert!(observation["error_kind"].is_null());
+    assert_eq!(observation["revision"], json!(1));
+    let record = &step["record"];
+    assert_eq!(record["exit_class"], json!("Completed"));
+    assert!(record["pid"].as_u64().is_some(), "runner 身份记录 pid");
+    assert!(record["fuel_spent"].as_u64().expect("fuel") > 0, "实际消耗被记录");
+    assert_eq!(record["budgets"]["fuel"], json!(1000000), "预算如实记录");
+
+    // 观察不重放。
+    let observed = server.call_tool(
+        "experiment_observe",
+        json!({ "experiment_id": experiment_id }),
+    );
+    assert_eq!(observed["value_text"], json!("42"));
+
+    // 重置回准确初值。
+    let reset = server.call_tool(
+        "experiment_reset",
+        json!({ "experiment_id": experiment_id }),
+    );
+    assert_eq!(reset["ok"], json!(true));
+    let step = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": experiment_id, "source": "base" }),
+    );
+    assert_eq!(step["observation"]["value_text"], json!("40"));
+    assert_eq!(step["observation"]["revision"], json!(1), "重置后修订从 0 重计");
+
+    // 关闭后同一 id 类型化拒绝。
+    let closed = server.call_tool(
+        "experiment_close",
+        json!({ "experiment_id": experiment_id }),
+    );
+    assert_eq!(closed["ok"], json!(true));
+    let after = server.call_tool_raw(
+        "experiment_run",
+        json!({ "experiment_id": experiment_id, "source": "1" }),
+    );
+    assert_eq!(after["isError"], true, "close 后 run 拒绝: {after}");
+}
+
+/// 不同实验会话互相隔离（不同进程）；同会话步骤共享。
+#[test]
+fn experiment_sessions_are_isolated_over_the_wire() {
+    let mut server = experiment_server();
+    let seed = "(def cell (make-cell 0))";
+    // 工作区步骤（spit/slurp）需要显式授予文件能力；零隐式授予。
+    let workspace_caps = json!({ "FileRead": true, "FileWrite": true });
+    let a = server.call_tool(
+        "experiment_create_session",
+        json!({ "seed_source": seed, "capabilities": workspace_caps }),
+    )["experiment_id"].as_u64().expect("a");
+    let b = server.call_tool(
+        "experiment_create_session",
+        json!({ "seed_source": seed, "capabilities": workspace_caps }),
+    )["experiment_id"].as_u64().expect("b");
+
+    server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": a, "source": "(cell-set! cell 7)" }),
+    );
+    let va = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": a, "source": "(cell-get cell)" }),
+    );
+    let vb = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": b, "source": "(cell-get cell)" }),
+    );
+    assert_eq!(va["observation"]["value_text"], json!("7"));
+    assert_eq!(vb["observation"]["value_text"], json!("0"), "不同实验互不影响");
+
+    // 同会话步骤共享：工作区文件跨步存续。
+    server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": a, "source": "(spit \"wire.txt\" \"kept\")" }),
+    );
+    let read = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": a, "source": "(slurp \"wire.txt\")" }),
+    );
+    assert_eq!(read["observation"]["value_text"], json!("\"kept\""));
+}
+
+/// 能力拒绝走线：未授予 FileRead 的实验读文件是类型化 CapabilityDenied。
+#[test]
+fn experiment_capability_denied_over_the_wire() {
+    let mut server = experiment_server();
+    let created = server.call_tool(
+        "experiment_create_session",
+        json!({ "seed_source": "(def x 1)" }),
+    );
+    let experiment_id = created["experiment_id"].as_u64().expect("experiment_id");
+    let step = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": experiment_id, "source": "(slurp \"/etc/hostname\")" }),
+    );
+    assert_eq!(
+        step["observation"]["error_kind"],
+        json!("CapabilityDenied"),
+        "类型化能力拒绝: {}",
+        step
+    );
+    let message = step["observation"]["error_message"].as_str().expect("message");
+    assert!(message.contains("FileRead"), "{message}");
+    assert_eq!(step["record"]["exit_class"], json!("LanguageError"));
+}
+
+/// 取消走线：运行中的步骤被组杀（不依赖 cooperative fuel），结构化
+/// Cancelled；会话死亡是如实事实，后续 run 是 SessionDead 结构化拒绝。
+#[test]
+fn experiment_cancel_over_the_wire() {
+    let mut server = experiment_server();
+    let created = server.call_tool(
+        "experiment_create_session",
+        json!({
+            "seed_source": "(def x 1)",
+            "budgets": { "max_duration_ms": 30000 },
+        }),
+    );
+    let experiment_id = created["experiment_id"].as_u64().expect("experiment_id");
+
+    // 发出长步骤（异步），随后取消。
+    server.send(
+        100,
+        "tools/call",
+        json!({
+            "name": "experiment_run",
+            "arguments": {
+                "experiment_id": experiment_id,
+                "source": "(defn spin () (spin)) (spin)",
+            }
+        }),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let cancelled = server.call_tool(
+        "experiment_cancel",
+        json!({ "experiment_id": experiment_id }),
+    );
+    assert_eq!(cancelled["ok"], json!(true));
+    assert!(
+        cancelled["note"]
+            .as_str()
+            .expect("note")
+            .contains("dead"),
+        "取消如实声明会话死亡: {cancelled}"
+    );
+
+    // run 的响应：exit_class Cancelled（读到的下一个 run 响应）。
+    let mut spin_payload = None;
+    for _ in 0..10 {
+        let response = server.response("experiment_run");
+        if response["id"] == json!(100) {
+            spin_payload = Some(tool_payload(&response["result"]));
+            break;
+        }
+    }
+    let payload = spin_payload.expect("run response arrives");
+    assert_eq!(
+        payload["record"]["exit_class"],
+        json!("Cancelled"),
+        "取消是结构化类别: {payload}"
+    );
+    assert_eq!(payload["record"]["signal"], json!(9), "组 SIGKILL 信号如实记录");
+
+    // 会话死亡后的 run：SessionDead 结构化拒绝（非 panic 冒充）。
+    let after = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": experiment_id, "source": "1" }),
+    );
+    assert_eq!(after["record"]["exit_class"], json!("SessionDead"));
+    assert!(after["observation"].is_null());
+}
+
+/// 超时走线：步墙钟到期 → 结构化 TimedOut（受限子进程内墙钟 + 进程
+/// lifetime 双层；此测试走 cooperative 墙钟层）。
+#[test]
+fn experiment_step_timeout_over_the_wire() {
+    let mut server = experiment_server();
+    let created = server.call_tool(
+        "experiment_create_session",
+        json!({
+            "seed_source": "(def x 1)",
+            "budgets": { "max_duration_ms": 400 },
+        }),
+    );
+    let experiment_id = created["experiment_id"].as_u64().expect("experiment_id");
+    let step = server.call_tool(
+        "experiment_run",
+        json!({
+            "experiment_id": experiment_id,
+            "source": "(defn spin () (spin)) (spin)",
+        }),
+    );
+    assert_eq!(
+        step["observation"]["error_kind"],
+        json!("TimedOut"),
+        "步墙钟超时是类型化结果: {}",
+        step
+    );
+    assert_eq!(step["record"]["exit_class"], json!("TimedOut"));
+    // 会话仍然可用：超时不杀死会话（与取消的组杀语义不同）。
+    let next = server.call_tool(
+        "experiment_run",
+        json!({ "experiment_id": experiment_id, "source": "(+ 1 1)" }),
+    );
+    assert_eq!(next["observation"]["value_text"], json!("2"));
+    assert_eq!(next["record"]["exit_class"], json!("Completed"));
 }

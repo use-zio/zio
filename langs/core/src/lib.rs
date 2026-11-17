@@ -16,6 +16,7 @@ pub mod context;
 pub mod env;
 pub mod error;
 pub mod eval;
+pub mod experiment;
 pub mod fmt;
 pub mod gc;
 pub mod harness;
@@ -35,6 +36,10 @@ pub mod vfs;
 mod testing;
 pub mod wasm;
 pub mod zos;
+pub use experiment::{
+    ExperimentBudgets, ExperimentConfig, ExperimentDescription, ExperimentObservation,
+    ExperimentSession,
+};
 pub use harness::{
     Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunId, RunResult, Session,
     SessionDefaults, SessionId,
