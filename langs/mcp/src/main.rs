@@ -49,7 +49,6 @@
 //!   only), nothing touches the real filesystem, and other sessions
 //!   never see the files.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::PathBuf;
@@ -1277,10 +1276,6 @@ fn experiment_outcome_payload(
         },
     })
 }
-
-/// 环境变量的 BTreeMap 预留（runner spawn 零白名单；未来白名单注入
-/// 走这里，不越过 env_clear 纪律）。
-type EnvironmentGrants = BTreeMap<String, String>;
 
 // ── Wire serializers ──────────────────────────────────────────────
 
