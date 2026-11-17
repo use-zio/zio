@@ -1,9 +1,9 @@
 {
   "name": "zio",
   "version": "0.6.0",
-  "commit": "2c057f177c28ca6d2715aa6820f6528848e46269",
+  "commit": "36a896357eed8055edf8385a57375ceec20ffcf1",
   "ref": "feat/zioge-p7-site",
-  "build_time": "2026-11-17T15:50:32Z",
+  "build_time": "2026-11-17T15:52:42Z",
   "target": "macos-arm64",
   "profile": "debug",
   "dirty": false
