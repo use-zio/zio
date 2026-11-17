@@ -62,3 +62,37 @@ from your own URL via `init({ module_or_path })`), with an
 
 See the [Zio repository](https://github.com/use-zio/zio) for the language
 reference and the landing-page playground that uses this exact bundle.
+
+## Build provenance
+
+The package carries `build-info.json`: the identity of the build that
+produced this artifact.
+
+```json
+{
+  "name": "zio",
+  "version": "0.6.0",
+  "commit": "40-hex or null",
+  "ref": "branch or tag, or null",
+  "build_time": "2026-11-17T07:30:00Z",
+  "target": "macos-arm64",
+  "profile": "debug",
+  "dirty": true
+}
+```
+
+The shape is the one the documentation site uses too, so a single reader
+parses both. Two rules hold: a fact the build cannot know stays `null`
+rather than being invented, and the build time comes from the pipeline stamp
+(`ZIO_BUILD_TIME`), then `SOURCE_DATE_EPOCH`, then the commit's own
+timestamp — only the wall clock, as a last resort, differs between two
+builds of the same tree.
+
+Regenerate it from a checkout with:
+
+```sh
+node contribs/node/zio-core/scripts/build-info.mjs
+```
+
+The file is committed, so the package's `files` list always points at
+something that exists; the release flow regenerates it before publishing.

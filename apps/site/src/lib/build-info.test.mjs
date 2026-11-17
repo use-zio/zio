@@ -6,6 +6,24 @@ import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { getBuildInfo } from './build-info.mjs';
 
+// 合同形状：站点与 npm 包（contribs/node/zio-core/build-info.json）共用同一组
+// 字段名，一个读取器可以不看来源就解析任一产物的身份。
+const CONTRACT_FIELDS = ['name', 'version', 'commit', 'ref', 'build_time', 'target', 'profile', 'dirty'];
+// 构建时间统一为秒精度的 UTC ISO-8601：没有毫秒，没有时区偏移。
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+// 站点镜像的构建环境可能没有 git（.dockerignore 排除了 .git，基础镜像也未必
+// 带 git）。没有 git 时，与工作树事实相关的用例跳过，而不是让构建挂掉。
+const hasGit = (() => {
+  try {
+    execFileSync('git', ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const withoutGit = hasGit ? false : '环境没有 git，跳过';
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zio-build-info-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -13,7 +31,23 @@ function fixture(t) {
   return root;
 }
 
-test('only a matching clean tagged commit is a release', (t) => {
+// 带确定提交时间的 git 仓库：提交自身时间是 build_time 的第三级来源，钉住它
+// 才能断言优先级的次序，而不是断言“某个看起来像时间的东西”。
+function gitFixture(t, date = '2026-01-02T03:04:05+00:00') {
+  const root = fixture(t);
+  const run = (args) => execFileSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+  });
+  run(['init', '-b', 'main']);
+  run(['add', 'Cargo.toml']);
+  run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture']);
+  return { root, run };
+}
+
+test('only a matching clean tagged commit is a release', { skip: withoutGit }, (t) => {
   const root = fixture(t);
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-b', 'main');
@@ -39,7 +73,7 @@ test('archives expose missing provenance; CI metadata restores it without Git', 
   const ci = getBuildInfo(root, { ZIO_BUILD_COMMIT: commit, ZIO_BUILD_BRANCH: 'release/0.2', ZIO_BUILD_TAG: 'v0.2.0', ZIO_BUILD_DIRTY: 'false' });
   assert.equal(ci.release, true);
   assert.equal(ci.commit, commit);
-  assert.equal(ci.branch, 'release/0.2');
+  assert.equal(ci.ref, 'release/0.2');
   assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit', ZIO_BUILD_TAG: 'v0.2.0', ZIO_BUILD_DIRTY: 'false' }).release, false);
 });
 
@@ -55,4 +89,77 @@ test('alpha builds are not presented as stable releases', (t) => {
     assert.equal(dirty.release, false);
     assert.equal(dirty.prerelease, false);
   }
+});
+
+test('the provenance carries every contracted field', { skip: withoutGit }, (t) => {
+  const { root } = gitFixture(t);
+  const info = getBuildInfo(root, {});
+  for (const field of CONTRACT_FIELDS) {
+    assert.ok(field in info, `身份缺少合同字段 ${field}`);
+  }
+  assert.equal(info.name, 'zio');
+  assert.equal(info.version, '0.2.0');
+  assert.match(info.commit, /^[a-f\d]{40}$/i);
+  assert.equal(info.ref, 'main');
+  assert.match(info.build_time, ISO_UTC);
+  assert.equal(typeof info.target, 'string');
+  assert.ok(info.target.length > 0);
+  assert.equal(typeof info.profile, 'string');
+  assert.ok(info.profile.length > 0);
+  assert.equal(typeof info.dirty, 'boolean');
+});
+
+test('the build time follows the fixed priority', { skip: withoutGit }, (t) => {
+  const { root } = gitFixture(t);
+  // 3) 提交自身时间（提交日期带 +00:00 偏移，落到秒精度的 UTC）
+  assert.equal(getBuildInfo(root, {}).build_time, '2026-01-02T03:04:05Z');
+  // 2) SOURCE_DATE_EPOCH（可复现构建约定）压过提交时间。
+  //    1764399000 的真实对应是 2025-11-29T06:50:00Z（与系统日历核对过）；
+  //    2026-11-17T07:30:00Z 这个时刻对应的 epoch 是 1794900600。
+  assert.equal(
+    getBuildInfo(root, { SOURCE_DATE_EPOCH: '1764399000' }).build_time,
+    '2025-11-29T06:50:00Z',
+  );
+  assert.equal(
+    getBuildInfo(root, { SOURCE_DATE_EPOCH: '1794900600' }).build_time,
+    '2026-11-17T07:30:00Z',
+  );
+  // 1) 管线注入的 ZIO_BUILD_TIME 压过一切
+  assert.equal(
+    getBuildInfo(root, { ZIO_BUILD_TIME: '2026-11-17T07:30:00Z', SOURCE_DATE_EPOCH: '1764399000' }).build_time,
+    '2026-11-17T07:30:00Z',
+  );
+  // 注入的时间不是 ISO-8601 时不冒充时间：退到下一级来源
+  assert.equal(
+    getBuildInfo(root, { ZIO_BUILD_TIME: 'not-a-time' }).build_time,
+    '2026-01-02T03:04:05Z',
+  );
+  // 没有 git、没有管线的裸目录：墙钟兜底，仍然是合同形状
+  const bare = getBuildInfo(fixture(t), {});
+  assert.match(bare.build_time, ISO_UTC);
+});
+
+test('an unusable commit is never invented', { skip: withoutGit }, (t) => {
+  const { root } = gitFixture(t);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'not-a-commit' }).commit, null);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(39) }).commit, null);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'z'.repeat(40) }).commit, null);
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(40) }).commit, 'a'.repeat(40));
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_COMMIT: 'a'.repeat(64) }).commit, 'a'.repeat(64));
+});
+
+test('the ref is the branch, and the tag answers when there is no branch', { skip: withoutGit }, (t) => {
+  const { root, run } = gitFixture(t);
+  assert.equal(getBuildInfo(root, {}).ref, 'main');
+  run(['tag', 'v0.2.0']);
+  run(['checkout', '--detach', 'HEAD']);
+  assert.equal(getBuildInfo(root, {}).ref, 'v0.2.0');
+  // 管线注入优先于工作树事实
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_REF: 'v9.9.9' }).ref, 'v9.9.9');
+  assert.equal(getBuildInfo(root, { ZIO_BUILD_BRANCH: 'release/0.2' }).ref, 'release/0.2');
+});
+
+test('a tree that cannot be judged is dirty=null, not dirty=false', (t) => {
+  const root = fixture(t);
+  assert.equal(getBuildInfo(root, {}).dirty, null);
 });
