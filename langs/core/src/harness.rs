@@ -25,6 +25,7 @@ use crate::error::EvalError;
 use crate::io::{BufferIoHost, IoHost};
 use crate::span::Span;
 use crate::value::Value;
+use crate::vfs::{ExternalMount, MirrorMount, VfsHost};
 
 /// Unique session id (process-wide counter; contract §2).
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -240,18 +241,27 @@ pub struct Session {
     pub id: SessionId,
     capabilities: CapabilitySet,
     defaults: SessionDefaults,
-    /// Session-level virtual file substrate: the `BufferIoHost` file map
-    /// lives for the session, not the run. A run that `spit`s a file is
-    /// readable by the next run of the same session (the MCP multi-run
-    /// workflow: write in one run, read back in a later run), and other
-    /// sessions never see it. Still a pure in-memory FS — canonicalize
-    /// keeps its virtual-paths-only semantics, nothing touches the real
+    /// Session-level virtual file substrate — the session workspace
+    /// (ADR-046 会话工作区): the `BufferIoHost` file map lives for the
+    /// session, not the run. A run that `spit`s a file is readable by
+    /// the next run of the same session (the MCP multi-run workflow:
+    /// write in one run, read back in a later run), and other sessions
+    /// never see them. Still a pure in-memory FS — canonicalize keeps
+    /// its virtual-paths-only semantics, nothing touches the real
     /// filesystem. Output capture and stdin stay per-run: every run
     /// forks the substrate with fresh output/input buffers, so print
-    /// capture and `read_line` are exactly as per-run as before. The
-    /// map grows unboundedly for the session's lifetime; a byte budget
-    /// on the substrate is a later slice, not this one.
+    /// capture and `read_line` are exactly as per-run as before. A byte
+    /// quota travels in the shared file table when the launcher supplied
+    /// one (`with_workspace`).
     substrate: BufferIoHost,
+    /// The session's read-only mirror mount (ADR-046 镜像挂载), if any.
+    /// Shared by every run of the session; immutable, so it never widens
+    /// what a run can write. When mounts are active the run's IoHost is
+    /// a [`VfsHost`] composing workspace + mirror + externals.
+    mirror: Option<Arc<MirrorMount>>,
+    /// Explicit external mounts (ADR-046 外部挂载: 宿主绑定授予范围),
+    /// P3's wiring point. Empty by default.
+    externals: Vec<ExternalMount>,
     cancel_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     /// The parked paused run, if any. Monotonic version source for the
@@ -280,6 +290,8 @@ impl Session {
             capabilities,
             defaults,
             substrate: BufferIoHost::new(),
+            mirror: None,
+            externals: Vec::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             pause_flag: Arc::new(AtomicBool::new(false)),
             paused: RefCell::new(None),
@@ -290,11 +302,54 @@ impl Session {
         }
     }
 
+    /// Attach the session's mounts (ADR-046): an optional read-only
+    /// mirror over a validated archive and explicit external host
+    /// bindings. Mount points must be disjoint — an overlap is a
+    /// configuration error, rejected here at attach time, not at run
+    /// time. The mounts are shared by every run of the session and never
+    /// widen its capabilities.
+    pub fn with_mounts(
+        mut self,
+        mirror: Option<MirrorMount>,
+        externals: Vec<ExternalMount>,
+    ) -> Result<Self, EvalError> {
+        let mirror_point = mirror.as_ref().map(|m| m.mount_point());
+        let points: Vec<&str> = externals.iter().map(|m| m.mount_point.as_str()).collect();
+        crate::vfs::validate_mount_points(mirror_point, &points)?;
+        self.mirror = mirror.map(Arc::new);
+        self.externals = externals;
+        Ok(self)
+    }
+
+    /// Replace the session workspace (e.g. one carrying a byte quota,
+    /// [`BufferIoHost::with_quota`]). The table stays session-level:
+    /// every run forks it with shared files, so the quota is one budget
+    /// for the whole session.
+    pub fn with_workspace(mut self, workspace: BufferIoHost) -> Self {
+        self.substrate = workspace;
+        self
+    }
+
     pub fn capabilities(&self) -> &CapabilitySet {
         &self.capabilities
     }
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
+    }
+
+    /// The `IoHost` one run executes against: the session workspace fork
+    /// (shared files, fresh streams), composed into the mounted VFS when
+    /// mounts are attached (ADR-046). Mirror and external mounts are
+    /// shared across runs — the mirror is immutable, the externals are
+    /// host-owned bindings — while the workspace keeps its fork-per-run
+    /// stream semantics.
+    fn run_io(&self) -> Result<Arc<dyn IoHost>, EvalError> {
+        let workspace = self.substrate.fork_with_shared_files();
+        if self.mirror.is_none() && self.externals.is_empty() {
+            return Ok(Arc::new(workspace));
+        }
+        let vfs = VfsHost::new(workspace, self.mirror.clone(), self.externals.clone())?;
+        Ok(Arc::new(vfs))
     }
     /// The flag a concurrent caller can set to cancel the in-flight run.
     /// The evaluator's fuel checkpoint polls it, so the run stops at the
@@ -382,8 +437,13 @@ impl Session {
         // outermost so a denied call never touches the capture, and the
         // budget wraps the substrate so every print is accounted. The
         // file map is the session's substrate; the fork gives this run
-        // fresh output capture and stdin on top of it.
-        let inner: Arc<dyn IoHost> = Arc::new(self.substrate.fork_with_shared_files());
+        // fresh output capture and stdin on top of it. With mounts
+        // attached the fork is composed into the session's VFS
+        // (workspace + mirror + externals, ADR-046).
+        let inner: Arc<dyn IoHost> = match self.run_io() {
+            Ok(io) => io,
+            Err(e) => return RunResult::err(run_id, e),
+        };
         let budgeted = BudgetedIoHost::new(inner, self.defaults.max_output_bytes);
         let probe = budgeted.clone();
         let gated = CapabilityEnforcingIoHost::new(Arc::new(budgeted), self.capabilities.clone());
@@ -634,10 +694,13 @@ impl Session {
         }
     }
 
-    /// Run a `.zio-image` (contract §14): parse the wire image, restore
-    /// it into a fresh context whose only authority is the session's
-    /// granted capabilities, bind each root by name, and eval the first
-    /// root as the entry point.
+    /// Run a still image (contract §14): a `.zioge` container opens
+    /// through the zioge chain, a legacy `zio-image` v1 text is refused
+    /// with the conversion pointer (ADR-045 决定 7 — the old name keeps
+    /// only history and the conversion boundary). The image restores
+    /// into a fresh context whose only authority is the session's
+    /// granted capabilities, binds each root by name, and evals the
+    /// first root as the entry point.
     pub fn run_image(&self, image_path: &Path) -> RunResult {
         let run_id = RunId::new();
         let _in_flight = self.mark_in_flight(run_id);
@@ -654,22 +717,34 @@ impl Session {
                 );
             }
         };
-        let text = match String::from_utf8(bytes) {
-            Ok(t) => t,
-            Err(_) => {
-                return RunResult::err(run_id, EvalError::invalid_form("image is not UTF-8"));
+        let image = if bytes.starts_with(b"PK\x03\x04") {
+            match crate::image::zioge::open_zioge(
+                bytes,
+                &crate::image::ImageLimits::default(),
+                "image run",
+            ) {
+                Ok(product) => product.graph,
+                Err(e) => return RunResult::err(run_id, EvalError::load_error(e.to_string())),
             }
-        };
-        let image = match crate::image::wire::Image::parse(&text) {
-            Ok(i) => i,
-            Err(e) => return RunResult::err(run_id, EvalError::load_error(e.to_string())),
+        } else {
+            return RunResult::err(
+                run_id,
+                EvalError::invalid_form(
+                    "legacy zio-image v1 images are no longer run; convert once with \
+                     `zio image convert OLD -o NEW.zioge` and run the zioge container",
+                ),
+            );
         };
 
         // Restore does not inherit authority: the fresh context gets the
         // session's grants and nothing else (contract §4/§14). The file
         // substrate is still the session's — an image run and an eval
-        // run of one session see the same virtual files.
-        let inner: Arc<dyn IoHost> = Arc::new(self.substrate.fork_with_shared_files());
+        // run of one session see the same virtual files, through the
+        // same mounts when the session carries any.
+        let inner: Arc<dyn IoHost> = match self.run_io() {
+            Ok(io) => io,
+            Err(e) => return RunResult::err(run_id, e),
+        };
         let gated = CapabilityEnforcingIoHost::new(inner, self.capabilities.clone());
         let io: Arc<dyn IoHost> = Arc::new(gated);
         let mut ctx = match crate::bootstrap::language_context_with_io(
@@ -750,7 +825,10 @@ impl Session {
 }
 
 impl RunId {
-    fn new() -> Self {
+    /// Mint a fresh run id. Crate-visible so the experiment session
+    /// (P6-b) issues run ids from the same counter — behavior unchanged,
+    /// one id space per process.
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
@@ -906,6 +984,22 @@ impl IoHost for BudgetedIoHost {
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         self.inner.is_directory(path)
     }
+
+    fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
+        self.inner.read_file_bytes(path)
+    }
+
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        self.inner.write_file_bytes(path, data)
+    }
+
+    fn read_resource(&self, name: &str) -> Result<Vec<u8>, EvalError> {
+        self.inner.read_resource(name)
+    }
+
+    fn list_resources(&self) -> Result<Vec<String>, EvalError> {
+        self.inner.list_resources()
+    }
 }
 
 /// IoHost that gates file operations on the session's `CapabilitySet`
@@ -963,6 +1057,37 @@ impl IoHost for CapabilityEnforcingIoHost {
             return Err(EvalError::capability_denied("FileWrite"));
         }
         self.inner.write_file(path, data)
+    }
+
+    /// Gated by `Capability::FileRead` (contract §12, same grant as the
+    /// text read — the byte face is the same authority).
+    fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
+        if !self.capabilities.contains(Capability::FileRead) {
+            return Err(EvalError::capability_denied("FileRead"));
+        }
+        self.inner.read_file_bytes(path)
+    }
+
+    /// Gated by `Capability::FileWrite`.
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        if !self.capabilities.contains(Capability::FileWrite) {
+            return Err(EvalError::capability_denied("FileWrite"));
+        }
+        self.inner.write_file_bytes(path, data)
+    }
+
+    // Mirror data access passes through ungated (ADR-046 镜像挂载):
+    // reading the mounted archive is not a filesystem grant. The
+    // substrate decides whether a mirror exists at all.
+
+    /// Not gated: mirror data access, not a filesystem grant.
+    fn read_resource(&self, name: &str) -> Result<Vec<u8>, EvalError> {
+        self.inner.read_resource(name)
+    }
+
+    /// Not gated: mirror data access, not a filesystem grant.
+    fn list_resources(&self) -> Result<Vec<String>, EvalError> {
+        self.inner.list_resources()
     }
 
     // Lookup calls that carry no authority pass through: the substrate

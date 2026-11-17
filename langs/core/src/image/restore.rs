@@ -34,9 +34,11 @@ pub fn restore_image(
     limits: &ImageLimits,
 ) -> Result<Vec<Value>, EvalError> {
     image.validate(limits)?;
-    if image.header.runtime != env!("CARGO_PKG_VERSION") {
+    // Runtime compatibility (ADR-045 决定 5): same major.minor is
+    // compatible; the legacy exact-equality gate is gone.
+    if !super::zioge::runtime_compatible(&image.header.runtime) {
         return Err(EvalError::invalid_form(format!(
-            "runtime version mismatch: image was saved by {}, this is {}",
+            "runtime compatibility mismatch: image was saved by {}, this is {}",
             image.header.runtime,
             env!("CARGO_PKG_VERSION")
         )));
@@ -111,12 +113,32 @@ pub fn restore_image(
 
     // Commit point: everything above built without touching `ctx`.
     for (record, env) in image.modules.iter().zip(module_envs) {
+        // P1c (ADR-045): source text captured at save time re-registers
+        // under its recorded file name, so describe/doc queries work in
+        // the restored context without the original checkout. Never
+        // inferred from a name alone — no text, no registration.
+        let source = record.source_text.as_ref().and_then(|text| {
+            record
+                .source
+                .as_ref()
+                .map(|name| ctx.source_map.register(name.clone(), text.clone()))
+        });
         ctx.modules.borrow_mut().modules.push(Module {
             name: record.name.split('.').map(str::to_string).collect(),
             env,
             exports: record.exports.clone(),
-            source: None,
+            source,
         });
+    }
+    // P1c (ADR-045): bind every restored artifact's provenance to this
+    // context's source map, so describe/doc resolve compiled members
+    // against the carried source text exactly as they did at compile
+    // time — the wire already embeds the text; only the registration
+    // was missing.
+    for artifact in builder.modules.values() {
+        if let Some(source) = &artifact.source {
+            source.bind(&artifact.name, ctx)?;
+        }
     }
     // Restored packages register under their names (WP-07 slice 2):
     // same-name entries in the target context are replaced, matching
@@ -458,23 +480,7 @@ impl Builder<'_> {
         let function = if let Some(module_field) = node.payload.get("module") {
             let module_id = Self::ref_id(module_field, &format!("{path}.module"))?;
             let module = self.module(module_id)?;
-            let name = node.payload["function"].as_str().map(str::to_string);
-            let index = match name {
-                Some(name) => module
-                    .functions
-                    .iter()
-                    .position(|record| record.name.as_deref() == Some(name.as_str()))
-                    .ok_or_else(|| {
-                        EvalError::invalid_form(format!(
-                            "module artifact has no function named {name:?} at {path}"
-                        ))
-                    })?,
-                None => {
-                    return Err(EvalError::invalid_form(format!(
-                        "compiled function without a recorded name cannot be restored at {path}"
-                    )));
-                }
-            };
+            let index = self.compiled_index(&node, &module, path)?;
             let mut captures = im::Vector::new();
             if let Some(items) = node.payload["captures"].as_array() {
                 for (cell_index, cell) in items.iter().enumerate() {
@@ -511,21 +517,87 @@ impl Builder<'_> {
         Ok(Value::Function(Gc::new(function)))
     }
 
+    /// Locate a compiled callable inside its module artifact. New images
+    /// carry `fn_index` directly (unnamed lambdas restore too — the P1
+    /// snapshot gap); older payloads fall back to the recorded name.
+    fn compiled_index(
+        &self,
+        node: &Node,
+        module: &Arc<ModuleArtifact>,
+        path: &str,
+    ) -> Result<usize, EvalError> {
+        if let Some(index) = node.payload.get("fn_index").and_then(|v| v.as_u64()) {
+            let index = index as usize;
+            return if index < module.functions.len() {
+                Ok(index)
+            } else {
+                Err(EvalError::invalid_form(format!(
+                    "module artifact has {} functions, fn_index {index} is out of range at {path}",
+                    module.functions.len()
+                )))
+            };
+        }
+        let name = node.payload["function"].as_str().ok_or_else(|| {
+            EvalError::invalid_form(format!(
+                "compiled function without fn_index or name cannot be restored at {path}"
+            ))
+        })?;
+        module
+            .functions
+            .iter()
+            .position(|record| record.name.as_deref() == Some(name))
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "module artifact has no function named {name:?} at {path}"
+                ))
+            })
+    }
+
     fn macro_(&mut self, id: usize, path: &str) -> Result<Value, EvalError> {
         let node = self.node(id)?.clone();
-        let env_id = Self::ref_id(&node.payload["env"], &format!("{path}.env"))?;
-        let body = self.payload_value(
-            node.payload.get("body").unwrap_or(&serde_json::Value::Null),
-            &format!("{path}.body"),
-        )?;
-        Ok(Value::Macro(Gc::new(Macro {
-            name: node.payload["name"].as_str().unwrap_or_default().into(),
-            params: params_of(&node),
-            rest_param: rest_of(&node),
-            body: value_to_sexp(&body)?,
-            env: self.env(env_id)?,
-            compiled: None,
-        })))
+        let name: String = node.payload["name"].as_str().unwrap_or_default().into();
+        if let Some(module_field) = node.payload.get("module") {
+            // Compiled macro: restore the closure exactly like a function
+            // (the P1 snapshot gap — macros previously degraded to AST,
+            // which also broke restore for compiled-only payloads).
+            let module_id = Self::ref_id(module_field, &format!("{path}.module"))?;
+            let module = self.module(module_id)?;
+            let index = self.compiled_index(&node, &module, path)?;
+            let mut captures = im::Vector::new();
+            if let Some(items) = node.payload["captures"].as_array() {
+                for (cell_index, cell) in items.iter().enumerate() {
+                    let cell_id = Self::ref_id(cell, &format!("{path}.captures[{cell_index}]"))?;
+                    captures
+                        .push_back(self.cell(cell_id, &format!("{path}.captures[{cell_index}]"))?);
+                }
+            }
+            Ok(Value::Macro(Gc::new(Macro {
+                name,
+                params: params_of(&node),
+                rest_param: rest_of(&node),
+                body: crate::sexp::Sexp::Nil,
+                env: Gc::new(Env::new(None)),
+                compiled: Some(Arc::new(Closure {
+                    module,
+                    fn_index: index,
+                    captures,
+                })),
+            })))
+        } else {
+            let env_id = Self::ref_id(&node.payload["env"], &format!("{path}.env"))?;
+            let body = self.payload_value(
+                node.payload.get("body").unwrap_or(&serde_json::Value::Null),
+                &format!("{path}.body"),
+            )?;
+            Ok(Value::Macro(Gc::new(Macro {
+                name,
+                params: params_of(&node),
+                rest_param: rest_of(&node),
+                body: value_to_sexp(&body)?,
+                env: self.env(env_id)?,
+                compiled: None,
+            })))
+        }
     }
 
     fn cell(&mut self, id: usize, _path: &str) -> Result<Gc<RefCell<BindingCell>>, EvalError> {

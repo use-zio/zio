@@ -1,18 +1,18 @@
 #+TITLE: 源码即文档
 #+PARENT: l7-query
 #+CATEGORY: evolution
-#+SUMMARY: ;; doc: 注释是文档唯一事实；站点参考页是它的投影。
+#+SUMMARY: 普通注释是文档唯一事实；站点参考页是它的投影。
 #+ORDER: 31
 
 * 概念
 
-库文档写在定义处：=;; doc:= 块紧跟定义，首行是签名摘要，缩进行成为可运行示例。
+库文档写在定义处：紧邻定义的普通 =;;= 块就是文档，首行是签名摘要，缩进行成为可运行示例。文件头可用 =#+DOC_FORMAT: org= 或 =#+DOC_FORMAT: markdown= 声明本文件文档正文的格式（默认 Org）；格式头由解析层剥离，不会出现在展示文本里。历史上的 =;; doc:= 前缀已退役（ADR-047），与普通注释不再有语义差别。
 
 #+BEGIN_SRC zio
-;; doc: (double x) — 返回 x 的两倍。
-;; doc:
-;; doc:   (double 3)
-;; doc:   ; 预期 6
+;; (double x) — 返回 x 的两倍。
+;;
+;;   (double 3)
+;;   ; 预期 6
 (defun double [x] (* x 2))
 #+END_SRC
 

@@ -1,5 +1,5 @@
 ;; ── 符号地图导出 ─────────────────────────────────────────────
-;; doc: `export-symbol-map` — 分页扫描 (apropos "") 的全部 root 可见
+;; `export-symbol-map` — 分页扫描 (apropos "") 的全部 root 可见
 ;;      符号（native / stdlib 源码 / 宏 / 特殊形式），逐项投影为纯字符
 ;;      串字段的 JSON 记录（keyword 直接 json-stringify 会编码成
 ;;      {"$keyword":…}，故先经 name 转字符串）。Node 侧

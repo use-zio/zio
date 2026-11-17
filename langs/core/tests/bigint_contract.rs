@@ -235,8 +235,17 @@ fn image_roundtrip_keeps_digits() {
     );
     let dir = std::env::temp_dir().join(format!("zio-big-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("big.zio-image");
-    std::fs::write(&path, text.as_bytes()).unwrap();
+    // The product rides the zioge container (ADR-045): the legacy text
+    // keeps only the conversion boundary, so the fixture wraps the same
+    // graph and runs the container.
+    let bytes = zio_core::image::zioge::container_from_graph(
+        &image,
+        &zio_core::image::ImageLimits::default(),
+        "bigint fixture",
+    )
+    .unwrap();
+    let path = dir.join("big.zioge");
+    std::fs::write(&path, &bytes).unwrap();
     let s = session();
     let restored = s.run_image(&path);
     assert!(restored.error.is_none(), "{:?}", restored.error);

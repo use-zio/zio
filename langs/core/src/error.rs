@@ -255,10 +255,35 @@ pub enum EvalError {
         fuel_spent: u64,
         span: SpanContext,
     },
-    /// A `.zio-image` could not be parsed or restored (harness contract
+    /// A still image (`.zioge`) could not be parsed or restored (harness contract
     /// §14). The image is malformed, from another runtime version, or
     /// demands a native registration the target context lacks.
     LoadError(String, SpanContext),
+    /// A write targeted a read-only mount path (ADR-046 I/O 统一模型:
+    /// 镜像挂载不可变). Distinct from a missing path and from a
+    /// capability denial: the route exists, but no grant makes a mirror
+    /// writable. The mirror data view stays readable through the
+    /// resource APIs.
+    ReadOnlyPath {
+        path: String,
+        span: SpanContext,
+    },
+    /// The session workspace byte quota refused a write (ADR-046 会话
+    /// 工作区: 可写、限额). Distinct from an arbitrary I/O failure: the
+    /// substrate is healthy, the budget is spent. `used` is the table's
+    /// total before the refused write, `quota` the configured ceiling.
+    QuotaExceeded {
+        used: u64,
+        quota: u64,
+        span: SpanContext,
+    },
+    /// A text file API met bytes that are not valid UTF-8 (ADR-046 路径
+    /// 规范/编码显式). The bytes are refused by name — never lossily
+    /// replaced; byte APIs read the same file faithfully.
+    EncodingError {
+        path: String,
+        span: SpanContext,
+    },
     Custom(String, SpanContext),
 }
 
@@ -414,6 +439,27 @@ impl std::fmt::Display for EvalError {
                 ctx,
             ),
             LoadError(msg, ctx) => with_loc(f, format_args!("image load error: {msg}"), ctx),
+            ReadOnlyPath { path, span: ctx } => with_loc(
+                f,
+                format_args!("read-only path: {path} (mirror mounts are immutable)"),
+                ctx,
+            ),
+            QuotaExceeded {
+                used,
+                quota,
+                span: ctx,
+            } => with_loc(
+                f,
+                format_args!("workspace byte quota exceeded: {used} bytes in use, quota {quota}"),
+                ctx,
+            ),
+            EncodingError { path, span: ctx } => with_loc(
+                f,
+                format_args!(
+                    "not valid UTF-8: {path} (text APIs refuse non-UTF-8 bytes; read them via the byte APIs)"
+                ),
+                ctx,
+            ),
             Custom(msg, ctx) => with_loc(f, format_args!("{msg}"), ctx),
         }
     }
@@ -684,7 +730,10 @@ impl EvalError {
             | RestartRequested { span, .. }
             | WithCleanupError { span, .. }
             | ContinuationTransfer { span, .. }
-            | Paused { span, .. } => span,
+            | Paused { span, .. }
+            | ReadOnlyPath { span, .. }
+            | QuotaExceeded { span, .. }
+            | EncodingError { span, .. } => span,
         }
     }
 
@@ -697,7 +746,7 @@ impl EvalError {
         }
     }
 
-    /// A `.zio-image` could not be parsed or restored (harness contract
+    /// A still image (`.zioge`) could not be parsed or restored (harness contract
     /// §14).
     pub fn load_error(msg: impl Into<String>) -> Self {
         EvalError::LoadError(msg.into(), SpanContext::DUMMY)
@@ -707,6 +756,34 @@ impl EvalError {
     /// The message carries the detail; the type is generic `Custom`.
     pub fn io_failure(msg: impl Into<String>) -> Self {
         EvalError::Custom(format!("io failure: {}", msg.into()), SpanContext::DUMMY)
+    }
+
+    /// A write routed to a read-only mount (ADR-046). Typed, so callers
+    /// distinguish it from a missing path without string matching.
+    pub fn read_only_path(path: impl Into<String>) -> Self {
+        EvalError::ReadOnlyPath {
+            path: path.into(),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// The workspace byte quota refused a write (ADR-046 会话工作区).
+    /// Typed for the same reason.
+    pub fn quota_exceeded(used: u64, quota: u64) -> Self {
+        EvalError::QuotaExceeded {
+            used,
+            quota,
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// Bytes that are not valid UTF-8 met a text API (ADR-046). Typed:
+    /// the refusal is the contract, not a lossy replacement.
+    pub fn encoding_error(path: impl Into<String>) -> Self {
+        EvalError::EncodingError {
+            path: path.into(),
+            span: SpanContext::DUMMY,
+        }
     }
 
     /// Attach a source location to this error.
@@ -799,6 +876,11 @@ impl EvalError {
                 span: ctx,
             },
             Self::LoadError(s, _) => Self::LoadError(s, ctx),
+            Self::ReadOnlyPath { path, .. } => Self::ReadOnlyPath { path, span: ctx },
+            Self::QuotaExceeded { used, quota, .. } => {
+                Self::QuotaExceeded { used, quota, span: ctx }
+            }
+            Self::EncodingError { path, .. } => Self::EncodingError { path, span: ctx },
             Self::Custom(s, _) => Self::Custom(s, ctx),
         }
     }
@@ -839,7 +921,10 @@ impl EvalError {
             | Self::RestartRequested { span, .. }
             | Self::WithCleanupError { span, .. }
             | Self::ContinuationTransfer { span, .. }
-            | Self::Paused { span, .. } => span,
+            | Self::Paused { span, .. }
+            | Self::ReadOnlyPath { span, .. }
+            | Self::QuotaExceeded { span, .. }
+            | Self::EncodingError { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

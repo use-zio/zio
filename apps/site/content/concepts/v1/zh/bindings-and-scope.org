@@ -1,0 +1,53 @@
+#+DOC_FORMAT: org
+#+ID: bindings-and-scope
+#+VERSION: v1
+#+LANG: zh
+#+TITLE: 绑定与作用域
+#+REVISION: 1
+#+RELATIONS: prerequisite: values-and-expressions
+
+* 概念
+
+绑定给值命名。=def= 在当前作用域定义名字，=let= 建立有边界的局部绑定——离开 =let= 的身体，名字与它携带的值一起消失。=set!= 更新最近已有的绑定，不越过作用域边界。
+
+#+BEGIN_SRC zio
+(def greeting "hello")
+(println greeting)
+(println (let [x 2 y (+ x 3)] (* x y)))
+(let [greeting "hi"] (set! greeting "modified"))
+(println greeting)
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+hello
+10
+hello
+#+END_SRC
+
+第三行的 =set!= 改写的是 =let= 建立的局部绑定；离开身体后，外层的 =greeting= 原样还在。作用域是词法的：名字在*定义处*的文本环境里解析，不在调用处。内层同名绑定遮蔽外层，但遮蔽只影响自己那层文本。
+
+#+BEGIN_SRC zio
+(def who "top")
+(defun greet [] (str "hello " who))
+(println (let [who "inner"] who))
+(println (greet))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+inner
+hello top
+#+END_SRC
+
+=greet= 的身体在定义处读 =who=，读到的是全局的 ="top"=；调用点的 =let= 遮蔽传不进去。闭包捕获正是这条规则的延伸——见 [[closures.org][闭包]]。
+
+* 设计思路
+
+词法作用域是「文本即合同」的落实：一个名字的含义由它所在文本的静态结构决定，读者不执行程序也能确定它。动态作用域（名字跟调用链走）让每个函数调用都变成隐式参数通道，早已被 Lisp 主流放弃；Zio 沿用词法规则，把跨调用层的显式传值交给参数、绑定与环境（见 [[modules-and-capabilities.org][模块与能力边界]]）。=let= 与 =let*= 当前都按顺序绑定，initializer 能看到前面的名字——这是实现现状，不要写成并行语义。
+
+* 延伸知识
+
+绑定与作用域的分工是 Lisp 设计的经典一课：Scheme 用最小的一组形式（lambda、let、set!）组合出全部命名行为，Clojure 在此之上区分 Var 与局部绑定。Zio 的 =def=／=let=／=set!= 三件套同样最小：定义、界定、更新各司其职，没有第四种隐式通道。变异（=set!=）与闭包相遇时产生「共享状态」——那是 [[shared-state.org][共享状态]] 的主题。

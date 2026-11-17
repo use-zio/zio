@@ -1,5 +1,5 @@
-;; doc: (zi-r-node kind value children span) — constructs the strict syntax wire.
-;; doc: Reader-origin nodes, including quote sugar, stay :source; expansion owns provenance changes.
+;; (zi-r-node kind value children span) — constructs the strict syntax wire.
+;; Reader-origin nodes, including quote sugar, stay :source; expansion owns provenance changes.
 (defun zi-r-node [kind value children span]
   {:kind kind :value value :children children :span span
    :origin {:kind :source :by "" :call-site nil}})
@@ -32,10 +32,10 @@
     (let [c (zi-r-char chars i)]
       (if (nil? c) i
         (if (= c "\n") (+ i 1) (recur (+ i 1)))))))
-;; doc: (zi-r-block-end chars i depth) — scans a `#|` block comment body
-;; doc: from char index i with depth open markers (ADR-037). Returns the
-;; doc: char index just past the matching `|#`, or nil when the source
-;; doc: ends inside the comment; `|#` closes and `#|` opens, nested.
+;; (zi-r-block-end chars i depth) — scans a `#|` block comment body
+;; from char index i with depth open markers (ADR-037). Returns the
+;; char index just past the matching `|#`, or nil when the source
+;; ends inside the comment; `|#` closes and `#|` opens, nested.
 (defun zi-r-block-end [chars i depth]
   (loop [i i depth depth]
     (cond
@@ -54,13 +54,13 @@
   (let [entry (get chars start)]
     {:text (zi-r-text chars start end) :start (get entry :byte)
      :end (zi-r-byte chars end eof) :line (get entry :line) :col (get entry :col)}))
-;; doc: (zi-r-lex chars eof-byte) — tokenizes Unicode scalar records entirely in Zio.
-;; doc: Ordinary atoms contain `#` (ADR-034); a `#`-initial token splits
-;; doc: only before a known dispatch character, and character atoms end at
-;; doc: their own boundaries. `#|` is also a known dispatch (ADR-037): a
-;; doc: nested block comment is consumed here with whitespace status, and
-;; doc: an unterminated one surfaces as a `#|` marker token the reader
-;; doc: refuses.
+;; (zi-r-lex chars eof-byte) — tokenizes Unicode scalar records entirely in Zio.
+;; Ordinary atoms contain `#` (ADR-034); a `#`-initial token splits
+;; only before a known dispatch character, and character atoms end at
+;; their own boundaries. `#|` is also a known dispatch (ADR-037): a
+;; nested block comment is consumed here with whitespace status, and
+;; an unterminated one surfaces as a `#|` marker token the reader
+;; refuses.
 (defun zi-r-lex [chars eof]
   (loop [i 0 tokens []]
     (if (= i (count chars)) tokens
@@ -312,11 +312,11 @@
               (let [delivered (zi-r-deliver (zi-r-atom token source-id)
                                 stack forms tokens next eof source-id)]
                 (recur next (get delivered 0) (get delivered 1)))))))))))
-;; doc: (zi-read source source-id) — reads all current-language forms as strict SyntaxNode maps.
-;; doc: Source spans retain UTF8 byte ranges and byte columns; nil/boolean are spanless.
-;; doc: Malformed input raises categorical reader errors at the same locations as the native reader.
-;; doc: This path uses scalar/Unicode/error mechanisms only, never native tokenization or parsing.
+;; (zi-read source source-id) — reads all current-language forms as strict SyntaxNode maps.
+;; Source spans retain UTF8 byte ranges and byte columns; nil/boolean are spanless.
+;; Malformed input raises categorical reader errors at the same locations as the native reader.
+;; This path uses scalar/Unicode/error mechanisms only, never native tokenization or parsing.
 (defun zi-read [source source-id] (zi-r-read source source-id false))
-;; doc: (zi-read-one source source-id) — reads one datum, or nil for empty input.
-;; doc: A trailing token fails immediately, before parsing it, matching native read-string semantics.
+;; (zi-read-one source source-id) — reads one datum, or nil for empty input.
+;; A trailing token fails immediately, before parsing it, matching native read-string semantics.
 (defun zi-read-one [source source-id] (zi-r-read source source-id true))

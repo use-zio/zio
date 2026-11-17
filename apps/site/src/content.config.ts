@@ -28,9 +28,10 @@ const pages = defineCollection({
   schema: orgSchema,
 });
 
-// Library reference extracted from `;; doc:` comment blocks in the repo's
-// Zio sources (libs/). One entry per file; the source comment is the only
-// place documentation lives.
+// Library reference extracted from the repo's Zio sources (libs/). One
+// entry per file; the source comment is the only place documentation
+// lives (ADR-047: plain `;;` blocks + `#+DOC_FORMAT:` header, exposed as
+// the entry's docFormat).
 const api = defineCollection({
   loader: zioLibDocs([
     { dir: fileURLToPath(new URL('../../../libs/', import.meta.url)), prefix: '' },
@@ -43,12 +44,13 @@ const api = defineCollection({
   schema: z.object({
     title: z.string(),
     file: z.string(),
+    docFormat: z.string(),
     symbolCount: z.number(),
     symbols: z.array(z.object({ name: z.string(), kind: z.string() })),
   }),
 });
 
-// The repo's own tooling, written in zio itself (tools/zio/). Same `;; doc:`
+// The repo's own tooling, written in zio itself (tools/zio/). Same
 // extraction as the library reference — the scripts ARE documentation and
 // runnable examples of scripting zio with zio.
 const tools = defineCollection({
@@ -58,6 +60,7 @@ const tools = defineCollection({
   schema: z.object({
     title: z.string(),
     file: z.string(),
+    docFormat: z.string(),
     symbolCount: z.number(),
     symbols: z.array(z.object({ name: z.string(), kind: z.string() })),
   }),

@@ -6,6 +6,9 @@ mod vm;
 pub mod im {
     pub use ::im::*;
 }
+pub mod archive;
+pub mod archive_tar;
+pub mod bindings;
 pub mod bootstrap;
 pub mod builtins;
 pub mod bundle;
@@ -13,6 +16,7 @@ pub mod context;
 pub mod env;
 pub mod error;
 pub mod eval;
+pub mod experiment;
 pub mod fmt;
 pub mod gc;
 pub mod harness;
@@ -27,10 +31,15 @@ pub mod sexp;
 pub mod span;
 pub mod special;
 pub mod syntax;
+pub mod vfs;
 #[cfg(test)]
 mod testing;
 pub mod wasm;
 pub mod zos;
+pub use experiment::{
+    ExperimentBudgets, ExperimentConfig, ExperimentDescription, ExperimentObservation,
+    ExperimentSession,
+};
 pub use harness::{
     Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunId, RunResult, Session,
     SessionDefaults, SessionId,

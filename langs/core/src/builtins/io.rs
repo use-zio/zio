@@ -132,11 +132,60 @@ static SPIT_META: NativeMetadata = NativeMetadata {
     params: &["path", "content"],
     rest: None,
     doc: "(spit path content) — 把字符串 content 写入文件 path，返回 nil。
-两个参数都必须是字符串；能力拒绝按类型化合同信号透传，其他 I/O 错误
-带 spit 前缀。
+两个参数都必须是字符串；能力拒绝、只读路径、配额超限按类型化合同
+信号透传，其他 I/O 错误带 spit 前缀。
 
   (spit \"out.txt\" \"hi\")
   ;; => nil",
+    category: "io",
+};
+
+static SLURP_BYTES_META: NativeMetadata = NativeMetadata {
+    params: &["path"],
+    rest: None,
+    doc: "(slurp-bytes path) — 把整个文件 path 读成字节缓冲区并返回。
+恰好一个字符串参数；二进制内容不经字符串往返（ADR-046 字节文件）。
+能力拒绝、只读路径、配额超限按类型化合同信号透传，其他 I/O 错误
+带 slurp-bytes 前缀。
+
+  (slurp-bytes \"logo.png\")
+  ;; => 含 PNG 字节的缓冲区",
+    category: "io",
+};
+
+static SPIT_BYTES_META: NativeMetadata = NativeMetadata {
+    params: &["path", "data"],
+    rest: None,
+    doc: "(spit-bytes path data) — 把字节缓冲区 data 写入文件 path，返回 nil。
+path 必须是字符串，data 必须是缓冲区；能力拒绝、只读路径、配额超限
+按类型化合同信号透传，其他 I/O 错误带 spit-bytes 前缀。
+
+  (spit-bytes \"out.bin\" (bytes \"hi\"))
+  ;; => nil",
+    category: "io",
+};
+
+static RESOURCE_SLURP_META: NativeMetadata = NativeMetadata {
+    params: &["name"],
+    rest: None,
+    doc: "(resource-slurp name) — 按归档条目名从镜像挂载读取资源，返回字节缓冲区。
+镜像资源读取属镜像数据访问，不需要 FileRead 能力（ADR-046）；
+条目不存在是不存在错误，绝不回退宿主文件系统；名称遵循归档路径规范
+（UTF-8、NFC、大小写敏感、/ 分隔）。
+
+  (resource-slurp \"res/x.png\")
+  ;; => 含镜像内 PNG 字节的缓冲区",
+    category: "io",
+};
+
+static RESOURCE_LIST_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: None,
+    doc: "(resource-list) — 列出镜像挂载的全部资源条目名，按名排序返回向量。
+无镜像挂载时类型化拒绝。
+
+  (resource-list)
+  ;; => (\"assets/i18n.json\" \"res/readme.txt\" \"res/x.png\")",
     category: "io",
 };
 
@@ -277,6 +326,19 @@ pub fn do_load(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
 
 // ── File I/O ──────────────────────────────────────────────────────
 
+/// The typed I/O-model contract signals a file native passes through
+/// verbatim (harness contract §10/§12 + ADR-046): capability denials,
+/// read-only mount routes, workspace quota breaches, and named encoding
+/// refusals. Every other I/O failure gets a call-site prefix.
+fn is_typed_io_signal(err: &EvalError) -> bool {
+    matches!(
+        err,
+        EvalError::CapabilityDenied { .. }
+            | EvalError::ReadOnlyPath { .. }
+            | EvalError::QuotaExceeded { .. }
+    )
+}
+
 /// (slurp path) → string — read entire file into a string (via IoHost).
 pub fn slurp(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
@@ -286,11 +348,11 @@ pub fn slurp(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
         Value::String(s) => s.clone(),
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
-    // A capability denial is a typed contract signal (harness contract
-    // §10/§12); other I/O errors get a call-site prefix.
     match engine.io().read_file(&path) {
         Ok(text) => Ok(Value::String(text)),
-        Err(err @ EvalError::CapabilityDenied { .. }) => Err(err),
+        Err(err) if is_typed_io_signal(&err) || matches!(err, EvalError::EncodingError { .. }) => {
+            Err(err)
+        }
         Err(e) => Err(EvalError::custom(format!("slurp error: {e}"))),
     }
 }
@@ -308,13 +370,74 @@ pub fn spit(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError>
         Value::String(s) => s.clone(),
         other => return Err(EvalError::type_error("string", format!("{other}"))),
     };
-    // Capability denials are typed contract signals (harness contract
-    // §10/§12); other I/O errors get a call-site prefix.
     match engine.io().write_file(&path, &content) {
         Ok(()) => Ok(Value::Nil),
-        Err(err @ EvalError::CapabilityDenied { .. }) => Err(err),
+        Err(err) if is_typed_io_signal(&err) => Err(err),
         Err(e) => Err(EvalError::custom(format!("spit error: {e}"))),
     }
+}
+
+/// (slurp-bytes path) → buffer — read entire file as bytes (via IoHost).
+pub fn slurp_bytes(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let path = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => return Err(EvalError::type_error("string", format!("{other}"))),
+    };
+    match engine.io().read_file_bytes(&path) {
+        Ok(bytes) => Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(bytes)))),
+        Err(err) if is_typed_io_signal(&err) => Err(err),
+        Err(e) => Err(EvalError::custom(format!("slurp-bytes error: {e}"))),
+    }
+}
+
+/// (spit-bytes path data) → nil — write a buffer to a file (via IoHost).
+pub fn spit_bytes(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let path = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => return Err(EvalError::type_error("string", format!("{other}"))),
+    };
+    let data = match &args[1] {
+        Value::Buffer(buf) => buf.lock().clone(),
+        other => return Err(EvalError::type_error("buffer", format!("{other}"))),
+    };
+    match engine.io().write_file_bytes(&path, &data) {
+        Ok(()) => Ok(Value::Nil),
+        Err(err) if is_typed_io_signal(&err) => Err(err),
+        Err(e) => Err(EvalError::custom(format!("spit-bytes error: {e}"))),
+    }
+}
+
+/// (resource-slurp name) → buffer — read one mirror resource by entry
+/// name. Mirror data access, not a filesystem grant (ADR-046): the call
+/// carries no capability gate, a miss is a not-found error, and there is
+/// no host fallback.
+pub fn resource_slurp(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let name = match &args[0] {
+        Value::String(s) => s.clone(),
+        other => return Err(EvalError::type_error("string", format!("{other}"))),
+    };
+    let bytes = engine.io().read_resource(&name)?;
+    Ok(Value::Buffer(Arc::new(parking_lot::Mutex::new(bytes))))
+}
+
+/// (resource-list) → vector of entry names, sorted.
+pub fn resource_list(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if !args.is_empty() {
+        return Err(EvalError::wrong_arg_count(0, args.len()));
+    }
+    let names = engine.io().list_resources()?;
+    Ok(Value::Vector(Arc::new(
+        names.into_iter().map(Value::String).collect(),
+    )))
 }
 
 pub fn register(env: &Gc<Env>) {
@@ -374,6 +497,30 @@ pub fn register(env: &Gc<Env>) {
         "spit".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("spit", spit).with_metadata(&SPIT_META),
+        )),
+    );
+    env.set(
+        "slurp-bytes".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("slurp-bytes", slurp_bytes).with_metadata(&SLURP_BYTES_META),
+        )),
+    );
+    env.set(
+        "spit-bytes".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("spit-bytes", spit_bytes).with_metadata(&SPIT_BYTES_META),
+        )),
+    );
+    env.set(
+        "resource-slurp".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("resource-slurp", resource_slurp).with_metadata(&RESOURCE_SLURP_META),
+        )),
+    );
+    env.set(
+        "resource-list".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("resource-list", resource_list).with_metadata(&RESOURCE_LIST_META),
         )),
     );
 }

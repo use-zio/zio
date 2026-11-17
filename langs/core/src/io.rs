@@ -33,6 +33,44 @@ pub trait IoHost: Send + Sync {
             "host does not grant directory inspection",
         ))
     }
+
+    // ── Byte files (ADR-046 I/O 统一模型: 字节与文本并重) ────────────
+    //
+    // The text methods above keep their frozen UTF-8 semantics; these are
+    // the byte-faithful counterparts. Like `canonicalize_path`/`is_directory`,
+    // the defaults are named refusals: a host that cannot serve bytes says
+    // so instead of guessing.
+
+    /// Read an entire file as bytes. Binary payloads (images, fonts,
+    /// models) must not pass through a string round trip.
+    fn read_file_bytes(&self, _path: &str) -> Result<Vec<u8>, EvalError> {
+        Err(EvalError::custom("host does not grant byte file access"))
+    }
+
+    /// Write bytes to a file.
+    fn write_file_bytes(&self, _path: &str, _data: &[u8]) -> Result<(), EvalError> {
+        Err(EvalError::custom("host does not grant byte file write"))
+    }
+
+    // ── Mirror resource view (ADR-046 镜像挂载) ──────────────────────
+    //
+    // Mirror data access, not a filesystem grant: the capability gate
+    // passes these through, and only a host that mounts a mirror answers.
+
+    /// Read one mirror resource by archive entry name. A miss is a
+    /// not-found error and never falls back to the host filesystem.
+    fn read_resource(&self, _name: &str) -> Result<Vec<u8>, EvalError> {
+        Err(EvalError::custom(
+            "host does not mount a resource mirror",
+        ))
+    }
+
+    /// Every mirror resource entry name, sorted.
+    fn list_resources(&self) -> Result<Vec<String>, EvalError> {
+        Err(EvalError::custom(
+            "host does not mount a resource mirror",
+        ))
+    }
 }
 
 /// Standard I/O host using std::io stdout/stdin and the real filesystem.
@@ -91,6 +129,15 @@ impl IoHost for StdIoHost {
         Ok(std::fs::metadata(path)
             .map_err(|e| EvalError::custom(format!("cannot inspect {path}: {e}")))?
             .is_dir())
+    }
+
+    fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
+        std::fs::read(path).map_err(|e| EvalError::custom(format!("cannot read {path}: {e}")))
+    }
+
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        std::fs::write(path, data)
+            .map_err(|e| EvalError::custom(format!("cannot write {path}: {e}")))
     }
 }
 
@@ -155,16 +202,62 @@ impl IoHost for CapturingIoHost {
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         StdIoHost.is_directory(path)
     }
+
+    fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
+        StdIoHost.read_file_bytes(path)
+    }
+
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        StdIoHost.write_file_bytes(path, data)
+    }
+}
+
+/// The session substrate's file table: bytes plus the workspace quota
+/// state (ADR-046 会话工作区: 可写、限额). The quota and the running
+/// total live inside the shared table so every fork of the host — and
+/// therefore every run of the session — accounts against the same budget.
+#[derive(Debug, Default, Clone)]
+struct FileTable {
+    entries: HashMap<String, Vec<u8>>,
+    /// Total-bytes ceiling across the table. `None` = unbounded (the
+    /// historical sandbox behavior).
+    quota: Option<u64>,
+    /// Total bytes currently stored.
+    used: u64,
+}
+
+impl FileTable {
+    /// Charge `incoming` bytes for `path`, accounting for a replacement.
+    /// Typed [`EvalError::QuotaExceeded`] on breach; the table is left
+    /// untouched on refusal.
+    fn checked_insert(&mut self, path: &str, data: Vec<u8>) -> Result<(), EvalError> {
+        let Some(quota) = self.quota else {
+            self.used += data.len() as u64;
+            self.entries.insert(path.to_string(), data);
+            return Ok(());
+        };
+        let replaced = self.entries.get(path).map(|old| old.len() as u64).unwrap_or(0);
+        let after = self.used - replaced + data.len() as u64;
+        if after > quota {
+            return Err(EvalError::quota_exceeded(self.used, quota));
+        }
+        self.used = after;
+        self.entries.insert(path.to_string(), data);
+        Ok(())
+    }
 }
 
 /// In-memory buffered I/O host for unit tests, REPL testing, and sandboxed
 /// execution. Files live in a virtual in-memory filesystem — no real
-/// filesystem access.
+/// filesystem access. The table stores bytes (ADR-046 字节文件); the text
+/// methods are UTF-8 wrappers over it, so a byte file read through
+/// `read_file` is a typed [`EvalError::EncodingError`], never a lossy
+/// replacement.
 #[derive(Debug, Default, Clone)]
 pub struct BufferIoHost {
     output: Arc<Mutex<String>>,
     input: Arc<Mutex<Vec<String>>>,
-    files: Arc<Mutex<HashMap<String, String>>>,
+    files: Arc<Mutex<FileTable>>,
 }
 
 impl BufferIoHost {
@@ -176,24 +269,51 @@ impl BufferIoHost {
         BufferIoHost {
             output: Arc::new(Mutex::new(String::new())),
             input: Arc::new(Mutex::new(input_lines)),
-            files: Arc::new(Mutex::new(HashMap::new())),
+            files: Arc::new(Mutex::new(FileTable::default())),
         }
     }
 
     /// Pre-populate the virtual filesystem (path → content).
     pub fn with_files(files: Vec<(String, String)>) -> Self {
+        let mut table = FileTable::default();
+        for (path, content) in files {
+            table.entries.insert(path, content.into_bytes());
+        }
+        table.used = table.entries.values().map(|bytes| bytes.len() as u64).sum();
         BufferIoHost {
             output: Arc::new(Mutex::new(String::new())),
             input: Arc::new(Mutex::new(Vec::new())),
-            files: Arc::new(Mutex::new(files.into_iter().collect())),
+            files: Arc::new(Mutex::new(table)),
         }
+    }
+
+    /// An empty workspace with a total-bytes quota (ADR-046 会话工作区:
+    /// 可写、限额). Every write — text or bytes, on this host or any fork
+    /// sharing its table — accounts against the same ceiling; a breach is
+    /// the typed [`EvalError::QuotaExceeded`], and the refused write
+    /// leaves the table untouched.
+    pub fn with_quota(max_bytes: u64) -> Self {
+        BufferIoHost {
+            output: Arc::new(Mutex::new(String::new())),
+            input: Arc::new(Mutex::new(Vec::new())),
+            files: Arc::new(Mutex::new(FileTable {
+                quota: Some(max_bytes),
+                ..FileTable::default()
+            })),
+        }
+    }
+
+    /// The configured byte quota, if any.
+    pub fn quota(&self) -> Option<u64> {
+        self.files.lock().quota
     }
 
     /// A fork that keeps this host's virtual filesystem but starts from
     /// clean output and input buffers. The harness uses this to make the
     /// file map a session-level substrate while every run of the session
     /// still begins with empty stdout capture and an empty stdin queue —
-    /// files persist across runs, streams never do.
+    /// files persist across runs, streams never do. The quota state rides
+    /// in the shared table, so forks of one workspace are one budget.
     pub fn fork_with_shared_files(&self) -> Self {
         BufferIoHost {
             output: Arc::new(Mutex::new(String::new())),
@@ -244,20 +364,29 @@ impl IoHost for BufferIoHost {
     }
 
     fn read_file(&self, path: &str) -> Result<String, EvalError> {
+        let bytes = self.read_file_bytes(path)?;
+        String::from_utf8(bytes).map_err(|_| EvalError::encoding_error(path))
+    }
+
+    fn write_file(&self, path: &str, data: &str) -> Result<(), EvalError> {
+        self.write_file_bytes(path, data.as_bytes())
+    }
+
+    fn file_exists(&self, path: &str) -> Result<bool, EvalError> {
+        Ok(self.files.lock().entries.contains_key(path))
+    }
+
+    fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
         self.files
             .lock()
+            .entries
             .get(path)
             .cloned()
             .ok_or_else(|| EvalError::custom(format!("cannot read {path}: no such file")))
     }
 
-    fn write_file(&self, path: &str, data: &str) -> Result<(), EvalError> {
-        self.files.lock().insert(path.to_string(), data.to_string());
-        Ok(())
-    }
-
-    fn file_exists(&self, path: &str) -> Result<bool, EvalError> {
-        Ok(self.files.lock().contains_key(path))
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> Result<(), EvalError> {
+        self.files.lock().checked_insert(path, data.to_vec())
     }
 
     fn canonicalize_path(&self, path: &str) -> Result<String, EvalError> {
@@ -285,7 +414,7 @@ impl IoHost for BufferIoHost {
 
     fn is_directory(&self, path: &str) -> Result<bool, EvalError> {
         self.canonicalize_path(path)?;
-        Ok(!self.files.lock().contains_key(path))
+        Ok(!self.files.lock().entries.contains_key(path))
     }
 }
 

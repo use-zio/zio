@@ -2,6 +2,10 @@
 
 这里回答“从什么证据出发，下一步实现什么，怎样验收”。后续 agent 先读本页，再从[工作包](work-packages.md)选择真实前置已满足的一项；不再按历史文档中的勾选、旧估时或旧版本号开工。
 
+## 下一版本重构
+
+[zioge 通用环境镜像与可执行概念空间](next-release-zioge-live-site.md)：覆盖通用镜像、虚拟 I/O、配套外部环境与数据库状态、统一源码文档、Zio SSR、概念探索与实验、匿名／登录、多版本／语言、2D／3D 展示及 Agent 的 MCP／llms.txt 入口。P0 合同冻结已完成（ADR-045～048，设计见 [zioge](../design/zioge.org) 与[统一探索协议](../design/exploration.org)）；候选版本 0.7.0，实现自 P1 起，不表示已经实现或发布。
+
 ## 阅读顺序
 
 1. [语言地图](../design/language-map.org)、[架构](../design/zio-architecture.org)与[ADR](../design/adrs.org)：定义语言及设计决定，不报告实现进度。

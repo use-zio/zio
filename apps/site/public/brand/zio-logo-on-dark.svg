@@ -1,0 +1,11 @@
+<svg style="color:#83A9D4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 190" width="400" height="190">
+  <!-- (zio) 字标：全描边几何，不依赖字体；颜色跟随 currentColor -->
+  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M87 22 C53 54 53 136 87 168" stroke-width="15" opacity="0.5"/>
+    <path d="M99 66 H165 L99 122 H165" stroke-width="16"/>
+    <path d="M203 66 V122" stroke-width="16"/>
+    <circle cx="271" cy="94" r="28" stroke-width="16"/>
+    <path d="M313 22 C347 54 347 136 313 168" stroke-width="15" opacity="0.5"/>
+  </g>
+  <circle cx="203" cy="42" r="9" fill="currentColor"/>
+</svg>

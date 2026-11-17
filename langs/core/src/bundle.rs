@@ -19,7 +19,11 @@ pub const FOOTER_VERSION: u32 = 1;
 pub const FOOTER_LEN: usize = 36;
 
 /// What the bundle runs: top-level source, a portable module, or a
-/// restored image entered explicitly.
+/// restored image entered explicitly. The image entry carries a zioge
+/// container (ADR-045 决定 4): the bytes ride base64 in the JSON payload,
+/// and restore goes through the same `open_zioge` chain as the CLI. A
+/// payload still carrying the old `json` image graph is a typed refusal
+/// pointing at the rebuild path — the old name keeps no runtime track.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum EntrySpec {
@@ -33,7 +37,12 @@ pub enum EntrySpec {
     },
     Image {
         name: String,
-        json: String,
+        /// The zioge container bytes, base64.
+        zioge: String,
+        /// Legacy `json` graph payloads are refused, never run: the
+        /// field is read only to name the migration in the error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        json: Option<String>,
         entry: String,
     },
 }
@@ -157,15 +166,39 @@ pub fn run_payload_with(
             crate::bytecode::execute_module(&ctx, &module)
                 .map_err(|error| EvalError::custom(format!("cannot execute {name}: {error}")))?
         }
-        EntrySpec::Image { json, entry, .. } => {
-            let image = crate::image::wire::Image::parse(json)?;
+        EntrySpec::Image { zioge, json, entry, .. } => {
+            // The old name keeps only the conversion boundary: a payload
+            // still carrying the legacy JSON graph is refused with the
+            // rebuild guidance, never executed.
+            if let Some(_) = json {
+                return Err(EvalError::custom(
+                    "bundle image entry is legacy zio-image v1; rebuild the application from \
+                     a .zioge container (`zio image convert OLD -o NEW.zioge` first, then \
+                     `zio build NEW.zioge ...`)",
+                ));
+            }
+            let bytes = base64_decode(zioge).map_err(|error| {
+                EvalError::custom(format!("bundle image entry is not valid base64: {error}"))
+            })?;
+            if !bytes.starts_with(b"PK\x03\x04") {
+                return Err(EvalError::custom(
+                    "bundle image entry is not a zioge container",
+                ));
+            }
+            let product = crate::image::zioge::open_zioge(
+                bytes,
+                &crate::image::ImageLimits::default(),
+                "bundle image entry",
+            )
+            .map_err(|error| EvalError::custom(format!("bundle image entry: {error}")))?;
             let roots = crate::image::restore::restore_image(
                 &ctx,
-                &image,
+                &product.graph,
                 &crate::image::ImageLimits::default(),
             )?;
             for (index, root) in roots.iter().enumerate() {
-                let key = image
+                let key = product
+                    .graph
                     .root_names
                     .get(index)
                     .cloned()
@@ -293,6 +326,52 @@ pub fn base64_encode(bytes: &[u8]) -> String {
         });
     }
     out
+}
+
+/// The inverse of [`base64_encode`]: standard alphabet, `=` padding.
+/// Used for the zioge container bytes inside a bundle payload.
+pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    fn value(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let cleaned: Vec<u8> = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c as u8)
+        .collect();
+    let body = match cleaned.iter().position(|&c| c == b'=') {
+        Some(pad_start) if cleaned[pad_start..].iter().all(|&c| c == b'=') => {
+            &cleaned[..pad_start]
+        }
+        None => &cleaned[..],
+        Some(_) => return Err("padding character inside the body".to_string()),
+    };
+    if cleaned.len() % 4 != 0 {
+        return Err("length is not a multiple of 4".to_string());
+    }
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    for chunk in body.chunks(4) {
+        let mut packed = 0u32;
+        for (index, &c) in chunk.iter().enumerate() {
+            let v = value(c).ok_or_else(|| format!("invalid base64 byte {c:#x}"))?;
+            packed |= v << (18 - 6 * index);
+        }
+        out.push((packed >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((packed >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(packed as u8);
+        }
+    }
+    Ok(out)
 }
 
 /// The default single-file browser app: the wasm-bindgen glue by URL,

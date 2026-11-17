@@ -1,0 +1,43 @@
+#+DOC_FORMAT: org
+#+ID: macro-expansion
+#+CONCEPT: values-and-expressions
+#+LANG: en
+#+TITLE: Experiment: Macro Expansion
+#+RESET: Resetting destroys every binding of this experiment session (twice, choose-first, ...) and their macro definitions, and restores the initial environment — an empty session plus a replay of this file's "Seed code" section; the experiment then restarts from Step 1. The expander's session-global environment returns to the seed state; no expansion history participates in later evaluation.
+#+INIT_ENV: The initial environment is an empty zioge session plus a replay of this file's "Seed code" section; it references no image revision, reads no file, and requests no host capability. Macro definitions are introduced in-session by the Step 1 code.
+
+A macro receives unevaluated code and returns data convertible back into expressions; only the expansion result enters evaluation. This experiment uses macroexpand-1 to observe "expansion" and "evaluation" separately: expansion is a data transformation; evaluation is what produces values (see the "code is data" section of [[../../../v1/en/values-and-expressions.org][Values and Expressions]]).
+
+* Steps
+
+** Step 1: Define a macro and expand once (without evaluating)
+
+Define =twice=, then expand without executing:
+
+#+BEGIN_SRC zio
+(defmacro twice [e] `(+ ~e ~e))
+(println (macroexpand-1 '(twice 3)))
+#+END_SRC
+
+Expected observation: stdout is =(+ 3 3)=. What =macroexpand-1= returns is *data* — a list; the argument =3= was spliced into the template, but no addition has happened. The expander captures no call-site locals and performs no evaluation at this point.
+
+** Step 2: Only the expansion result enters evaluation
+
+Apply the same macro at a call position:
+
+#+BEGIN_SRC zio
+(println (twice 6))
+#+END_SRC
+
+Expected observation: stdout is =12=. The evaluator sees the equivalent of Step 1's expansion =(+ 6 6)= — the macro rewrites code *before* evaluation, and the two occurrences of =6= mean it will be evaluated twice (here a pure expression, no side effects).
+
+** Step 3: The branch that was not expanded never runs
+
+Prove with a syntax-rules macro that "an expression left out of the expansion is not evaluated":
+
+#+BEGIN_SRC zio
+(defmacro choose-first (syntax-rules () ((_ x y) x)))
+(println (choose-first 7 (/ 1 0)))
+#+END_SRC
+
+Expected observation: stdout is =7=, with no division-by-zero error and exit code 0. =(/ 1 0)= never entered evaluation — the macro expansion discarded it. Were =(choose-first 7 (/ 1 0))= an ordinary function call, its arguments would evaluate before the call and the division would necessarily happen; that is precisely the line between macros and functions.

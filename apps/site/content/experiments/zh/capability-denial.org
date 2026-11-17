@@ -1,0 +1,73 @@
+#+DOC_FORMAT: org
+#+ID: capability-denial
+#+CONCEPT: modules-and-capabilities
+#+LANG: zh
+#+TITLE: 实验：能力拒绝
+#+RESET: 重置销毁本实验会话并恢复 note-image 镜像的静态环境（镜像保存于下方种子程序实跑时）；授权集回到会话创建时声明的集合——实验期间出现过的 =--grant-dir= 不被继承，旧 eval 的绑定与输出废弃。重置后从步骤 1 重新开始。
+#+INIT_ENV: 初始环境来自 zioge 镜像 =note-image.zioge=（由本文件「种子代码」节的程序 =zio image save= 保存；镜像修订即种子程序实跑产物）。镜像恢复不继承保存它的进程的授权：eval 阶段文件访问按当次启动器声明的 =--grant-dir= 检查。实验目录 =/tmp/zioge-p6a-demo/= 与空授权目录 =empty-grants/= 由步骤命令准备。
+
+能力拒绝是能力边界的负路径实跑：同一表达式、同一镜像，只改授权集，观察类型化拒绝与放行的差别（见 [[../../../v1/zh/modules-and-capabilities.org][模块与能力边界]]）。所有观察值来自 zioge CLI 实跑。
+
+* 种子代码
+
+保存镜像用的种子程序——它在 =image save= 时实跑一次，把便签写入宿主文件；镜像本身只保存静态绑定，不携带文件内容，也不携带任何授权：
+
+#+BEGIN_SRC zio
+(spit "/tmp/zioge-p6a-demo/note.txt" "written-at-prepare-time\n")
+#+END_SRC
+
+准备命令（宿主 shell）：
+
+#+BEGIN_SRC shell
+zio image save seed-note.zio -o note-image.zioge
+mkdir -p empty-grants    # 授权目录留空 = 零授权
+cat /tmp/zioge-p6a-demo/note.txt   # 确认 prepare 产物存在
+#+END_SRC
+
+预期观察：=image save= 输出 =saved note-image.zioge (694 bytes, 1 roots)=；=cat= 显示 =written-at-prepare-time=。
+
+* 步骤
+
+** 步骤 1：观察能力声明面（presence ≠ 授权）
+
+在恢复的镜像会话里读 runtime 能力声明；映射打印顺序不是语言保证，观察抽取固定字段：
+
+#+BEGIN_SRC zio
+(def caps (language-capabilities))
+(println (get caps :remote-restart))
+(println (get (get caps :engines) :js))
+#+END_SRC
+
+#+BEGIN_SRC shell
+zio image run note-image.zioge --eval '(def caps (language-capabilities)) (println (get caps :remote-restart)) (println (get (get caps :engines) :js))'
+#+END_SRC
+
+预期观察：stdout 依次为 =false=、=false=（其后是 eval 最终值 =nil=），退出码 0。=engines= 表报告的是注册真值（随宿主装配变化——普通脚本模式下同一 CLI 报 =:js true=），不是授权状态：符号可解析不等于效果可执行。
+
+** 步骤 2：授权外的读取被类型化拒绝
+
+同一镜像、零授权目录，eval 读取 prepare 产物：
+
+#+BEGIN_SRC zio
+(println (slurp "/tmp/zioge-p6a-demo/note.txt"))
+#+END_SRC
+
+#+BEGIN_SRC shell
+zio image run note-image.zioge --eval '(println (slurp "/tmp/zioge-p6a-demo/note.txt"))' --grant-dir empty-grants
+#+END_SRC
+
+预期观察：非零退出（exit 1），stderr 为 =Error: slurp error: file access denied: /tmp/zioge-p6a-demo/note.txt is outside every granted root at line 1, col 10=，无 stdout。拒绝在效果边界处类型化发生——镜像恢复没有继承保存进程的授权，文件路径存在与否都不放行。
+
+** 步骤 3：授予正确根后同一表达式放行
+
+唯一改动：把授权目录指向文件所在根。eval 的表达式与步骤 2 相同：
+
+#+BEGIN_SRC zio
+(println (slurp "/tmp/zioge-p6a-demo/note.txt"))
+#+END_SRC
+
+#+BEGIN_SRC shell
+zio image run note-image.zioge --eval '(println (slurp "/tmp/zioge-p6a-demo/note.txt"))' --grant-dir /tmp/zioge-p6a-demo
+#+END_SRC
+
+预期观察：stdout 为 =written-at-prepare-time= 与最终值 =nil=，退出码 0。授权是按次声明的：同一 eval、同一镜像，=--grant-dir= 指向正确根即放行；不存在「实验中途扩大授权」的通道。
