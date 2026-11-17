@@ -1,7 +1,7 @@
 # 下一版本重构计划：zioge 通用环境镜像与可执行概念空间
 
 - 日期：2026-11-16。
-- 状态：实施计划。P0 合同冻结与 P1–P4、P6 实现已交付：容器/快照（P1）、资源文件系统（P2）、外部契约与五族 provider（P3）、生命周期命令与 CLI 切换（P4）、内容图谱与实验运行协议（P6-a 内容 + P6-b 执行，三类核心实验真实可执行），证据见 [P0 冻结记录](history/2026-11-16-zioge-p0-freeze.md)、[P1/P2 记录](history/2026-11-17-zioge-p1-p2-acceptance.md)、[P3/P4 记录](history/2026-11-17-zioge-p3-p4-acceptance.md)与 [P6 记录](history/2026-11-17-zioge-p6-acceptance.md)；**下一批工作包（P7-0 构建产物身份 + P7 四切片：SSR 协议基座／匿名与用户状态／OIDC 身份／缓存与多镜像）已在 §11.3 冻结**（P7-0 的决定见 ADR-049：产物自证版本／来源引用／构建时间，界面显示所加载产物的身份）。挂账：PostgreSQL 真实例集成（网络环境）、钩子墙钟 timeout、P5-s2 提取单一权威（需先立导出协议设计片）、issue #53；P7A 开工前须先闭合 MCP `seed_image` 受信镜像白名单。
+- 状态：实施计划。P0 合同冻结与 P1–P4、P6、P7-0 实现已交付：容器/快照（P1）、资源文件系统（P2）、外部契约与五族 provider（P3）、生命周期命令与 CLI 切换（P4）、内容图谱与实验运行协议（P6-a 内容 + P6-b 执行，三类核心实验真实可执行）、**构建产物身份（P7-0，ADR-049：产物自证版本／来源引用／构建时间，界面显示所加载产物的身份）**，证据见 [P0 冻结记录](history/2026-11-16-zioge-p0-freeze.md)、[P1/P2 记录](history/2026-11-17-zioge-p1-p2-acceptance.md)、[P3/P4 记录](history/2026-11-17-zioge-p3-p4-acceptance.md)、[P6 记录](history/2026-11-17-zioge-p6-acceptance.md)与 [P7-0 记录](history/2026-11-17-zioge-p7-0-acceptance.md)；**下一批工作包（P7 四切片：SSR 协议基座／匿名与用户状态／OIDC 身份／缓存与多镜像）已在 §11.3 冻结**，下一片为 P7-a。挂账：PostgreSQL 真实例集成（网络环境）、钩子墙钟 timeout、P5-s2 提取单一权威（需先立导出协议设计片）、issue #53；P7A 开工前须先闭合 MCP `seed_image` 受信镜像白名单。
 - 版本：当前 workspace 为 0.6.0，CHANGELOG 同时存在 0.6.0 与未发布变更。候选版本 0.7.0；正式版本号在发布工作包确认，本计划不修改版本、tag 或发布状态。
 - 在线任务：P0 未读取或更新 paca；后续执行时按 [实施入口](README.md) 关联真实任务。
 
