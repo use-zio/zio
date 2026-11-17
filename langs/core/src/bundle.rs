@@ -54,6 +54,11 @@ pub struct Bundle {
     pub entry: EntrySpec,
     /// Declared modules, name -> source text.
     pub modules: BTreeMap<String, String>,
+    /// Provenance of the build that produced this payload (version, source
+    /// ref, build time). Optional so a payload written before the stamp
+    /// existed still decodes — an older artifact is not a corrupt one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::build::BuildInfo>,
 }
 
 impl Bundle {

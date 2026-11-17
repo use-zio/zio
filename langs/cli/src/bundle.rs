@@ -264,11 +264,22 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
     };
     declared_closure(&modules)?;
 
+    // The payload carries the provenance of the build that produced it:
+    // version, source ref and build time. The compile-time stamp wins
+    // where the pipeline injected one; the rest is filled from the
+    // working tree, and a field nobody can determine keeps the `dev`
+    // placeholder rather than a fabricated value.
+    let build = Some(crate::build_info::resolve_from_worktree(
+        zio_core::build::BuildInfo::compiled(),
+        &crate::build_info::repo_root(),
+    ));
+
     let payload = Bundle {
         format: "zio-bundle".to_string(),
         version: 1,
         entry,
         modules,
+        build,
     }
     .encode()?;
 
