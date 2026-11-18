@@ -2,9 +2,9 @@
 ;; Run: cargo run -p zio-cli -- examples/toolchain/query.zio
 
 (def query-example-calls 0)
-;; doc: (query-double x) — double a number.
-;; doc:
-;; doc:   (query-double 21)
+;; (query-double x) — double a number.
+;;
+;;   (query-double 21)
 (defun query-double [x]
   (set! query-example-calls (+ query-example-calls 1))
   (* x 2))

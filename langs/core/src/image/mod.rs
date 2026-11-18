@@ -8,6 +8,7 @@
 pub mod restore;
 pub mod save;
 pub mod wire;
+pub mod zioge;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -473,10 +474,13 @@ impl Encoder {
             .functions
             .get(closure.fn_index)
             .and_then(|record| record.name.clone());
+        // fn_index is the addressing contract (unnamed lambdas restore
+        // too); the name rides along as diagnostics only.
         Ok(serde_json::json!({
             "params": params.iter().cloned().collect::<Vec<_>>(),
             "rest": rest,
             "module": { "$ref": module_id },
+            "fn_index": closure.fn_index,
             "function": name,
             "captures": captures,
         }))

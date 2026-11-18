@@ -45,6 +45,11 @@ pub struct ModuleRecord {
     /// Source file name, when the module was loaded from disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Full source text captured at save time (P1c, ADR-045): a restored
+    /// context re-registers it so describe/doc queries work without the
+    /// original checkout. Absent for env-only images or inline modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<String>,
 }
 
 /// One encoded runtime graph. `roots` are node ids; `nodes` are dense by

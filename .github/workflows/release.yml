@@ -335,10 +335,20 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Stamp the build
+        id: stamp
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - name: Install wasm-bindgen
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
       - name: Build the browser engine
+        # The engine carries its own provenance (ADR-049): a page that
+        # loads this wasm reads the stamp out of the module itself.
         run: ./tools/build-wasm.sh
+        env:
+          ZIO_BUILD_COMMIT: ${{ github.sha }}
+          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
+          ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
+          ZIO_BUILD_TARGET: wasm32-unknown-unknown
       - name: Stage the package
         run: |
           set -euo pipefail
@@ -349,6 +359,16 @@ jobs:
              apps/site/public/wasm/zio_core.d.ts \
              apps/site/public/wasm/zio_core.wasm \
              apps/site/public/wasm/zio_core.wasm.d.ts dist/npm/
+          # The package states which build produced it. The stamp is
+          # generated here, not copied from the tree: the pipeline knows
+          # the tag and the commit this release was cut from.
+          ZIO_BUILD_COMMIT="${{ github.sha }}" \
+          ZIO_BUILD_REF="${{ needs.plan.outputs.tag }}" \
+          ZIO_BUILD_TIME="${{ steps.stamp.outputs.build_time }}" \
+          ZIO_BUILD_TARGET="wasm32-unknown-unknown" \
+          ZIO_BUILD_PROFILE="release" \
+            node contribs/node/zio-core/scripts/build-info.mjs
+          cp contribs/node/zio-core/build-info.json dist/npm/
           node -e "
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('dist/npm/package.json', 'utf8'));

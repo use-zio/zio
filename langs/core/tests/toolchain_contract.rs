@@ -431,6 +431,11 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         ContinuationTransfer { span, .. } => (ErrorPayload::Custom, span),
         Paused { span, .. } => (ErrorPayload::Custom, span),
         WithCleanupError { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-046 I/O 模型的类型化信号：这些合同不执行 I/O，命中即按
+        // Custom 载荷记录（结构化边界由 vfs_contract 单独钉住）。
+        ReadOnlyPath { span, .. } => (ErrorPayload::Custom, span),
+        QuotaExceeded { span, .. } => (ErrorPayload::Custom, span),
+        EncodingError { span, .. } => (ErrorPayload::Custom, span),
         Custom(_, span) => (ErrorPayload::Custom, span),
     };
     (payload, context.span)

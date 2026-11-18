@@ -225,32 +225,61 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
                 json: text,
             }
         }
-        Some("zio-image") => {
-            let text = input_text()?;
-            let image = zio_core::image::wire::Image::parse(&text)?;
+        Some("zioge") => {
+            // The bundle carries the zioge container bytes; the container
+            // is validated here (manifest, digests, graph, runtime) so a
+            // broken image refuses the build, not the first run.
+            let bytes = std::fs::read(&args.input).map_err(|error| {
+                EvalError::custom(format!("cannot read {}: {error}", args.input.display()))
+            })?;
+            zio_core::image::zioge::open_zioge(
+                bytes.clone(),
+                &zio_core::image::ImageLimits::default(),
+                "build",
+            )
+            .map_err(|error| EvalError::custom(format!("build: {error}")))?;
             let entry = args.entry.clone().ok_or_else(|| {
                 EvalError::invalid_form("build: an image entry needs --entry EXPRESSION")
             })?;
-            let _ = image;
             EntrySpec::Image {
                 name: input_name.clone(),
-                json: text,
+                zioge: zio_core::bundle::base64_encode(&bytes),
+                json: None,
                 entry,
             }
         }
+        Some("zio-image") => {
+            // The old name keeps only the conversion boundary (ADR-045
+            // 决定 7): build never bundles a legacy graph.
+            return Err(EvalError::custom(
+                "build: legacy .zio-image input is no longer bundled; convert once with \
+                 `zio image convert OLD -o NEW.zioge`, then build NEW.zioge",
+            ));
+        }
         other => {
             return Err(EvalError::invalid_form(format!(
-                "build: unsupported input extension {other:?}; expected .zio, .zioc or .zio-image"
+                "build: unsupported input extension {other:?}; expected .zio, .zioc or .zioge"
             )));
         }
     };
     declared_closure(&modules)?;
+
+    // The payload carries the provenance of the build that produced it:
+    // version, source ref and build time. The compile-time stamp wins
+    // where the pipeline injected one; the rest is filled from the
+    // working tree, and a field nobody can determine keeps the `dev`
+    // placeholder rather than a fabricated value.
+    let build = Some(crate::build_info::resolve_from_worktree(
+        zio_core::build::BuildInfo::compiled(),
+        &crate::build_info::repo_root(),
+    ));
 
     let payload = Bundle {
         format: "zio-bundle".to_string(),
         version: 1,
         entry,
         modules,
+        build,
     }
     .encode()?;
 

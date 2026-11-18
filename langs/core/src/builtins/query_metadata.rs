@@ -12,9 +12,10 @@
 
 use crate::bytecode::Closure;
 use crate::context::EvalEngine;
+use crate::error::EvalError;
 use crate::im::{HashMap, Vector};
 use crate::sexp::Sexp;
-use crate::span::{SourceFile, SourceId, Span, line_starts_of};
+use crate::span::{BytePos, SourceFile, SourceId, Span, line_starts_of};
 use crate::value::{NativeFn, Value, ZosInstance};
 use crate::zos::gf::GFObject;
 use crate::zos::object::ZosObject;
@@ -26,13 +27,14 @@ fn keyword(name: &str) -> Value {
 
 /// The description keys owned by this module. Every description must
 /// carry all of them (values differ only).
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "kind",
     "origin",
     "params",
     "rest",
     "doc",
     "documentation",
+    "doc-format",
     "source",
     "examples",
 ];
@@ -68,8 +70,13 @@ fn shape_with(kind: &str, params: &Vector<String>, rest: &Option<String>) -> Has
     map
 }
 
-/// Render a value's callable shape for the query service.
-pub(super) fn describe_value(value: &Value, engine: &dyn EvalEngine) -> HashMap<Value, Value> {
+/// Render a value's callable shape for the query service. Fails typed
+/// when a `#+DOC_FORMAT:` header declares an unknown format (ADR-047:
+/// the format is declared, never guessed).
+pub(super) fn describe_value(
+    value: &Value,
+    engine: &dyn EvalEngine,
+) -> Result<HashMap<Value, Value>, EvalError> {
     match value {
         Value::Function(function) => {
             let mut map = shape_with("function", &function.params, &function.rest_param);
@@ -77,8 +84,8 @@ pub(super) fn describe_value(value: &Value, engine: &dyn EvalEngine) -> HashMap<
                 Some(closure) => compiled_source(closure, engine),
                 None => ast_source(&function.body, engine, None),
             };
-            fill_source_docs(&mut map, info);
-            map
+            fill_source_docs(&mut map, info)?;
+            Ok(map)
         }
         Value::Macro(mac) => {
             let mut map = shape_with("macro", &mac.params, &mac.rest_param);
@@ -86,14 +93,14 @@ pub(super) fn describe_value(value: &Value, engine: &dyn EvalEngine) -> HashMap<
                 Some(closure) => compiled_source(closure, engine),
                 None => ast_source(&mac.body, engine, Some(&mac.name)),
             };
-            fill_source_docs(&mut map, info);
-            map
+            fill_source_docs(&mut map, info)?;
+            Ok(map)
         }
-        Value::NativeFunction(native) => native_metadata(native),
-        Value::Object(object) => object_metadata(object.inner()),
+        Value::NativeFunction(native) => Ok(native_metadata(native)),
+        Value::Object(object) => Ok(object_metadata(object.inner())),
         // Plain values are not callable: the shape stays explicitly
         // unknown and the value itself never enters the description.
-        _ => unknown_shape(),
+        _ => Ok(unknown_shape()),
     }
 }
 
@@ -104,6 +111,9 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
     map.insert(keyword("kind"), keyword("native"));
     map.insert(keyword("origin"), keyword("native"));
     map.insert(keyword("source"), Value::Nil);
+    // Native docs are Rust string literals, not Org/Markdown source: the
+    // body format is explicitly unknown, never asserted.
+    map.insert(keyword("doc-format"), Value::Nil);
     match native.metadata() {
         Some(meta) => {
             // Category is optional: the "" sentinel means the registration
@@ -351,36 +361,139 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
 
 // ── Doc blocks and examples ───────────────────────────────────────
 
+/// ADR-047: document body format. Files default to Org; a `#+DOC_FORMAT:`
+/// header in the module comment declares the file default, and a header
+/// on a definition doc comment's first line overrides it per block. The
+/// format is declared, never guessed: unknown values are a typed error.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DocFormat {
+    Org,
+    Markdown,
+}
+
+impl DocFormat {
+    fn parse(value: &str) -> Option<DocFormat> {
+        match value {
+            "org" => Some(DocFormat::Org),
+            "markdown" => Some(DocFormat::Markdown),
+            _ => None,
+        }
+    }
+
+    fn keyword(self) -> Value {
+        keyword(match self {
+            DocFormat::Org => "org",
+            DocFormat::Markdown => "markdown",
+        })
+    }
+}
+
+/// The `expected` half of the typed error for an unknown format value.
+const DOC_FORMAT_EXPECTED: &str = "document format org or markdown";
+
+/// The declared value of a `#+DOC_FORMAT:` header line, if this line is
+/// one at all (`Some("rst")` for `;; #+DOC_FORMAT: rst`, `None` otherwise).
+fn doc_format_header_value(content: &str) -> Option<&str> {
+    content
+        .trim_start()
+        .strip_prefix("#+DOC_FORMAT:")
+        .map(|rest| rest.trim())
+}
+
+/// A typed, positioned error for an unknown `#+DOC_FORMAT:` value.
+fn unknown_doc_format_error(value: &str, span: Span) -> EvalError {
+    EvalError::type_error(DOC_FORMAT_EXPECTED, format!("#+DOC_FORMAT: {value}")).with_span(span)
+}
+
+/// The 1-based source line's own span (trimmed end), for errors that must
+/// point at the offending header line.
+fn line_span(source: &str, starts: &[BytePos], line_no: usize, source_id: SourceId) -> Option<Span> {
+    let line_start = starts.get(line_no.checked_sub(1)?)?.0;
+    let line_end = starts.get(line_no).map(|p| p.0).unwrap_or(source.len());
+    let text = &source[line_start..line_end];
+    let trimmed = text.trim_end();
+    let col = (trimmed.len() - trimmed.trim_start().len()) + 1;
+    Some(Span::new(
+        source_id,
+        BytePos(line_start + col - 1),
+        BytePos(line_start + trimmed.len()),
+        line_no,
+        col,
+    ))
+}
+
+/// The file-level `#+DOC_FORMAT:` default declared in the module comment
+/// (the contiguous `;;` block at the top of the file). `None` = default
+/// Org. Unknown values are a typed error at the offending line.
+fn file_doc_format(file: &SourceFile) -> Result<Option<DocFormat>, EvalError> {
+    let source = &file.source;
+    let starts = line_starts_of(source);
+    let mut declared: Option<DocFormat> = None;
+    let mut line_no = 1usize;
+    while let Some(&line_start) = starts.get(line_no - 1) {
+        let line_end = starts.get(line_no).map(|p| p.0).unwrap_or(source.len());
+        let line = &source[line_start.0..line_end];
+        if !line.trim_start().starts_with(";;") {
+            break;
+        }
+        let content = line.trim_start().strip_prefix(";;").unwrap();
+        let content = content.strip_prefix(' ').unwrap_or(content);
+        if let Some(value) = doc_format_header_value(content) {
+            let format = DocFormat::parse(value).ok_or_else(|| {
+                unknown_doc_format_error(
+                    value,
+                    line_span(source, &starts, line_no, file.id)
+                        .expect("scanned lines are source lines"),
+                )
+            })?;
+            if declared.is_none() {
+                declared = Some(format);
+            }
+        }
+        line_no += 1;
+    }
+    Ok(declared)
+}
+
 struct DocBlock {
     doc_text: String,
     examples: Vec<Vec<String>>,
     has_doc_marker: bool,
+    /// A `#+DOC_FORMAT:` header on the block's first line overrides the
+    /// file default for this definition (ADR-047).
+    format: Option<DocFormat>,
 }
 
-/// Adjacent symbol comments follow the same convention as the site:
-/// `;;` and `;; doc:` are equivalent; file headers and banners are not docs.
-/// A definition inside another expression cannot inherit that line's docs.
-fn doc_block(source: &str, definition: Span) -> DocBlock {
+/// Adjacent symbol comments follow the ADR-047 convention: `;;` and the
+/// retired `doc:`-prefixed spelling are synonyms (the prefix is stripped,
+/// no force-include difference remains); file headers and banners are not
+/// docs. A definition inside another expression cannot inherit that
+/// line's docs. Fails typed on an unknown `#+DOC_FORMAT:` value.
+fn doc_block(source: &str, definition: Span, source_id: SourceId) -> Result<DocBlock, EvalError> {
     let prefix = &source[..definition.start.0];
     let line_start = prefix.rfind('\n').map_or(0, |offset| offset + 1);
     if !prefix[line_start..].trim().is_empty() {
-        return DocBlock {
+        return Ok(DocBlock {
             doc_text: String::new(),
             examples: Vec::new(),
             has_doc_marker: false,
-        };
+            format: None,
+        });
     }
     let prefix = &prefix[..line_start];
+    let above = prefix.lines().count();
     let mut block: Vec<&str> = prefix
         .lines()
         .rev()
         .take_while(|line| line.trim_start().starts_with(";;"))
         .collect();
     block.reverse();
-    let begins_file = block.len() == prefix.lines().count();
+    let begins_file = block.len() == above;
     let mut include = !begins_file;
     let mut lines = Vec::new();
-    for raw in block {
+    let mut block_format: Option<DocFormat> = None;
+    let starts = line_starts_of(source);
+    for (index, raw) in block.iter().enumerate() {
         let content = raw.trim_start().strip_prefix(";;").unwrap();
         let content = content.strip_prefix(' ').unwrap_or(content);
         if content.trim_start().starts_with('─') {
@@ -388,23 +501,41 @@ fn doc_block(source: &str, definition: Span) -> DocBlock {
             include = true;
             continue;
         }
-        let content = if let Some(doc) = content.strip_prefix("doc:") {
-            include = true;
-            doc.strip_prefix(' ').unwrap_or(doc)
-        } else {
-            content
-        };
+        // ADR-047: `doc:` is a retired spelling of a plain `;;` line —
+        // the prefix is stripped with no force-include difference left.
+        let content = content
+            .strip_prefix("doc:")
+            .map(|doc| doc.strip_prefix(' ').unwrap_or(doc))
+            .unwrap_or(content);
+        // A `#+DOC_FORMAT:` header on the block's first line overrides the
+        // file default; anywhere else in the block it is stripped from the
+        // text. Unknown values are a typed error at that line.
+        if let Some(value) = doc_format_header_value(content) {
+            let line_no = above - block.len() + index + 1;
+            let format = DocFormat::parse(value).ok_or_else(|| {
+                unknown_doc_format_error(
+                    value,
+                    line_span(source, &starts, line_no, source_id)
+                        .expect("block lines are source lines"),
+                )
+            })?;
+            if index == 0 && block_format.is_none() {
+                block_format = Some(format);
+            }
+            continue;
+        }
         if include {
             lines.push(content.to_string());
         }
     }
     let (doc_text, examples) = doc_and_examples(lines);
     let has_doc_marker = !doc_text.trim().is_empty() || !examples.is_empty();
-    DocBlock {
+    Ok(DocBlock {
         doc_text,
         examples,
         has_doc_marker,
-    }
+        format: block_format,
+    })
 }
 
 /// Join an example block, dedenting by its minimum indentation so nested
@@ -452,13 +583,17 @@ fn doc_and_examples(lines: Vec<String>) -> (String, Vec<Vec<String>>) {
     (doc_lines.join("\n"), examples)
 }
 
-fn fill_source_docs(map: &mut HashMap<Value, Value>, info: Option<SourceInfo>) {
+fn fill_source_docs(
+    map: &mut HashMap<Value, Value>,
+    info: Option<SourceInfo>,
+) -> Result<(), EvalError> {
     let Some(info) = info else {
         map.insert(keyword("doc"), Value::Nil);
         map.insert(keyword("documentation"), keyword("unknown"));
+        map.insert(keyword("doc-format"), Value::Nil);
         map.insert(keyword("source"), Value::Nil);
         map.insert(keyword("examples"), Value::Vector(Arc::new(Vector::new())));
-        return;
+        return Ok(());
     };
 
     let mut source_map = HashMap::new();
@@ -476,7 +611,14 @@ fn fill_source_docs(map: &mut HashMap<Value, Value>, info: Option<SourceInfo>) {
     );
     let source_value = Value::Map(source_map);
 
-    let block = doc_block(&info.file.source, info.definition);
+    let block = doc_block(&info.file.source, info.definition, info.file.id)?;
+    // Body format (ADR-047): a block header wins over the file default,
+    // which itself defaults to Org.
+    let doc_format = block
+        .format
+        .or(file_doc_format(&info.file)?)
+        .unwrap_or(DocFormat::Org);
+    map.insert(keyword("doc-format"), doc_format.keyword());
     if block.has_doc_marker {
         map.insert(keyword("documentation"), keyword("available"));
         map.insert(
@@ -502,4 +644,5 @@ fn fill_source_docs(map: &mut HashMap<Value, Value>, info: Option<SourceInfo>) {
         )),
     );
     map.insert(keyword("source"), source_value);
+    Ok(())
 }

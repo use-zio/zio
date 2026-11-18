@@ -27,6 +27,10 @@ use zio_core::value::Value;
 mod build_info;
 mod bundle;
 mod commands;
+// The lifecycle module consumes the trusted-host providers (check /
+// prepare / run pre-validation); lean builds keep the plain run only.
+#[cfg(feature = "host-platform")]
+mod image_lifecycle;
 mod pkg;
 
 // ── Context setup ───────────────────────────────────────────────
@@ -762,7 +766,7 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
 
 /// `zio version [--json]` — this binary's build provenance.
 fn run_version(args: &[String]) {
-    let info = build_info::BuildInfo::current();
+    let info = build_info::current();
     if args.iter().any(|arg| arg == "--json") {
         println!("{}", info.to_json());
     } else {
@@ -865,7 +869,7 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--version") {
-        println!("{}", build_info::BuildInfo::current());
+        println!("{}", build_info::current());
         return;
     }
     if args.first().is_some_and(|arg| arg == "pkg") {

@@ -1,23 +1,39 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-// Doc-comment convention (docs/libdoc-convention.md):
+// Doc-comment convention (ADR-047; docs/design/libdoc-convention.org):
 //   - Leading `;;` block at the top of a file = file doc (first line is the title).
 //   - `;; ── Section ──…` banner lines start a section.
-//   - A contiguous `;;`/`;; doc:` block directly above a top-level `(def…)` form
+//   - A contiguous `;;` block directly above a top-level `(def…)` form
 //     (no blank line between) is that symbol's doc. First line should be
-//     "`name` — 摘要".
+//     "`name` — 摘要". The retired `;; doc:` spelling is stripped exactly
+//     like a plain `;;` line — no semantic difference (fault tolerance on
+//     this second parser; the runtime extractor is the authority).
+//   - A `#+DOC_FORMAT:` header in the file doc declares the body format
+//     (org|markdown, default org) and never leaks into rendered text;
+//     the parsed value is exposed as the entry's `docFormat` field.
 //   - Lines indented ≥2 spaces after a blank comment line render as a code block.
-// Banner lines are section markers, never doc text.
+// Banner lines are section markers, never doc text; DOC_FORMAT headers are
+// stripped wherever they appear.
 
 const BANNER = /^;;\s*─+\s*(.+?)\s*─+\s*$/;
-const DEFFORM = /^\((def|defn|defmacro|defstruct|defprotocol|defentity|defclass|defgeneric|defmethod)\s+([^\s\][()]+)/;
+const DEFFORM = /^\((def|defn|defun|defmacro|defstruct|defprotocol|defentity|defclass|defgeneric|defmethod)\s+([^\s\][()]+)/;
+const DOC_FORMAT = /^#\+DOC_FORMAT:(.*)$/;
+// ADR-047: the declared body format. Anything else is stripped but ignored
+// here — the runtime extractor reports unknown values as typed errors.
+const DOC_FORMATS = new Set(['org', 'markdown']);
 
 function stripComment(line) {
   return line
     .replace(/^;;\s*doc:\s?/, '')
     .replace(/^;;\s?/, '')
     .replace(/\s+$/, '');
+}
+
+/** The declared `#+DOC_FORMAT:` value of a comment line, or null. */
+function docFormatValue(line) {
+  const match = stripComment(line).trim().match(DOC_FORMAT);
+  return match ? match[1].trim() : null;
 }
 
 function docToMarkdown(lines) {
@@ -41,7 +57,7 @@ function docToMarkdown(lines) {
   return out.join('\n');
 }
 
-/** Parse one .zio file into { title, description, sections: [{ title, symbols }] }. */
+/** Parse one .zio file into { title, description, docFormat, sections: [{ title, symbols }] }. */
 export function parseZioDoc(text) {
   const lines = text.split('\n');
   // File doc: contiguous ;; block from the first line.
@@ -51,18 +67,28 @@ export function parseZioDoc(text) {
   const headerTitle =
     stripComment(header[0] ?? '').replace(/^─+\s*|\s*─+$/g, '').trim() || '未命名';
   const headerRest = header.slice(1).filter((l) => !BANNER.test(l));
+  // File-level format default: the first `#+DOC_FORMAT:` header declaring a
+  // known value wins; every header line is stripped from the file doc text.
+  let fileFormat = null;
+  const headerBody = headerRest.filter((l) => {
+    const value = docFormatValue(l);
+    if (value === null) return true;
+    if (fileFormat === null && DOC_FORMATS.has(value)) fileFormat = value;
+    return false;
+  });
 
   const sections = [];
   let section = { title: '概览', symbols: [] };
   sections.push(section);
   let doc = [];
+  let pendingFormat = null; // a DOC_FORMAT header on the block's first line
   let flushPending = false; // a blank line ended the doc block
 
   const takeDoc = () => {
-    if (doc.length === 0) return null;
-    const d = doc;
+    const taken = { lines: doc, format: pendingFormat };
     doc = [];
-    return d;
+    pendingFormat = null;
+    return taken;
   };
 
   for (; i < lines.length; i++) {
@@ -76,32 +102,46 @@ export function parseZioDoc(text) {
       continue;
     }
     if (line.startsWith(';;')) {
-      if (flushPending) doc = []; // separated by blank line → not this form's doc
+      if (flushPending) {
+        doc = []; // separated by blank line → not this form's doc
+        pendingFormat = null;
+      }
       flushPending = false;
+      const value = docFormatValue(line);
+      if (value !== null) {
+        // Format header: strip from the body; on the block's first line it
+        // overrides the file default for the symbol that follows.
+        if (doc.length === 0 && pendingFormat === null && DOC_FORMATS.has(value)) {
+          pendingFormat = value;
+        }
+        continue;
+      }
       doc.push(line);
       continue;
     }
     const form = line.match(DEFFORM);
     if (form !== null && line.startsWith('(')) {
-      const d = takeDoc();
+      const { lines: d, format } = takeDoc();
       const argsMatch = line.match(/\[(.*?)\]/);
       section.symbols.push({
         name: form[2],
         kind: form[1],
         args: argsMatch ? argsMatch[1].trim() : '',
-        doc: d ? docToMarkdown(d) : '',
+        doc: d.length ? docToMarkdown(d) : '',
+        docFormat: format ?? fileFormat ?? 'org',
       });
       flushPending = false;
       continue;
     }
     if (line.trim() === '' || (!line.startsWith(' ') && line.trim() !== '')) {
-      flushPending = doc.length > 0;
+      flushPending = doc.length > 0 || pendingFormat !== null;
     }
   }
 
   return {
     title: headerTitle,
-    description: docToMarkdown(headerRest).trim(),
+    description: docToMarkdown(headerBody).trim(),
+    docFormat: fileFormat ?? 'org',
     sections: sections.filter((s) => s.symbols.length > 0),
   };
 }
@@ -158,6 +198,7 @@ export function zioLibDocs(roots) {
           data: {
             title: parsed.title,
             file: rel,
+            docFormat: parsed.docFormat,
             symbolCount: symbols.length,
             symbols,
           },

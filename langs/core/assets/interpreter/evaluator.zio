@@ -1,4 +1,4 @@
-;; doc: The third execution surface owns target control flow. Native calls supply
+;; The third execution surface owns target control flow. Native calls supply
 ;; values and typed errors; no target expression is sent to the Rust evaluator.
 ;; Continuations are a persistent linked list, including ordinary call returns.
 (defun zi-e-get [x k] (if (nil? x) nil (get x k nil)))
@@ -45,7 +45,7 @@
         (zi-e-check s (or (= (get n :kind) :symbol) (= (get n :kind) :keyword))
           (str message (zi-e-kind n)))
         (recur (+ i 1) (vector-conj out (get n :value)))))))
-;; doc: Parameter parsing mirrors the current reader/evaluator contract, including
+;; Parameter parsing mirrors the current reader/evaluator contract, including
 ;; its permissive rest marker parsing rather than inventing destructuring.
 (defun zi-e-params [s node]
   (zi-e-check s (zi-e-sequential node)
@@ -336,7 +336,7 @@
   (loop [i 0 out {}]
     (if (= i (count values)) out
       (recur (+ i 2) (put out (get values i) (get values (+ i 1)))))))
-;; doc: Loop iterations allocate a fresh lexical environment so closures retain
+;; Loop iterations allocate a fresh lexical environment so closures retain
 ;; their own iteration, while recur itself never consumes the Rust call stack.
 (defun zi-e-loop [s loop-info values]
   (zi-e-arity s (count (get loop-info :names)) (count values))
@@ -411,11 +411,11 @@
             [end handlers]))))]
     (zi-e-sequence (zi-e-push s (put (zi-e-frame s :try) :handlers (get parsed 1)))
       (slice args 0 (get parsed 0)) (get s :env) false)))
-;; doc: Catch clauses are searched in reverse source order, and errors remain
+;; Catch clauses are searched in reverse source order, and errors remain
 ;; typed native handles until caught or rethrown. Handler errors unwind outward.
 (defun zi-e-unwind [s error]
   (put (put s :mode :exit) :exit {:kind :error :error error}))
-;; doc: Dynamic scopes live on the target continuation stack. Native mechanisms
+;; Dynamic scopes live on the target continuation stack. Native mechanisms
 ;; construct typed values/transfers only; selection and unwind stay in Zio.
 (defun zi-e-condition-name [s value]
   (if (= (type value) :symbol) value (zi-e-type s "symbol" (zi-e-value-type value))))
@@ -560,7 +560,7 @@
         (zi-e-node (zi-e-push s (put f :name-span (get node :span nil)))
           node (get s :env) false)))
     (else nil)))
-;; doc: Quasiquotation has its own explicit traversal frames; active unquotes
+;; Quasiquotation has its own explicit traversal frames; active unquotes
 ;; share the target lexical environment, and only list/vector children splice.
 (defun zi-e-quasi [s node depth]
   (put (put (put s :mode :quasi) :node node) :depth depth))
@@ -597,7 +597,7 @@
         (zi-e-quasi-next s (put (put (put (put (zi-e-frame s :quasi-many)
           :kind (get node :kind)) :nodes (get node :children)) :values []) :depth depth))
         (zi-e-value s (syntax->data node))))))
-;; doc: Known synchronous callbacks are ordinary continuation frames. A target
+;; Known synchronous callbacks are ordinary continuation frames. A target
 ;; callback never starts a nested evaluator, and macro values remain non-callable.
 (defun zi-e-callback [s callable args]
   (put (put (put (put (dissoc s :descriptor) :mode :apply) :callable callable)
@@ -713,7 +713,7 @@
           (zi-e-value state value)))
       (else (zi-e-fail state :invalid-form "invalid evaluator continuation")))))
 
-;; doc: Module syntax and import policy are interpreted here. The host only
+;; Module syntax and import policy are interpreted here. The host only
 ;; authorizes/loads/registers modules and exposes their owned public bindings.
 (defun zi-e-module [s args]
   (zi-e-check s (> (count args) 0) "module requires a name")
@@ -786,7 +786,7 @@
   (if (loop [i 0 ks (keys exports)]
         (if (= i (count ks)) false (if (= name (get ks i)) true (recur (+ i 1) ks)))) true
     (zi-e-fail s :custom (str "module " module-name " does not export owned binding " name))))
-;; doc: ZOS syntax is reduced to names, slot data and method descriptors before
+;; ZOS syntax is reduced to names, slot data and method descriptors before
 ;; native allocation/dispatch. Every stored method body reenters this machine.
 (defun zi-e-slot [s slot]
   (zi-e-check s (= (get slot :kind) :list)
@@ -903,7 +903,7 @@
 (defun zi-e-nil-node []
   {:kind :nil :value nil :children [] :span nil
    :origin {:kind :generated :by "evaluator" :call-site nil}})
-;; doc: Special forms are selected by literal head exactly as in the language;
+;; Special forms are selected by literal head exactly as in the language;
 ;; ordinary function aliases remain ordinary calls, including and/or values.
 ;; ADR-044 B3: CL lambda-list desugar, data level — the same shape the
 ;; Rust special form and the compiler build (strings byte-identical).
@@ -1161,7 +1161,7 @@
                 (zi-e-node (zi-e-push s (put (put (zi-e-frame s :call-head)
                   :args (zi-e-tail xs 1)) :call node)) (get xs 0) (get s :env) false))))))
       (else (zi-e-value s (interpreter/scalar kind (get node :value nil)))))))
-;; doc: Evaluation/reading natives are intercepted by callable descriptor, not
+;; Evaluation/reading natives are intercepted by callable descriptor, not
 ;; spelling at the call site. Aliases and higher-order apply therefore cannot
 ;; accidentally switch the target back to the Rust parser or evaluator.
 (defun zi-e-expand-outer [s node once]
@@ -1248,7 +1248,7 @@
       (interpreter/condition :cleanup (get (get s :cause) :error)
         (get (get s :cleanup) :error) nil))
     (else (zi-e-fail s :invalid-form "invalid evaluator state"))))
-;; doc: One protected step preserves typed failures and target source locations.
+;; One protected step preserves typed failures and target source locations.
 ;; Both tail and ordinary target calls are transitions, not recursive host calls.
 (defun zi-e-run [initial]
   (loop [state initial]
@@ -1260,11 +1260,11 @@
         (let [result (interpreter/protect #'zi-e-step [state] (zi-e-span state))]
           (if (get result :ok) (recur (get result :value))
             (recur (zi-e-unwind state result))))))))
-;; doc: Evaluate a reader-produced syntax vector in the declared environment.
+;; Evaluate a reader-produced syntax vector in the declared environment.
 (defun zi-eval [nodes env-handle]
   (zi-e-run {:mode :sequence :nodes nodes :env env-handle :tail true
              :loop nil :stack '() :span nil}))
-;; doc: Native higher-order callbacks enter with the same descriptor/body path.
+;; Native higher-order callbacks enter with the same descriptor/body path.
 (defun zi-apply [descriptor args]
   (zi-e-run {:mode :apply :descriptor descriptor :args args :callable nil
              :env (get descriptor :env 0) :tail true :loop nil :stack '() :span nil}))

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <!-- zio mark 动画版：Z 自绘 → 青色「求值点」沿笔画滑过 → 呼吸循环（纯 CSS 动画，可作 <img>/iframe 嵌入） -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#182334"/>
+      <stop offset="1" stop-color="#0C1117"/>
+    </linearGradient>
+    <linearGradient id="stroke" gradientUnits="userSpaceOnUse" x1="150" y1="140" x2="364" y2="372">
+      <stop offset="0" stop-color="#7BD2F1"/>
+      <stop offset="0.45" stop-color="#A6C6EF"/>
+      <stop offset="1" stop-color="#4E7EC2"/>
+    </linearGradient>
+    <filter id="glow" x="-150%" y="-150%" width="400%" height="400%">
+      <feGaussianBlur stdDeviation="12" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#tile)"/>
+  <rect x="2.5" y="2.5" width="507" height="507" rx="113.5" fill="none" stroke="#97B7DC" stroke-opacity="0.14" stroke-width="5"/>
+  <path class="z" d="M148 156 H364 L148 356 H364" fill="none" stroke="url(#stroke)" stroke-width="66" stroke-linecap="round" stroke-linejoin="round"
+        stroke-dasharray="727" stroke-dashoffset="727"/>
+  <circle class="spark" r="14" fill="#7DDCF6" filter="url(#glow)"/>
+  <style>
+    .z { animation: z-draw 3.6s cubic-bezier(.6,.05,.3,1) infinite; }
+    @keyframes z-draw {
+      0%   { stroke-dashoffset: 727; opacity: 0; }
+      6%   { opacity: 1; }
+      42%  { stroke-dashoffset: 0; }
+      88%  { stroke-dashoffset: 0; opacity: 1; }
+      97%  { opacity: 0; }
+      100% { stroke-dashoffset: 727; opacity: 0; }
+    }
+    .spark {
+      offset-path: path("M148 156 H364 L148 356 H364");
+      offset-rotate: 0deg;
+      transform-box: fill-box; transform-origin: center;
+      animation: spark-ride 3.6s linear infinite, spark-pulse 3.6s ease-in-out infinite;
+    }
+    @keyframes spark-ride {
+      0%, 42%   { offset-distance: 0%; }
+      78%, 100% { offset-distance: 100%; }
+    }
+    @keyframes spark-pulse {
+      0%, 40%   { opacity: 0; transform: scale(1); }
+      46%       { opacity: 1; }
+      60%       { transform: scale(1.25); }
+      80%       { opacity: 1; }
+      90%, 100% { opacity: 0; transform: scale(1); }
+    }
+    @supports not (offset-path: path("M0 0 L1 1")) {
+      .spark { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .z { animation: none; stroke-dashoffset: 0; }
+      .spark { display: none; }
+    }
+  </style>
+</svg>

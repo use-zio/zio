@@ -3358,7 +3358,10 @@ pub(crate) fn attach_instruction_span(
         | EvalError::RestartRequested { span, .. }
         | EvalError::WithCleanupError { span, .. }
         | EvalError::ContinuationTransfer { span, .. }
-        | EvalError::Paused { span, .. } => span,
+        | EvalError::Paused { span, .. }
+        | EvalError::ReadOnlyPath { span, .. }
+        | EvalError::QuotaExceeded { span, .. }
+        | EvalError::EncodingError { span, .. } => span,
     };
     if context.span.is_some() {
         return error;

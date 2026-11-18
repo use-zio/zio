@@ -1,0 +1,73 @@
+#+DOC_FORMAT: org
+#+ID: capability-denial
+#+CONCEPT: modules-and-capabilities
+#+LANG: en
+#+TITLE: Experiment: Capability Denial
+#+RESET: Resetting destroys this experiment session and restores the static environment of the note-image (saved from a real run of the seed program below); the grant set returns to what was declared at session creation — =--grant-dir= roots seen during the experiment are not inherited, and bindings and output of old evaluations are discarded. The experiment restarts from Step 1.
+#+INIT_ENV: The initial environment comes from the zioge image =note-image.zioge= (saved via =zio image save= from the program in this file's "Seed code" section; the image revision is that seed run's product). A restored image inherits no authority from the process that saved it: file access during evaluation is checked against the =--grant-dir= declared at that launch. The experiment directory =/tmp/zioge-p6a-demo/= and the empty grant directory =empty-grants/= are prepared by the step commands.
+
+Capability denial is the negative path of the capability boundary, run for real: same expression, same image, only the grant set changes — observe the typed refusal and the granted pass side by side (see [[../../../v1/en/modules-and-capabilities.org][Modules and Capability Boundaries]]). All observations come from real zioge CLI runs.
+
+* Seed code
+
+The seed program saved into the image — it runs once at =image save= time, writing the note to a host file; the image itself stores static bindings only, carries neither file contents nor any authority:
+
+#+BEGIN_SRC zio
+(spit "/tmp/zioge-p6a-demo/note.txt" "written-at-prepare-time\n")
+#+END_SRC
+
+Preparation commands (host shell):
+
+#+BEGIN_SRC shell
+zio image save seed-note.zio -o note-image.zioge
+mkdir -p empty-grants    # an empty grant directory = zero grants
+cat /tmp/zioge-p6a-demo/note.txt   # confirm the prepare artifact exists
+#+END_SRC
+
+Expected observation: =image save= prints =saved note-image.zioge (694 bytes, 1 roots)=; =cat= shows =written-at-prepare-time=.
+
+* Steps
+
+** Step 1: Observe the capability declaration surface (presence ≠ authorization)
+
+Read the runtime's capability declaration inside the restored image session; map printing order is not a language guarantee, so the observation extracts fixed fields:
+
+#+BEGIN_SRC zio
+(def caps (language-capabilities))
+(println (get caps :remote-restart))
+(println (get (get caps :engines) :js))
+#+END_SRC
+
+#+BEGIN_SRC shell
+zio image run note-image.zioge --eval '(def caps (language-capabilities)) (println (get caps :remote-restart)) (println (get (get caps :engines) :js))'
+#+END_SRC
+
+Expected observation: stdout is =false= then =false= (followed by the eval's final value =nil=), exit code 0. The =engines= table reports registration truth (it varies with host assembly — in plain script mode the same CLI reports =:js true=), not authorization state: resolvable symbols do not mean executable effects.
+
+** Step 2: A read outside the grants is typed-refused
+
+Same image, zero-grant directory, evaluating a read of the prepare artifact:
+
+#+BEGIN_SRC zio
+(println (slurp "/tmp/zioge-p6a-demo/note.txt"))
+#+END_SRC
+
+#+BEGIN_SRC shell
+zio image run note-image.zioge --eval '(println (slurp "/tmp/zioge-p6a-demo/note.txt"))' --grant-dir empty-grants
+#+END_SRC
+
+Expected observation: non-zero exit (exit 1), stderr =Error: slurp error: file access denied: /tmp/zioge-p6a-demo/note.txt is outside every granted root at line 1, col 10=, no stdout. The refusal happens, typed, at the effect boundary — the restored image inherited no authority from the saving process, and the path's existence does not matter.
+
+** Step 3: The same expression passes once the right root is granted
+
+The only change: point the grant directory at the file's root. The eval expression is the same as Step 2's:
+
+#+BEGIN_SRC zio
+(println (slurp "/tmp/zioge-p6a-demo/note.txt"))
+#+END_SRC
+
+#+BEGIN_SRC shell
+zio image run note-image.zioge --eval '(println (slurp "/tmp/zioge-p6a-demo/note.txt"))' --grant-dir /tmp/zioge-p6a-demo
+#+END_SRC
+
+Expected observation: stdout is =written-at-prepare-time= followed by the final value =nil=, exit code 0. Grants are declared per launch: same eval, same image — with =--grant-dir= at the right root the read passes; there is no channel for "growing grants mid-experiment".

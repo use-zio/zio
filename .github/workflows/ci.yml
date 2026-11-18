@@ -158,6 +158,10 @@ jobs:
       # engine package next door here, and to nothing once published, so
       # the CLI exited on its first invocation.
       - run: node --test contribs/node/zio/package-contract.test.mjs
+      # The engine package states which build produced it (ADR-049). The
+      # contract checks the shape and that the site side and the package
+      # side read the same facts from the same tree.
+      - run: node --test contribs/node/zio-core/build-info.test.mjs
 
   language-server:
     name: language server

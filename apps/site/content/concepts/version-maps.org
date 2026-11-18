@@ -1,0 +1,13 @@
+#+DOC_FORMAT: org
+#+TITLE: 概念版本映射
+#+MAP_FROM: v1
+#+MAP_TO: v2
+#+MAP: split values-and-expressions -> numbers-and-precision
+
+概念的结构变化（删除／拆分／改名）通过本表的显式映射条目处理，不按标题猜迁移（计划 §7.1）。构建期校验每条映射：来源必须存在于 =MAP_FROM= 版本，目标必须存在于 =MAP_TO= 版本，rename/delete 还要求来源在目标版本不存在。
+
+* v1 → v2
+
+- =split: values-and-expressions -> numbers-and-precision= —— 数值字面量形态、精度与溢出细则从「值与表达式」拆出为独立概念 [[v2/zh/numbers-and-precision.org][数值与精度]]；原概念保留其 ID 与求值模型正文，v2 修订相应收缩（见 [[v2/zh/values-and-expressions.org][值与表达式 v2]]）。持有 v1 的 =values-and-expressions= 引用、寻找数值细则的消费者应同时读取 =numbers-and-precision=。
+
+映射条目语法：=kind: source -> targets=，kind 是 =rename=／=split=／=delete=；targets 是逗号分隔的概念 ID 或 =nil=（delete 用）。本文件由 =apps/site/scripts/build-concepts-graph.mjs= 解析并校验，悬空目标或非法形状使构建失败。

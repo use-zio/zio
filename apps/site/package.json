@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "astro dev",
-    "build": "node scripts/fetch-release.mjs && node scripts/build-map-graph.mjs && astro build && pagefind --site dist",
+    "check:build-info": "node --test src/lib/build-info.test.mjs && node scripts/check-build-info.mjs",
+    "build": "node scripts/fetch-release.mjs && node scripts/build-map-graph.mjs && node scripts/build-concepts-graph.mjs && node --test src/lib/build-info.test.mjs && node scripts/check-build-info.mjs && astro build && pagefind --site dist",
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {

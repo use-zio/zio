@@ -1,0 +1,50 @@
+#+DOC_FORMAT: org
+#+ID: closures
+#+VERSION: v2
+#+LANG: zh
+#+TITLE: 闭包
+#+REVISION: 2
+#+RELATIONS: prerequisite: functions, related: shared-state, contrast: functions
+#+EXPERIMENTS: closure-sharing-isolation
+
+* 概念
+
+闭包 = 函数值 + 捕获的词法环境。=fn= 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——这正是它与普通函数的 contrast：普通函数的输出只由输入决定，闭包的行为还取决于捕获的环境。
+
+#+BEGIN_SRC zio
+(defun make-adder [k] (fn [x] (+ x k)))
+(println ((make-adder 4) 3))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+7
+#+END_SRC
+
+捕获的绑定可变：=set!= 更新的是被捕获的那一格，闭包因此有了记忆。每个工厂调用产生*独立*的参数绑定——两个加法器互不共享 =k=，调用多少次也不累积：
+
+#+BEGIN_SRC zio
+(defun make-adder [k] (fn [x] (+ x k)))
+(def add4 (make-adder 4))
+(def add10 (make-adder 10))
+(println (add4 1) (add10 1))
+(println (add4 1) (add10 1))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+5 11
+5 11
+#+END_SRC
+
+=k= 没有被 =set!= 触碰，捕获的绑定保持初值；两个加法器各自读到自己的 4 与 10。共享必须以可变为前提——见 [[shared-state.org][共享状态]]。
+
+* 本版修订（v2）
+
+v1 版正文只演示单次捕获；本版新增「加法器家族」示例，把「每次调用独立捕获」与「可变才有共享」两点写进正文，并与 [[shared-state.org][共享状态]] 的共享/隔离观察对齐。关系与实验附着不变。
+
+* 延伸知识
+
+Scheme 的 lambda 论文把闭包确立为一等公民：环境跟着函数走。JavaScript 的 var-循环陷阱、Python 的 late-binding 闭包坑，都是「捕获绑定而非值」被误解的事故现场。Zio 的选择与 Scheme 相同：捕获绑定，行为可预测；要隔离就再调一次工厂。实验 [[../../../experiments/zh/closure-sharing-isolation.org][闭包共享与隔离]] 让这两条路径并排实跑。

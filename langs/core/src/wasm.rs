@@ -18,11 +18,22 @@ use im::Vector as ImVector;
 #[cfg(feature = "wasm")]
 use crate::value::{NativeFn, Value};
 
+/// The provenance of this WASM engine: version, source ref and build
+/// time, as the same JSON document the CLI prints.
+///
+/// A page that loads this engine can therefore show which build it is
+/// running — the browser artifact states its own identity instead of
+/// asking the server.
+#[cfg(feature = "wasm")]
+#[wasm_bindgen]
+pub fn build_info() -> String {
+    crate::build::BuildInfo::compiled().to_json()
+}
+
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
-pub fn eval_zio(code: &str) -> String {
-    match ZioSession::new() {
+pub fn eval_zio(code: &str) -> String {    match ZioSession::new() {
         Ok(session) => session.eval(code),
         Err(error) => format!(
             "Error: {}",

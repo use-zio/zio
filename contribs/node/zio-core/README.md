@@ -62,3 +62,48 @@ from your own URL via `init({ module_or_path })`), with an
 
 See the [Zio repository](https://github.com/use-zio/zio) for the language
 reference and the landing-page playground that uses this exact bundle.
+
+## Build provenance
+
+The package carries `build-info.json`: the identity of the build that
+produced this artifact.
+
+```json
+{
+  "name": "zio",
+  "version": "0.6.0",
+  "commit": "40-hex, or \"dev\" when unknown",
+  "ref": "branch or tag, or \"dev\" when unknown",
+  "build_time": "2026-11-17T07:30:00Z",
+  "target": "macos-arm64",
+  "profile": "release",
+  "dirty": true
+}
+```
+
+The shape is the one the documentation site uses too, and the one
+`zio version --json` prints, so a single reader parses all three. Two rules
+hold: a fact the build cannot know stays the placeholder string `"dev"`
+(rather than being invented or reported as `false`), and the build time
+comes from the pipeline stamp (`ZIO_BUILD_TIME`), then `SOURCE_DATE_EPOCH`,
+then the commit's own timestamp — only the wall clock, as a last resort,
+differs between two builds of the same tree. The commit time is taken as
+Unix seconds and converted to UTC, so the value is always `...Z` and never
+carries a committer-timezone offset.
+
+Regenerate it from a checkout with:
+
+```sh
+node contribs/node/zio-core/scripts/build-info.mjs
+```
+
+The script path is `contribs/node/zio-core/scripts/build-info.mjs`; it may be
+run from any working directory (the repository root and the output path are
+derived from the script's own location), and it writes
+`contribs/node/zio-core/build-info.json` in place. `ZIO_BUILD_COMMIT`,
+`ZIO_BUILD_REF`, `ZIO_BUILD_TIME`, `ZIO_BUILD_TARGET`, `ZIO_BUILD_PROFILE`,
+`ZIO_BUILD_DIRTY` and `SOURCE_DATE_EPOCH` are honoured when the pipeline
+sets them.
+
+The file is committed, so the package's `files` list always points at
+something that exists; the release flow regenerates it before publishing.

@@ -1,0 +1,26 @@
+<svg style="color:#315E91" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 190" width="100%" height="100%">
+  <!-- (zio) 字标动画版：笔画依次"敲出"，i 的点随后像 REPL 光标一样持续闪烁（纯 CSS 动画） -->
+  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path class="lp" d="M87 22 C53 54 53 136 87 168" stroke-width="15" opacity="0.5" stroke-dasharray="165" stroke-dashoffset="165"/>
+    <path class="z" d="M99 66 H165 L99 122 H165" stroke-width="16" stroke-dasharray="220" stroke-dashoffset="220"/>
+    <path class="i" d="M203 66 V122" stroke-width="16" stroke-dasharray="57" stroke-dashoffset="57"/>
+    <circle class="o" cx="271" cy="94" r="28" stroke-width="16" stroke-dasharray="177" stroke-dashoffset="177"/>
+    <path class="rp" d="M313 22 C347 54 347 136 313 168" stroke-width="15" opacity="0.5" stroke-dasharray="165" stroke-dashoffset="165"/>
+  </g>
+  <circle class="dot" cx="203" cy="42" r="9" fill="currentColor" opacity="0"/>
+  <style>
+    .lp { animation: draw .45s ease-out 0s both; }
+    .z  { animation: draw .5s ease-out .35s both; }
+    .i  { animation: draw .2s ease-out .8s both; }
+    .o  { animation: draw .45s ease-out .95s both; }
+    .rp { animation: draw .45s ease-out 1.35s both; }
+    .dot { animation: popin .15s ease-out 1s both, blink 1.05s linear 2.3s infinite; }
+    @keyframes draw { to { stroke-dashoffset: 0; } }
+    @keyframes popin { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes blink { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .lp, .z, .i, .o, .rp { animation: none; stroke-dashoffset: 0; }
+      .dot { animation: none; opacity: 1; }
+    }
+  </style>
+</svg>

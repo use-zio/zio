@@ -16,6 +16,10 @@ COPY libs /build/libs
 # home is the zio-core crate's assets. Searching it is how the /reference/
 # pages for std/ exist at all.
 COPY langs/core/assets/std /build/langs/core/assets/std
+# The tools collection extracts the same doc comments from the repo's own zio
+# tooling — the scripts ARE documentation (content.config.ts). Without it a
+# clean git build dies on ENOENT scanning tools/zio/.
+COPY tools/zio /build/tools/zio
 COPY Cargo.toml /build/Cargo.toml
 # Git is not copied into this build. CI may supply verified provenance.
 ARG ZIO_BUILD_COMMIT

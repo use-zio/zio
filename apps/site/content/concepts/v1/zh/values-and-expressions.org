@@ -1,0 +1,63 @@
+#+DOC_FORMAT: org
+#+ID: values-and-expressions
+#+VERSION: v1
+#+LANG: zh
+#+TITLE: 值与表达式
+#+REVISION: 1
+#+EXPERIMENTS: macro-expansion
+
+* 概念
+
+Zio 是表达式语言：程序由顶层表达式组成，每个表达式求值得到一个值。值有类别而无隐式转换——整数、浮点、字符串、字符、关键字、布尔与 nil 是标量起点；向量、映射与集合把值组织起来。调用形式 =(head argument...)= 先求 head 再从左到右求实参。
+
+#+BEGIN_SRC zio
+(println 42 3.5 "text" #\a :ready true nil)
+(println [1 2 3] {:a 1})
+(println (+ 1 2) (* 3 4))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+42 3.5 text #\a :ready true nil
+[1 2 3] {:a 1}
+3 12
+#+END_SRC
+
+表达式求值有类型化的失败边界：整数算术溢出报错而不是静默回绕，整数除法向零截断，=mod= 与除法同为向零截断。真假只有 =nil= 与 =false= 为假，其余值（含 0）为真。
+
+#+BEGIN_SRC zio
+(println (/ 7 2) (mod -7 2))
+(println (if nil "yes" "no") (if 0 "yes" "no"))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+3 -1
+no yes
+#+END_SRC
+
+代码本身也是数据：quote 不求值，quasiquote 用模板拼装结构，=eval= 把数据交回求值器。这条「代码 ↔ 数据」的往返是宏的地基。
+
+#+BEGIN_SRC zio
+(println '(+ 1 2))
+(println (let [x 3] `(+ ~x 1)))
+(println (eval '(+ 1 2)))
+#+END_SRC
+
+预期 stdout：
+
+#+BEGIN_SRC text
+(+ 1 2)
+(+ 3 1)
+3
+#+END_SRC
+
+* 设计思路
+
+表达式语言的主张：计算的全部意义在于「求值出什么值」，语句与表达式的分界是不必要的第二语法。Zio 把失败也纳入这条主张——溢出、截断、真假边界都是类型化错误或明确合同，而不是依赖宿主位宽的偶然行为。数值字面量、精度与溢出细则在 v2 拆分为独立概念 [[../../v2/zh/numbers-and-precision.org][数值与精度]]，本概念只保留求值模型本身。
+
+* 延伸知识
+
+「一切皆表达式」是 Lisp 家族的共同立场：Scheme、Clojure 与 Common Lisp 都不接受「没有值的语句」。代价是读者必须区分「求值出值的形式」与「不求值的数据」——quote 与它的边界因此成为要学的第一课。下一步进入 [[bindings-and-scope.org][绑定与作用域]]：值如何被命名、名字能活多久。可执行实验见 [[../../../experiments/zh/macro-expansion.org][宏展开实验]]。

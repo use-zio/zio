@@ -10,6 +10,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::builtins;
 use crate::context::{EvalContext, EvalRuntime, ModuleLoader, ModuleRegistry};
 use crate::env::Env;
@@ -81,6 +83,13 @@ impl ModuleRoots {
         {
             return Err(EvalError::custom(format!(
                 "invalid module name: {module_path}"
+            )));
+        }
+        // 模块名与资源路径走同一规范（ADR-046 路径规范）：NFC、大小写
+        // 敏感、`/` 分隔。一个读起来有两种拼法的模块名不是名字。
+        if module_path.chars().nfc().ne(module_path.chars()) {
+            return Err(EvalError::custom(format!(
+                "module name {module_path:?} is not NFC-normalized"
             )));
         }
         let rel: PathBuf = parts.iter().collect();

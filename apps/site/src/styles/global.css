@@ -1051,7 +1051,7 @@ footer {
 .prose th { background: var(--bg-subtle); color: var(--text-primary); font-weight: 600; }
 .prose td { color: var(--text-secondary); }
 
-/* ── Library reference (extracted from ;; doc: comments) ── */
+/* ── Library reference (extracted from ;; doc comments) ── */
 .symbol-chip {
   display: inline-block;
   margin: 2px 4px 2px 0;

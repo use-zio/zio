@@ -71,7 +71,7 @@ fn bundled_source_app_runs_without_a_checkout() {
 #[test]
 fn bundled_image_app_keeps_restored_state() {
     let work = scratch("image");
-    let image = work.join("session.zio-image");
+    let image = work.join("session.zioge");
     let app = work.join("img-app");
     let save = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
         .current_dir(workspace_root())
@@ -256,7 +256,7 @@ fn wasi_image_entry_keeps_restored_state() {
         return;
     }
     let work = scratch("wasi-image");
-    let image = work.join("session.zio-image");
+    let image = work.join("session.zioge");
     let save = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
         .current_dir(workspace_root())
         .args([
@@ -429,4 +429,118 @@ fn compiled_recovery_app_runs_without_a_checkout() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "cleanup\n42\n");
     std::fs::remove_dir_all(work).expect("remove application");
+}
+
+/// Build provenance travels with the artifact: a bundle that cannot say
+/// which build produced it cannot be traced back to a source ref, and a
+/// stamped field the build could not determine must read as the `dev`
+/// placeholder rather than a made-up value.
+#[test]
+fn a_built_app_carries_its_build_provenance() {
+    let work = scratch("provenance");
+    let app = work.join("app");
+    let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+        .current_dir(workspace_root())
+        .args([
+            "build",
+            "examples/toolchain/app.zio",
+            "--target",
+            "native",
+            "-o",
+        ])
+        .arg(&app)
+        .output()
+        .expect("build runs");
+    assert!(
+        build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let bytes = std::fs::read(&app).expect("read the built app");
+    let payload = zio_core::bundle::read_payload(&bytes)
+        .expect("read the payload")
+        .expect("the app carries a payload");
+    let decoded = zio_core::bundle::Bundle::decode(&payload).expect("decode the payload");
+    let stamp = decoded.build.expect("the payload carries its provenance");
+
+    assert_eq!(
+        stamp.version,
+        env!("CARGO_PKG_VERSION"),
+        "the stamp states the workspace version"
+    );
+    assert!(
+        stamp.commit == "dev" || zio_core::build::is_commit_hash(&stamp.commit),
+        "the commit is a hash or the placeholder, never something else: {}",
+        stamp.commit
+    );
+    assert!(
+        stamp.build_time == "dev" || is_iso8601(&stamp.build_time),
+        "the build time is ISO-8601 or the placeholder: {}",
+        stamp.build_time
+    );
+    assert!(!stamp.target.is_empty(), "the stamp states its target");
+}
+
+/// The reproducible-build convention: with `SOURCE_DATE_EPOCH` fixed,
+/// two builds of the same tree agree on their build time.
+#[test]
+fn source_date_epoch_pins_the_built_payload() {
+    let work = scratch("provenance-epoch");
+    let mut stamps = Vec::new();
+    for index in 0..2 {
+        let app = work.join(format!("app{index}"));
+        let build = Command::new(env!("CARGO_BIN_EXE_zio-cli"))
+            .current_dir(workspace_root())
+            .env("SOURCE_DATE_EPOCH", "1794900600")
+            .args([
+                "build",
+                "examples/toolchain/app.zio",
+                "--target",
+                "native",
+                "-o",
+            ])
+            .arg(&app)
+            .output()
+            .expect("build runs");
+        assert!(
+            build.status.success(),
+            "build failed: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let bytes = std::fs::read(&app).expect("read the built app");
+        let payload = zio_core::bundle::read_payload(&bytes)
+            .expect("read the payload")
+            .expect("the app carries a payload");
+        let decoded = zio_core::bundle::Bundle::decode(&payload).expect("decode the payload");
+        stamps.push(
+            decoded
+                .build
+                .expect("the payload carries its provenance")
+                .build_time,
+        );
+    }
+    assert_eq!(
+        stamps[0], stamps[1],
+        "a fixed epoch gives two builds the same build time"
+    );
+    assert_eq!(stamps[0], "2026-11-17T07:30:00Z");
+}
+
+/// Whether a timestamp is the ISO-8601 UTC shape this campaign uses.
+fn is_iso8601(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 20
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'Z'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
+        && bytes[14..16].iter().all(u8::is_ascii_digit)
+        && bytes[17..19].iter().all(u8::is_ascii_digit)
 }

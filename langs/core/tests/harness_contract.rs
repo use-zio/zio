@@ -460,7 +460,7 @@ fn capability_gate_still_wraps_session_substrate() {
 #[test]
 fn run_image_not_found_returns_clear_error() {
     let s = session();
-    let result = s.run_image(std::path::Path::new("/nonexistent/path.zio-image"));
+    let result = s.run_image(std::path::Path::new("/nonexistent/path.zioge"));
     assert!(result.error.is_some(), "missing image must report an error");
     assert!(result.value.is_none());
     assert!(
@@ -478,7 +478,7 @@ fn cancel_flag_before_run_image() {
     // reports the real failure instead of inheriting the stale token.
     let s = session();
     s.cancel();
-    let missing = std::path::Path::new("/nonexistent/path.zio-image");
+    let missing = std::path::Path::new("/nonexistent/path.zioge");
     let cancelled = s.run_image(missing);
     match &cancelled.error {
         Some(EvalError::Cancelled { fuel_spent: 0, .. }) => {}
@@ -519,16 +519,20 @@ fn cancel_flag_before_run_image() {
 
 #[test]
 fn run_image_restores_a_named_root_value() {
-    use zio_core::image::{ImageLimits, encode_graph};
+    use zio_core::image::{ImageLimits, encode_graph, zioge};
 
     let mut image =
         encode_graph(&[Value::Integer(3)], &ImageLimits::default()).expect("encode scalar root");
     image.root_names = vec!["root-0".into()];
+    // The container wraps the same graph: save_zioge with an explicit
+    // spec keeps this fixture independent of any live EvalContext.
     let text = image.canonical().expect("canonical");
+    let bytes = zioge::container_from_graph(&image, &ImageLimits::default(), "harness fixture")
+        .expect("container from graph");
 
     let dir = std::env::temp_dir();
     let unique = format!(
-        "zio-harness-{}-{}.zio-image",
+        "zio-harness-{}-{}.zioge",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -536,7 +540,7 @@ fn run_image_restores_a_named_root_value() {
             .as_nanos()
     );
     let path = dir.join(unique);
-    std::fs::write(&path, &text).expect("write");
+    std::fs::write(&path, &bytes).expect("write");
     let load_path = path.clone();
 
     // Restore a self-contained scalar image, without native module requirements.

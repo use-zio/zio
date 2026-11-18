@@ -1,0 +1,10 @@
+{
+  "name": "zio",
+  "version": "0.6.0",
+  "commit": "a84a09ddcb1418095347bbf93d2f7f37d96f0840",
+  "ref": "feat/zioge-live-exploration",
+  "build_time": "2026-11-17T15:59:26Z",
+  "target": "macos-arm64",
+  "profile": "release",
+  "dirty": false
+}
