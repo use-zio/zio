@@ -74,9 +74,8 @@ ZIO_APP_ENTRY=main target/debug/zio-cli \
 (host/experiment-reset handle) / (host/experiment-close handle)
 ```
 
-- `:budgets` 现为 `{:steps 20000 :timeout-ms 60000}`——键形状是合同占位，
-  宿主侧合并后如键名不同，只需对齐 `experiments.zio` 的
-  `experiments--budget` 一处。
+- `:budgets` 当前为 `{:fuel 1000000 :max_duration_ms 60000}`，字段和 MCP
+  实验预算合同一致；其他预算沿用 runner 默认值。
 - natives 缺失（unknown-native）或调用失败统一 503 `native-unavailable`，
   detail 带原始错误串；页面路由不依赖这些 natives，不受影响。
 
@@ -117,13 +116,10 @@ node apps/server/selfcheck.mjs
 ```
 
 脚本无外部依赖（node 内置模块）。流程：造最小 web-root（复制只读内容源 +
-styles.css + favicon.svg）→ 启动应用 → 15 项黑盒 HTTP 断言（302 重定向、
-概念页语义 HTML 与正文/prerequisite 链接、双语、v2 拆分与 v1 缺失、未知
-版本/语言、列表全量、实验页 `<pre><code>`、静态 Content-Type、路径穿越
-七变体零泄漏、未知路由、零 `<script>` 且 strip 标签后正文可读、并发 20
-无串页）。实验 API 两项为 SKIP——宿主 `experiment-*` natives 由并行工作片
-交付，合并后由主会话做集成测试；SKIP 醒目列出、不计入通过。
-退出码 0 = 全部断言通过。
+styles.css + favicon.svg）→ 启动应用 → 验证 SSR、版本／语言、类型化错误、
+静态资源及并发，再实际创建和运行实验、核对独立 runner 进程、验证步骤间
+状态保留、重置和关闭。`239d942` 的提交记录为 21 PASS / 0 SKIP / 0 FAIL；
+这是 HTTP 自检，不是 zioge 交付或真实浏览器验收。
 
 ## 模块结构
 
@@ -141,11 +137,9 @@ apps/server/
 
 ## 边界与已知事项
 
-- **实验 API 待集成**：本片只有 `host/experiment-*` 的调用面（按冻结合同），
-  natives 由并行工作片交付；合并前这些端点一律 503 native-unavailable，
-  selfcheck 相应项 SKIP。
-- `:budgets` 键形状按合同占位，集成时对齐（见上）。
-- 实验页为纯展示（执行走 API）；无 JS 交互执行按计划口径不在验收点内。
+- **实验 API 已接通**，实验页仍为纯展示；无 JS 执行、观察和重置尚未验收。
+- 上述启动方式仍依赖源码入口与宿主内容目录。正式形态须从站点 zioge 读取
+  内容与资源并在无 checkout 环境启动，见 [P7-a 交付闭环](../../docs/plan/next-release-zioge-live-site.md#114-p7-a-交付闭环)。
 - 上游 stdlib 缺陷（已在 content.zio 注释登记）：`(into <列表> <向量>)` 会经
   `(rest <向量>)` 无限递归挂死（into 的列表分支只在 from 为列表时终止于
   nil）。本片以「先 `(into [] …)` 落向量再合并」绕开，未触碰 `langs/**`。
