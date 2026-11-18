@@ -639,6 +639,12 @@ fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
         .as_ref()
         .ok_or_else(|| EvalError::custom("invalid-input: --app requires a path"))?;
     let ctx = app_context(launch)?;
+    // §11.4-1: an app-kind .zioge container starts from the deliverable —
+    // no source tree, no web root on disk; content and static resources
+    // serve through the container's own resource region (host/resource-*).
+    if Path::new(path).extension().and_then(|e| e.to_str()) == Some("zioge") {
+        return run_app_image(launch, Path::new(path), argv, ctx);
+    }
     let source = std::fs::read_to_string(path)
         .map_err(|error| EvalError::custom(format!("cannot read {path}: {error}")))?;
     // Through the same entry point a script uses, so an app is compiled
@@ -676,6 +682,70 @@ fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
     let args = vec![string_vector(argv), launch.config(argv)];
     // Same trampoline as `call_entry`: an entry body ending in a call
     // surfaces as TailCall, and into_value would panic on the normal case.
+    zio_core::bytecode::call_value(function, args, &ctx)
+}
+
+/// ADR-045 §11.4-1: start an app-kind `.zioge` from the deliverable.
+/// The container's graph restores through the ordinary image path, the
+/// host natives arm exactly as the `--app` source path does (same
+/// policy), and the manifest's entry runs with `[argv config]` — the
+/// same calling contract the source path uses.
+fn run_app_image(
+    launch: &AppLaunch,
+    path: &Path,
+    argv: &[String],
+    ctx: EvalContext,
+) -> Result<Value, EvalError> {
+    use zio_core::image::{restore, zioge, ImageLimits};
+    let bytes = std::fs::read(path)
+        .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", path.display())))?;
+    let product = zioge::open_zioge(bytes, &ImageLimits::default(), "--app container")
+        .map_err(|error| EvalError::custom(format!("--app image: {error}")))?;
+    if product.manifest.kind != zioge::ImageKind::App {
+        return Err(EvalError::custom(format!(
+            "invalid-input: --app requires an app-kind container, this manifest declares {:?}",
+            product.manifest.kind
+        )));
+    }
+    let entry_name = product
+        .manifest
+        .entry
+        .clone()
+        .or_else(|| std::env::var("ZIO_APP_ENTRY").ok())
+        .ok_or_else(|| {
+            EvalError::custom(
+                "invalid-input: the container declares no :entry and ZIO_APP_ENTRY is unset",
+            )
+        })?;
+    // A container image is a frozen deliverable: it has no module root to
+    // load from, so the source-dir hint stays unset and the module roots
+    // are exactly the launcher's (app-root / share / data-root).
+    let roots = restore::restore_image(&ctx, &product.graph, &ImageLimits::default())
+        .map_err(|error| EvalError::custom(format!("--app image restore: {error}")))?;
+    for (index, value) in roots.iter().enumerate() {
+        let name = product
+            .graph
+            .root_names
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| format!("root-{index}"));
+        ctx.env.set(name, value.clone());
+    }
+    // Application resources serve from the container itself (§11.4-1):
+    // content JSON and static assets read through host/resource-*.
+    zio_host::install_image_resources(&ctx, product)?;
+    // ADR-044 head order: the entry may be a defn (value slot) or a
+    // defun (function slot) — resolve like a head position would.
+    let function = ctx
+        .env
+        .get_fn(&entry_name)
+        .or_else(|| ctx.env.get(&entry_name))
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "--app image: the restored environment does not define {entry_name}"
+            ))
+        })?;
+    let args = vec![string_vector(argv), launch.config(argv)];
     zio_core::bytecode::call_value(function, args, &ctx)
 }
 

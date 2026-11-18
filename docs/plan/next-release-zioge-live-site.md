@@ -455,7 +455,7 @@ P6 已关账（见 [P6 验收记录](history/2026-11-17-zioge-p6-acceptance.md)�
 
 ### 11.4 P7-a 交付闭环
 
-`239d942` 的提交记录报告 HTTP 自检 **21 PASS / 0 SKIP / 0 FAIL**；这证明工作分支已有 SSR 和实验 API 接线，不证明站点镜像可独立启动或真实浏览器闭环通过。当前 [启动方式](../../apps/server/README.md)仍依赖源码入口及宿主 `web-root` 内容，实验页只展示步骤。
+`239d942` 的提交记录报告 HTTP 自检 **21 PASS / 0 SKIP / 0 FAIL**；这证明工作分支已有 SSR 和实验 API 接线，不证明站点镜像可独立启动或真实浏览器闭环通过。~~当前 [启动方式](../../apps/server/README.md)仍依赖源码入口及宿主 `web-root` 内容，实验页只展示步骤。~~ **已闭环（2026-11-19，见 [P7-a 交付闭环验收](history/2026-11-19-p7a-delivery-acceptance.md)）**：`zio image save --kind app --entry` 打包站点 zioge（内容与静态资源入容器资源区），launcher `--app PATH.zioge` 无 checkout 启动（资源经 `host/resource-*` 从容器读取）；真实浏览器禁 JS 下闭包实验与原生多值实验经原生表单全流程通过（17 张截图证据）；实验页有原生创建/运行/重置/关闭表单；HTTP 自检在表单层加入后仍 21 PASS。
 
 开始本节前，完成 [L1/L2](language-semantics-track.md) 的实现与验收；用包含两片变更的同一源码修订构建 runtime、站点 zioge 和 runner。
 

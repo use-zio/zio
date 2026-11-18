@@ -227,3 +227,181 @@
            :headers {"content-type" "application/json"}
            :body (json-stringify (merge base {"observation-error" (get outcome :detail "")}))
            :sessions sessions})))))
+
+;; ── 无 JS 表单面（§11.4-2）─────────────────────────────────────
+;; 原生表单走 application/x-www-form-urlencoded；会话与观察渲染为
+;; 语义 HTML。执行仍只在 P6-b runner 子进程（同一冻结合同），SSR
+;; 进程不求值用户代码。表单字段域受限：experiment/version/lang 为
+;; ASCII slug、step 为十进制整数；含 % 转义的表单整体拒绝（400），
+;; 不做部分解码。
+
+(defn experiments--form-decode [raw]
+  ;; urlencoded → 键值映射；+ 即空格；含 % 即 nil（调用方 400）。
+  ;; 请求体由 pump 以 Buffer 交付——先解为文本再拆分。
+  (if (or (nil? raw) (= raw ""))
+    nil
+    (try
+      (let [text (if (string? raw) raw (buffer->string raw))
+            pairs (filter (fn [p] (not (= p ""))) (str-split "&" text))]
+        (loop [i 0 out {}]
+          (if (= i (count pairs)) out
+            (let [pair (get pairs i nil)
+                  kvs (str-split "=" pair)
+                  key (get kvs 0 nil)
+                  val2 (experiments--form-component
+                         (if (> (count kvs) 1)
+                           (str-join "=" (into [] (rest kvs)))
+                           ""))
+                  key2 (experiments--form-component key)]
+              (if (or (nil? key2) (nil? val2))
+                nil
+                (recur (+ i 1) (put out key2 val2)))))))
+      (catch any nil))))
+
+(defn experiments--form-component [s]
+  ;; 组件解码：+→空格；含 % 或控制字符 → nil（整体拒绝）。
+  (if (nil? s)
+    nil
+    (loop [i 0 out ""]
+      (cond
+        ((= i (count s)) out)
+        ((= (subs s i (+ i 1)) "+") (recur (+ i 1) (str out " ")))
+        ((= (subs s i (+ i 1)) "%") nil)
+        (else
+          (let [ch (subs s i (+ i 1))]
+            (if (< (count ch) 1)
+              nil
+              (recur (+ i 1) (str out ch)))))))))
+
+(defn experiments--form-step [raw]
+  ;; 十进制步号字符串 → 整数；其余 nil。
+  (try
+    (let [v (host/json-read raw)]
+      (if (integer? v) v nil))
+    (catch any nil)))
+
+(defn experiments--redirect [location]
+  ;; 303 See Other：表单动作后的标准重定向（无 JS 可读的最小体）。
+  {:status 303
+   :headers {"location" location "content-type" "text/html; charset=utf-8"}
+   :body (str "<!DOCTYPE html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\">"
+              "<title>已创建会话</title></head><body><p>继续：<a href=\""
+              (html--escape location) "\">" (html--escape location) "</a></p></body></html>\n")})
+
+;; POST /experiments —— 表单创建会话，303 进会话页
+(defn experiments--form-create [ctx request sessions]
+  (let [form (experiments--form-decode (get request :body nil))]
+    (if (nil? form)
+      (errors--respond request "bad-request" "表单体无法解析（字段域受限 ASCII，不含 %）" [] {})
+      (let* [content (get ctx :content)
+             exp-id (get form "experiment" "")
+             ver (let [v (get form "version" nil)]
+                   (if (or (nil? v) (= v "")) (get content :default-version "v1") v))
+             lang (let [l (get form "lang" nil)]
+                    (if (or (nil? l) (= l "")) (get content :default-lang "zh") l))
+             entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)]
+        (cond
+          ((not (vec--contains (get content :versions []) ver))
+            (errors--respond request "unknown-version"
+                             (str "版本 " ver " 不在内容源版本目录") [] {}))
+          ((not (vec--contains (get content :languages []) lang))
+            (errors--respond request "lang-missing"
+                             (str "语言 " lang " 不在内容源语言目录") [] {}))
+          ((nil? entry)
+            (errors--respond request "unknown-concept"
+                             (str "实验 " exp-id " 不存在（语言 " lang "）") [] {}))
+          (else
+            (let [seed (content--experiment-seed-source entry)
+                  outcome (experiments--call
+                            (fn [] (host/experiment-create
+                                     {:seed-source seed :budgets experiments--budget})))]
+              (if (get outcome :ok false)
+                (let [id (experiments--new-id)
+                      record {:id id
+                              :handle (get outcome :value nil)
+                              :experiment exp-id
+                              :version ver
+                              :lang lang
+                              :created-ms (host/clock-ms)
+                              :runs 0
+                              :last-run nil}]
+                  (put (experiments--redirect (str "/experiments/" id))
+                       :sessions (put sessions id record)))
+                (experiments--native-fail request (get outcome :detail ""))))))))))
+
+;; GET /experiments/<id> —— 无 JS 会话页（无观察节）
+(defn experiments--form-page [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      {:status 200
+       :headers {"content-type" "text/html; charset=utf-8"}
+       :body (html--session-page (get ctx :content) record nil)
+       :sessions sessions})))
+
+;; POST /experiments/<id>/run —— 表单运行步骤，页面带观察返回
+(defn experiments--form-run [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [form (experiments--form-decode (get request :body nil))]
+        (if (nil? form)
+          (errors--respond request "bad-request" "表单体无法解析" [] {})
+          (let [step (experiments--form-step (get form "step" nil))]
+            (if (nil? step)
+              (errors--respond request "bad-request" "表单需要十进制 step 字段" [] {}))
+              (let* [content (get ctx :content)
+                     entry (get (get content :exp-index)
+                                (content--experiment-key (get record :lang "") (get record :experiment "")) nil)
+                     src (if (nil? entry)
+                           nil
+                           (content--experiment-step-source entry step))]
+                (if (nil? src)
+                  (errors--respond request "bad-request"
+                                   (str "步骤 " step " 无 zio 代码可取（越界或非代码步）") [] {})
+                  ;; 冻结合同：(host/experiment-run handle name source)——
+                  ;; 用户代码只在 runner 子进程求值。
+                  (let [outcome (experiments--call
+                                  (fn [] (host/experiment-run (get record :handle nil)
+                                                              (str "step-" step)
+                                                              src)))]
+                    (if (get outcome :ok false)
+                      (let [result (get outcome :value nil)
+                            updated (assoc record
+                                           :runs (+ (get record :runs 0) 1)
+                                           :last-run result
+                                           :last-at-ms (host/clock-ms))]
+                        {:status 200
+                         :headers {"content-type" "text/html; charset=utf-8"}
+                         :body (html--session-page content updated
+                                                   {:ran step :result result})
+                         :sessions (put sessions id updated)})
+                      (experiments--native-fail request (get outcome :detail ""))))))))))))
+
+;; POST /experiments/<id>/reset —— 重置，303 回会话页
+(defn experiments--form-reset [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-reset (get record :handle nil))))]
+        (if (get outcome :ok false)
+          {:status 200
+           :headers {"content-type" "text/html; charset=utf-8"}
+           :body (html--session-page (get ctx :content)
+                                     (assoc record :runs 0 :last-run nil)
+                                     {:reset true})
+           :sessions (put sessions id (assoc record :runs 0 :last-run nil))}
+          (experiments--native-fail request (get outcome :detail "")))))))
+
+;; POST /experiments/<id>/close —— 关闭，303 回实验页
+(defn experiments--form-close [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-close (get record :handle nil))))]
+        (if (get outcome :ok false)
+          (put (experiments--redirect
+                 (str "/v/" (get record :version "") "/" (get record :lang "")
+                      "/experiments/" (get record :experiment "")))
+               :sessions (dissoc sessions id))
+          (experiments--native-fail request (get outcome :detail "")))))))

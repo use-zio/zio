@@ -107,6 +107,11 @@
 (defn content--load [path]
   (content--build (host/json-read (host/read-bytes path))))
 
+;; §11.4-1: 容器资源区直读——文本已由 host/resource-read 解出
+;;（开箱时逐条目摘要校验），这里只做解析与建索引。
+(defn content--load-json [text label]
+  (content--build (host/json-read text)))
+
 ;; ── 查询与解析 ────────────────────────────────────────────────────
 
 ;; 继承解析：(ver, lang, id) 无本版条目时，沿版本序向 ≤ ver 的最近版本

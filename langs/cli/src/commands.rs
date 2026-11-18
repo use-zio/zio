@@ -26,7 +26,7 @@ use zio_core::image::{ImageLimits, save, wire, zioge};
 use zio_core::io::IoHost;
 use zio_core::value::Value;
 
-pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]...\n       zio image inspect IMAGE\n       zio image check IMAGE --bindings ENV [--env NAME]... [--grant-dir DIR]...\n       zio image prepare IMAGE --bindings ENV [--prepare-root DIR] [--authorize-destructive]\n       zio image run IMAGE [--bindings ENV] [--eval EXPR] [--grant-dir DIR]... [--env NAME]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
+pub const IMAGE_USAGE: &str = "Usage: zio image save PROGRAM.zio -o IMAGE [--root NAME]... [--kind app --entry NAME] [--resource NAME=PATH]...\n       zio image inspect IMAGE\n       zio image check IMAGE --bindings ENV [--env NAME]... [--grant-dir DIR]...\n       zio image prepare IMAGE --bindings ENV [--prepare-root DIR] [--authorize-destructive]\n       zio image run IMAGE [--bindings ENV] [--eval EXPR] [--grant-dir DIR]... [--env NAME]...\n       zio image convert LEGACY -o OUT.zioge\n       zio compile PROGRAM.zio -o OUT\n\
        \n\
        save      evaluate PROGRAM and write a still image; roots default to the\n\
        \x20        program result (name root-0); --root NAME stores the binding NAME\n       inspect   print header, roots, modules and required capabilities (no restore)\n       check     resolve every external contract against its binding and verify\n\
@@ -93,12 +93,22 @@ struct SaveArgs {
     program: String,
     output: PathBuf,
     roots: Vec<String>,
+    /// ADR-045: `--kind app --entry NAME` stamps the manifest with the
+    /// application entry (the launcher calls it with [argv config]).
+    kind: Option<zioge::ImageKind>,
+    entry: Option<String>,
+    /// `--resource NAME=PATH` rides the file into the container's
+    /// application-resource region (name rules per archive).
+    resources: Vec<(String, PathBuf)>,
 }
 
 fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
     let mut program = None;
     let mut output = None;
     let mut roots = Vec::new();
+    let mut kind_flag: Option<zioge::ImageKind> = None;
+    let mut entry_flag: Option<String> = None;
+    let mut resources: Vec<(String, PathBuf)> = Vec::new();
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -116,6 +126,42 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
                         .clone(),
                 );
             }
+            "--kind" => {
+                index += 1;
+                let value = argv
+                    .get(index)
+                    .ok_or_else(|| EvalError::invalid_form("image save: --kind needs a value"))?;
+                let kind = match value.as_str() {
+                    "env" => zioge::ImageKind::Env,
+                    "app" => zioge::ImageKind::App,
+                    other => {
+                        return Err(EvalError::invalid_form(format!(
+                            "image save: --kind must be env or app, got {other:?}"
+                        )));
+                    }
+                };
+                kind_flag = Some(kind);
+            }
+            "--entry" => {
+                index += 1;
+                entry_flag = Some(
+                    argv.get(index)
+                        .ok_or_else(|| EvalError::invalid_form("image save: --entry needs a name"))?
+                        .clone(),
+                );
+            }
+            "--resource" => {
+                index += 1;
+                let spec = argv
+                    .get(index)
+                    .ok_or_else(|| EvalError::invalid_form("image save: --resource needs NAME=PATH"))?;
+                let (name, path) = spec.split_once('=').ok_or_else(|| {
+                    EvalError::invalid_form(format!(
+                        "image save: --resource must be NAME=PATH, got {spec:?}"
+                    ))
+                })?;
+                resources.push((name.to_string(), PathBuf::from(path)));
+            }
             other if program.is_none() => program = Some(other.to_string()),
             other => {
                 return Err(EvalError::invalid_form(format!(
@@ -125,12 +171,31 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
         }
         index += 1;
     }
+    // An app manifest requires an entry; an env manifest takes none.
+    let kind = kind_flag.unwrap_or(zioge::ImageKind::Env);
+    let entry = match (&kind, &entry_flag) {
+        (zioge::ImageKind::App, Some(name)) => Some(name.clone()),
+        (zioge::ImageKind::App, None) => {
+            return Err(EvalError::invalid_form(
+                "image save: --kind app requires --entry NAME",
+            ));
+        }
+        (zioge::ImageKind::Env, Some(_)) => {
+            return Err(EvalError::invalid_form(
+                "image save: --entry belongs to --kind app",
+            ));
+        }
+        (zioge::ImageKind::Env, None) => None,
+    };
     Ok(SaveArgs {
         program: program
             .ok_or_else(|| EvalError::invalid_form("image save: PROGRAM is required"))?,
         output: output
             .ok_or_else(|| EvalError::invalid_form("image save: -o IMAGE is required"))?,
         roots,
+        kind: Some(kind),
+        entry,
+        resources,
     })
 }
 
@@ -178,15 +243,25 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         println!("note: .zio-image is the legacy conversion boundary; convert once with `zio image convert` to run it");
         return Ok(());
     }
+    let mut extra_entries = Vec::new();
+    for (name, path) in &args.resources {
+        let bytes = std::fs::read(path).map_err(|error| {
+            EvalError::custom(format!(
+                "image save: cannot read resource {}: {error}",
+                path.display()
+            ))
+        })?;
+        extra_entries.push(zio_core::archive::ArchiveEntry::new(name.clone(), bytes));
+    }
     let spec = zioge::SaveSpec {
-        kind: Some(zioge::ImageKind::Env),
-        entry: None,
+        kind: args.kind.clone(),
+        entry: args.entry.clone(),
         features: Vec::new(),
         target: None,
         provenance: None,
         external: Vec::new(),
         hooks: Vec::new(),
-        extra_entries: Vec::new(),
+        extra_entries,
     };
     let bytes = zioge::save_zioge(&ctx, &roots, &ImageLimits::default(), &spec)?;
     std::fs::write(&args.output, &bytes).map_err(|error| {

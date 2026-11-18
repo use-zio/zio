@@ -44,13 +44,20 @@
 ;; 路径与读字节。失败（含空路径 = web-root 目录本身）→ 404 unknown-route
 ;; 类型化页；宿主 read-bytes 的越权拒绝同样落在 404，不区分回显。
 (defn statics--serve [ctx request segments]
+  ;; 读取顺序（§11.4-1）：①容器资源区（app 镜像启动时——静态资源随镜像
+  ;; 分发）；②宿主 web-root（源码启动路径）。两处都没有 → 404 类型化页。
   (let [root (get ctx :web-root "")
         rel (str-join "/" segments)
-        outcome (if (or (= root "") (= rel ""))
-                  nil
-                  (try
-                    {:ok true :bytes (host/read-bytes (str root "/" rel))}
-                    (catch any nil)))]
+        from-image (try
+                     {:ok true :bytes (host/resource-bytes rel)}
+                     (catch any nil))
+        outcome (if (and (not (nil? from-image)) (get from-image :ok false))
+                  from-image
+                  (if (or (= root "") (= rel ""))
+                    nil
+                    (try
+                      {:ok true :bytes (host/read-bytes (str root "/" rel))}
+                      (catch any nil))))]
     (if (and (not (nil? outcome)) (get outcome :ok false))
       {:status 200
        :headers {"content-type" (statics--content-type rel)}

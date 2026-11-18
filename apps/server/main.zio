@@ -24,12 +24,20 @@
 (load "router.zio")
 
 ;; 内容路径候选，按优先级：
+;;   0. 容器自身资源区（host/resource-read —— 从 app 镜像启动时可用，
+;;      §11.4-1：内容与资源从镜像读取，不依赖宿主内容目录）
 ;;   1. launcher config 的 :content-path（未来 launcher 的显式授予位）
 ;;   2. --args 里的 --content=<路径>（操作者逐次覆盖）
 ;;   3. <web-root>/data/concepts-graph.json（站点构建产物自带内容源）
 ;;   4. <app-root>/data/concepts-graph.json
 (defn main--content-candidates [argv config web-root]
-  (let* [from-config (let [p (get config :content-path nil)]
+  (let* [from-image (try
+                      ;; 镜像启动时 host/resource-read 存在；源码启动时
+                      ;; 该名未绑定——探针一次，失败即无此源。
+                      (do (host/resource-read "data/concepts-graph.json")
+                          "image:resource")
+                      (catch any nil))
+         from-config (let [p (get config :content-path nil)]
                        (if (or (nil? p) (= p "")) nil p))
          from-argv (loop [i 0]
                      (cond
@@ -41,7 +49,7 @@
          from-web (if (= web-root "") nil (str web-root "/data/concepts-graph.json"))
          app-root (get config :app-root nil)
          from-app (if (or (nil? app-root) (= app-root "")) nil (str app-root "/data/concepts-graph.json"))]
-    (filter (fn [p] (not (nil? p))) [from-config from-argv from-web from-app])))
+    (filter (fn [p] (not (nil? p))) [from-image from-config from-argv from-web from-app])))
 
 (defn main--load-content [candidates]
   ;; 逐候选尝试加载建索引；全部失败即退出非零（启动期错误，不进请求循环）。
@@ -51,7 +59,12 @@
                   "请给 --app-web-root 指向含 data/concepts-graph.json 的目录）"))
       (let [p (get cs 0 nil)]
         (try
-          (assoc (content--load p) :content-path p)
+          (if (= p "image:resource")
+            ;; §11.4-1: 容器资源区直读（字节与摘要由容器开箱校验）。
+            (assoc (content--load-json (host/resource-read "data/concepts-graph.json")
+                                       "image:data/concepts-graph.json")
+                   :content-path "image:data/concepts-graph.json")
+            (assoc (content--load p) :content-path p))
           (catch any
             (recur (rest cs))))))))
 

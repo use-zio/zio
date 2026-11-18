@@ -2,7 +2,7 @@
 
 一个 Zio 应用：经既有 `host/http-listen` / `host/http-next` / `host/http-reply`
 natives 服务**版本化路由的语义 HTML 页面**。内容源是只读的
-`apps/site/public/data/concepts-graph.json`（7 概念 / 3 实验 / v1+v2 版本目录 /
+`apps/site/public/data/concepts-graph.json`（7 概念 / 4 实验 / v1+v2 版本目录 /
 zh+en 双语）。全部页面零 `<script>`：可读、可导航、看正文与实验步骤不依赖 JS。
 
 ## 启动
@@ -28,6 +28,28 @@ ZIO_APP_ENTRY=main target/debug/zio-cli \
   `<app-root>/data/concepts-graph.json`。全部失败则启动期报错退出（非零）。
 - 启动成功后经 `host/stdio-write` 落一行 NDJSON 日志
   （`{"event":"p7b-server-listening",...}`），集成时可 grep。
+
+### 从交付物启动（无 checkout，§11.4-1）
+
+```sh
+tools/build-site-zioge.sh -o /tmp/p7a-site.zioge     # 打包 app 镜像（含概念图与静态资源）
+ZIO_APP_ENTRY=main target/release/zio-cli \
+  --app /tmp/p7a-site.zioge \
+  --app-bind 127.0.0.1:8080 \
+  --app-root /tmp/some-app-root                      # 无 --app-web-root：内容与资源全部来自镜像
+```
+
+- 镜像 = app 清单（`:entry main`）+ 求值后环境 + 容器资源区
+  （`data/concepts-graph.json`、`styles.css`）。launcher 开箱全校验后
+  restore，`host/resource-read` / `host/resource-bytes` / `host/resource-names`
+  从容器资源区取内容与静态资源；runner 二进制须与 runtime 同目录
+  （或 `ZIO_EXPERIMENT_RUNNER` 指定）。
+- 类型化诊断：缺镜像 → `cannot read …`；格式版本不符 →
+  `unsupported format version N; expected 1`；env 容器给 `--app` →
+  `--app requires an app-kind container`。
+- 无 JS 表单面：实验页有创建表单，会话页逐步运行/观察/重置/关闭
+  （`POST /experiments` 一族，语义 HTML 响应）；JSON API
+  （`/api/experiments` 一族）同一 runner 合同，两条路径并存。
 
 ## 路由表（页面，语义 HTML）
 

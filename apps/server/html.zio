@@ -256,6 +256,97 @@
                   steps numbering))
            "\n</tbody>\n"
            "</table>\n"
-           "<p class=\"note\">执行实验走 <code>POST /api/experiments</code>（JSON API）；无 JS 时本页仅提供阅读——步骤代码已在上方 &lt;pre&gt;&lt;code&gt; 中逐字可见。</p>\n"
+           "<section class=\"nojs\" aria-label=\"无 JS 执行\">\n"
+           "<h2>无 JS 执行会话</h2>\n"
+           "<p>下面的原生表单创建一个执行会话（服务端 P6-b runner 子进程求值，本页进程不执行用户代码）；会话页内逐步运行、查看观察、重置或关闭。</p>\n"
+           "<form method=\"post\" action=\"/experiments\">\n"
+           "<input type=\"hidden\" name=\"experiment\" value=\"" (html--escape exp-id) "\">\n"
+           "<input type=\"hidden\" name=\"version\" value=\"" (html--escape ver) "\">\n"
+           "<input type=\"hidden\" name=\"lang\" value=\"" (html--escape lang) "\">\n"
+           "<button type=\"submit\">创建会话并进入</button>\n"
+           "</form>\n"
+           "<p class=\"note\">JSON API 同一能力走 <code>POST /api/experiments</code>；两条路径共用同一 runner 合同。</p>\n"
            "</section>\n"
            "</main>\n"))))
+
+;; §11.4-2: 无 JS 会话页——步骤运行表单、最近观察、重置/关闭表单。
+;; 全部为原生表单与语义 HTML；观察来自真实 runner 交付。
+(defn html--session-page [content record note]
+  (let* [safe (if (nil? note) {} note)
+         exp-id (get record :experiment "")
+         ver (get record :version "")
+         lang (get record :lang "")
+         entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)
+         steps (if (nil? entry) [] (get entry "steps" []))
+         numbering (range (count steps))
+         base (str "/v/" ver "/" lang)
+         result (get safe :result nil)
+         observation (if (nil? result) nil (get result "observation" nil))
+         rec (if (nil? result) nil (get result "record" nil))
+         value-text (if (nil? observation) "" (get observation "value_text" ""))
+         output-lines (if (nil? observation) [] (get observation "output" []))
+         error-kind (if (nil? observation) nil (get observation "error_kind" nil))
+         error-message (if (nil? observation) "" (get observation "error_message" ""))
+         exit-class (if (nil? rec) "" (get rec "exit_class" ""))
+         title (if (nil? entry) exp-id (get entry "title" exp-id))]
+    (html--page lang
+      (str "会话 " (html--escape (get record :id "")) " — " (html--escape title))
+      (str "zioge 实验会话（" (html--escape title) "，" (html--escape ver) "/" (html--escape lang) "）——无 JS 原生表单执行与观察")
+      (str "<main>\n"
+           "<nav class=\"switches\" aria-label=\"位置\">\n"
+           "<p><a href=\"" base "/experiments/" (html--escape exp-id) "\">返回实验页</a> · "
+           "<a href=\"" base "/concepts\">概念列表</a></p>\n"
+           "</nav>\n"
+           "<article>\n"
+           "<h1>" (html--escape title) " — 执行会话</h1>\n"
+           "<dl>\n"
+           "<dt>会话</dt><dd><code>" (html--escape (get record :id "")) "</code></dd>\n"
+           "<dt>已运行</dt><dd>" (get record :runs 0) " 步</dd>\n"
+           "</dl>\n"
+           (if (nil? note)
+             ""
+             (str "<section class=\"observation\" aria-label=\"最近观察\">\n"
+                  "<h2>最近观察</h2>\n"
+                  (if (get safe :reset false)
+                    "<p>会话已重置：绑定与输出清空，回到初始环境，从步骤 1 重新开始。</p>\n"
+                    (if (nil? result)
+                      "<p>尚无观察——先运行一个步骤。</p>\n"
+                      (str "<dl>\n"
+                           "<dt>退出类别</dt><dd>" (html--escape exit-class) "</dd>\n"
+                           (if (not (= error-kind nil))
+                             (str "<dt>错误</dt><dd><code>" (html--escape error-kind)
+                                  "</code> " (html--escape error-message) "</dd>\n")
+                             "")
+                           "<dt>返回值</dt><dd><code>" (html--escape value-text) "</code></dd>\n"
+                           "</dl>\n"
+                           (if (> (count output-lines) 0)
+                             (str "<h3>stdout</h3>\n<pre>\n"
+                               (str-join "\n" (map (fn [line] (html--escape line)) output-lines))
+                               "\n</pre>\n")
+                             ""))))
+                  "</section>\n"))
+           "<section class=\"steps\" aria-label=\"步骤\">\n"
+           "<h2>步骤</h2>\n"
+           (str-join "\n"
+             (map (fn [step i]
+                    (str "<div class=\"step\">\n"
+                         "<h3>步骤 " (+ i 1) "：" (html--escape (get step "title" "")) "</h3>\n"
+                         "<form method=\"post\" action=\"/experiments/" (html--escape (get record :id ""))
+                         "/run\">\n"
+                         "<input type=\"hidden\" name=\"step\" value=\"" (+ i 1) "\">\n"
+                         "<button type=\"submit\">运行步骤 " (+ i 1) "</button>\n"
+                         "</form>\n"
+                         "</div>"))
+                  steps numbering))
+           "</section>\n"
+           "<section class=\"lifecycle\" aria-label=\"会话管理\">\n"
+           "<h2>会话管理</h2>\n"
+           "<form method=\"post\" action=\"/experiments/" (html--escape (get record :id "")) "/reset\">"
+           "<button type=\"submit\">重置会话</button></form>\n"
+           "<form method=\"post\" action=\"/experiments/" (html--escape (get record :id "")) "/close\">"
+           "<button type=\"submit\">关闭会话</button></form>\n"
+           "<p class=\"note\">重置销毁全部绑定与输出，恢复初始环境；关闭后该会话不可再用。</p>\n"
+           "</section>\n"
+           "</main>\n")
+      ))
+)

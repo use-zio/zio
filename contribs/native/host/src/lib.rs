@@ -3,8 +3,10 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use zio_core::context::EvalContext;
+use zio_core::value::{NativeFn, Value};
 use zio_core::error::EvalError;
 
 pub mod execution;
@@ -173,6 +175,76 @@ impl HostPolicy {
         self.write_roots.extend(add_write);
         Ok(self)
     }
+}
+
+/// ADR-045/§11.4-1: an app-kind `.zioge` container rides its application
+/// resources in the container itself; these natives read them back.
+/// The reader is the opened container — every read re-verifies the
+/// archive's per-entry digests (fail-closed on tamper), and the name
+/// surface comes from the manifest's own contents list.
+pub fn install_image_resources(
+    ctx: &EvalContext,
+    reader: zio_core::image::zioge::ZiogeProduct,
+) -> Result<(), EvalError> {
+    use std::sync::Mutex;
+    let names: Vec<String> = reader
+        .manifest
+        .contents
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let reader = Arc::new(Mutex::new(reader.archive));
+    ctx.env.set(
+        "host/resource-names".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/resource-names", {
+            let names = names.clone();
+            move |args, _| {
+                values::arity(&args, 0)?;
+                Ok(Value::Vector(Arc::new(
+                    names.iter().map(|n| Value::String(n.clone())).collect(),
+                )))
+            }
+        }))),
+    );
+    ctx.env.set(
+        "host/resource-read".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/resource-read", {
+            let reader = Arc::clone(&reader);
+            move |args, _| {
+                values::arity(&args, 1)?;
+                let name = values::string(&args[0])?;
+                let mut reader = reader
+                    .lock()
+                    .map_err(|_| EvalError::custom("resource reader poisoned"))?;
+                let bytes = reader
+                    .read(name, "host/resource-read")
+                    .map_err(|error| {
+                        EvalError::custom(format!("resource-read: {error}"))
+                    })?;
+                Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+        }))),
+    );
+    ctx.env.set(
+        "host/resource-bytes".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/resource-bytes", {
+            let reader = Arc::clone(&reader);
+            move |args, _| {
+                values::arity(&args, 1)?;
+                let name = values::string(&args[0])?;
+                let mut reader = reader
+                    .lock()
+                    .map_err(|_| EvalError::custom("resource reader poisoned"))?;
+                let bytes = reader
+                    .read(name, "host/resource-bytes")
+                    .map_err(|error| {
+                        EvalError::custom(format!("resource-read: {error}"))
+                    })?;
+                Ok(storage::buffer(bytes))
+            }
+        }))),
+    );
+    Ok(())
 }
 
 pub fn install(ctx: &EvalContext, policy: HostPolicy) -> Result<(), EvalError> {

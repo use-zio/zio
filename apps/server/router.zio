@@ -248,6 +248,37 @@
   (let [path (get request :path "/")]
     (cond
       ((str-starts-with? path "/api/experiments") (router--api ctx request sessions))
+      ;; §11.4-2: 无 JS 表单面（与 /api/experiments 同一 runner 合同）
+      ((= path "/experiments")
+        (if (= (get request :method "GET") "POST")
+          (experiments--form-create ctx request sessions)
+          (errors--respond request "method-not-allowed" "创建会话用 POST /experiments" []
+                           {"allow" "POST"})))
+      ((str-starts-with? path "/experiments/")
+        (let [rest (subs path (count "/experiments/"))
+              parts (filter (fn [s2] (not (= s2 ""))) (str-split "/" rest))
+              k (count parts)
+              id (get parts 0 nil)
+              method (get request :method "GET")]
+          (cond
+            ((= k 1)
+              (if (= method "GET")
+                (experiments--form-page ctx request sessions id)
+                (errors--respond request "method-not-allowed" "会话页用 GET" []
+                                 {"allow" "GET"})))
+            ((= k 2)
+              (if (not (= method "POST"))
+                (errors--respond request "method-not-allowed" "表单动作接受 POST" [] {"allow" "POST"})
+                (let [action (get parts 1 nil)]
+                  (cond
+                    ((= action "run") (experiments--form-run ctx request sessions id))
+                    ((= action "reset") (experiments--form-reset ctx request sessions id))
+                    ((= action "close") (experiments--form-close ctx request sessions id))
+                    (else
+                      (errors--respond request "unknown-route"
+                                       (str "未知表单动作 " action) [] {}))))))
+            (else
+              (errors--respond request "unknown-route" "" [] {})))))
       ((str-starts-with? path "/api/")
         (errors--respond request "unknown-route" "只有 /api/experiments 一族 API" [] {}))
       ((= path "/")

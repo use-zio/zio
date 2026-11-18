@@ -4,7 +4,7 @@
 #+LANG: en
 #+TITLE: Values and Expressions
 #+REVISION: 1
-#+EXPERIMENTS: macro-expansion
+#+EXPERIMENTS: macro-expansion,multiple-values-returning
 
 * Concept
 
