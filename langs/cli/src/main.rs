@@ -1101,8 +1101,12 @@ fn main() {
 
     match result {
         Ok(val) => {
-            if val != Value::Nil {
-                println!("{val}");
+            // ADR-050 §7: the exit display comes from the real return
+            // protocol — a register still holding >1 values renders
+            // "v1; v2; …" instead of the bare primary.
+            let text = zio_core::mvalues::exit_display(&val);
+            if val != Value::Nil || text != "nil" {
+                println!("{text}");
             }
         }
         Err(e) => {

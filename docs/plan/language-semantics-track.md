@@ -1,8 +1,8 @@
 # 语言语义工作线：CL 原生能力与 Multiple Values
 
-状态：L1 已实现并验收（2026-11-19，见 docs/plan/history/2026-11-19-language-semantics-l1.md 与 ADR-044 L1 实施增补注）；L2 已实现（ADR-050，验收随 ABI 提交登记）；在线任务未同步。需求来自[语言规范与 Live 讨论](https://chatgpt.com/share/6afdb9ac-1260-83ee-8ee7-68fe33676b9b)：Zio 从启动起就提供选定的 CL 核心语义，不以加载兼容层作为前置；Multiple Values 是语言返回协议，不等于 List／Vector。目标是统一 Zio 语义，不是全面兼容 Common Lisp，也不要求每个原生操作都成为 VM 指令。
+状态：L1 已实现并验收（2026-11-19，见 docs/plan/history/2026-11-19-language-semantics-l1.md 与 ADR-044 L1 实施增补注）；L2 已实现并验收（ADR-050 + multiple_values_contract，见同日 L2 验收记录）；在线任务未同步。需求来自[语言规范与 Live 讨论](https://chatgpt.com/share/6afdb9ac-1260-83ee-8ee7-68fe33676b9b)：Zio 从启动起就提供选定的 CL 核心语义，不以加载兼容层作为前置；Multiple Values 是语言返回协议，不等于 List／Vector。目标是统一 Zio 语义，不是全面兼容 Common Lisp，也不要求每个原生操作都成为 VM 指令。
 
-**交付顺序：L1 ✅ → L2（ABI 已就位，验收登记随提交）→ 站点。** 两阶段同属 0.7 候选范围，不是二选一。
+**交付顺序：L1 ✅ → L2 ✅ → 站点。** 两阶段同属 0.7 候选范围，不是二选一。
 
 ## L1：CL 原生语义实现与 ADR-044 修订
 

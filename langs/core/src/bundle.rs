@@ -213,7 +213,9 @@ pub fn run_payload_with(
             crate::bytecode::run_source(&ctx, "bundle-entry", entry)?
         }
     };
-    Ok(value.to_string())
+    // ADR-050 §7: the top-level exit display comes from the real return
+    // protocol — the register still holding >1 values renders "v1; v2".
+    Ok(crate::mvalues::exit_display(&value))
 }
 
 /// Files live inside the bundle; `host_files` lets an unclaimed path

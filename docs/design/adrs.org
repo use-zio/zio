@@ -1427,3 +1427,26 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 ** 约束
 
 戳不含任何凭据或环境机密；产物内不写构建机器路径；未知值一律 =dev=；时间恒 UTC；不新增第二套戳格式，也不让各产物自定义字段名；界面显示的必须是所加载产物的身份，不是服务端进程的环境。
+
+#+HTML: <a id="adr-050"></a>
+
+* ADR-050：Multiple Values 返回协议——values／multiple-value-* 与双通道值寄存器
+
+*背景*：libs/std/cl.zio 声明「multiple values (zio functions return one value)」；language-semantics-track.md L2 要求冻结返回协议与合同矩阵——区分零值、一个 nil、多个值，明确单值/多值上下文、主值、缺值补齐、取值顺序与 values／multiple-value-* 语义，以及尾调用、条件分支、非局部退出、清理和续体恢复如何保值，宿主调用、旧字节码和 zioge 的兼容／拒绝策略。0.7 站点交付（P7-a §11.4）要求不加载 std.cl 的原生多值实验。触点地图（2026-11-18 探查）：VM Return/native 直通/尾调用/续体投递/DeliverPending、AST TailResult 出口、meta zi-e-value 单值出口、Value 枚举（ADR-040 32 字节门）、wire 四面同步。
+
+*决定*：
+
+1. *返回协议（合同矩阵冻结）*：每个函数默认返回恰好一个值；=values=​ 是唯一的显式多值产生形式——=(values)=​ 零值、=(values x)=​ 单值（≡ x，不盒装，寄存器零写入）、=(values x y …)=​ 多值。单值上下文取主值，零值的主值为 nil。多值上下文：=multiple-value-bind=​（第 i 个名绑第 i 个值，缺值补 nil，多余丢弃）、=multiple-value-list=​（零值→空表、单值→单元素表）、=nth-value i=​（越界→nil）、=multiple-value-call f form…=​（各形式的值依序拼接为 f 的实参——实参数动态，专用 =[:mv-call]=​ 交付）。
+2. *保值*：尾调用保值（[:values] 在尾位置经 [:return]/[:tail-call] 交付，编译器不 seal）；条件分支保值（任一分支交付多值）；dynamic-wind 的 after 不改变 body 交付；handle 的 handler body 正常完成交付保值（ADR-043 deliver 通道）；perform 的恢复值经 resume 交付。*非局部退出不保值（类型化合同）*：续体 resume、暂停/恢复投递清除寄存器——多值不跨续体恢复（CL 同为 implementation-defined；multiple_values_contract 钉板：同一 bind 的首次执行见多值，resume 重入只见单值）。
+3. *ABI＝双通道*：*VM/AST 面*用 thread-local 值寄存器（Scheduler 先例）——[:values n] 设置（n=1 快捷路径零写入）、函数调用入口无条件清除（exec_call 编译/native 两分支、call_value、AST apply——过期边界）、非局部退出清除、消费指令读后清除。*meta 面*用求值器状态通道——pending 骑在状态映射（=:mv-pending=​），=:mv-keep=​ 给主值交付一跳宽限（value 交付要么消费 keep 要么清 pending），zi-e-bind-call 清除——不经过任何宿主调用，VM 清除打不到它。*seal 纪律*：编译器知道每个 values 交付的消费者——非多值上下文的消费点（实参位、do 中间形、let init、def/set、and/or 中间步）在 [:values] 后发射 =[:mv-seal]=​（无条件清除）；标记 =:mv-just-values=​ 经透明父形（if/let-body/尾位置）流向真正的消费者，序列末形透传不 seal。新指令七枚：[:values n]／[:mv-bind [first k]]／[:mv-list]／[:nth-value]／[:mv-collect slot]／[:mv-call]／[:mv-seal]。
+4. *三面*：AST 五特殊形式臂（multiple-value-bind 求值值形式前清、返回后同步读）；编译面五臂 + seal 发射（convert.rs/wire.rs/types.rs 四面同步，wire 三层纪律照旧）；meta 五臂（:many action {:op :values} + :mv-bind/:mv-list/:mv-nth/:mv-call 四个 resume 臂，pending 纯状态操作）。=values=​ 等五名入保留名清单（特殊形式不被宏遮蔽，ADR-044 L1 增补注 §4）。
+5. *values 不是一等函数值*：=(funcall #'values …)=​ 类型化拒绝。*funcall/apply 保值分面钉板*：AST/VM 面保值（被调函数的 values 交付跨 funcall/apply 边界完整——合同钉板）；meta 面的*直接头调*保值（状态通道端到端），*经宿主中转的调用*（funcall/apply 端口边界——嵌套求值器机器不携带 pending）不保值——文档化分歧，合同分别钉板。
+6. *宿主边界*：native 函数返回单值（不设置寄存器）；宿主调用（bundle、CLI）收主值；旧字节码兼容：MODULE_VERSION 不变（同版本指令集扩展——新 runtime 向后兼容旧字节码；旧 runtime 遇新指令 fail-closed 类型化拒绝）。
+7. *调试显示来自真实返回协议*：顶层交付出口读寄存器（core mvalues::exit_display；bundle run_payload 与 CLI 脚本输出共用）——出口仍持 >1 值时显示 =v1; v2; …=​；零值与单值照旧（nil/单值不渲染寄存器）。不解析打印文本、不模拟轨迹。
+8. *性能*：单值快捷路径——(values x) 零寄存器写入；普通函数交付路径零写入；清除发生在调用入口（每调用一次 Cell 写）与 seal/消费点。锚点门照旧（L2 交付时前后对照记录）。
+
+*理由*：双通道是实测逼出来的设计——最初统一 thread-local（三面共用）在 meta 面不可行：meta 求值器跑在 VM 内，其宿主调用（callable-info/call 包装）本身就是 VM 调用，入口清除按名豁免（interpreter/mv、interpreter/call、interpreter/callable-info）是打地鼠——callable-info 在每次宿主调用的头部运行，恰在 take 之前；转状态通道后 meta 面与 VM 清除机制彻底解耦。seal 纪律解决「(do (values 1 2) 99) 作为 mv 值形式」的 CL 语义（交付 99 → bind 见单值）：编译期已知消费者，非多值消费点封口，过期窗口从时序推断变为编译期结构保证。[:values] 不做函数值：寄存器无跨交付标记机制，multiple-value-call 覆盖等价用例。
+
+*代价*：wire 七新指令（四面同步 + self-build 固定点）；AST/meta 各五新形式臂；seal 发射点遍布表达式消费位（遗漏位＝过期读——合同矩阵钉住主要消费位）；meta 面宿主中转调用不保值（文档化分歧）；顶层显示格式变化（=1; 2; 3=​——消费方按单值解析需适配；合同钉板）。
+
+*约束*：合同先行——multiple_values_contract.rs（20 测试 × 3 面 + vm-only 3 测试，不加载 std.cl）先于实现；五门照旧（release 构建／定向合同／全量 --workspace --all-features --exclude zio-lang 0 失败／self-build 字节相等／锚点 ±2%）；wire 三层纪律；L2 ABI 单独提交；不进入本 ADR：multiple-value-prog1、values-list、&aux、setf 泛化位置、多值跨续体保值、解构多值。
