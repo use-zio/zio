@@ -1,0 +1,58 @@
+;; statics.zio — 静态资源服务（沿 groiz api--web-root 模式）。
+;;
+;; 约束：
+;;   * 只从 launcher 授予的 web-root 读字节（host/read-bytes，宿主侧还有
+;;     读根白名单兜底）；
+;;   * Content-Type 按扩展名；
+;;   * 路径穿越拒绝是路由层（router--parse-path）与这里的双保险：到达
+;;     本模块的段已保证不含 ".."、"/"、"\\"，这里再拼相对路径读文件，
+;;     读不到（目录/不存在/越权）一律 404 类型化页，绝不回显文件内容。
+
+(def statics--content-types {
+  "html"  "text/html; charset=utf-8"
+  "css"   "text/css; charset=utf-8"
+  "js"    "text/javascript; charset=utf-8"
+  "mjs"   "text/javascript; charset=utf-8"
+  "json"  "application/json"
+  "map"   "application/json"
+  "svg"   "image/svg+xml"
+  "png"   "image/png"
+  "jpg"   "image/jpeg"
+  "jpeg"  "image/jpeg"
+  "gif"   "image/gif"
+  "ico"   "image/x-icon"
+  "txt"   "text/plain; charset=utf-8"
+  "org"   "text/org; charset=utf-8"
+  "xml"   "application/xml"
+  "wasm"  "application/wasm"
+  "woff"  "font/woff"
+  "woff2" "font/woff2"})
+
+(defn statics--extension [rel]
+  ;; 最后一段的扩展名（小写）；无扩展名 → ""（octet-stream）。
+  (let [segs (str-split "/" rel)]
+    (if (= (count segs) 0)
+      ""
+      (let [last-seg (get segs (- (count segs) 1) "")
+            dot (str--last-index-of last-seg ".")]
+        (if (< dot 0) "" (str-lower (subs last-seg (+ dot 1))))))))
+
+(defn statics--content-type [rel]
+  (get statics--content-types (statics--extension rel) "application/octet-stream"))
+
+;; 读 web-root 下的相对路径。segments 已解码且逐段校验；这里只负责拼
+;; 路径与读字节。失败（含空路径 = web-root 目录本身）→ 404 unknown-route
+;; 类型化页；宿主 read-bytes 的越权拒绝同样落在 404，不区分回显。
+(defn statics--serve [ctx request segments]
+  (let [root (get ctx :web-root "")
+        rel (str-join "/" segments)
+        outcome (if (or (= root "") (= rel ""))
+                  nil
+                  (try
+                    {:ok true :bytes (host/read-bytes (str root "/" rel))}
+                    (catch any nil)))]
+    (if (and (not (nil? outcome)) (get outcome :ok false))
+      {:status 200
+       :headers {"content-type" (statics--content-type rel)}
+       :body (get outcome :bytes nil)}
+      (errors--respond request "unknown-route" "静态资源不存在或不可读" [] {}))))

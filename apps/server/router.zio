@@ -1,0 +1,261 @@
+;; router.zio — 版本化路由分发。
+;;
+;; 路由面（页面，语义 HTML）：
+;;   GET/HEAD /                              → 302 到 /v/<默认ver>/<默认lang>/concepts
+;;   GET/HEAD /v/<ver>/<lang>/concepts       → 概念列表
+;;   GET/HEAD /v/<ver>/<lang>/concepts/<id>  → 概念页
+;;   GET/HEAD /v/<ver>/<lang>/experiments/<id> → 实验页
+;;   无 /v 前缀 = 默认版本/默认语言（/concepts、/experiments/<id> 也成立）
+;;   GET/HEAD 其余路径                        → web-root 静态资源（未命中 404 unknown-route）
+;;
+;; API 面（JSON，实验执行；宿主 natives 由并行片交付）：
+;;   POST   /api/experiments                 → 创建会话
+;;   GET    /api/experiments/<id>            → 状态/最近观察
+;;   POST   /api/experiments/<id>/run        → 跑一步（{step} 或 {source} 覆盖）
+;;   POST   /api/experiments/<id>/reset      → 重置
+;;   POST   /api/experiments/<id>/cancel     → 取消
+;;   DELETE /api/experiments/<id>            → 关闭并移除
+;;
+;; 错误形态：/api/* → JSON；其余 → 语义 HTML 类型化错误页（见 errors.zio）。
+;; 注：本方言的 cond 子句是列表形式（Scheme 风格，else 为缺省），全程沿用。
+
+;; ── 路径解析 ──────────────────────────────────────────────────────
+
+(def str--hex "0123456789abcdef")
+
+;; 单字符的 UTF-8 字节向量（host/bytes 给 Buffer，不进集合运算；经
+;; binary-decode :u8 逐字节转成整数向量——路径段都很短，线性足够）。
+(defn str--char-bytes [c]
+  (let [buf (host/bytes c)
+        n (host/byte-length buf)]
+    (loop [i 0 acc []]
+      (if (= i n)
+        acc
+        (recur (+ i 1) (conj acc (host/binary-decode :u8 buf i)))))))
+
+;; 段级字节安全检查：解码产生的 '/' 与 '\\' 是穿越走私 → path-escape；
+;; 控制字符与 DEL → bad-request。
+(defn str--bytes-safe [bytes]
+  (loop [i 0 slashes false controls false]
+    (cond
+      ((= i (count bytes)) {:slashes slashes :controls controls})
+      ((let [b (get bytes i nil)] (or (= b 47) (= b 92)))
+        (recur (+ i 1) true controls))
+      ((let [b (get bytes i nil)] (or (< b 32) (= b 127)))
+        (recur (+ i 1) slashes true))
+      (else (recur (+ i 1) slashes controls)))))
+
+;; 逐段百分号解码：无 % 的段原样返回；含 % 的段按字节重组后 UTF-8 解码。
+;; 返回 {:ok s} / {:error code}。非法转义或非 UTF-8 → bad-request。
+(defn str--decode-segment [seg]
+  (if (not (str-contains? seg "%"))
+    {:ok seg}
+    (let [bytes (loop [i 0 acc []]
+                  (cond
+                    ((= i (count seg)) acc)
+                    ((= (subs seg i (+ i 1)) "%")
+                      (if (> (+ i 3) (count seg))
+                        nil
+                        (let [hi (str-index-of str--hex (str-lower (subs seg (+ i 1) (+ i 2))))
+                              lo (str-index-of str--hex (str-lower (subs seg (+ i 2) (+ i 3))))]
+                          (if (or (< hi 0) (< lo 0))
+                            nil
+                            (recur (+ i 3) (conj acc (+ (* hi 16) lo)))))))
+                    (else
+                      (recur (+ i 1) (into acc (str--char-bytes (subs seg i (+ i 1))))))))]
+      (if (nil? bytes)
+        {:error "bad-request"}
+        (let [safe (str--bytes-safe bytes)]
+          (cond
+            ((get safe :slashes false) {:error "path-escape"})
+            ((get safe :controls false) {:error "bad-request"})
+            (else
+              (try
+                {:ok (host/bytes-utf8 bytes)}
+                (catch any {:error "bad-request"})))))))))
+
+;; 原始路径 → 解码段向量。
+;; 空段（首斜杠/尾斜杠/连续斜杠）与 "." 段跳过；".." 段（含编码变体）
+;; 与反斜杠（裸字符或 %5C）→ path-escape；解码失败 → bad-request。
+(defn router--parse-path [path]
+  (loop [raw (str-split "/" path) acc [] err nil]
+    (cond
+      ((not (nil? err)) {:segments acc :error err})
+      ((empty? raw) {:segments acc :error nil})
+      (else
+        (let [seg (get raw 0 nil)]
+          (if (= seg "")
+            (recur (rest raw) acc nil)
+            (let [decoded (str--decode-segment seg)
+                  s (get decoded :ok nil)]
+              (cond
+                ((not (nil? (get decoded :error nil)))
+                  (recur (rest raw) acc (get decoded :error nil)))
+                ((nil? s) (recur (rest raw) acc nil))
+                ((= s "..") (recur (rest raw) acc "path-escape"))
+                ((= s ".") (recur (rest raw) acc nil))
+                ((str-contains? s "\\") (recur (rest raw) acc "path-escape"))
+                (else (recur (rest raw) (conj acc s) nil))))))))))
+
+;; ── 应答构造 ──────────────────────────────────────────────────────
+
+(defn router--redirect [location]
+  ;; 302 带 Location 与一个无 JS 可读的最小 HTML 体。
+  {:status 302
+   :headers {"location" location "content-type" "text/html; charset=utf-8"}
+   :body (str "<!DOCTYPE html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\">"
+              "<title>重定向</title></head><body><p>已移动：<a href=\""
+              (html--escape location) "\">" (html--escape location) "</a></p></body></html>\n")})
+
+;; ── 页面路由 ──────────────────────────────────────────────────────
+
+(defn router--require-page-method [request]
+  ;; 页面路由只收 GET/HEAD；其余 405（带 allow 头）。
+  (let [method (get request :method "GET")]
+    (if (or (= method "GET") (= method "HEAD"))
+      nil
+      (errors--respond request "method-not-allowed" "页面路由接受 GET/HEAD" [] {"allow" "GET, HEAD"}))))
+
+(defn router--other-lang [content lang]
+  ;; 找一个与 lang 不同的已知语言（lang-missing 的归因用）。
+  (loop [ls (get content :languages [])]
+    (cond
+      ((empty? ls) "")
+      ((not (= (get ls 0 "") lang)) (get ls 0 ""))
+      (else (recur (rest ls))))))
+
+(defn router--concept-page [ctx request ver lang id]
+  (let [method-refusal (router--require-page-method request)
+        content (get ctx :content)
+        ids (or (get (get content :ids-at) ver nil) [])
+        resolved (content--resolve content ver lang id)]
+    (cond
+      ((not (nil? method-refusal)) method-refusal)
+      ;; id 不在本版本目录 → unknown-concept（如 v1 没有 numbers-and-precision）
+      ((not (vec--contains ids id))
+        (errors--respond request "unknown-concept"
+                         (str "概念 " id " 不在版本 " ver " 的目录") [] {}))
+      ;; 在目录但该语言 ≤ ver 无正文 → lang-missing（不静默换语言）
+      ((nil? resolved)
+        (errors--respond request "lang-missing"
+                         (str "概念 " id " 在 " ver "/" lang " 无此语言译文") [] {}))
+      (else (respond--html 200 (html--concept-page content ver lang resolved))))))
+
+(defn router--list-page [ctx request ver lang]
+  (let [method-refusal (router--require-page-method request)]
+    (if (not (nil? method-refusal))
+      method-refusal
+      (respond--html 200 (html--list-page (get ctx :content) ver lang)))))
+
+(defn router--experiment-page [ctx request ver lang exp-id]
+  (let [method-refusal (router--require-page-method request)
+        content (get ctx :content)
+        entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)
+        other (get (get content :exp-index)
+                   (content--experiment-key (router--other-lang content lang) exp-id) nil)]
+    (cond
+      ((not (nil? method-refusal)) method-refusal)
+      ((not (nil? entry)) (respond--html 200 (html--experiment-page content ver lang entry)))
+      ;; 没有本语言条目：其他语言有 → lang-missing；完全不存在 → unknown-concept
+      ((not (nil? other))
+        (errors--respond request "lang-missing"
+                         (str "实验 " exp-id " 无 " lang " 译文") [] {}))
+      (else
+        (errors--respond request "unknown-concept"
+                         (str "实验 " exp-id " 不存在") [] {})))))
+
+(defn router--pages [ctx request sessions segments]
+  (let [content (get ctx :content)
+        n (count segments)
+        prefixed (and (>= n 1) (= (get segments 0 nil) "v"))
+        ;; 前缀路由：/v/<ver>/<lang>/…；无前缀 = 默认版本/默认语言。
+        ver (if prefixed (get segments 1 nil) (get content :default-version ""))
+        lang (if prefixed (get segments 2 nil) (get content :default-lang ""))
+        rest (if prefixed
+               (if (>= n 3) (slice segments 3 n) [])
+               segments)
+        m (count rest)
+        head (if (>= m 1) (get rest 0 nil) "")
+        version-ok (vec--contains (get content :versions []) ver)
+        lang-ok (vec--contains (get content :languages []) lang)]
+    (cond
+      ;; /v 或 /v/<ver> 段数不足：不猜语义 → unknown-route
+      ((and prefixed (< n 3))
+        (errors--respond request "unknown-route" "前缀路由需要 /v/<版本>/<语言>/…" [] {}))
+      ((not version-ok)
+        (errors--respond request "unknown-version" (str "版本 " ver " 未知") [] {}))
+      ((not lang-ok)
+        (errors--respond request "lang-missing" (str "语言 " lang " 未知") [] {}))
+      ((= m 0)
+        ;; /v/<ver>/<lang>（或裸内容根）→ 归一到概念列表
+        (router--redirect (str "/v/" ver "/" lang "/concepts")))
+      ((= head "concepts")
+        (cond
+          ((= m 1) (router--list-page ctx request ver lang))
+          ((= m 2) (router--concept-page ctx request ver lang (get rest 1 nil)))
+          (else (errors--respond request "unknown-route" "concepts 下只有列表与单概念页" [] {}))))
+      ((= head "experiments")
+        (cond
+          ((= m 2) (router--experiment-page ctx request ver lang (get rest 1 nil)))
+          (else (errors--respond request "unknown-route" "experiments/<id> 才是实验页" [] {}))))
+      ;; /v 前缀下不挂静态资源（静态只在根）
+      (prefixed
+        (errors--respond request "unknown-route" "版本化前缀下没有此页面" [] {}))
+      (else (statics--serve ctx request segments)))))
+
+;; ── API 路由 ──────────────────────────────────────────────────────
+
+(defn router--api [ctx request sessions]
+  (let [path (get request :path "/")
+        method (get request :method "GET")
+        prefix "/api/experiments"
+        rest (if (> (count path) (count prefix)) (subs path (count prefix)) "")
+        parts (filter (fn [s] (not (= s ""))) (str-split "/" rest))
+        k (count parts)]
+    (cond
+      ((= k 0)
+        (if (= method "POST")
+          (experiments--api-create ctx request sessions)
+          (errors--respond request "method-not-allowed" "创建会话用 POST /api/experiments" []
+                           {"allow" "POST"})))
+      ((= k 1)
+        (let [id (get parts 0 nil)]
+          (cond
+            ((= method "GET") (experiments--api-status ctx request sessions id))
+            ((= method "DELETE") (experiments--api-close ctx request sessions id))
+            (else
+              (errors--respond request "method-not-allowed" "会话资源接受 GET/DELETE" []
+                               {"allow" "GET, DELETE"})))))
+      ((= k 2)
+        (let [id (get parts 0 nil)
+              action (get parts 1 nil)]
+          (if (not (= method "POST"))
+            (errors--respond request "method-not-allowed" "实验动作接受 POST" [] {"allow" "POST"})
+            (cond
+              ((= action "run") (experiments--api-run ctx request sessions id))
+              ((= action "reset") (experiments--api-reset ctx request sessions id))
+              ((= action "cancel") (experiments--api-cancel ctx request sessions id))
+              (else
+                (errors--respond request "unknown-route"
+                                 (str "未知实验动作 " action) [] {}))))))
+      (else
+        (errors--respond request "unknown-route" "" [] {})))))
+
+;; ── 总分发 ────────────────────────────────────────────────────────
+;; 返回 :status/:headers/:body（pump 直接交给 host/http-reply），可带
+;; :sessions（实验 API 更新后的会话表，pump 用它续泵）。
+(defn router--dispatch [ctx request sessions]
+  (let [path (get request :path "/")]
+    (cond
+      ((str-starts-with? path "/api/experiments") (router--api ctx request sessions))
+      ((str-starts-with? path "/api/")
+        (errors--respond request "unknown-route" "只有 /api/experiments 一族 API" [] {}))
+      ((= path "/")
+        (let [content (get ctx :content)]
+          (router--redirect (str "/v/" (get content :default-version "v1")
+                                "/" (get content :default-lang "zh") "/concepts"))))
+      (else
+        (let [parsed (router--parse-path path)]
+          (if (not (nil? (get parsed :error nil)))
+            (errors--respond request (get parsed :error nil) "" [] {})
+            (router--pages ctx request sessions (get parsed :segments []))))))))

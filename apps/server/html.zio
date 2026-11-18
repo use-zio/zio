@@ -1,0 +1,261 @@
+;; html.zio — 语义 HTML 渲染（SSR）。
+;;
+;; 无 JS 合同：全部页面零 <script>，正文、导航、实验步骤纯 HTML 可读。
+;; concepts-graph.json 里的 html 字段是服务端可信内容，逐字嵌入 <article>；
+;; 其余一切插值（标题、id、路径、错误回显）都过 html--escape。
+
+(defn html--escape [s]
+  ;; 顺序固定：先 & 再标签符，避免二次转义。
+  (-> (str s)
+      (str-replace "&" "&amp;")
+      (str-replace "<" "&lt;")
+      (str-replace ">" "&gt;")
+      (str-replace "\"" "&quot;")
+      (str-replace "'" "&#39;")))
+
+;; 页面骨架。lang 属性随内容语言走（zh 页 lang="zh"，en 页 lang="en"），
+;; 无前缀样式表来自 web-root 的 /styles.css。
+(defn html--page [lang title description body]
+  (str "<!DOCTYPE html>\n"
+       "<html lang=\"" (html--escape lang) "\">\n"
+       "<head>\n"
+       "<meta charset=\"utf-8\">\n"
+       "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+       "<meta name=\"description\" content=\"" (html--escape description) "\">\n"
+       "<title>" (html--escape title) "</title>\n"
+       "<link rel=\"stylesheet\" href=\"/styles.css\">\n"
+       "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\n"
+       "</head>\n"
+       "<body>\n"
+       "<header>\n"
+       "<nav aria-label=\"站点导航\"><a href=\"/\">首页</a></nav>\n"
+       "</header>\n"
+       body
+       "<footer><p>zioge P7-a SSR · 内容源 concepts-graph.json · 零 JS 语义 HTML</p></footer>\n"
+       "</body>\n</html>\n"))
+
+;; ── 内容索引访问（索引由 content.zio 建立） ─────────────────────────
+
+(defn html--ids-at [content ver]
+  (get (get content :ids-at) ver nil))
+
+(defn html--versions-up-to [content ver]
+  ;; 版本序里 ver 及其之前的前缀——继承解析只允许向早期版本回看。
+  (let [versions (get content :versions [])
+        pos (content--index-of versions ver)]
+    (if (< pos 0) [] (slice versions 0 (+ pos 1)))))
+
+;; ── 切换器 ────────────────────────────────────────────────────────
+
+;; 版本切换：目标版本的概念目录里有此 id 就给链接；没有就显式标注
+;; 「该版本无此概念」——绝不静默回退。
+(defn html--version-switches [content ver lang id]
+  (str-join " · "
+    (map (fn [v]
+           (cond
+             ((= v ver)
+               (str "<span class=\"current\" data-current-version=\""
+                    (html--escape v) "\">" (html--escape v) "（当前）</span>"))
+             ((and (not (nil? (html--ids-at content v)))
+                   (vec--contains (html--ids-at content v) id))
+               (str "<a href=\"/v/" (html--escape v) "/" (html--escape lang) "/concepts/"
+                    (html--escape id) "\">" (html--escape v) "</a>"))
+             ((not (nil? (html--ids-at content v)))
+               (str "<span class=\"missing\" data-missing-version=\"" (html--escape v)
+                    "\">" (html--escape v) "（该版本无此概念）</span>"))
+             (else (html--escape v))))
+         (get content :versions []))))
+
+;; 语言切换：同概念另一语言有译文给链接；没有就显式标注「该语言无此翻译」
+;; （计划 §8.3：回退语言必须显式标注）。判断走继承解析（≤ ver 的最近正文）。
+(defn html--lang-switches [content ver lang id]
+  (str-join " · "
+    (map (fn [l]
+           (cond
+             ((= l lang)
+               (str "<span class=\"current\" data-current-lang=\""
+                    (html--escape l) "\">" (html--escape l) "（当前）</span>"))
+             ((nil? (content--resolve content ver l id))
+               (str "<span class=\"missing\" data-missing-lang=\"" (html--escape l)
+                    "\">" (html--escape l) "（该语言无此翻译）</span>"))
+             (else
+               (str "<a href=\"/v/" (html--escape ver) "/" (html--escape l) "/concepts/"
+                    (html--escape id) "\">" (html--escape l) "</a>"))))
+         (get content :languages []))))
+
+;; 概念间链接项：能解析就给链接；解析不了按原因标注（语言缺 or 版本缺）。
+(defn html--concept-ref [content ver lang target-id]
+  (let [resolved (content--resolve content ver lang target-id)]
+    (cond
+      ((not (nil? resolved))
+        (let [entry (get resolved :entry)]
+          (str "<a href=\"/v/" (html--escape ver) "/" (html--escape lang) "/concepts/"
+               (html--escape target-id) "\">" (html--escape (get entry "title" target-id)) "</a>")))
+      ((vec--contains (or (html--ids-at content ver) []) target-id)
+        (str "<span class=\"missing\" data-missing-lang>" (html--escape target-id)
+             "（该语言无此翻译）</span>"))
+      (else
+        (str "<span class=\"missing\" data-missing-version>" (html--escape target-id)
+             "（该版本无此概念）</span>")))))
+
+(defn html--relation-list [content ver lang heading target-ids]
+  (str "<h2>" (html--escape heading) "</h2>\n"
+       (if (empty? target-ids)
+         "<p>无</p>\n"
+         (str "<ul class=\"relations\">\n"
+              (str-join "\n"
+                (map (fn [t] (str "<li>" (html--concept-ref content ver lang t) "</li>")) target-ids))
+              "\n</ul>\n"))))
+
+;; 实验链接列表：当前语言有该实验条目就链接；没有就显式标注。
+(defn html--experiment-list [content ver lang exp-ids]
+  (str "<h2>相关实验</h2>\n"
+       (if (empty? exp-ids)
+         "<p>无</p>\n"
+         (str "<ul class=\"experiments\">\n"
+              (str-join "\n"
+                (map (fn [e]
+                       (let [entry (get (get content :exp-index) (content--experiment-key lang e) nil)]
+                         (if (nil? entry)
+                           (str "<li><span class=\"missing\" data-missing-lang>"
+                                (html--escape e) "（该语言无此实验译文）</span></li>")
+                           (str "<li><a href=\"/v/" (html--escape ver) "/" (html--escape lang)
+                                "/experiments/" (html--escape e) "\">"
+                                (html--escape (get entry "title" e)) "</a></li>"))))
+                     exp-ids))
+              "\n</ul>\n"))))
+
+;; ── 页面 ──────────────────────────────────────────────────────────
+
+;; 概念页。<article> 逐字嵌入内容源的渲染 HTML；relations 派生前序/后续；
+;; experiments 派生实验链接；继承概念（v2 沿用 v1 正文）带显式标注。
+(defn html--concept-page [content ver lang resolved]
+  (let* [entry (get resolved :entry)
+         served-ver (get resolved :served-ver ver)
+         inherited (get resolved :inherited false)
+         id (get entry "id" "")
+         title (get entry "title" "")
+         base (str "/v/" ver "/" lang)
+         relations (get entry "relations" [])
+         prereqs (map (fn [r] (get r "target" ""))
+                      (filter (fn [r] (= (get r "kind" "") "prerequisite")) relations))
+         successors (content--successors content ver id)]
+    (html--page lang
+      (str title " — " ver "/" lang " — zioge 概念")
+      (str "zioge 概念「" title "」（" ver "/" lang "）——语义 HTML，零 JS 可读")
+      (str "<main>\n"
+           "<nav class=\"switches\" aria-label=\"版本与语言\">\n"
+           "<p>版本：" (html--version-switches content ver lang id) "</p>\n"
+           "<p>语言：" (html--lang-switches content ver lang id) "</p>\n"
+           "<p><a href=\"" base "/concepts\">概念列表</a></p>\n"
+           "</nav>\n"
+           (if inherited
+             (str "<p class=\"inherited\" data-served-version=\"" (html--escape served-ver)
+                  "\">注：本概念在 " (html--escape ver) " 无独立正文，正文沿自 "
+                  (html--escape served-ver) "（未修订即沿用——显式标注而非静默回退）。</p>\n")
+             "")
+           "<article>\n"
+           "<h1>" (html--escape title) "</h1>\n"
+           (get entry "html" "")
+           "</article>\n"
+           "<section class=\"relations\" aria-label=\"概念关系\">\n"
+           (html--relation-list content ver lang "前序概念" prereqs)
+           (html--relation-list content ver lang "后续概念" successors)
+           (html--experiment-list content ver lang (get entry "experiments" []))
+           "</section>\n"
+           "</main>\n"))))
+
+;; 概念列表页：列出该版本概念目录的全部 id（含继承概念）。
+(defn html--list-page [content ver lang]
+  (let [ids (or (html--ids-at content ver) [])
+        base (str "/v/" ver "/" lang)]
+    (html--page lang
+      (str "概念列表 — " ver "/" lang " — zioge")
+      (str "zioge 概念目录（" ver "/" lang "），共 " (count ids) " 个概念")
+      (str "<main>\n"
+           "<h1>概念列表（" (html--escape ver) " · " (html--escape lang) "）</h1>\n"
+           "<nav class=\"switches\" aria-label=\"版本与语言\">\n"
+           "<p>版本："
+           (str-join " · "
+             (map (fn [v]
+                    (if (= v ver)
+                      (str "<span class=\"current\" data-current-version=\"" (html--escape v) "\">"
+                           (html--escape v) "（当前）</span>")
+                      (str "<a href=\"/v/" (html--escape v) "/" (html--escape lang) "/concepts\">"
+                           (html--escape v) "</a>")))
+                  (get content :versions [])))
+           "</p>\n"
+           "<p>语言："
+           (str-join " · "
+             (map (fn [l]
+                    (if (= l lang)
+                      (str "<span class=\"current\" data-current-lang=\"" (html--escape l) "\">"
+                           (html--escape l) "（当前）</span>")
+                      (str "<a href=\"/v/" (html--escape ver) "/" (html--escape l) "/concepts\">"
+                           (html--escape l) "</a>")))
+                  (get content :languages [])))
+           "</p>\n"
+           "</nav>\n"
+           "<ul class=\"concepts\">\n"
+           (str-join "\n"
+             (map (fn [id]
+                    (let [resolved (content--resolve content ver lang id)]
+                      (if (nil? resolved)
+                        (str "<li><span class=\"missing\" data-missing-lang>"
+                             (html--escape id) "（该语言无此翻译）</span></li>")
+                        (str "<li><a href=\"/v/" (html--escape ver) "/" (html--escape lang)
+                             "/concepts/" (html--escape id) "\">"
+                             (html--escape (get (get resolved :entry) "title" id)) "</a>"
+                             (if (get resolved :inherited false)
+                               (str " <span class=\"inherited\" data-served-version=\""
+                                    (html--escape (get resolved :served-ver "")) "\">（正文沿自 "
+                                    (html--escape (get resolved :served-ver "")) "）</span>")
+                               "")
+                             "</li>"))))
+                  ids))
+           "\n</ul>\n"
+           "</main>\n"))))
+
+;; 实验页：正文（含种子代码与逐步命令，已在 <pre><code> 里）+ 步骤总览表
+;; （编号 / 步骤 / 预期观察）。纯展示——执行走 /api/experiments。
+(defn html--experiment-page [content ver lang entry]
+  (let* [exp-id (get entry "id" "")
+         title (get entry "title" "")
+         base (str "/v/" ver "/" lang)
+         concept-id (get entry "concept" "")
+         resolved (content--resolve content ver lang concept-id)
+         steps (get entry "steps" [])
+         numbering (range (count steps))]
+    (html--page lang
+      (str title " — " ver "/" lang " — zioge 实验")
+      (str "zioge 实验「" title "」（" ver "/" lang "）——步骤代码与预期观察，零 JS 可读")
+      (str "<main>\n"
+           "<nav class=\"switches\" aria-label=\"位置\">\n"
+           (if (nil? resolved)
+             (str "<p>关联概念 " (html--escape concept-id)
+                  "（<span class=\"missing\">在 " (html--escape ver) "/" (html--escape lang)
+                  " 无此概念</span>）</p>\n")
+             (str "<p><a href=\"" base "/concepts/" (html--escape concept-id) "\">返回概念："
+                  (html--escape (get (get resolved :entry) "title" concept-id)) "</a></p>\n"))
+           "<p><a href=\"" base "/concepts\">概念列表</a></p>\n"
+           "</nav>\n"
+           "<article>\n"
+           "<h1>" (html--escape title) "</h1>\n"
+           (get entry "html" "")
+           "</article>\n"
+           "<section class=\"steps\" aria-label=\"步骤总览\">\n"
+           "<h2>步骤总览</h2>\n"
+           "<table>\n"
+           "<thead><tr><th>编号</th><th>步骤</th><th>预期观察</th></tr></thead>\n"
+           "<tbody>\n"
+           (str-join "\n"
+             (map (fn [step i]
+                    (str "<tr><td>" (+ i 1) "</td>"
+                         "<td>" (html--escape (get step "title" "")) "</td>"
+                         "<td>" (html--escape (get step "observation" "")) "</td></tr>"))
+                  steps numbering))
+           "\n</tbody>\n"
+           "</table>\n"
+           "<p class=\"note\">执行实验走 <code>POST /api/experiments</code>（JSON API）；无 JS 时本页仅提供阅读——步骤代码已在上方 &lt;pre&gt;&lt;code&gt; 中逐字可见。</p>\n"
+           "</section>\n"
+           "</main>\n"))))
