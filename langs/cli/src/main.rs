@@ -554,6 +554,10 @@ fn app_context(launch: &AppLaunch) -> Result<EvalContext, EvalError> {
             argv: std::env::args().skip(1).collect(),
             network: true,
             process: true,
+            // P7-a：应用面授予受限实验会话（host/experiment-*）。用户
+            // 代码只在 runner 子进程求值（ADR-048 决定 5）；普通脚本
+            // 模式不授——experiments 缺省 false，调用即 capability 错误。
+            experiments: true,
             tensor: launch.tensor_backend.is_some(),
             stdio: true,
             ..Default::default()
