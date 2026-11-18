@@ -21,9 +21,12 @@
 ;; detail 带原始错误串，方便宿主侧合并后的集成定位。
 
 (def experiments--source-cap 65536)
-(def experiments--budget {:steps 20000 :timeout-ms 60000})
-;; 注：:budgets 的键形状是冻结合同的占位（steps/timeout-ms），宿主侧合并
-;; 后如契约键名不同，在集成测试时对齐这一处即可。
+(def experiments--budget {:fuel 1000000 :max_duration_ms 60000})
+;; :budgets 键名沿 MCP 层 parse_experiment_budgets 的冻结字段
+;; （fuel/max_duration_ms/max_output_bytes/depth/workspace_quota）——
+;; 一个消费者可读 MCP 与本应用两边的预算形状。fuel 1M 步、墙钟 60 秒：
+;; 1M 沿 P4 恢复钩子先例——种子回放（创建期有界回放初始环境）与实验步骤
+;; 都在同一预算内；输出帽与深度用 runner 缺省，lifetime 兜底仍在。
 
 (defn experiments--new-id []
   (host/sha256 (host/byte-concat

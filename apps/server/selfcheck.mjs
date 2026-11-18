@@ -378,25 +378,113 @@ async function runAssertions() {
     assert("15 并发 20 请求全部正确响应无串页", ok, detail.join("; "));
   }
 
-  // ── 实验 API（SKIP：宿主 natives 由并行片交付，未合并） ────────────
+  // ── 实验 API（端到端：宿主 experiment-* natives 已合并，经受限 runner 子进程） ──
   {
-    const res = await request("POST", "/api/experiments", {
-      body: JSON.stringify({ experiment: "closure-sharing-isolation", version: "v1", lang: "zh" }),
-      headers: { "content-type": "application/json" },
-    });
-    // 无论端点以何种形态失败（unknown-native / 503），本片都不把实验 API
-    // 计入验收：宿主侧 (host/experiment-*) 尚未合并。列出 SKIP 并注明。
-    record(
-      "16 [SKIP] POST /api/experiments 创建会话",
-      "SKIP",
-      "待宿主 experiment-* natives 合并后由主会话集成测试（本片不测实验执行路径）",
-    );
-    record(
-      "17 [SKIP] POST /api/experiments/<id>/run|reset|cancel、DELETE、GET 状态",
-      "SKIP",
-      "待宿主 experiment-* natives 合并后由主会话集成测试",
-    );
-    console.log(`      （实验 API 现网响应：${res.status}，端点存在、按 unknown-native/503 处理）`);
+    // 16. 创建会话：POST /api/experiments → 201 + 64 位 hex 会话 id
+    let sessionId = null;
+    {
+      const res = await request("POST", "/api/experiments", {
+        body: JSON.stringify({ experiment: "closure-sharing-isolation", version: "v1", lang: "zh" }),
+        headers: { "content-type": "application/json" },
+      });
+      let body = {};
+      try { body = JSON.parse(res.body); } catch {}
+      sessionId = body.session;
+      const hexOk = typeof sessionId === "string" && /^[0-9a-f]{64}$/.test(sessionId);
+      assert(
+        "16 POST /api/experiments 创建会话 201 + 64 位 hex 会话 id",
+        res.status === 201 && hexOk && body.experiment === "closure-sharing-isolation",
+        `status=${res.status} session=${sessionId} body=${res.body.slice(0, 120)}`,
+      );
+    }
+
+    // 17. 运行步骤 + pid 隔离 + 会话共享 + reset + close 语义
+    if (sessionId) {
+      // 17a. 跑一步：观察值 + exit_class=Completed + **pid ≠ 服务器 pid**
+      //      （用户代码在 runner 子进程求值，SSR 进程不执行用户代码——ADR-048）
+      let runnerPid = null;
+      {
+        const res = await request("POST", `/api/experiments/${sessionId}/run`, {
+          body: JSON.stringify({ source: "(def shared-state-base 40)" }),
+          headers: { "content-type": "application/json" },
+        });
+        let body = {};
+        try { body = JSON.parse(res.body); } catch {}
+        const result = body.result ?? {};
+        runnerPid = result.record?.pid ?? null;
+        assert(
+          "17a 会话 run 步骤 200 + Completed + pid ≠ 服务器 pid（子进程隔离）",
+          res.status === 200
+            && result.record?.exit_class === "Completed"
+            && Number.isInteger(runnerPid) && runnerPid > 0 && runnerPid !== child.pid,
+          `status=${res.status} exit_class=${result.record?.exit_class} runner_pid=${runnerPid} server_pid=${child.pid}`,
+        );
+      }
+      // 17b. 步骤共享同一持久上下文：上一步的定义这一步可见
+      {
+        const res = await request("POST", `/api/experiments/${sessionId}/run`, {
+          body: JSON.stringify({ source: "(+ shared-state-base 2)" }),
+          headers: { "content-type": "application/json" },
+        });
+        let body = {};
+        try { body = JSON.parse(res.body); } catch {}
+        const value = body.result?.observation?.value_text;
+        assert(
+          "17b 步骤共享持久上下文（上步定义本步可用 → 42）",
+          res.status === 200 && String(value).includes("42"),
+          `status=${res.status} value=${JSON.stringify(value)}`,
+        );
+      }
+      // 17c. reset 回初始环境：定义消失（求值未绑定符号 → LanguageError）
+      {
+        await request("POST", `/api/experiments/${sessionId}/reset`, { body: "{}", headers: { "content-type": "application/json" } });
+        const res = await request("POST", `/api/experiments/${sessionId}/run`, {
+          body: JSON.stringify({ source: "shared-state-base" }),
+          headers: { "content-type": "application/json" },
+        });
+        let body = {};
+        try { body = JSON.parse(res.body); } catch {}
+        assert(
+          "17c reset 后定义消失（求值未绑定符号 → LanguageError）",
+          res.status === 200 && body.result?.record?.exit_class === "LanguageError",
+          `status=${res.status} exit_class=${body.result?.record?.exit_class}`,
+        );
+      }
+      // 17d. DELETE 关闭会话 → 会话从表移除，后续请求 unknown-session
+      {
+        const del = await request("DELETE", `/api/experiments/${sessionId}`);
+        const after = await request("POST", `/api/experiments/${sessionId}/run`, {
+          body: JSON.stringify({ source: "(+ 1 1)" }),
+          headers: { "content-type": "application/json" },
+        });
+        assert(
+          "17d DELETE 关闭会话 → 后续 run unknown-session（无泄漏句柄）",
+          del.status === 200 && after.status === 404 && after.body.includes("unknown-session"),
+          `del=${del.status} after=${after.status} body=${after.body.slice(0, 100)}`,
+        );
+      }
+    }
+
+    // 18. 客户端路径边界：创建请求携带 image/path 字段也被忽略（源码只从
+    //     服务端内容取——客户端不能让服务器加载任意镜像，§8.3）
+    {
+      const res = await request("POST", "/api/experiments", {
+        body: JSON.stringify({
+          experiment: "macro-expansion", version: "v1", lang: "zh",
+          seed_image: "/etc/passwd", image: "/etc/passwd", path: "/etc/passwd",
+        }),
+        headers: { "content-type": "application/json" },
+      });
+      let body = {};
+      try { body = JSON.parse(res.body); } catch {}
+      const ok = res.status === 201 && typeof body.session === "string";
+      if (ok) await request("DELETE", `/api/experiments/${body.session}`);
+      assert(
+        "18 客户端注入 seed_image/path 字段被忽略（源码只从服务端内容取）",
+        ok,
+        `status=${res.status} body=${res.body.slice(0, 120)}`,
+      );
+    }
   }
 }
 
