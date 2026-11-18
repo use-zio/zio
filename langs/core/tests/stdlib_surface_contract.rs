@@ -289,7 +289,7 @@ fn when_and_unless_take_exactly_one_branch() {
     // The test expression is required; a call without it is refused by
     // the variadic binding (at least one fixed parameter).
     let wrong_arity = |src: &str| match run(src) {
-        Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
+        Err(EvalError::MissingRequiredArg { min: 1, got: 0, .. }) => {}
         other => panic!("{src} must refuse the missing test, got {other:?}"),
     };
     wrong_arity("(when)");
@@ -823,7 +823,7 @@ fn as_threads_under_a_name() {
         ("(as-> [1 2] v (get v 0) (+ 100 v))", "101"),
     ]);
     match run("(as-> 5)") {
-        Err(EvalError::WrongArgCountMin { min: 2, got: 1, .. }) => {}
+        Err(EvalError::MissingRequiredArg { min: 2, got: 1, .. }) => {}
         other => panic!("(as-> 5) must refuse one argument, got {other:?}"),
     };
 }
@@ -931,7 +931,7 @@ fn range_list_is_the_list_counterpart_of_range() {
     expect_rejection("(range-list :a :b)", "type error");
     // Zero args: refused by the variadic binding, like every defn.
     match run("(range-list)") {
-        Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
+        Err(EvalError::MissingRequiredArg { min: 1, got: 0, .. }) => {}
         other => panic!("(range-list) must refuse zero args, got {other:?}"),
     }
     // Three arguments are refused by name, not passed through.

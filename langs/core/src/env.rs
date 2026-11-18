@@ -466,7 +466,10 @@ impl Env {
     ) -> Result<Gc<Env>, EvalError> {
         let min_args = params.len();
         if args.len() < min_args {
-            return Err(EvalError::wrong_arg_count_min(min_args, args.len()));
+            // ADR-044 L1 增补注: parameter-binding under-min carries the
+            // typed CL name (missing-required-arg); the generic min-arity
+            // error keeps serving native/macro arity checks.
+            return Err(EvalError::missing_required_arg(min_args, args.len()));
         }
         let env = Gc::new(Env::new(Some(outer.clone())));
         // Bind named params

@@ -850,7 +850,16 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             let name = string(&args[2])?;
             env.get(name)
                 .or_else(|| crate::special::module_forms::resolve_qualified(engine, name))
-                .ok_or_else(|| EvalError::symbol_not_found(name))
+                .ok_or_else(|| {
+                    // ADR-044 L1 增补注: the value-position hint matches the
+                    // AST/VM faces — a name that only exists in the function
+                    // slot (defun, flet, labels) reads with #'name.
+                    if env.get_fn(&name).is_some() {
+                        EvalError::function_hint(name.clone())
+                    } else {
+                        EvalError::symbol_not_found(name)
+                    }
+                })
         }
         "owned" => {
             arity(args, 3)?;
@@ -905,7 +914,10 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                     value.unwrap_or(Value::Nil)
                 ])))
             } else {
-                value.ok_or_else(|| EvalError::undefined_function(name))
+                // ADR-044 L1 增补注: all resolution misses keep the WP-07
+                // wording "symbol not found" on every face (the meta face
+                // said "undefined function" — a cross-face divergence).
+                value.ok_or_else(|| EvalError::symbol_not_found(name))
             }
         }
         "set" | "update" => {
@@ -1297,6 +1309,11 @@ fn typed_error(kind: &Value, payload: &Value) -> Result<EvalError, EvalError> {
         "macro" => EvalError::macro_error(string(payload)?),
         "custom" => EvalError::custom(string(payload)?),
         "not-function" => EvalError::not_a_function(string(payload)?),
+        "missing-required-arg" => {
+            let values: Vec<Value> = vector_value(payload)?.iter().cloned().collect();
+            arity(&values, 2)?;
+            EvalError::missing_required_arg(integer(&values[0])?, integer(&values[1])?)
+        }
         "recur-not-tail" => EvalError::recur_not_tail(),
         "recur-without-loop" => EvalError::recur_without_loop(),
         "arity" | "min-arity" | "range-arity" => {
@@ -1890,6 +1907,7 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }
+        | EvalError::MissingRequiredArg { span, .. }
         | EvalError::WrongArgCountRange { span, .. }
         | EvalError::IndexOutOfBounds { span, .. }
         | EvalError::TypeError { span, .. }

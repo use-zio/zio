@@ -128,6 +128,20 @@ pub(crate) enum WireInstruction {
     EndEffectHandler,
     #[serde(rename = "deliver-pending")]
     DeliverPending,
+    #[serde(rename = "values")]
+    Values(u32),
+    #[serde(rename = "mv-bind")]
+    MvBind(u32, u32),
+    #[serde(rename = "mv-list")]
+    MvList,
+    #[serde(rename = "nth-value")]
+    NthValue,
+    #[serde(rename = "mv-collect")]
+    MvCollect(usize),
+    #[serde(rename = "mv-call")]
+    MvCall,
+    #[serde(rename = "mv-seal")]
+    MvSeal,
     #[serde(rename = "signal")]
     Signal(usize),
     #[serde(rename = "invoke-restart")]
@@ -399,6 +413,13 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Perform(n) => WireInstruction::Perform(*n),
         Instruction::EndEffectHandler => WireInstruction::EndEffectHandler,
         Instruction::DeliverPending => WireInstruction::DeliverPending,
+        Instruction::Values(n) => WireInstruction::Values(*n),
+        Instruction::MvBind(first, count) => WireInstruction::MvBind(*first, *count),
+        Instruction::MvList => WireInstruction::MvList,
+        Instruction::NthValue => WireInstruction::NthValue,
+        Instruction::MvCollect(slot) => WireInstruction::MvCollect(*slot),
+        Instruction::MvCall => WireInstruction::MvCall,
+        Instruction::MvSeal => WireInstruction::MvSeal,
         Instruction::Signal(n) => WireInstruction::Signal(*n),
         Instruction::InvokeRestart(n) => WireInstruction::InvokeRestart(*n),
         Instruction::FindRestart => WireInstruction::FindRestart,
@@ -478,6 +499,13 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::Perform(n) => Instruction::Perform(*n),
         WireInstruction::EndEffectHandler => Instruction::EndEffectHandler,
         WireInstruction::DeliverPending => Instruction::DeliverPending,
+        WireInstruction::Values(n) => Instruction::Values(*n),
+        WireInstruction::MvBind(first, count) => Instruction::MvBind(*first, *count),
+        WireInstruction::MvList => Instruction::MvList,
+        WireInstruction::NthValue => Instruction::NthValue,
+        WireInstruction::MvCollect(slot) => Instruction::MvCollect(*slot),
+        WireInstruction::MvCall => Instruction::MvCall,
+        WireInstruction::MvSeal => Instruction::MvSeal,
         WireInstruction::Signal(n) => Instruction::Signal(*n),
         WireInstruction::InvokeRestart(n) => Instruction::InvokeRestart(*n),
         WireInstruction::FindRestart => Instruction::FindRestart,

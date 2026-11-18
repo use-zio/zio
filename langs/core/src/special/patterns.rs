@@ -734,6 +734,9 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
     }
     // Fixed-arity guard: with no &rest and no &key, extra arguments are a
     // typed rejection (CL too-many-args), raised before the body runs.
+    // ADR-044 L1 增补注: the condition name must be quoted — `error!`
+    // evaluates it, and the dispatcher's no-matching-arity arm already
+    // carries `(quote …)`; this arm must not diverge.
     if rest_param.is_none() && keys.is_empty() {
         pairs.push((
             "%arity-guard".into(),
@@ -751,9 +754,143 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
                     Sexp::List(
                         Vector::from(vec![
                             sym("error!"),
-                            sym("too-many-args"),
+                            Sexp::List(
+                                Vector::from(vec![sym("quote"), sym("too-many-args")]),
+                                None,
+                            ),
                             Sexp::Integer(optionals.len() as i64, None),
                             list1("count", sym("%args")),
+                        ]),
+                        None,
+                    ),
+                    Sexp::Nil,
+                ]),
+                None,
+            ),
+        ));
+    }
+    // Keyword guard (ADR-044 L1 增补注): every keyword argument in the
+    // key region must be a declared key — an undeclared one is a typed
+    // rejection (CL invalid-keyword-arg), raised before the body runs.
+    // Previously an undeclared key silently bound nil. The scan starts at
+    // the first non-positional argument (%args excludes the required
+    // params, so optionals.len() is where the key region begins); a
+    // keyword seen there that is not in the declared set fires the
+    // condition with the offending keyword as payload.
+    if !keys.is_empty() {
+        let start = optionals.len() as i64;
+        let undeclared = Sexp::List(
+            Vector::from(vec![
+                sym("error!"),
+                Sexp::List(
+                    Vector::from(vec![sym("quote"), sym("invalid-keyword-arg")]),
+                    None,
+                ),
+                sym("k"),
+            ]),
+            None,
+        );
+        // (if (= k :k1) nil (if (= k :k2) nil …undeclared))
+        let chain = keys.iter().rev().fold(undeclared, |acc, (name, _)| {
+            Sexp::List(
+                Vector::from(vec![
+                    sym("if"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("="),
+                            sym("k"),
+                            Sexp::Keyword(name.clone(), None),
+                        ]),
+                        None,
+                    ),
+                    Sexp::Nil,
+                    acc,
+                ]),
+                None,
+            )
+        });
+        pairs.push((
+            "%kw-guard".into(),
+            Sexp::List(
+                Vector::from(vec![
+                    sym("do"),
+                    Sexp::List(
+                        Vector::from(vec![
+                            sym("loop"),
+                            Sexp::Vector(
+                                Vector::from(vec![sym("i"), Sexp::Integer(start, None)]),
+                                None,
+                            ),
+                            Sexp::List(
+                                Vector::from(vec![
+                                    sym("if"),
+                                    Sexp::List(
+                                        Vector::from(vec![
+                                            sym("<"),
+                                            sym("i"),
+                                            list1("count", sym("%args")),
+                                        ]),
+                                        None,
+                                    ),
+                                    Sexp::List(
+                                        Vector::from(vec![
+                                            sym("do"),
+                                            Sexp::List(
+                                                Vector::from(vec![
+                                                    sym("let"),
+                                                    Sexp::Vector(
+                                                        Vector::from(vec![
+                                                            sym("k"),
+                                                            Sexp::List(
+                                                                Vector::from(vec![
+                                                                    sym("nth"),
+                                                                    sym("%args"),
+                                                                    sym("i"),
+                                                                ]),
+                                                                None,
+                                                            ),
+                                                        ]),
+                                                        None,
+                                                    ),
+                                                    Sexp::List(
+                                                        Vector::from(vec![
+                                                            sym("if"),
+                                                            Sexp::List(
+                                                                Vector::from(vec![
+                                                                    sym("keyword?"),
+                                                                    sym("k"),
+                                                                ]),
+                                                                None,
+                                                            ),
+                                                            chain,
+                                                            Sexp::Nil,
+                                                        ]),
+                                                        None,
+                                                    ),
+                                                ]),
+                                                None,
+                                            ),
+                                            Sexp::List(
+                                                Vector::from(vec![
+                                                    sym("recur"),
+                                                    Sexp::List(
+                                                        Vector::from(vec![
+                                                            sym("+"),
+                                                            sym("i"),
+                                                            Sexp::Integer(1, None),
+                                                        ]),
+                                                        None,
+                                                    ),
+                                                ]),
+                                                None,
+                                            ),
+                                        ]),
+                                        None,
+                                    ),
+                                    Sexp::Nil,
+                                ]),
+                                None,
+                            ),
                         ]),
                         None,
                     ),

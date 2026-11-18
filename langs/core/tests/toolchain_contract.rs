@@ -401,6 +401,9 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
             span,
         } => (ErrorPayload::Arity(*expected, *got), span),
         WrongArgCountMin { min, got, span } => (ErrorPayload::MinArity(*min, *got), span),
+        // ADR-044 L1 增补注: the typed under-min rides the same MinArity
+        // payload shape (the message carries the missing-required-arg name).
+        MissingRequiredArg { min, got, span } => (ErrorPayload::MinArity(*min, *got), span),
         WrongArgCountRange {
             min,
             max,

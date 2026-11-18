@@ -620,6 +620,55 @@ pub(crate) fn value_to_instruction(
         },
         "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
         "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
+        "values" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::Values(n as u32),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "values requires one non-negative count",
+                ));
+            }
+        },
+        "mv-bind" => match (items.len(), arg(1)?) {
+            (
+                2,
+                Value::Vector(pair),
+            ) if pair.len() == 2 => {
+                let first = match &pair[0] {
+                    Value::Integer(n) if *n >= 0 => *n as u32,
+                    _ => {
+                        return Err(EvalError::invalid_form(
+                            "mv-bind requires non-negative slots",
+                        ));
+                    }
+                };
+                let count = match &pair[1] {
+                    Value::Integer(n) if *n >= 0 => *n as u32,
+                    _ => {
+                        return Err(EvalError::invalid_form(
+                            "mv-bind requires non-negative slots",
+                        ));
+                    }
+                };
+                Instruction::MvBind(first, count)
+            }
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "mv-bind requires a [first-slot count] pair",
+                ));
+            }
+        },
+        "mv-list" if items.len() == 1 => Instruction::MvList,
+        "nth-value" if items.len() == 1 => Instruction::NthValue,
+        "mv-collect" => match (items.len(), arg(1)?) {
+            (2, Value::Integer(n)) if n >= 0 => Instruction::MvCollect(n as usize),
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "mv-collect requires one non-negative slot",
+                ));
+            }
+        },
+        "mv-call" if items.len() == 1 => Instruction::MvCall,
+        "mv-seal" if items.len() == 1 => Instruction::MvSeal,
         "signal" => match (items.len(), arg(1)?) {
             (2, Value::Integer(n)) if n >= 0 => Instruction::Signal(n as usize),
             _ => {
@@ -1195,6 +1244,22 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::Perform(n) => vv(Value::Keyword("perform".into()), Value::Integer(*n as i64)),
         Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
         Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
+        Instruction::Values(n) => vv(Value::Keyword("values".into()), Value::Integer(*n as i64)),
+        Instruction::MvBind(first, count) => vv(
+            Value::Keyword("mv-bind".into()),
+            Value::Vector(Arc::new(vector![
+                Value::Integer(*first as i64),
+                Value::Integer(*count as i64),
+            ])),
+        ),
+        Instruction::MvList => v(Value::Keyword("mv-list".into())),
+        Instruction::NthValue => v(Value::Keyword("nth-value".into())),
+        Instruction::MvCollect(slot) => vv(
+            Value::Keyword("mv-collect".into()),
+            Value::Integer(*slot as i64),
+        ),
+        Instruction::MvCall => v(Value::Keyword("mv-call".into())),
+        Instruction::MvSeal => v(Value::Keyword("mv-seal".into())),
         Instruction::Signal(n) => vv(Value::Keyword("signal".into()), Value::Integer(*n as i64)),
         Instruction::InvokeRestart(n) => vv(
             Value::Keyword("invoke-restart".into()),

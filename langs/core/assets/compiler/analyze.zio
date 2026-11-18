@@ -24,11 +24,23 @@
   (put (put s :env (put (get s :env) name binding))
     :owned (put (get s :owned) name binding)))
 (defun zc-load [s name]
-  (let [binding (get (get s :env) name nil)]
-    (if binding (zc-emit s binding) (zc-emit s [:global (str name)]))))
+  (let [binding (get (get s :env) name nil)
+        fn-slot (get (get s :fn-slots {}) name nil)]
+    (if (if binding (if fn-slot (= binding fn-slot) false) false)
+      ;; ADR-044 L1 增补注: the name's ONLY binding is a FUNCTION slot
+      ;; (flet/labels) — value position reads the value namespace, whose
+      ;; runtime walk produces the typed rejection with the #' hint
+      ;; (the AST face's FunctionHint rule). Head position wins the slot
+      ;; via zc-head's fn-slots check.
+      (zc-emit s [:global (str name)])
+      (if binding (zc-emit s binding) (zc-emit s [:global (str name)])))))
 (defun zc-scope [s outer]
-  (put (put (put (put (put s :env (get outer :env)) :owned (get outer :owned))
-    :forward (get outer :forward)) :depth (get outer :depth)) :loop (get outer :loop)))
+  (put (put (put (put (put (put s :env (get outer :env)) :owned (get outer :owned))
+    :forward (get outer :forward)) :depth (get outer :depth)) :loop (get outer :loop))
+    ;; ADR-044 L1 增补注: function-slot markers thread through nested
+    ;; scopes (a flet/labels binding stays the head-position binding under
+    ;; a value shadow); closures drop them (zc-register-function).
+    :fn-slots (get outer :fn-slots {})))
 ;; Capture policy: every name visible where the function is declared becomes
 ;; a capture of the child function, rebound there as a :capture slot. The
 ;; fourth element is the capture base parameters are allocated above.
@@ -135,7 +147,9 @@
         (let* [name (compiler/datum (get bindings i))
                checked (zc-check state (symbol? name) "binding name must be a symbol")
                scope (if sequential checked (zc-scope checked outer))
-               initialized (zc-expr scope (get bindings (+ i 1)) false)
+               ;; ADR-050 §3: a values delivery consumed by a binding is
+               ;; sealed (the binding takes the primary).
+               initialized (zc-consume (zc-expr scope (get bindings (+ i 1)) false))
                restored (if sequential initialized (zc-scope initialized state))
                existing (if sequential
                           (get (get restored :owned) name (get (get restored :forward) name nil)) nil)

@@ -60,8 +60,9 @@ fn      := (fn [parameter ... & rest-name] body...)
 | =(defun name [args...] body...)=​／​=(defun name (args...) body...)= | *函数槽*​定义（Lisp-2，ADR-044）：向量参数表可写多个子句（case-lambda，按源序首匹配）；括号参数表支持 =&optional=​（initform）／​=&rest=​／​=&key=​；头位调用无视同名值绑定遮蔽 |
 | =(defn name [args...] body...)= | =defun=​ 的永久别名：值槽定义，保留 Lisp-1 遮蔽语义（let 遮蔽头位、裸名可作值传递）；库代码主面用 defun |
 | =(defvar name expr)=​、​=(defparameter name expr)=​、​=(defconstant name expr)= | CL 极性进核心：defvar 已绑定不重置；defparameter 每次重置；defconstant 名须符号。编译面 defvar 的 initform 求值后条件安装（已绑定时求值仍发生，文档化分歧） |
-| =(flet ([name fn]...) body...)=​、​=(labels ([name fn]...) body...)= | 局部函数命名空间绑定：槽位全部预留后闭包才编译；labels 绑定体内可自递归与相互递归 |
-| =#'x=​、​=(function x)= | 函数槽读：defun 名直读函数值；defn 名经值回退；​=#'(fn ...)=​ 是 lambda 值；​=(funcall f args...)=​ 调用函数值，​=function?=​ 判别 |
+| =(flet (spec...) body...)=​、​=(labels (spec...) body...)= | 局部函数命名空间绑定（原生特殊形式，三面一致）：spec 为 =(name params body...)=​；params 与 defun 同一三态判别（向量／子句／括号 lambda-list）；flet 闭包捕获外层作用域（CL 隔离——闭包体内兄弟/自身不可见），labels 闭包捕获 labels 作用域（自递归与相互递归）；body 内头位可见全部绑定；std.cl 的同名展开宏已退役（ADR-044 L1 增补注），加载 std.cl 不再遮蔽原生形式 |
+| =(lambda params body...)= | =fn=​ 的 CL 风格永久别名（三态参数同 fn；ADR-044 L1 增补注）：头位调用、​=#'(lambda ...)=​ 与 =(function (lambda ...))=​ 均可 |
+| =#'x=​、​=(function x)= | 函数槽读：defun 名直读函数值；defn 名经值回退；flet/labels 局部名直读局部槽；​=#'(fn ...)=​／​=#'(lambda ...)=​ 是 lambda 值；​=(funcall f args...)=​ 调用函数值，​=function?=​ 判别 |
 | =(let [x init y init] body...)=​、​=let*= | *两者当前均顺序绑定*​，后面的 initializer 看得到前面的绑定 |
 | =(set! name expr)= | 更新最近已有绑定；名称不存在则在当前作用域建立绑定（当前规则——Scheme／CL 对未绑定名 set! 均报错） |
 
@@ -108,7 +109,7 @@ do  fn  let  let*  loop  recur  defmacro  and  or  cond  module  require
 export  defclass  defgeneric  defmethod  call-next-method  defpackage  try
 with-handlers  restart-case  invoke-restart  find-restart  unwind-protect
 condition?  signal-condition!  error!  call-cc  dynamic-wind
-flet  labels  defvar  defparameter  defconstant  function
+flet  labels  lambda  defvar  defparameter  defconstant  function
 #+END_SRC
 
 其中 =call-cc=​ 与 =dynamic-wind=​ 只在指令 VM（编译路径）可用，AST 面按 ADR-021 类型化拒绝而非提供第二套语义。保留名清单与实现表同步维护：改表必改本节。
