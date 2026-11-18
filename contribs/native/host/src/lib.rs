@@ -8,6 +8,7 @@ use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
 
 pub mod execution;
+pub mod experiments;
 pub mod providers;
 pub mod runner;
 pub mod storage;
@@ -27,6 +28,10 @@ pub struct HostPolicy {
     pub argv: Vec<String>,
     pub network: bool,
     pub process: bool,
+    /// P7-a 受限实验会话面（host/experiment-*，ADR-048 决定 5）。缺省
+    /// false（fail-closed）：用户代码只在 runner 子进程求值，未授予即
+    /// capability 拒绝；只有 launcher 显式授予（--app 接线）才可用。
+    pub experiments: bool,
     pub tensor: bool,
     pub stdio: bool,
     /// Fixed installed backend authority; source configuration cannot replace it.
@@ -175,6 +180,10 @@ pub fn install(ctx: &EvalContext, policy: HostPolicy) -> Result<(), EvalError> {
     storage::install(ctx, &policy);
     transport::install(ctx, &policy);
     tensor::install(ctx, &policy);
+    // The experiment natives arm only when the launcher granted the
+    // experiments capability; absent the grant every binding refuses
+    // (fail-closed) and no runner process is ever spawned.
+    experiments::install(ctx, &policy);
     // The bounded runner grants nothing; it is the one primitive that
     // must be present even when every capability flag is false, because
     // its whole job is to run code with no capabilities at all.
