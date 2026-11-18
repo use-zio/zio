@@ -4,8 +4,7 @@
 
 ## 下一版本重构
 
-- [0.7 候选：zioge 通用环境镜像与可执行概念空间](next-release-zioge-live-site.md)。当前优先 [P7-a 交付闭环](next-release-zioge-live-site.md#114-p7-a-交付闭环)：无 checkout 镜像启动 + 无 JS 闭包实验；本地 SSR 与实验 API 已接通，不等于发版或完成 P7-a。
-- [并行工作线：CL 原生语义与 Multiple Values](language-semantics-track.md)。先取证并产生 ADR 提案；不把草案当有效语义，不阻塞基础 Live，不预先承诺进入 0.7。
+- [0.7 候选交付](next-release-zioge-live-site.md)按顺序执行：先[实现并验收 CL 原生语义与 Multiple Values（L1/L2）](language-semantics-track.md)，不能停在 ADR；再用新版 runtime 完成 [P7-a 站点交付闭环](next-release-zioge-live-site.md#114-p7-a-交付闭环)，继续后续站点工作包。
 
 ## 阅读顺序
 
