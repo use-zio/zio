@@ -35,12 +35,14 @@ Dokploy 侧走内部网络按域名路由。
 
 1. Dokploy 的 `zio` 栈指向 `main` 的 `docker-compose.dokploy.yml`。
 2. 两个域名的上游都必须为服务 `site`、端口 `80`。2026-10-17 已完成旧服务名 `zio` → `site` 的绑定迁移；旧绑定会让 Dokploy 在构建前报 `service "zio" does not exist in the compose`，即使旧容器仍在运行。
-3. 部署后验证：`curl -fsS -o /dev/null -w '%{http_code}\n' https://zio.lszio.space/` 返回 `200`；`curl -fsS https://zio.lszio.space/examples/manifest.tsv` 返回示例清单。开发域名同样验证，并在浏览器运行 REPL；CI 通过或部署入队不代表线上已更新。
+3. 部署后验证：`curl -fsS -o /dev/null -w '%{http_code}\n' https://zio.lszio.space/` 返回 `200`；首页页脚 build-provenance 戳显示新构建时间（P7-0 产物自证；compose 未传 build args 时分支/commit 显示"信息不可用"占位，见 ADR-049）；`curl -fsS https://zio.lszio.space/data/concepts-graph.json` 返回内容图谱。开发域名同样验证，并在浏览器运行 REPL；CI 通过或部署入队不代表线上已更新。（旧验证行的 `/examples/manifest.tsv` 已不成立：Astro 站点从不托管 examples/，2026-11-20 核实 dist 无此路径。）
 
 ## 静态资源与 WASM
 
-- `docs/`、`book/`、`blog/`、`examples/` 在镜像构建时复制到 nginx 根目录，
-  直接以静态文件托管（`.md` / `.zio` / `.tsv` 以 `text/plain` 返回）。
+- 站点是纯 Astro 静态产物：`Dockerfile` 用 `bun run build:bun` 构建 `apps/site`
+  （`bun run` 会把脚本里的 `node` 别名成自身，node:test 步骤在非 test 模式下
+  必挂，所以容器内测试走 `bun test`——2026-11-20 部署失败实测），nginx 只托管
+  `dist`。`docs/`、`book/`、`blog/`、`examples/` 不上站点，随 zio 发布档案分发。
 - `apps/site/public/wasm/` 是提交的 WASM 产物。改过 `langs/core/src/` 或
   `langs/core/assets/std/core.zio` 后必须先跑 `./tools/build-wasm.sh` 再重建镜像，
   否则页面会静默运行旧引擎。
@@ -67,6 +69,7 @@ Dokploy 侧走内部网络按域名路由。
 - `.github/workflows/ci.yml`：push 覆盖 `main`；jobs 为 `build and test`
   （含自举契约、fmt 与 clippy）、`wasm build`、`library contracts`、`language server`。
 - `.github/workflows/preview.yml` + `tools/preview-stack.sh`：PR 预览，走 Dokploy API。已验证的端点：`compose.one/create/update/saveEnvironment/deploy/delete`、`domain.byComposeId/create/delete`（`deleteByComposeId` 不存在）。必需 secrets/vars：`DOKPLOY_PROJECT_ID`、`DOKPLOY_ENVIRONMENT_ID`、`DOKPLOY_GITHUB_ID`、`DOKPLOY_API_TOKEN`；vars：`DOKPLOY_API_URL`（裸主机名，不带 `/api` 后缀）、`PREVIEW_ZONE`。删除预览会同时删除域名与 compose。
+- `.github/workflows/deploy.yml` + `tools/deploy-stack.sh`：workflow_dispatch 手动重部署生产/开发栈（`project.all` 按名称解析 compose → `compose.update` 钉分支 → `compose.deploy`）。注意 tRPC 形状：GET 的 `?input=` 与 POST body 同样要包 `{"json":...}`，不包则 400 `expected object, received undefined`（2026-11-20 实测）。生产栈 autoDeploy 开启时，push `main` 即自动重建，无需手动触发。
 
 ## 手动运维清单（未自动化）
 
