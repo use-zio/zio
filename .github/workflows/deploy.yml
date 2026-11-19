@@ -1,0 +1,26 @@
+# 手动触发生产/开发栈重部署（deployment.md「部署与域名绑定」）。
+# Dokploy API 凭据为 org 级 secrets/vars（preview.yml 同源）。
+# 默认部署 zio 栈（main）；开发栈传 stack=zio-dev（不改分支，仅重部署）。
+name: deploy-stack
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: "Dokploy compose 名称"
+        default: "zio"
+      branch:
+        description: "钉住的 git 分支（留空 = 不改分支仅重部署）"
+        default: "main"
+permissions: {}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Redeploy Dokploy stack
+        env:
+          DOKPLOY_API_URL: ${{ secrets.DOKPLOY_API_URL }}
+          DOKPLOY_API_TOKEN: ${{ secrets.DOKPLOY_API_TOKEN }}
+          STACK_NAME: ${{ inputs.stack }}
+          STACK_BRANCH: ${{ inputs.branch }}
+        run: bash tools/deploy-stack.sh
