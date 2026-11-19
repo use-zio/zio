@@ -66,6 +66,19 @@
       (if (map? value) value nil))
     (catch any nil)))
 
+
+;; P7-b 所有权守卫（路由层包装）：record 的 owner 必须与调用者 sid 一致
+;; （owner nil = 无 Cookie API 兼容会话，任何无 Cookie 调用者可用）。
+;; 跨所有者 → 403 ownership-denied；被包装的处理器零改动。
+(defn experiments--guarded [ctx request sessions id thunk]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (if (sessions--owns? record (get ctx :cookie-sid nil))
+        (thunk)
+        (errors--respond request "ownership-denied"
+                         "会话不属于当前调用者" [] {})))))
+
 ;; ── 端点 ──────────────────────────────────────────────────────────
 
 ;; POST /api/experiments  body {experiment, version, lang} → 会话 id
@@ -103,6 +116,8 @@
                               :experiment exp-id
                               :version ver
                               :lang lang
+                              ;; P7-b：owner 绑定既有 Cookie 的 sid；无 Cookie 的 API 创建不绑
+                              :owner (get ctx :cookie-sid nil)
                               :created-ms (host/clock-ms)
                               :runs 0
                               :last-run nil}]
@@ -158,11 +173,19 @@
                         updated (assoc record
                                        :runs (+ (get record :runs 0) 1)
                                        :last-run result
-                                       :last-at-ms (host/clock-ms))]
+                                       :last-at-ms (host/clock-ms))
+                        ;; P7-b：运行进度回写匿名会话（owner 非 nil 才有）
+                        anon-next (if (not (nil? (get ctx :sid nil)))
+                                    (sessions--record-experiment (get ctx :session nil)
+                                                                 (get record :experiment "")
+                                                                 (get body "step" 0)
+                                                                 (host/clock-ms))
+                                    nil)]
                     {:status 200
                      :headers {"content-type" "application/json"}
                      :body (json-stringify {"session" id "ran" (get updated :runs 0) "result" result})
-                     :sessions (put sessions id updated)})
+                     :sessions (put sessions id updated)
+                     :anon-next anon-next})
                   (experiments--native-fail request (get outcome :detail "")))))))))))
 
 ;; POST /api/experiments/<id>/reset
@@ -322,6 +345,8 @@
                               :experiment exp-id
                               :version ver
                               :lang lang
+                              ;; P7-b：owner 绑定既有 Cookie 的 sid；无 Cookie 的 API 创建不绑
+                              :owner (get ctx :cookie-sid nil)
                               :created-ms (host/clock-ms)
                               :runs 0
                               :last-run nil}]
@@ -370,12 +395,18 @@
                             updated (assoc record
                                            :runs (+ (get record :runs 0) 1)
                                            :last-run result
-                                           :last-at-ms (host/clock-ms))]
+                                           :last-at-ms (host/clock-ms))
+                            ;; P7-b：运行进度回写匿名会话
+                            anon-next (sessions--record-experiment (get ctx :session nil)
+                                                                   (get record :experiment "")
+                                                                   step
+                                                                   (host/clock-ms))]
                         {:status 200
                          :headers {"content-type" "text/html; charset=utf-8"}
                          :body (html--session-page content updated
                                                    {:ran step :result result})
-                         :sessions (put sessions id updated)})
+                         :sessions (put sessions id updated)
+                         :anon-next anon-next})
                       (experiments--native-fail request (get outcome :detail ""))))))))))))
 
 ;; POST /experiments/<id>/reset —— 重置，303 回会话页

@@ -1,7 +1,7 @@
 # 下一版本重构计划：zioge 通用环境镜像与可执行概念空间
 
 - 日期：2026-11-16。
-- 状态：`dev` 基线 `2f8a4c8` 已集成 P0–P4、P5-s1、P6、P7-0，见各包验收记录及 [P7-0 验收记录](history/2026-11-17-zioge-p7-0-acceptance.md)。P7-a 的 SSR 与实验 API 已在工作分支 `239d942` 接通，尚未按交付形态验收。0.7 候选先实现并验收 [L1/L2 语言语义调整](language-semantics-track.md)，再以新版 runtime 完成 [P7-a 交付闭环](#114-p7-a-交付闭环)及后续站点工作。
+- 状态：`dev` 基线 `2f8a4c8` 已集成 P0–P4、P5-s1、P6、P7-0，见各包验收记录及 [P7-0 验收记录](history/2026-11-17-zioge-p7-0-acceptance.md)。L1/L2 语言语义已实现并验收（2026-11-19，[轨道](language-semantics-track.md)）；§11.4 P7-a 交付闭环已验收（[记录](history/2026-11-19-p7a-delivery-acceptance.md)）；P7-b 匿名会话与用户状态已验收（[记录](history/2026-11-19-p7b-sessions-acceptance.md)）。下一片：P7-c OIDC（需真实可达 provider）与 P7-d 缓存/多镜像（可并行）。0.7 候选不推进版本、不打 tag、不发行。
 - 版本：当前 workspace 为 0.6.0，CHANGELOG 同时存在 0.6.0 与未发布变更。候选版本 0.7.0；正式版本号在发布工作包确认，本计划不修改版本、tag 或发布状态。
 - 在线任务：本次文档重排未同步 paca；执行时按 [实施入口](README.md) 关联真实任务。
 

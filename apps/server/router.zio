@@ -221,8 +221,8 @@
       ((= k 1)
         (let [id (get parts 0 nil)]
           (cond
-            ((= method "GET") (experiments--api-status ctx request sessions id))
-            ((= method "DELETE") (experiments--api-close ctx request sessions id))
+            ((= method "GET") (experiments--guarded ctx request sessions id (fn [] (experiments--api-status ctx request sessions id))))
+            ((= method "DELETE") (experiments--guarded ctx request sessions id (fn [] (experiments--api-close ctx request sessions id))))
             (else
               (errors--respond request "method-not-allowed" "会话资源接受 GET/DELETE" []
                                {"allow" "GET, DELETE"})))))
@@ -232,9 +232,9 @@
           (if (not (= method "POST"))
             (errors--respond request "method-not-allowed" "实验动作接受 POST" [] {"allow" "POST"})
             (cond
-              ((= action "run") (experiments--api-run ctx request sessions id))
-              ((= action "reset") (experiments--api-reset ctx request sessions id))
-              ((= action "cancel") (experiments--api-cancel ctx request sessions id))
+              ((= action "run") (experiments--guarded ctx request sessions id (fn [] (experiments--api-run ctx request sessions id))))
+              ((= action "reset") (experiments--guarded ctx request sessions id (fn [] (experiments--api-reset ctx request sessions id))))
+              ((= action "cancel") (experiments--guarded ctx request sessions id (fn [] (experiments--api-cancel ctx request sessions id))))
               (else
                 (errors--respond request "unknown-route"
                                  (str "未知实验动作 " action) [] {}))))))
@@ -263,7 +263,7 @@
           (cond
             ((= k 1)
               (if (= method "GET")
-                (experiments--form-page ctx request sessions id)
+                (experiments--guarded ctx request sessions id (fn [] (experiments--form-page ctx request sessions id)))
                 (errors--respond request "method-not-allowed" "会话页用 GET" []
                                  {"allow" "GET"})))
             ((= k 2)
@@ -271,9 +271,9 @@
                 (errors--respond request "method-not-allowed" "表单动作接受 POST" [] {"allow" "POST"})
                 (let [action (get parts 1 nil)]
                   (cond
-                    ((= action "run") (experiments--form-run ctx request sessions id))
-                    ((= action "reset") (experiments--form-reset ctx request sessions id))
-                    ((= action "close") (experiments--form-close ctx request sessions id))
+                    ((= action "run") (experiments--guarded ctx request sessions id (fn [] (experiments--form-run ctx request sessions id))))
+                    ((= action "reset") (experiments--guarded ctx request sessions id (fn [] (experiments--form-reset ctx request sessions id))))
+                    ((= action "close") (experiments--guarded ctx request sessions id (fn [] (experiments--form-close ctx request sessions id))))
                     (else
                       (errors--respond request "unknown-route"
                                        (str "未知表单动作 " action) [] {}))))))
@@ -281,6 +281,12 @@
               (errors--respond request "unknown-route" "" [] {})))))
       ((str-starts-with? path "/api/")
         (errors--respond request "unknown-route" "只有 /api/experiments 一族 API" [] {}))
+      ;; P7-b: 访客本人的匿名会话进度页（只渲染调用者自己的记录）。
+      ((= path "/session")
+        (let [refusal (router--require-page-method request)]
+          (if (not (nil? refusal))
+            refusal
+            (respond--html 200 (html--progress-page (get ctx :session nil))))))
       ((= path "/")
         (let [content (get ctx :content)]
           (router--redirect (str "/v/" (get content :default-version "v1")

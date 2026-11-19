@@ -295,7 +295,8 @@
       (str "<main>\n"
            "<nav class=\"switches\" aria-label=\"位置\">\n"
            "<p><a href=\"" base "/experiments/" (html--escape exp-id) "\">返回实验页</a> · "
-           "<a href=\"" base "/concepts\">概念列表</a></p>\n"
+           "<a href=\"" base "/concepts\">概念列表</a> · "
+           "<a href=\"/session\">我的进度</a></p>\n"
            "</nav>\n"
            "<article>\n"
            "<h1>" (html--escape title) " — 执行会话</h1>\n"
@@ -350,3 +351,57 @@
            "</main>\n")
       ))
 )
+
+;; P7-b：访客自己的匿名会话进度页（GET /session）。进度记录随匿名会话
+;; 存储，本页只渲染调用者本人记录（ctx :session）——他人进度天然不可见；
+;; 会话标识脱敏展示（前 8 位），完整 sid 不落日志、不出现在他人页面。
+(defn html--progress-page [session]
+  (let* [rec (if (nil? session) {} session)
+         sid (get rec :id "")
+         shown (if (> (count sid) 8) (str (subs sid 0 8) "…") sid)
+         progress (get rec :progress {})
+         cs (get progress :concepts {})
+         es (get progress :experiments {})
+         cs-ks (keys cs)
+         es-ks (keys es)]
+    (html--page "zh"
+      "我的访问进度 — zioge"
+      "匿名会话的阅读与执行进度（仅本人可见）"
+      (str "<main>\n"
+           "<nav class=\"switches\" aria-label=\"位置\">\n"
+           "<p><a href=\"/\">首页</a></p>\n"
+           "</nav>\n"
+           "<article>\n"
+           "<h1>我的访问进度</h1>\n"
+           "<dl>\n"
+           "<dt>会话</dt><dd><code>" (html--escape shown) "</code></dd>\n"
+           "<dt>已读概念</dt><dd>" (count cs-ks) " 个</dd>\n"
+           "<dt>执行实验</dt><dd>" (count es-ks) " 个</dd>\n"
+           "</dl>\n"
+           (if (> (count cs-ks) 0)
+             (str "<section class=\"progress\" aria-label=\"概念阅读进度\">\n"
+                  "<h2>概念阅读</h2>\n<ul>\n"
+                  (str-join "\n"
+                    (map (fn [k]
+                           (let [v (get cs k nil)]
+                             (str "<li><code>" (html--escape k) "</code> — 版本 "
+                                  (html--escape (str (get v :version "")))
+                                  "（" (get v :last-at-ms 0) " ms）</li>")))
+                      cs-ks))
+                  "\n</ul>\n</section>\n")
+             "<p>尚无概念阅读记录——浏览概念页后这里会出现进度。</p>\n")
+           (if (> (count es-ks) 0)
+             (str "<section class=\"progress\" aria-label=\"实验执行进度\">\n"
+                  "<h2>实验执行</h2>\n<ul>\n"
+                  (str-join "\n"
+                    (map (fn [k]
+                           (let [v (get es k nil)]
+                             (str "<li><code>" (html--escape k) "</code> — 已运行 "
+                                  (get v :runs 0) " 步，最近步骤 "
+                                  (get v :last-step 0)
+                                  "（" (get v :last-at-ms 0) " ms）</li>")))
+                      es-ks))
+                  "\n</ul>\n</section>\n")
+             "<p>尚无实验执行记录——在实验页创建会话并运行步骤后出现。</p>\n")
+           "</article>\n"
+           "</main>\n"))))

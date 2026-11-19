@@ -9,9 +9,10 @@
 //      --app-root <tmp> --app-web-root <web-root>` 启动应用；
 //   4. 黑盒 HTTP 断言（合同先行：本脚本的断言是应用先立的合同）。
 //
-// 已知边界：host/experiment-* 宿主 natives 由并行工作片交付，尚未合并——
-// 实验 API 相关测试项列为 SKIP（原因注明），待宿主 natives 合并后由主会话
-// 做集成测试。SKIP 不算 PASS，输出中醒目列出。
+// 已知边界：实验 API 走真实 P6-b runner 子进程（host/experiment-* natives
+// 已合并）；P7-b 匿名会话面（Cookie/TTL/所有权/进度）为黑盒断言——
+// 进度经 GET /session 页观察，合并语义为纯函数（P7-c 登录接线点）由
+// 离线探针覆盖，不在本脚本 HTTP 面内。SKIP 不算 PASS，输出中醒目列出。
 //
 // 退出码：0 = 全部断言通过（SKIP 不计）；1 = 存在 FAIL 或脚本自身故障。
 
@@ -84,7 +85,7 @@ function request(method, rawPath, { body = null, headers = {} } = {}) {
     req.end();
   });
 }
-const get = (p) => request("GET", p);
+const get = (p, opts = {}) => request("GET", p, opts);
 
 // ── 环境准备 ──────────────────────────────────────────────────────
 function freePort() {
@@ -117,12 +118,13 @@ function makeWebRoot() {
 // ── 启动应用 ──────────────────────────────────────────────────────
 let PORT = 0;
 let child = null;
+const appLog = []; // 服务器 stdout/stderr 全量收集（P7-b：断言 sid 不落日志）
 
 async function startApp() {
   PORT = await freePort();
   const webRoot = makeWebRoot();
   const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), "p7b-approot-"));
-  const log = [];
+  const log = appLog;
   child = spawn(
     ZIO_BIN,
     [
@@ -483,6 +485,126 @@ async function runAssertions() {
         "18 客户端注入 seed_image/path 字段被忽略（源码只从服务端内容取）",
         ok,
         `status=${res.status} body=${res.body.slice(0, 120)}`,
+      );
+    }
+  }
+
+  // ── P7-b 匿名会话与用户状态（§8.2 合同；无 JS 表单面与 API 面同合同） ──
+  {
+    const sidOf = (res) =>
+      (res.headers["set-cookie"] || [""])[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1] ?? null;
+    const cookieOf = (sid) => ({ cookie: `p7a_sid=${sid}` });
+    const setCookieAttrs = (res) => (res.headers["set-cookie"] || [""])[0];
+
+    // 19. 首请求发放会话 Cookie：64 位 hex + HttpOnly/SameSite=Lax/Secure/Max-Age
+    let sid1 = null;
+    {
+      const res = await get("/");
+      const c = setCookieAttrs(res);
+      sid1 = sidOf(res);
+      assert(
+        "19 首请求 Set-Cookie p7a_sid 64 位 hex 且带 HttpOnly/SameSite=Lax/Secure/Max-Age=604800",
+        res.status === 302 && sid1 !== null &&
+          /HttpOnly/i.test(c) && /SameSite=Lax/i.test(c) &&
+          /Secure/i.test(c) && /Max-Age=604800/.test(c),
+        `status=${res.status} set-cookie=${c.slice(0, 100)}`,
+      );
+    }
+
+    // 20. Cookie 连续性：带 Cookie 续访不再重发；/session 可达且展示本人进度页
+    if (sid1) {
+      const res = await get("/session", { headers: cookieOf(sid1) });
+      assert(
+        "20 Cookie 续访不重发 Set-Cookie，/session 进度页 200",
+        res.status === 200 &&
+          res.headers["set-cookie"] === undefined &&
+          res.body.includes("<h1>我的访问进度</h1>"),
+        `status=${res.status} reissue=${res.headers["set-cookie"] ?? "无"}`,
+      );
+    }
+
+    // 21. 进度记录：概念页命中 + 表单会话运行步骤 → /session 出现两者
+    let e1 = null;
+    if (sid1) {
+      await get("/v/v1/zh/concepts/closures", { headers: cookieOf(sid1) });
+      const create = await request("POST", "/experiments", {
+        body: "experiment=multiple-values-returning&version=v1&lang=zh",
+        headers: { "content-type": "application/x-www-form-urlencoded", ...cookieOf(sid1) },
+      });
+      e1 = (create.headers.location || "").replace("/experiments/", "") || null;
+      if (e1) {
+        await request("POST", `/experiments/${e1}/run`, {
+          body: "step=1",
+          headers: { "content-type": "application/x-www-form-urlencoded", ...cookieOf(sid1) },
+        });
+      }
+      const page = await get("/session", { headers: cookieOf(sid1) });
+      assert(
+        "21 概念阅读与实验执行进度均被记录并可在 /session 观察",
+        create.status === 303 && e1 !== null && page.status === 200 &&
+          page.body.includes("<code>closures</code>") &&
+          page.body.includes("<code>multiple-values-returning</code> — 已运行 1 步，最近步骤 1"),
+        `create=${create.status} e1=${e1 ? "有" : "无"} body=${page.body.slice(0, 80)}`,
+      );
+    }
+
+    // 22. 双用户隔离：进度互不可见；会话操作跨所有者 403 ownership-denied
+    if (sid1 && e1) {
+      const sid2 = sidOf(await get("/"));
+      const u2Page = await get("/session", { headers: cookieOf(sid2) });
+      const u2Run = await request("POST", `/experiments/${e1}/run`, {
+        body: "step=1",
+        headers: { "content-type": "application/x-www-form-urlencoded", ...cookieOf(sid2) },
+      });
+      const u2View = await get(`/experiments/${e1}`, { headers: cookieOf(sid2) });
+      // 无 Cookie API 会话（owner nil）与 Cookie 调用者互相不可见
+      const anonCreate = await request("POST", "/api/experiments", {
+        body: JSON.stringify({ experiment: "closure-sharing-isolation", version: "v1", lang: "zh" }),
+        headers: { "content-type": "application/json" },
+      });
+      let anonBody = {};
+      try { anonBody = JSON.parse(anonCreate.body); } catch {}
+      const anonId = anonBody.session;
+      const u1OnAnon = await request("POST", `/api/experiments/${anonId}/run`, {
+        body: JSON.stringify({ step: 1 }),
+        headers: { "content-type": "application/json", ...cookieOf(sid1) },
+      });
+      const noCookieOnOwned = await request("POST", `/api/experiments/${e1}/run`, {
+        body: JSON.stringify({ step: 1 }),
+        headers: { "content-type": "application/json" },
+      });
+      assert(
+        "22 双用户隔离：U2 进度为空、跨所有者 run/view 403；owner 无值会话与 Cookie 调用者互不可见",
+        sid2 !== null && sid2 !== sid1 &&
+          u2Page.status === 200 && u2Page.body.includes("尚无概念阅读记录") &&
+          u2Run.status === 403 && u2Run.body.includes("ownership-denied") &&
+          u2View.status === 403 &&
+          u1OnAnon.status === 403 && noCookieOnOwned.status === 403,
+        `sid2=${sid2 ? "有" : "无"} page=${u2Page.status} run=${u2Run.status} view=${u2View.status} u1OnAnon=${u1OnAnon.status} noCookieOnOwned=${noCookieOnOwned.status}`,
+      );
+      if (anonId) await request("DELETE", `/api/experiments/${anonId}`);
+    }
+
+    // 23. 未知但格式合法的 sid → 重发新会话（与 TTL 过期重建同一分支）
+    {
+      const fake = "deadbeef" + "0".repeat(56);
+      const res = await get("/session", { headers: cookieOf(fake) });
+      const sid3 = sidOf(res);
+      assert(
+        "23 未知合法 sid 访问 → 重发全新会话（TTL 过期重建同分支）",
+        res.status === 200 && sid3 !== null && sid3 !== fake,
+        `status=${res.status} sid3=${sid3 ? "重发" : "无"}`,
+      );
+    }
+
+    // 24. 会话标识不落日志明文（NDJSON 日志不含任何 sid/会话 id）
+    {
+      const text = appLog.join("");
+      const leaked = [sid1, e1].filter((s) => s && text.includes(s));
+      assert(
+        "24 会话标识不落服务器日志明文",
+        leaked.length === 0,
+        `泄漏=${leaked.join(",")}`,
       );
     }
   }

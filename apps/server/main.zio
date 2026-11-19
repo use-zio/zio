@@ -17,6 +17,7 @@
 ;; 应答由 pump 统一写回，处理器永不直接触碰 listener。
 
 (load "errors.zio")
+(load "sessions.zio")
 (load "html.zio")
 (load "content.zio")
 (load "statics.zio")
@@ -68,37 +69,76 @@
           (catch any
             (recur (rest cs))))))))
 
-(defn main--handle [ctx raw sessions]
-  ;; 一次交换：构建请求映射 → 分发 → 恰好应答一次 → 返回新会话表。
-  ;; 分发返回的映射带 :sessions 时泵以此续泵（实验 API 更新会话表）；
-  ;; host/http-reply 的 response 读取忽略多余键，:sessions 留在映射里无害。
+(defn main--concept-visit [path]
+  ;; 概念页 GET 路径 → 概念 id（非概念页 nil）。
+  (let [parts (filter (fn [s] (not (= s ""))) (str-split "/" path))]
+    (if (and (= (count parts) 5)
+             (= (get parts 3 nil) "concepts"))
+      (get parts 4 nil)
+      nil)))
+
+(defn main--handle [ctx raw state]
+  ;; 一次交换：构建请求映射 → 匿名会话 get-or-create（Cookie）→ 分发
+  ;; → 应答（新会话注入 Set-Cookie）→ 返回下一状态（实验会话表 +
+  ;; 匿名会话表，各自带 TTL 与所有权）。
   (let* [request {:method (get raw :method "GET")
                   :path (get raw :path "/")
                   :query (get raw :query "")
                   :headers (get raw :headers {})
                   :body (get raw :body nil)
                   :id (get raw :id 0)}
+         now (host/clock-ms)
+         anon-old (get state :anon {})
+         [sid anon-rec anon-next fresh] (sessions--get-or-create anon-old
+                                                                 (get request :headers {})
+                                                                 now)
+         cookie-sid (sessions--cookie-sid (get request :headers {}))
+         ctx2 (put (put (put ctx :session anon-rec) :sid sid) :cookie-sid cookie-sid)
          outcome (try
-                   (router--dispatch ctx request sessions)
+                   (router--dispatch ctx2 request (get state :experiments {}))
                    (catch any
                      ;; 分发异常兜底：类型化错误页都是 4xx/503，这里出现
                      ;; backend-failed(500) 即应用缺陷——如实上报不掩盖。
                      (errors--respond request "backend-failed"
                                       (errors--clean (str *error*)) [] {})))
-         sessions-next (get outcome :sessions sessions)]
+         experiments-next (get outcome :sessions (get state :experiments {}))
+         ;; P7-b 进度：概念页 GET 命中即记（运行进度由实验处理器回写
+         ;; :anon-next）。
+         concept-id (main--concept-visit (get request :path "/"))
+         anon-rec2 (if (and (not (nil? sid))
+                            (not (nil? concept-id))
+                            (= (get outcome :status 0) 200))
+                     (sessions--record-concept anon-rec concept-id
+                                               (get (get ctx2 :content {}) :default-version "v1")
+                                               now)
+                     anon-rec)
+         anon-rec3 (if (not (nil? (get outcome :anon-next nil)))
+                     (get outcome :anon-next nil)
+                     anon-rec2)
+         ;; 进度更新落回 anon-next 槽（记录含 id 时写回映射）
+         anon-next2 (if (and (not (nil? sid)) (not (nil? anon-rec3)))
+                      (put anon-next sid anon-rec3)
+                      anon-next)
+         anon-swept (sessions--sweep anon-next2 now)
+         ;; 新建会话注入 Set-Cookie（HttpOnly/SameSite/Secure/Max-Age）。
+         headers (get outcome :headers {})
+         headers2 (if fresh
+                    (put headers "set-cookie" (sessions--set-cookie sid))
+                    headers)
+         outcome2 (put outcome :headers headers2)]
     ;; 应答失败（对端超时/断开/已答过）只丢这一单，泵不死。
     (try
-      (host/http-reply (get ctx :listener nil) (get raw :id 0) outcome)
+      (host/http-reply (get ctx :listener nil) (get raw :id 0) outcome2)
       (catch any nil))
-    sessions-next))
+    {:experiments experiments-next :anon anon-swept}))
 
 (defn main--serve [ctx]
   ;; pump 循环：http-next 至多阻塞 200ms；nil = 无请求，续泵。
-  (loop [sessions {}]
+  (loop [state {:experiments {} :anon {}}]
     (let [raw (host/http-next (get ctx :listener nil) 200)]
       (if (nil? raw)
-        (recur sessions)
-        (recur (main--handle ctx raw sessions))))))
+        (recur state)
+        (recur (main--handle ctx raw state))))))
 
 (defn main [argv config]
   (let* [bind (let [b (get config :bind nil)]

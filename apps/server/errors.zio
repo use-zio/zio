@@ -22,6 +22,8 @@
                         :hint "请求体或路径无法解析（如非法百分号转义、非 JSON body）。"}
   "unknown-session"    {:status 404 :title "未知实验会话"
                         :hint "实验会话 id 不存在或已关闭。"}
+  "ownership-denied"   {:status 403 :title "会话所有权拒绝"
+                        :hint "实验会话属于另一个调用者；浏览器会话按 Cookie 绑定所有者，跨 Cookie 操作被拒绝。"}
   "native-unavailable" {:status 503 :title "宿主能力不可用"
                         :hint "宿主侧 natives 尚未合并或调用失败（如 host/experiment-* 待并行工作片交付）。"}
   "backend-failed"     {:status 500 :title "服务内部错误"
