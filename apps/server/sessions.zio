@@ -1,0 +1,154 @@
+;; sessions.zio — P7-b「匿名会话与用户状态」：不可猜测的匿名会话标识、
+;; 服务端进度存储（TTL + 删除入口）、实验会话所有权绑定、合并语义。
+;; 合同源：plan/next-release-zioge-live-site.md §8.2 与 §11.3 P7-b 行。
+;;
+;; 安全不变量：
+;; - 会话 id = 256 位随机数的十六进制（不可猜测）；日志不落 sid 明文
+;;   （NDJSON 日志不含会话字段）。
+;; - Cookie：HttpOnly + SameSite=Lax + Path=/；Max-Age = 空闲 TTL。
+;; - 实验会话绑定所有者（创建时的匿名 sid）；无 Cookie 的 JSON API
+;;   客户端（curl/MCP）创建的会话 owner 为 nil，保持既有 API 兼容；
+;;   持 Cookie 的调用者只能操作自己的会话（跨所有者 → ownership-denied）。
+;; - 进度按会话隔离；合并语义（P7-c 登录接线点）：完成记录取并集、
+;;   键去重、最近时间戳胜出——本片以纯函数交付并测试，真实登录归 P7-c。
+
+(def sessions--cookie-name "p7a_sid")
+(def sessions--ttl-ms 604800000)  ;; 7 天空闲过期
+
+(defn sessions--new-id []
+  ;; 与 experiments--new-id 同源：256 位随机 + 时钟，十六进制不可猜测。
+  (host/sha256 (host/byte-concat
+                [(host/random-bytes 32)
+                 (host/bytes (str (host/clock-ms)))])))
+
+(defn sessions--valid-id? [id]
+  (and (string? id)
+       (= (count id) 64)
+       (loop [i 0]
+         (cond
+           ((= i (count id)) true)
+           ((< (str-index-of "0123456789abcdef" (subs id i (+ i 1))) 0) false)
+           (else (recur (+ i 1)))))))
+
+(defn sessions--cookie-sid [headers]
+  (let [cookie (get headers "cookie" nil)]
+    (if (nil? cookie)
+      nil
+      (let [segs (str-split "; " cookie)]
+        (loop [i 0]
+          (if (= i (count segs))
+            nil
+            (let [kv (str-split "=" (get segs i))]
+              (if (and (= (count kv) 2)
+                       (= (get kv 0 nil) sessions--cookie-name)
+                       (sessions--valid-id? (get kv 1 nil)))
+                (get kv 1 nil)
+                (recur (+ i 1))))))))))
+
+(defn sessions--touch [now record]
+  ;; 续期：每次命中刷新 last-seen（空闲 TTL 的计时基准）。
+  (assoc record :last-seen-ms now))
+
+(defn sessions--create [now]
+  {:id (sessions--new-id)
+   :created-ms now
+   :last-seen-ms now
+   :principal nil
+   :progress {:concepts {} :experiments {}}})
+
+(defn sessions--get-or-create [sessions headers now]
+  ;; 命中（未过期）→ 续期；未命中/过期 → 新建。返回 [sid record sessions-next set-cookie?]
+  (let [sid (sessions--cookie-sid headers)
+        hit (if (nil? sid) nil (get sessions sid nil))]
+    (if (and (not (nil? hit))
+             (< (- now (get hit :last-seen-ms 0)) sessions--ttl-ms))
+      (let [record (sessions--touch now hit)]
+        [sid record (put sessions sid record) false])
+      (let [record (sessions--create now)]
+        [(get record :id nil) record
+         (put sessions (get record :id nil) record) true]))))
+
+(defn sessions--sweep [sessions now]
+  ;; TTL 清扫：过期会话整体删除（服务端状态有删除入口——TTL 即自动删除）。
+  (loop [keys (keys sessions) out sessions]
+    (if (empty? keys)
+      out
+      (let [k (get keys 0)
+            rec (get out k nil)
+            seen (get rec :last-seen-ms 0)]
+        (recur (rest keys)
+               (if (< (- now seen) sessions--ttl-ms)
+                 out
+                 (dissoc out k)))))))
+
+(defn sessions--set-cookie [sid]
+  (str sessions--cookie-name "=" sid "; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age="
+       (/ sessions--ttl-ms 1000)))
+
+(defn sessions--record-concept [record concept-id ver now]
+  ;; 阅读进度：概念页命中即记（版本 + 最近时间；重复访问刷新）。
+  (let [p (get record :progress {})
+        cs (get p :concepts {})]
+    (assoc record :progress
+           (assoc p :concepts
+                  (assoc cs concept-id {:version ver :last-at-ms now})))))
+
+(defn sessions--record-experiment [record exp-id step now]
+  ;; 执行进度：runner 步骤完成即记（最近步号 + 累计次数 + 时间）。
+  (let [p (get record :progress {})
+        es (get p :experiments {})
+        prev (get es exp-id {:runs 0 :last-step 0})
+        next (assoc prev :last-step step :runs (+ (get prev :runs 0) 1) :last-at-ms now)]
+    (assoc record :progress (assoc p :experiments (assoc es exp-id next)))))
+
+(defn sessions--merge-progress [anon account]
+  ;; P7-c 登录接线点（本片交付纯函数并测试）：匿名进度并入账号——
+  ;; 概念阅读取最近时间戳胜出；实验进度取并集，运行次数累加、
+  ;; 最近步号与时间取较新者。键（概念/实验 id）去重由 map 语义天然保证。
+  (let [a-p (get anon :progress {})
+        b-p (get account :progress {})
+        a-cs (get a-p :concepts {})
+        b-cs (get b-p :concepts {})
+        a-es (get a-p :experiments {})
+        b-es (get b-p :experiments {})]
+    (assoc account :progress
+           {:concepts (loop [ks (keys a-cs) out b-cs]
+                        (if (empty? ks)
+                          out
+                          (let [k (get ks 0)
+                                v (get a-cs k nil)
+                                old (get out k nil)]
+                            (recur (rest ks)
+                                   (assoc out k
+                                          (if (or (nil? old)
+                                                  (> (get v :last-at-ms 0)
+                                                     (get old :last-at-ms 0)))
+                                            v
+                                            old))))))
+            :experiments (loop [ks (keys a-es) out b-es]
+                           (if (empty? ks)
+                             out
+                             (let [k (get ks 0)
+                                   v (get a-es k nil)
+                                   old (get out k nil)]
+                               (recur (rest ks)
+                                      (assoc out k
+                                             (if (nil? old)
+                                               v
+                                               (assoc v
+                                                      :runs (+ (get old :runs 0)
+                                                               (get v :runs 0))
+                                                      :last-step (max (get old :last-step 0)
+                                                                      (get v :last-step 0))
+                                                      :last-at-ms (max (get old :last-at-ms 0)
+                                                                       (get v :last-at-ms 0)))))))))})))
+
+(defn sessions--owns? [record caller-cookie-sid]
+  ;; 所有权（按调用者的既有 Cookie 判定，而非本请求新建的会话）：
+  ;; owner nil = 无 Cookie 的 API 兼容会话——只有同样无 Cookie 的调用者
+  ;; 可用（有 Cookie 的浏览器调用者只操作自己的会话，无 Cookie API 会话
+  ;; 对它们不可见）；owner 非 nil 时必须与调用者 Cookie 一致。
+  (let [owner (get record :owner nil)]
+    (if (nil? owner)
+      (nil? caller-cookie-sid)
+      (and (not (nil? caller-cookie-sid)) (= owner caller-cookie-sid)))))

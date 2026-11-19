@@ -26,6 +26,7 @@ pub mod interpreter;
 pub mod io;
 pub mod macros;
 pub mod module;
+pub mod mvalues;
 pub mod observer;
 pub mod reader;
 pub mod sexp;

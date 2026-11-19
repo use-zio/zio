@@ -1,0 +1,59 @@
+#+DOC_FORMAT: org
+#+ID: multiple-values-returning
+#+CONCEPT: values-and-expressions
+#+LANG: en
+#+TITLE: Experiment: Native Multiple Values
+#+RESET: Resetting destroys this experiment session's bindings (divmod, hop, q, r, a, b, …) and environment, and restores the initial environment — an empty session plus a replay of this file's "Seed code" section; the experiment restarts from Step 1. Bindings, output and observations of the old session are discarded; no state survives a reset.
+#+INIT_ENV: The initial environment is an empty zioge session plus the replay of this file's "Seed code" section (two function definitions). The whole experiment loads NO =std.cl= — =values= and =multiple-value-bind= are core forms from startup (ADR-050); no image revision is referenced, no file is read, no host capability is requested.
+
+Multiple values are a return protocol, not a collection: zero values, one nil, and several values are distinct, and a single-value context takes the primary. Every step here runs in a native session without =std.cl=; observations come from real runner deliveries (see [[../../../v1/en/values-and-expressions.org][Values and Expressions]]).
+
+* Seed code
+
+#+BEGIN_SRC zio
+(defun divmod (a b)
+  (values (/ a b) (mod a b)))
+(defun hop [n]
+  (if (= n 0) (values :end nil) (hop (- n 1))))
+#+END_SRC
+
+* Steps
+
+** Step 1: Multiple values are actually bound and compute the expected result
+
+#+BEGIN_SRC zio
+(def result
+  (multiple-value-bind (q r) (divmod 17 5)
+    (+ (* q 100) r)))
+(println result)
+#+END_SRC
+
+Expected observation: stdout is =302=. =17 ÷ 5 = 3 remainder 2= — =multiple-value-bind= binds =q= to =3= and =r= to =2= (the two returned values are really bound, not a list unpacked), and the arithmetic composes =3×100+2=302=. Simulated primaries or failed binding would produce a different number.
+
+** Step 2: Zero values and one nil are distinct deliveries (a protocol, not a collection)
+
+#+BEGIN_SRC zio
+(println (count (multiple-value-list (values))))
+(println (count (multiple-value-list (values nil))))
+(println (count (multiple-value-list (values 1 2 3))))
+#+END_SRC
+
+Expected observation: stdout is =0=, =1=, =3= in turn. =(values)= delivers zero values (empty list), =(values nil)= delivers one nil (single-element list) — the return protocol distinguishes them; ordinary collections do not.
+
+** Step 3: Multiple values survive a tail-call chain
+
+#+BEGIN_SRC zio
+(multiple-value-bind (a b) (hop 1000)
+  (println a)
+  (println b))
+#+END_SRC
+
+Expected observation: stdout is =:end= then =nil=. =hop= recurs 1000 levels deep (tail calls, no frame growth) and the delivered values survive the whole chain — the return protocol does not degrade to the primary under TCO.
+
+** Step 4: multiple-value-call concatenates into a dynamic-arity call
+
+#+BEGIN_SRC zio
+(println (multiple-value-call + (divmod 17 5) (values 100)))
+#+END_SRC
+
+Expected observation: stdout is =105=. Each form's delivery concatenates in order as arguments (=3=, =2=, =100=); the argument count is determined at runtime and =+= receives three.

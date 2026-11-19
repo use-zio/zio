@@ -584,6 +584,41 @@ pub enum Instruction {
     /// and transfers into the pending continuation captured at the
     /// resume call site.
     DeliverPending,
+    /// ADR-050 Multiple Values: pop `n` evaluated arguments, push the
+    /// primary (nil for zero), and record the full value vector in the
+    /// thread-local values register — except for n == 1, where the
+    /// single-value fast path leaves the register untouched ((values x)
+    /// ≡ x, no register write at all).
+    Values(u32),
+    /// Bind the top k names from the values register: pops the primary,
+    /// reads the register (None → single-value semantics: name 0 binds
+    /// the primary, the rest nil; Some → name i binds value i, missing
+    /// values nil, extras discarded), then clears the register. Arg is
+    /// [first_slot, count] — the compiler reserves the name slots
+    /// immediately before this instruction.
+    MvBind(u32, u32),
+    /// Pop the primary, read-and-clear the register into a list value
+    /// (None → single-element list of the primary; zero values → empty
+    /// list) and push it.
+    MvList,
+    /// Pop the primary and the integer index; read-and-clear the
+    /// register; push value[index] (nil when out of range).
+    NthValue,
+    /// multiple-value-call accumulator step: pop the primary, read the
+    /// register (None → [primary]) and append every value to the
+    /// accumulator vector in the given local slot. Pushes nothing.
+    MvCollect(usize),
+    /// Pop the args vector and the callable (compiler pushes them from
+    /// the func/accum temp slots in that order) and call the callable
+    /// with the vector's elements as arguments — the dynamic-arity
+    /// delivery of `multiple-value-call`.
+    MvCall,
+    /// ADR-050 §3: a values delivery whose result is consumed OUTSIDE a
+    /// multiple-value context (argument position, do-intermediate, let
+    /// init …) gets this seal right after the [:values] instruction —
+    /// the compiler knows the consumer, so an unsealed register can only
+    /// be read by an adjacent mv instruction. Unconditional clear.
+    MvSeal,
 }
 
 #[derive(Debug, Clone)]

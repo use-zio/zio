@@ -28,9 +28,11 @@ printf '%s\n' \
   '  (if (= i 10000) i (identity-loop (inc i))))' \
   '(println (str "RESULT " (identity-loop 0)))' \
   > "$work_dir/function-call.zio"
+# ADR-044 Lisp-2: a defun name in HOF argument position reads #'name —
+# the bare spelling has been a typed rejection since the B5 flip.
 printf '%s\n' \
   '(def xs (loop [i 0 xs (list 1 2 3 4 5 6 7 8 9 10)]' \
-  '  (if (= i 1000) xs (recur (inc i) (map inc xs)))))' \
+  '  (if (= i 1000) xs (recur (inc i) (map #'"'"'inc xs)))))' \
   '(println (str "RESULT " (count xs)))' \
   > "$work_dir/map-loop.zio"
 

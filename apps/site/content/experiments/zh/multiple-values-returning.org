@@ -1,0 +1,59 @@
+#+DOC_FORMAT: org
+#+ID: multiple-values-returning
+#+CONCEPT: values-and-expressions
+#+LANG: zh
+#+TITLE: 实验：原生多值返回
+#+RESET: 重置销毁本实验会话的全部绑定（divmod、hop、q、r、a、b 等）与环境，恢复初始环境——一个空会话加本文件「种子代码」的重放；随后从步骤 1 重新开始。旧会话的绑定值、输出与观察一并废弃，不存在跨重置的残留状态。
+#+INIT_ENV: 初始环境是空 zioge 会话加本文件「种子代码」节的重放（两个函数定义）。整个实验不加载 =std.cl=——=values= 与 =multiple-value-bind= 从启动起就是核心形式（ADR-050）；不引用镜像修订、不读取文件、不申请任何宿主能力。
+
+多值是返回协议，不是集合：区分「零值、一个 nil、多个值」，单值上下文取主值。本实验的每一步都在无 =std.cl= 的原生会话里实跑，观察值来自真实 runner 交付（见 [[../../../v1/zh/values-and-expressions.org][值与表达式]] 概念正文）。
+
+* 种子代码
+
+#+BEGIN_SRC zio
+(defun divmod (a b)
+  (values (/ a b) (mod a b)))
+(defun hop [n]
+  (if (= n 0) (values :end nil) (hop (- n 1))))
+#+END_SRC
+
+* 步骤
+
+** 步骤 1：多值被实际绑定并算出预期结果
+
+#+BEGIN_SRC zio
+(def result
+  (multiple-value-bind (q r) (divmod 17 5)
+    (+ (* q 100) r)))
+(println result)
+#+END_SRC
+
+预期观察：stdout 为 =302=。=17 ÷ 5 = 3 余 2=——=multiple-value-bind= 把 =q= 绑定为 =3=、=r= 绑定为 =2=（两个返回值被实际绑定，不是列表拆解），算术合成 =3×100+2=302=。绑定失败或主值模拟都会得到别的数。
+
+** 步骤 2：零值与一个 nil 是不同交付（返回协议，不是集合）
+
+#+BEGIN_SRC zio
+(println (count (multiple-value-list (values))))
+(println (count (multiple-value-list (values nil))))
+(println (count (multiple-value-list (values 1 2 3))))
+#+END_SRC
+
+预期观察：stdout 依次为 =0=、=1=、=3=。=(values)= 交付零值（空表），=(values nil)= 交付一个 nil（单元素表）——返回协议区分两者；普通集合没有这一区分。
+
+** 步骤 3：多值穿尾调用链保值
+
+#+BEGIN_SRC zio
+(multiple-value-bind (a b) (hop 1000)
+  (println a)
+  (println b))
+#+END_SRC
+
+预期观察：stdout 依次为 =:end=、=nil=。=hop= 递归 1000 层（尾调用，帧不增长），交付的多值沿整条尾调用链保值——返回协议在 TCO 下不退化为主值。
+
+** 步骤 4：multiple-value-call 拼接并多参调用
+
+#+BEGIN_SRC zio
+(println (multiple-value-call + (divmod 17 5) (values 100)))
+#+END_SRC
+
+预期观察：stdout 为 =105=。各形式的交付依序拼接为实参（=3=、=2=、=100=），实参数在运行期确定；=+= 收到三个参数返回 =105=。

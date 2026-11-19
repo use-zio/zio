@@ -1,0 +1,64 @@
+//! Multiple Values register (ADR-050).
+//!
+//! The return protocol's delivery channel: `values` delivery SETS the
+//! register, function-call ENTRY clears it, the multiple-value contexts
+//! (`multiple-value-bind` / `multiple-value-list` / `nth-value` /
+//! `multiple-value-call`) take-and-clear it. A `None` register means the
+//! last delivery was a plain single value — the consumer falls back to
+//! the primary on the stack. Non-local exits (continuation resume,
+//! pause/restore delivery) clear the register: multiple values do not
+//! survive a call-cc round trip (typed contract, ADR-050 §2).
+//!
+//! Thread-local because the VM run loop, the AST evaluator and the
+//! bootstrap meta evaluator all live on the evaluating thread (the same
+//! precedent as the ADR-043 S2 scheduler registry). Nothing here is
+//! public beyond the three faces' delivery/consumption helpers.
+
+use std::cell::Cell;
+use std::sync::Arc;
+
+use im::Vector;
+
+use crate::value::Value;
+
+thread_local! {
+    static VALUES_PENDING: Cell<Option<Arc<Vector<Value>>>> = const { Cell::new(None) };
+}
+
+/// Call-entry / non-local-exit delivery: the last delivery is no longer
+/// pending. ADR-050 §3 — this is what bounds the register's staleness.
+pub fn clear() {
+    VALUES_PENDING.with(|cell| cell.set(None));
+}
+
+/// `values` delivery (n != 1): the full value vector rides the register
+/// while the primary returns through the ordinary value channel.
+pub fn set(values: Vector<Value>) {
+    VALUES_PENDING.with(|cell| cell.set(Some(Arc::new(values))));
+}
+
+/// Consumer-side read-and-clear: `Some` when the last delivery carried
+/// multiple values, `None` for the single-value fast path.
+pub fn take() -> Option<Arc<Vector<Value>>> {
+    VALUES_PENDING.with(Cell::take)
+}
+
+/// The register's current length for debug display (`v1; v2; …` at the
+/// top-level exit). Reading does not clear: the exit display observes the
+/// protocol without consuming it.
+pub fn peek_len() -> Option<usize> {
+    VALUES_PENDING.with(|cell| cell.take()).map(|values| values.len())
+}
+
+/// Format the top-level exit display from the live register (ADR-050 §7):
+/// `Some(1..)` renders `v1; v2; …` from the real delivery; `None` or a
+/// single value leaves the ordinary single-value rendering untouched.
+pub fn exit_display(primary: &Value) -> String {
+    match VALUES_PENDING.with(Cell::take) {
+        Some(values) if values.len() > 1 => {
+            let parts: Vec<String> = values.iter().map(Value::to_string).collect();
+            parts.join("; ")
+        }
+        _ => primary.to_string(),
+    }
+}

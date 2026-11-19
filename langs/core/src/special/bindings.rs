@@ -86,7 +86,15 @@ pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
     if is_clause_list(&args[0]) {
         return dispatcher_function(args, env).map(TailResult::Value);
     }
-    let parsed = expand_fn_params(&args[0])?;
+    // ADR-044 L1 增补注: a paren list with a symbol head is the CL
+    // lambda-list shape (&optional/&rest/&key) — the same dispatch defun
+    // uses. Plain symbol lists desugar to the same positional params they
+    // had before; `&optional`/`&rest`/`&key` now work instead of binding
+    // literal names.
+    let parsed = match &args[0] {
+        Sexp::List(..) => crate::special::patterns::expand_lambda_list(&args[0])?,
+        _ => expand_fn_params(&args[0])?,
+    };
     let body_forms: Vec<Sexp> = if args.len() == 1 {
         // (fn []) with no body is allowed, body is nil
         Vec::new()
@@ -256,8 +264,11 @@ pub fn do_function(
         }
         Some(expr @ Sexp::List(list, _)) => {
             // Only an anonymous function form is a function expression;
-            // anything else would silently compile as a call.
-            if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == "fn") {
+            // anything else would silently compile as a call. `lambda` is
+            // the CL-style alias of `fn` (ADR-044 L1 增补注) and reads the
+            // same way here.
+            if matches!(list.get(0), Some(Sexp::Symbol(head, _)) if head == "fn" || head == "lambda")
+            {
                 crate::eval::eval_in_env(expr, engine, env).map(TailResult::Value)
             } else {
                 Err(EvalError::invalid_form(
@@ -328,17 +339,32 @@ fn do_flet_labels(
                 )));
             }
         };
-        // Vector params only in B3 (the paren lambda-list belongs to
-        // defun); destructuring rides the fn machinery.
-        let parsed = expand_fn_params(&forms[1])?;
-        let body = compose_body(&parsed.wrap, forms.iter().skip(2).cloned().collect())?;
-        let fn_val = Value::Function(Gc::new(Function {
-            params: parsed.params,
-            rest_param: parsed.rest_param,
-            body,
-            env: closure_env.clone(),
-            compiled: None,
-        }));
+        // ADR-044 L1 增补注: the same three-state param dispatch as defun —
+        // clause list → multi-arity dispatcher, paren list → CL
+        // lambda-list (&optional/&rest/&key), vector → the fn machinery.
+        // Previously vector-only; the paren lambda-list belongs to every
+        // named-binding form, not just defun.
+        let fn_val = if is_clause_list(&forms[1]) {
+            // labels: the dispatcher captures the labels scope, so clause
+            // bodies self/mutually recurse through the slots at call time;
+            // flet: captures the outer scope (CL isolation). Same split as
+            // the single-arity closures below.
+            let clauses: Vec<Sexp> = forms.iter().skip(1).cloned().collect();
+            dispatcher_function(&clauses, &closure_env)?
+        } else {
+            let parsed = match &forms[1] {
+                Sexp::List(..) => crate::special::patterns::expand_lambda_list(&forms[1])?,
+                _ => expand_fn_params(&forms[1])?,
+            };
+            let body = compose_body(&parsed.wrap, forms.iter().skip(2).cloned().collect())?;
+            Value::Function(Gc::new(Function {
+                params: parsed.params,
+                rest_param: parsed.rest_param,
+                body,
+                env: closure_env.clone(),
+                compiled: None,
+            }))
+        };
         scope.set_fn(name, fn_val);
     }
     let body_forms: Vec<Sexp> = args[1..].to_vec();

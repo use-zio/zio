@@ -4,7 +4,7 @@
 #+LANG: zh
 #+TITLE: 值与表达式
 #+REVISION: 1
-#+EXPERIMENTS: macro-expansion
+#+EXPERIMENTS: macro-expansion,multiple-values-returning
 
 * 概念
 

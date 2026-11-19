@@ -1,19 +1,32 @@
-//! 0.4 B3 lambda-list contract (ADR-044): the defun paren form's
-//! &optional / &rest / &key machinery, pinned on the three authoritative
-//! faces (bootstrap AST, self-hosted meta, compiled VM) with byte-equal
-//! error strings.
+//! 0.4 B3 lambda-list contract (ADR-044) + L1 增补注 (2026-11-18): the
+//! defun paren form's &optional / &rest / &key machinery, pinned on the
+//! three authoritative faces (bootstrap AST, self-hosted meta, compiled
+//! VM) with the typed diagnostics firing as real conditions everywhere.
+//!
+//! B3.4 ledger note: the old file pinned only ast + meta, citing a
+//! "Session::eval whole-unit compile flow divergence" on the VM face. The
+//! audit (CLI probe p7) showed the divergence was the too-many-args guard
+//! emitting `(error! too-many-args …)` with an UNQUOTED condition name —
+//! `error!` evaluates it, so every face surfaced "symbol not found" while
+//! the substring assertion matched the error text (false green). With the
+//! guard fixed (dispatcher's no-matching-arity arm already quoted) the VM
+//! row joins this matrix.
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::interpreter;
 use zio_core::value::Value;
+use zio_core::{CapabilitySet, Session, SessionDefaults};
 
-/// B3.4 known divergence (ledger): the Session::eval whole-unit compile
-/// flow diverges from the per-form CLI compile on paren lambda-lists
-/// (wrong-error-shape + nil values). The pins below run the two
-/// independent faces (bootstrap AST + self-hosted meta); the VM/Session
-/// rows join once the flow divergence closes.
 fn faces(probe: &str) -> Vec<(&'static str, Result<Value, String>)> {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let vm = {
+        let r = session.eval("ll-vm", probe);
+        match r.error {
+            Some(error) => Err(format!("{error}")),
+            None => Ok(r.value.expect("vm eval must produce a value")),
+        }
+    };
     vec![
         (
             "ast",
@@ -23,9 +36,7 @@ fn faces(probe: &str) -> Vec<(&'static str, Result<Value, String>)> {
             "meta",
             interpreter::eval_source(&ctx, "ll-meta", probe).map_err(|e| format!("{e}")),
         ),
-        // ("vm", …) — B3.4: the Session::eval flow divergence, see the
-        // ledger note; the CLI production path is covered by the corpus
-        // probes (docs/plan/history/2026-11-11-surface-audit-b0.md).
+        ("vm", vm),
     ]
 }
 
@@ -102,22 +113,54 @@ fn optional_rest_and_key_combine() {
     );
 }
 
-// ── the fixed-arity guard ───────────────────────────────────────────
+// ── the typed diagnostics (ADR-044 §5, L1 增补注: real conditions) ────
 
 #[test]
-fn too_many_args_is_a_typed_rejection() {
-    // The compile face enforces the guard; the meta face documents the
-    // gap (ADR-044 B3.3 增补注) — pin on ast + vm.
-    for (face, result) in faces("(do (defun m (a &optional (b 7)) a) (m 1 2 3))")
-        .into_iter()
-        .filter(|(face, _)| *face != "meta")
-    {
-        let error = result.expect_err(&format!("{face}: too-many-args must fire"));
-        assert!(
-            error.contains("too-many-args") || error.contains("uncaught-condition"),
-            "{face}: {error}"
-        );
-    }
+fn too_many_args_is_a_typed_condition_on_every_face() {
+    // The uncaught-condition surface proves the guard signalled a real
+    // condition (the old false green matched the error TEXT of a plain
+    // symbol-not-found). All three faces, same category.
+    faces_error("(do (defun m (a &optional (b 7)) a) (m 1 2 3))", "uncaught-condition");
+    faces_error("(do (defun m (a &optional (b 7)) a) (m 1 2 3))", "too-many-args");
+}
+
+#[test]
+fn missing_required_arg_is_a_typed_rejection_on_every_face() {
+    // ADR-044 §5 promised the name; L1 lands it at the bind entry on every
+    // face (the generic min-arity message keeps serving native/macro
+    // arity checks). Catchable by name — with-handlers recovers and the
+    // handler declines, so the call fails with the uncaught surface.
+    faces_error("(do (defun g (x y) (+ x y)) (g 1))", "missing-required-arg");
+}
+
+#[test]
+fn invalid_keyword_arg_is_a_typed_condition_on_every_face() {
+    // An undeclared &key was a silent nil before L1 — language-reference
+    // documented the rejection while the code bound nil (audit p5).
+    faces_error("(do (defun h (&key a) a) (h :b 1))", "uncaught-condition");
+    faces_error("(do (defun h (&key a) a) (h :b 1))", "invalid-keyword-arg");
+    // A declared key keeps binding.
+    faces_value("(do (defun h (&key a) a) (h :a 2))", "2");
+    // Keywords consumed as positional data are not flagged: the scan
+    // starts at the key region (after the positionals).
+    faces_value("(do (defun h (x &key a) (list x a)) (h :a :a 1))", "(:a 1)");
+}
+
+// ── catchability: the conditions are real condition objects ─────────
+
+#[test]
+fn the_param_diagnostics_are_catchable_conditions() {
+    // try/catch binds the error message; an uncaught condition renders as
+    // "uncaught-condition: <name> …payload" — proving the guard fired a
+    // real condition that a handler recovered, not a plain error.
+    faces_value(
+        "(do (defun m (a &optional (b 7)) a) (try (m 1 2 3) (catch any *error*)))",
+        "uncaught-condition: too-many-args",
+    );
+    faces_value(
+        "(do (defun h (&key a) a) (try (h :b 1) (catch any *error*)))",
+        "uncaught-condition: invalid-keyword-arg",
+    );
 }
 
 // ── lambda-list validation ──────────────────────────────────────────

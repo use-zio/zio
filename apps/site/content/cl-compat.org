@@ -1,5 +1,5 @@
 #+TITLE: Common Lisp 形状兼容层
-#+DESCRIPTION: libs/std/cl.zio——以 defun、defvar、labels、dolist 等 Common Lisp 形状写 zio。每个形状的语义差异点都如实标注；全部示例可运行。
+#+DESCRIPTION: Common Lisp 形状写 zio：defun、defvar、labels、lambda、多值与 &optional/&key 已是核心原生；本页标注 std.cl 兼容层余下的形状（dolist、prog1、prog2、ignore-errors）及其语义差异点；全部示例可运行。
 #+ORDER: 9
 
 * 定位与加载
@@ -37,15 +37,20 @@ cl.zio 是 CL *形状* 兼容层：名字和求值习惯对齐 Common Lisp，底
 [counter flag limit]
 #+END_SRC
 
-* labels / flet
+* labels / flet（核心原生，不再需要 std.cl）
 
-本地函数绑定，顺序建立（flet ⊂ labels 语义，zio 的 letfn 不承载二分）。**与 CL 的关键差异**：无自递归与相互递归承诺——绑定的函数体内不能调用自己；递归请用顶层 =defun= 或 =loop/recur=。
+labels 与 flet 是核心特殊形式（ADR-044 L1 增补注，2026-11-18）：flet 闭包捕获外层作用域（CL 隔离语义——闭包体内不能调用兄弟或自身），labels 闭包捕获 labels 作用域（自递归与相互递归）；参数与 defun 同一三态判别（向量、case-lambda 子句、CL 括号 lambda-list 含 =&optional=​／​=&rest=​／​=&key=​）。body 内头位可见全部绑定；std.cl 的同名展开宏已退役，加载与否不影响语义。
 
 #+BEGIN_SRC zio
-(require :std.cl)
 (labels ((scale [n] (* n 10))
          (twice [n] (scale (scale n))))
   (twice 4))
+#+END_SRC
+
+#+BEGIN_SRC zio
+;; 括号 lambda-list 参数同样可用
+(labels ((pow (b &optional (e 2)) (if (< e 1) 1 (* b (pow b (- e 1))))))
+  (list (pow 3) (pow 3 3)))
 #+END_SRC
 
 * dolist
@@ -102,6 +107,6 @@ seen
 | defun | 参数是 zio 向量 =[x y]=，非 =(x y)=；多子句走 zio 原生 |
 | defvar | 非 nil 才绑定（对齐 CL，异于 Clojure false） |
 | defconstant | 名字必须符号；不实施 CL 不可变性 |
-| labels/flet | 无自递归/相互递归承诺 |
+| labels/flet | （核心原生，已出兼容层清单）flet 隔离、labels 可递归、括号 lambda-list 参数 |
 | dolist | 返回 nil（无 :result 形式） |
 | ignore-errors | 错误返回 nil，不返回 error 对象 |

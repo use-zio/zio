@@ -1,0 +1,449 @@
+;; experiments.zio — 实验 API：会话表与 (host/experiment-*) 冻结合同调用面。
+;;
+;; 冻结合同（宿主侧 natives 由并行工作片交付；本片按契约调用、不猜实现）：
+;;   (host/experiment-create {:seed-source "…" :budgets {...}}) → handle（不透明对象）
+;;   (host/experiment-run handle name source)   → {:value … :exit-class … …}
+;;   (host/experiment-observe handle) / (host/experiment-cancel handle)
+;;   (host/experiment-reset handle) / (host/experiment-close handle)
+;;
+;; 安全面：
+;;   * 实验源码一律服务端取材（concepts-graph.json 的实验步骤/种子节）；
+;;     客户端只提供 experiment id 与可选 source 覆盖，永不允许提供路径或
+;;     镜像；
+;;   * source 覆盖有长度上限（64KB），超限 400；
+;;   * 会话 id：sha256(随机 32 字节 ‖ 时钟毫秒)，十六进制 64 字符——熵主源
+;;     是 host/random-bytes（OS 随机源，256 bit ≥ 128 bit 要求），时钟只作
+;;     次要混合；sha256 是现成的「字节 → hex」编码通道。id 不可猜测，
+;;     未命中一律 unknown-session 404。
+;;
+;; 会话表（id → 会话记录）由 pump 循环以不可变映射线程化——运行时单线程
+;; （ADR-012），无共享可变状态。natives 缺失/失败统一 503 native-unavailable，
+;; detail 带原始错误串，方便宿主侧合并后的集成定位。
+
+(def experiments--source-cap 65536)
+(def experiments--budget {:fuel 1000000 :max_duration_ms 60000})
+;; :budgets 键名沿 MCP 层 parse_experiment_budgets 的冻结字段
+;; （fuel/max_duration_ms/max_output_bytes/depth/workspace_quota）——
+;; 一个消费者可读 MCP 与本应用两边的预算形状。fuel 1M 步、墙钟 60 秒：
+;; 1M 沿 P4 恢复钩子先例——种子回放（创建期有界回放初始环境）与实验步骤
+;; 都在同一预算内；输出帽与深度用 runner 缺省，lifetime 兜底仍在。
+
+(defn experiments--new-id []
+  (host/sha256 (host/byte-concat
+                [(host/random-bytes 32)
+                 (host/bytes (str (host/clock-ms)))])))
+
+(defn experiments--valid-id? [id]
+  ;; 64 位十六进制小写串——不是这个形状的直接判未命中，不进映射查找。
+  (and (string? id)
+       (= (count id) 64)
+       (loop [i 0]
+         (cond
+           ((= i (count id)) true)
+           ((< (str-index-of "0123456789abcdef" (subs id i (+ i 1))) 0) false)
+           (else (recur (+ i 1)))))))
+
+(defn experiments--lookup [sessions id]
+  (if (experiments--valid-id? id)
+    (get sessions id nil)
+    nil))
+
+;; 宿主 native 调用的统一包装：异常 → {:ok false :detail …}，
+;; 这样「native 缺失（unknown-native）」与「native 内部失败」都落 503，
+;; 不让异常顶穿 pump 循环。
+(defn experiments--call [f]
+  (try
+    {:ok true :value (f)}
+    (catch any {:ok false :detail (errors--clean (str *error*))})))
+
+(defn experiments--native-fail [request detail]
+  (errors--respond request "native-unavailable" detail [] {}))
+
+(defn experiments--parse-body [request]
+  ;; 请求体必须是 JSON 对象；不是则 nil（调用方 400）。
+  (try
+    (let [value (host/json-read (get request :body nil))]
+      (if (map? value) value nil))
+    (catch any nil)))
+
+
+;; P7-b 所有权守卫（路由层包装）：record 的 owner 必须与调用者 sid 一致
+;; （owner nil = 无 Cookie API 兼容会话，任何无 Cookie 调用者可用）。
+;; 跨所有者 → 403 ownership-denied；被包装的处理器零改动。
+(defn experiments--guarded [ctx request sessions id thunk]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (if (sessions--owns? record (get ctx :cookie-sid nil))
+        (thunk)
+        (errors--respond request "ownership-denied"
+                         "会话不属于当前调用者" [] {})))))
+
+;; ── 端点 ──────────────────────────────────────────────────────────
+
+;; POST /api/experiments  body {experiment, version, lang} → 会话 id
+(defn experiments--api-create [ctx request sessions]
+  (let [body (experiments--parse-body request)]
+    (if (nil? body)
+      (errors--respond request "bad-request" "请求体必须是 JSON 对象" [] {})
+      (let* [content (get ctx :content)
+             exp-id (get body "experiment" "")
+             ver (let [v (get body "version" nil)]
+                   (if (or (nil? v) (= v "")) (get content :default-version "v1") v))
+             lang (let [l (get body "lang" nil)]
+                    (if (or (nil? l) (= l "")) (get content :default-lang "zh") l))
+             entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)]
+        (cond
+          ((not (vec--contains (get content :versions []) ver))
+            (errors--respond request "unknown-version"
+                             (str "版本 " ver " 不在内容源版本目录") [] {}))
+          ((not (vec--contains (get content :languages []) lang))
+            (errors--respond request "lang-missing"
+                             (str "语言 " lang " 不在内容源语言目录") [] {}))
+          ((nil? entry)
+            ;; 实验条目按 (lang, id) 索引；id 完全不存在 → unknown-concept
+            (errors--respond request "unknown-concept"
+                             (str "实验 " exp-id " 不存在（语言 " lang "）") [] {}))
+          (else
+            (let [seed (content--experiment-seed-source entry)
+                  outcome (experiments--call
+                            (fn [] (host/experiment-create
+                                     {:seed-source seed :budgets experiments--budget})))]
+              (if (get outcome :ok false)
+                (let [id (experiments--new-id)
+                      ;; P7-d：会话钉定创建时挂载的实验条目与内容摘要——
+                      ;; 运行素材只从钉定条目取，镜像切换不静默升级旧会话。
+                      record {:id id
+                              :handle (get outcome :value nil)
+                              :experiment exp-id
+                              :version ver
+                              :lang lang
+                              :entry entry
+                              :digest (get ctx :mount-digest "")
+                              ;; P7-b：owner 绑定既有 Cookie 的 sid；无 Cookie 的 API 创建不绑
+                              :owner (get ctx :cookie-sid nil)
+                              :created-ms (host/clock-ms)
+                              :runs 0
+                              :last-run nil}]
+                  {:status 201
+                   :headers {"content-type" "application/json"
+                             "cache-control" "no-store"}
+                   :body (json-stringify {"session" id "experiment" exp-id
+                                          "version" ver "lang" lang
+                                          "content-digest" (get ctx :mount-digest "")
+                                          "seed-source-bytes" (count seed)})
+                   :sessions (put sessions id record)})
+                (experiments--native-fail request (get outcome :detail ""))))))))))
+
+;; POST /api/experiments/<id>/run  body {step} 或 {source}
+(defn experiments--api-run [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [body (experiments--parse-body request)]
+        (if (nil? body)
+          (errors--respond request "bad-request" "请求体必须是 JSON 对象" [] {})
+          (let* [entry (get record :entry nil)
+                 step (get body "step" nil)
+                 source-override (get body "source" nil)
+                 resolved (cond
+                            ((not (nil? source-override))
+                              (cond
+                                ((not (string? source-override))
+                                  {:error "bad-request" :detail "source 覆盖必须是字符串"})
+                                ((> (count source-override) experiments--source-cap)
+                                  {:error "bad-request" :detail "source 超过 64KB 上限"})
+                                (else {:name "custom-source" :source source-override})))
+                            ((and (not (nil? step)) (integer? step))
+                              (if (nil? entry)
+                                {:error "bad-request" :detail "会话的实验条目不可用"}
+                                (let [src (content--experiment-step-source entry step)]
+                                  (if (nil? src)
+                                    {:error "bad-request"
+                                     :detail (str "步骤 " step " 无 zio 代码可取（越界或非代码步）")}
+                                    {:name (str "step-" step) :source src}))))
+                            (else {:error "bad-request" :detail "body 需要 {step: n} 或 {source: \"…\"}"}))]
+            (if (get resolved :error nil)
+              (errors--respond request
+                               (get resolved :error "bad-request")
+                               (get resolved :detail "") [] {})
+              ;; 冻结合同：(host/experiment-run handle name source)
+              (let [outcome (experiments--call
+                              (fn [] (host/experiment-run (get record :handle nil)
+                                                          (get resolved :name "")
+                                                          (get resolved :source ""))))]
+                (if (get outcome :ok false)
+                  (let [result (get outcome :value nil)
+                        updated (assoc record
+                                       :runs (+ (get record :runs 0) 1)
+                                       :last-run result
+                                       :last-at-ms (host/clock-ms))
+                        ;; P7-b：运行进度回写匿名会话（owner 非 nil 才有）
+                        anon-next (if (not (nil? (get ctx :sid nil)))
+                                    (sessions--record-experiment (get ctx :session nil)
+                                                                 (get record :experiment "")
+                                                                 (get body "step" 0)
+                                                                 (host/clock-ms))
+                                    nil)]
+                    {:status 200
+                     :headers {"content-type" "application/json"
+                               "cache-control" "no-store"}
+                     :body (json-stringify {"session" id "ran" (get updated :runs 0)
+                                            "content-digest" (get record :digest "")
+                                            "result" result})
+                     :sessions (put sessions id updated)
+                     :anon-next anon-next})
+                  (experiments--native-fail request (get outcome :detail "")))))))))))
+
+;; POST /api/experiments/<id>/reset
+(defn experiments--api-reset [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-reset (get record :handle nil))))]
+        (if (get outcome :ok false)
+          {:status 200
+           :headers {"content-type" "application/json"}
+           :body (json-stringify {"session" id "reset" true})
+           :sessions (put sessions id (assoc record :runs 0 :last-run nil))}
+          (experiments--native-fail request (get outcome :detail "")))))))
+
+;; POST /api/experiments/<id>/cancel
+(defn experiments--api-cancel [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-cancel (get record :handle nil))))]
+        (if (get outcome :ok false)
+          {:status 200
+           :headers {"content-type" "application/json"}
+           :body (json-stringify {"session" id "cancelled" true})
+           :sessions sessions}
+          (experiments--native-fail request (get outcome :detail "")))))))
+
+;; DELETE /api/experiments/<id> —— 关闭会话并从会话表移除
+(defn experiments--api-close [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-close (get record :handle nil))))]
+        (if (get outcome :ok false)
+          {:status 200
+           :headers {"content-type" "application/json"}
+           :body (json-stringify {"session" id "closed" true})
+           :sessions (dissoc sessions id)}
+          (experiments--native-fail request (get outcome :detail "")))))))
+
+;; GET /api/experiments/<id> —— 状态与最近观察
+(defn experiments--api-status [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      ;; 观察走冻结合同的 (host/experiment-observe handle)；native 缺失时
+      ;; 会话状态仍可答，observation 字段给出错误说明。
+      (let [outcome (experiments--call (fn [] (host/experiment-observe (get record :handle nil))))
+            base {"session" id
+                  "experiment" (get record :experiment "")
+                  "version" (get record :version "")
+                  "lang" (get record :lang "")
+                  "runs" (get record :runs 0)
+                  "created-ms" (get record :created-ms 0)}]
+        (if (get outcome :ok false)
+          {:status 200
+           :headers {"content-type" "application/json"}
+           :body (json-stringify (put base "observation" (get outcome :value nil)))
+           :sessions sessions}
+          {:status 200
+           :headers {"content-type" "application/json"}
+           :body (json-stringify (merge base {"observation-error" (get outcome :detail "")}))
+           :sessions sessions})))))
+
+;; ── 无 JS 表单面（§11.4-2）─────────────────────────────────────
+;; 原生表单走 application/x-www-form-urlencoded；会话与观察渲染为
+;; 语义 HTML。执行仍只在 P6-b runner 子进程（同一冻结合同），SSR
+;; 进程不求值用户代码。表单字段域受限：experiment/version/lang 为
+;; ASCII slug、step 为十进制整数；含 % 转义的表单整体拒绝（400），
+;; 不做部分解码。
+
+(defn experiments--form-decode [raw]
+  ;; urlencoded → 键值映射；+ 即空格；含 % 即 nil（调用方 400）。
+  ;; 请求体由 pump 以 Buffer 交付——先解为文本再拆分。
+  (if (or (nil? raw) (= raw ""))
+    nil
+    (try
+      (let [text (if (string? raw) raw (buffer->string raw))
+            pairs (filter (fn [p] (not (= p ""))) (str-split "&" text))]
+        (loop [i 0 out {}]
+          (if (= i (count pairs)) out
+            (let [pair (get pairs i nil)
+                  kvs (str-split "=" pair)
+                  key (get kvs 0 nil)
+                  val2 (experiments--form-component
+                         (if (> (count kvs) 1)
+                           (str-join "=" (into [] (rest kvs)))
+                           ""))
+                  key2 (experiments--form-component key)]
+              (if (or (nil? key2) (nil? val2))
+                nil
+                (recur (+ i 1) (put out key2 val2)))))))
+      (catch any nil))))
+
+(defn experiments--form-component [s]
+  ;; 组件解码：+→空格；含 % 或控制字符 → nil（整体拒绝）。
+  (if (nil? s)
+    nil
+    (loop [i 0 out ""]
+      (cond
+        ((= i (count s)) out)
+        ((= (subs s i (+ i 1)) "+") (recur (+ i 1) (str out " ")))
+        ((= (subs s i (+ i 1)) "%") nil)
+        (else
+          (let [ch (subs s i (+ i 1))]
+            (if (< (count ch) 1)
+              nil
+              (recur (+ i 1) (str out ch)))))))))
+
+(defn experiments--form-step [raw]
+  ;; 十进制步号字符串 → 整数；其余 nil。
+  (try
+    (let [v (host/json-read raw)]
+      (if (integer? v) v nil))
+    (catch any nil)))
+
+(defn experiments--redirect [location]
+  ;; 303 See Other：表单动作后的标准重定向（无 JS 可读的最小体）。
+  {:status 303
+   :headers {"location" location "content-type" "text/html; charset=utf-8"}
+   :body (str "<!DOCTYPE html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\">"
+              "<title>已创建会话</title></head><body><p>继续：<a href=\""
+              (html--escape location) "\">" (html--escape location) "</a></p></body></html>\n")})
+
+;; POST /experiments —— 表单创建会话，303 进会话页
+(defn experiments--form-create [ctx request sessions]
+  (let [form (experiments--form-decode (get request :body nil))]
+    (if (nil? form)
+      (errors--respond request "bad-request" "表单体无法解析（字段域受限 ASCII，不含 %）" [] {})
+      (let* [content (get ctx :content)
+             exp-id (get form "experiment" "")
+             ver (let [v (get form "version" nil)]
+                   (if (or (nil? v) (= v "")) (get content :default-version "v1") v))
+             lang (let [l (get form "lang" nil)]
+                    (if (or (nil? l) (= l "")) (get content :default-lang "zh") l))
+             entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)]
+        (cond
+          ((not (vec--contains (get content :versions []) ver))
+            (errors--respond request "unknown-version"
+                             (str "版本 " ver " 不在内容源版本目录") [] {}))
+          ((not (vec--contains (get content :languages []) lang))
+            (errors--respond request "lang-missing"
+                             (str "语言 " lang " 不在内容源语言目录") [] {}))
+          ((nil? entry)
+            (errors--respond request "unknown-concept"
+                             (str "实验 " exp-id " 不存在（语言 " lang "）") [] {}))
+          (else
+            (let [seed (content--experiment-seed-source entry)
+                  outcome (experiments--call
+                            (fn [] (host/experiment-create
+                                     {:seed-source seed :budgets experiments--budget})))]
+              (if (get outcome :ok false)
+                (let [id (experiments--new-id)
+                      ;; P7-d：与 API 创建同一钉定——条目与摘要随会话。
+                      record {:id id
+                              :handle (get outcome :value nil)
+                              :experiment exp-id
+                              :version ver
+                              :lang lang
+                              :entry entry
+                              :digest (get ctx :mount-digest "")
+                              ;; P7-b：owner 绑定既有 Cookie 的 sid；无 Cookie 的 API 创建不绑
+                              :owner (get ctx :cookie-sid nil)
+                              :created-ms (host/clock-ms)
+                              :runs 0
+                              :last-run nil}]
+                  (put (experiments--redirect (str "/experiments/" id))
+                       :sessions (put sessions id record)))
+                (experiments--native-fail request (get outcome :detail ""))))))))))
+
+;; GET /experiments/<id> —— 无 JS 会话页（无观察节；个性化 → no-store）
+(defn experiments--form-page [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      {:status 200
+       :headers {"content-type" "text/html; charset=utf-8"
+                 "cache-control" "no-store"}
+       :body (html--session-page record nil)
+       :sessions sessions})))
+
+;; POST /experiments/<id>/run —— 表单运行步骤，页面带观察返回
+(defn experiments--form-run [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [form (experiments--form-decode (get request :body nil))]
+        (if (nil? form)
+          (errors--respond request "bad-request" "表单体无法解析" [] {})
+          (let [step (experiments--form-step (get form "step" nil))]
+            (if (nil? step)
+              (errors--respond request "bad-request" "表单需要十进制 step 字段" [] {})
+              ;; P7-d：步骤素材取会话钉定条目（创建时挂载），不查当前内容。
+              (let* [entry (get record :entry nil)
+                     src (if (nil? entry)
+                           nil
+                           (content--experiment-step-source entry step))]
+                (if (nil? src)
+                  (errors--respond request "bad-request"
+                                   (str "步骤 " step " 无 zio 代码可取（越界或非代码步）") [] {})
+                  ;; 冻结合同：(host/experiment-run handle name source)——
+                  ;; 用户代码只在 runner 子进程求值。
+                  (let [outcome (experiments--call
+                                  (fn [] (host/experiment-run (get record :handle nil)
+                                                              (str "step-" step)
+                                                              src)))]
+                    (if (get outcome :ok false)
+                      (let [result (get outcome :value nil)
+                            updated (assoc record
+                                           :runs (+ (get record :runs 0) 1)
+                                           :last-run result
+                                           :last-at-ms (host/clock-ms))
+                            ;; P7-b：运行进度回写匿名会话
+                            anon-next (sessions--record-experiment (get ctx :session nil)
+                                                                   (get record :experiment "")
+                                                                   step
+                                                                   (host/clock-ms))]
+                        {:status 200
+                         :headers {"content-type" "text/html; charset=utf-8"
+                                   "cache-control" "no-store"}
+                         :body (html--session-page updated
+                                                   {:ran step :result result})
+                         :sessions (put sessions id updated)
+                         :anon-next anon-next})
+                      (experiments--native-fail request (get outcome :detail "")))))))))))))
+
+;; POST /experiments/<id>/reset —— 重置，303 回会话页（个性化 → no-store）
+(defn experiments--form-reset [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-reset (get record :handle nil))))]
+        (if (get outcome :ok false)
+          {:status 200
+           :headers {"content-type" "text/html; charset=utf-8"
+                     "cache-control" "no-store"}
+           :body (html--session-page (assoc record :runs 0 :last-run nil)
+                                     {:reset true})
+           :sessions (put sessions id (assoc record :runs 0 :last-run nil))}
+          (experiments--native-fail request (get outcome :detail "")))))))
+
+;; POST /experiments/<id>/close —— 关闭，303 回实验页
+(defn experiments--form-close [ctx request sessions id]
+  (let [record (experiments--lookup sessions id)]
+    (if (nil? record)
+      (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
+      (let [outcome (experiments--call (fn [] (host/experiment-close (get record :handle nil))))]
+        (if (get outcome :ok false)
+          (put (experiments--redirect
+                 (str "/v/" (get record :version "") "/" (get record :lang "")
+                      "/experiments/" (get record :experiment "")))
+               :sessions (dissoc sessions id))
+          (experiments--native-fail request (get outcome :detail "")))))))

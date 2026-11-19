@@ -1,0 +1,25 @@
+;; cache.zio — P7-d「缓存与多镜像选择」公共 SSR 渲染缓存。
+;;
+;; 合同（plan §8.3）：
+;; - 公共 SSR 按镜像摘要、版本、语言、路由和渲染器修订分区——键含全部
+;;   五元组，换镜像（摘要变）即换分区，绝无跨镜像/跨版本串内容。
+;; - 个性化内容不进入共享缓存：/session 与实验会话页根本不经过本缓存
+;;   （由构造保证，不是靠键排除），并带 cache-control: no-store。
+;; - 容量有界（FIFO 逐出，逐出选择不承诺顺序——上限本身是合同）。
+;; - 渲染器修订号参与键：渲染逻辑变化时人工 +1，全部分区立即失效。
+
+(def cache--cap 64)
+(def cache--renderer-rev "1")
+
+(defn cache--key [digest ver lang kind id]
+  ;; kind = "concept" | "list" | "experiment"；id 对 list 为 "-"。
+  (str digest "|" ver "|" lang "|" kind "|" id "|" cache--renderer-rev))
+
+(defn cache--get [cache k]
+  (get cache k nil))
+
+(defn cache--put [cache k body]
+  (if (< (count (keys cache)) cache--cap)
+    (put cache k body)
+    ;; 满时丢一个既有键再放（ victim 选取不承诺顺序）。
+    (put (dissoc cache (get (keys cache) 0 nil)) k body)))

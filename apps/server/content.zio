@@ -1,0 +1,333 @@
+;; content.zio — concepts-graph.json 的加载、索引与解析。
+;;
+;; 内容源形状（schema 1，只读参考 apps/site/public/data/concepts-graph.json）：
+;;   versions: ["v1" "v2"]   languages: ["en" "zh"]
+;;   catalog: {v1 {concepts 6 root …} v2 {concepts 7 root …}}
+;;   concepts: [{id version lang title revision relations experiments html}]
+;;   graphs:   {v1 [{from to kind}] v2 […]}
+;;   experiments: [{id lang title concept reset initEnv steps html}]
+;;   mappings: [{kind source targets from to}]
+;; host/json-read 得到的对象键是字符串，一律 (get m "key" nil) 读取。
+;;
+;; 版本目录语义：catalog.v2.concepts=7 > v2 的正文条目数（6 条）——差值是
+;; 「继承概念」：早期版本的正文在后续版本没有独立重写条目，但仍是该版本
+;; 概念目录的一员（v2 图的边也引用它们）。因此版本 id 集合 =
+;; 本版正文条目 ∪ 本版图边引用的 id；页面解析（content--resolve）在缺正文
+;; 条目时向 ≤ ver 的最近版本回看，并带 :inherited 标注——显式标注而非静默。
+;; 语言维度不回退（§8.3）：缺译文就是 lang-missing 类型化错误/显式标注。
+
+;; ── 小工具 ────────────────────────────────────────────────────────
+
+(defn vec--contains [xs x]
+  ;; 线性成员判断（get/nth 越界会报错，这里自己带边界）。
+  (loop [i 0]
+    (cond
+      ((= i (count xs)) false)
+      ((= (get xs i nil) x) true)
+      (else (recur (+ i 1))))))
+
+(defn content--index-of [xs x]
+  (loop [i 0]
+    (cond
+      ((= i (count xs)) -1)
+      ((= (get xs i nil) x) i)
+      (else (recur (+ i 1))))))
+
+(defn str--last-index-of [s needle]
+  (loop [i (- (count s) (count needle))]
+    (cond
+      ((< i 0) -1)
+      ((= (subs s i (+ i (count needle))) needle) i)
+      (else (recur (- i 1))))))
+
+(def content--sep "|")
+
+(defn content--concept-key [ver lang id]
+  (str ver content--sep lang content--sep id))
+
+(defn content--experiment-key [lang id]
+  (str lang content--sep id))
+
+;; ── 索引构建 ──────────────────────────────────────────────────────
+
+(defn content--concept-index [concepts]
+  (reduce (fn [out c]
+            (put out
+                 (content--concept-key (get c "version" "") (get c "lang" "") (get c "id" ""))
+                 c))
+          {} concepts))
+
+(defn content--experiment-index [experiments]
+  (reduce (fn [out e]
+            (put out (content--experiment-key (get e "lang" "") (get e "id" "")) e))
+          {} experiments))
+
+;; 版本 id 集合：本版正文条目 ∪ 本版图边引用的端点，按 concepts 数组全局
+;; 出现顺序稳定排序（unique 保首次出现，顺序稳定）。
+;; 注：map 产物先 (into [] …) 落成向量再合并——stdlib 的 (into 列表 向量)
+;; 会经 (rest 向量) 无限递归（into 的列表分支只对列表 from 终止于 nil，
+;; 向量 rest 永远得 []），这是上游 stdlib 缺陷，本片绕开并在报告中登记。
+(defn content--version-ids [graph concepts ver]
+  (let [entry-ids (into [] (map (fn [c] (get c "id" ""))
+                                (filter (fn [c] (= (get c "version" "") ver)) concepts)))
+        edges (get graph ver nil)
+        edge-ids (if (nil? edges)
+                   []
+                   (reduce (fn [acc e] (conj (conj acc (get e "from" "")) (get e "to" "")))
+                           [] edges))
+        members (unique (into entry-ids edge-ids))]
+    (filter (fn [id] (vec--contains members id))
+            (unique (into [] (map (fn [c] (get c "id" "")) concepts))))))
+
+(defn content--build [graph]
+  (let [versions (get graph "versions" [])
+        languages (get graph "languages" [])
+        concepts (get graph "concepts" [])
+        experiments (get graph "experiments" [])
+        by-key (content--concept-index concepts)
+        exp-index (content--experiment-index experiments)
+        ids-at (reduce (fn [out ver]
+                         (put out ver (content--version-ids (get graph "graphs") concepts ver)))
+                       {} versions)]
+    {:versions versions
+     :languages languages
+     :concepts concepts
+     :experiments experiments
+     :by-key by-key
+     :exp-index exp-index
+     :ids-at ids-at
+     :graphs (get graph "graphs")
+     ;; 默认版本 = 版本目录第一个；默认语言 = 目录里有 zh 用 zh，否则取
+     ;; 第一个语言（内容源以中文读者为先，v1/zh 是无前缀路由的落点）。
+     :default-version (or (get versions 0 nil) "v1")
+     :default-lang (if (vec--contains languages "zh")
+                     "zh"
+                     (or (get languages 0 nil) "zh"))}))
+
+(defn content--load [path]
+  (content--build (host/json-read (host/read-bytes path))))
+
+;; §11.4-1: 容器资源区直读——文本已由 host/resource-read 解出
+;;（开箱时逐条目摘要校验），这里只做解析与建索引。
+(defn content--load-json [text label]
+  (content--build (host/json-read text)))
+
+;; ── 查询与解析 ────────────────────────────────────────────────────
+
+;; 继承解析：(ver, lang, id) 无本版条目时，沿版本序向 ≤ ver 的最近版本
+;; 回看正文；语言绝不回退。返回
+;;   {:entry e :served-ver v :inherited bool} 或 nil（该语言 ≤ ver 无正文）。
+(defn content--resolve [content ver lang id]
+  (let [versions (get content :versions [])
+        pos (content--index-of versions ver)]
+    (if (< pos 0)
+      nil
+      (loop [i 0 served nil]
+        (if (= i (+ pos 1))
+          (if (nil? served)
+            nil
+            {:entry (get served :entry nil)
+             :served-ver (get served :ver nil)
+             :inherited (not (= (get served :ver nil) ver))})
+          (let [e (get (get content :by-key)
+                       (content--concept-key (get versions i "") lang id) nil)]
+            (recur (+ i 1) (if (nil? e) served {:entry e :ver (get versions i "")}))))))))
+
+;; 后续概念：本版图边里 kind=prerequisite 且 from=id 的 to 端点（谁以本概念
+;; 为前序）。前序概念直接取正文条目的 relations。
+(defn content--successors [content ver id]
+  (let [edges (get (get content :graphs) ver nil)]
+    (if (nil? edges)
+      []
+      (map (fn [e] (get e "to" ""))
+           (filter (fn [e] (and (= (get e "kind" "") "prerequisite")
+                                (= (get e "from" "") id)))
+                   edges)))))
+
+;; ── 实验正文的结构化抽取 ──────────────────────────────────────────
+;; 实验的种子代码与步骤代码只存在于实验条目的渲染 html 里：
+;;   种子代码节 = <h2 id="seed-code">（en）或 <h2 id="种子代码">（zh）起，
+;;                至下一个 <h2 止；
+;;   步骤节     = <h2 id="steps">/步骤 之后，第 n 个 <h3 段即第 n 步；
+;;   zio 代码块 = <code class="language-zio">…</code>，须反转义 HTML 实体。
+
+(defn content--first-index [s markers]
+  (loop [ms markers acc -1]
+    (if (empty? ms)
+      acc
+      (let [i (str-index-of s (get ms 0 nil))]
+        (recur (rest ms)
+               (if (and (>= i 0) (or (< acc 0) (< i acc))) i acc))))))
+
+(defn content--unescape [s]
+  (-> (str s)
+      (str-replace "&amp;" "&")
+      (str-replace "&#x26;" "&")
+      (str-replace "&lt;" "<")
+      (str-replace "&gt;" ">")
+      (str-replace "&quot;" "\"")))
+
+(def content--zio-open "<code class=\"language-zio\">")
+
+;; 提取切片里全部 zio 代码块（反转义后返回向量）。
+(defn content--zio-blocks [section]
+  (if (nil? section)
+    []
+    (loop [rest section acc []]
+      (let [i (str-index-of rest content--zio-open)]
+        (if (< i 0)
+          acc
+          (let [body-start (+ i (count content--zio-open))
+                j (str-index-of (subs rest body-start) "</code>")]
+            (if (< j 0)
+              acc
+              (recur (subs rest (+ body-start j 7))
+                     (conj acc (content--unescape (subs rest body-start (+ body-start j))))))))))))
+
+;; 种子代码节：en/zh 两种标题 id 都找（找得到哪个用哪个）。
+(defn content--seed-section [html]
+  (let [start (content--first-index html ["<h2 id=\"seed-code\">" "<h2 id=\"种子代码\">"])]
+    (if (< start 0)
+      nil
+      (let [r (str-index-of (subs html (+ start 1)) "<h2 ")
+            end (if (< r 0) (count html) (+ start 1 r))]
+        (subs html start end)))))
+
+;; 步骤节；无步骤节（如 macro-expansion 无种子代码时步骤节仍在）返回 nil。
+(defn content--steps-section [html]
+  (let [start (content--first-index html ["<h2 id=\"steps\">" "<h2 id=\"步骤\">"])]
+    (if (< start 0)
+      nil
+      (let [r (str-index-of (subs html (+ start 1)) "<h2 ")
+            end (if (< r 0) (count html) (+ start 1 r))]
+        (subs html start end)))))
+
+;; 第 n 步（1 基）的 <h3 段；str-split 按 "<h3" 切，chunks[0] 是节首文本。
+(defn content--step-section [steps-section n]
+  (if (nil? steps-section)
+    nil
+    (let [chunks (str-split "<h3" steps-section)]
+      (if (and (>= n 1) (< n (count chunks)))
+        (get chunks n nil)
+        nil))))
+
+;; 实验种子源码（create 时的 :seed-source）：种子节的 zio 块拼接；
+;; 无种子节（空会话实验）返回空字符串。
+(defn content--experiment-seed-source [entry]
+  (let [blocks (content--zio-blocks (content--seed-section (get entry "html" "")))]
+    (if (empty? blocks) "" (str-join "\n\n" blocks))))
+
+;; 实验第 n 步的 zio 源码（run 时服务端取材）；缺步或无代码块返回 nil
+;; （调用方报 bad-request）。
+(defn content--experiment-step-source [entry n]
+  (let [blocks (content--zio-blocks (content--step-section (content--steps-section (get entry "html" "")) n))]
+    (if (empty? blocks) nil (str-join "\n\n" blocks))))
+
+;; ── P7-d：受信内容挂载（宿主控制集合） ────────────────────────────
+;; 多镜像挂载合同（plan §8.3「同一服务可挂载多个受信镜像，宿主控制
+;; 可启动集合，客户端不能提供任意路径让服务器加载」）：
+;; - 主内容源（容器资源区 / web-root / --content）固定别名 "main"。
+;; - 附加挂载由宿主在 <app-root>/images/mounts.json 声明（受限 JSON 数组
+;;   [{"alias" … "path" …}]；别名限定 [a-z0-9-]{1,32} 且 ≠ main；path 必须
+;;   相对、无 ".." 段——绝对/越界路径启动失败）。集合内任一挂载不可加载
+;;   → 启动期错误（fail-closed），不带病服务。
+;; - 当前激活挂载由 <app-root>/images/ACTIVE（纯文本别名）指名；缺失/
+;;   空白/未知别名 → 保持当前激活（fail-closed：坏 ACTIVE 不拒服务）。
+;; - 每个挂载带内容摘要（图字节 SHA-256）：渲染缓存分区键与会话钉定
+;;   均用摘要，不信任路径名。
+
+(defn content--name-ok? [s]
+  ;; 别名字符集：[a-z0-9-]{1,32}（"main" 的排除在注册层面做——ACTIVE
+  ;; 必须能指名主挂载）。
+  (and (string? s)
+       (>= (count s) 1)
+       (<= (count s) 32)
+       (loop [i 0]
+         (cond
+           ((= i (count s)) true)
+           ((< (str-index-of "abcdefghijklmnopqrstuvwxyz0123456789-"
+                             (subs s i (+ i 1))) 0) false)
+           (else (recur (+ i 1)))))))
+
+(defn content--valid-alias? [s]
+  ;; mounts.json 注册别名：字符集合法且不得重复占用 "main"。
+  (and (content--name-ok? s) (not (= s "main"))))
+
+(defn content--safe-rel-path? [p]
+  ;; 相对、非空、逐段非空且无 "."/".." 段；反斜杠与盘符同一拒绝面。
+  (and (string? p)
+       (not (= p ""))
+       (not (str-starts-with? p "/"))
+       (not (str-contains? p "\\"))
+       (= (str-index-of p ":") -1)
+       (loop [segs (str-split "/" p)]
+         (cond
+           ((empty? segs) true)
+           ((or (= (get segs 0 nil) "..") (= (get segs 0 nil) ".")) false)
+           ((= (get segs 0 nil) "") false)
+           (else (recur (rest segs)))))))
+
+;; 从图字节装一个挂载：摘要 = 字节 SHA-256；索引由解码后的 JSON 构建。
+(defn content--mount-from-bytes [alias bytes label]
+  {:alias alias
+   :digest (host/sha256 bytes)
+   :bytes bytes
+   :content (content--build (host/json-read bytes))})
+
+(defn content--mounts-from [app-root primary]
+  ;; 附加挂载注册表：mounts.json 不存在 → 只有主挂载；存在但不可解析/
+  ;; 任一条目无效或不可加载 → {:error 说明}（启动期 fail-closed）。
+  ;; recur 不进 try 体（非尾位置）——先捕获成值，再在尾位置续循环。
+  (if (= app-root "")
+    {:mounts (put {} "main" primary)}
+    (let [bytes (try
+                  {:ok (host/read-bytes (str app-root "/images/mounts.json"))}
+                  (catch any nil))
+          parsed (if (nil? bytes)
+                   {:ok []}
+                   (try
+                     (let [v (host/json-read (get bytes :ok nil))]
+                       (if (vector? v) {:ok v} {:error "mounts.json 必须是 JSON 数组"}))
+                     (catch any {:error "mounts.json 不是合法 JSON"})))
+          error0 (get parsed :error nil)]
+      (if (not (nil? error0))
+        {:error error0}
+        (loop [xs (get parsed :ok []) mounts (put {} "main" primary)]
+          (if (empty? xs)
+            {:mounts mounts}
+            (let [x (get xs 0 nil)
+                  alias (get x "alias" "")
+                  path (get x "path" "")
+                  bad (cond
+                        ((not (content--valid-alias? alias))
+                         (str "mounts.json 别名无效（限 [a-z0-9-] 且 ≠ main）：" alias))
+                        ((not (content--safe-rel-path? path))
+                         (str "mounts.json 路径无效（须相对且无 .. 段）：" path))
+                        ((not (nil? (get mounts alias nil)))
+                         (str "mounts.json 别名重复：" alias))
+                        (else nil))
+                  attempt (try
+                            {:ok (content--mount-from-bytes
+                                  alias
+                                  (host/read-bytes (str app-root "/images/" path))
+                                  path)}
+                            (catch any
+                              {:error (str "挂载 " alias " 不可加载：" path
+                                           "（" (str *error*) "）")}))]
+              (if (or (not (nil? bad)) (not (nil? (get attempt :error nil))))
+                {:error (if (not (nil? bad)) bad (get attempt :error ""))}
+                (recur (rest xs)
+                       (put mounts alias (get attempt :ok nil)))))))))))
+
+(defn content--mount-active [app-root mounts current]
+  ;; ACTIVE 指名当前激活挂载；缺失/空白/未知别名 → 保持 current。
+  (if (= app-root "")
+    current
+    (let [t (try
+              (str-trim (host/bytes-utf8 (host/read-bytes (str app-root "/images/ACTIVE"))))
+              (catch any nil))]
+      (if (and (not (nil? t))
+               (content--name-ok? t)
+               (not (nil? (get mounts t nil))))
+        t
+        current))))

@@ -658,7 +658,8 @@ pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
         EvalError::TypeError { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }
-        | EvalError::WrongArgCountRange { .. } => "wrong-arg-count",
+        | EvalError::WrongArgCountRange { .. }
+        | EvalError::MissingRequiredArg { .. } => "wrong-arg-count",
         EvalError::DivisionByZero { .. } => "division-by-zero",
         EvalError::UnhandledEffect(..) => "unhandled-effect",
         _ => "error",

@@ -3,11 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use zio_core::context::EvalContext;
+use zio_core::value::{NativeFn, Value};
 use zio_core::error::EvalError;
 
 pub mod execution;
+pub mod experiments;
 pub mod providers;
 pub mod runner;
 pub mod storage;
@@ -27,6 +30,10 @@ pub struct HostPolicy {
     pub argv: Vec<String>,
     pub network: bool,
     pub process: bool,
+    /// P7-a 受限实验会话面（host/experiment-*，ADR-048 决定 5）。缺省
+    /// false（fail-closed）：用户代码只在 runner 子进程求值，未授予即
+    /// capability 拒绝；只有 launcher 显式授予（--app 接线）才可用。
+    pub experiments: bool,
     pub tensor: bool,
     pub stdio: bool,
     /// Fixed installed backend authority; source configuration cannot replace it.
@@ -170,11 +177,85 @@ impl HostPolicy {
     }
 }
 
+/// ADR-045/§11.4-1: an app-kind `.zioge` container rides its application
+/// resources in the container itself; these natives read them back.
+/// The reader is the opened container — every read re-verifies the
+/// archive's per-entry digests (fail-closed on tamper), and the name
+/// surface comes from the manifest's own contents list.
+pub fn install_image_resources(
+    ctx: &EvalContext,
+    reader: zio_core::image::zioge::ZiogeProduct,
+) -> Result<(), EvalError> {
+    use std::sync::Mutex;
+    let names: Vec<String> = reader
+        .manifest
+        .contents
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let reader = Arc::new(Mutex::new(reader.archive));
+    ctx.env.set(
+        "host/resource-names".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/resource-names", {
+            let names = names.clone();
+            move |args, _| {
+                values::arity(&args, 0)?;
+                Ok(Value::Vector(Arc::new(
+                    names.iter().map(|n| Value::String(n.clone())).collect(),
+                )))
+            }
+        }))),
+    );
+    ctx.env.set(
+        "host/resource-read".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/resource-read", {
+            let reader = Arc::clone(&reader);
+            move |args, _| {
+                values::arity(&args, 1)?;
+                let name = values::string(&args[0])?;
+                let mut reader = reader
+                    .lock()
+                    .map_err(|_| EvalError::custom("resource reader poisoned"))?;
+                let bytes = reader
+                    .read(name, "host/resource-read")
+                    .map_err(|error| {
+                        EvalError::custom(format!("resource-read: {error}"))
+                    })?;
+                Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+        }))),
+    );
+    ctx.env.set(
+        "host/resource-bytes".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/resource-bytes", {
+            let reader = Arc::clone(&reader);
+            move |args, _| {
+                values::arity(&args, 1)?;
+                let name = values::string(&args[0])?;
+                let mut reader = reader
+                    .lock()
+                    .map_err(|_| EvalError::custom("resource reader poisoned"))?;
+                let bytes = reader
+                    .read(name, "host/resource-bytes")
+                    .map_err(|error| {
+                        EvalError::custom(format!("resource-read: {error}"))
+                    })?;
+                Ok(storage::buffer(bytes))
+            }
+        }))),
+    );
+    Ok(())
+}
+
 pub fn install(ctx: &EvalContext, policy: HostPolicy) -> Result<(), EvalError> {
     let policy = policy.canonicalized()?;
     storage::install(ctx, &policy);
     transport::install(ctx, &policy);
     tensor::install(ctx, &policy);
+    // The experiment natives arm only when the launcher granted the
+    // experiments capability; absent the grant every binding refuses
+    // (fail-closed) and no runner process is ever spawned.
+    experiments::install(ctx, &policy);
     // The bounded runner grants nothing; it is the one primitive that
     // must be present even when every capability flag is false, because
     // its whole job is to run code with no capabilities at all.
