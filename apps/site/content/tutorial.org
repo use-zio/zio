@@ -319,7 +319,7 @@ arith/double 21
   :anonymous)
 #+END_SRC
 
-写过 Common Lisp？=defun= / =defvar= / =labels= / =dolist= 这些形状在 =std.cl= 里直接可用——见[[/cl-compat/][CL 兼容层]]。
+写过 Common Lisp？=defun= / =defvar= / =labels= / =lambda= / =&optional= / =&key= 这些形状在核心直接可用；=dolist= / =prog1= / =ignore-errors= 等经 =std.cl= 兼容层——见[[/cl-compat/][CL 兼容层]]。
 
 * 探索语言
 

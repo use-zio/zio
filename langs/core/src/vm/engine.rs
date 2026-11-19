@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use im::{HashMap as ImHashMap, Vector};
+use im::{HashMap as ImHashMap, Vector, vector};
 
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -40,6 +40,9 @@ pub fn call_value(
     args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
+    // ADR-050 §3: outer-call entry clears the register (the callee's own
+    // `values` delivery re-sets it; the caller's mv context reads after).
+    crate::mvalues::clear();
     let mut func = func;
     let mut args = args;
     loop {
@@ -266,7 +269,9 @@ pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
     let required = record.params.len();
     if record.rest.is_some() {
         if arg_count < required {
-            return Err(EvalError::wrong_arg_count_min(required, arg_count));
+            // ADR-044 L1 增补注: same typed under-min as the AST face's
+            // Env::bind_variadic — one message across the faces.
+            return Err(EvalError::missing_required_arg(required, arg_count));
         }
     } else if arg_count != required {
         return Err(EvalError::wrong_arg_count(required, arg_count));
@@ -1071,6 +1076,11 @@ fn exec_call<'a>(
             // is shared here.
             if start >= 1 {
                 if let Value::NativeFunction(nf) = &state.stack[start - 1] {
+                    // ADR-050 §3: every native call entry clears the
+                    // register (the staleness bound). The meta face keeps
+                    // its pending delivery in its own state map, so the
+                    // VM's clears never touch it.
+                    crate::mvalues::clear();
                     let result = match nf.call(&state.stack[start..], engine) {
                         Ok(result) => result,
                         Err(EvalError::ContinuationTransfer {
@@ -1131,6 +1141,10 @@ fn exec_call<'a>(
             // when the callee drops it) or collected by the
             // fallthrough — after the scope, `stack` is free again
             // for the pop and the fallback paths.
+            // ADR-050 §3: a COMPILED call entry clears the register (the
+            // callee's own values delivery re-sets it) — the staleness
+            // bound for plain function calls.
+            crate::mvalues::clear();
             let arg_count = state.stack.len() - start;
             let compiled = match &state.stack[start - 1] {
                 Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
@@ -1807,6 +1821,127 @@ fn exec_dynamic<'a>(
                 return Err(EvalError::continuation_transfer(pending, value));
             }
         }
+        Instruction::Values(n) => {
+            // ADR-050: pop n arguments, push the primary, record the full
+            // vector — except n == 1, the single-value fast path.
+            let count = *n as usize;
+            let start = state
+                .stack
+                .len()
+                .checked_sub(count)
+                .ok_or_else(|| EvalError::custom("values stack underflow"))?;
+            let values: Vector<Value> = state.stack.drain(start..).collect();
+            let primary = values.front().cloned().unwrap_or(Value::Nil);
+            if count != 1 {
+                crate::mvalues::set(values);
+            }
+            state.stack.push(primary);
+        }
+        Instruction::MvBind(first, count) => {
+            let primary = pop_stack(&mut state.stack)?;
+            let first = *first as usize;
+            let count = *count as usize;
+            let taken = crate::mvalues::take();
+            for i in 0..count {
+                let value = match &taken {
+                    Some(values) => values.get(i).cloned().unwrap_or(Value::Nil),
+                    None => {
+                        if i == 0 {
+                            primary.clone()
+                        } else {
+                            Value::Nil
+                        }
+                    }
+                };
+                let slot = first + i;
+                *state
+                    .locals
+                    .get_mut(slot)
+                    .ok_or_else(|| EvalError::custom("local index out of range"))? =
+                    LocalSlot::Inline(BindingCell::Bound(value));
+            }
+        }
+        Instruction::MvList => {
+            let primary = pop_stack(&mut state.stack)?;
+            let value = match crate::mvalues::take() {
+                Some(values) => Value::List(Arc::new(values.as_ref().clone())),
+                None => Value::List(Arc::new(vector![primary])),
+            };
+            state.stack.push(value);
+        }
+        Instruction::NthValue => {
+            let primary = pop_stack(&mut state.stack)?;
+            let index = pop_stack(&mut state.stack)?;
+            let i = match &index {
+                Value::Integer(n) if *n >= 0 => *n as usize,
+                _ => return Err(EvalError::type_error("integer", index.value_type())),
+            };
+            let value = match crate::mvalues::take() {
+                Some(values) => values.get(i).cloned().unwrap_or(Value::Nil),
+                None => {
+                    if i == 0 {
+                        primary
+                    } else {
+                        Value::Nil
+                    }
+                }
+            };
+            state.stack.push(value);
+        }
+        Instruction::MvCollect(slot) => {
+            // Accumulator step: append this form's values (register or the
+            // bare primary) to the compiler-allocated accumulator slot.
+            let primary = pop_stack(&mut state.stack)?;
+            let appended: Vector<Value> = match crate::mvalues::take() {
+                Some(values) => values.as_ref().clone(),
+                None => vector![primary],
+            };
+            let current = state
+                .locals
+                .get(*slot)
+                .ok_or_else(|| EvalError::custom("local index out of range"))?
+                .read(engine)?;
+            let merged: Vector<Value> = match &current {
+                Value::Vector(existing) => existing.iter().cloned().chain(appended).collect(),
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "mv-collect accumulator must be a vector, got {}",
+                        other.value_type()
+                    )));
+                }
+            };
+            state
+                .locals
+                .get_mut(*slot)
+                .ok_or_else(|| EvalError::custom("local index out of range"))?
+                .write(Value::Vector(Arc::new(merged)));
+        }
+        Instruction::MvSeal => {
+            // ADR-050 §3: the compiler seals every values delivery that a
+            // multiple-value context does not consume directly.
+            crate::mvalues::clear();
+        }
+        Instruction::MvCall => {
+            // Dynamic-arity delivery of multiple-value-call: pop the args
+            // vector and the callable, clear the register (call entry),
+            // and dispatch through call_value — the same boundary funcall
+            // uses (a nested run loop; documented in ADR-050 §3).
+            let args_value = pop_stack(&mut state.stack)?;
+            let callable = pop_stack(&mut state.stack)?;
+            let args: Vec<Value> = match &args_value {
+                Value::Vector(v) => v.iter().cloned().collect(),
+                Value::List(l) => l.iter().cloned().collect(),
+                _ => {
+                    return Err(EvalError::type_error(
+                        "sequential",
+                        args_value.value_type(),
+                    ));
+                }
+            };
+            crate::mvalues::clear();
+            let value = call_value(callable, args, engine)?;
+            state.stack.push(value);
+        }
         Instruction::UnwindProtect(cleanup_fns) => {
             state
                 .dyn_frames
@@ -2395,7 +2530,14 @@ pub(crate) fn run_loop<'a>(
                 | Instruction::TailCall(_)
                 | Instruction::CallCC(_)
                 | Instruction::Return => exec_call(&mut state, record, instr, engine),
-                Instruction::Handler(_)
+                Instruction::Values(_)
+                | Instruction::MvBind(_, _)
+                | Instruction::MvList
+                | Instruction::NthValue
+                | Instruction::MvCollect(_)
+                | Instruction::MvCall
+                | Instruction::MvSeal
+                | Instruction::Handler(_)
                 | Instruction::Unhandler
                 | Instruction::ClearError
                 | Instruction::WithHandlers(_)
@@ -3344,6 +3486,7 @@ pub(crate) fn attach_instruction_span(
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }
+        | EvalError::MissingRequiredArg { span, .. }
         | EvalError::WrongArgCountRange { span, .. }
         | EvalError::IndexOutOfBounds { span, .. }
         | EvalError::TypeError { span, .. }

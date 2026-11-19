@@ -84,6 +84,36 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
         doc: "(defun name params body...) — 在函数命名空间定义函数（Lisp-2，ADR-044）：头位置调用走函数槽，用 #'name 或 (function name) 读取。params 接受向量形状与 CL 括号 lambda 表（&optional/&rest/&key）。",
     },
     SpecialFormInfo {
+        name: "lambda",
+        signature: "params body...",
+        doc: "(lambda params body...) — fn 的 CL 风格永久别名（ADR-044 L1 增补注）：三态参数与 fn 一致（向量、case-lambda 子句、括号 lambda-list），头位调用、#'(lambda ...) 与 (function (lambda ...)) 均可。",
+    },
+    SpecialFormInfo {
+        name: "values",
+        signature: "x...",
+        doc: "(values x...) — Multiple Values 返回协议（ADR-050）：唯一的显式多值产生形式；(values x) ≡ x（单值快捷），(values) 零值；单值上下文取主值。values 不是一等函数值——多值传递经 multiple-value-call。",
+    },
+    SpecialFormInfo {
+        name: "multiple-value-bind",
+        signature: "(a b ...) form body...",
+        doc: "(multiple-value-bind (a b ...) form body...) — 多值上下文：第 i 个名绑第 i 个值，缺值补 nil，多余丢弃；普通单值交付绑第一个名。",
+    },
+    SpecialFormInfo {
+        name: "multiple-value-list",
+        signature: "form",
+        doc: "(multiple-value-list form) — 交付的全部值收集为表；零值→空表，单值→单元素表。",
+    },
+    SpecialFormInfo {
+        name: "nth-value",
+        signature: "i form",
+        doc: "(nth-value i form) — 交付的第 i 个值（0 起），越界 nil。",
+    },
+    SpecialFormInfo {
+        name: "multiple-value-call",
+        signature: "f form...",
+        doc: "(multiple-value-call f form...) — 各形式的值依序拼接为 f 的实参（实参数动态）；f 自身交付多值时继续拼接。",
+    },
+    SpecialFormInfo {
         name: "flet",
         signature: "specs body...",
         doc: "(flet specs body...) — 先建立函数槽局部绑定再求值 body，specs 形如 ((name params body...)...)；flet 闭包捕获外层作用域，体内对兄弟或自身的头调用不在这里解析。",

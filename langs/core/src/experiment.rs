@@ -669,7 +669,8 @@ fn error_kind_name(error: &EvalError) -> &'static str {
         EvalError::NotAFunction { .. } | EvalError::TypeError { .. } => "TypeError",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }
-        | EvalError::WrongArgCountRange { .. } => "WrongArgCount",
+        | EvalError::WrongArgCountRange { .. }
+        | EvalError::MissingRequiredArg { .. } => "WrongArgCount",
         EvalError::IndexOutOfBounds { .. } => "IndexOutOfBounds",
         EvalError::DivisionByZero { .. } => "DivisionByZero",
         EvalError::InvalidForm(..) => "InvalidForm",

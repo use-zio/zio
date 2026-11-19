@@ -615,6 +615,9 @@ pub fn apply(
     args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    // ADR-050 §3: call entry clears the values register (the callee's own
+    // `values` delivery re-sets it; funcall/apply callers read after).
+    crate::mvalues::clear();
     match func {
         Value::Function(f) => {
             if f.compiled.is_some() {

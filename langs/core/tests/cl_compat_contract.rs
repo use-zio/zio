@@ -98,11 +98,12 @@ fn assert_faces_error(probe: &str, needle: &str) {
 
 #[test]
 fn require_loads_the_module_and_exports_cover_the_set() {
+    // ADR-044 L1 增补注: labels/flet retired with their shadowing macros —
+    // native special forms are not module exports; the set shrinks 8 → 6.
     assert_faces_value(
-        "(count (filter #'some? [(some? labels) (some? flet)
-                               (some? dolist) (some? prog1) (some? prog2)
+        "(count (filter #'some? [(some? dolist) (some? prog1) (some? prog2)
                                (some? ignore-errors) (some? when-let) (some? if-let)]))",
-        "8",
+        "6",
     );
 }
 
@@ -110,12 +111,12 @@ fn require_loads_the_module_and_exports_cover_the_set() {
 fn require_alias_map_exposes_the_exports() {
     // Macro values are inspected, not invoked, through the alias map —
     // a compound head is not a macro call site in zio.
-    assert_faces_value("(require :std.cl :as cl) (some? (get cl :labels))", "true");
+    assert_faces_value("(require :std.cl :as cl) (some? (get cl :dolist))", "true");
 }
 
 #[test]
 fn require_qualified_fallback_exposes_the_exports() {
-    assert_faces_value("(require :std.cl) (some? std.cl/labels)", "true");
+    assert_faces_value("(require :std.cl) (some? std.cl/dolist)", "true");
 }
 
 // ── defun ────────────────────────────────────────────────────────────
@@ -192,29 +193,11 @@ fn defconstant_rejects_a_different_redefinition() {
 }
 
 // ── labels / flet ────────────────────────────────────────────────────
-
-#[test]
-fn labels_binds_local_functions() {
-    assert_faces_value("(labels ((double [x] (* x 2))) (double 21))", "42");
-}
-
-#[test]
-fn flet_binds_local_functions() {
-    assert_faces_value(
-        "(flet ((shout [s] (str s \"!\"))) (shout \"hey\"))",
-        "\"hey!\"",
-    );
-}
-
-#[test]
-fn labels_rejects_non_list_specs() {
-    assert_faces_error("(labels \"nope\")", "must be a list");
-}
-
-#[test]
-fn flet_rejects_non_list_specs() {
-    assert_faces_error("(flet 5)", "must be a list");
-}
+// ADR-044 L1 增补注: the std.cl shadowing macros are retired — flet/labels
+// are native special forms with CL semantics (flet isolation, labels
+// self/mutual recursion, CL lambda-list params). Their contract matrix
+// lives in cl_native_contract.rs, evaluated WITHOUT loading std.cl, so a
+// std.cl regression cannot mask a native one again.
 
 // ── dolist ───────────────────────────────────────────────────────────
 

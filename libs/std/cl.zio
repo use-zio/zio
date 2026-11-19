@@ -1,7 +1,12 @@
 ;; ── zio.cl — Common Lisp shape compatibility layer ─────────────
-;; CL-shaped names for the zio reader: (defvar/defparameter/defconstant are core forms now)/
-;; defconstant/labels/flet/dolist/prog1/prog2/ignore-errors, plus the
-;; core when-let/if-let re-exported so one require covers the set.
+;; CL-shaped names for the zio reader: dolist/prog1/prog2/ignore-errors,
+;; plus the core when-let/if-let re-exported so one require covers the set.
+;;
+;; The forms this file USED to define — defvar/defparameter/defconstant,
+;; defun with paren lambda-lists, flet/labels — are native core forms now
+;; (ADR-044 + L1 增补注, 2026-11-18): requiring this module is no longer
+;; needed for them, and this file no longer shadows any special form
+;; (special forms are reserved words; a macro may not expand over one).
 ;;
 ;; This is a SHAPE compatibility layer, not Common Lisp: the reader is
 ;; zio's, the evaluation model is zio's, and each doc below states the
@@ -14,41 +19,11 @@
 ;;
 ;; NOT implemented, by design (zio has no mechanism for them):
 ;; - setf (zio assigns with def/set!; no generalized places),
-;; - &optional / &key / &rest parameter syntax (zio parameters are a
-;;   vector with the & rest marker),
 ;; - tagbody/go (no go tags),
-;; - return-from (no named-block mechanism; use functions or loop/recur),
-;; - multiple values (zio functions return one value).
-
-;; (labels ((f [x] body...) ...) body...) — local functions, one
-;; spec per name, expanding to zio's letfn. Binding is SEQUENTIAL
-;; (earlier names visible to later specs, let-style); zio promises
-;; no mutual reference beyond what let gives, so CL's labels
-;; recursion/mutual-recursion guarantee is NOT carried here — use
-;; top-level defun for self-reference. The specs argument must be
-;; a list.
-;;
-;;   (labels ((double [x] (* x 2)))
-;;     (double 21))
-;;   ; 预期 42
-(defmacro labels [specs & body]
-  (if (not (list? specs))
-    (error "cl labels: bindings must be a list of (name [params] body...) specs")
-    (cons 'letfn (cons specs body))))
-
-;; (flet ((f [x] body...) ...) body...) — the same shape as labels
-;; in zio (letfn expansion, sequential binding). CL distinguishes
-;; flet (no recursion) from labels (recursion); zio promises
-;; neither, so both spellings map to the one local-function shape.
-;; The specs argument must be a list.
-;;
-;;   (flet ((shout [s] (str s "!")))
-;;     (shout "hey"))
-;;   ; 预期 "hey!"
-(defmacro flet [specs & body]
-  (if (not (list? specs))
-    (error "cl flet: bindings must be a list of (name [params] body...) specs")
-    (cons 'letfn (cons specs body))))
+;; - return-from (no named-block mechanism; use functions or loop/recur).
+;; Multiple values ARE core now (values / multiple-value-bind / …); the
+;; flet/labels spellings are native special forms with CL semantics
+;; (flet isolation, labels self/mutual recursion, CL lambda-list params).
 
 ;; (dolist [x coll] body...) — run body once per element of coll
 ;; with x bound to it, in order; returns nil. The binding must be a
@@ -118,5 +93,7 @@
 (def if-let if-let)
 
 ;; ── Module export marker ─────────────────────────────────────
-(export labels flet dolist prog1 prog2 ignore-errors
+;; labels/flet are native special forms — not module exports; see the
+;; header. (export labels flet) retired with the shadowing macros.
+(export dolist prog1 prog2 ignore-errors
         when-let if-let)

@@ -1,0 +1,115 @@
+;; errors.zio — 类型化错误页（JSON + HTML 双形）。
+;;
+;; 4xx（及 503 的 native-unavailable）不是裸 500：每个错误都有结构化字段
+;; （error code、请求路径、detail、hints），HTML 形态以语义 HTML 呈现，
+;; JSON 形态供 /api/* 调用方消费。错误码集合是应用对外合同的一部分，
+;; 新增码必须同时进 errors--defs 与 README 路由表。
+
+(def errors--defs {
+  "unknown-version"    {:status 404 :title "未知版本"
+                        :hint "路径中的版本不存在；可用版本见版本目录（concepts-graph.json 的 versions）。"}
+  "unknown-concept"    {:status 404 :title "未知概念"
+                        :hint "该版本的概念目录里没有这个概念 id。"}
+  "lang-missing"       {:status 404 :title "语言缺失"
+                        :hint "该内容在此语言没有译文。回退被显式标注而不是静默替换（计划 §8.3）。"}
+  "unknown-route"      {:status 404 :title "未知路由"
+                        :hint "没有匹配的页面或资源；页面路由见 /v/<版本>/<语言>/concepts|experiments。"}
+  "method-not-allowed" {:status 405 :title "方法不允许"
+                        :hint "该资源不接受此 HTTP 方法。"}
+  "path-escape"        {:status 403 :title "路径越界"
+                        :hint "路径含 .. 段或其编码变体（含解码后引入的 / 与 \\），已拒绝——安全必过项。"}
+  "bad-request"        {:status 400 :title "请求无效"
+                        :hint "请求体或路径无法解析（如非法百分号转义、非 JSON body）。"}
+  "unknown-session"    {:status 404 :title "未知实验会话"
+                        :hint "实验会话 id 不存在或已关闭。"}
+  "ownership-denied"   {:status 403 :title "会话所有权拒绝"
+                        :hint "实验会话属于另一个调用者；浏览器会话按 Cookie 绑定所有者，跨 Cookie 操作被拒绝。"}
+  "csrf-rejected"      {:status 403 :title "跨站请求拒绝"
+                        :hint "写接口校验 Origin 与 Host 的一致性（§8.2 CSRF/Origin 防线）；跨站表单提交被拒绝。"}
+  "oidc-unconfigured"  {:status 503 :title "登录未配置"
+                        :hint "部署绑定未注入 OIDC 配置（ZIO_OIDC_ISSUER/CLIENT_ID/CLIENT_SECRET/REDIRECT_URI，经 --app-env 白名单）。"}
+  "oidc-unavailable"   {:status 503 :title "身份提供者不可达"
+                        :hint "discovery 或令牌端点不可达/不合法；provider 不可达与拒绝是类型化错误，不是泛 500。"}
+  "oidc-state-invalid" {:status 400 :title "登录状态无效"
+                        :hint "回调 state 未知、过期或已被消费（一次性）；CSRF/state 复用被拒绝。"}
+  "oidc-denied"        {:status 401 :title "登录被拒绝"
+                        :hint "提供者在授权端点返回错误（如用户取消 access_denied）。"}
+  "oidc-failed"        {:status 502 :title "登录交换失败"
+                        :hint "令牌交换或 userinfo 拉取失败；错误消息不含令牌与密钥。"}
+  "native-unavailable" {:status 503 :title "宿主能力不可用"
+                        :hint "宿主侧 natives 尚未合并或调用失败（如 host/experiment-* 待并行工作片交付）。"}
+  "backend-failed"     {:status 500 :title "服务内部错误"
+                        :hint "未分类的服务端错误；这不是类型化错误页的常态，出现即缺陷。"}})
+
+;; *error* 的字符串化会把消息用一对引号包起来（Debug 格式化），还可能
+;; 尾随 ` at line N, col M` 的位置后缀；剥掉外层引号让 detail 可读。
+(defn errors--clean [message]
+  (let* [located (str-split " at line " (str message))
+         message (if (and (= (count located) 2)
+                          (str-contains? (get located 1 "") ", col "))
+                   (get located 0 "")
+                   (str message))
+         n (count message)]
+    (if (and (>= n 2)
+             (str-starts-with? message "\"")
+             (str-ends-with? message "\""))
+      (subs message 1 (- n 1))
+      message)))
+
+(defn respond--html [status body]
+  {:status status
+   :headers {"content-type" "text/html; charset=utf-8"}
+   :body body})
+
+(defn respond--json [status value]
+  ;; json-stringify 失败（值不可表示）时退回最小错误体，而不是把异常
+  ;; 顶回 pump 循环——应答必须恰好发生一次。
+  (let [body (try (json-stringify value)
+                  (catch any "{\"error\":\"backend-failed\",\"detail\":\"result not representable as JSON\"}"))]
+    {:status status
+     :headers {"content-type" "application/json"}
+     :body body}))
+
+;; 统一的类型化错误应答构造器。
+;; request   原始请求映射（取 :path 回显、按前缀选 JSON/HTML 形态）
+;; code      errors--defs 里的错误码
+;; detail    人类可读的一句话说明（可空）
+;; hints     补充提示列表（可空）
+;; extra     额外响应头（如 405 的 allow），可空映射
+(defn errors--respond [request code detail hints extra]
+  (let [def (get errors--defs code (get errors--defs "backend-failed"))
+        status (get def :status 500)
+        title (get def :title "")
+        hint (get def :hint "")
+        path (get request :path "/")
+        clean-detail (errors--clean (if (= detail "") hint detail))
+        hints (if (empty? hints) [hint] hints)
+        ;; 错误页可回显请求细节（路径/detail）——个性化内容不进共享缓存
+        ;;（P7-d §8.3）：一律 no-store。
+        outcome (if (str-starts-with? path "/api/")
+                  ;; JSON 形态：结构化字段平铺，错误码与状态码分离。
+                  (respond--json status
+                    (merge {"error" code "status" status "path" path "detail" clean-detail}
+                           (if (empty? extra) {} extra)
+                           (if (empty? hints) {} {"hints" hints})))
+                  ;; HTML 形态：语义 HTML，错误码同时给机器（data-error）与人（dd）。
+                  (respond--html status
+                    (html--page "zh"
+                      (str (get def :status 500) " " title " — zioge")
+                      (str "类型化错误页：" title "（" code "）")
+                      (str "<main>\n"
+                           "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
+                           "<h1>" (get def :status 500) " — " (html--escape title) "</h1>\n"
+                           "<dl>\n"
+                           "<dt>错误码</dt><dd><code>" (html--escape code) "</code></dd>\n"
+                           "<dt>请求路径</dt><dd><code>" (html--escape path) "</code></dd>\n"
+                           "<dt>说明</dt><dd>" (html--escape clean-detail) "</dd>\n"
+                           "</dl>\n"
+                           "<ul class=\"hints\">\n"
+                           (str-join "\n" (map (fn [h] (str "<li>" (html--escape h) "</li>")) hints))
+                           "\n</ul>\n"
+                           "<p><a href=\"/\">返回首页</a> · <a href=\"/v/v1/zh/concepts\">概念列表</a></p>\n"
+                           "</article>\n"
+                           "</main>\n"))))]
+    (assoc outcome
+           :headers (put (get outcome :headers {}) "cache-control" "no-store"))))

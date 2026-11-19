@@ -12,6 +12,7 @@ mod condition;
 mod control;
 mod data;
 mod letloop;
+mod mvalues;
 pub(crate) mod module_forms;
 pub(crate) mod patterns;
 pub(crate) mod zos_forms;
@@ -82,6 +83,23 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "if" => control::do_if,
         "do" => control::do_do,
         "fn" => |args, env, _, _| bindings::do_fn(args, env),
+        // ADR-050 Multiple Values: the return-protocol forms. `values`
+        // is the sole explicit multi-value producer and a reserved word.
+        "values" => |args, env, _, engine| mvalues::do_values(args, env, engine),
+        "multiple-value-bind" => |args, env, _, engine| {
+            mvalues::do_multiple_value_bind(args, env, engine)
+        },
+        "multiple-value-list" => |args, env, _, engine| {
+            mvalues::do_multiple_value_list(args, env, engine)
+        },
+        "nth-value" => |args, env, _, engine| mvalues::do_nth_value(args, env, engine),
+        "multiple-value-call" => |args, env, _, engine| {
+            mvalues::do_multiple_value_call(args, env, engine)
+        },
+        // ADR-044 L1 增补注: `lambda` is the permanent CL-style alias of
+        // `fn` (same three-state param dispatch); the head position and
+        // `(function (lambda …))` resolve through this arm.
+        "lambda" => |args, env, _, _| bindings::do_fn(args, env),
         "let" => letloop::do_let,
         "let*" => letloop::do_let_star,
         "loop" => |args, env, _, engine| letloop::do_loop(args, env, engine),

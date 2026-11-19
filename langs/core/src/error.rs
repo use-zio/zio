@@ -158,6 +158,16 @@ pub enum EvalError {
         got: usize,
         span: SpanContext,
     },
+    /// ADR-044 L1 增补注: a function call supplied fewer arguments than the
+    /// bound parameters require. Distinct from `WrongArgCountMin` so the
+    /// parameter-binding site can carry the typed name the CL lambda-list
+    /// contract pins (the generic min-arity error keeps serving native and
+    /// macro arity checks).
+    MissingRequiredArg {
+        min: usize,
+        got: usize,
+        span: SpanContext,
+    },
     WrongArgCountRange {
         min: usize,
         max: usize,
@@ -352,6 +362,15 @@ impl std::fmt::Display for EvalError {
                 format_args!("wrong argument count: expected at least {min}, got {got}"),
                 ctx,
             ),
+            MissingRequiredArg {
+                min,
+                got,
+                span: ctx,
+            } => with_loc(
+                f,
+                format_args!("missing-required-arg: expected at least {min}, got {got}"),
+                ctx,
+            ),
             WrongArgCountRange {
                 min,
                 max,
@@ -523,6 +542,14 @@ impl EvalError {
 
     pub fn wrong_arg_count_min(min: usize, got: usize) -> Self {
         EvalError::WrongArgCountMin {
+            min,
+            got,
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    pub fn missing_required_arg(min: usize, got: usize) -> Self {
+        EvalError::MissingRequiredArg {
             min,
             got,
             span: SpanContext::DUMMY,
@@ -717,6 +744,7 @@ impl EvalError {
             NotAFunction { span, .. }
             | WrongArgCount { span, .. }
             | WrongArgCountMin { span, .. }
+            | MissingRequiredArg { span, .. }
             | WrongArgCountRange { span, .. }
             | IndexOutOfBounds { span, .. }
             | TypeError { span, .. }
@@ -807,6 +835,11 @@ impl EvalError {
                 span: ctx,
             },
             Self::WrongArgCountMin { min, got, .. } => Self::WrongArgCountMin {
+                min,
+                got,
+                span: ctx,
+            },
+            Self::MissingRequiredArg { min, got, .. } => Self::MissingRequiredArg {
                 min,
                 got,
                 span: ctx,
@@ -907,6 +940,7 @@ impl EvalError {
             Self::NotAFunction { span, .. }
             | Self::WrongArgCount { span, .. }
             | Self::WrongArgCountMin { span, .. }
+            | Self::MissingRequiredArg { span, .. }
             | Self::WrongArgCountRange { span, .. }
             | Self::IndexOutOfBounds { span, .. }
             | Self::TypeError { span, .. }

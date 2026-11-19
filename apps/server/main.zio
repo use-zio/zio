@@ -1,0 +1,241 @@
+;; main.zio — P7-a「通用路由与 SSR 协议基座」应用侧入口。
+;;
+;; 启动方式（launcher 合同，langs/cli/src/main.rs run_app）：
+;;   ZIO_APP_ENTRY=main zio --app apps/server/main.zio --app-bind 127.0.0.1:<port> \
+;;     --app-root <tmp> --app-web-root <站点 dist 或最小 web-root>
+;;
+;; 入口收两个参数：argv（--args 逐项）与 config（launcher 授权的关键字映射：
+;; :bind / :web-root / :app-root / :root …）。应用只从 config 取默认值，
+;; 不读环境、不自行扩权（授权全部由 launcher 决定）。
+;;
+;; 内容源：concepts-graph.json（只读，apps/site/public/data 侧为源头）。
+;; 候选路径见 main--content-candidates；默认取 <web-root>/data/，
+;; 因为站点构建产物把 public/ 原样带进 dist/。
+;;
+;; 请求循环：沿 groiz http.zio 的 pump 模式——host/http-next 至多阻塞
+;; 200ms，nil 即空转续泵；请求逐台串行处理（运行时单线程，ADR-012），
+;; 应答由 pump 统一写回，处理器永不直接触碰 listener。
+
+(load "errors.zio")
+(load "cache.zio")
+(load "sessions.zio")
+(load "html.zio")
+(load "content.zio")
+(load "statics.zio")
+(load "experiments.zio")
+(load "oidc.zio")
+(load "router.zio")
+
+;; 内容路径候选，按优先级：
+;;   0. 容器自身资源区（host/resource-read —— 从 app 镜像启动时可用，
+;;      §11.4-1：内容与资源从镜像读取，不依赖宿主内容目录）
+;;   1. launcher config 的 :content-path（未来 launcher 的显式授予位）
+;;   2. --args 里的 --content=<路径>（操作者逐次覆盖）
+;;   3. <web-root>/data/concepts-graph.json（站点构建产物自带内容源）
+;;   4. <app-root>/data/concepts-graph.json
+(defn main--content-candidates [argv config web-root]
+  (let* [from-image (try
+                      ;; 镜像启动时 host/resource-read 存在；源码启动时
+                      ;; 该名未绑定——探针一次，失败即无此源。
+                      (do (host/resource-read "data/concepts-graph.json")
+                          "image:resource")
+                      (catch any nil))
+         from-config (let [p (get config :content-path nil)]
+                       (if (or (nil? p) (= p "")) nil p))
+         from-argv (loop [i 0]
+                     (cond
+                       ((= i (count argv)) nil)
+                       ((and (string? (get argv i nil))
+                             (str-starts-with? (get argv i nil) "--content="))
+                         (subs (get argv i nil) 10 (count (get argv i nil))))
+                       (else (recur (+ i 1)))))
+         from-web (if (= web-root "") nil (str web-root "/data/concepts-graph.json"))
+         app-root (get config :app-root nil)
+         from-app (if (or (nil? app-root) (= app-root "")) nil (str app-root "/data/concepts-graph.json"))]
+    (filter (fn [p] (not (nil? p))) [from-image from-config from-argv from-web from-app])))
+
+(defn main--load-mount [candidates]
+  ;; 逐候选尝试加载主挂载（alias=main，含内容摘要 = 图字节 SHA-256）；
+  ;; 全部失败即退出非零（启动期错误，不进请求循环，失败原因逐候选上报）。
+  ;; recur 不进 try 体（非尾位置）——先捕获成值再续循环。
+  (loop [cs candidates fails ""]
+    (if (empty? cs)
+      (error (str "backend-failed: 无法加载内容源 concepts-graph.json（候选路径全部失败："
+                  fails
+                  "请给 --app-web-root 指向含 data/concepts-graph.json 的目录）"))
+      (let [p (get cs 0 nil)
+            attempt (try
+                      (if (= p "image:resource")
+                        ;; §11.4-1: 容器资源区直读（字节与摘要由容器开箱校验）。
+                        (assoc (content--mount-from-bytes
+                                "main"
+                                (host/resource-bytes "data/concepts-graph.json")
+                                "image:data/concepts-graph.json")
+                               :content-path "image:data/concepts-graph.json")
+                        (assoc (content--mount-from-bytes "main" (host/read-bytes p) p)
+                               :content-path p))
+                      (catch any
+                        {:fail (str p " → " (str *error*) "；")}))]
+        (if (not (nil? (get attempt :fail nil)))
+          (recur (rest cs) (str fails (get attempt :fail "")))
+          attempt)))))
+
+(defn main--concept-visit [path]
+  ;; 概念页 GET 路径 → 概念 id（非概念页 nil）。
+  (let [parts (filter (fn [s] (not (= s ""))) (str-split "/" path))]
+    (if (and (= (count parts) 5)
+             (= (get parts 3 nil) "concepts"))
+      (get parts 4 nil)
+      nil)))
+
+(defn main--handle [ctx raw state]
+  ;; 一次交换：构建请求映射 → 解析激活挂载（ACTIVE）→ 匿名会话
+  ;; get-or-create（Cookie）→ 分发（带渲染缓存与 OIDC 状态）→ 应答
+  ;; （新会话/轮换会话注入 Set-Cookie）→ 返回下一状态（实验会话表 +
+  ;; 匿名会话表 + 渲染缓存 + 激活别名 + OIDC pending/auth/discovery；
+  ;; 各自带 TTL 与一次性语义）。
+  (let* [request {:method (get raw :method "GET")
+                  :path (get raw :path "/")
+                  :query (get raw :query "")
+                  :headers (get raw :headers {})
+                  :body (get raw :body nil)
+                  :id (get raw :id 0)}
+         now (host/clock-ms)
+         mounts (get ctx :mounts {})
+         prev-active (get state :active "main")
+         active-alias (content--mount-active (get ctx :app-root "") mounts prev-active)
+         mount (get mounts active-alias nil)
+         anon-old (get state :anon {})
+         [sid anon-rec anon-next fresh] (sessions--get-or-create anon-old
+                                                                 (get request :headers {})
+                                                                 now)
+         cookie-sid (sessions--cookie-sid (get request :headers {}))
+         ;; 激活挂载注入请求上下文：:content = 激活内容（公共页渲染与
+         ;; 新会话默认源），:mount-digest = 缓存分区键与新会话钉定值。
+         ctx2 (put (put (put (put (put (put ctx :session anon-rec) :sid sid)
+                              :cookie-sid cookie-sid)
+                          :mount mount)
+                      :content (get mount :content nil))
+                :mount-digest (get mount :digest ""))
+         cache0 (get state :cache {})
+         oidc0 {:pending (get state :pending {})
+                :auth (get state :auth {})
+                :discovery (get state :discovery nil)
+                :anon anon-old}
+         outcome (try
+                   (router--dispatch ctx2 request (get state :experiments {}) cache0 oidc0)
+                   (catch any
+                     ;; 分发异常兜底：类型化错误页都是 4xx/503，这里出现
+                     ;; backend-failed(500) 即应用缺陷——如实上报不掩盖。
+                     (errors--respond request "backend-failed"
+                                      (errors--clean (str *error*)) [] {})))
+         experiments-next (get outcome :sessions (get state :experiments {}))
+         cache-next (get outcome :cache-next cache0)
+         ;; P7-c OIDC 状态槽回写（pending 一次性/TTL、auth、discovery 缓存）。
+         pending-next (oidc--sweep-pending (get outcome :pending-next (get oidc0 :pending {})) now)
+         auth-next (get outcome :auth-next (get oidc0 :auth {}))
+         discovery-next (get outcome :discovery-next (get oidc0 :discovery nil))
+         ;; P7-b 进度：概念页 GET 命中即记（运行进度由实验处理器回写
+         ;; :anon-next）。
+         concept-id (main--concept-visit (get request :path "/"))
+         ;; P7-c：OIDC 处理器返回包装形态 {:response … :*-next …}——
+         ;; 状态槽键在包装上读，应答本体解包后再接。
+         response0 (get outcome :response outcome)
+         anon-rec2 (if (and (not (nil? sid))
+                            (not (nil? concept-id))
+                            (= (get response0 :status 0) 200))
+                     (sessions--record-concept anon-rec concept-id
+                                               (get (get ctx2 :content {}) :default-version "v1")
+                                               now)
+                     anon-rec)
+         anon-rec3 (if (not (nil? (get outcome :anon-next nil)))
+                     (get outcome :anon-next nil)
+                     anon-rec2)
+         ;; 进度更新落回 anon-next 槽。P7-c 会话轮换时：OIDC 处理器已
+         ;; 给出整表（旧 sid 已删）+ 新记录——泵跳过常规写回；登出同理
+         ;;（:anon-table 是整表语义，:anon-next 是单记录更新语义——
+         ;; 两者不可混用，否则整表会被当成单条记录写回）。
+         rotate-sid (get outcome :rotate-sid nil)
+         anon-table (get outcome :anon-table nil)
+         anon-next2 (if (not (nil? rotate-sid))
+                      (put (if (not (nil? anon-table)) anon-table anon-next)
+                           rotate-sid
+                           (get outcome :rotate-rec anon-rec3))
+                      (if (not (nil? anon-table))
+                        anon-table
+                        (if (and (not (nil? sid)) (not (nil? anon-rec3)))
+                          (put anon-next sid anon-rec3)
+                          anon-next)))
+         anon-swept (sessions--sweep anon-next2 now)
+         ;; 激活挂载切换事实落一行 NDJSON（每请求至多一次——state 已随
+         ;; 本请求推进；别名与摘要非敏感，可入日志）。
+         _ (if (not (= active-alias prev-active))
+             (try
+               (host/stdio-write {:event "p7d-mount-active"
+                                  :alias active-alias
+                                  :digest (get mount :digest "")})
+               (catch any nil)))
+         ;; 新建会话/轮换会话注入 Set-Cookie（HttpOnly/SameSite/Secure/Max-Age）。
+         headers (get response0 :headers {})
+         cookie-out (if (not (nil? rotate-sid)) rotate-sid sid)
+         headers2 (if (or fresh (not (nil? rotate-sid)))
+                    (put headers "set-cookie" (sessions--set-cookie cookie-out))
+                    headers)
+         outcome2 (put response0 :headers headers2)]
+    ;; 应答失败（对端超时/断开/已答过）只丢这一单，泵不死。
+    (try
+      (host/http-reply (get ctx :listener nil) (get raw :id 0) outcome2)
+      (catch any nil))
+    {:experiments experiments-next
+     :anon anon-swept
+     :cache cache-next
+     :active active-alias
+     :pending pending-next
+     :auth auth-next
+     :discovery discovery-next}))
+
+(defn main--serve [ctx]
+  ;; pump 循环：http-next 至多阻塞 200ms；nil = 无请求，续泵。
+  (loop [state {:experiments {} :anon {} :cache {} :active "main"
+                :pending {} :auth {} :discovery nil}]
+    (let [raw (host/http-next (get ctx :listener nil) 200)]
+      (if (nil? raw)
+        (recur state)
+        (recur (main--handle ctx raw state))))))
+
+(defn main [argv config]
+  (let* [bind (let [b (get config :bind nil)]
+                (if (or (nil? b) (= b "")) "127.0.0.1:8080" b))
+         web-root (get config :web-root "")
+         app-root (get config :app-root "")
+         primary (main--load-mount (main--content-candidates argv config web-root))
+         ;; P7-d 受信挂载集合：mounts.json 任一条目无效/不可加载 → 启动
+         ;; 期错误退出（fail-closed，不带病服务）。
+         mounts-result (content--mounts-from app-root primary)
+         mounts (if (not (nil? (get mounts-result :error nil)))
+                  (error (str "backend-failed: 受信挂载集合无效——" (get mounts-result :error "")))
+                  (get mounts-result :mounts {}))
+         content (get primary :content nil)
+         listener (host/http-listen {:address bind :timeout-ms 30000 :max-queue 64})
+         ;; P7-c：OIDC 部署绑定（env 白名单，--app-env 注入）——未配置
+         ;; 不影响启动，登录路由类型化报 oidc-unconfigured。
+         oidc (oidc--config)
+         ctx (assoc {:bind bind :web-root web-root :app-root app-root
+                     :mounts mounts :content content :oidc oidc}
+                    :listener listener)
+         ;; 启动事实落一行 NDJSON（host/stdio-write），集成时可 grep 定位；
+         ;; 失败不打断启动——日志不是关键路径。OIDC 只记是否配置，绝不
+         ;; 记 issuer 之外的凭据值。
+         _ (try
+             (host/stdio-write {:event "p7b-server-listening"
+                                :bind bind
+                                :web-root web-root
+                                :content-path (get primary :content-path "")
+                                :content-digest (get primary :digest "")
+                                :mounts (str-join "," (keys mounts))
+                                :oidc-configured (get oidc :configured false)
+                                :basic-configured (get oidc :basic-configured false)
+                                :default-version (get content :default-version "")
+                                :default-lang (get content :default-lang "")})
+             (catch any nil))]
+    (main--serve ctx)))

@@ -162,6 +162,23 @@ pub enum ExitClass {
     SessionDead,
 }
 
+impl ExitClass {
+    /// 结构化类别的线格式名。MCP 层 `exit_class_name` 的同款映射——
+    /// 宿主 natives 与 MCP 工具面输出一致，一个消费者可读两边。
+    pub fn name(&self) -> &'static str {
+        match self {
+            ExitClass::Completed => "Completed",
+            ExitClass::LanguageError => "LanguageError",
+            ExitClass::Cancelled => "Cancelled",
+            ExitClass::TimedOut => "TimedOut",
+            ExitClass::ProcessDied => "ProcessDied",
+            ExitClass::OutputCap => "OutputCap",
+            ExitClass::ProtocolViolation => "ProtocolViolation",
+            ExitClass::SessionDead => "SessionDead",
+        }
+    }
+}
+
 /// runner 身份记录：每次实验 run 的进程 pid、预算、实际消耗、退出类别。
 #[derive(Clone, Debug)]
 pub struct RunRecord {
