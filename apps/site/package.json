@@ -6,6 +6,7 @@
     "dev": "astro dev",
     "check:build-info": "node --test src/lib/build-info.test.mjs && node scripts/check-build-info.mjs",
     "build": "node scripts/fetch-release.mjs && node scripts/build-map-graph.mjs && node scripts/build-concepts-graph.mjs && node --test src/lib/build-info.test.mjs && node scripts/check-build-info.mjs && astro build && pagefind --site dist",
+    "build:bun": "bun scripts/fetch-release.mjs && bun scripts/build-map-graph.mjs && bun scripts/build-concepts-graph.mjs && bun test src/lib/build-info.test.mjs && bun scripts/check-build-info.mjs && astro build && pagefind --site dist",
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {

@@ -31,7 +31,11 @@ ENV ZIO_BUILD_COMMIT=$ZIO_BUILD_COMMIT \
     ZIO_BUILD_TAG=$ZIO_BUILD_TAG \
     ZIO_BUILD_DIRTY=$ZIO_BUILD_DIRTY
 # wasm/ is committed under apps/site/public and rebuilt with tools/build-wasm.sh.
-RUN bun run build
+# `build:bun` — not `build` — because bun run aliases `node` to itself, and the
+# node:test-based step dies outside a real test runner (实测 2026-11-20:
+# "Cannot use test.skip outside of the test runner"). build:bun 用 bun test 跑
+# 同一个测试文件，步骤与 build 一一对应。
+RUN bun run build:bun
 
 # ── serve ───────────────────────────────────────────────────────
 FROM nginx:alpine

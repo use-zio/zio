@@ -6,8 +6,8 @@
 #   STACK_NAME=zio STACK_BRANCH=main bash tools/deploy-stack.sh     # 钉分支+部署
 #   STACK_NAME=zio-dev bash tools/deploy-stack.sh                   # 仅重部署（不改分支）
 #
-# 端点形状同 tools/preview-stack.sh（2026-10-09 对 Dokploy API 实测验证；
-# tRPC，头 x-api-key，body 包一层 {"json":...}）。
+# 端点形状（2026-11-20 实测）：tRPC，头 x-api-key，GET 的 ?input= 与 POST 的
+# body 都要包一层 {"json":...}——不包则 400 "expected object, received undefined"。
 set -euo pipefail
 
 api="${DOKPLOY_API_URL:?DOKPLOY_API_URL is required, e.g. https://dokploy.lszio.space}"
@@ -23,7 +23,7 @@ post() { # post <procedure> <json-body>
 }
 
 get() { # get <procedure> <json-input>
-  curl -sS --fail-with-body "$api/api/trpc/$1?input=$(jq -rn --arg v "$2" '$v|@uri')" \
+  curl -sS --fail-with-body "$api/api/trpc/$1?input=$(jq -rn --arg v "{\"json\":$2}" '$v|@uri')" \
     -H "x-api-key: $token"
   printf '\n'
 }
