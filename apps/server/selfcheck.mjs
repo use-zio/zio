@@ -119,11 +119,36 @@ function makeWebRoot() {
 let PORT = 0;
 let child = null;
 const appLog = []; // 服务器 stdout/stderr 全量收集（P7-b：断言 sid 不落日志）
+let APP_ROOT = ""; // P7-d：ACTIVE 切换测试要写宿主侧挂载文件
+
+function makeAltGraph() {
+  // 备用镜像：同结构不同内容——步骤 1 的 (* q 100) → (* q 500)，
+  // 同一步骤在两个镜像下的观察值不同（302 vs 1502），钉定测试可分辨。
+  const src = fs.readFileSync(CONTENT_SOURCE, "utf8");
+  if (!src.includes("(* q 100)")) {
+    throw new Error("备用镜像夹具前提不成立：内容源没有 (* q 100) 步骤代码");
+  }
+  return src.replace(/\(\* q 100\)/g, "(* q 500)");
+}
+
+function makeMounts(appRoot) {
+  // P7-d 受信挂载集合（宿主控制，客户端不可注入路径）：
+  //   images/mounts.json 声明附加挂载 alt；ACTIVE 初始缺省 main。
+  const imagesDir = path.join(appRoot, "images");
+  fs.mkdirSync(path.join(imagesDir, "alt"), { recursive: true });
+  fs.writeFileSync(path.join(imagesDir, "alt", "concepts-graph.json"), makeAltGraph());
+  fs.writeFileSync(
+    path.join(imagesDir, "mounts.json"),
+    JSON.stringify([{ alias: "alt", path: "alt/concepts-graph.json" }]),
+  );
+}
 
 async function startApp() {
   PORT = await freePort();
   const webRoot = makeWebRoot();
   const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), "p7b-approot-"));
+  APP_ROOT = appRoot;
+  makeMounts(appRoot);
   const log = appLog;
   child = spawn(
     ZIO_BIN,
@@ -605,6 +630,142 @@ async function runAssertions() {
         "24 会话标识不落服务器日志明文",
         leaked.length === 0,
         `泄漏=${leaked.join(",")}`,
+      );
+    }
+  }
+
+  // ── P7-d 缓存与多镜像选择（§8.3 合同；镜像摘要绑定/版本固定/切换语义） ──
+  {
+    const sidOf = (res) =>
+      (res.headers["set-cookie"] || [""])[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1] ?? null;
+    const cookieOf = (sid) => ({ cookie: `p7a_sid=${sid}` });
+
+    // 25. 公共 SSR 页带内容摘要头与 public 缓存策略；个性化页 no-store
+    //     （进度页、会话页、错误页都不进共享缓存）。
+    let mainDigest = "";
+    {
+      const pub = await get("/v/v1/zh/concepts/closures");
+      mainDigest = pub.headers["x-zio-content-digest"] || "";
+      const personal = await get("/session", { headers: cookieOf(sidOf(await get("/")) ) });
+      const err = await get("/no-such-route");
+      const sessionPageNoStore = (personal.headers["cache-control"] || "").includes("no-store");
+      const errNoStore = (err.headers["cache-control"] || "").includes("no-store");
+      assert(
+        "25 公共页带 x-zio-content-digest + public 缓存；个性化页/错误页 no-store",
+        pub.status === 200 && /^[0-9a-f]{64}$/.test(mainDigest) &&
+          (pub.headers["cache-control"] || "").includes("public") &&
+          sessionPageNoStore && errNoStore,
+        `digest=${mainDigest.slice(0, 12)} cc=${pub.headers["cache-control"]} personal=${sessionPageNoStore} err=${errNoStore}`,
+      );
+    }
+
+    // 26. 缓存按（摘要,版本,语言,路由）分区：同一概念 v1/v2 同路径不同
+    //     内容，两个用户（不同 Cookie）各取各的，无跨版本串内容。
+    {
+      const v1 = await get("/v/v1/zh/concepts/closures", { headers: cookieOf(sidOf(await get("/"))) });
+      const v2 = await get("/v/v2/zh/concepts/closures", { headers: cookieOf(sidOf(await get("/"))) });
+      assert(
+        "26 同路径跨版本缓存分区正确（v1/v2 各归各，正文不同且互不含对方独有片段）",
+        v1.status === 200 && v2.status === 200 && v1.body !== v2.body &&
+          v1.headers["x-zio-content-digest"] === mainDigest &&
+          v2.headers["x-zio-content-digest"] === mainDigest,
+        `v1=${v1.status} v2=${v2.status} same=${v1.body === v2.body}`,
+      );
+    }
+
+    // 27. 镜像切换语义：ACTIVE=alt 后新请求取 alt 内容（步骤代码 (* q
+    //     500)、摘要头换）；切换前创建的会话留在 main——重放仍 302，
+    //     新环境才绑定 alt（显式创建，不静默升级）。
+    {
+      // 切换前：main 下创建会话并运行步骤 1（302）
+      const createMain = await request("POST", "/api/experiments", {
+        body: JSON.stringify({ experiment: "multiple-values-returning", version: "v1", lang: "zh" }),
+        headers: { "content-type": "application/json" },
+      });
+      let mainBody = {};
+      try { mainBody = JSON.parse(createMain.body); } catch {}
+      const mainSession = mainBody.session;
+      const mainDigestAtCreate = mainBody["content-digest"];
+      const runMain = await request("POST", `/api/experiments/${mainSession}/run`, {
+        body: JSON.stringify({ step: 1 }),
+        headers: { "content-type": "application/json" },
+      });
+      let mainRun = {};
+      try { mainRun = JSON.parse(runMain.body); } catch {}
+
+      // 宿主切换：写 ACTIVE=alt（操作者动作，客户端不可注入路径）
+      fs.writeFileSync(path.join(APP_ROOT, "images", "ACTIVE"), "alt\n");
+
+      // 新请求 → alt：实验页步骤代码变成 (* q 500)，摘要头换成 alt 的
+      const altPage = await get("/v/v1/zh/experiments/multiple-values-returning");
+      const altDigest = altPage.headers["x-zio-content-digest"] || "";
+      // 旧会话重放同一物理步骤 → 仍是 main 钉定的源码 → 302，摘要仍 main
+      const runOld = await request("POST", `/api/experiments/${mainSession}/run`, {
+        body: JSON.stringify({ step: 1 }),
+        headers: { "content-type": "application/json" },
+      });
+      let oldRun = {};
+      try { oldRun = JSON.parse(runOld.body); } catch {}
+      // 新环境显式创建 → 绑 alt；运行步骤 1 → alt 的 1502
+      const createAlt = await request("POST", "/api/experiments", {
+        body: JSON.stringify({ experiment: "multiple-values-returning", version: "v1", lang: "zh" }),
+        headers: { "content-type": "application/json" },
+      });
+      let altBody = {};
+      try { altBody = JSON.parse(createAlt.body); } catch {}
+      const runAlt = await request("POST", `/api/experiments/${altBody.session}/run`, {
+        body: JSON.stringify({ step: 1 }),
+        headers: { "content-type": "application/json" },
+      });
+      let altRun = {};
+      try { altRun = JSON.parse(runAlt.body); } catch {}
+      const valueOf = (r) => String(r?.result?.observation?.value_text ?? "");
+      const outOf = (r) => JSON.stringify(r?.result?.observation?.output ?? []);
+      assert(
+        "27 镜像切换：新请求取 alt；旧会话钉定 main 不静默升级；新环境显式绑定 alt",
+        createMain.status === 201 && mainDigestAtCreate === mainDigest &&
+          outOf(mainRun).includes("302") &&
+          altPage.status === 200 && altPage.body.includes("(* q 500)") &&
+          /^[0-9a-f]{64}$/.test(altDigest) && altDigest !== mainDigest &&
+          outOf(oldRun).includes("302") && runOld.status === 200 &&
+          JSON.stringify(oldRun).includes(`"content-digest":"${mainDigest}"`) &&
+          createAlt.status === 201 && altBody["content-digest"] === altDigest &&
+          (outOf(altRun).includes("1502") || valueOf(altRun).includes("1502")),
+        `mainRun=${outOf(mainRun)} altPage=${altPage.status} altCode=${altPage.body.includes("(* q 500)")} oldRun=${outOf(oldRun)}/${runOld.status} oldDigest=${JSON.stringify(oldRun).includes(mainDigest)} altCreate=${createAlt.status}/${(altBody["content-digest"] || "").slice(0, 12)} altRun=${outOf(altRun)}`,
+      );
+      await request("DELETE", `/api/experiments/${altBody.session}`);
+    }
+
+    // 28. ACTIVE 指向未知别名 → fail-closed 保持当前激活（alt），不拒服务
+    {
+      fs.writeFileSync(path.join(APP_ROOT, "images", "ACTIVE"), "no-such-mount\n");
+      const res = await get("/v/v1/zh/concepts/closures");
+      assert(
+        "28 ACTIVE 未知别名 → 保持当前挂载继续服务（fail-closed）",
+        res.status === 200 && res.body.includes("<article"),
+        `status=${res.status}`,
+      );
+      // 切回 main：公共页摘要头回到 main 值（两套分区共存，回切后命中
+      // main 分区缓存仍正确）。
+      fs.writeFileSync(path.join(APP_ROOT, "images", "ACTIVE"), "main\n");
+      const back = await get("/v/v1/zh/concepts/closures");
+      assert(
+        "29 切回 main：摘要头回到 main 分区（缓存分区共存无串）",
+        back.status === 200 && back.headers["x-zio-content-digest"] === mainDigest,
+        `digest=${(back.headers["x-zio-content-digest"] || "").slice(0, 12)}`,
+      );
+    }
+
+    // 30. 内容摘要 URL：激活摘要前缀 → immutable 长缓存；错误前缀 → 404
+    {
+      const good = await get(`/data/concepts-graph.${mainDigest.slice(0, 12)}.json`);
+      const bad = await get(`/data/concepts-graph.ffffffffffff.json`);
+      assert(
+        "30 摘要 URL 命中激活挂载 → 200 immutable；错误前缀 → 404 不回退",
+        good.status === 200 &&
+          (good.headers["cache-control"] || "").includes("immutable") &&
+          bad.status === 404,
+        `good=${good.status}/${good.headers["cache-control"]} bad=${bad.status}`,
       );
     }
   }

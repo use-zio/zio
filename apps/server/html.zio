@@ -271,12 +271,15 @@
 
 ;; §11.4-2: 无 JS 会话页——步骤运行表单、最近观察、重置/关闭表单。
 ;; 全部为原生表单与语义 HTML；观察来自真实 runner 交付。
-(defn html--session-page [content record note]
+;; P7-d：步骤与标题取会话钉定的条目（创建时的挂载），不查当前内容——
+;; 镜像切换后旧会话留在旧版本直到结束（步骤、观察语义均不静默升级）；
+;; 页头展示钉定摘要。个性化页面（带本人观察）由调用方 no-store。
+(defn html--session-page [record note]
   (let* [safe (if (nil? note) {} note)
          exp-id (get record :experiment "")
          ver (get record :version "")
          lang (get record :lang "")
-         entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)
+         entry (get record :entry nil)
          steps (if (nil? entry) [] (get entry "steps" []))
          numbering (range (count steps))
          base (str "/v/" ver "/" lang)
@@ -302,6 +305,7 @@
            "<h1>" (html--escape title) " — 执行会话</h1>\n"
            "<dl>\n"
            "<dt>会话</dt><dd><code>" (html--escape (get record :id "")) "</code></dd>\n"
+           "<dt>内容摘要</dt><dd><code>" (html--escape (get record :digest "")) "</code>（会话钉定）</dd>\n"
            "<dt>已运行</dt><dd>" (get record :runs 0) " 步</dd>\n"
            "</dl>\n"
            (if (nil? note)

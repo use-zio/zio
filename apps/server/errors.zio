@@ -71,29 +71,33 @@
         hint (get def :hint "")
         path (get request :path "/")
         clean-detail (errors--clean (if (= detail "") hint detail))
-        hints (if (empty? hints) [hint] hints)]
-    (if (str-starts-with? path "/api/")
-      ;; JSON 形态：结构化字段平铺，错误码与状态码分离。
-      (respond--json status
-        (merge {"error" code "status" status "path" path "detail" clean-detail}
-               (if (empty? extra) {} extra)
-               (if (empty? hints) {} {"hints" hints})))
-      ;; HTML 形态：语义 HTML，错误码同时给机器（data-error）与人（dd）。
-      (respond--html status
-        (html--page "zh"
-          (str (get def :status 500) " " title " — zioge")
-          (str "类型化错误页：" title "（" code "）")
-          (str "<main>\n"
-               "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
-               "<h1>" (get def :status 500) " — " (html--escape title) "</h1>\n"
-               "<dl>\n"
-               "<dt>错误码</dt><dd><code>" (html--escape code) "</code></dd>\n"
-               "<dt>请求路径</dt><dd><code>" (html--escape path) "</code></dd>\n"
-               "<dt>说明</dt><dd>" (html--escape clean-detail) "</dd>\n"
-               "</dl>\n"
-               "<ul class=\"hints\">\n"
-               (str-join "\n" (map (fn [h] (str "<li>" (html--escape h) "</li>")) hints))
-               "\n</ul>\n"
-               "<p><a href=\"/\">返回首页</a> · <a href=\"/v/v1/zh/concepts\">概念列表</a></p>\n"
-               "</article>\n"
-               "</main>\n"))))))
+        hints (if (empty? hints) [hint] hints)
+        ;; 错误页可回显请求细节（路径/detail）——个性化内容不进共享缓存
+        ;;（P7-d §8.3）：一律 no-store。
+        outcome (if (str-starts-with? path "/api/")
+                  ;; JSON 形态：结构化字段平铺，错误码与状态码分离。
+                  (respond--json status
+                    (merge {"error" code "status" status "path" path "detail" clean-detail}
+                           (if (empty? extra) {} extra)
+                           (if (empty? hints) {} {"hints" hints})))
+                  ;; HTML 形态：语义 HTML，错误码同时给机器（data-error）与人（dd）。
+                  (respond--html status
+                    (html--page "zh"
+                      (str (get def :status 500) " " title " — zioge")
+                      (str "类型化错误页：" title "（" code "）")
+                      (str "<main>\n"
+                           "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
+                           "<h1>" (get def :status 500) " — " (html--escape title) "</h1>\n"
+                           "<dl>\n"
+                           "<dt>错误码</dt><dd><code>" (html--escape code) "</code></dd>\n"
+                           "<dt>请求路径</dt><dd><code>" (html--escape path) "</code></dd>\n"
+                           "<dt>说明</dt><dd>" (html--escape clean-detail) "</dd>\n"
+                           "</dl>\n"
+                           "<ul class=\"hints\">\n"
+                           (str-join "\n" (map (fn [h] (str "<li>" (html--escape h) "</li>")) hints))
+                           "\n</ul>\n"
+                           "<p><a href=\"/\">返回首页</a> · <a href=\"/v/v1/zh/concepts\">概念列表</a></p>\n"
+                           "</article>\n"
+                           "</main>\n"))))]
+    (assoc outcome
+           :headers (put (get outcome :headers {}) "cache-control" "no-store"))))

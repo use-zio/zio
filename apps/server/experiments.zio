@@ -111,20 +111,26 @@
                                      {:seed-source seed :budgets experiments--budget})))]
               (if (get outcome :ok false)
                 (let [id (experiments--new-id)
+                      ;; P7-d：会话钉定创建时挂载的实验条目与内容摘要——
+                      ;; 运行素材只从钉定条目取，镜像切换不静默升级旧会话。
                       record {:id id
                               :handle (get outcome :value nil)
                               :experiment exp-id
                               :version ver
                               :lang lang
+                              :entry entry
+                              :digest (get ctx :mount-digest "")
                               ;; P7-b：owner 绑定既有 Cookie 的 sid；无 Cookie 的 API 创建不绑
                               :owner (get ctx :cookie-sid nil)
                               :created-ms (host/clock-ms)
                               :runs 0
                               :last-run nil}]
                   {:status 201
-                   :headers {"content-type" "application/json"}
+                   :headers {"content-type" "application/json"
+                             "cache-control" "no-store"}
                    :body (json-stringify {"session" id "experiment" exp-id
                                           "version" ver "lang" lang
+                                          "content-digest" (get ctx :mount-digest "")
                                           "seed-source-bytes" (count seed)})
                    :sessions (put sessions id record)})
                 (experiments--native-fail request (get outcome :detail ""))))))))))
@@ -137,9 +143,7 @@
       (let [body (experiments--parse-body request)]
         (if (nil? body)
           (errors--respond request "bad-request" "请求体必须是 JSON 对象" [] {})
-          (let* [content (get ctx :content)
-                 entry (get (get content :exp-index)
-                            (content--experiment-key (get record :lang "") (get record :experiment "")) nil)
+          (let* [entry (get record :entry nil)
                  step (get body "step" nil)
                  source-override (get body "source" nil)
                  resolved (cond
@@ -182,8 +186,11 @@
                                                                  (host/clock-ms))
                                     nil)]
                     {:status 200
-                     :headers {"content-type" "application/json"}
-                     :body (json-stringify {"session" id "ran" (get updated :runs 0) "result" result})
+                     :headers {"content-type" "application/json"
+                               "cache-control" "no-store"}
+                     :body (json-stringify {"session" id "ran" (get updated :runs 0)
+                                            "content-digest" (get record :digest "")
+                                            "result" result})
                      :sessions (put sessions id updated)
                      :anon-next anon-next})
                   (experiments--native-fail request (get outcome :detail "")))))))))))
@@ -340,11 +347,14 @@
                                      {:seed-source seed :budgets experiments--budget})))]
               (if (get outcome :ok false)
                 (let [id (experiments--new-id)
+                      ;; P7-d：与 API 创建同一钉定——条目与摘要随会话。
                       record {:id id
                               :handle (get outcome :value nil)
                               :experiment exp-id
                               :version ver
                               :lang lang
+                              :entry entry
+                              :digest (get ctx :mount-digest "")
                               ;; P7-b：owner 绑定既有 Cookie 的 sid；无 Cookie 的 API 创建不绑
                               :owner (get ctx :cookie-sid nil)
                               :created-ms (host/clock-ms)
@@ -354,14 +364,15 @@
                        :sessions (put sessions id record)))
                 (experiments--native-fail request (get outcome :detail ""))))))))))
 
-;; GET /experiments/<id> —— 无 JS 会话页（无观察节）
+;; GET /experiments/<id> —— 无 JS 会话页（无观察节；个性化 → no-store）
 (defn experiments--form-page [ctx request sessions id]
   (let [record (experiments--lookup sessions id)]
     (if (nil? record)
       (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
       {:status 200
-       :headers {"content-type" "text/html; charset=utf-8"}
-       :body (html--session-page (get ctx :content) record nil)
+       :headers {"content-type" "text/html; charset=utf-8"
+                 "cache-control" "no-store"}
+       :body (html--session-page record nil)
        :sessions sessions})))
 
 ;; POST /experiments/<id>/run —— 表单运行步骤，页面带观察返回
@@ -374,10 +385,9 @@
           (errors--respond request "bad-request" "表单体无法解析" [] {})
           (let [step (experiments--form-step (get form "step" nil))]
             (if (nil? step)
-              (errors--respond request "bad-request" "表单需要十进制 step 字段" [] {}))
-              (let* [content (get ctx :content)
-                     entry (get (get content :exp-index)
-                                (content--experiment-key (get record :lang "") (get record :experiment "")) nil)
+              (errors--respond request "bad-request" "表单需要十进制 step 字段" [] {})
+              ;; P7-d：步骤素材取会话钉定条目（创建时挂载），不查当前内容。
+              (let* [entry (get record :entry nil)
                      src (if (nil? entry)
                            nil
                            (content--experiment-step-source entry step))]
@@ -402,14 +412,15 @@
                                                                    step
                                                                    (host/clock-ms))]
                         {:status 200
-                         :headers {"content-type" "text/html; charset=utf-8"}
-                         :body (html--session-page content updated
+                         :headers {"content-type" "text/html; charset=utf-8"
+                                   "cache-control" "no-store"}
+                         :body (html--session-page updated
                                                    {:ran step :result result})
                          :sessions (put sessions id updated)
                          :anon-next anon-next})
-                      (experiments--native-fail request (get outcome :detail ""))))))))))))
+                      (experiments--native-fail request (get outcome :detail "")))))))))))))
 
-;; POST /experiments/<id>/reset —— 重置，303 回会话页
+;; POST /experiments/<id>/reset —— 重置，303 回会话页（个性化 → no-store）
 (defn experiments--form-reset [ctx request sessions id]
   (let [record (experiments--lookup sessions id)]
     (if (nil? record)
@@ -417,9 +428,9 @@
       (let [outcome (experiments--call (fn [] (host/experiment-reset (get record :handle nil))))]
         (if (get outcome :ok false)
           {:status 200
-           :headers {"content-type" "text/html; charset=utf-8"}
-           :body (html--session-page (get ctx :content)
-                                     (assoc record :runs 0 :last-run nil)
+           :headers {"content-type" "text/html; charset=utf-8"
+                     "cache-control" "no-store"}
+           :body (html--session-page (assoc record :runs 0 :last-run nil)
                                      {:reset true})
            :sessions (put sessions id (assoc record :runs 0 :last-run nil))}
           (experiments--native-fail request (get outcome :detail "")))))))

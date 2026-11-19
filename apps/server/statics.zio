@@ -40,6 +40,41 @@
 (defn statics--content-type [rel]
   (get statics--content-types (statics--extension rel) "application/octet-stream"))
 
+;; P7-d：内容摘要 URL——data/concepts-graph.<hex>.json。hex 是激活挂载
+;; 内容摘要的前缀（1–64 位）：命中 → 挂载图字节 + immutable 长缓存；
+;; 形状对但摘要不匹配 → 404（摘要 URL 是精确寻址，不回退通用查找——
+;; 旧摘要的 URL 在镜像切换后自然失效，绝不提供错版本内容）。
+;; 非该形状 → nil（走通用静态）。
+(defn statics--hex? [s]
+  (and (>= (count s) 1)
+       (<= (count s) 64)
+       (loop [i 0]
+         (cond
+           ((= i (count s)) true)
+           ((< (str-index-of "0123456789abcdef" (str-lower (subs s i (+ i 1)))) 0) false)
+           (else (recur (+ i 1)))))))
+
+(defn statics--digest-url [ctx rel]
+  (let [segs (str-split "/" rel)
+        pre "concepts-graph."
+        suf ".json"
+        f (get segs 1 "")]
+    (if (or (not (= (count segs) 2)) (not (= (get segs 0 "") "data")))
+      nil
+      (if (or (< (count f) (+ (count pre) (count suf) 1))
+              (not (= (subs f 0 (count pre)) pre))
+              (not (= (subs f (- (count f) (count suf)) (count f)) suf)))
+        nil
+        (let [hex (subs f (count pre) (- (count f) (count suf)))
+              mount (get ctx :mount nil)
+              digest (get mount :digest "")]
+          ;; hex 前缀（含完整摘要）与激活挂载摘要比对；bytes 即图原字节。
+          (if (and (statics--hex? hex)
+                   (>= (count digest) (count hex))
+                   (= (subs digest 0 (count hex)) hex))
+            {:ok true :bytes (get mount :bytes nil)}
+            {:ok false}))))))
+
 ;; 读 web-root 下的相对路径。segments 已解码且逐段校验；这里只负责拼
 ;; 路径与读字节。失败（含空路径 = web-root 目录本身）→ 404 unknown-route
 ;; 类型化页；宿主 read-bytes 的越权拒绝同样落在 404，不区分回显。
@@ -48,6 +83,7 @@
   ;; 分发）；②宿主 web-root（源码启动路径）。两处都没有 → 404 类型化页。
   (let [root (get ctx :web-root "")
         rel (str-join "/" segments)
+        digest-url (statics--digest-url ctx rel)
         from-image (try
                      {:ok true :bytes (host/resource-bytes rel)}
                      (catch any nil))
@@ -58,8 +94,19 @@
                     (try
                       {:ok true :bytes (host/read-bytes (str root "/" rel))}
                       (catch any nil))))]
-    (if (and (not (nil? outcome)) (get outcome :ok false))
-      {:status 200
-       :headers {"content-type" (statics--content-type rel)}
-       :body (get outcome :bytes nil)}
-      (errors--respond request "unknown-route" "静态资源不存在或不可读" [] {}))))
+    (cond
+      ((not (nil? digest-url))
+        (if (get digest-url :ok false)
+          {:status 200
+           :headers {"content-type" "application/json"
+                     "cache-control" "public, max-age=31536000, immutable"}
+           :body (get digest-url :bytes nil)}
+          (errors--respond request "unknown-route" "内容摘要不匹配" [] {})))
+      ((and (not (nil? outcome)) (get outcome :ok false))
+        ;; 通用静态：no-cache——可缓存但每次必须再验证（摘要 URL 才 immutable）。
+        {:status 200
+         :headers {"content-type" (statics--content-type rel)
+                   "cache-control" "no-cache"}
+         :body (get outcome :bytes nil)})
+      (else
+        (errors--respond request "unknown-route" "静态资源不存在或不可读" [] {})))))

@@ -222,3 +222,112 @@
 (defn content--experiment-step-source [entry n]
   (let [blocks (content--zio-blocks (content--step-section (content--steps-section (get entry "html" "")) n))]
     (if (empty? blocks) nil (str-join "\n\n" blocks))))
+
+;; ── P7-d：受信内容挂载（宿主控制集合） ────────────────────────────
+;; 多镜像挂载合同（plan §8.3「同一服务可挂载多个受信镜像，宿主控制
+;; 可启动集合，客户端不能提供任意路径让服务器加载」）：
+;; - 主内容源（容器资源区 / web-root / --content）固定别名 "main"。
+;; - 附加挂载由宿主在 <app-root>/images/mounts.json 声明（受限 JSON 数组
+;;   [{"alias" … "path" …}]；别名限定 [a-z0-9-]{1,32} 且 ≠ main；path 必须
+;;   相对、无 ".." 段——绝对/越界路径启动失败）。集合内任一挂载不可加载
+;;   → 启动期错误（fail-closed），不带病服务。
+;; - 当前激活挂载由 <app-root>/images/ACTIVE（纯文本别名）指名；缺失/
+;;   空白/未知别名 → 保持当前激活（fail-closed：坏 ACTIVE 不拒服务）。
+;; - 每个挂载带内容摘要（图字节 SHA-256）：渲染缓存分区键与会话钉定
+;;   均用摘要，不信任路径名。
+
+(defn content--name-ok? [s]
+  ;; 别名字符集：[a-z0-9-]{1,32}（"main" 的排除在注册层面做——ACTIVE
+  ;; 必须能指名主挂载）。
+  (and (string? s)
+       (>= (count s) 1)
+       (<= (count s) 32)
+       (loop [i 0]
+         (cond
+           ((= i (count s)) true)
+           ((< (str-index-of "abcdefghijklmnopqrstuvwxyz0123456789-"
+                             (subs s i (+ i 1))) 0) false)
+           (else (recur (+ i 1)))))))
+
+(defn content--valid-alias? [s]
+  ;; mounts.json 注册别名：字符集合法且不得重复占用 "main"。
+  (and (content--name-ok? s) (not (= s "main"))))
+
+(defn content--safe-rel-path? [p]
+  ;; 相对、非空、逐段非空且无 "."/".." 段；反斜杠与盘符同一拒绝面。
+  (and (string? p)
+       (not (= p ""))
+       (not (str-starts-with? p "/"))
+       (not (str-contains? p "\\"))
+       (= (str-index-of p ":") -1)
+       (loop [segs (str-split "/" p)]
+         (cond
+           ((empty? segs) true)
+           ((or (= (get segs 0 nil) "..") (= (get segs 0 nil) ".")) false)
+           ((= (get segs 0 nil) "") false)
+           (else (recur (rest segs)))))))
+
+;; 从图字节装一个挂载：摘要 = 字节 SHA-256；索引由解码后的 JSON 构建。
+(defn content--mount-from-bytes [alias bytes label]
+  {:alias alias
+   :digest (host/sha256 bytes)
+   :bytes bytes
+   :content (content--build (host/json-read bytes))})
+
+(defn content--mounts-from [app-root primary]
+  ;; 附加挂载注册表：mounts.json 不存在 → 只有主挂载；存在但不可解析/
+  ;; 任一条目无效或不可加载 → {:error 说明}（启动期 fail-closed）。
+  ;; recur 不进 try 体（非尾位置）——先捕获成值，再在尾位置续循环。
+  (if (= app-root "")
+    {:mounts (put {} "main" primary)}
+    (let [bytes (try
+                  {:ok (host/read-bytes (str app-root "/images/mounts.json"))}
+                  (catch any nil))
+          parsed (if (nil? bytes)
+                   {:ok []}
+                   (try
+                     (let [v (host/json-read (get bytes :ok nil))]
+                       (if (vector? v) {:ok v} {:error "mounts.json 必须是 JSON 数组"}))
+                     (catch any {:error "mounts.json 不是合法 JSON"})))
+          error0 (get parsed :error nil)]
+      (if (not (nil? error0))
+        {:error error0}
+        (loop [xs (get parsed :ok []) mounts (put {} "main" primary)]
+          (if (empty? xs)
+            {:mounts mounts}
+            (let [x (get xs 0 nil)
+                  alias (get x "alias" "")
+                  path (get x "path" "")
+                  bad (cond
+                        ((not (content--valid-alias? alias))
+                         (str "mounts.json 别名无效（限 [a-z0-9-] 且 ≠ main）：" alias))
+                        ((not (content--safe-rel-path? path))
+                         (str "mounts.json 路径无效（须相对且无 .. 段）：" path))
+                        ((not (nil? (get mounts alias nil)))
+                         (str "mounts.json 别名重复：" alias))
+                        (else nil))
+                  attempt (try
+                            {:ok (content--mount-from-bytes
+                                  alias
+                                  (host/read-bytes (str app-root "/images/" path))
+                                  path)}
+                            (catch any
+                              {:error (str "挂载 " alias " 不可加载：" path
+                                           "（" (str *error*) "）")}))]
+              (if (or (not (nil? bad)) (not (nil? (get attempt :error nil))))
+                {:error (if (not (nil? bad)) bad (get attempt :error ""))}
+                (recur (rest xs)
+                       (put mounts alias (get attempt :ok nil)))))))))))
+
+(defn content--mount-active [app-root mounts current]
+  ;; ACTIVE 指名当前激活挂载；缺失/空白/未知别名 → 保持 current。
+  (if (= app-root "")
+    current
+    (let [t (try
+              (str-trim (host/bytes-utf8 (host/read-bytes (str app-root "/images/ACTIVE"))))
+              (catch any nil))]
+      (if (and (not (nil? t))
+               (content--name-ok? t)
+               (not (nil? (get mounts t nil))))
+        t
+        current))))

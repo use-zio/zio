@@ -99,6 +99,19 @@
 
 ;; ── 应答构造 ──────────────────────────────────────────────────────
 
+;; P7-d：公共 SSR 页应答头——内容摘要随页（HTML 与其内容源摘要绑定，
+;; 渲染缓存按摘要分区），public 但短 max-age（摘要 URL 才 immutable）。
+(defn router--public-headers [ctx]
+  {"content-type" "text/html; charset=utf-8"
+   "cache-control" "public, max-age=60"
+   "x-zio-content-digest" (get ctx :mount-digest "")})
+
+(defn router--public-page [ctx body cache-next]
+  {:status 200
+   :headers (router--public-headers ctx)
+   :body body
+   :cache-next cache-next})
+
 (defn router--redirect [location]
   ;; 302 带 Location 与一个无 JS 可读的最小 HTML 体。
   {:status 302
@@ -124,7 +137,7 @@
       ((not (= (get ls 0 "") lang)) (get ls 0 ""))
       (else (recur (rest ls))))))
 
-(defn router--concept-page [ctx request ver lang id]
+(defn router--concept-page [ctx request ver lang id cache]
   (let [method-refusal (router--require-page-method request)
         content (get ctx :content)
         ids (or (get (get content :ids-at) ver nil) [])
@@ -139,15 +152,27 @@
       ((nil? resolved)
         (errors--respond request "lang-missing"
                          (str "概念 " id " 在 " ver "/" lang " 无此语言译文") [] {}))
-      (else (respond--html 200 (html--concept-page content ver lang resolved))))))
+      ;; P7-d：公共页渲染缓存——键含（摘要, 版本, 语言, 路由, 渲染器修订）。
+      (else
+        (let [k (cache--key (get ctx :mount-digest "") ver lang "concept" id)
+              hit (cache--get cache k)]
+          (if (not (nil? hit))
+            (router--public-page ctx hit cache)
+            (let [body (html--concept-page content ver lang resolved)]
+              (router--public-page ctx body (cache--put cache k body)))))))))
 
-(defn router--list-page [ctx request ver lang]
+(defn router--list-page [ctx request ver lang cache]
   (let [method-refusal (router--require-page-method request)]
     (if (not (nil? method-refusal))
       method-refusal
-      (respond--html 200 (html--list-page (get ctx :content) ver lang)))))
+      (let [k (cache--key (get ctx :mount-digest "") ver lang "list" "-")
+            hit (cache--get cache k)]
+        (if (not (nil? hit))
+          (router--public-page ctx hit cache)
+          (let [body (html--list-page (get ctx :content) ver lang)]
+            (router--public-page ctx body (cache--put cache k body))))))))
 
-(defn router--experiment-page [ctx request ver lang exp-id]
+(defn router--experiment-page [ctx request ver lang exp-id cache]
   (let [method-refusal (router--require-page-method request)
         content (get ctx :content)
         entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)
@@ -155,7 +180,13 @@
                    (content--experiment-key (router--other-lang content lang) exp-id) nil)]
     (cond
       ((not (nil? method-refusal)) method-refusal)
-      ((not (nil? entry)) (respond--html 200 (html--experiment-page content ver lang entry)))
+      ((not (nil? entry))
+        (let [k (cache--key (get ctx :mount-digest "") ver lang "experiment" exp-id)
+              hit (cache--get cache k)]
+          (if (not (nil? hit))
+            (router--public-page ctx hit cache)
+            (let [body (html--experiment-page content ver lang entry)]
+              (router--public-page ctx body (cache--put cache k body))))))
       ;; 没有本语言条目：其他语言有 → lang-missing；完全不存在 → unknown-concept
       ((not (nil? other))
         (errors--respond request "lang-missing"
@@ -164,7 +195,7 @@
         (errors--respond request "unknown-concept"
                          (str "实验 " exp-id " 不存在") [] {})))))
 
-(defn router--pages [ctx request sessions segments]
+(defn router--pages [ctx request sessions segments cache]
   (let [content (get ctx :content)
         n (count segments)
         prefixed (and (>= n 1) (= (get segments 0 nil) "v"))
@@ -191,12 +222,12 @@
         (router--redirect (str "/v/" ver "/" lang "/concepts")))
       ((= head "concepts")
         (cond
-          ((= m 1) (router--list-page ctx request ver lang))
-          ((= m 2) (router--concept-page ctx request ver lang (get rest 1 nil)))
+          ((= m 1) (router--list-page ctx request ver lang cache))
+          ((= m 2) (router--concept-page ctx request ver lang (get rest 1 nil) cache))
           (else (errors--respond request "unknown-route" "concepts 下只有列表与单概念页" [] {}))))
       ((= head "experiments")
         (cond
-          ((= m 2) (router--experiment-page ctx request ver lang (get rest 1 nil)))
+          ((= m 2) (router--experiment-page ctx request ver lang (get rest 1 nil) cache))
           (else (errors--respond request "unknown-route" "experiments/<id> 才是实验页" [] {}))))
       ;; /v 前缀下不挂静态资源（静态只在根）
       (prefixed
@@ -243,8 +274,9 @@
 
 ;; ── 总分发 ────────────────────────────────────────────────────────
 ;; 返回 :status/:headers/:body（pump 直接交给 host/http-reply），可带
-;; :sessions（实验 API 更新后的会话表，pump 用它续泵）。
-(defn router--dispatch [ctx request sessions]
+;; :sessions（实验 API 更新后的会话表）与 :cache-next（P7-d 渲染缓存，
+;; pump 用它们续泵）。
+(defn router--dispatch [ctx request sessions cache]
   (let [path (get request :path "/")]
     (cond
       ((str-starts-with? path "/api/experiments") (router--api ctx request sessions))
@@ -281,12 +313,16 @@
               (errors--respond request "unknown-route" "" [] {})))))
       ((str-starts-with? path "/api/")
         (errors--respond request "unknown-route" "只有 /api/experiments 一族 API" [] {}))
-      ;; P7-b: 访客本人的匿名会话进度页（只渲染调用者自己的记录）。
+      ;; P7-b: 访客本人的匿名会话进度页（只渲染调用者自己的记录；
+      ;; 个性化内容不进共享缓存——no-store）。
       ((= path "/session")
         (let [refusal (router--require-page-method request)]
           (if (not (nil? refusal))
             refusal
-            (respond--html 200 (html--progress-page (get ctx :session nil))))))
+            {:status 200
+             :headers {"content-type" "text/html; charset=utf-8"
+                       "cache-control" "no-store"}
+             :body (html--progress-page (get ctx :session nil))})))
       ((= path "/")
         (let [content (get ctx :content)]
           (router--redirect (str "/v/" (get content :default-version "v1")
@@ -295,4 +331,4 @@
         (let [parsed (router--parse-path path)]
           (if (not (nil? (get parsed :error nil)))
             (errors--respond request (get parsed :error nil) "" [] {})
-            (router--pages ctx request sessions (get parsed :segments []))))))))
+            (router--pages ctx request sessions (get parsed :segments []) cache)))))))
