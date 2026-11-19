@@ -1,7 +1,7 @@
 # 下一版本重构计划：zioge 通用环境镜像与可执行概念空间
 
 - 日期：2026-11-16。
-- 状态：`dev` 基线 `2f8a4c8` 已集成 P0–P4、P5-s1、P6、P7-0，见各包验收记录及 [P7-0 验收记录](history/2026-11-17-zioge-p7-0-acceptance.md)。L1/L2 语言语义已实现并验收（2026-11-19，[轨道](language-semantics-track.md)）；§11.4 P7-a 交付闭环已验收（[记录](history/2026-11-19-p7a-delivery-acceptance.md)）；P7-b 匿名会话与用户状态已验收（[记录](history/2026-11-19-p7b-sessions-acceptance.md)）；P7-d 缓存与多镜像选择已验收（[记录](history/2026-11-20-p7d-cache-mounts-acceptance.md)）。P7 仅余 P7-c OIDC——**需真实可达 provider，不能用 mock 冒充**（§14.2）。0.7 候选不推进版本、不打 tag、不发行。
+- 状态：`dev` 基线 `2f8a4c8` 已集成 P0–P4、P5-s1、P6、P7-0，见各包验收记录及 [P7-0 验收记录](history/2026-11-17-zioge-p7-0-acceptance.md)。L1/L2 语言语义已实现并验收（2026-11-19，[轨道](language-semantics-track.md)）；§11.4 P7-a 交付闭环已验收（[记录](history/2026-11-19-p7a-delivery-acceptance.md)）；P7-b 匿名会话与用户状态已验收（[记录](history/2026-11-19-p7b-sessions-acceptance.md)）；P7-d 缓存与多镜像选择已验收（[记录](history/2026-11-20-p7d-cache-mounts-acceptance.md)）；P7-c OIDC provider 无关实现与本地机制/负向全过（[记录](history/2026-11-20-p7c-oidc-readiness.md)），**真实 provider 闭环挂账——登录→回调→令牌校验→登出须真实可达 provider 实测后 P7-c 才记完成**（§14.2，不用 mock 冒充）。0.7 候选不推进版本、不打 tag、不发行。
 - 版本：当前 workspace 为 0.6.0，CHANGELOG 同时存在 0.6.0 与未发布变更。候选版本 0.7.0；正式版本号在发布工作包确认，本计划不修改版本、tag 或发布状态。
 - 在线任务：本次文档重排未同步 paca；执行时按 [实施入口](README.md) 关联真实任务。
 

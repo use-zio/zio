@@ -1,0 +1,399 @@
+;; oidc.zio — P7-c「OIDC 身份（provider 无关）」。
+;;
+;; 合同（plan §11.3 P7-c 行 + §8.2）：
+;; - Authorization Code + PKCE(S256)；provider 无关——issuer/discovery/
+;;   client 凭据由部署绑定注入（ZIO_OIDC_* 环境变量，经 launcher
+;;   --app-env 白名单，host/getenv 只见白名单名）。
+;; - state 一次性（服务端 pending 表，命中即消费——重放拒绝）、10 分钟
+;;   TTL；nonce 生成并送授权端点；PKCE verifier 只存服务端。
+;; - 登录成功：会话轮换（新 sid + Set-Cookie）+ 匿名进度并入
+;;   （sessions--merge-progress，P7-b 交付的纯函数在此接线）。
+;; - 登出：本地销毁身份与进度 + 清 Cookie（Max-Age=0）+ provider
+;;   end_session_endpoint 重定向（如有）。**令牌不落 URL/日志**——
+;;   不用 id_token_hint（会把令牌放回 URL）。
+;; - 身份来源：provider 的 userinfo 端点（TLS 服务端直连，code 交换经
+;;   PKCE + client_secret）。本地 JWS 签名验证无 crypto native——
+;;   设计取舍如实记录（验收记录），不冒充已做密码学校验。
+;; - 令牌与密钥永不进入错误消息、日志或页面。
+;;
+;; 本地可测：未配置/不可达/未知与重放 state/授权拒绝/CSRF——真实
+;; provider 的登录→回调→令牌校验→登出闭环归真实 provider 验收。
+
+(def oidc--pending-ttl-ms 600000)   ;; 授权等待 10 分钟
+(def oidc--discovery-ttl-ms 3600000) ;; discovery 缓存 1 小时
+(def oidc--b64 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+(def oidc--hex "0123456789abcdef")
+(def oidc--hexup "0123456789ABCDEF")
+(def oidc--url-safe "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+
+;; ── 部署绑定（env 白名单注入） ────────────────────────────────────
+
+(defn oidc--env [name]
+  ;; 未白名单 = capability 错误；未设置 = nil。两者对应用面等价：未配置。
+  (try (host/getenv name) (catch any nil)))
+
+(defn oidc--config []
+  ;; 启动期读一次；缺任一必填项 → :configured false（登录路由类型化报错）。
+  (let [issuer (oidc--env "ZIO_OIDC_ISSUER")
+        client-id (oidc--env "ZIO_OIDC_CLIENT_ID")
+        client-secret (oidc--env "ZIO_OIDC_CLIENT_SECRET")
+        redirect-uri (oidc--env "ZIO_OIDC_REDIRECT_URI")
+        scope (oidc--env "ZIO_OIDC_SCOPE")]
+    {:issuer issuer
+     :client-id client-id
+     :client-secret client-secret
+     :redirect-uri redirect-uri
+     :scope (if (or (nil? scope) (= scope "")) "openid profile email" scope)
+     :configured (and (not (nil? issuer)) (not (= issuer ""))
+                      (not (nil? client-id)) (not (= client-id ""))
+                      (not (nil? client-secret)) (not (= client-secret ""))
+                      (not (nil? redirect-uri)) (not (= redirect-uri "")))}))
+
+;; ── base64url（RFC 4648 §5 无填充）与字节工具 ─────────────────────
+
+(defn oidc--b64-char [v] (subs oidc--b64 v (+ v 1)))
+
+(defn oidc--enc3 [b0 b1 b2]
+  (let [v (+ (* b0 65536) (* b1 256) b2)]
+    (str (oidc--b64-char (/ v 262144))
+         (oidc--b64-char (/ (mod v 262144) 4096))
+         (oidc--b64-char (/ (mod (mod v 262144) 4096) 64))
+         (oidc--b64-char (mod (mod (mod v 262144) 4096) 64)))))
+
+(defn oidc--enc-tail [bytes start]
+  ;; 尾组去填充：1 字节 → 2 字符，2 字节 → 3 字符。
+  (let [n (count bytes)
+        b0 (get bytes start 0)
+        b1 (if (>= (+ start 1) n) nil (get bytes (+ start 1) 0))]
+    (if (nil? b1)
+      (let [v (* b0 65536)]
+        (str (oidc--b64-char (/ v 262144))
+             (oidc--b64-char (/ (mod v 262144) 4096))))
+      (let [v (+ (* b0 65536) (* b1 256))]
+        (str (oidc--b64-char (/ v 262144))
+             (oidc--b64-char (/ (mod v 262144) 4096))
+             (oidc--b64-char (/ (mod (mod v 262144) 4096) 64)))))))
+
+(defn oidc--b64url [bytes]
+  ;; bytes：整数向量（0-255）→ 无填充 base64url 字符串。
+  (let [n (count bytes)
+        full (* (/ n 3) 3)]
+    (loop [i 0 out ""]
+      (cond
+        ((< i full)
+         (recur (+ i 3)
+                (str out (oidc--enc3 (get bytes i 0)
+                                     (get bytes (+ i 1) 0)
+                                     (get bytes (+ i 2) 0)))))
+        ((< full n)
+         (str out (oidc--enc-tail bytes full)))
+        (else out)))))
+
+(defn oidc--hex-decode [s]
+  (loop [i 0 acc []]
+    (if (>= (+ i 1) (count s))
+      acc
+      (let [hi (str-index-of oidc--hex (subs s i (+ i 1)))
+            lo (str-index-of oidc--hex (subs s (+ i 1) (+ i 2)))]
+        (recur (+ i 2) (conj acc (+ (* hi 16) lo)))))))
+
+(defn oidc--buf-bytes [buf n]
+  (loop [i 0 acc []]
+    (if (>= i n)
+      acc
+      (recur (+ i 1) (conj acc (host/binary-decode :u8 buf i))))))
+
+(defn oidc--random-b64url [n]
+  (oidc--b64url (oidc--buf-bytes (host/random-bytes n) n)))
+
+(defn oidc--pkce-challenge [verifier]
+  ;; S256：base64url(sha256(verifier))——verifier 是 ASCII b64url 串。
+  (oidc--b64url (oidc--hex-decode (host/sha256 (host/bytes verifier)))))
+
+(defn oidc--byte-hex2 [b]
+  (str (subs oidc--hexup (/ b 16) (+ (/ b 16) 1))
+       (subs oidc--hexup (mod b 16) (+ (mod b 16) 1))))
+
+(defn oidc--url-encode [s]
+  ;; 非 unreserved 逐字节 %XX（UTF-8）。
+  (loop [i 0 out ""]
+    (if (>= i (count s))
+      out
+      (let [c (subs s i (+ i 1))
+            safe (>= (str-index-of oidc--url-safe c) 0)]
+        (recur (+ i 1)
+               (if safe
+                 (str out c)
+                 (let [buf (host/bytes c)
+                       n (host/byte-length buf)]
+                   (str out
+                        (str-join ""
+                          (map (fn [b] (str "%" (oidc--byte-hex2 b)))
+                               (oidc--buf-bytes buf n)))))))))))
+
+(defn oidc--form-body [pairs]
+  (str-join "&"
+            (map (fn [p] (str (get p 0 nil) "=" (oidc--url-encode (str (get p 1 nil)))))
+                 pairs)))
+
+;; ── query 解析与 CSRF/Origin ──────────────────────────────────────
+
+(defn oidc--query-params [raw]
+  ;; query → map；值经表单组件解码（与表单面同一 percent 解码面）。
+  (loop [segs (filter (fn [s] (not (= s ""))) (str-split "&" raw)) out {}]
+    (if (empty? segs)
+      out
+      (let [kv (str-split "=" (get segs 0 nil))
+            k (get kv 0 nil)
+            v (if (= (count kv) 2) (get kv 1 "") "")]
+        (recur (rest segs)
+               (if (nil? k)
+                 out
+                 (put out k (experiments--form-component v))))))))
+
+(defn oidc--csrf-required? [request]
+  (let [m (get request :method "GET")]
+    (or (= m "POST") (= m "PUT") (= m "DELETE"))))
+
+(defn oidc--csrf-ok? [request]
+  ;; 写接口：Origin 存在时必须与 Host 同源（§8.2）。非浏览器调用方
+  ;; （curl/MCP）不发 Origin → 放行；SameSite=Lax 是浏览器侧另一道防线。
+  (let [headers (get request :headers {})
+        origin (get headers "origin" nil)
+        host (get headers "host" nil)]
+    (if (or (nil? origin) (nil? host))
+      true
+      (let [parts (str-split "://" origin)
+            authority (if (= (count parts) 2) (get parts 1 "") "")]
+        (= authority host)))))
+
+;; ── discovery（缓存于 pump state） ────────────────────────────────
+
+(defn oidc--discovery-fetch [cfg]
+  ;; → {:ok data} | {:error "oidc-unavailable"}——不缓存失败。
+  (try
+    (let [resp (host/http-request
+                {:method "GET"
+                 :url (str (get cfg :issuer "") "/.well-known/openid-configuration")})]
+      (if (not (= (get resp :status 0) 200))
+        {:error "oidc-unavailable"}
+        (let [d (json-parse (buffer->string (get resp :body nil)))]
+          (if (and (map? d)
+                   (not (nil? (get d "authorization_endpoint" nil)))
+                   (not (nil? (get d "token_endpoint" nil)))
+                   (not (nil? (get d "userinfo_endpoint" nil)))
+                   (= (get d "issuer" "") (get cfg :issuer "")))
+            {:ok d}
+            {:error "oidc-unavailable"}))))
+    (catch any {:error "oidc-unavailable"})))
+
+(defn oidc--discovery-for [cfg pump now]
+  ;; 命中未过期缓存 → {:ok data :fresh nil}；否则现拉，
+  ;; 成功带 :fresh（写回槽），失败 :error 不写。
+  (let [cached (get pump :discovery nil)]
+    (if (and (not (nil? cached))
+             (< (- now (get cached :fetched-ms 0)) oidc--discovery-ttl-ms))
+      {:ok (get cached :data nil) :fresh nil}
+      (let [r (oidc--discovery-fetch cfg)]
+        (if (not (nil? (get r :error nil)))
+          r
+          {:ok (get r :ok nil) :fresh {:data (get r :ok nil) :fetched-ms now}})))))
+
+;; ── pending（state 一次性表） ─────────────────────────────────────
+
+(defn oidc--pending-new [now return-to]
+  {:state (oidc--random-b64url 32)
+   :verifier (oidc--random-b64url 64)
+   :nonce (oidc--random-b64url 24)
+   :created-ms now
+   :return-to return-to})
+
+(defn oidc--sweep-pending [pending now]
+  (loop [ks (keys pending) out pending]
+    (if (empty? ks)
+      out
+      (let [k (get ks 0 nil)
+            p (get out k nil)]
+        (recur (rest ks)
+               (if (and (not (nil? p))
+                        (< (- now (get p :created-ms 0)) oidc--pending-ttl-ms))
+                 out
+                 (dissoc out k)))))))
+
+(defn oidc--return-to [request]
+  ;; 仅本地路径（/ 开头且非 //）；缺省 /session（防开放重定向）。
+  (let [q (oidc--query-params (get request :query ""))
+        rt (get q "return-to" nil)]
+    (if (and (string? rt)
+             (str-starts-with? rt "/")
+             (not (str-starts-with? rt "//")))
+      rt
+      "/session")))
+
+;; ── 令牌交换与身份读取 ────────────────────────────────────────────
+
+(defn oidc--token-exchange [cfg d verifier code]
+  ;; → {:ok token-map} | {:error "oidc-failed"}——错误不带任何令牌/密钥。
+  (try
+    (let [resp (host/http-request
+                {:method "POST"
+                 :url (get d "token_endpoint" "")
+                 :headers {"content-type" "application/x-www-form-urlencoded"}
+                 :body (oidc--form-body
+                        [["grant_type" "authorization_code"]
+                         ["code" code]
+                         ["redirect_uri" (get cfg :redirect-uri "")]
+                         ["client_id" (get cfg :client-id "")]
+                         ["client_secret" (get cfg :client-secret "")]
+                         ["code_verifier" verifier]])})]
+      (if (not (= (get resp :status 0) 200))
+        {:error "oidc-failed"}
+        (let [t (json-parse (buffer->string (get resp :body nil)))]
+          (if (and (map? t) (not (nil? (get t "access_token" nil))))
+            {:ok t}
+            {:error "oidc-failed"}))))
+    (catch any {:error "oidc-failed"})))
+
+(defn oidc--userinfo [d access-token]
+  ;; 身份来自 provider userinfo 端点（TLS 直连）。→ {:ok u} | {:error …}
+  (try
+    (let [resp (host/http-request
+                {:method "GET"
+                 :url (get d "userinfo_endpoint" "")
+                 :headers {"authorization" (str "Bearer " access-token)}})]
+      (if (not (= (get resp :status 0) 200))
+        {:error "oidc-failed"}
+        (let [u (json-parse (buffer->string (get resp :body nil)))]
+          (if (and (map? u) (not (nil? (get u "sub" nil))))
+            {:ok u}
+            {:error "oidc-failed"}))))
+    (catch any {:error "oidc-failed"})))
+
+;; ── 路由：login / callback / logout ───────────────────────────────
+
+(defn oidc--login [ctx request state]
+  ;; GET /auth/login → 302 授权端点。返回键：:response/:pending-next/:discovery-next。
+  (let [cfg (get ctx :oidc nil)]
+    (if (not (get cfg :configured false))
+      {:response (errors--respond request "oidc-unconfigured" "" [] {})}
+      (let [now (host/clock-ms)
+            disc (oidc--discovery-for cfg state now)]
+        (if (not (nil? (get disc :error nil)))
+          {:response (errors--respond request "oidc-unavailable" "" [] {})
+           :discovery-next (get state :discovery nil)}
+          (let [d (get disc :ok nil)
+                p (oidc--pending-new now (oidc--return-to request))
+                url (str (get d "authorization_endpoint" "")
+                         "?response_type=code"
+                         "&client_id=" (oidc--url-encode (get cfg :client-id ""))
+                         "&redirect_uri=" (oidc--url-encode (get cfg :redirect-uri ""))
+                         "&scope=" (oidc--url-encode (get cfg :scope ""))
+                         "&state=" (get p :state "")
+                         "&nonce=" (get p :nonce "")
+                         "&code_challenge=" (oidc--pkce-challenge (get p :verifier ""))
+                         "&code_challenge_method=S256")]
+            {:response (router--redirect url)
+             :pending-next (put (get state :pending {}) (get p :state nil) p)
+             :discovery-next (get disc :fresh nil)}))))))
+
+(defn oidc--callback [ctx request state]
+  ;; GET /auth/callback：state 一次性校验 → code 换 token → userinfo →
+  ;; 会话轮换 + 匿名进度并入。返回 :response/:pending-next/:auth-next/
+  ;; :anon-table/:rotate-sid/:rotate-rec/:discovery-next。
+  (let [now (host/clock-ms)
+        cfg (get ctx :oidc nil)
+        q (oidc--query-params (get request :query ""))
+        pending (get state :pending {})
+        error (get q "error" nil)
+        state-p (get q "state" nil)
+        rec (if (nil? state-p) nil (get pending state-p nil))
+        ;; 一次性：命中即消费——后续无论成败，重放同 state 一律拒绝。
+        pending-next (if (nil? rec) pending (dissoc pending state-p))]
+    (cond
+      ((not (nil? error))
+        {:response (errors--respond request "oidc-denied" (str "provider 返回 " error) [] {})
+         :pending-next pending-next})
+      ((nil? rec)
+        {:response (errors--respond request "oidc-state-invalid" "" [] {})
+         :pending-next pending-next})
+      ((>= (- now (get rec :created-ms 0)) oidc--pending-ttl-ms)
+        {:response (errors--respond request "oidc-state-invalid" "已过期" [] {})
+         :pending-next pending-next})
+      (else
+       (let [code (get q "code" nil)]
+         (if (nil? code)
+           {:response (errors--respond request "bad-request" "回调缺少 code" [] {})
+            :pending-next pending-next}
+           (let [disc (oidc--discovery-for cfg state now)]
+             (if (not (nil? (get disc :error nil)))
+               {:response (errors--respond request "oidc-unavailable" "" [] {})
+                :pending-next pending-next
+                :discovery-next (get state :discovery nil)}
+               (let [d (get disc :ok nil)
+                     tok (oidc--token-exchange cfg d (get rec :verifier "") code)]
+                 (if (not (nil? (get tok :error nil)))
+                   {:response (errors--respond request "oidc-failed" "令牌交换失败" [] {})
+                    :pending-next pending-next
+                    :discovery-next (get disc :fresh nil)}
+                   (let [t (get tok :ok nil)
+                         ui (oidc--userinfo d (get t "access_token" ""))]
+                     (if (not (nil? (get ui :error nil)))
+                       {:response (errors--respond request "oidc-failed" "身份读取失败" [] {})
+                        :pending-next pending-next
+                        :discovery-next (get disc :fresh nil)}
+                       (let [u (get ui :ok nil)
+                             sub (get u "sub" "")
+                             email (get u "email" "")
+                             old-sid (get ctx :cookie-sid nil)
+                             anon-rec (get ctx :session nil)
+                             new-sid (sessions--new-id)
+                             fresh-rec {:id new-sid
+                                        :created-ms now
+                                        :last-seen-ms now
+                                        :principal {:sub sub :email email}
+                                        :progress {}}
+                             merged (sessions--merge-progress
+                                     (if (nil? anon-rec) {:progress {}} anon-rec)
+                                     fresh-rec)
+                             rec2 (assoc merged :id new-sid)
+                             auth-next (put (get state :auth {})
+                                            new-sid
+                                            {:sub sub :email email :login-ms now})]
+                         {:response (router--see-other (get rec :return-to "/session"))
+                          :pending-next pending-next
+                          :auth-next auth-next
+                          :discovery-next (get disc :fresh nil)
+                          :anon-table (if (nil? old-sid)
+                                        (get state :anon {})
+                                        (dissoc (get state :anon {}) old-sid))
+                          :rotate-sid new-sid
+                          :rotate-rec rec2})))))))))))))
+
+(defn oidc--clear-cookie []
+  (str sessions--cookie-name "=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0"))
+
+(defn oidc--logout [ctx request state]
+  ;; POST /auth/logout：销毁身份与会话进度 + 清 Cookie；provider 有
+  ;; end_session_endpoint 则 303 过去（不带 id_token_hint——令牌不落 URL）。
+  (let [sid (get ctx :cookie-sid nil)
+        auth (get state :auth {})
+        known (and (not (nil? sid)) (not (nil? (get auth sid nil))))
+        disc (get state :discovery nil)
+        end (if (nil? disc) nil (get (get disc :data nil) "end_session_endpoint" nil))
+        location (if (and known (not (nil? end)))
+                   end
+                   "/session")
+        base (router--see-other location)
+        response (assoc base
+                        :headers (put (get base :headers {})
+                                      "set-cookie" (oidc--clear-cookie)))]
+    {:response response
+     :auth-next (if (nil? sid) (get state :auth {}) (dissoc (get state :auth {}) sid))
+     :anon-table (if (nil? sid)
+                   (get state :anon {})
+                   (dissoc (get state :anon {}) sid))
+     :logout known}))
+
+;; 本会话是否已登录（/session 页身份行用）。
+(defn oidc--principal-of [session]
+  (get session :principal nil))

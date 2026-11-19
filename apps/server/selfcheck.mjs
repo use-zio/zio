@@ -19,6 +19,7 @@
 import { spawn } from "node:child_process";
 import net from "node:net";
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -185,8 +186,147 @@ async function startApp() {
   throw new Error(`应用 30 秒内未就绪（最后错误：${lastError}）：\n${log.join("")}`);
 }
 
-function stopApp() {
-  if (child && child.exitCode === null) child.kill("SIGKILL");
+function stopApp(target = child) {
+  if (target && target.exitCode === null) target.kill("SIGKILL");
+}
+
+// ── P7-c 夹具：参数化请求 + 本进程内 stub provider + OIDC 应用实例 ──
+function requestOn(port, method, rawPath, { body = null, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, method, path: rawPath, headers },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+      },
+    );
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function startStubProvider() {
+  // 本进程 stub OIDC provider：只服务机制验证（discovery / token 的
+  // PKCE 挑战校验 / userinfo）。**不是真实 provider**——登录→回调→
+  // 令牌校验→登出的真实闭环归 P7-c 关账项（真实 provider 实测）。
+  const b64url = (buf) =>
+    buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  let issuerUrl = "";
+  let lastChallenge = null;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://stub");
+    const reply = (code, obj) => {
+      res.writeHead(code, { "content-type": "application/json" });
+      res.end(JSON.stringify(obj));
+    };
+    if (url.pathname === "/.well-known/openid-configuration") {
+      reply(200, {
+        issuer: issuerUrl,
+        authorization_endpoint: `${issuerUrl}/authorize`,
+        token_endpoint: `${issuerUrl}/token`,
+        userinfo_endpoint: `${issuerUrl}/userinfo`,
+        end_session_endpoint: `${issuerUrl}/endsession`,
+      });
+    } else if (url.pathname === "/authorize") {
+      // 记录授权请求携带的 S256 挑战（真实流程中由 AS 持有并比对）。
+      lastChallenge = url.searchParams.get("code_challenge") || null;
+      reply(200, { ok: true });
+    } else if (url.pathname === "/token") {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const form = new URLSearchParams(raw);
+        const verifier = form.get("code_verifier") || "";
+        const code = form.get("code") || "";
+        const expected =
+          lastChallenge === null
+            ? null
+            : b64url(crypto.createHash("sha256").update(verifier).digest());
+        // code=BADVERIFIER 模拟挑战不匹配（PKCE 负向）；其余 code 走
+        // 真实比对——本服务器的挑战计算错误会被这里抓出来。
+        if (code === "BADVERIFIER" || (expected !== null && expected !== lastChallenge)) {
+          reply(400, { error: "invalid_grant" });
+        } else {
+          reply(200, { access_token: "st-1", token_type: "Bearer", expires_in: 3600 });
+        }
+      });
+    } else if (url.pathname === "/userinfo") {
+      const auth = req.headers["authorization"] || "";
+      if (auth !== "Bearer st-1") {
+        reply(401, { error: "invalid_token" });
+        return;
+      }
+      reply(200, { sub: "user-9", email: "user-9@example.com" });
+    } else {
+      reply(404, { error: "nope" });
+    }
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      issuerUrl = `http://127.0.0.1:${server.address().port}`;
+      resolve({ server, url: issuerUrl });
+    });
+  });
+}
+
+async function startOidcApp(stubUrl) {
+  // OIDC 启用实例：部署绑定经 --app-env 白名单 + 进程环境注入。
+  // 另起一个 issuer 指向不可达地址的实例（oidc-unavailable 负向）。
+  const port = await freePort();
+  const webRoot = makeWebRoot();
+  const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), "p7c-approot-"));
+  const names = ["ZIO_OIDC_ISSUER", "ZIO_OIDC_CLIENT_ID", "ZIO_OIDC_CLIENT_SECRET", "ZIO_OIDC_REDIRECT_URI"];
+  const spawnApp = (bindPort, envExtra) =>
+    spawn(
+      ZIO_BIN,
+      [
+        "--app", APP_MAIN,
+        "--app-bind", `127.0.0.1:${bindPort}`,
+        "--app-root", appRoot,
+        "--app-web-root", webRoot,
+        ...names.flatMap((n) => ["--app-env", n]),
+      ],
+      { env: { ...process.env,
+               ZIO_APP_ENTRY: "main",
+               ZIO_OIDC_CLIENT_ID: "selfcheck-client",
+               ZIO_OIDC_CLIENT_SECRET: "selfcheck-secret",
+               ZIO_OIDC_REDIRECT_URI: `http://127.0.0.1:${port}/auth/callback`,
+               ...envExtra },
+        stdio: ["ignore", "pipe", "pipe"] },
+    );
+  const child2 = spawnApp(port, { ZIO_OIDC_ISSUER: stubUrl });
+  const log2 = [];
+  child2.stdout.on("data", (d) => log2.push(d));
+  child2.stderr.on("data", (d) => log2.push(d));
+  const waitReady = async (c2, p2) => {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      if (c2.exitCode !== null) {
+        throw new Error(`OIDC 应用提前退出（exit ${c2.exitCode}）：\n${log2.join("")}`);
+      }
+      try {
+        const r = await requestOn(p2, "GET", "/");
+        if (r.status > 0) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    throw new Error(`OIDC 应用 30 秒内未就绪：\n${log2.join("")}`);
+  };
+  await waitReady(child2, port);
+  const deadPort = await freePort();
+  const deadChild = spawnApp(deadPort, { ZIO_OIDC_ISSUER: "http://127.0.0.1:9" });
+  await waitReady(deadChild, deadPort);
+  const deadLogin = await requestOn(deadPort, "GET", "/auth/login");
+  stopApp(deadChild);
+  return { port, child: child2, deadLogin };
 }
 
 // ── 断言项 ────────────────────────────────────────────────────────
@@ -767,6 +907,143 @@ async function runAssertions() {
           bad.status === 404,
         `good=${good.status}/${good.headers["cache-control"]} bad=${bad.status}`,
       );
+    }
+  }
+
+  // ── P7-c OIDC 身份（provider 无关；§11.3 P7-c 行 + §8.2） ──────────
+  {
+    // 31. 未配置部署绑定 → 登录路由类型化 oidc-unconfigured；写接口
+    //     CSRF/Origin 校验（跨源 403，同源放行）。
+    {
+      const login = await get("/auth/login");
+      const csrf = await request("POST", "/experiments", {
+        body: "experiment=closure-sharing-isolation&version=v1&lang=zh",
+        headers: { "content-type": "application/x-www-form-urlencoded",
+                   origin: "https://evil.example" },
+      });
+      const sameOriginHost = `127.0.0.1:${PORT}`;
+      const ok = await request("POST", "/experiments", {
+        body: "experiment=closure-sharing-isolation&version=v1&lang=zh",
+        headers: { "content-type": "application/x-www-form-urlencoded",
+                   origin: `http://${sameOriginHost}` },
+      });
+      assert(
+        "31 未配置 OIDC → 503 oidc-unconfigured；跨源写 403 csrf-rejected、同源放行",
+        login.status === 503 && login.body.includes("oidc-unconfigured") &&
+          csrf.status === 403 && csrf.body.includes("csrf-rejected") &&
+          ok.status === 303,
+        `login=${login.status} csrf=${csrf.status} sameOrigin=${ok.status}`,
+      );
+      if (ok.headers.location) {
+        const s = (ok.headers.location || "").replace("/experiments/", "");
+        if (s) await request("DELETE", `/api/experiments/${s}`);
+      }
+    }
+
+    // 32-36. 夹具 provider（本进程内的 HTTP stub，仅验证机制，不冒充
+    //     真实 provider 登录闭环——真实 provider 验收归 P7-c 关账项）。
+    const stub = await startStubProvider();
+    try {
+      const app2 = await startOidcApp(stub.url);
+      try {
+        const g2 = (p, opts = {}) => requestOn(app2.port, "GET", p, opts);
+        const p2 = (pth, opts = {}) => requestOn(app2.port, "POST", pth, opts);
+
+        // 32. /login → 302 授权端点（state/nonce/challenge 参数在位）；
+        //     provider 不可达的独立实例 → 503 oidc-unavailable。
+        {
+          const res = await g2("/auth/login");
+          const loc = res.headers.location || "";
+          const state = new URL(loc, "http://x").searchParams.get("state") || "";
+          const challenge = new URL(loc, "http://x").searchParams.get("code_challenge") || "";
+          app2.state = state;
+          const dead = app2.deadLogin;
+          assert(
+            "32 /login 302 至授权端点（state/challenge S256 在位）；issuer 不可达 → 503 oidc-unavailable",
+            res.status === 302 && state.length >= 40 && challenge.length === 43 &&
+              loc.includes("code_challenge_method=S256") &&
+              dead.status === 503 && dead.body.includes("oidc-unavailable"),
+            `login=${res.status} state=${state.length} challenge=${challenge.length} dead=${dead.status}`,
+          );
+        }
+
+        // 33. 读一个概念后登录：callback（stub 校验 PKCE 与 code）→ 303
+        //     轮换会话 → 新 Cookie 下 /session 显示身份且进度并入。
+        {
+          const pre = await g2("/v/v1/zh/concepts/closures");
+          const sidA = (pre.headers["set-cookie"] || [""])[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          await g2("/v/v1/zh/concepts/values-and-expressions", { headers: { cookie: `p7a_sid=${sidA}` } });
+          const login = await g2("/auth/login", { headers: { cookie: `p7a_sid=${sidA}` } });
+          const loc = login.headers.location || "";
+          const state = new URL(loc, "http://x").searchParams.get("state") || "";
+          const cb = await g2(`/auth/callback?code=GOODCODE&state=${encodeURIComponent(state)}`,
+                              { headers: { cookie: `p7a_sid=${sidA}` } });
+          const sidB = (cb.headers["set-cookie"] || [""])[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          const page = await g2("/session", { headers: { cookie: `p7a_sid=${sidB}` } });
+          assert(
+            "33 登录闭环（夹具）：PKCE 通过、会话轮换、匿名进度并入、身份上页面",
+            pre.status === 200 && login.status === 302 &&
+              cb.status === 303 && sidB !== undefined && sidB !== sidA &&
+              page.status === 200 && page.body.includes("user-9@example.com") &&
+              page.body.includes("已读概念</dt><dd>2 个"),
+            `pre=${pre.status} login=${login.status} cb=${cb.status} rotated=${sidB !== undefined && sidB !== sidA} page=${page.status} merged=${page.body.includes("已读概念</dt><dd>2 个")} who=${page.body.includes("user-9@example.com")}`,
+          );
+        }
+
+        // 34. state 一次性：重放同一 state 的 callback → 400 oidc-state-invalid；
+        //     provider 拒绝（error 参数）→ 401 oidc-denied。
+        {
+          const login = await g2("/auth/login");
+          const state = new URL(login.headers.location || "", "http://x").searchParams.get("state") || "";
+          const first = await g2(`/auth/callback?error=access_denied&state=${encodeURIComponent(state)}`);
+          const second = await g2(`/auth/callback?code=GOODCODE&state=${encodeURIComponent(state)}`);
+          assert(
+            "34 state 一次性（error 分支亦消费）→ 重放 400 oidc-state-invalid；授权拒绝 → 401 oidc-denied",
+            first.status === 401 && first.body.includes("oidc-denied") &&
+              second.status === 400 && second.body.includes("oidc-state-invalid"),
+            `first=${first.status} second=${second.status}`,
+          );
+        }
+
+        // 35. PKCE 负向：夹具 provider 收到错误 verifier → token 400 →
+        //     本服务类型化 oidc-failed（stub 端持 challenge 校验逻辑）。
+        {
+          const login = await g2("/auth/login");
+          const state = new URL(login.headers.location || "", "http://x").searchParams.get("state") || "";
+          const cb = await g2(`/auth/callback?code=BADVERIFIER&state=${encodeURIComponent(state)}`);
+          assert(
+            "35 PKCE 校验失败 → 502 oidc-failed（stub 端 verifier/challenge 不匹配）",
+            cb.status === 502 && cb.body.includes("oidc-failed"),
+            `cb=${cb.status}`,
+          );
+        }
+
+        // 36. 登出：POST → 303 + 清 Cookie；旧 Cookie 之后的会话为匿名。
+        {
+          const sidA = (await g2("/")).headers["set-cookie"]?.[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          const login = await g2("/auth/login", { headers: { cookie: `p7a_sid=${sidA}` } });
+          const state = new URL(login.headers.location || "", "http://x").searchParams.get("state") || "";
+          const cb = await g2(`/auth/callback?code=GOODCODE&state=${encodeURIComponent(state)}`,
+                              { headers: { cookie: `p7a_sid=${sidA}` } });
+          const sidB = cb.headers["set-cookie"]?.[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          const host2 = `127.0.0.1:${app2.port}`;
+          const out = await p2("/auth/logout", { headers: { cookie: `p7a_sid=${sidB}`,
+                                                            origin: `http://${host2}` } });
+          const after = await g2("/session", { headers: { cookie: `p7a_sid=${sidB}` } });
+          assert(
+            "36 登出 → 303 + 清 Cookie（Max-Age=0）；登出后旧会话不再有身份",
+            out.status === 303 &&
+              /Max-Age=0/.test((out.headers["set-cookie"] || [""])[0]) &&
+              after.status === 200 && !after.body.includes("user-9@example.com") &&
+              after.body.includes("登录"),
+            `out=${out.status} clear=${/Max-Age=0/.test((out.headers["set-cookie"] || [""])[0])} after=${after.status} anon=${!after.body.includes("user-9@example.com")}`,
+          );
+        }
+      } finally {
+        stopApp(app2.child);
+      }
+    } finally {
+      stub.server.close();
     }
   }
 }

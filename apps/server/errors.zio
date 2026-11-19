@@ -24,6 +24,18 @@
                         :hint "实验会话 id 不存在或已关闭。"}
   "ownership-denied"   {:status 403 :title "会话所有权拒绝"
                         :hint "实验会话属于另一个调用者；浏览器会话按 Cookie 绑定所有者，跨 Cookie 操作被拒绝。"}
+  "csrf-rejected"      {:status 403 :title "跨站请求拒绝"
+                        :hint "写接口校验 Origin 与 Host 的一致性（§8.2 CSRF/Origin 防线）；跨站表单提交被拒绝。"}
+  "oidc-unconfigured"  {:status 503 :title "登录未配置"
+                        :hint "部署绑定未注入 OIDC 配置（ZIO_OIDC_ISSUER/CLIENT_ID/CLIENT_SECRET/REDIRECT_URI，经 --app-env 白名单）。"}
+  "oidc-unavailable"   {:status 503 :title "身份提供者不可达"
+                        :hint "discovery 或令牌端点不可达/不合法；provider 不可达与拒绝是类型化错误，不是泛 500。"}
+  "oidc-state-invalid" {:status 400 :title "登录状态无效"
+                        :hint "回调 state 未知、过期或已被消费（一次性）；CSRF/state 复用被拒绝。"}
+  "oidc-denied"        {:status 401 :title "登录被拒绝"
+                        :hint "提供者在授权端点返回错误（如用户取消 access_denied）。"}
+  "oidc-failed"        {:status 502 :title "登录交换失败"
+                        :hint "令牌交换或 userinfo 拉取失败；错误消息不含令牌与密钥。"}
   "native-unavailable" {:status 503 :title "宿主能力不可用"
                         :hint "宿主侧 natives 尚未合并或调用失败（如 host/experiment-* 待并行工作片交付）。"}
   "backend-failed"     {:status 500 :title "服务内部错误"

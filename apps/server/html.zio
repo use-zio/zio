@@ -367,7 +367,22 @@
          cs (get progress :concepts {})
          es (get progress :experiments {})
          cs-ks (keys cs)
-         es-ks (keys es)]
+         es-ks (keys es)
+         principal (oidc--principal-of rec)
+         email (if (nil? principal) "" (get principal :email ""))
+         sub (if (nil? principal) "" (get principal :sub ""))
+         who (cond
+               ((and (not (= email "")) (not (= sub ""))) (str email "（" sub "）"))
+               ((not (= email "")) email)
+               ((not (= sub "")) sub)
+               (else "匿名（未登录）"))
+         identity-row (if (nil? principal)
+                        (str "<dt>身份</dt><dd>" (html--escape who)
+                             " · <a href=\"/auth/login\">登录</a></dd>\n")
+                        (str "<dt>身份</dt><dd>" (html--escape who)
+                             "</dd>\n"
+                             "<form method=\"post\" action=\"/auth/logout\">"
+                             "<button type=\"submit\">退出登录</button></form>\n"))]
     (html--page "zh"
       "我的访问进度 — zioge"
       "匿名会话的阅读与执行进度（仅本人可见）"
@@ -379,6 +394,7 @@
            "<h1>我的访问进度</h1>\n"
            "<dl>\n"
            "<dt>会话</dt><dd><code>" (html--escape shown) "</code></dd>\n"
+           identity-row
            "<dt>已读概念</dt><dd>" (count cs-ks) " 个</dd>\n"
            "<dt>执行实验</dt><dd>" (count es-ks) " 个</dd>\n"
            "</dl>\n"

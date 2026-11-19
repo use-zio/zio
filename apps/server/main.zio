@@ -23,6 +23,7 @@
 (load "content.zio")
 (load "statics.zio")
 (load "experiments.zio")
+(load "oidc.zio")
 (load "router.zio")
 
 ;; 内容路径候选，按优先级：
@@ -89,9 +90,10 @@
 
 (defn main--handle [ctx raw state]
   ;; 一次交换：构建请求映射 → 解析激活挂载（ACTIVE）→ 匿名会话
-  ;; get-or-create（Cookie）→ 分发（带渲染缓存）→ 应答（新会话注入
-  ;; Set-Cookie）→ 返回下一状态（实验会话表 + 匿名会话表 + 渲染缓存 +
-  ;; 激活别名；前两者带 TTL 与所有权）。
+  ;; get-or-create（Cookie）→ 分发（带渲染缓存与 OIDC 状态）→ 应答
+  ;; （新会话/轮换会话注入 Set-Cookie）→ 返回下一状态（实验会话表 +
+  ;; 匿名会话表 + 渲染缓存 + 激活别名 + OIDC pending/auth/discovery；
+  ;; 各自带 TTL 与一次性语义）。
   (let* [request {:method (get raw :method "GET")
                   :path (get raw :path "/")
                   :query (get raw :query "")
@@ -116,8 +118,12 @@
                       :content (get mount :content nil))
                 :mount-digest (get mount :digest ""))
          cache0 (get state :cache {})
+         oidc0 {:pending (get state :pending {})
+                :auth (get state :auth {})
+                :discovery (get state :discovery nil)
+                :anon anon-old}
          outcome (try
-                   (router--dispatch ctx2 request (get state :experiments {}) cache0)
+                   (router--dispatch ctx2 request (get state :experiments {}) cache0 oidc0)
                    (catch any
                      ;; 分发异常兜底：类型化错误页都是 4xx/503，这里出现
                      ;; backend-failed(500) 即应用缺陷——如实上报不掩盖。
@@ -125,12 +131,19 @@
                                       (errors--clean (str *error*)) [] {})))
          experiments-next (get outcome :sessions (get state :experiments {}))
          cache-next (get outcome :cache-next cache0)
+         ;; P7-c OIDC 状态槽回写（pending 一次性/TTL、auth、discovery 缓存）。
+         pending-next (oidc--sweep-pending (get outcome :pending-next (get oidc0 :pending {})) now)
+         auth-next (get outcome :auth-next (get oidc0 :auth {}))
+         discovery-next (get outcome :discovery-next (get oidc0 :discovery nil))
          ;; P7-b 进度：概念页 GET 命中即记（运行进度由实验处理器回写
          ;; :anon-next）。
          concept-id (main--concept-visit (get request :path "/"))
+         ;; P7-c：OIDC 处理器返回包装形态 {:response … :*-next …}——
+         ;; 状态槽键在包装上读，应答本体解包后再接。
+         response0 (get outcome :response outcome)
          anon-rec2 (if (and (not (nil? sid))
                             (not (nil? concept-id))
-                            (= (get outcome :status 0) 200))
+                            (= (get response0 :status 0) 200))
                      (sessions--record-concept anon-rec concept-id
                                                (get (get ctx2 :content {}) :default-version "v1")
                                                now)
@@ -138,10 +151,21 @@
          anon-rec3 (if (not (nil? (get outcome :anon-next nil)))
                      (get outcome :anon-next nil)
                      anon-rec2)
-         ;; 进度更新落回 anon-next 槽（记录含 id 时写回映射）
-         anon-next2 (if (and (not (nil? sid)) (not (nil? anon-rec3)))
-                      (put anon-next sid anon-rec3)
-                      anon-next)
+         ;; 进度更新落回 anon-next 槽。P7-c 会话轮换时：OIDC 处理器已
+         ;; 给出整表（旧 sid 已删）+ 新记录——泵跳过常规写回；登出同理
+         ;;（:anon-table 是整表语义，:anon-next 是单记录更新语义——
+         ;; 两者不可混用，否则整表会被当成单条记录写回）。
+         rotate-sid (get outcome :rotate-sid nil)
+         anon-table (get outcome :anon-table nil)
+         anon-next2 (if (not (nil? rotate-sid))
+                      (put (if (not (nil? anon-table)) anon-table anon-next)
+                           rotate-sid
+                           (get outcome :rotate-rec anon-rec3))
+                      (if (not (nil? anon-table))
+                        anon-table
+                        (if (and (not (nil? sid)) (not (nil? anon-rec3)))
+                          (put anon-next sid anon-rec3)
+                          anon-next)))
          anon-swept (sessions--sweep anon-next2 now)
          ;; 激活挂载切换事实落一行 NDJSON（每请求至多一次——state 已随
          ;; 本请求推进；别名与摘要非敏感，可入日志）。
@@ -151,21 +175,29 @@
                                   :alias active-alias
                                   :digest (get mount :digest "")})
                (catch any nil)))
-         ;; 新建会话注入 Set-Cookie（HttpOnly/SameSite/Secure/Max-Age）。
-         headers (get outcome :headers {})
-         headers2 (if fresh
-                    (put headers "set-cookie" (sessions--set-cookie sid))
+         ;; 新建会话/轮换会话注入 Set-Cookie（HttpOnly/SameSite/Secure/Max-Age）。
+         headers (get response0 :headers {})
+         cookie-out (if (not (nil? rotate-sid)) rotate-sid sid)
+         headers2 (if (or fresh (not (nil? rotate-sid)))
+                    (put headers "set-cookie" (sessions--set-cookie cookie-out))
                     headers)
-         outcome2 (put outcome :headers headers2)]
+         outcome2 (put response0 :headers headers2)]
     ;; 应答失败（对端超时/断开/已答过）只丢这一单，泵不死。
     (try
       (host/http-reply (get ctx :listener nil) (get raw :id 0) outcome2)
       (catch any nil))
-    {:experiments experiments-next :anon anon-swept :cache cache-next :active active-alias}))
+    {:experiments experiments-next
+     :anon anon-swept
+     :cache cache-next
+     :active active-alias
+     :pending pending-next
+     :auth auth-next
+     :discovery discovery-next}))
 
 (defn main--serve [ctx]
   ;; pump 循环：http-next 至多阻塞 200ms；nil = 无请求，续泵。
-  (loop [state {:experiments {} :anon {} :cache {} :active "main"}]
+  (loop [state {:experiments {} :anon {} :cache {} :active "main"
+                :pending {} :auth {} :discovery nil}]
     (let [raw (host/http-next (get ctx :listener nil) 200)]
       (if (nil? raw)
         (recur state)
@@ -185,11 +217,15 @@
                   (get mounts-result :mounts {}))
          content (get primary :content nil)
          listener (host/http-listen {:address bind :timeout-ms 30000 :max-queue 64})
+         ;; P7-c：OIDC 部署绑定（env 白名单，--app-env 注入）——未配置
+         ;; 不影响启动，登录路由类型化报 oidc-unconfigured。
+         oidc (oidc--config)
          ctx (assoc {:bind bind :web-root web-root :app-root app-root
-                     :mounts mounts :content content}
+                     :mounts mounts :content content :oidc oidc}
                     :listener listener)
          ;; 启动事实落一行 NDJSON（host/stdio-write），集成时可 grep 定位；
-         ;; 失败不打断启动——日志不是关键路径。
+         ;; 失败不打断启动——日志不是关键路径。OIDC 只记是否配置，绝不
+         ;; 记 issuer 之外的凭据值。
          _ (try
              (host/stdio-write {:event "p7b-server-listening"
                                 :bind bind
@@ -197,6 +233,7 @@
                                 :content-path (get primary :content-path "")
                                 :content-digest (get primary :digest "")
                                 :mounts (str-join "," (keys mounts))
+                                :oidc-configured (get oidc :configured false)
                                 :default-version (get content :default-version "")
                                 :default-lang (get content :default-lang "")})
              (catch any nil))]

@@ -112,6 +112,10 @@
    :body body
    :cache-next cache-next})
 
+;; P7-c：POST 动作后的重定向用 303（让无 JS 表单的后续 GET 语义明确）。
+(defn router--see-other [location]
+  (assoc (router--redirect location) :status 303))
+
 (defn router--redirect [location]
   ;; 302 带 Location 与一个无 JS 可读的最小 HTML 体。
   {:status 302
@@ -274,12 +278,33 @@
 
 ;; ── 总分发 ────────────────────────────────────────────────────────
 ;; 返回 :status/:headers/:body（pump 直接交给 host/http-reply），可带
-;; :sessions（实验 API 更新后的会话表）与 :cache-next（P7-d 渲染缓存，
-;; pump 用它们续泵）。
-(defn router--dispatch [ctx request sessions cache]
+;; :sessions（实验 API 更新后的会话表）、:cache-next（P7-d 渲染缓存）、
+;; :pending-next/:auth-next/:discovery-next（P7-c OIDC 状态），
+;; pump 用它们续泵。
+(defn router--dispatch [ctx request sessions cache oidc-state]
   (let [path (get request :path "/")]
-    (cond
+    ;; §8.2：写接口 CSRF/Origin 校验——Origin 存在且与 Host 不同源 → 403
+    ;;（非浏览器调用方不发 Origin，放行；SameSite=Lax 是浏览器侧防线）。
+    (if (and (oidc--csrf-required? request) (not (oidc--csrf-ok? request)))
+      (errors--respond request "csrf-rejected" "" [] {})
+      (cond
       ((str-starts-with? path "/api/experiments") (router--api ctx request sessions))
+      ;; P7-c: OIDC 登录面（login/callback GET；logout POST）
+      ((= path "/auth/login")
+        (if (= (get request :method "GET") "GET")
+          (oidc--login ctx request oidc-state)
+          (errors--respond request "method-not-allowed" "登录用 GET /auth/login" []
+                           {"allow" "GET"})))
+      ((= path "/auth/callback")
+        (if (= (get request :method "GET") "GET")
+          (oidc--callback ctx request oidc-state)
+          (errors--respond request "method-not-allowed" "回调端点用 GET" []
+                           {"allow" "GET"})))
+      ((= path "/auth/logout")
+        (if (= (get request :method "POST") "POST")
+          (oidc--logout ctx request oidc-state)
+          (errors--respond request "method-not-allowed" "登出用 POST /auth/logout" []
+                           {"allow" "POST"})))
       ;; §11.4-2: 无 JS 表单面（与 /api/experiments 同一 runner 合同）
       ((= path "/experiments")
         (if (= (get request :method "GET") "POST")
@@ -331,4 +356,4 @@
         (let [parsed (router--parse-path path)]
           (if (not (nil? (get parsed :error nil)))
             (errors--respond request (get parsed :error nil) "" [] {})
-            (router--pages ctx request sessions (get parsed :segments []) cache)))))))
+            (router--pages ctx request sessions (get parsed :segments []) cache))))))))
