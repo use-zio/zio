@@ -234,6 +234,7 @@
                                 :content-digest (get primary :digest "")
                                 :mounts (str-join "," (keys mounts))
                                 :oidc-configured (get oidc :configured false)
+                                :basic-configured (get oidc :basic-configured false)
                                 :default-version (get content :default-version "")
                                 :default-lang (get content :default-lang "")})
              (catch any nil))]

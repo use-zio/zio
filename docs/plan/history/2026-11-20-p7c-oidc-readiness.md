@@ -17,7 +17,7 @@
 - **router.zio**：`/auth/login`（GET）、`/auth/callback`（GET）、`/auth/logout`（POST）；分发层 CSRF 守卫。
 - **html.zio**：进度页身份行（登录链接/身份+退出表单）。
 
-## 本地验收（selfcheck 39 PASS / 0 SKIP / 0 FAIL；31–36 为 P7-c 面）
+## 本地验收（selfcheck 41 PASS / 0 SKIP / 0 FAIL；31–36 OIDC 面、37–38 Basic 面）
 
 | # | 断言 |
 | --- | --- |
@@ -27,8 +27,19 @@
 | 34 | state 一次性：error 分支亦消费 → 重放同 state **400 oidc-state-invalid**；provider 拒绝（error=access_denied）→ **401 oidc-denied** |
 | 35 | PKCE 负向：stub 端挑战不匹配 → token 400 → **502 oidc-failed**（本服务器挑战计算错误会被夹具抓出） |
 | 36 | 登出 → 303 + 清 Cookie（Max-Age=0）+ 旧会话身份消失 |
+| 37 | **Basic Auth**：无凭据 → 401 挑战（realm=zioge-login）；错凭据 → 401；对凭据（ZIO_AUTH_BASIC_USERS 注入）→ 303 轮换 + 进度并入 + 身份（alice）上页面——无 JS 合同下浏览器原生对话框即登录 UI |
+| 38 | **Basic 登出**：401 挑战（realm 变更为 zioge-logout——冲掉浏览器缓存的凭据）+ 清 Cookie（Max-Age=0）；旧会话身份消失 |
 
 夹具：本进程内 HTTP stub（discovery/authorize 记录挑战/token 校验 PKCE/userinfo），**仅验证机制，不冒充真实 provider 登录闭环**。
+
+## Basic Auth 过渡登录面（2026-11-20 追加，部署方要求：真实 provider 前先有可用登录）
+
+- 部署绑定：`ZIO_AUTH_BASIC_USERS`（env 白名单，`user:pass` 逗号分隔，密码内不含逗号、取首个冒号分段；凭据值永不入日志——启动 NDJSON 只有 `basic-configured` 布尔）。
+- 优先级：Basic 配置在先（过渡面）→ 否则 OIDC → 皆无 → oidc-unconfigured。
+- 流程：GET /auth/login 无/错凭据 → 401 `WWW-Authenticate: Basic realm="zioge-login"`（浏览器原生对话框）；对凭据 → 与 OIDC 同一 `oidc--establish` 公共路径（轮换 + 进度并入 + 身份槽 `:method "basic"`）。
+- 登出：401 挑战 + realm 变更为 `zioge-logout`（冲掉浏览器缓存的凭据——无 JS 下唯一干净的客户端凭据清除方式）+ 清 Cookie。
+- **realm 仅 ASCII**：HTTP 头是 latin-1，非 ASCII realm 会被传输层弄乱（实测抓出后修正）；中文说明只在页面体。
+- 实现：纯 zio 标准 base64 解码（含 = 填充/无填充、2/3 值尾组）——**实测抓出两处自建解码缺陷**（填充字符误判为非法字符；恰好 4 值余组的主循环 off-by-one 截断最后一个字节组），均由 app 模式探针定位后修复。
 
 ## 关账项（真实 provider 实测后补记）
 

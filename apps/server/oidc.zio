@@ -22,6 +22,7 @@
 (def oidc--pending-ttl-ms 600000)   ;; 授权等待 10 分钟
 (def oidc--discovery-ttl-ms 3600000) ;; discovery 缓存 1 小时
 (def oidc--b64 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+(def oidc--b64std "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 (def oidc--hex "0123456789abcdef")
 (def oidc--hexup "0123456789ABCDEF")
 (def oidc--url-safe "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
@@ -33,12 +34,16 @@
   (try (host/getenv name) (catch any nil)))
 
 (defn oidc--config []
-  ;; 启动期读一次；缺任一必填项 → :configured false（登录路由类型化报错）。
+  ;; 启动期读一次；OIDC 缺任一必填项 → :configured false；Basic Auth
+  ;; 凭据经 ZIO_AUTH_BASIC_USERS（"user:pass,user2:pass2"，逗号分隔，
+  ;; 密码内不含逗号、取首个冒号分段）——两者皆过渡/正式登录面，凭据
+  ;; 值永不入日志。
   (let [issuer (oidc--env "ZIO_OIDC_ISSUER")
         client-id (oidc--env "ZIO_OIDC_CLIENT_ID")
         client-secret (oidc--env "ZIO_OIDC_CLIENT_SECRET")
         redirect-uri (oidc--env "ZIO_OIDC_REDIRECT_URI")
-        scope (oidc--env "ZIO_OIDC_SCOPE")]
+        scope (oidc--env "ZIO_OIDC_SCOPE")
+        basic-users (oidc--basic-parse (or (oidc--env "ZIO_AUTH_BASIC_USERS") ""))]
     {:issuer issuer
      :client-id client-id
      :client-secret client-secret
@@ -47,7 +52,23 @@
      :configured (and (not (nil? issuer)) (not (= issuer ""))
                       (not (nil? client-id)) (not (= client-id ""))
                       (not (nil? client-secret)) (not (= client-secret ""))
-                      (not (nil? redirect-uri)) (not (= redirect-uri "")))}))
+                      (not (nil? redirect-uri)) (not (= redirect-uri "")))
+     :basic-users basic-users
+     :basic-configured (not (empty? basic-users))}))
+
+;; ── Basic Auth（过渡登录面；真实 provider 到位前的部署自持凭据） ──
+
+(defn oidc--basic-parse [raw]
+  ;; "user:pass,user2:pass2" → {user pass}；空段/无冒号段忽略。
+  (loop [segs (filter (fn [s] (not (= s ""))) (str-split "," raw)) out {}]
+    (if (empty? segs)
+      out
+      (let [seg (get segs 0 nil)
+            i (str-index-of seg ":")]
+        (recur (rest segs)
+               (if (< i 0)
+                 out
+                 (put out (subs seg 0 i) (subs seg (+ i 1) (count seg)))))))))
 
 ;; ── base64url（RFC 4648 §5 无填充）与字节工具 ─────────────────────
 
@@ -96,6 +117,51 @@
       (let [hi (str-index-of oidc--hex (subs s i (+ i 1)))
             lo (str-index-of oidc--hex (subs s (+ i 1) (+ i 2)))]
         (recur (+ i 2) (conj acc (+ (* hi 16) lo)))))))
+
+(defn oidc--b64-decode [s]
+  ;; 标准 base64（+/ 与 = 填充——浏览器 Basic 凭据的编码）→ 字节向量；
+  ;; 非法字符 → nil。
+  (let [n (count s)
+        vals (loop [i 0 acc []]
+               (if (>= i n)
+                 acc
+                 (let [c (subs s i (+ i 1))]
+                   (if (= c "=")
+                     ;; 填充：跳过（不参与 6-bit 值序列）。
+                     (recur (+ i 1) acc)
+                     (let [v (str-index-of oidc--b64std c)]
+                       (if (or (nil? v) (< v 0))
+                         (recur n nil)
+                         (recur (+ i 1) (conj acc v))))))))]
+    (if (nil? vals)
+      nil
+      (loop [i 0 out []]
+        (if (>= i (count vals))
+          out
+          (if (<= (+ i 4) (count vals))
+            ;; 完整 4 值组 → 3 字节。
+            (let [v0 (get vals i 0)
+                  v1 (get vals (+ i 1) 0)
+                  v2 (get vals (+ i 2) 0)
+                  v3 (get vals (+ i 3) 0)
+                  v (+ (* v0 262144) (* v1 4096) (* v2 64) v3)]
+              (recur (+ i 4)
+                     (conj (conj (conj out (/ v 65536))
+                                 (mod (/ v 256) 256))
+                           (mod v 256))))
+            ;; 尾组：2 值 → 1 字节（"xx=="），3 值 → 2 字节（"xxx="）。
+            (cond
+              ((= (+ i 2) (count vals))
+                (let [v0 (get vals i 0)
+                      v1 (get vals (+ i 1) 0)]
+                  (conj out (+ (* v0 4) (/ v1 16)))))
+              ((= (+ i 3) (count vals))
+                (let [v0 (get vals i 0)
+                      v1 (get vals (+ i 1) 0)
+                      v2 (get vals (+ i 2) 0)]
+                  (conj (conj out (+ (* v0 4) (/ v1 16)))
+                        (+ (* (mod v1 16) 16) (/ v2 4)))))
+              (else out))))))))
 
 (defn oidc--buf-bytes [buf n]
   (loop [i 0 acc []]
@@ -269,32 +335,114 @@
             {:error "oidc-failed"}))))
     (catch any {:error "oidc-failed"})))
 
+;; ── 登录成功公共路径（OIDC callback 与 Basic 共用） ────────────────
+
+(defn oidc--establish [ctx state principal return-to method]
+  ;; 会话轮换（新 sid + Set-Cookie）+ 匿名进度并入（P7-b merge 接线）
+  ;; + 身份槽写入。返回 wrapper 键集。
+  (let [now (host/clock-ms)
+        old-sid (get ctx :cookie-sid nil)
+        anon-rec (get ctx :session nil)
+        new-sid (sessions--new-id)
+        fresh-rec {:id new-sid
+                   :created-ms now
+                   :last-seen-ms now
+                   :principal principal
+                   :progress {}}
+        merged (sessions--merge-progress
+                (if (nil? anon-rec) {:progress {}} anon-rec)
+                fresh-rec)
+        rec2 (assoc merged :id new-sid)
+        auth-next (put (get state :auth {})
+                       new-sid
+                       {:sub (get principal :sub "")
+                        :email (get principal :email "")
+                        :method method
+                        :login-ms now})]
+    {:response (router--see-other return-to)
+     :auth-next auth-next
+     :anon-table (if (nil? old-sid)
+                   (get state :anon {})
+                   (dissoc (get state :anon {}) old-sid))
+     :rotate-sid new-sid
+     :rotate-rec rec2}))
+
+;; ── Basic Auth 过渡登录面 ─────────────────────────────────────────
+
+(defn oidc--basic-cred [request]
+  ;; Authorization: Basic base64(user:pass) → {:user :pass}；无/非法 → nil。
+  (let [auth (get (get request :headers {}) "authorization" nil)]
+    (if (or (nil? auth) (not (str-starts-with? auth "Basic ")))
+      nil
+      (let [bytes (oidc--b64-decode (subs auth 6 (count auth)))]
+        (if (nil? bytes)
+          nil
+          (let [text (host/bytes-utf8
+                      (host/byte-concat
+                       (map (fn [b] (host/binary-encode "u8" b)) bytes)))
+                i (str-index-of text ":")]
+            (if (< i 0)
+              nil
+              {:user (subs text 0 i) :pass (subs text (+ i 1) (count text))})))))))
+
+(defn oidc--basic-challenge [note]
+  ;; 401 + WWW-Authenticate：触发浏览器原生凭据对话框（无 JS 合同友好）。
+  ;; realm 仅 ASCII（HTTP 头是 latin-1——非 ASCII 值会被传输层弄乱）；
+  ;; realm 随 note 语义变化——登出用不同 realm 冲掉浏览器缓存的凭据。
+  {:status 401
+   :headers {"www-authenticate" (str "Basic realm=\"" note "\", charset=\"UTF-8\"")
+             "content-type" "text/html; charset=utf-8"
+             "cache-control" "no-store"}
+   :body (str "<!DOCTYPE html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\">"
+              "<title>zioge 登录</title></head><body><main><article>"
+              "<h1>zioge 登录</h1>"
+              "<p>浏览器应弹出凭据对话框；取消后回到本页（" (html--escape note) "）。</p>"
+              "</article></main></body></html>\n")})
+
 ;; ── 路由：login / callback / logout ───────────────────────────────
 
 (defn oidc--login [ctx request state]
-  ;; GET /auth/login → 302 授权端点。返回键：:response/:pending-next/:discovery-next。
+  ;; GET /auth/login。Basic Auth 配置在先（过渡面）；否则 OIDC；皆无 →
+  ;; 类型化 oidc-unconfigured。返回键：:response/:pending-next/:discovery-next。
   (let [cfg (get ctx :oidc nil)]
-    (if (not (get cfg :configured false))
-      {:response (errors--respond request "oidc-unconfigured" "" [] {})}
-      (let [now (host/clock-ms)
-            disc (oidc--discovery-for cfg state now)]
-        (if (not (nil? (get disc :error nil)))
-          {:response (errors--respond request "oidc-unavailable" "" [] {})
-           :discovery-next (get state :discovery nil)}
-          (let [d (get disc :ok nil)
-                p (oidc--pending-new now (oidc--return-to request))
-                url (str (get d "authorization_endpoint" "")
-                         "?response_type=code"
-                         "&client_id=" (oidc--url-encode (get cfg :client-id ""))
-                         "&redirect_uri=" (oidc--url-encode (get cfg :redirect-uri ""))
-                         "&scope=" (oidc--url-encode (get cfg :scope ""))
-                         "&state=" (get p :state "")
-                         "&nonce=" (get p :nonce "")
-                         "&code_challenge=" (oidc--pkce-challenge (get p :verifier ""))
-                         "&code_challenge_method=S256")]
-            {:response (router--redirect url)
-             :pending-next (put (get state :pending {}) (get p :state nil) p)
-             :discovery-next (get disc :fresh nil)}))))))
+    (cond
+      ;; Basic Auth：401 挑战 → 浏览器弹原生对话框 → 带 Authorization
+      ;; 重访本路由 → 校验通过走公共 establish（轮换 + 进度并入）。
+      ((get cfg :basic-configured false)
+        (let [cred (oidc--basic-cred request)]
+          (if (nil? cred)
+            {:response (oidc--basic-challenge "zioge-login")}
+            (let [stored (get (get cfg :basic-users {}) (get cred :user "") nil)]
+              (if (or (nil? stored) (not (= stored (get cred :pass ""))))
+                {:response (oidc--basic-challenge "zioge-login")}
+                (oidc--establish ctx state
+                                 {:sub (str "basic:" (get cred :user ""))
+                                  :email (get cred :user "")}
+                                 (oidc--return-to request)
+                                 "basic"))))))
+      ;; OIDC：302 授权端点。返回键：:response/:pending-next/:discovery-next。
+      ((get cfg :configured false)
+        (let [now (host/clock-ms)
+              disc (oidc--discovery-for cfg state now)]
+          (if (not (nil? (get disc :error nil)))
+            {:response (errors--respond request "oidc-unavailable" "" [] {})
+             :discovery-next (get state :discovery nil)}
+            (let [d (get disc :ok nil)
+                  p (oidc--pending-new now (oidc--return-to request))
+                  url (str (get d "authorization_endpoint" "")
+                           "?response_type=code"
+                           "&client_id=" (oidc--url-encode (get cfg :client-id ""))
+                           "&redirect_uri=" (oidc--url-encode (get cfg :redirect-uri ""))
+                           "&scope=" (oidc--url-encode (get cfg :scope ""))
+                           "&state=" (get p :state "")
+                           "&nonce=" (get p :nonce "")
+                           "&code_challenge=" (oidc--pkce-challenge (get p :verifier ""))
+                           "&code_challenge_method=S256")]
+              {:response (router--redirect url)
+               :pending-next (put (get state :pending {}) (get p :state nil) p)
+               :discovery-next (get disc :fresh nil)}))))
+      (else
+        {:response (errors--respond request "oidc-unconfigured" "" [] {})}))))
 
 (defn oidc--callback [ctx request state]
   ;; GET /auth/callback：state 一次性校验 → code 换 token → userinfo →
@@ -342,57 +490,46 @@
                         :pending-next pending-next
                         :discovery-next (get disc :fresh nil)}
                        (let [u (get ui :ok nil)
-                             sub (get u "sub" "")
-                             email (get u "email" "")
-                             old-sid (get ctx :cookie-sid nil)
-                             anon-rec (get ctx :session nil)
-                             new-sid (sessions--new-id)
-                             fresh-rec {:id new-sid
-                                        :created-ms now
-                                        :last-seen-ms now
-                                        :principal {:sub sub :email email}
-                                        :progress {}}
-                             merged (sessions--merge-progress
-                                     (if (nil? anon-rec) {:progress {}} anon-rec)
-                                     fresh-rec)
-                             rec2 (assoc merged :id new-sid)
-                             auth-next (put (get state :auth {})
-                                            new-sid
-                                            {:sub sub :email email :login-ms now})]
-                         {:response (router--see-other (get rec :return-to "/session"))
-                          :pending-next pending-next
-                          :auth-next auth-next
-                          :discovery-next (get disc :fresh nil)
-                          :anon-table (if (nil? old-sid)
-                                        (get state :anon {})
-                                        (dissoc (get state :anon {}) old-sid))
-                          :rotate-sid new-sid
-                          :rotate-rec rec2})))))))))))))
+                             est (oidc--establish ctx state
+                                                  {:sub (get u "sub" "")
+                                                   :email (get u "email" "")}
+                                                  (get rec :return-to "/session")
+                                                  "oidc")]
+                         (assoc est
+                                :pending-next pending-next
+                                :discovery-next (get disc :fresh nil)))))))))))))))
 
 (defn oidc--clear-cookie []
   (str sessions--cookie-name "=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0"))
 
 (defn oidc--logout [ctx request state]
-  ;; POST /auth/logout：销毁身份与会话进度 + 清 Cookie；provider 有
-  ;; end_session_endpoint 则 303 过去（不带 id_token_hint——令牌不落 URL）。
+  ;; POST /auth/logout：销毁身份与会话进度 + 清 Cookie。OIDC 登录且
+  ;; provider 有 end_session_endpoint → 303 过去（不带 id_token_hint——
+  ;; 令牌不落 URL）；Basic Auth 登录 → 401 挑战（换 realm 冲掉浏览器
+  ;; 缓存的凭据——无 JS 合同下唯一干净的客户端凭据清除方式）。
   (let [sid (get ctx :cookie-sid nil)
         auth (get state :auth {})
-        known (and (not (nil? sid)) (not (nil? (get auth sid nil))))
+        auth-rec (if (nil? sid) nil (get auth sid nil))
+        method (get auth-rec :method nil)
         disc (get state :discovery nil)
         end (if (nil? disc) nil (get (get disc :data nil) "end_session_endpoint" nil))
-        location (if (and known (not (nil? end)))
-                   end
-                   "/session")
-        base (router--see-other location)
-        response (assoc base
-                        :headers (put (get base :headers {})
-                                      "set-cookie" (oidc--clear-cookie)))]
+        base (if (and (= method "oidc") (not (nil? end)))
+               (router--see-other end)
+               (router--see-other "/session"))
+        response (if (= method "basic")
+                   (let [ch (oidc--basic-challenge "zioge-logout")]
+                     (assoc ch
+                            :headers (put (get ch :headers {})
+                                          "set-cookie" (oidc--clear-cookie))))
+                   (assoc base
+                          :headers (put (get base :headers {})
+                                        "set-cookie" (oidc--clear-cookie))))]
     {:response response
      :auth-next (if (nil? sid) (get state :auth {}) (dissoc (get state :auth {}) sid))
      :anon-table (if (nil? sid)
                    (get state :anon {})
                    (dissoc (get state :anon {}) sid))
-     :logout known}))
+     :logout (not (nil? auth-rec))}))
 
 ;; 本会话是否已登录（/session 页身份行用）。
 (defn oidc--principal-of [session]

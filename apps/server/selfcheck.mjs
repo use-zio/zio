@@ -1045,6 +1045,93 @@ async function runAssertions() {
     } finally {
       stub.server.close();
     }
+
+    // 37-38. Basic Auth 过渡登录面（部署自持凭据，真实 provider 前的登录）。
+    {
+      const basicPort = await freePort();
+      const basicRoot = fs.mkdtempSync(path.join(os.tmpdir(), "p7c-basic-"));
+      const names = ["ZIO_AUTH_BASIC_USERS"];
+      const basicChild = spawn(
+        ZIO_BIN,
+        [
+          "--app", APP_MAIN,
+          "--app-bind", `127.0.0.1:${basicPort}`,
+          "--app-root", basicRoot,
+          "--app-web-root", makeWebRoot(),
+          ...names.flatMap((n) => ["--app-env", n]),
+        ],
+        { env: { ...process.env, ZIO_APP_ENTRY: "main",
+                 ZIO_AUTH_BASIC_USERS: "alice:s3cret,bob:pw2" },
+          stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const blog = [];
+      basicChild.stdout.on("data", (d) => blog.push(d));
+      basicChild.stderr.on("data", (d) => blog.push(d));
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        if (basicChild.exitCode !== null) {
+          throw new Error(`Basic 应用提前退出（exit ${basicChild.exitCode}）：\n${blog.join("")}`);
+        }
+        try {
+          const r = await requestOn(basicPort, "GET", "/");
+          if (r.status > 0) break;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      try {
+        const gb = (p, opts = {}) => requestOn(basicPort, "GET", p, opts);
+        const pb = (p, opts = {}) => requestOn(basicPort, "POST", p, opts);
+        const basic = (u, p) => `Basic ${Buffer.from(`${u}:${p}`).toString("base64")}`;
+
+        // 37. 无凭据 → 401 挑战；错凭据 → 401；对凭据 → 303 轮换 +
+        //     进度并入 + 身份上页面（无 JS：浏览器原生对话框即登录 UI）。
+        {
+          const first = await gb("/");
+          const sidA = (first.headers["set-cookie"] || [""])[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          await gb("/v/v1/zh/concepts/closures", { headers: { cookie: `p7a_sid=${sidA}` } });
+          const challenge = await gb("/auth/login", { headers: { cookie: `p7a_sid=${sidA}` } });
+          const wrong = await gb("/auth/login", {
+            headers: { cookie: `p7a_sid=${sidA}`, authorization: basic("alice", "nope") } });
+          const ok = await gb("/auth/login", {
+            headers: { cookie: `p7a_sid=${sidA}`, authorization: basic("alice", "s3cret") } });
+          const sidB = (ok.headers["set-cookie"] || [""])[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          const page = await gb("/session", { headers: { cookie: `p7a_sid=${sidB}` } });
+          assert(
+            "37 Basic Auth 登录：401 挑战、错凭据拒绝、对凭据 303 轮换 + 进度并入 + 身份上页面",
+            challenge.status === 401 &&
+              /Basic realm="zioge-login"/.test(challenge.headers["www-authenticate"] || "") &&
+              wrong.status === 401 &&
+              ok.status === 303 && sidB !== undefined && sidB !== sidA &&
+              page.status === 200 && page.body.includes("alice") &&
+              page.body.includes("已读概念</dt><dd>1 个"),
+            `challenge=${challenge.status} wrong=${wrong.status} ok=${ok.status} rotated=${sidB !== undefined && sidB !== sidA} who=${page.body.includes("alice")} merged=${page.body.includes("已读概念</dt><dd>1 个")}`,
+          );
+        }
+
+        // 38. Basic 登出：POST → 401 挑战（realm 变更冲缓存凭据）+
+        //     清 Cookie；旧 Cookie 之后无身份。
+        {
+          const sidA = (await gb("/")).headers["set-cookie"]?.[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          const login = await gb("/auth/login", {
+            headers: { cookie: `p7a_sid=${sidA}`, authorization: basic("bob", "pw2") } });
+          const sidB = login.headers["set-cookie"]?.[0].match(/p7a_sid=([0-9a-f]{64})/)?.[1];
+          const hostB = `127.0.0.1:${basicPort}`;
+          const out = await pb("/auth/logout", { headers: { cookie: `p7a_sid=${sidB}`,
+                                                            origin: `http://${hostB}` } });
+          const after = await gb("/session", { headers: { cookie: `p7a_sid=${sidB}` } });
+          assert(
+            "38 Basic 登出：401 挑战（realm 变更）+ 清 Cookie（Max-Age=0）；旧会话无身份",
+            out.status === 401 &&
+              /zioge-logout/.test(out.headers["www-authenticate"] || "") &&
+              /Max-Age=0/.test((out.headers["set-cookie"] || [""])[0]) &&
+              after.status === 200 && !after.body.includes("bob"),
+            `out=${out.status} realm=${(out.headers["www-authenticate"] || "").slice(0, 30)} clear=${/Max-Age=0/.test((out.headers["set-cookie"] || [""])[0])} anon=${!after.body.includes("bob")}`,
+          );
+        }
+      } finally {
+        stopApp(basicChild);
+      }
+    }
   }
 }
 
