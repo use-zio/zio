@@ -1,0 +1,360 @@
+#+TITLE: 从一段 Zio 程序到一个可交付应用
+#+DESCRIPTION: 跟着一个产物报告程序，学习 Zio 的语言设计、编译与运行时，并把它带到 Zioge 与版本化官网。
+#+ORDER: 4
+
+如果官网能展示两个版本的 Zio，读者点开同一个函数时，应该能读到各自的解释，也能运行相应版本的例子。要做到这一点，我们得知道一次运行究竟用了什么。先从一个可以手算结果的小程序出发：某次发行有两个产物，大小分别是 4 和 6 字节，我们想得到总量 10。后来，它会变成一份可以阅读、查询和复现的产物报告。
+
+全书从程序作者看得见的行为出发，需要时再进入编译器、运行时和宿主。Zio 代码块旁给出的结果是期望行为。示意表达式、指令和接口用伪代码标明，引用实现时直接给短摘录。语言规则与决定见[[language-standard.org][构想总图]]和[[adrs.org][ADR]]，实测方案见[[../plan/language-design-chapters.md][详解与实测计划]]。
+
+#+BEGIN_SRC mermaid
+mindmap
+  root((一份 Zio 产物报告))
+    写出计算
+      表达式与数据
+      函数与绑定
+      集合与精确整数
+    跟进执行
+      宏展开和编译依赖
+      字节码与调用帧
+      闭包和堆的寿命
+    接上真实世界
+      效应与恢复
+      任务和资源归属
+      流式传输与提交
+    交付给读者
+      多分派与呈现
+      定义和文档查询
+      镜像与发行身份
+#+END_SRC
+
+* 第一部 · 先写出一份报告
+
+#+HTML: <a id="reader"></a>
+
+** 1. 括号里装的是程序，还是数据？
+
+在纸上写下两行。第一行描述怎样求出总字节数，第二行可以作为手册里的代码例子保存。
+
+#+BEGIN_SRC zio
+(+ 4 6)
+'(+ 4 6)
+#+END_SRC
+
+期望依次得到 =10= 和 =(+ 4 6)= 这个列表。两行都先经过 reader。它识别括号、符号、数字和引号，将第二行读成 =(quote (+ 4 6))=。之后，求值才决定要不要把括号里的头项当作可调用的名字。字面值、特殊形式和普通调用各有求值规则。
+
+#+BEGIN_SRC python
+# Pseudocode: the quote branch of a reader.
+def read_form(tokens):
+    token = tokens.take()
+    if token.kind == "quote":
+        form = read_form(tokens)
+        return Form(["quote", form], span_between(token, form))
+    return read_datum_starting_with(token, tokens)
+#+END_SRC
+
+如果以后要在官网高亮出错的位置，光有列表还不够。两份文件可以读出同一个列表，却具有不同的来源；把列表打印后再读回来，也无法找回原来的文件位置。试把第二行的右括号去掉，读者应能看到读取阶段的错误，并找到那段未闭合的输入。
+
+接下来我们要把这行加法起个名字。[[../book/syntax-reference.org][Zio 语法参考]]与[[https://standards.scheme.org/corrected-r7rs/r7rs.html][R7RS §4.1.2 和 §6.7，引用与外部表示]]
+
+#+HTML: <a id="binding"></a>
+
+** 2. 给计算起名字
+
+#+BEGIN_SRC zio
+(defun total-bytes [left right]
+  (+ left right))
+
+(let [total-bytes 100]
+  [(total-bytes 4 6) total-bytes (funcall #'total-bytes 4 6)])
+#+END_SRC
+
+期望得到 =[10 100 10]=。三个位置出现同一个拼写。头位要求解析可调用对象，值位读到局部绑定，=#'total-bytes= 则把函数取出来，交给 =funcall=。这体现了 Zio 向 Common Lisp 借鉴的 Lisp-2 设计。编译器对符号头位先查词法函数绑定，再查全局函数槽，最后尝试值槽；=defun= 与写入值槽的 =defn= 也因此有不同的遮蔽行为。
+
+把「只看某个发行」的规则包进函数时，函数还可以记住创建它时的参数。闭包持有相应的词法绑定；同一次创建所派生的读写闭包可以共享绑定，两次创建则各有自己的环境。可以画两张环境图，找出调用结束后仍有箭头指向哪一个绑定。下一部会沿着这条箭头走进 VM 和堆。
+
+报告随后需要同时交付字节总量和产物数。使用 =(values 10 2)= 时，普通单值上下文取 =10=，=multiple-value-bind= 可以同时绑定 =10= 和 =2=。在多值消费者中，零个值和一个 =nil= 也能区分。当一份报告要作为一个对象储存或传递时，用集合把这些字段装在一起，调用端就不必知道生产者使用了怎样的返回协议。[[adrs.org#adr-044][命名空间]]、[[adrs.org#adr-050][多值]]与[[https://mitpress.mit.edu/sites/default/files/sicp/full-text/book/book.html][SICP §3.2，环境模型]]
+
+#+HTML: <a id="values"></a>
+
+** 3. 用值描述一次发行
+
+两个产物可以表示成一组记录，旧快照和新快照可以同时被读者打开。
+
+#+BEGIN_SRC zio
+[{:name "manual" :bytes 4}
+ {:name "runtime" :bytes 6}]
+#+END_SRC
+
+向量承载顺序，映射让字段按名称查找。持久更新会生成新的集合值，底层可以共享结构。把一条记录替换成新记录时，旧向量仍保留原来的内容。若两份集合都持有同一个可变单元，更新那个单元会被双方观察到。旧快照要保持稳定，字段设计就得区分「持久的外层」和「可变的成员」。
+
+索引进一步逼我们回答「什么是同一个键」。摘录自映射查询的分支：
+
+#+BEGIN_SRC rust
+Value::Map(m) => {
+    if let Some(val) = m.get(key) {
+        Ok(val.clone())
+    } else {
+        default
+            .cloned()
+            .ok_or_else(|| EvalError::custom(format!("key not found in map: {key}")))
+    }
+}
+#+END_SRC
+
+这里把匹配委托给映射的键比较。语言参考又规定键匹配跟随 ~=~​，而当前键的相等与散列区分整数的内部表示。若用机器整数 =1= 作键，以两个相邻大整数之差查询，语言参考给出的期望是命中。这个反例适合评审相等和散列能否履行同一规则，以及修正后怎样处理既有制品中同值而表示不同的键。下一章先让这组产物变得可以批量处理，随后再回头问「字节数究竟是什么数」。[[../book/language-reference.org][语言参考]]
+
+#+HTML: <a id="stdlib"></a>
+
+** 4. 用库把一组产物变成报告
+
+两项时可以手写加法。条目变成任意长度后，用折叠表达「从零开始，把每项的字节数加进去」。
+
+#+BEGIN_SRC zio
+(defun report-total [artifacts]
+  (reduce (fn [sum artifact] (+ sum (get artifact :bytes)))
+          0
+          artifacts))
+
+(report-total [{:name "manual" :bytes 4}
+               {:name "runtime" :bytes 6}])
+#+END_SRC
+
+期望得到 =10=。如果读者同时需要条目数，可以沿用上一章的记录和第 2 章的多值协议。
+
+#+BEGIN_SRC zio
+(defun report-summary [artifacts]
+  (values (report-total artifacts) (count artifacts)))
+
+(multiple-value-bind (bytes entries)
+    (report-summary [{:name "manual" :bytes 4}
+                     {:name "runtime" :bytes 6}])
+  {:bytes bytes :entries entries})
+#+END_SRC
+
+期望得到包含 =:bytes 10= 和 =:entries 2= 的映射，字段次序随显示而定。空向量的折叠应得到初始值 =0=。缺了 =:bytes= 的记录触发缺键错误，调用者可以区分「未提供大小」和「一个零字节产物」。第 2 章的函数值让折叠过程得以复用，第 3 章的字段查找规则则决定失败出现在哪里。
+
+如果要把报告的条目追加进现有目录，库设计还得确定哪一端决定顺序与形状。看 =into= 的列表分支：
+
+#+BEGIN_SRC zio
+(defun into [to from]
+  (if (nil? from)
+    to
+    (if (list? to)
+      ;; For lists, prepend in reverse then reverse at end
+      (let [result (into to (rest from))]
+        (if (nil? result)
+          (list (first from))
+          (cons (first from) result)))
+      ;; For vectors, append each element of from
+      (reduce #'vector-conj to from))))
+#+END_SRC
+
+手算 =(into '(1) '(2 3))=，递归先返回已有列表，再先后把 =3= 和 =2= 放到表头。若按源码注释所描述的追加合同，期望是 =(1 2 3)=。换成向量来源后，还要追问 =(rest from)= 到底在何时满足终止条件。把两种来源配上同一目标和空输入，就有了一个标准库设计实验。先确定读者可依赖的顺序和终止行为，再决定公共遍历协议需要表达什么。[[../plan/next-release-zioge-live-site.md][版本计划中的差异记录]]
+
+#+HTML: <a id="numbers"></a>
+
+** 5. 十个字节是精确的，超出机器字长也应该精确
+
+设想报告汇总多个归档，或索引从外部读入的超大计数。把第 4 章的累加初值和输入放到机器整数边界，会看到读取和算术是两道不同的门。
+
+#+BEGIN_SRC zio
+9223372036854775808
+(+ 9223372036854775807 1)
+(/ -7 2)
+#+END_SRC
+
+依次期望得到精确的大整数、溢出错误和 =-3=。字面量按可表示的宽度选择表示，两个机器整数的运算会检查溢出；有大整数参与的整数运算继续使用大整数。若报告还要显示平均大小，可在格式化处显式选择整数截断或近似值。任意精度与浮点混用需要明确转换，不能由呈现代码猜测。
+
+第 3 章的键查询也受这条设计牵连：两个表示可以对应同一个精确数。读写交换还有一个独立问题，目标格式能否保留这个数。期待同一大整数从支持该值的镜像往返时保留精确数值；在现有 JSON 数值编码不能表示它时，应观察拒绝。这里可以用一份报告同时检查读入、计算、键查找和导出。[[adrs.org#adr-028][Zio 数值塔方向]]与[[https://standards.scheme.org/corrected-r7rs/r7rs.html][R7RS §6.2，数值与精确性]]
+
+* 第二部 · 跟着程序走进机器
+
+#+HTML: <a id="macros"></a>
+
+** 6. 把报告里的重复写法交给语言
+
+程序开始反复从一份报告里取总量和条目数。函数可以共享算法；如果要为调用者引入局部名字，或决定传入的表达式求值几次，就需要处理程序本身。第 1 章读出的形式现在有了实际用途。
+
+考虑一段想用两次输入的宏。直接展开成 =(+ expression expression)= 会让输入执行两次。一次求值的展开可以写成下面这样。
+
+#+BEGIN_SRC scheme
+;; Pseudocode expansion. tmp# denotes a fresh binding.
+(twice (report-total artifacts))
+=> (let [tmp# (report-total artifacts)]
+     (+ tmp# tmp#))
+#+END_SRC
+
+期望总量仍为 =20=，同时带计数的输入只执行一次。接着在调用点声明一个同名变量，检查展开后的引用。普通过程宏的临时名可以用 =gensym= 避免撞名；卫生形式还要解释调用处名字和定义处引用各自指向哪里。宏挪到另一个模块后，编译器需要能找到展开时依赖，运行阶段仍要解析展开结果引用的定义。符号 Package、文件模块和发行包分别管理符号身份、装载可见性和依赖版本。
+
+读者可以先对照源形式和展开后的绑定，再进入下一章看编译器怎样使用这些信息。[[eval-pipeline.org][展开与分析]]与[[https://standards.scheme.org/corrected-r7rs/r7rs.html][R7RS §4.3，卫生宏]]
+
+#+HTML: <a id="vm"></a>
+
+** 7. 一次加法经过哪些帧？
+
+回到 =(total-bytes 4 6)=。编译器在看到函数体时可以确定形参的位置，也知道加法位于函数体的尾位置。VM 运行时才拿到实参和实际调用对象。下面是教学用的指令示意，用来说明取值顺序及返回去向。
+
+#+BEGIN_SRC text
+load-argument 0
+load-argument 1
+tail-call + 2
+#+END_SRC
+
+普通调用需要记住回来后继续做什么；尾调用可以沿用当前调用的返回去向。如果调用之后还要加上一个数，这一步就需要回来执行。把库里的折叠改写成累加式循环，再写一个递归返回后才加当前项大小的版本。两者的期望结果都为 =10=。比较帧行为时，要在同一运行器上区分显式 =loop/recur=、尾调用和返回后仍有工作的调用；教学指令与真实 VM 轨迹各有各的显示位置。
+
+第 2 章的多值又提出一个问题：若普通返回通道只交付主值，第二个值放在哪里？当前 VM 的附加通道摘录如下。
+
+#+BEGIN_SRC rust
+pub fn set(values: Vector<Value>) {
+    VALUES_PENDING.with(|cell| cell.set(Some(Arc::new(values))));
+}
+
+pub fn take() -> Option<Arc<Vector<Value>>> {
+    VALUES_PENDING.with(Cell::take)
+}
+#+END_SRC
+
+消费时同时清除，调用及单值上下文也各有清除边界。读者可以预测：先执行 =(values 10 2)=，随后在同一 =do= 中返回 =99=，外层 =multiple-value-list= 应观察到仅含 =99= 的列表。这一小段示例把编译阶段识别的消费位置和运行期的返回连接起来。[[adrs.org#adr-050][多值交付]]与[[https://craftinginterpreters.com/calls-and-functions.html][Crafting Interpreters，Calls and Functions]]
+
+#+HTML: <a id="gc"></a>
+
+** 8. 调用结束后，报告还在吗？
+
+把第 4 章的报告计算包成一个可以稍后调用的函数。
+
+#+BEGIN_SRC zio
+(defun defer-report [artifacts]
+  (fn [] (report-total artifacts)))
+
+(funcall (defer-report [{:name "manual" :bytes 4}
+                       {:name "runtime" :bytes 6}]))
+#+END_SRC
+
+期望得到 =10=。=defer-report= 的调用已经结束，返回的闭包仍能访问词法环境中的 =artifacts=。现在设想递归渲染：本地渲染函数引用环境，环境里又绑定这个函数。即便没人看报告了，两者也可能还互相指着，只用引用计数就无法释放这个环。
+
+#+BEGIN_SRC mermaid
+flowchart LR
+  Session["会话中的函数引用"] --> Closure["报告函数"]
+  Closure --> Env["捕获的环境"]
+  Env --> Closure
+  Env --> Catalog["发行目录"]
+#+END_SRC
+
+Zio 的设计在共享引用计数之上处理引用环。收集时从登记的同堆对象及内部边识别外部持有，再从根追踪需要保留的图。对上图，试着擦掉会话的箭头，然后分别加上宿主回调或挂起任务的箭头。只要仍能从根走到函数，它就应当可以继续工作；释放最后一处持有后，才期待后续收集回收不可达环。
+
+接下来的 I/O 程序还会持有文件句柄。堆的根图能解释一个语言对象为什么活着；文件何时关闭取决于资源作用域。两类事件应分别观察。[[adrs.org#adr-031][Zio 堆策略]]与[[https://craftinginterpreters.com/garbage-collection.html][Crafting Interpreters，Garbage Collection]]
+
+* 第三部 · 让报告接触真实世界
+
+#+HTML: <a id="control"></a>
+
+** 9. 报告遇到未知大小时，谁决定怎样继续？
+
+此前缺少 =:bytes= 就报错。一个读者可能只想跳过未知项，另一个调用者可能愿意询问宿主。把报告里的「需要大小」写成效应，周围的处理者可以提供值、继续计算，或者交付替代结果。先用现有的最小例子看清恢复的回程。
+
+#+BEGIN_SRC zio
+(handle (perform (tick 1))
+  ((tick n resume)
+    (let [x (funcall resume (* n 10))]
+      [x :after-resume])))
+#+END_SRC
+
+期望是 =[10 :after-resume]=。=perform= 交给最近的匹配处理子句，=resume= 把 =10= 送回计算，计算结果再回到调用 =resume= 的处理子句，子句仍能包装结果。若子句直接交付一个替代值，剩余计算就不会沿该恢复点继续。
+
+Condition 描述状况，restart 暴露可选恢复动作，完整续体保存更广的控制状态。画下正常返回、非局部退出和重入三条路线，再问每条路线何时执行动态范围的进入和退出动作。特别是多次恢复会重做哪些计算，以及语言值能否恢复与外部句柄是否仍有效怎样分别判断。[[adrs.org#adr-043][效应处理]]与[[https://ocaml.org/manual/5.3/effects.html][OCaml 效应处理手册]]
+
+#+HTML: <a id="tasks"></a>
+
+** 10. 请求断开以后，谁还在等？
+
+当计算从内存读取切换为真实宿主查询，等待就不再只是一次函数调用。一次 SSR 请求可能同时在等目录和产物大小。读者关闭页面后，哪些等待属于这次请求，哪些属于继续服务其他读者的应用？
+
+把任务画成请求范围下的子树。遇到可挂起的宿主操作时，调度器保留后续计算和动态状态，把执行机会让给其他任务。上游取消沿任务归属传播；唤醒事件与取消相遇时，调度器必须知道这个任务是否还能恢复。宿主授予能力，决定任务能访问哪些绑定。对于进入了不可抢占宿主调用的任务，还需要用实际 profile 描述何时能观察取消及完成收尾。
+
+可以先让一项子任务挂起，取消父范围，再提供唤醒事件。期望挂起任务不继续执行原定的业务步骤，同时能观察资源范围的退出。另一条独立请求应仍可服务。下一章给这张任务图加上真正的字节流。[[adrs.org#adr-043][调度与动态范围]]、[[adrs.org#adr-046][宿主 I/O 授权]]
+
+#+HTML: <a id="io"></a>
+
+** 11. 把真实字节送进报告
+
+此前条目里说大小是 4 和 6。现在从上传请求接收一个产物，边读边计数并计算摘要。通过校验的字节才进入可下载目录，随后报告可以引用这份真实输入。需要把四处资源区分开来：镜像里的只读数据、当前会话的限额工作区、宿主绑定的外部资源和标准流。资源名由应用声明，可访问范围由启动器授予。
+
+下面是目标流程伪代码，=read=、=write_all= 和事务范围表示待落实的接口合同。
+
+#+BEGIN_SRC python
+with request_scope(), temporary_output() as staging:
+    while True:
+        capacity = await staging.writable_capacity()
+        chunk = await request.body.read(min(chunk_limit, capacity))
+        if chunk is EOF:
+            break
+        await staging.write_all(chunk)
+        digest.update(chunk)
+
+    verify(digest.finish(), expected_digest)
+    staging.commit_atomically()
+#+END_SRC
+
+这里需要正的可写容量才继续读；=write_all= 仍要处理部分写入。离开临时输出范围时，应关闭句柄并清理未提交的内容。原子提交假定目标存储能实现相应的提交合同，取消与提交碰在一起时需要一个明确的裁决点。
+
+实测从任意二进制输入开始，包括无法按 UTF-8 原样解码的字节。正常上传后下载并逐字节对照；再分别限速上传、限速下载、在传输中断开，以及故意给错摘要。预期传输缓冲受约束，断连路径释放对应句柄、清除未提交的文件，摘要错误不会发布条目。同时请求一份 SSR 页面，对照它能否继续服务。内存宿主可以重放同一输入及失败点，真实 HTTP 才能观察流量和断连边界。[[adrs.org#adr-046][统一 I/O 合同]]与[[https://www.reactive-streams.org/][Reactive Streams，有限缓冲与背压]]
+
+* 第四部 · 把程序交给另一个人
+
+#+HTML: <a id="zos"></a>
+
+** 12. 同一份报告，怎样交给终端和网页？
+
+终端要纯文本，网页要一个面板；报告还可能有「发行目录」和「字节传输记录」两种形态。调用者想表达的是渲染某份内容到某个目标。ZOS 让泛型函数同时根据内容和目标选择方法。
+
+#+BEGIN_SRC text
+# Pseudocode: two independent dispatch dimensions.
+render(ReleaseReport, Terminal)  -> text summary
+render(ReleaseReport, HtmlPanel) -> release panel
+render(TransferLog,   HtmlPanel) -> transfer panel
+#+END_SRC
+
+先找适用方法，再按具体性和限定符组织有效方法。标准方法组合可以加上围绕主要行为的 =around=、前置的 =before= 和正常返回后执行的 =after=；主要方法之间按需调用下一方法。给报告内容和输出目标各加一个较通用的类型，手算两种输出触发的方法次序，再用日志核对。若两个参数各自存在一个更具体的方法，这个例子还迫使规范解释参数优先顺序。
+
+如果下一版报告加了一个槽，旧实例和新实例怎样共存，在途调用又采用哪一组方法？这些是重定义和元对象协议需要回答的问题，渲染输出本身是观察这些变化的一处入口。[[zos-spec.org][ZOS 设计]]与[[https://franz.com/support/documentation/mop/concepts.html][AMOP，泛型函数与有效方法]]
+
+#+HTML: <a id="introspection"></a>
+
+** 13. 读者点开 total-bytes 时，应该看到哪份定义？
+
+打开第 2 章的函数节点，面板需要给出函数签名、紧邻定义的文档、来源和例子。若只拿名字去查「最新定义」，同一页上的旧例子就可能被新语义解释。工具链应把定义及修订身份、签名、注释和来源形成随制品交付的描述，供 REPL、站点和其他客户端共同查询。
+
+展示关系时也要保留依据。源码或编译信息可给出一部分静态调用关系；运行记录表示某次实际经过的路径；「整数溢出影响报告」这样的教学链接由作者建立。三条边可以出现在同一张图上，各自带来源。查询文档仅读取描述；执行示例由读者显式触发。
+
+可以为 =total-bytes= 保存一个旧函数引用，再重定义当前名字并更新注释。查询当前定义应得到新描述。以旧函数引用追查历史定义时，期望按保留的修订身份查询，并显式显示制品里缺失的字段。另用带副作用的示例确认打开说明不会运行代码。[[adrs.org#adr-047][单一文档模型]]、[[exploration.org][探索协议]]
+
+#+HTML: <a id="release"></a>
+
+** 14. 一年后，还能打开这次实验吗？
+
+现在回到开篇的两个 Zio 发行。要复现这一页，至少要知道它读的哪份目录、用的哪套执行环境，以及示例需要哪些能力。Registry 提供版本和包条目，锁文件固定解析结果及制品摘要，发行记录关联规范、库、定义目录、镜像和兼容运行器。构建产物携带自己的身份，读者才能知道自己在重放哪一次实验。
+
+Zioge 提供可恢复的静止环境。带应用入口的镜像，由启动器提供参数、外部绑定和授权后运行。官网本身可以作为这样的应用：启动时接收目录和服务配置，从兼容的 Zio 发行中读取定义、文档和案例，再以选定发行创建交互会话。一次请求正在执行到哪里，属于运行会话的状态；可重新启动的应用入口和资源属于镜像。
+
+#+BEGIN_SRC mermaid
+flowchart LR
+  Registry["Registry"] --> Lock["固定依赖与摘要"]
+  Lock --> Release["Zio 发行目录"]
+  Runtime["兼容运行器与制品"] --> Release
+  App["官网 Zioge 应用镜像"] --> Site["配置后启动的 SSR 服务"]
+  Release --> Site
+  Config["目录、启动参数与授权"] --> Site
+  Site --> View["所选发行的文档和函数地图"]
+  Site --> Session["绑定该发行的交互会话"]
+#+END_SRC
+
+验收时用同一个官网镜像加载两份真实发行。先从 A 版打开报告和实验，再切到 B 版。预期新的查询和会话随 B 版，已经打开的 A 版会话继续回答它原来的问题。再用一份不兼容的运行器检查执行拒绝，以及哪些制品描述仍可以阅读。这样就能沿着报告从页面追到定义、输入、运行器和输出。[[packages.org][包管理]]、[[zioge.org][Zioge 生命周期]]与[[adrs.org#adr-049][构建产物身份]]
+
+#+HTML: <a id="study"></a>
+
+* 延伸阅读与逐部复习
+
+- 读完第一部，用 SICP 第 2 章的数据抽象和 §3.2 的环境模型重画报告程序。Scheme 版和值槽、函数槽分开的 Zio 版各画一张环境图，最后解释 =#'= 在哪一步派上用场。[[https://mitpress.mit.edu/sites/default/files/sicp/full-text/book/book.html][SICP 全书]]、[[https://www.lispworks.com/documentation/HyperSpec/Front/index.htm][Common Lisp HyperSpec]]
+- 读完第二部，先用 SICP §4.1 的元循环想象怎样解释同一份报告程序，再看 §5 的寄存器机与编译。用另一台教学 VM 手算实参位置、返回地址和捕获，再回画 Zio 的环回收图。[[https://mitpress.mit.edu/sites/default/files/sicp/full-text/book/book.html][SICP 全书]]、[[https://craftinginterpreters.com/calls-and-functions.html][调用帧]]、[[https://craftinginterpreters.com/garbage-collection.html][垃圾回收]]
+- 读完第三部，画同一条请求的恢复、取消和提交时序，把每个转移写成一个可观察的事件。比较 OCaml 的示例如何交付恢复结果，以及背压由什么信号传回上游。[[https://ocaml.org/manual/5.3/effects.html][OCaml 效应处理]]、[[https://www.reactive-streams.org/][Reactive Streams]]
+- 读完第四部，给报告的两次运行各写一份可复现记录，标出定义、版本、输入、运行器和授权。再回到第 1 章，尝试从一条失败轨迹找回最初的表达式。并排练习可从[[../book/sicp-guide.org][仓库 SICP 指南]]开始。
