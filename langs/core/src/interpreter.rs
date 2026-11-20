@@ -853,9 +853,12 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 .ok_or_else(|| {
                     // ADR-044 L1 增补注: the value-position hint matches the
                     // AST/VM faces — a name that only exists in the function
-                    // slot (defun, flet, labels) reads with #'name.
+                    // slot (defun, flet, labels) reads with #'name. A
+                    // special-form name gets the introspection hint instead.
                     if env.get_fn(&name).is_some() {
                         EvalError::function_hint(name.clone())
+                    } else if crate::special::is_special_form_name(&name) {
+                        EvalError::special_form_hint(name)
                     } else {
                         EvalError::symbol_not_found(name)
                     }
@@ -916,7 +919,12 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             } else {
                 // ADR-044 L1 增补注: all resolution misses keep the WP-07
                 // wording "symbol not found" on every face (the meta face
-                // said "undefined function" — a cross-face divergence).
+                // said "undefined function" — a cross-face divergence). A
+                // special-form name is not a miss but a non-function read:
+                // same catch category, message teaches the introspection path.
+                if value.is_none() && crate::special::is_special_form_name(&name) {
+                    return Err(EvalError::special_form_hint(name));
+                }
                 value.ok_or_else(|| EvalError::symbol_not_found(name))
             }
         }
@@ -1897,6 +1905,7 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         EvalError::SymbolNotFound(_, context)
         | EvalError::UndefinedFunction(_, context)
         | EvalError::FunctionHint(_, context)
+        | EvalError::SpecialFormHint(_, context)
         | EvalError::UnhandledEffect(_, context)
         | EvalError::InvalidForm(_, context)
         | EvalError::MacroError(_, context)

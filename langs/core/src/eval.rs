@@ -346,11 +346,15 @@ fn eval_inner_observed(
             }
             // ADR-044: a value read of a name that only exists in the
             // function slot keeps the `symbol-not-found` catch category but
-            // says what Lisp-2 knows — use #'name.
+            // says what Lisp-2 knows — use #'name. A special-form name is
+            // not a value at all: the message teaches the introspection
+            // path instead.
             let hinted =
                 !s.contains('/') && (env.get_fn(s).is_some() || engine.env().get_fn(s).is_some());
             Err(if hinted {
                 EvalError::function_hint(s.clone()).with_opt_span(*span)
+            } else if crate::special::is_special_form_name(s) {
+                EvalError::special_form_hint(s.clone()).with_opt_span(*span)
             } else {
                 EvalError::symbol_not_found(s.clone()).with_opt_span(*span)
             })
