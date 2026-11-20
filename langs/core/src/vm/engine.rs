@@ -3478,6 +3478,7 @@ pub(crate) fn attach_instruction_span(
         EvalError::SymbolNotFound(_, span)
         | EvalError::UndefinedFunction(_, span)
         | EvalError::FunctionHint(_, span)
+        | EvalError::SpecialFormHint(_, span)
         | EvalError::UnhandledEffect(_, span)
         | EvalError::InvalidForm(_, span)
         | EvalError::MacroError(_, span)
@@ -3651,13 +3652,25 @@ fn resolve_slot_target(
         // All resolution misses keep the WP-07 wording "symbol not found"
         // (modules.rs and the toolchain contracts pin it; the Lisp-2
         // semantics live in the resolution ORDER, not the message text —
-        // ADR-044 增补注).
-        SlotNs::Fn => Err(EvalError::symbol_not_found(name)),
+        // ADR-044 增补注). A special-form name is not a miss but a
+        // non-function read: the form dispatches by name and never sits
+        // in a slot, so `[:global-fn "defun"]` and friends get the
+        // introspection hint instead of a dead end.
+        SlotNs::Fn => {
+            if crate::special::is_special_form_name(name) {
+                Err(EvalError::special_form_hint(name))
+            } else {
+                Err(EvalError::symbol_not_found(name))
+            }
+        }
         // ADR-044: a value read of a defun name gets the #' hint (same
-        // symbol-not-found category).
+        // symbol-not-found category); a special-form name gets the
+        // introspection hint.
         SlotNs::Value => {
             if !name.contains('/') && (env.get_fn(name).is_some() || root.get_fn(name).is_some()) {
                 Err(EvalError::function_hint(name))
+            } else if crate::special::is_special_form_name(name) {
+                Err(EvalError::special_form_hint(name))
             } else {
                 Err(EvalError::symbol_not_found(name))
             }

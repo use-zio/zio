@@ -95,14 +95,14 @@ positive
 
 ** 3.1 保留名与特殊形式优先
 
-位于 head 位置的名字先查特殊形式表（44 名，单一来源：​=langs/core/src/special/mod.rs=​ 的 =special_form_handler=​，​=is_special_form_name=​ 由同一张表派生）。当前规则（两面不同，均为实跑/实现核对，2026-11-10）：
+位于 head 位置的名字先查特殊形式表（52 名，单一来源：​=langs/core/src/special/mod.rs=​ 的 =special_form_handler=​，​=is_special_form_name=​ 由同一张表派生）。当前规则三面一致：特殊形式优先，同名宏不生效（AST 面先查表再展开宏；编译面 =zc-expand-once=​ 对特殊形式名跳过宏展开；元求值面 =zi-e-special=​ cond 序同序——ADR-044 L1 决定 4，std.cl 的 flet/labels 影子宏已随之退役）。
 
 | 同名定义 | AST／元循环面 | 编译面（生产路径） |
 |---+---+---|
 | 普通函数 | 特殊形式优先：head 位按特殊形式处理，函数体只在非 head 位按值调用 | 同左（见语言参考 and/or 条目） |
-| =defmacro= | 特殊形式优先，同名宏永不生效（eval 先查特殊形式表再展开宏） | *宏遮蔽特殊形式*​：宏定义之后的代码，head 位同名调用按宏展开（实跑：​=(defmacro and [x] 999)=​ 后 =(and 1 2)=​ 走宏并报其 arity 错误；后编译的函数体内同样遮蔽） |
+| =defmacro= | 特殊形式优先，同名宏永不生效（eval 先查特殊形式表再展开宏） | 同左（=zc-expand-once=​ 对特殊形式名跳过宏展开，ADR-044 L1 决定 4） |
 
-44 名清单：
+52 名清单：
 
 #+BEGIN_SRC text
 quote  quasiquote  unquote  unquote-splicing  set!  def  defn  defun  if
@@ -112,9 +112,10 @@ with-handlers  restart-case  invoke-restart  find-restart  unwind-protect
 condition?  signal-condition!  error!  call-cc  dynamic-wind
 flet  labels  lambda  defvar  defparameter  defconstant  function
 values  multiple-value-bind  multiple-value-list  nth-value  multiple-value-call
+perform  handle
 #+END_SRC
 
-其中 =call-cc=​ 与 =dynamic-wind=​ 只在指令 VM（编译路径）可用，AST 面按 ADR-021 类型化拒绝而非提供第二套语义。保留名清单与实现表同步维护：改表必改本节。
+其中 =call-cc=​、=dynamic-wind=​、=perform=​ 与 =handle=​ 只在指令 VM（编译路径）可用，AST 面按 ADR-021／ADR-043 类型化拒绝而非提供第二套语义。保留名清单与实现表同步维护：改表必改本节。
 
 * 4. quote 与 quasiquote
 

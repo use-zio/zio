@@ -10,9 +10,9 @@
 
 #+BEGIN_SRC zio
 ;; 线性递归（非尾形式）：栈深 O(n)
-(defn sum-naive [xs] (if (empty? xs) 0 (+ (first xs) (sum-naive (rest xs)))))
+(defun sum-naive [xs] (if (empty? xs) 0 (+ (first xs) (sum-naive (rest xs)))))
 ;; 尾递归 + 累加器：栈深 O(1)
-(defn sum-tail [xs]
+(defun sum-tail [xs]
   (loop [xs xs acc 0]
     (if (empty? xs) acc (recur (rest xs) (+ acc (first xs))))))
 (sum-tail (range 100000))

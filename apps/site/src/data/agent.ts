@@ -6,13 +6,13 @@ export const scenarios: Record<string, string> = {
 (def env {:weather {:city "Hangzhou" :temp-c 24 :cond "sunny"}
           :calc    {:expr "40 + 2" :value 42}})
 
-(defn route [msg]
+(defun route [msg]
   (cond
     ((str-contains? msg "天气") :weather)
     ((str-contains? msg "计算") :calc)
     (else :none)))
 
-(defn agent [msg]
+(defun agent [msg]
   (let* [tool (route msg)]
     (cond
       ((= tool :weather)
@@ -31,7 +31,7 @@ export const scenarios: Record<string, string> = {
   cspAgents: `;; ── 多 Agent CSP 通道协作 ──
 (def bus (chan 8))
 
-(defn worker [name payload]
+(defun worker [name payload]
   (do
     (send! bus {:from name :msg payload})
     (str name " 已投递: " payload)))
@@ -40,15 +40,15 @@ export const scenarios: Record<string, string> = {
 (def b (worker "executor" "执行: 抓取数据"))
 
 (def inbox (list (recv! bus) (recv! bus)))
-(defn summarize [acc m]
+(defun summarize [acc m]
   (str acc (get m :from) " → " (get m :msg) "；"))
-(str "协调者收到 ⇒ " (reduce summarize "" inbox))`,
+(str "协调者收到 ⇒ " (reduce #'summarize "" inbox))`,
 
   llmPipeline: `;; ── LLM 结构化输出管道（模拟补全 → 提取 → JSON 序列化）──
 (def mock-llm {:summary {:tldr "Zio 是通用 Lisp" :tokens 12}
                :extract {:entity "Zio" :score 95}})
 
-(defn run-pipeline [kind text]
+(defun run-pipeline [kind text]
   (let* [c (get mock-llm kind)]
     (cond
       ((= kind :summary)

@@ -385,9 +385,9 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
     use EvalError::*;
     let (payload, context) = match error {
         SymbolNotFound(name, span) => (ErrorPayload::Symbol(name.clone()), span),
-        // ADR-044: both new resolution failures carry a name payload and
+        // ADR-044: all three resolution rejections carry a name payload and
         // stay in the symbol-not-found catch family.
-        UndefinedFunction(name, span) | FunctionHint(name, span) => {
+        UndefinedFunction(name, span) | FunctionHint(name, span) | SpecialFormHint(name, span) => {
             (ErrorPayload::Symbol(name.clone()), span)
         }
         UnhandledEffect(op, span) => (ErrorPayload::Symbol(op.clone()), span),

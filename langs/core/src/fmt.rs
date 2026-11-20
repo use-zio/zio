@@ -134,8 +134,8 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
                 }
             }
             '#' => match chars.get(index + 1) {
-                // `#{` opens a set literal, `#(` an anonymous-function
-                // form; both are printed as written.
+                // `#{` opens a set literal, `#(` a vector literal; both
+                // are printed as written (ADR-034 dispatch whitelist).
                 Some('{') => ("#{".to_string(), index + 2),
                 Some('(') => ("#(".to_string(), index + 2),
                 // `#\c` is a char literal: one token, so the printer

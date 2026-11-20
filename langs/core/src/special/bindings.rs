@@ -258,6 +258,13 @@ pub fn do_function(
             if let Some(value) = root.get(s) {
                 return Ok(TailResult::Value(value));
             }
+            // A special-form name dispatches by name and never sits in a
+            // slot, so a `(function x)` read of one is a rejection, not a
+            // miss: same `symbol-not-found` catch category, but the message
+            // teaches the introspection path instead of a dead end.
+            if crate::special::is_special_form_name(s) {
+                return Err(EvalError::special_form_hint(s.clone()));
+            }
             // WP-07 wording pinned across contracts (ADR-044 增补注):
             // all resolution misses read "symbol not found".
             Err(EvalError::symbol_not_found(s.clone()))
