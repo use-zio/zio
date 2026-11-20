@@ -1,6 +1,6 @@
 import { createZioEditor, type ZioEditorHandle } from './zio-editor';
 
-const INITIAL_SOURCE = '(defn square [x] (* x x))\n(square 7)';
+const INITIAL_SOURCE = '(defun square [x] (* x x))\n(square 7)';
 
 function initDocExecution() {
   const panel = document.querySelector<HTMLElement>('#doc-execution');

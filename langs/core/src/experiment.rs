@@ -664,6 +664,7 @@ fn error_kind_name(error: &EvalError) -> &'static str {
     match error {
         EvalError::SymbolNotFound(..) | EvalError::UndefinedFunction(..) => "SymbolNotFound",
         EvalError::FunctionHint(..) => "SymbolNotFound",
+        EvalError::SpecialFormHint(..) => "SymbolNotFound",
         EvalError::UnhandledEffect(..) => "UnhandledEffect",
         EvalError::ParkEffect(_) => "Park",
         EvalError::NotAFunction { .. } | EvalError::TypeError { .. } => "TypeError",

@@ -16,10 +16,10 @@ user
 
 * 函数与闭包
 
-函数是一等值；=defn=​（CL 主面用 =defun=​）定义具名函数，=fn= 产生匿名函数。
+函数是一等值；=defun=​（CL 主面）定义具名函数，=defn= 是值命名空间的便利别名，=fn= 产生匿名函数。
 
 #+BEGIN_SRC zio
-(defn greet [name & prefixes]
+(defun greet [name & prefixes]
   (str (or (first prefixes) "Hello") ", " name "!"))
 (greet "zio" "Hi")
 ;; => "Hi, zio!"

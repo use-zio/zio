@@ -131,6 +131,12 @@ pub enum EvalError {
     /// function slot (a `defun`). Same `symbol-not-found` catch category;
     /// the message carries the `#'` hint the migration guide points at.
     FunctionHint(String, SpanContext),
+    /// ADR-044: `(function x)` / `#'x` on a special-form name. Special
+    /// forms are dispatched by name and are not function values, so the
+    /// read is a rejection — but the message teaches the introspection
+    /// path (`(help 'x)` / `(doc 'x)`) instead of a dead-end miss. Same
+    /// `symbol-not-found` catch category as `FunctionHint`.
+    SpecialFormHint(String, SpanContext),
     /// ADR-043 S1: a `perform` found no dynamic handler clause for its op.
     /// Catchable as `unhandled-effect` (and by `any`); the message names
     /// the effect op.
@@ -337,6 +343,13 @@ impl std::fmt::Display for EvalError {
                 ),
                 ctx,
             ),
+            SpecialFormHint(s, ctx) => with_loc(
+                f,
+                format_args!(
+                    "{s} is a special form, not a function value; query it with (help '{s}) or (doc '{s})",
+                ),
+                ctx,
+            ),
             UnhandledEffect(op, ctx) => with_loc(f, format_args!("unhandled effect: {op}"), ctx),
             // Never surfaces: the scheduler driver converts the park
             // before any envelope reports it (ADR-043 S2).
@@ -512,6 +525,12 @@ impl EvalError {
     /// the `#'name` hint.
     pub fn function_hint(name: impl Into<String>) -> Self {
         EvalError::FunctionHint(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-044: `(function x)` on a special-form name — catchable as
+    /// `symbol-not-found`, message points at `(help 'x)` / `(doc 'x)`.
+    pub fn special_form_hint(name: impl Into<String>) -> Self {
+        EvalError::SpecialFormHint(name.into(), SpanContext::DUMMY)
     }
 
     pub fn invalid_form(msg: impl Into<String>) -> Self {
@@ -735,6 +754,7 @@ impl EvalError {
             SymbolNotFound(_, c)
             | UndefinedFunction(_, c)
             | FunctionHint(_, c)
+            | SpecialFormHint(_, c)
             | UnhandledEffect(_, c)
             | InvalidForm(_, c)
             | MacroError(_, c)
@@ -821,6 +841,7 @@ impl EvalError {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
             Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
             Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
+            Self::SpecialFormHint(s, _) => Self::SpecialFormHint(s, ctx),
             Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
             Self::ParkEffect(_) => {
                 // A park crosses no user-visible span boundary; the driver
@@ -932,6 +953,7 @@ impl EvalError {
             Self::SymbolNotFound(_, context)
             | Self::UndefinedFunction(_, context)
             | Self::FunctionHint(_, context)
+            | Self::SpecialFormHint(_, context)
             | Self::UnhandledEffect(_, context)
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)

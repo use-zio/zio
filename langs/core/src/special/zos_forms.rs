@@ -654,7 +654,8 @@ pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
     match e {
         EvalError::SymbolNotFound(..)
         | EvalError::UndefinedFunction(..)
-        | EvalError::FunctionHint(..) => "symbol-not-found",
+        | EvalError::FunctionHint(..)
+        | EvalError::SpecialFormHint(..) => "symbol-not-found",
         EvalError::TypeError { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }

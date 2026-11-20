@@ -61,7 +61,7 @@ flowchart TD
     Foreign --> Platforms
 #+END_SRC
 
-- *写程序*​：从[[../manual/syntax-reference.org][语法参考]]进入，再以[[../manual/language-reference.org][语言参考]]核对值、绑定、函数、集合与控制形式。
+- *写程序*​：从[[../book/syntax-reference.org][语法参考]]进入，再以[[../book/language-reference.org][语言参考]]核对值、绑定、函数、集合与控制形式。
 - *扩展语言*​：先读[[eval-pipeline.org][求值与编译]]的语法、展开与阶段合同，再读 [[zos-spec.org][ZOS]]；宏与 MOP 不是互相替代的扩展点。
 - *理解执行与性能*​：先读[[zio-architecture.org][架构]]的模块及资源边界，再讨论布局、GC、分派缓存或 FFI；先固定语义，再比较表示成本。
 - *做工具、Agent 与交付*​：先读[[ai-language-interaction.org][语言交互]]及[[libdoc-convention.org][元数据约定]]，区分查询、运行与修改，再处理依赖闭包、授权和平台 profile。

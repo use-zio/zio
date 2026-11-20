@@ -19,6 +19,6 @@ Zio 是 Lisp 家族的通用编程语言。以表达式组织计算，以函数�
 
 #+BEGIN_SRC zio
 (println "Hello, Zio!")
-(defn square [x] (* x x))
+(defun square [x] (* x x))
 (println (square 7))
 #+END_SRC
