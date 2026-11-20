@@ -23,7 +23,7 @@ zio --version
 
 #+BEGIN_SRC zio
 (println "Hello, Zio!")
-(defn square [x] (* x x))
+(defun square [x] (* x x))
 (println (square 7))
 #+END_SRC
 

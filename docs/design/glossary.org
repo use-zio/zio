@@ -2,7 +2,7 @@
 #+DESCRIPTION: 术语定义不绑定 Rust 类型、文件布局或工程阶段。规范见语言地图、架构及 ADR；使用语法见手册。
 #+ORDER: 7
 
-术语定义不绑定 Rust 类型、文件布局或工程阶段。规范见[[language-map.org][语言地图]]、[[zio-architecture.org][架构]]及 [[adrs.org][ADR]]；使用语法见[[../manual/index.org][手册]]。
+术语定义不绑定 Rust 类型、文件布局或工程阶段。规范见[[language-map.org][语言地图]]、[[zio-architecture.org][架构]]及 [[adrs.org][ADR]]；使用语法见[[../book/index.org][手册]]。
 
 * 语言与程序
 
