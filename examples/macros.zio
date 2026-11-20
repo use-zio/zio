@@ -16,11 +16,11 @@
 ;; quasiquote (`) writes the template directly; ~ evaluates a hole,
 ;; ~@ splices a list into the template.
 (defmacro nif [expr pos zero neg]
-  `(let [n ~expr]
+  `(let [n ,expr]
      (cond
-       ((pos? n) ~pos)
-       ((zero? n) ~zero)
-       (else ~neg))))
+       ((pos? n) ,pos)
+       ((zero? n) ,zero)
+       (else ,neg))))
 
 (println (nif 5 "positive" "zero" "negative"))     ;; "positive"
 (println (nif 0 "positive" "zero" "negative"))     ;; "zero"
@@ -30,7 +30,7 @@
 
 (println "=== infix macro ===")
 (defmacro infix [expr]
-  `(~(nth expr 1) ~(nth expr 0) ~(nth expr 2)))
+  `(,(nth expr 1) ,(nth expr 0) ,(nth expr 2)))
 
 (println (infix (1 + 2)))     ;; 3
 (println (infix (10 * 5)))    ;; 50
@@ -39,7 +39,7 @@
 
 (println "=== splice macro ===")
 (defmacro my-list [& xs]
-  `(list ~@xs))
+  `(list ,@xs))
 (println (my-list 1 2 3))     ;; (1 2 3)
 
 ;; ── Macroexpand demo ──────────────────────────────────────────
@@ -56,8 +56,8 @@
 
 (println "=== def-logger macro (generating functions) ===")
 (defmacro def-logger [name level]
-  `(defun ~name [& msg]
-     (println (str "[" ~level "] " (apply str msg)))))
+  `(defun ,name [& msg]
+     (println (str "[" ,level "] " (apply str msg)))))
 
 (def-logger log-info "INFO")
 (def-logger log-error "ERROR")

@@ -7,7 +7,7 @@
 (def spin ((fn [] (let [f nil] (do (set! f (fn [] f)) f)))))
 
 ;; A procedural macro survives with its definition environment.
-(defmacro twice [e] `(+ ~e ~e))
+(defmacro twice [e] `(+ ,e ,e))
 
 ;; A module whose exports and environment travel in the image.
 (module session :export [answer] (def answer 42))
