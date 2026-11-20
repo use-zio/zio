@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_ziosession_free: (a: number, b: number) => void;
+export const build_info: (a: number) => void;
 export const eval_zio: (a: number, b: number, c: number) => void;
 export const parse_zio: (a: number, b: number, c: number, d: number, e: number) => void;
 export const ziosession_add_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
