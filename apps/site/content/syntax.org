@@ -65,7 +65,7 @@
 ='x= 读作 =(quote x)=；=#'= 是函数引用糖；反引号 + =~= + =~@= 是准引用三件套（*不是* Clojure 的逗号记号）。
 
 #+BEGIN_SRC zio
-['x #'map `(a ~(+ 1 2))]
+['x #'map `(a ,(+ 1 2))]
 #+END_SRC
 
 ** 结构化注释即文档（ADR-025）
@@ -198,7 +198,7 @@ counter
 
 #+BEGIN_SRC zio
 (defmacro my-when [test & body]
-  `(if ~test (do ~@body) nil))
+  `(if ,test (do ,@body) nil))
 (my-when true 1 2 3)
 #+END_SRC
 

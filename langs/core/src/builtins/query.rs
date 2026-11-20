@@ -51,17 +51,17 @@ pub static SPECIAL_FORMS: &[SpecialFormInfo] = &[
     SpecialFormInfo {
         name: "quasiquote",
         signature: "form",
-        doc: "(quasiquote form) — 模板求值（读作 `form）：模板内 ~expr 求值嵌入，~@expr 求值后把列表/向量的元素展开拼接；嵌套反引号按深度配对，更深层的 ~ 原样重建。",
+        doc: "(quasiquote form) — 模板求值（读作 `form）：模板内 ,expr 求值嵌入，,@expr 求值后把列表/向量的元素展开拼接；嵌套反引号按深度配对，更深层的 , 原样重建。",
     },
     SpecialFormInfo {
         name: "unquote",
         signature: "form",
-        doc: "(unquote form) — 求值 ~expr 并嵌入最近的 quasiquote 模板；在模板之外出现是类型化错误。",
+        doc: "(unquote form) — 求值 ,expr 并嵌入最近的 quasiquote 模板；在模板之外出现是类型化错误。",
     },
     SpecialFormInfo {
         name: "unquote-splicing",
         signature: "form",
-        doc: "(unquote-splicing form) — 求值 ~@expr 并把其列表/向量元素展开进外围模板；模板之外或求值结果不是序列是类型化错误。",
+        doc: "(unquote-splicing form) — 求值 ,@expr 并把其列表/向量元素展开进外围模板；模板之外或求值结果不是序列是类型化错误。",
     },
     SpecialFormInfo {
         name: "set!",

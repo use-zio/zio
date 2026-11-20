@@ -119,14 +119,14 @@ perform  handle
 
 * 4. quote 与 quasiquote
 
-='x=​ 等价于 =(quote x)=​；反引号构造模板，​=~=​ 求值，​=~@=​ 拼接列表或向量。不是 Common Lisp 的逗号语法。嵌套模板按深度处理；映射允许键和值 unquote，不支持键值拼接；模板外 unquote、模板根处拼接和非序列拼接拒绝。详见[[language-reference.org#引用与模板][引用与模板]]。
+='x=​ 等价于 =(quote x)=​；反引号构造模板，逗号 =,​ 求值，=,@=​ 拼接列表或向量——Common Lisp 正字（ADR-052；曾用的 =~​/=​~@=​ 拼写已退役，逗号不是空白）。嵌套模板按深度处理；映射允许键和值 unquote，不支持键值拼接；模板外 unquote、模板根处拼接和非序列拼接拒绝。详见[[language-reference.org#引用与模板][引用与模板]]。
 
 *示例 2：代码是数据，但不会自动执行。*
 
 #+BEGIN_SRC zio
 (println '(+ 1 2))
-(println (let [x 3] `(+ ~x 1)))
-(println `[0 ~@(list 1 2)])
+(println (let [x 3] `(+ ,x 1)))
+(println `[0 ,@(list 1 2)])
 (println (eval '(+ 1 2)))
 #+END_SRC
 
@@ -177,7 +177,7 @@ perform  handle
 *示例 4：两类宏，不引入展开期副作用。*
 
 #+BEGIN_SRC zio
-(defmacro twice [e] `(+ ~e ~e))
+(defmacro twice [e] `(+ ,e ,e))
 (println (twice 6))
 (println (macroexpand-1 '(twice 3)))
 (defmacro choose-first (syntax-rules () ((_ x y) x)))

@@ -201,7 +201,7 @@ fn quote_and_nested_quasiquote() {
         "",
     );
     contract(
-        "(let [x 5 xs [6 7]] `(a ~x ~@xs `(b ~unbound)))",
+        "(let [x 5 xs [6 7]] `(a ,x ,@xs `(b ,unbound)))",
         Value::List(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
@@ -220,8 +220,8 @@ fn quote_and_nested_quasiquote() {
         ])),
         "",
     );
-    contract("`[0 ~@(list 1 2) ~(+ 1 2)]", integers(&[0, 1, 2, 3]), "");
-    contract("(get `{:k ~(+ 2 2)} :k)", Value::Integer(4), "");
+    contract("`[0 ,@(list 1 2) ,(+ 1 2)]", integers(&[0, 1, 2, 3]), "");
+    contract("(get `{:k ,(+ 2 2)} :k)", Value::Integer(4), "");
 }
 
 #[test]
@@ -688,14 +688,14 @@ fn local_forward_definitions_share_bindings() {
     for source in [
         "(let [] (defn f [] g) (if true (def g 7) nil) (f))",
         "(let [] (defn f [] g) (do (def g 7)) (f))",
-        "(let [] (defn f [] g) `(~(def g 7)) (f))",
-        "(let [] (defn f [] g) `(~@(do (def g 7) [1])) (f))",
-        "(let [] (defn f [] g) `(~`(~(def g 7))) (f))",
+        "(let [] (defn f [] g) `(,(def g 7)) (f))",
+        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (f))",
+        "(let [] (defn f [] g) `(,`(,(def g 7))) (f))",
     ] {
         contract(source, Value::Integer(7), "");
     }
     contract(
-        "(def g 1) (let [] (defn f [] g) `(`(~(def g 7))) (f))",
+        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (f))",
         Value::Integer(1),
         "",
     );

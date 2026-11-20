@@ -167,7 +167,7 @@ fn unquote_outside_quasiquote(
     _: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     Err(EvalError::invalid_form(
-        "unquote (~ / ~@) used outside quasiquote (`)",
+        "unquote (, / ,@) used outside quasiquote (`)",
     ))
 }
 
@@ -178,7 +178,7 @@ fn unquote_splicing_outside(
     _: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     Err(EvalError::invalid_form(
-        "unquote-splicing (~ / ~@) used outside quasiquote (`)",
+        "unquote-splicing (, / ,@) used outside quasiquote (`)",
     ))
 }
 

@@ -115,7 +115,7 @@ fn token_span(input: &str, source_id: SourceId, start: BytePos, end: BytePos) ->
 /// Read from tokens using an explicit stack.
 /// Stack entries: (open_delim, items, start_pos_of_delim).
 ///
-/// `depth` counts reader-macro recursion (`'`/`` ` ``/`~`/`~@`, `#(`,
+/// `depth` counts reader-macro recursion (`'`/`` ` ``/`,`/`,@`, `#(`,
 /// `#{`); combined with the explicit stack's length it bounds total
 /// tree depth, which also bounds the recursive drop of the tree.
 fn read_from_tokens(
@@ -167,7 +167,7 @@ fn read_from_tokens(
                     return Ok((quoted, tokens.peek().is_some()));
                 }
             }
-            "`" | "~" | "~@" => {
+            "`" | "," | ",@" => {
                 if tokens.peek().is_none()
                     || tokens
                         .peek()
@@ -175,11 +175,11 @@ fn read_from_tokens(
                 {
                     return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                 }
-                // Reader macro: `x → (quasiquote x), ~x → (unquote x),
-                // ~@x → (unquote-splicing x)
+                // Reader macro: `x → (quasiquote x), ,x → (unquote x),
+                // ,@x → (unquote-splicing x)
                 let form = match token.text.as_str() {
                     "`" => "quasiquote",
-                    "~" => "unquote",
+                    "," => "unquote",
                     _ => "unquote-splicing",
                 };
                 let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;

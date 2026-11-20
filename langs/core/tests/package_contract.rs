@@ -737,7 +737,7 @@ fn module_macro_body_resolves_in_the_defining_env() {
         "macro-module-env",
         r#"(module :mm :export [run]
              (defn helper [x] (str "mod:" x))
-             (defmacro wrap [e] `(helper ~e))
+             (defmacro wrap [e] `(helper ,e))
              (defn run [] (wrap "x")))
            (require :mm :refer [run])
            (defn helper [x] (str "user:" x))
@@ -761,7 +761,7 @@ fn module_defined_macros_expand_for_consumers() {
         "module-macros",
         r#"(module :mm :export [greet-twice make-greeter]
              (defn helper [x] (str "<" x ">"))
-             (defmacro twice-m [e] `(str ~e ~e))
+             (defmacro twice-m [e] `(str ,e ,e))
              (defn greet-twice [n] (twice-m (helper n)))
              (defn make-greeter [] (fn [name] (twice-m (helper name)))))
            (require :mm :refer [greet-twice make-greeter])

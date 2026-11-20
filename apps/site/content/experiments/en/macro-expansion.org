@@ -15,7 +15,7 @@ A macro receives unevaluated code and returns data convertible back into express
 Define =twice=, then expand without executing:
 
 #+BEGIN_SRC zio
-(defmacro twice [e] `(+ ~e ~e))
+(defmacro twice [e] `(+ ,e ,e))
 (println (macroexpand-1 '(twice 3)))
 #+END_SRC
 

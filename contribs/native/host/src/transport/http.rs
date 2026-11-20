@@ -91,7 +91,7 @@ fn token(value: &str) -> bool {
     !value.is_empty()
         && value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|,".contains(&byte))
 }
 fn header_value(value: &str) -> bool {
     value

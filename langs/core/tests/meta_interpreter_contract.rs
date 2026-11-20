@@ -54,7 +54,7 @@ fn meta_reader_reconstructs_current_literals_without_execution() {
     let (ctx, io) = context();
     let source = r#"; comment
 nil true false -42 1.5 1e3 :ready "中\n\t\\\q"
-'x `(a ~b ~@c) #(1 2) #{:x :y}
+'x `(a ,b ,@c) #(1 2) #{:x :y}
 #\界 #\space #\newline #\( {:a [1 2] :b '(x)}"#;
     let Value::Vector(nodes) = invoke(&ctx, "zio-meta-read", source) else {
         panic!("syntax vector expected");

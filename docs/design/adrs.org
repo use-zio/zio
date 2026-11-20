@@ -1488,3 +1488,22 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *代价*：闭包在 init 中捕获兄弟绑定的既有写法一律失效（let* 承接）；同 let 闭包共享绑定仅限 body；文档与教程内容重写；站点 playground 依赖 alias 形状不受影响但内容待随章节翻转。
 
 *约束*：合同先行——bindings_semantics_contract.rs（7 测试 × 3 面）钉住形状／并行／顺序／独立组／闭包捕获／loop 契约／生成包装顺序；五门照旧；wire 不变（无新指令，self-build 固定点不受影响）；不进入本 ADR：unquote 逗号正字（ADR-052）、tagbody/go、flet/labels 隔离语义修订、loop 多形式 body。
+
+* ADR-052：unquote 逗号正字——`,​／​,@` 唯一拼写，`~​／​~@` 退役
+
+*状态：已采纳；读取面交付（Rust reader／meta reader／fmt/testing 词法器同步）。*
+
+*背景*：2026-11-21 用户裁决（ADR-051 同轮）：unquote 拼写采纳 CL 逗号正字，**不保留 ~ 别名**。翻转前 unquote 是 Clojure 式 `~`／`~@`，且逗号连空白都不是（`,x` 静默读成含逗号的符号）；与「语法形状 CL 化」的底色裁决相悖。实测全仓 .zio 代码位置（非注释非字符串）零逗号、`~` 前缀仅 10 处 + 内联源 50 处 + 文档示例 21 处——迁移成本近乎为零。
+
+*决定*：
+
+1. *拼写*：`,x` 读作 =(unquote x)=​、​=,@x=​ 读作 =(unquote-splicing x)=​——与反引号 =`​ 一起构成 CL 正字。=,​/=​,@=​ 之外的拼写不再存在：=~​ 成为普通符号字符（=~x=​ 读作符号 =~x=​），不再进入任何词法器的前缀表。
+2. *逗号地位*：逗号从符号字符集中移除——它是 token 边界（原子终止符），不再是静默错误源；单独出现（不在 quasiquote 内）走既有的 unquote 外用类型化拒绝。字符串内的逗号不受影响。
+3. *四面同步*：Rust lexer／reader、meta reader（reader.zio 的前缀表与原子终止集）、fmt 词法器、testing 词法器、language-server 与 host 内联词法——同一正字。fmt/testing 对 =,​/=​,@=​ 的 hug 规则与旧 =~​/=​~@=​ 相同。
+4. *迁移记录*：assets/tests/macros.zio 10 处（.zio 唯一代码位）；.rs 内联源与 doc 注释 50 处（含 fmt/testing 词法器本体、special/data.rs 注释、runtime/toolchain 等合同）；org 代码块 21 处（docs/book、site syntax/tutorial/experiments/concepts）；正文重写（syntax-reference 拼写行、language-reference 引用与模板、feature-matrix 行）；release-0.3.md 的「~→, 排除项」就此兑现。
+
+*理由*：CL 底色的自然推论——逗号是 CL 传统六十年的正字，而 =~=​ 是 Clojure 对「逗号＝空白」惯例的让步；Zio 里逗号不是空白，Clojure 的让步基础不成立。让 =~=​ 回归符号字符、逗号成为 token 边界，消除 =,x=​ 静默读成符号的隐患。
+
+*代价*：用过 =~​/=​~@=​ 的既有源码与文档一次性迁移（量级见背景）；站点 playground 内容随 wasm 重建同步；Clojure 习惯用户的肌肉记忆需要转换。
+
+*约束*：reader 合同（runtime_contract 的 quasiquote 矩阵、reader_dispatch、syntax_atom、fmt_contract）按新拼写更新；wire 不变；quasiquote 的深度／容器合同不变（本 ADR 只改拼写，不改语义）；不进入本 ADR：dotted pair、#tag、reader 宏用户定义。

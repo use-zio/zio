@@ -15,7 +15,7 @@
 定义 =twice=，然后只展开不执行：
 
 #+BEGIN_SRC zio
-(defmacro twice [e] `(+ ~e ~e))
+(defmacro twice [e] `(+ ,e ,e))
 (println (macroexpand-1 '(twice 3)))
 #+END_SRC
 

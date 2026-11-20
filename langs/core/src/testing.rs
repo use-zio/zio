@@ -23,18 +23,19 @@ pub(crate) fn test_tokenize(input: &str) -> Vec<String> {
                 chars.next();
             }
             // Mirror the real lexer: backquote and unquote are their
-            // own tokens, with `~@` kept together.
+            // own tokens, with `,@` kept together.
             '`' => {
                 tokens.push("`".to_string());
                 chars.next();
             }
-            '~' => {
+            // ADR-052: `,`/`,@` are the unquote prefixes.
+            ',' => {
                 chars.next();
                 if chars.peek() == Some(&'@') {
                     chars.next();
-                    tokens.push("~@".to_string());
+                    tokens.push(",@".to_string());
                 } else {
-                    tokens.push("~".to_string());
+                    tokens.push(",".to_string());
                 }
             }
             '"' => {
@@ -72,7 +73,7 @@ pub(crate) fn test_tokenize(input: &str) -> Vec<String> {
             _ => {
                 let mut atom = String::new();
                 while let Some(&c) = chars.peek() {
-                    if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
+                    if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';' {
                         break;
                     }
                     atom.push(chars.next().unwrap());
@@ -104,11 +105,11 @@ pub(crate) fn test_read_tokens(
                     return Ok((quoted, tokens.peek().is_some()));
                 }
             }
-            "`" | "~" | "~@" => {
+            "`" | "," | ",@" => {
                 let (inner, _) = test_read_tokens(tokens)?;
                 let form = match token.as_str() {
                     "`" => "quasiquote",
-                    "~" => "unquote",
+                    "," => "unquote",
                     _ => "unquote-splicing",
                 };
                 let wrapped = Sexp::List(im::vector![Sexp::Symbol(form.into(), None), inner], None);

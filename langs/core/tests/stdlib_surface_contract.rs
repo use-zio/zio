@@ -197,7 +197,7 @@ fn gensym_produces_unique_usable_symbol_names() {
         // The whole point (defmacro without hygiene): the generated name
         // can carry a binding through a macro expansion.
         (
-            "(defmacro seven [] (let [g (gensym)] `(let [~g 42] ~g))) (seven)",
+            "(defmacro seven [] (let [g (gensym)] `(let [,g 42] ,g))) (seven)",
             "42",
         ),
     ]);

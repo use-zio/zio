@@ -20,7 +20,7 @@ pub fn do_quote(args: &[Sexp]) -> Result<TailResult, EvalError> {
 // ── quasiquote ─────────────────────────────────────────────────────
 
 /// (quasiquote form) — template written as `` `form ``. A `~expr` inside the
-/// template evaluates; a `~@expr` splices a list or vector into the enclosing
+/// template evaluates; a `,@expr` splices a list or vector into the enclosing
 /// list or vector. A nested backquote increases depth: only the `~` at the
 /// matching depth evaluates, deeper ones are rebuilt literally.
 pub fn do_quasiquote(
@@ -62,7 +62,7 @@ fn quasi(
         return match (name, depth) {
             ("unquote", 1) => Ok(engine.eval_expr(inner, env, false)?.into_value()),
             ("unquote-splicing", 1) => Err(EvalError::invalid_form(
-                "unquote-splicing (~@) outside of a list or vector template",
+                "unquote-splicing (,@) outside of a list or vector template",
             )),
             ("quasiquote", _) => {
                 let mut out = im::Vector::new();
