@@ -33,14 +33,14 @@ ZIO_APP_ENTRY=main target/debug/zio-cli \
 
 ```sh
 tools/build-site-zioge.sh -o /tmp/p7a-site.zioge     # 打包 app 镜像（含概念图与静态资源）
-ZIO_APP_ENTRY=main target/release/zio-cli \
+target/release/zio-cli \
   --app /tmp/p7a-site.zioge \
   --app-bind 127.0.0.1:8080 \
   --app-root /tmp/some-app-root                      # 无 --app-web-root：内容与资源全部来自镜像
 ```
 
 - 镜像 = app 清单（`:entry main`）+ 求值后环境 + 容器资源区
-  （`data/concepts-graph.json`、`styles.css`）。launcher 开箱全校验后
+  （概念图、样式；下文的本地验证另包含 favicon 和 PNG）。launcher 以清单 `:entry` 为入口，开箱校验后
   restore，`host/resource-read` / `host/resource-bytes` / `host/resource-names`
   从容器资源区取内容与静态资源；runner 二进制须与 runtime 同目录
   （或 `ZIO_EXPERIMENT_RUNNER` 指定）。
@@ -132,16 +132,18 @@ ZIO_APP_ENTRY=main target/release/zio-cli \
 
 ## 自验证
 
+`--image` 与下文的镜像资源覆盖来自 P7-a 的本地工作区验证，依赖配套的自检和打包脚本改动。源码模式是当前提交可直接使用的自检入口。验证范围见 [版本计划](../../docs/plan/next-release-zioge-live-site.md#115-官网加载版本化-zio-产物审查提案)。
+
 ```sh
-cargo build -p zio-cli
+cargo build -p zio-cli -p zio-host --bin zio-cli --bin zio-experiment-runner
 node apps/server/selfcheck.mjs
 ```
 
-脚本无外部依赖（node 内置模块）。流程：造最小 web-root（复制只读内容源 +
-styles.css + favicon.svg）→ 启动应用 → 验证 SSR、版本／语言、类型化错误、
-静态资源及并发，再实际创建和运行实验、核对独立 runner 进程、验证步骤间
-状态保留、重置和关闭。`239d942` 的提交记录为 21 PASS / 0 SKIP / 0 FAIL；
-这是 HTTP 自检，不是 zioge 交付或真实浏览器验收。
+默认模式从源码和临时 web-root 启动。镜像模式使用 `tools/build-site-zioge.sh`
+打包，将 runtime 与 runner 暂存到镜像所在目录，主实例仅依赖产物和显式 app-root，
+直接从镜像读内容和静态资源。本地验证用 `node apps/server/selfcheck.mjs --image` 启动镜像模式。两种模式均经真实 HTTP 验证 SSR、版本／语言、独立
+runner 执行、步骤间状态、重置和关闭；镜像模式另外逐字节比对 PNG。OIDC 的辅助
+实例沿用源码入口和本地 provider 夹具。本自检覆盖 HTTP 行为，浏览器验收另有记录。
 
 ## 模块结构
 
@@ -159,9 +161,9 @@ apps/server/
 
 ## 边界与已知事项
 
-- **实验 API 已接通**，实验页仍为纯展示；无 JS 执行、观察和重置尚未验收。
-- 上述启动方式仍依赖源码入口与宿主内容目录。正式形态须从站点 zioge 读取
-  内容与资源并在无 checkout 环境启动，见 [P7-a 交付闭环](../../docs/plan/next-release-zioge-live-site.md#114-p7-a-交付闭环)。
+- 实验页的原生表单支持无 JS 执行、观察和重置，浏览器证据见
+  [P7-a 交付闭环](../../docs/plan/next-release-zioge-live-site.md#114-p7-a-交付闭环)。
+- 当前部署的构建入口仍使用 Astro 和 nginx，镜像自检用于验证切换前的本地启动链。
 - 上游 stdlib 缺陷（已在 content.zio 注释登记）：`(into <列表> <向量>)` 会经
   `(rest <向量>)` 无限递归挂死（into 的列表分支只在 from 为列表时终止于
   nil）。本片以「先 `(into [] …)` 落向量再合并」绕开，未触碰 `langs/**`。

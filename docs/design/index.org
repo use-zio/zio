@@ -9,6 +9,9 @@
 | 文档 | 职责 |
 |---+---|
 | [[language-map.org][语言地图]] | 定位、能力结构、概念依赖和学习分支 |
+| [[language-standard.org][语言标准与构想]] | 规范模块、待裁决问题、发行产物与构想节点的组织方式 |
+| [[language-design-review.org][从一段 Zio 程序到一个可交付应用]] | 用产物报告串起语言设计、编译、运行时与发行的十四章 |
+| [[language-runtime-features.org][运行时特性]] | 字节码 VM、数值模型、堆与 GC、I/O 模型的语义、机制与实验 |
 | [[zio-architecture.org][架构]] | 语言语义、模块化运行时、库与宿主之间的抽象边界 |
 | [[adrs.org][ADRs]] | 决策的背景、选择、理由、代价与替代关系 |
 | [[eval-pipeline.org][编译与求值管线]] | 读取、展开、分析、编译、自举与执行阶段 |
