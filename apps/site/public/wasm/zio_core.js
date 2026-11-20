@@ -230,6 +230,32 @@ export class ZioSession {
 if (Symbol.dispose) ZioSession.prototype[Symbol.dispose] = ZioSession.prototype.free;
 
 /**
+ * The provenance of this WASM engine: version, source ref and build
+ * time, as the same JSON document the CLI prints.
+ *
+ * A page that loads this engine can therefore show which build it is
+ * running — the browser artifact states its own identity instead of
+ * asking the server.
+ * @returns {string}
+ */
+export function build_info() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.build_info(retptr);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred1_0 = r0;
+        deferred1_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export4(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
  * @param {string} code
  * @returns {string}
