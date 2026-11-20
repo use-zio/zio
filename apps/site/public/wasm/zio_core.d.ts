@@ -37,6 +37,16 @@ export class ZioSession {
 }
 
 /**
+ * The provenance of this WASM engine: version, source ref and build
+ * time, as the same JSON document the CLI prints.
+ *
+ * A page that loads this engine can therefore show which build it is
+ * running — the browser artifact states its own identity instead of
+ * asking the server.
+ */
+export function build_info(): string;
+
+/**
  * Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
  */
 export function eval_zio(code: string): string;
@@ -48,6 +58,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_ziosession_free: (a: number, b: number) => void;
+    readonly build_info: (a: number) => void;
     readonly eval_zio: (a: number, b: number, c: number) => void;
     readonly parse_zio: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly ziosession_add_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
