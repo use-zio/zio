@@ -33,7 +33,7 @@
 
 ;; 统一请求/响应路径：构造信封、解码 body、把非 2xx 折叠成类型化错误。
 (defn gh--request [method url body-json]
-  (let [token (host/getenv "GITHUB_TOKEN")
+  (let* [token (host/getenv "GITHUB_TOKEN")
         request (if (nil? body-json)
                   {:method method :url url :headers (gh--headers token)}
                   {:method method :url url :headers (gh--headers token)
@@ -50,7 +50,7 @@
 ;; 列出仓库 issues。repo 形如 "owner/repo"；options：:state（"open" 默认 |
 ;; "closed" | "all"）、:per-page、:page。
 (defn issues-list [repo options]
-  (let [state (get options :state "open")
+  (let* [state (get options :state "open")
         per-page (get options :per-page 30)
         page (get options :page 1)
         url (str "https://api.github.com/repos/" repo

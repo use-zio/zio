@@ -1466,3 +1466,25 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *代价*：wire 七新指令（四面同步 + self-build 固定点）；AST/meta 各五新形式臂；seal 发射点遍布表达式消费位（遗漏位＝过期读——合同矩阵钉住主要消费位）；meta 面宿主中转调用不保值（文档化分歧）；顶层显示格式变化（=1; 2; 3=​——消费方按单值解析需适配；合同钉板）。
 
 *约束*：合同先行——multiple_values_contract.rs（20 测试 × 3 面 + vm-only 3 测试，不加载 std.cl）先于实现；五门照旧（release 构建／定向合同／全量 --workspace --all-features --exclude zio-lang 0 失败／self-build 字节相等／锚点 ±2%）；wire 三层纪律；L2 ABI 单独提交；不进入本 ADR：multiple-value-prog1、values-list、&aux、setf 泛化位置、多值跨续体保值、解构多值。
+
+* ADR-051：绑定形状与并行语义——分组括号主形、let 并行／let* 顺序、loop 保持并行入口
+
+*状态：已采纳；绑定面交付（AST／编译 VM／meta 三面 + let_lint 全仓强制门）。*
+
+*背景*：《语言标准与构想》「绑定与调用」章要求绑定合同冻结。2026-11-21 用户裁决四项：绑定节采纳 CL 分组括号为主形状；let 翻转为真并行语义；unquote 逗号正字另立 ADR-052；语法形状 CL 化而向量／map／关键字数据字面量保留。翻转前 let≡let* 皆为顺序绑定——实现注释声称「Sequential, like every Clojure let」，但 CL／Scheme／Clojure 三大传统的 let 均为并行（Clojure 中 =(let [x 1 y (+ x 1)])​ 直接报未绑定），该 Clojure 论据不成立；let_lint（cli 测试）的陈旧断言反而早已陈述并行语义并禁止兄弟引用，却只扫 10 个固定文件、真空通过。全仓扫描实测（去重）133 处源码 let 兄弟引用需迁移；fn 体捕获兄弟绑定同样受并行语义约束（闭包捕获外层环境链，调用时兄弟不可见）。
+
+*决定*：
+
+1. *形状*：绑定节主形状为分组括号 =(let ((x 1) (y 2)) …)​——绑定节为括号列表且首成员为括号列表时进入分组解析，每个成员须为二元括号对；扁平 =[x 1 y 2]=​ 与 =(x 1 y 2)=​ 为永久别名（对齐 ADR-044 双形态参数先例）。括号列表首成员非列表时保持扁平读取：=(let ([a b] v))=​ 的向量 pattern 语义不变，两种读取从不分歧。
+2. *let 并行*：所有 init 在外层环境求值后一起生效；init 引用兄弟绑定＝读外层绑定，无则类型化报未绑定。init 中创建的闭包捕获外层环境链——fn 体引用兄弟绑定在调用时同样未绑定；同 let 的 body 内创建的闭包共享并变异 let 绑定。表单错误先于求值：名字槽非符号非 pattern 时先类型化拒绝（=(let [5 x] x)=​ 报 binding name must be a symbol，而非并行求值先撞未绑定）。
+3. *let* 顺序*：init 依序在前序绑定可见后求值；解构保持交错展开（后序 init 可用前序 pattern 的提取名）。
+4. *loop 不变*：入口绑定并行（既有三面行为），recur 按位置重绑，严格符号契约与单表达式 body 保持；分组形状同样接受。
+5. *解构两阶段*：并行 let 含 pattern 时统一经 =%t=​ 温度——阶段一所有 init 并行求值（符号槽直绑、pattern 槽经温度），阶段二提取对顺序求值；各 pattern 组相互独立，组内提取链顺序级联。运行时生成包装（形参提取对）一律 =let*=​：compose_body（AST 面）与三面 lambda-list／flet／params 包装生成点翻正（r ← %tail、%keys ← %tail、keys ← %keys 的链式依赖必须顺序）。
+6. *全仓强制门*：let_lint 升级——.zio 全量扫描（排除 target／.git／node_modules，Dockerfile.zio 具名豁免：Docker 语法非 Zio 源）、分组／扁平双形状、fn/lambda/defmacro 体下潜（并行语义下闭包捕获兄弟同违）、quote／quasiquote 模板跳过、defmacro 展开代码下潜；loop 兄弟引用同门钉住。内联源（Rust 测试裸字符串、org 文档块）不在静态门内，由合同测试与站点构建覆盖。
+7. *迁移记录*：133 处源码 let→let*（codemod 语义改写，位置精确到头符号）；运行时生成点翻正（compiler.zio 三处 wrap + flet spec、evaluator.zio 两处 let-form）；meta_interpreter_contract 两例、cli 内联 plugins.rs 一例；文档重写（language-reference 绑定节、syntax-reference 示例 1＋语法记号、site syntax.org、concepts v1 双语 bindings-and-scope、review 文档绑定章示例）。
+
+*理由*：三大 Lisp 传统一致，翻转使语言进入 CL 底色的正字；let_lint 早已断言并行——本次使其从陈旧断言变为真正的语义强制门，lint 的存在本身证明并行是语言久已有之的意图；分组括号是用户点名的 CL 主形状，别名策略让 133 处迁移之外的生态零破坏。
+
+*代价*：闭包在 init 中捕获兄弟绑定的既有写法一律失效（let* 承接）；同 let 闭包共享绑定仅限 body；文档与教程内容重写；站点 playground 依赖 alias 形状不受影响但内容待随章节翻转。
+
+*约束*：合同先行——bindings_semantics_contract.rs（7 测试 × 3 面）钉住形状／并行／顺序／独立组／闭包捕获／loop 契约／生成包装顺序；五门照旧；wire 不变（无新指令，self-build 固定点不受影响）；不进入本 ADR：unquote 逗号正字（ADR-052）、tagbody/go、flet/labels 隔离语义修订、loop 多形式 body。

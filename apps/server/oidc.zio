@@ -63,7 +63,7 @@
   (loop [segs (filter (fn [s] (not (= s ""))) (str-split "," raw)) out {}]
     (if (empty? segs)
       out
-      (let [seg (get segs 0 nil)
+      (let* [seg (get segs 0 nil)
             i (str-index-of seg ":")]
         (recur (rest segs)
                (if (< i 0)
@@ -83,7 +83,7 @@
 
 (defn oidc--enc-tail [bytes start]
   ;; 尾组去填充：1 字节 → 2 字符，2 字节 → 3 字符。
-  (let [n (count bytes)
+  (let* [n (count bytes)
         b0 (get bytes start 0)
         b1 (if (>= (+ start 1) n) nil (get bytes (+ start 1) 0))]
     (if (nil? b1)
@@ -97,7 +97,7 @@
 
 (defn oidc--b64url [bytes]
   ;; bytes：整数向量（0-255）→ 无填充 base64url 字符串。
-  (let [n (count bytes)
+  (let* [n (count bytes)
         full (* (/ n 3) 3)]
     (loop [i 0 out ""]
       (cond
@@ -121,7 +121,7 @@
 (defn oidc--b64-decode [s]
   ;; 标准 base64（+/ 与 = 填充——浏览器 Basic 凭据的编码）→ 字节向量；
   ;; 非法字符 → nil。
-  (let [n (count s)
+  (let* [n (count s)
         vals (loop [i 0 acc []]
                (if (>= i n)
                  acc
@@ -140,7 +140,7 @@
           out
           (if (<= (+ i 4) (count vals))
             ;; 完整 4 值组 → 3 字节。
-            (let [v0 (get vals i 0)
+            (let* [v0 (get vals i 0)
                   v1 (get vals (+ i 1) 0)
                   v2 (get vals (+ i 2) 0)
                   v3 (get vals (+ i 3) 0)
@@ -185,12 +185,12 @@
   (loop [i 0 out ""]
     (if (>= i (count s))
       out
-      (let [c (subs s i (+ i 1))
+      (let* [c (subs s i (+ i 1))
             safe (>= (str-index-of oidc--url-safe c) 0)]
         (recur (+ i 1)
                (if safe
                  (str out c)
-                 (let [buf (host/bytes c)
+                 (let* [buf (host/bytes c)
                        n (host/byte-length buf)]
                    (str out
                         (str-join ""
@@ -209,7 +209,7 @@
   (loop [segs (filter (fn [s] (not (= s ""))) (str-split "&" raw)) out {}]
     (if (empty? segs)
       out
-      (let [kv (str-split "=" (get segs 0 nil))
+      (let* [kv (str-split "=" (get segs 0 nil))
             k (get kv 0 nil)
             v (if (= (count kv) 2) (get kv 1 "") "")]
         (recur (rest segs)
@@ -224,12 +224,12 @@
 (defn oidc--csrf-ok? [request]
   ;; 写接口：Origin 存在时必须与 Host 同源（§8.2）。非浏览器调用方
   ;; （curl/MCP）不发 Origin → 放行；SameSite=Lax 是浏览器侧另一道防线。
-  (let [headers (get request :headers {})
+  (let* [headers (get request :headers {})
         origin (get headers "origin" nil)
         host (get headers "host" nil)]
     (if (or (nil? origin) (nil? host))
       true
-      (let [parts (str-split "://" origin)
+      (let* [parts (str-split "://" origin)
             authority (if (= (count parts) 2) (get parts 1 "") "")]
         (= authority host)))))
 
@@ -278,7 +278,7 @@
   (loop [ks (keys pending) out pending]
     (if (empty? ks)
       out
-      (let [k (get ks 0 nil)
+      (let* [k (get ks 0 nil)
             p (get out k nil)]
         (recur (rest ks)
                (if (and (not (nil? p))
@@ -288,7 +288,7 @@
 
 (defn oidc--return-to [request]
   ;; 仅本地路径（/ 开头且非 //）；缺省 /session（防开放重定向）。
-  (let [q (oidc--query-params (get request :query ""))
+  (let* [q (oidc--query-params (get request :query ""))
         rt (get q "return-to" nil)]
     (if (and (string? rt)
              (str-starts-with? rt "/")
@@ -340,7 +340,7 @@
 (defn oidc--establish [ctx state principal return-to method]
   ;; 会话轮换（新 sid + Set-Cookie）+ 匿名进度并入（P7-b merge 接线）
   ;; + 身份槽写入。返回 wrapper 键集。
-  (let [now (host/clock-ms)
+  (let* [now (host/clock-ms)
         old-sid (get ctx :cookie-sid nil)
         anon-rec (get ctx :session nil)
         new-sid (sessions--new-id)
@@ -377,7 +377,7 @@
       (let [bytes (oidc--b64-decode (subs auth 6 (count auth)))]
         (if (nil? bytes)
           nil
-          (let [text (host/bytes-utf8
+          (let* [text (host/bytes-utf8
                       (host/byte-concat
                        (map (fn [b] (host/binary-encode "u8" b)) bytes)))
                 i (str-index-of text ":")]
@@ -422,12 +422,12 @@
                                  "basic"))))))
       ;; OIDC：302 授权端点。返回键：:response/:pending-next/:discovery-next。
       ((get cfg :configured false)
-        (let [now (host/clock-ms)
+        (let* [now (host/clock-ms)
               disc (oidc--discovery-for cfg state now)]
           (if (not (nil? (get disc :error nil)))
             {:response (errors--respond request "oidc-unavailable" "" [] {})
              :discovery-next (get state :discovery nil)}
-            (let [d (get disc :ok nil)
+            (let* [d (get disc :ok nil)
                   p (oidc--pending-new now (oidc--return-to request))
                   url (str (get d "authorization_endpoint" "")
                            "?response_type=code"
@@ -448,7 +448,7 @@
   ;; GET /auth/callback：state 一次性校验 → code 换 token → userinfo →
   ;; 会话轮换 + 匿名进度并入。返回 :response/:pending-next/:auth-next/
   ;; :anon-table/:rotate-sid/:rotate-rec/:discovery-next。
-  (let [now (host/clock-ms)
+  (let* [now (host/clock-ms)
         cfg (get ctx :oidc nil)
         q (oidc--query-params (get request :query ""))
         pending (get state :pending {})
@@ -477,19 +477,19 @@
                {:response (errors--respond request "oidc-unavailable" "" [] {})
                 :pending-next pending-next
                 :discovery-next (get state :discovery nil)}
-               (let [d (get disc :ok nil)
+               (let* [d (get disc :ok nil)
                      tok (oidc--token-exchange cfg d (get rec :verifier "") code)]
                  (if (not (nil? (get tok :error nil)))
                    {:response (errors--respond request "oidc-failed" "令牌交换失败" [] {})
                     :pending-next pending-next
                     :discovery-next (get disc :fresh nil)}
-                   (let [t (get tok :ok nil)
+                   (let* [t (get tok :ok nil)
                          ui (oidc--userinfo d (get t "access_token" ""))]
                      (if (not (nil? (get ui :error nil)))
                        {:response (errors--respond request "oidc-failed" "身份读取失败" [] {})
                         :pending-next pending-next
                         :discovery-next (get disc :fresh nil)}
-                       (let [u (get ui :ok nil)
+                       (let* [u (get ui :ok nil)
                              est (oidc--establish ctx state
                                                   {:sub (get u "sub" "")
                                                    :email (get u "email" "")}
@@ -507,7 +507,7 @@
   ;; provider 有 end_session_endpoint → 303 过去（不带 id_token_hint——
   ;; 令牌不落 URL）；Basic Auth 登录 → 401 挑战（换 realm 冲掉浏览器
   ;; 缓存的凭据——无 JS 合同下唯一干净的客户端凭据清除方式）。
-  (let [sid (get ctx :cookie-sid nil)
+  (let* [sid (get ctx :cookie-sid nil)
         auth (get state :auth {})
         auth-rec (if (nil? sid) nil (get auth sid nil))
         method (get auth-rec :method nil)

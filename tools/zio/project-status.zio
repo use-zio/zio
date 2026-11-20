@@ -30,7 +30,7 @@
   (let [head (str-index-of cargo "members")]
     (if (< head 0)
       0
-      (let [after (subs cargo (+ head (count "members")) (count cargo))
+      (let* [after (subs cargo (+ head (count "members")) (count cargo))
             open (str-index-of after "[")
             close (str-index-of after "]")]
         (if (or (< open 0) (< close 0))

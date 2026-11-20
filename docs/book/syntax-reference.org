@@ -17,7 +17,7 @@
 #+BEGIN_SRC text
 program := expression*
 call    := (head argument*)
-binding := [name initializer ...]
+binding := ((name initializer) ...) | [name initializer ...]
 fn      := (fn [parameter ... & rest-name] body...)
 #+END_SRC
 
@@ -69,13 +69,13 @@ fn      := (fn [parameter ... & rest-name] body...)
 
 闭包捕获定义处词法环境。绑定名为符号，不承诺参数或 let 解构。不要把 map 的打印顺序或副作用顺序当语言保证。
 
-*示例 1：顺序绑定、变异、真假与截断。*
+*示例 1：并行绑定、顺序绑定、变异、真假与截断。*
 
 #+BEGIN_SRC zio
 (def outer 10)
-(println (let [x 2 y (+ x 3)] (* x y)))
-(println (let* [x 2 y (+ x 3)] (* x y)))
-(let [outer 20] (set! outer 21))
+(println (let ((x 2) (y outer)) (* x y)))    ;; 并行：y 的 init 看外层 outer
+(println (let* ((x 2) (y (+ x 3))) (* x y))) ;; 顺序：y 的 init 看前序 x
+(let ((outer 20)) (set! outer 21))
 (println outer)
 (println (if nil "yes" "no") (if false "yes" "no") (if 0 "yes" "no"))
 (println (cond ((< 2 0) "negative") ((= 2 0) "zero") (else "positive")))
@@ -85,7 +85,7 @@ fn      := (fn [parameter ... & rest-name] body...)
 预期 stdout：
 
 #+BEGIN_SRC text
-10
+20
 10
 10
 no no yes

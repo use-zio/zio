@@ -47,7 +47,7 @@ fn zio_mutates_objects_and_calls_methods_through_handles() {
     let value = run(
         &ctx,
         r#"
-        (let [e (js/new 0)
+        (let* [e (js/new 0)
               obj (js/eval e "({ count: 1 })")
               _ (js/set e obj "count" 10)]
           (js/eval e "({ count: 1 }).count"))
@@ -58,7 +58,7 @@ fn zio_mutates_objects_and_calls_methods_through_handles() {
     let count = run(
         &ctx,
         r#"
-        (let [e (js/new 0)
+        (let* [e (js/new 0)
               obj (js/eval e "({ count: 1 })")]
           (do (js/set e obj "count" 42)
               (js/get e obj "count")))
@@ -73,7 +73,7 @@ fn zio_callbacks_bridge_both_directions() {
     let doubled = run(
         &ctx,
         r#"
-        (let [e (js/new 0)
+        (let* [e (js/new 0)
               _ (js/on e "hostDouble" (fn [n] (* n 2)))]
           (js/eval e "hostDouble(21)"))
         "#,
@@ -85,7 +85,7 @@ fn zio_callbacks_bridge_both_directions() {
         &ctx,
         "cb.zio",
         r#"
-        (let [e (js/new 0)
+        (let* [e (js/new 0)
               _ (js/on e "hostFail" (fn [] (error "callback refused")))]
           (js/eval e "hostFail()"))
         "#,
@@ -103,7 +103,7 @@ fn handles_do_not_cross_engines_in_zio_either() {
         &ctx,
         "cross.zio",
         r#"
-        (let [a (js/new 0)
+        (let* [a (js/new 0)
               b (js/new 0)
               obj (js/eval a "({ x: 1 })")]
           (js/get b obj "x"))

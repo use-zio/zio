@@ -4,7 +4,7 @@ use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::special::patterns;
-use crate::special::{TailResult, eval_last_body, parse_bindings};
+use crate::special::{TailResult, binding_pairs, eval_last_body, parse_bindings};
 use crate::value::Value;
 
 // ── let / let* ────────────────────────────────────────────────────
@@ -15,12 +15,78 @@ pub fn do_let(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    // Sequential, like every Clojure `let`: a binding's initializer sees
-    // the bindings before it. Zio's own sources, embedders, and any
-    // Clojure-style program write `(let [opts ... :x (get opts :k)])` and
-    // depend on it; a parallel `let` is Scheme's, and `let*` exists here
-    // as the explicit spelling of the same thing.
-    do_let_inner(args, env, tail, engine)
+    // Parallel binding (ADR-051), the CL / Scheme / Clojure semantics the
+    // language previously claimed in `let_lint`: every initializer is
+    // evaluated in the OUTER environment and the bindings become visible
+    // together, so an init that references an earlier sibling sees the
+    // outer binding (or is unbound). Sequential dependency is `let*`'s
+    // explicit contract.
+    if args.is_empty() {
+        return Err(EvalError::invalid_form("let requires bindings"));
+    }
+    let groups = binding_pairs(&args[0])?;
+    let body_exprs = &args[1..];
+    if body_exprs.is_empty() {
+        return Err(EvalError::invalid_form("let requires a body"));
+    }
+
+    // Form errors before evaluation: every name slot must be a symbol or
+    // a destructuring pattern, so `(let [5 x] x)` rejects the shape even
+    // though the init itself would fail first under parallel binding.
+    for (slot, _) in &groups {
+        match slot {
+            Sexp::Symbol(..) => {}
+            slot @ (Sexp::Vector(..) | Sexp::Map(..)) => {
+                if !patterns::is_pattern(slot) {
+                    return Err(EvalError::invalid_form(format!(
+                        "binding name must be a symbol, got {}",
+                        slot.kind()
+                    )));
+                }
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "binding name must be a symbol, got {}",
+                    other.kind()
+                )));
+            }
+        }
+    }
+
+    // Phase A: evaluate every initializer in the outer environment.
+    let mut values: Vec<Value> = Vec::with_capacity(groups.len());
+    for (_, init) in &groups {
+        values.push(engine.eval_expr(init, env, false)?.into_value());
+    }
+
+    // Phase B: bind together. Symbol slots bind their value directly;
+    // pattern slots go through a `%`-prefixed temp and the standard
+    // extraction pairs, evaluated sequentially so nested patterns
+    // cascade, while distinct groups stay independent.
+    let inner_env = Gc::new(Env::new(Some(env.clone())));
+    let mut temps = patterns::Temps::new();
+    for (i, (slot, _)) in groups.iter().enumerate() {
+        match slot {
+            Sexp::Symbol(s, _) => inner_env.set(s.clone(), values[i].clone()),
+            pattern @ (Sexp::Vector(..) | Sexp::Map(..)) => {
+                let temp = temps.fresh();
+                inner_env.set(temp.clone(), values[i].clone());
+                let mut pairs = patterns::Pairs::new();
+                patterns::destructure(pattern, &temp, &mut pairs, &mut temps)?;
+                for (name, expr) in pairs {
+                    let v = engine.eval_expr(&expr, &inner_env, false)?.into_value();
+                    inner_env.set(name, v);
+                }
+            }
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "binding name must be a symbol, got {}",
+                    other.kind()
+                )));
+            }
+        }
+    }
+    eval_last_body(body_exprs, &inner_env, tail, engine)
 }
 
 pub fn do_let_star(
@@ -29,37 +95,28 @@ pub fn do_let_star(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    do_let_inner(args, env, tail, engine)
-}
-
-fn do_let_inner(
-    args: &[Sexp],
-    env: &Gc<Env>,
-    tail: bool,
-    engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
+    // Sequential binding (ADR-051): a binding's initializer sees the
+    // bindings before it. Destructuring patterns desugar to a symbol-only
+    // binding section plus manufactured extraction bindings
+    // (`%`-prefixed temps feeding `get`/`slice`/`into`); the expanded form
+    // re-enters this same sequential path as `let*`, so the compiled and
+    // meta faces share one semantics. Symbol-only bindings never pay for
+    // the check beyond the name-slot scan.
     if args.is_empty() {
-        return Err(EvalError::invalid_form("let requires bindings"));
+        return Err(EvalError::invalid_form("let* requires bindings"));
     }
-    // Destructuring patterns desugar to a symbol-only binding vector plus
-    // manufactured extraction bindings (`%`-prefixed temps feeding `get`/
-    // `slice`/`into`); the expanded form re-enters this same sequential
-    // path, so `let` and `let*` share one semantics with the compiled and
-    // meta faces. Symbol-only bindings (every existing source) never pay
-    // for the check beyond the name-slot scan.
     if patterns::has_pattern_bindings(&args[0])? {
-        let expanded = patterns::expand_let_form(&args[0], &args[1..])?;
+        let expanded = patterns::expand_let_form(&args[0], &args[1..], "let*")?;
         return engine.eval_expr(&expanded, env, tail);
     }
     let (names, inits) = parse_bindings(&args[0])?;
     let body_exprs = &args[1..];
     if body_exprs.is_empty() {
-        return Err(EvalError::invalid_form("let requires a body"));
+        return Err(EvalError::invalid_form("let* requires a body"));
     }
 
-    // Both spellings bind sequentially (see `do_let` above): each binding
-    // sees the ones before it. `let*` is the explicit alias of the same
-    // thing; a parallel `let` was never reachable here and is not a form.
+    // Bindings become visible one at a time: each initializer is
+    // evaluated in the child environment after the previous ones landed.
     let inner_env = Gc::new(Env::new(Some(env.clone())));
     for (i, name) in names.into_iter().enumerate() {
         let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();

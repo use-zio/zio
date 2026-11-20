@@ -89,11 +89,12 @@
 (square the-answer)
 #+END_SRC
 
-=fn= 是匿名函数；=let= 向量绑定，顺序求值用 =let*=。
+=fn= 是匿名函数；=let= 并行绑定（init 看外层，ADR-051），顺序依赖用 =let*=。
 
 #+BEGIN_SRC zio
-(let [x 2 y (* x 3)] (+ x y))
-(let* [a 1 b (inc a) c (inc b)] [a b c])
+(def outer-x 10)
+(let ((x 2) (y outer-x)) (+ x y))               ;; 并行：y 的 init 看外层 → 12
+(let* ((a 1) (b (inc a)) (c (inc b))) [a b c])  ;; 顺序：[1 2 3]
 #+END_SRC
 
 可变参数 =& rest=。

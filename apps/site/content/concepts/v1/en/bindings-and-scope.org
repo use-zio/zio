@@ -12,9 +12,10 @@ Bindings give values names. =def= defines a name in the current scope; =let= est
 
 #+BEGIN_SRC zio
 (def greeting "hello")
+(def base 3)
 (println greeting)
-(println (let [x 2 y (+ x 3)] (* x y)))
-(let [greeting "hi"] (set! greeting "modified"))
+(println (let ((x 2) (y base)) (* x y)))
+(let ((greeting "hi")) (set! greeting "modified"))
 (println greeting)
 #+END_SRC
 
@@ -22,7 +23,7 @@ Expected stdout:
 
 #+BEGIN_SRC text
 hello
-10
+6
 hello
 #+END_SRC
 

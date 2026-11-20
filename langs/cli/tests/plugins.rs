@@ -101,7 +101,7 @@ fn language_capabilities_reports_engines_by_live_truth() {
     // The CLI script path registers the native JS interop (engine object
     // itself is built on first js/new); py/ and host/ are absent here.
     let (ok, stdout, stderr) = run_script(
-        r#"(let [caps (language-capabilities)
+        r#"(let* [caps (language-capabilities)
                  engines (get caps :engines)]
              (println "js:" (get engines :js))
              (println "py:" (get engines :py))

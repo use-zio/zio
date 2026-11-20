@@ -23,7 +23,7 @@
 
 ;; Two functions capture one mutable binding: after restore, calling the
 ;; setter must be visible through the getter.
-(let [count 0
+(let* [count 0
       get-count (fn [] count)
       bump-count (fn [] (do (set! count (+ count 1)) count))]
   {:get get-count

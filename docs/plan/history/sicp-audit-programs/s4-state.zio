@@ -11,7 +11,7 @@
 (println (w2 50))                       ; 50(独立环境,非共享)
 
 (defn make-account [balance]
-  (let [withdraw (fn [amount]
+  (let* [withdraw (fn [amount]
                    (if (>= balance amount)
                      (do (set! balance (- balance amount)) balance)
                      "Insufficient funds"))

@@ -105,12 +105,12 @@
             (errors--respond request "unknown-concept"
                              (str "实验 " exp-id " 不存在（语言 " lang "）") [] {}))
           (else
-            (let [seed (content--experiment-seed-source entry)
+            (let* [seed (content--experiment-seed-source entry)
                   outcome (experiments--call
                             (fn [] (host/experiment-create
                                      {:seed-source seed :budgets experiments--budget})))]
               (if (get outcome :ok false)
-                (let [id (experiments--new-id)
+                (let* [id (experiments--new-id)
                       ;; P7-d：会话钉定创建时挂载的实验条目与内容摘要——
                       ;; 运行素材只从钉定条目取，镜像切换不静默升级旧会话。
                       record {:id id
@@ -173,7 +173,7 @@
                                                           (get resolved :name "")
                                                           (get resolved :source ""))))]
                 (if (get outcome :ok false)
-                  (let [result (get outcome :value nil)
+                  (let* [result (get outcome :value nil)
                         updated (assoc record
                                        :runs (+ (get record :runs 0) 1)
                                        :last-run result
@@ -271,11 +271,11 @@
   (if (or (nil? raw) (= raw ""))
     nil
     (try
-      (let [text (if (string? raw) raw (buffer->string raw))
+      (let* [text (if (string? raw) raw (buffer->string raw))
             pairs (filter (fn [p] (not (= p ""))) (str-split "&" text))]
         (loop [i 0 out {}]
           (if (= i (count pairs)) out
-            (let [pair (get pairs i nil)
+            (let* [pair (get pairs i nil)
                   kvs (str-split "=" pair)
                   key (get kvs 0 nil)
                   val2 (experiments--form-component
@@ -341,12 +341,12 @@
             (errors--respond request "unknown-concept"
                              (str "实验 " exp-id " 不存在（语言 " lang "）") [] {}))
           (else
-            (let [seed (content--experiment-seed-source entry)
+            (let* [seed (content--experiment-seed-source entry)
                   outcome (experiments--call
                             (fn [] (host/experiment-create
                                      {:seed-source seed :budgets experiments--budget})))]
               (if (get outcome :ok false)
-                (let [id (experiments--new-id)
+                (let* [id (experiments--new-id)
                       ;; P7-d：与 API 创建同一钉定——条目与摘要随会话。
                       record {:id id
                               :handle (get outcome :value nil)
@@ -401,7 +401,7 @@
                                                               (str "step-" step)
                                                               src)))]
                     (if (get outcome :ok false)
-                      (let [result (get outcome :value nil)
+                      (let* [result (get outcome :value nil)
                             updated (assoc record
                                            :runs (+ (get record :runs 0) 1)
                                            :last-run result

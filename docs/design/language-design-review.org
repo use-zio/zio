@@ -61,14 +61,14 @@ def read_form(tokens):
 ** 2. 给计算起名字
 
 #+BEGIN_SRC zio
-(defun total-bytes [left right]
+(defun total-bytes (left right)
   (+ left right))
 
-(let [total-bytes 100]
+(let ((total-bytes 100))
   [(total-bytes 4 6) total-bytes (funcall #'total-bytes 4 6)])
 #+END_SRC
 
-期望得到 =[10 100 10]=。三个位置出现同一个拼写。头位要求解析可调用对象，值位读到局部绑定，=#'total-bytes= 则把函数取出来，交给 =funcall=。这体现了 Zio 向 Common Lisp 借鉴的 Lisp-2 设计。编译器对符号头位先查词法函数绑定，再查全局函数槽，最后尝试值槽；=defun= 与写入值槽的 =defn= 也因此有不同的遮蔽行为。
+期望得到 =[10 100 10]=。三个位置出现同一个拼写。头位要求解析可调用对象，值位读到局部绑定，=#'total-bytes= 则把函数取出来，交给 =funcall=。这体现了 Zio 向 Common Lisp 借鉴的 Lisp-2 设计。编译器对符号头位先查词法函数绑定，再查全局函数槽，最后尝试值槽；=defun= 与写入值槽的 =defn= 也因此有不同的遮蔽行为。绑定形状沿用 CL 主面：=let= 的绑定节是括号对 =((x 1) (y 2))=，并行求值；扁平 =[x 1 y 2]= 是永久别名（ADR-051）。
 
 把「只看某个发行」的规则包进函数时，函数还可以记住创建它时的参数。闭包持有相应的词法绑定；同一次创建所派生的读写闭包可以共享绑定，两次创建则各有自己的环境。可以画两张环境图，找出调用结束后仍有箭头指向哪一个绑定。下一部会沿着这条箭头走进 VM 和堆。
 
@@ -141,7 +141,7 @@ Value::Map(m) => {
     to
     (if (list? to)
       ;; For lists, prepend in reverse then reverse at end
-      (let [result (into to (rest from))]
+      (let* [result (into to (rest from))]
         (if (nil? result)
           (list (first from))
           (cons (first from) result)))
@@ -180,7 +180,7 @@ Value::Map(m) => {
 #+BEGIN_SRC scheme
 ;; Pseudocode expansion. tmp# denotes a fresh binding.
 (twice (report-total artifacts))
-=> (let [tmp# (report-total artifacts)]
+=> (let* [tmp# (report-total artifacts)]
      (+ tmp# tmp#))
 #+END_SRC
 

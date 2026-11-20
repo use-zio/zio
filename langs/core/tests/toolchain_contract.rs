@@ -70,15 +70,21 @@ fn integers(values: &[i64]) -> Value {
 
 #[test]
 fn lexical_bindings_and_captured_mutation() {
-    for binding in ["let", "let*"] {
-        contract(
-            &format!("(let [a 40] [({binding} [a 1 b (+ a 1)] (set! a 3) [a b]) a])"),
-            vector([integers(&[3, 2]), Value::Integer(40)]),
-            "",
-        );
-    }
+    // ADR-051: parallel let evaluates `b`'s init in the outer scope (b =
+    // 41); let* sees the earlier sibling (b = 2). `set! a 3` mutates the
+    // inner binding either way; the outer `a` stays 40.
     contract(
-        "(let [n 0 bump (fn [] (set! n (+ n 1))) read (fn [] n)]\n\
+        "(let [a 40] [(let [a 1 b (+ a 1)] (set! a 3) [a b]) a])",
+        vector([integers(&[3, 41]), Value::Integer(40)]),
+        "",
+    );
+    contract(
+        "(let [a 40] [(let* [a 1 b (+ a 1)] (set! a 3) [a b]) a])",
+        vector([integers(&[3, 2]), Value::Integer(40)]),
+        "",
+    );
+    contract(
+        "(let* [n 0 bump (fn [] (set! n (+ n 1))) read (fn [] n)]\n\
          (bump) (bump) [(read) n])",
         integers(&[2, 2]),
         "",

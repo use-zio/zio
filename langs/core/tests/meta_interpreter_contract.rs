@@ -24,7 +24,7 @@ fn meta_execution_preserves_captured_binding_and_output() {
     let result = invoke(
         &ctx,
         "zio-meta-eval",
-        "(let [n 40 bump (fn [] (set! n (+ n 1))) read (fn [] n)] (bump) (println (read)) (bump))",
+        "(let* [n 40 bump (fn [] (set! n (+ n 1))) read (fn [] n)] (bump) (println (read)) (bump))",
     );
     assert_eq!(result, Value::Integer(42));
     assert_eq!(io.get_output(), "41\n");
@@ -205,7 +205,7 @@ fn meta_synchronous_future_promise_and_channel_semantics_are_preserved() {
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "sync.zio",
-        "(let [n 0 f (future-call (fn [] (set! n 1) 42))
+        "(let* [n 0 f (future-call (fn [] (set! n 1) 42))
                p (promise) c (chan 1)]
            (deliver p 7) (deliver p 9) (send! c 8)
            [n (deref f) (deref p) (recv! c)])",

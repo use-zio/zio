@@ -190,8 +190,18 @@ pub fn is_special_form_name(name: &str) -> bool {
 }
 // ── Shared Helpers ─────────────────────────────────────────────────
 
-/// Parse bindings like `[x 1 y 2]` into (names, init-exprs).
-pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>), EvalError> {
+/// Canonicalize a `let`/`loop` bindings section into (name-slot, init)
+/// pairs. Two shapes are accepted (ADR-051):
+/// - grouped (CL 主形): a paren list whose members are all paren pairs —
+///   `(let ((x 1) (y 2)) …)`; each member must be a two-element list;
+/// - flat: a vector or list of even length — `(let [x 1 y 2] …)` and
+///   `(let (x 1 y 2) …)`.
+///
+/// A paren list whose first member is not a list stays flat, so vector
+/// destructuring patterns in a list section (`(let ([a b] v))`) keep
+/// their existing reading; a paren list whose first member is a list
+/// commits to the grouped shape and every member is validated as a pair.
+pub fn binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalError> {
     let items = match binding_sexp {
         Sexp::Vector(v, _) => v.iter().collect::<Vec<_>>(),
         Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
@@ -202,15 +212,49 @@ pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>
             )));
         }
     };
-    if items.len() % 2 != 0 {
-        return Err(EvalError::invalid_form(
-            "bindings must have an even number of elements",
-        ));
+    let grouped = matches!(binding_sexp, Sexp::List(..))
+        && matches!(items.first(), Some(Sexp::List(..)));
+    let mut pairs = Vec::new();
+    if grouped {
+        for group in items {
+            let members = match group {
+                Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
+                other => {
+                    return Err(EvalError::invalid_form(format!(
+                        "grouped binding pairs must be lists: ((name init) ...), got {}",
+                        other.kind()
+                    )));
+                }
+            };
+            if members.len() != 2 {
+                return Err(EvalError::invalid_form(
+                    "grouped binding pair must be (name init)",
+                ));
+            }
+            pairs.push((members[0], members[1]));
+        }
+    } else {
+        if items.len() % 2 != 0 {
+            return Err(EvalError::invalid_form(
+                "bindings must have an even number of elements",
+            ));
+        }
+        let mut iter = items.iter();
+        while let (Some(name_sexp), Some(init)) = (iter.next(), iter.next()) {
+            pairs.push((name_sexp, init));
+        }
     }
+    Ok(pairs)
+}
+
+/// Parse bindings into symbol-only (names, init-exprs). `loop` keeps the
+/// strict symbol contract (recur cannot re-bind a pattern); `let`/`let*`
+/// route pattern slots through [`crate::special::patterns`] first.
+pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>), EvalError> {
+    let pairs = binding_pairs(binding_sexp)?;
     let mut names = Vector::new();
     let mut inits = Vec::new();
-    let mut iter = items.iter();
-    while let (Some(name_sexp), Some(init)) = (iter.next(), iter.next()) {
+    for (name_sexp, init) in pairs {
         let name = match name_sexp {
             Sexp::Symbol(s, _) => s.clone(),
             other => {
@@ -221,7 +265,7 @@ pub fn parse_bindings(binding_sexp: &Sexp) -> Result<(Vector<String>, Vec<&Sexp>
             }
         };
         names.push_back(name);
-        inits.push(*init);
+        inits.push(init);
     }
     Ok((names, inits))
 }

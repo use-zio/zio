@@ -26,7 +26,7 @@
 ;; 单字符的 UTF-8 字节向量（host/bytes 给 Buffer，不进集合运算；经
 ;; binary-decode :u8 逐字节转成整数向量——路径段都很短，线性足够）。
 (defn str--char-bytes [c]
-  (let [buf (host/bytes c)
+  (let* [buf (host/bytes c)
         n (host/byte-length buf)]
     (loop [i 0 acc []]
       (if (= i n)
@@ -86,7 +86,7 @@
         (let [seg (get raw 0 nil)]
           (if (= seg "")
             (recur (rest raw) acc nil)
-            (let [decoded (str--decode-segment seg)
+            (let* [decoded (str--decode-segment seg)
                   s (get decoded :ok nil)]
               (cond
                 ((not (nil? (get decoded :error nil)))
@@ -142,7 +142,7 @@
       (else (recur (rest ls))))))
 
 (defn router--concept-page [ctx request ver lang id cache]
-  (let [method-refusal (router--require-page-method request)
+  (let* [method-refusal (router--require-page-method request)
         content (get ctx :content)
         ids (or (get (get content :ids-at) ver nil) [])
         resolved (content--resolve content ver lang id)]
@@ -158,7 +158,7 @@
                          (str "概念 " id " 在 " ver "/" lang " 无此语言译文") [] {}))
       ;; P7-d：公共页渲染缓存——键含（摘要, 版本, 语言, 路由, 渲染器修订）。
       (else
-        (let [k (cache--key (get ctx :mount-digest "") ver lang "concept" id)
+        (let* [k (cache--key (get ctx :mount-digest "") ver lang "concept" id)
               hit (cache--get cache k)]
           (if (not (nil? hit))
             (router--public-page ctx hit cache)
@@ -169,7 +169,7 @@
   (let [method-refusal (router--require-page-method request)]
     (if (not (nil? method-refusal))
       method-refusal
-      (let [k (cache--key (get ctx :mount-digest "") ver lang "list" "-")
+      (let* [k (cache--key (get ctx :mount-digest "") ver lang "list" "-")
             hit (cache--get cache k)]
         (if (not (nil? hit))
           (router--public-page ctx hit cache)
@@ -177,7 +177,7 @@
             (router--public-page ctx body (cache--put cache k body))))))))
 
 (defn router--experiment-page [ctx request ver lang exp-id cache]
-  (let [method-refusal (router--require-page-method request)
+  (let* [method-refusal (router--require-page-method request)
         content (get ctx :content)
         entry (get (get content :exp-index) (content--experiment-key lang exp-id) nil)
         other (get (get content :exp-index)
@@ -185,7 +185,7 @@
     (cond
       ((not (nil? method-refusal)) method-refusal)
       ((not (nil? entry))
-        (let [k (cache--key (get ctx :mount-digest "") ver lang "experiment" exp-id)
+        (let* [k (cache--key (get ctx :mount-digest "") ver lang "experiment" exp-id)
               hit (cache--get cache k)]
           (if (not (nil? hit))
             (router--public-page ctx hit cache)
@@ -200,7 +200,7 @@
                          (str "实验 " exp-id " 不存在") [] {})))))
 
 (defn router--pages [ctx request sessions segments cache]
-  (let [content (get ctx :content)
+  (let* [content (get ctx :content)
         n (count segments)
         prefixed (and (>= n 1) (= (get segments 0 nil) "v"))
         ;; 前缀路由：/v/<ver>/<lang>/…；无前缀 = 默认版本/默认语言。
@@ -241,7 +241,7 @@
 ;; ── API 路由 ──────────────────────────────────────────────────────
 
 (defn router--api [ctx request sessions]
-  (let [path (get request :path "/")
+  (let* [path (get request :path "/")
         method (get request :method "GET")
         prefix "/api/experiments"
         rest (if (> (count path) (count prefix)) (subs path (count prefix)) "")
@@ -312,7 +312,7 @@
           (errors--respond request "method-not-allowed" "创建会话用 POST /experiments" []
                            {"allow" "POST"})))
       ((str-starts-with? path "/experiments/")
-        (let [rest (subs path (count "/experiments/"))
+        (let* [rest (subs path (count "/experiments/"))
               parts (filter (fn [s2] (not (= s2 ""))) (str-split "/" rest))
               k (count parts)
               id (get parts 0 nil)
