@@ -248,3 +248,147 @@ fn image_roots_survive_forced_collection() {
     let _ = std::fs::remove_file(&image_path);
     let _ = std::fs::remove_dir(&dir);
 }
+
+// ── 挂起计算作为根（堆章实验的第三类根：语言引用、挂起任务、宿主根） ──
+
+/// A parked task holds its heap subgraph: the fiber's local closure
+/// cycle survives the parked interval (it is rooted by the scheduler's
+/// snapshot), and the scope-cancel harvest releases exactly that root —
+/// the next forced collect sweeps the cycle's cells. The in-language,
+/// deterministic proof runs the SAME spawn/park/harvest shape twice in
+/// one run, once without a cycle (control) and once with one in the
+/// fiber's own env: the second forced collect reports strictly more
+/// collected than the first — the difference is the cycle, which could
+/// only be swept because the harvest let go of the root.
+#[test]
+fn a_parked_task_root_releases_when_its_scope_is_cancelled() {
+    let s = session();
+    let r = s.eval(
+        "parked-root",
+        r#"(do (def sched (scheduler-new))
+             (def scope1 (scope-new sched 0))
+             (def stats0 (gc-collect))
+             ;; control: spawn → park → harvest, no cycle in the fiber env
+             (scheduler-spawn! sched (fn []
+               (scope-enter! sched scope1)
+               (perform (sleep 60000))
+               nil))
+             (scheduler-spawn! sched (fn []
+               (perform (sleep 20))
+               (scope-cancel! sched scope1)
+               nil))
+             (scheduler-run! sched)
+             (def stats1 (gc-collect))
+             ;; treatment: the same shape plus a self-cycle (env → fn → env)
+             ;; built in the fiber's own local env
+             (def scope2 (scope-new sched 0))
+             (scheduler-spawn! sched (fn []
+               (scope-enter! sched scope2)
+               (defn next [] (next))
+               (perform (sleep 60000))
+               nil))
+             (scheduler-spawn! sched (fn []
+               (perform (sleep 20))
+               (scope-cancel! sched scope2)
+               nil))
+             (scheduler-run! sched)
+             (def stats2 (gc-collect))
+             [(get stats1 :total-collected) (get stats2 :total-collected)])"#,
+    );
+    assert!(r.error.is_none(), "eval failed: {:?}", r.error);
+    let value = r.value.expect("value");
+    let Value::Vector(items) = &value else {
+        panic!("expected [collected-before collected-after], got {value:?}");
+    };
+    let before = match &items[0] {
+        Value::Integer(n) => *n,
+        other => panic!("stats are integers: {other:?}"),
+    };
+    let after = match &items[1] {
+        Value::Integer(n) => *n,
+        other => panic!("stats are integers: {other:?}"),
+    };
+    assert!(
+        after > before,
+        "the harvested cycle's cells are swept beyond the control's garbage: \
+         control {before} → treatment {after}"
+    );
+}
+
+/// A paused run's heap subgraph is a root for as long as the pause
+/// lives: a closure cycle built inside the paused computation survives
+/// a FORCED collection taken between the pause and the resume (the
+/// resumed body calls back into the cycle's env and the counter shows
+/// both visits), and the cells go once the session — pause included —
+/// is dropped.
+#[test]
+fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    let s = session();
+    let flag = s.pause_flag();
+    let run_flag = Arc::clone(&flag);
+    // Periodic re-arm: a single store can race the run-start boundary
+    // (the pause_resume_contract discipline).
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let run_stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(800));
+            while !run_stop.load(Ordering::SeqCst) {
+                run_flag.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(150));
+            }
+        });
+    }
+
+    // The cycle and its observable handle share one env: `bump` closes
+    // over `next`'s env (the cycle member), so a live bump call proves
+    // the whole env graph is still rooted.
+    let program = r#"(do (def calls (make-cell 0))
+                         (let ((bump (do (defn next [] (next))
+                                         (defn bump []
+                                           (cell-set! calls (+ (cell-get calls) 1)))
+                                         bump)))
+                           (bump)
+                           (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n))
+                           (bump)
+                           (cell-get calls)))"#;
+    let r = s.eval("paused-root", program);
+    let info = r.paused.expect("the long loop must pause mid-run");
+    stop.store(true, Ordering::SeqCst);
+    flag.store(false, Ordering::SeqCst);
+
+    // The paused subgraph — cycle included — survives a forced collect
+    // taken while the run is frozen.
+    gc::force_collect();
+    let parked_stats = gc::thread_heap_stats();
+
+    let done = s.resume(&info.token);
+    assert!(
+        done.error.is_none(),
+        "resume failed: {:?}",
+        done.error
+    );
+    assert_eq!(
+        done.value,
+        Some(Value::Integer(2)),
+        "the resumed body calls back into the cycle's env: the graph \
+         survived the mid-pause collection (pre-pause bump + post-resume bump)"
+    );
+
+    // The session is done; the pause is consumed and the let-binding is
+    // out of scope. Dropping the session releases the last roots.
+    drop(done);
+    drop(s);
+    gc::force_collect();
+    let final_stats = gc::thread_heap_stats();
+    assert!(
+        final_stats.total_collected > parked_stats.total_collected,
+        "the cycle and its env go once the paused run's roots drop: \
+         {parked_stats:?} → {final_stats:?}"
+    );
+}
