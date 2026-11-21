@@ -3,9 +3,13 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
-## 未发布（0.6-dev）
+## 0.6.1 — 2026-11-22
 
-本节汇总 issue 批次（#31–#37）的可观察差异；各条对应一个独立 PR，合并顺序不限。
+从本版起执行**合并纪律**：每个并入 main 的 PR 至少把 workspace patch 版本号加一（AGENTS.md「版本与合并纪律」）；站点/镜像构建必须携带真实 git 构建信息，`dev` 占位只允许出现在拿不到事实的场合。本节同时并入此前滞留「未发布」的 issue 批次（#31–#37）与各战役切片（它们已随 main 部署上线）。
+
+### 构建产物身份（ADR-049）
+
+- **部署镜像携带真实 git 字段**：此前 Dokploy 云端构建 compose 不传 `ZIO_BUILD_*` args、`.dockerignore` 排除 `.git`、`oven/bun:1` 无 git——三路全空，页脚显示「Git 构建信息不可用」。修复：`.git` 随构建上下文进入站点镜像构建（22MB，不进最终镜像），builder 阶段安装 git 并 `git reset --hard HEAD` 把 partial COPY 的工作树恢复成与 HEAD 一致（否则 `git status` 把未 COPY 的路径全报成 deleted，伪造 dirty=true）；空串注入不再算注入（compose 未传 args 时 `ENV ZIO_BUILD_COMMIT=` 是空串，旧逻辑用 `??` 判空会遮蔽 git 回退——线上降级根因之一）；detached HEAD（部署 checkout 到最新提交）经 `git name-rev` 解析回上游分支名（只认 HEAD 恰好等于远端分支尖端的答案，`~n` 形式不折算）；构建写出的文件（npm 身份文件、站点构建期刷新的 release-latest.json）不算工作树脏。合同：build-info 单测 +3（空串注入不遮蔽 / detached 上游分支解析 / 构建写出文件不算脏）。
 
 ### 执行基座
 
