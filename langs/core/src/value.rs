@@ -1,3 +1,4 @@
+use num_traits::ToPrimitive;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -470,6 +471,12 @@ impl PartialEq for Value {
             (Value::Boolean(a), Value::Boolean(b)) => a == b,
             (Value::Integer(a), Value::Integer(b)) => a == b,
             (Value::BigInt(a), Value::BigInt(b)) => a == b,
+            // Cross-width integer identity (ADR-028 细则: = 按数值精确
+            // 计算，同值跨宽度作为映射键命中): a machine integer and a
+            // bignum holding the same value are the same key, so map
+            // lookup and `equal?` compare numerically across variants.
+            (Value::Integer(a), Value::BigInt(b)) => b.to_i64() == Some(*a),
+            (Value::BigInt(a), Value::Integer(b)) => a.to_i64() == Some(*b),
             (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
@@ -497,16 +504,48 @@ impl Eq for Value {}
 
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
+        // The discriminant folds into each branch (not a shared
+        // prefix): a BigInt whose value fits in i64 must hash exactly
+        // like the Integer it equals, so cross-width keys hit (the
+        // PartialEq impl above seals the bucket match).
         match self {
-            Value::Nil => {}
-            Value::Boolean(b) => b.hash(state),
-            Value::Integer(i) => i.hash(state),
-            Value::BigInt(b) => b.hash(state),
-            Value::Float(f) => f.to_bits().hash(state),
-            Value::String(s) => s.hash(state),
-            Value::Symbol(s) => s.hash(state),
-            Value::Keyword(k) => k.hash(state),
+            Value::Nil => {
+                std::mem::discriminant(&Value::Nil).hash(state);
+            }
+            Value::Boolean(b) => {
+                std::mem::discriminant(self).hash(state);
+                b.hash(state);
+            }
+            Value::Integer(i) => {
+                std::mem::discriminant(self).hash(state);
+                i.hash(state);
+            }
+            Value::BigInt(b) => match b.as_ref().to_i64() {
+                Some(i) => {
+                    std::mem::discriminant(&Value::Integer(0)).hash(state);
+                    i.hash(state);
+                }
+                None => {
+                    std::mem::discriminant(self).hash(state);
+                    b.hash(state);
+                }
+            },
+            Value::Float(f) => {
+                std::mem::discriminant(self).hash(state);
+                f.to_bits().hash(state);
+            }
+            Value::String(s) => {
+                std::mem::discriminant(self).hash(state);
+                s.hash(state);
+            }
+            Value::Symbol(s) => {
+                std::mem::discriminant(self).hash(state);
+                s.hash(state);
+            }
+            Value::Keyword(k) => {
+                std::mem::discriminant(self).hash(state);
+                k.hash(state);
+            }
             Value::List(l) => l.hash(state),
             Value::Vector(v) => v.hash(state),
             Value::Map(m) => m.hash(state),
