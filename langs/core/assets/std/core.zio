@@ -358,20 +358,50 @@
         acc
         (recur (dec i) (vector-conj acc (get coll i)))))))
 
-;; (into to from) — to with every element of from added: lists get
-;; elements appended in order, vectors get them conjed; returns to
-;; unchanged when from is nil.
+;; (into to from) — to with every element of from added. A list to
+;; gets from's elements AT ITS END in order (CL append): lists and
+;; vectors both work as from, and an empty from (nil, empty list,
+;; empty vector) leaves to unchanged. A vector to gets from's
+;; elements conjed. Non-sequential to/from are typed rejections.
+;;
+;;   (into [0] (list 1))     ; 预期 [0 1]
+;;   (into (list 0) [1 2])   ; 预期 (0 1 2)
+;;   (into () [1 2])         ; 预期 (1 2)
+;;
+;; The list branch walks to with first/rest recursion — recursion
+;; depth equals to's length on the VM's heap frames, not the native
+;; stack — and shares from's structure (CL append semantics).
 (defun into [to from]
+  (if (list? to)
+    (core--into-list to (core--into-from-list from))
+    (reduce #'vector-conj to from)))
+
+;; (core--into-from-list from) → list — from as a list; nil counts
+;; as empty. Internal helper for into.
+(defun core--into-from-list [from]
   (if (nil? from)
-    to
-    (if (list? to)
-      ;; For lists, prepend in reverse then reverse at end
-      (let [result (into to (rest from))]
-        (if (nil? result)
-          (list (first from))
-          (cons (first from) result)))
-      ;; For vectors, append each element of from
-      (reduce #'vector-conj to from))))
+    nil
+    (if (list? from)
+      from
+      (if (vector? from)
+        (core--vec-to-list from 0)
+        (error (str "into: from must be a list or vector, got " (type from)))))))
+
+;; (core--into-list to from) → list — CL append: to with from
+;; appended at its end, in order. The base case is empty? (not
+;; nil?): an empty list is a real value in Zio, distinct from nil.
+;; Internal helper for into.
+(defun core--into-list [to from]
+  (if (empty? to)
+    from
+    (cons (first to) (core--into-list (rest to) from))))
+
+;; (core--vec-to-list v i) → list — v's elements from index i on, as
+;; a list in order. Internal helper for into.
+(defun core--vec-to-list [v i]
+  (if (< i (count v))
+    (cons (nth v i) (core--vec-to-list v (+ i 1)))
+    nil))
 
 ;; ── Zipping and grouping ─────────────────────────────────────
 ;; Multi-collection walkers (ADR-036). All of them return vectors and
