@@ -1,3 +1,4 @@
+use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
 use crate::zos::class::is_subclass_of_name;
 use crate::zos::object::ClassRef;
@@ -154,12 +155,38 @@ impl GenericFunction {
         methods.sort_by(|a, b| self.cpl_compare(a, b, arg_classes));
     }
 
-    /// Build a cache key from argument class names (supports arbitrary argument counts).
+    /// Build a cache key from argument class precedence lists.
+    ///
+    /// Dispatch semantics are a pure function of each argument's CPL:
+    /// applicability (`is_subclass_of_name`) and specificity ordering
+    /// (`spec_pos_in_cpl`) both read only the precedence list. Deriving the
+    /// key from CPL CONTENTS (not just the name) is what keeps a redefined
+    /// class from being served another revision's cached methods — old
+    /// instances hold the old class object (old CPL), new instances the
+    /// new one, and ADR-013 requires every class change that affects
+    /// applicable methods to enter cache validity (zos-spec 泛型函数: 缓存
+    /// 命中与否不得决定结果).
     fn cache_key(&self, arg_classes: &[ClassRef]) -> Vec<u64> {
-        arg_classes.iter().map(|c| simple_hash(&c.name)).collect()
+        arg_classes
+            .iter()
+            .map(|c| {
+                // cpl[0] is the class itself; the fold mixes in every
+                // ancestor name plus the list length (separates [A] from
+                // [A, A'] prefixes).
+                let mut h = c.cpl.len() as u64;
+                for name in &c.cpl {
+                    h = h.wrapping_mul(33).wrapping_add(simple_hash(name));
+                }
+                h
+            })
+            .collect()
     }
     /// Dispatch: find and sort applicable methods, return by qualifier.
-    pub fn dispatch(&self, arg_classes: &[ClassRef]) -> DispatchResult {
+    /// Two applicable methods with identical specializers can only be
+    /// ordered by registration sequence — that is an ambiguity (zos-spec:
+    /// 不能让方法注册顺序决定结果), reported as an error per qualifier
+    /// group where methods actually compete for selection.
+    pub fn dispatch(&self, arg_classes: &[ClassRef]) -> Result<DispatchResult, EvalError> {
         let key = self.cache_key(arg_classes);
 
         // Check cache first (separate lookup from insert to avoid borrow conflict)
@@ -186,12 +213,33 @@ impl GenericFunction {
             }
         }
 
-        DispatchResult {
+        // Within a qualifier group every method is selected together, so
+        // equal-specificity members have no ordering authority but the
+        // registration sequence — reject instead of silently picking.
+        for (label, group) in [
+            ("around", &around),
+            ("before", &before),
+            ("primary", &primary),
+            ("after", &after),
+        ] {
+            for pair in group.windows(2) {
+                if self.cpl_compare(&pair[0], &pair[1], arg_classes)
+                    == std::cmp::Ordering::Equal
+                {
+                    return Err(EvalError::custom(format!(
+                        "ambiguous applicable methods for {}: two {} methods have identical specializers and cannot be ordered without registration sequence",
+                        self.name, label
+                    )));
+                }
+            }
+        }
+
+        Ok(DispatchResult {
             around,
             before,
             primary,
             after,
-        }
+        })
     }
 }
 
@@ -258,11 +306,15 @@ mod tests {
 
         gf.add_method(m1.clone());
 
-        let res = gf.dispatch(&[int_cls.clone(), int_cls.clone(), int_cls.clone()]);
+        let res = gf
+            .dispatch(&[int_cls.clone(), int_cls.clone(), int_cls.clone()])
+            .expect("single applicable method");
         assert_eq!(res.primary.len(), 1);
 
         // Differs at 3rd arg: String instead of Integer -> no match
-        let res2 = gf.dispatch(&[int_cls.clone(), int_cls.clone(), str_cls.clone()]);
+        let res2 = gf
+            .dispatch(&[int_cls.clone(), int_cls.clone(), str_cls.clone()])
+            .expect("empty dispatch is not an error");
         assert_eq!(res2.primary.len(), 0);
     }
 }

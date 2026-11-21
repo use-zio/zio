@@ -327,7 +327,14 @@ impl Encoder {
         let reserved = self.push_node("env", serde_json::json!({ "bindings": {} }));
         self.interned.insert(key, reserved);
         let mut bindings = serde_json::Map::new();
-        for (name, bound) in env.owned_bindings() {
+        // Encode bindings in NAME order: owned_bindings walks an unordered
+        // map, and this loop assigns node ids — an unsorted walk leaks the
+        // per-process hash seed into the node numbering, so two processes
+        // saving the same world produced different bytes (the rebuild
+        // experiment in the build-release contract pins this).
+        let mut owned = env.owned_bindings();
+        owned.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, bound) in owned {
             let encoded = self.value(&bound, &format!("{path}.{name}"))?;
             let encoded = match encoded {
                 Encoded::Inline(payload) => payload,
@@ -635,7 +642,11 @@ impl Encoder {
         }
         let class_id = self.class(&instance.header.class, path)?;
         let mut slots = serde_json::Map::new();
-        for (name, slot) in &instance.slots {
+        // Same node-numbering discipline as env bindings: slot iteration
+        // must not depend on the hash seed (name order, like the fns walk).
+        let mut named_slots: Vec<(&String, &Value)> = instance.slots.iter().collect();
+        named_slots.sort_by(|a, b| a.0.cmp(b.0));
+        for (name, slot) in named_slots {
             let encoded = self.value(slot, &format!("{path}.{name}"))?;
             let encoded = match encoded {
                 Encoded::Inline(payload) => payload,
