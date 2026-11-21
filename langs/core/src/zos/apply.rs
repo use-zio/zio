@@ -32,22 +32,34 @@ fn apply_generic_function(
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     let arg_classes: Vec<ClassRef> = args.iter().map(value_class_ref).collect();
-    let (dispatch, gf_name) = {
+    let dispatch = {
         let gf = &*gf_obj.gf;
-        (gf.dispatch(&arg_classes), gf.name.clone())
+        gf.dispatch(&arg_classes)?
     };
+    let gf_name = gf_obj.gf.name.clone();
 
-    // No applicable methods?
-    if dispatch.primary.is_empty() && dispatch.around.is_empty() {
+    let arg_names = arg_classes
+        .iter()
+        .map(|c| &c.name)
+        .collect::<Vec<_>>();
+
+    if dispatch.primary.is_empty() {
+        if dispatch.around.is_empty() {
+            // No applicable methods?
+            return Err(EvalError::custom(format!(
+                "no applicable method for {gf_name} with args {arg_names:?}"
+            )));
+        }
+        // Around/before/after methods alone cannot produce a result
+        // (zos-spec: 无 primary 应产生可定位的结构化诊断，不是静默 nil).
         return Err(EvalError::custom(format!(
-            "no applicable method for {gf_name} with args {:?}",
-            arg_classes.iter().map(|c| &c.name).collect::<Vec<_>>()
+            "no primary method for {gf_name} with args {arg_names:?}: only around/before/after methods apply"
         )));
     }
 
     // Build the method combination chain from innermost to outermost.
-    // The innermost step: execute :before → :primary → :after
-    let primary_step = build_primary_combination(&dispatch, &args)?;
+    // The innermost step: execute :before → :primary chain → :after
+    let primary_step = build_primary_combination(&dispatch, &args, &gf_name)?;
 
     // Wrap in :around methods (outermost → innermost)
     let chain = if dispatch.around.is_empty() {
@@ -61,15 +73,59 @@ fn apply_generic_function(
     Ok(TailResult::Value(result))
 }
 
-/// Build the primary combination: :before → :primary → :after
+/// Build the primary combination: :before → :primary chain → :after
+///
+/// The standard combination enters only the most specific primary; less
+/// specific primaries are reached through `call-next-method` (zos-spec
+/// 标准方法组合: 「primary 的 next 是下一个 primary」). :before/:after run
+/// once around the whole chain — a next call does not re-run them, and
+/// before/after are not cleanup guarantees (non-local exits skip them).
 fn build_primary_combination(
     dispatch: &DispatchResult,
     args: &[Value],
+    gf_name: &str,
 ) -> Result<NativeFn, EvalError> {
     let args = args.to_vec();
     let before = dispatch.before.clone();
     let primary = dispatch.primary.clone();
     let after = dispatch.after.clone();
+
+    // Innermost: the most general primary has no next. Bind an explicit
+    // terminal so `call-next-method` there reports exhaustion instead of
+    // leaking an outer `*next-method*` through the lexical env chain.
+    let mut chain: NativeFn = {
+        let gf_name = gf_name.to_string();
+        NativeFn::new(
+            "__no_next_method__",
+            move |_: &[Value], _: &dyn EvalEngine| -> Result<Value, EvalError> {
+                Err(EvalError::custom(format!(
+                    "no next method available: the most general primary of {gf_name} was already called"
+                )))
+            },
+        )
+    };
+    // Wrap primaries from the most general to the most specific: each
+    // invocation binds `*next-method*` to the rest of the chain.
+    for m in primary.iter().rev() {
+        let prev_chain = chain;
+        let args = args.clone();
+        let method = m.clone();
+        chain = NativeFn::new(
+            "__primary_method__",
+            move |_: &[Value], engine: &dyn EvalEngine| -> Result<Value, EvalError> {
+                let env = Gc::new(Env::new(Some(method.body.env.clone())));
+                env.set(
+                    "*next-method*".into(),
+                    Value::NativeFunction(Arc::new(prev_chain.clone())),
+                );
+                let mut body = (*method.body).clone();
+                body.env = env;
+                crate::bytecode::call_value(Value::Function(Gc::new(body)), args.clone(), engine)
+            },
+        );
+    }
+    let primary_entry = chain;
+
     Ok(NativeFn::new(
         "__primary_combination__",
         move |_: &[Value], engine: &dyn EvalEngine| -> Result<Value, EvalError> {
@@ -78,27 +134,21 @@ fn build_primary_combination(
                 crate::bytecode::call_value(Value::Function(m.body.clone()), args.clone(), engine)?;
             }
 
-            // Execute :primary methods (most specific first — take the first)
-            if let Some(m) = primary.first() {
-                let result = crate::bytecode::call_value(
+            // Enter the most specific primary; call-next-method walks the
+            // chain through the bound *next-method*.
+            let result = primary_entry.call(&[], engine)?;
+
+            // Execute :after methods (least specific first → reverse order),
+            // once, after the whole primary chain returns normally.
+            for m in after.iter().rev() {
+                crate::bytecode::call_value(
                     Value::Function(m.body.clone()),
                     args.clone(),
                     engine,
                 )?;
-
-                // Execute :after methods (least specific first → reverse order)
-                for m in after.iter().rev() {
-                    crate::bytecode::call_value(
-                        Value::Function(m.body.clone()),
-                        args.clone(),
-                        engine,
-                    )?;
-                }
-
-                Ok(result)
-            } else {
-                Ok(Value::Nil)
             }
+
+            Ok(result)
         },
     ))
 }

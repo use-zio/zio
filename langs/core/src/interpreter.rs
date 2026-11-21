@@ -1530,7 +1530,8 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                     initform: None,
                 });
             }
-            let cpl = crate::zos::class::c3_linearize(&name, &parents);
+            let cpl = crate::zos::class::c3_linearize(&name, &parents)
+                .map_err(EvalError::custom)?;
             let class = Gc::new(Class {
                 name: name.clone(),
                 superclasses: parents,

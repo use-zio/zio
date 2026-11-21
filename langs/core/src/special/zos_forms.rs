@@ -91,11 +91,12 @@ pub fn do_defclass(
         }
     }
 
-    // Compute C3 linearization
+    // Compute C3 linearization — an inconsistent hierarchy is a definition
+    // error, not something to order by traversal luck (zos-spec 类、继承与槽).
     let cpl = if resolved_supers.is_empty() {
         vec![class_name.clone()]
     } else {
-        crate::zos::class::c3_linearize(&class_name, &resolved_supers)
+        crate::zos::class::c3_linearize(&class_name, &resolved_supers).map_err(EvalError::custom)?
     };
 
     // Parse slot definitions

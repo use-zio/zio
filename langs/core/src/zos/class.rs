@@ -138,7 +138,10 @@ pub fn is_subclass_of_name(c: &ClassRef, name: &str) -> bool {
 }
 
 /// Compute C3 linearization for a class given its superclasses.
-pub fn c3_linearize(class_name: &str, direct_supers: &[ClassRef]) -> Vec<String> {
+/// An inconsistent hierarchy is REJECTED, never silently linearized
+/// (zos-spec「类、继承与槽」: C3 要求单调性，不一致继承图必须拒绝，
+/// 不能依靠注册或哈希遍历次序选取父类).
+pub fn c3_linearize(class_name: &str, direct_supers: &[ClassRef]) -> Result<Vec<String>, String> {
     // Start with the class itself
     let mut result = vec![class_name.to_string()];
 
@@ -154,13 +157,31 @@ pub fn c3_linearize(class_name: &str, direct_supers: &[ClassRef]) -> Vec<String>
     }
 
     // Merge: C3 algorithm
-    let mut merged = c3_merge(&mut super_cpls, direct_supers);
-    result.append(&mut merged);
-    result
+    let merged = c3_merge(class_name, &mut super_cpls, direct_supers)?;
+    result.extend(merged);
+    // A cyclic hierarchy can "merge" while repeating a class — the CPL is
+    // the dispatch ordering authority, so a duplicate entry is itself an
+    // inconsistency and must be rejected at definition time.
+    let mut seen = std::collections::HashSet::new();
+    for name in &result {
+        if !seen.insert(name.clone()) {
+            return Err(format!(
+                "inconsistent class hierarchy for {class_name}: {} appears more than once in the precedence list (cyclic superclass chain)",
+                name
+            ));
+        }
+    }
+    Ok(result)
 }
 
-/// C3 merge algorithm: take lists of CPLs + direct superclasses as the last list.
-fn c3_merge(cpls: &mut [Vec<String>], direct_supers: &[ClassRef]) -> Vec<String> {
+/// C3 merge algorithm: take lists of CPLs + direct superclasses as the last
+/// list. Deadlock (no candidate selectable) is an inconsistency, reported
+/// with the class name.
+fn c3_merge(
+    class_name: &str,
+    cpls: &mut [Vec<String>],
+    direct_supers: &[ClassRef],
+) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
 
     // Build the direct superclass name list (the last list in C3 merge)
@@ -201,13 +222,22 @@ fn c3_merge(cpls: &mut [Vec<String>], direct_supers: &[ClassRef]) -> Vec<String>
                 all_lists.retain(|l| !l.is_empty());
             }
             None => {
-                // Inconsistent hierarchy — just return what we have
-                break;
+                // Inconsistent hierarchy — the ordering constraint has no
+                // solution; refusing beats picking by traversal order.
+                let stuck: Vec<String> = all_lists
+                    .iter()
+                    .filter(|l| !l.is_empty())
+                    .map(|l| l[0].clone())
+                    .collect();
+                return Err(format!(
+                    "inconsistent class hierarchy for {class_name}: no linearization orders {} consistently",
+                    stuck.join(", ")
+                ));
             }
         }
     }
 
-    result
+    Ok(result)
 }
 #[cfg(test)]
 mod tests {
@@ -237,7 +267,59 @@ mod tests {
             cpl: vec!["B".into(), "O".into()],
         });
         // Class C extends A, B
-        let cpl = c3_linearize("C", &[a, b]);
+        let cpl = c3_linearize("C", &[a, b]).expect("diamond linearizes");
         assert_eq!(cpl, vec!["C", "A", "B", "O"]);
+    }
+
+    #[test]
+    fn test_inconsistent_ordering_is_rejected() {
+        // A extends (X, Y); B extends (Y, X); D extends (A, B) — no C3
+        // ordering exists, so definition must be refused, not guessed.
+        let mk = |name: &str, supers: Vec<&Gc<Class>>| {
+            let supers: Vec<ClassRef> = supers.into_iter().cloned().collect();
+            let cpl = c3_linearize(name, &supers).expect("base class linearizes");
+            Gc::new(Class {
+                name: name.into(),
+                superclasses: supers,
+                slots: vec![],
+                cpl,
+            })
+        };
+        let mk_root = |name: &str| {
+            Gc::new(Class {
+                name: name.into(),
+                superclasses: vec![],
+                slots: vec![],
+                cpl: vec![name.into()],
+            })
+        };
+        let x = mk_root("X");
+        let y = mk_root("Y");
+        let a = mk("A", vec![&x, &y]);
+        let b = mk("B", vec![&y, &x]);
+        let supers: Vec<ClassRef> = vec![a, b];
+        let err = c3_linearize("D", &supers).expect_err("conflicting order must be rejected");
+        assert!(err.contains("inconsistent class hierarchy"), "{err}");
+    }
+
+    #[test]
+    fn test_cyclic_superclass_chain_is_rejected() {
+        // P extends Q (placeholder at definition time); Q extends P — the
+        // merge "succeeds" but repeats Q, which the duplicate check refuses.
+        let q_placeholder = Gc::new(Class {
+            name: "Q".into(),
+            superclasses: vec![],
+            slots: vec![],
+            cpl: vec!["Q".into()],
+        });
+        let p = Gc::new(Class {
+            name: "P".into(),
+            superclasses: vec![q_placeholder],
+            slots: vec![],
+            cpl: vec!["P".into(), "Q".into()],
+        });
+        let supers: Vec<ClassRef> = vec![p];
+        let err = c3_linearize("Q", &supers).expect_err("cycle must be rejected");
+        assert!(err.contains("more than once"), "{err}");
     }
 }
