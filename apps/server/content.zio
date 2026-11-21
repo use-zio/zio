@@ -68,7 +68,7 @@
 ;; 会经 (rest 向量) 无限递归（into 的列表分支只对列表 from 终止于 nil，
 ;; 向量 rest 永远得 []），这是上游 stdlib 缺陷，本片绕开并在报告中登记。
 (defn content--version-ids [graph concepts ver]
-  (let [entry-ids (into [] (map (fn [c] (get c "id" ""))
+  (let* [entry-ids (into [] (map (fn [c] (get c "id" ""))
                                 (filter (fn [c] (= (get c "version" "") ver)) concepts)))
         edges (get graph ver nil)
         edge-ids (if (nil? edges)
@@ -80,7 +80,7 @@
             (unique (into [] (map (fn [c] (get c "id" "")) concepts))))))
 
 (defn content--build [graph]
-  (let [versions (get graph "versions" [])
+  (let* [versions (get graph "versions" [])
         languages (get graph "languages" [])
         concepts (get graph "concepts" [])
         experiments (get graph "experiments" [])
@@ -118,7 +118,7 @@
 ;; 回看正文；语言绝不回退。返回
 ;;   {:entry e :served-ver v :inherited bool} 或 nil（该语言 ≤ ver 无正文）。
 (defn content--resolve [content ver lang id]
-  (let [versions (get content :versions [])
+  (let* [versions (get content :versions [])
         pos (content--index-of versions ver)]
     (if (< pos 0)
       nil
@@ -177,7 +177,7 @@
       (let [i (str-index-of rest content--zio-open)]
         (if (< i 0)
           acc
-          (let [body-start (+ i (count content--zio-open))
+          (let* [body-start (+ i (count content--zio-open))
                 j (str-index-of (subs rest body-start) "</code>")]
             (if (< j 0)
               acc
@@ -189,7 +189,7 @@
   (let [start (content--first-index html ["<h2 id=\"seed-code\">" "<h2 id=\"种子代码\">"])]
     (if (< start 0)
       nil
-      (let [r (str-index-of (subs html (+ start 1)) "<h2 ")
+      (let* [r (str-index-of (subs html (+ start 1)) "<h2 ")
             end (if (< r 0) (count html) (+ start 1 r))]
         (subs html start end)))))
 
@@ -198,7 +198,7 @@
   (let [start (content--first-index html ["<h2 id=\"steps\">" "<h2 id=\"步骤\">"])]
     (if (< start 0)
       nil
-      (let [r (str-index-of (subs html (+ start 1)) "<h2 ")
+      (let* [r (str-index-of (subs html (+ start 1)) "<h2 ")
             end (if (< r 0) (count html) (+ start 1 r))]
         (subs html start end)))))
 
@@ -280,7 +280,7 @@
   ;; recur 不进 try 体（非尾位置）——先捕获成值，再在尾位置续循环。
   (if (= app-root "")
     {:mounts (put {} "main" primary)}
-    (let [bytes (try
+    (let* [bytes (try
                   {:ok (host/read-bytes (str app-root "/images/mounts.json"))}
                   (catch any nil))
           parsed (if (nil? bytes)
@@ -295,7 +295,7 @@
         (loop [xs (get parsed :ok []) mounts (put {} "main" primary)]
           (if (empty? xs)
             {:mounts mounts}
-            (let [x (get xs 0 nil)
+            (let* [x (get xs 0 nil)
                   alias (get x "alias" "")
                   path (get x "path" "")
                   bad (cond

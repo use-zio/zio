@@ -58,7 +58,7 @@
 
 (defn sessions--get-or-create [sessions headers now]
   ;; 命中（未过期）→ 续期；未命中/过期 → 新建。返回 [sid record sessions-next set-cookie?]
-  (let [sid (sessions--cookie-sid headers)
+  (let* [sid (sessions--cookie-sid headers)
         hit (if (nil? sid) nil (get sessions sid nil))]
     (if (and (not (nil? hit))
              (< (- now (get hit :last-seen-ms 0)) sessions--ttl-ms))
@@ -73,7 +73,7 @@
   (loop [keys (keys sessions) out sessions]
     (if (empty? keys)
       out
-      (let [k (get keys 0)
+      (let* [k (get keys 0)
             rec (get out k nil)
             seen (get rec :last-seen-ms 0)]
         (recur (rest keys)
@@ -87,7 +87,7 @@
 
 (defn sessions--record-concept [record concept-id ver now]
   ;; 阅读进度：概念页命中即记（版本 + 最近时间；重复访问刷新）。
-  (let [p (get record :progress {})
+  (let* [p (get record :progress {})
         cs (get p :concepts {})]
     (assoc record :progress
            (assoc p :concepts
@@ -95,7 +95,7 @@
 
 (defn sessions--record-experiment [record exp-id step now]
   ;; 执行进度：runner 步骤完成即记（最近步号 + 累计次数 + 时间）。
-  (let [p (get record :progress {})
+  (let* [p (get record :progress {})
         es (get p :experiments {})
         prev (get es exp-id {:runs 0 :last-step 0})
         next (assoc prev :last-step step :runs (+ (get prev :runs 0) 1) :last-at-ms now)]
@@ -105,7 +105,7 @@
   ;; P7-c 登录接线点（本片交付纯函数并测试）：匿名进度并入账号——
   ;; 概念阅读取最近时间戳胜出；实验进度取并集，运行次数累加、
   ;; 最近步号与时间取较新者。键（概念/实验 id）去重由 map 语义天然保证。
-  (let [a-p (get anon :progress {})
+  (let* [a-p (get anon :progress {})
         b-p (get account :progress {})
         a-cs (get a-p :concepts {})
         b-cs (get b-p :concepts {})
@@ -115,7 +115,7 @@
            {:concepts (loop [ks (keys a-cs) out b-cs]
                         (if (empty? ks)
                           out
-                          (let [k (get ks 0)
+                          (let* [k (get ks 0)
                                 v (get a-cs k nil)
                                 old (get out k nil)]
                             (recur (rest ks)
@@ -128,7 +128,7 @@
             :experiments (loop [ks (keys a-es) out b-es]
                            (if (empty? ks)
                              out
-                             (let [k (get ks 0)
+                             (let* [k (get ks 0)
                                    v (get a-es k nil)
                                    old (get out k nil)]
                                (recur (rest ks)

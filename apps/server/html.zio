@@ -41,7 +41,7 @@
 
 (defn html--versions-up-to [content ver]
   ;; 版本序里 ver 及其之前的前缀——继承解析只允许向早期版本回看。
-  (let [versions (get content :versions [])
+  (let* [versions (get content :versions [])
         pos (content--index-of versions ver)]
     (if (< pos 0) [] (slice versions 0 (+ pos 1)))))
 

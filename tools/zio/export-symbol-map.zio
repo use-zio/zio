@@ -32,7 +32,7 @@
 ;; 分页拉全 (apropos "")：next-offset 为 nil 即最后一页。
 (defn fetch-all [offset acc]
   (let [r (apropos "" offset 100)]
-    (let [items (get r :items)
+    (let* [items (get r :items)
           next (get r :next-offset)
           all (concat acc items)]
       (if (nil? next)

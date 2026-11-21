@@ -423,7 +423,7 @@ fn self_referential_environment_survives_the_round_trip() {
 #[test]
 fn restored_macro_expands_in_the_new_context() {
     let ctx1 = context();
-    bootstrap::eval_source(&ctx1, "macro.zio", "(defmacro twice [e] `(+ ~e ~e))").expect("macro");
+    bootstrap::eval_source(&ctx1, "macro.zio", "(defmacro twice [e] `(+ ,e ,e))").expect("macro");
     let macro_value = ctx1.env.get("twice").expect("twice");
     let image = save::save_image(&ctx1, &[macro_value], &ImageLimits::default()).expect("save");
     let ctx2 = context();

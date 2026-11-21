@@ -85,7 +85,7 @@
            (not (str-contains? (get registry :source) "{archive}")))
   (fail (str-join " " registry-path ": source template lacks {archive}")))
 
-(let [packs (require-map (get registry :packs) "packs")
+(let* [packs (require-map (get registry :packs) "packs")
       counts (reduce (fn [acc name]
                        (let [archives (check-pack name (get packs name))]
                          [(inc (get acc :packs))

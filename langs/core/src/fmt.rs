@@ -14,7 +14,7 @@
 //!   spaces deeper;
 //! - map entries stay pairwise on one line (`:key value`), because a
 //!   key separated from its value reads as two unrelated values;
-//! - reader prefixes (`'`, `` ` ``, `~`, `~@`) hug their target;
+//! - reader prefixes (`'`, `` ` ``, `,`, `,@`) hug their target;
 //! - one blank line survives between top-level forms; blank lines
 //!   inside a form do not;
 //! - the file ends with exactly one newline.
@@ -66,7 +66,7 @@ enum Kind {
         close: String,
         children: Vec<Node>,
     },
-    /// `'x`, `` `x ``, `~x` or `~@x`, with its target.
+    /// `'x`, `` `x ``, `,x` or `,@x`, with its target.
     Reader { prefix: String, target: Box<Node> },
     /// A comment with no form after it: free-floating to the end of
     /// the source, printed on its own line.
@@ -126,11 +126,13 @@ fn tokenize(source: &str) -> Result<Vec<Token>, EvalError> {
                 (text.trim_end().to_string(), cursor)
             }
             '(' | ')' | '[' | ']' | '{' | '}' | '\'' | '`' => (c.to_string(), index + 1),
-            '~' => {
+            // ADR-052: the unquote prefix is `,`/`,@`; a lone `~` is an
+            // ordinary symbol character.
+            ',' => {
                 if chars.get(index + 1) == Some(&'@') {
-                    ("~@".to_string(), index + 2)
+                    (",@".to_string(), index + 2)
                 } else {
-                    ("~".to_string(), index + 1)
+                    (",".to_string(), index + 1)
                 }
             }
             '#' => match chars.get(index + 1) {
@@ -202,7 +204,7 @@ fn char_literal(chars: &[char], index: usize) -> (String, usize) {
     if let Some(&first) = chars.get(next) {
         atom.push(first);
         next += 1;
-        if !first.is_whitespace() && !"()[]{}'\";".contains(first) {
+        if !first.is_whitespace() && !"()[]{}'\";,".contains(first) {
             while let Some(&c) = chars.get(next) {
                 if c.is_whitespace() || "()[]{}'\";".contains(c) {
                     break;
@@ -221,7 +223,8 @@ fn atom_at(chars: &[char], index: usize) -> (String, usize) {
     let mut atom = String::new();
     let mut next = index;
     while let Some(&c) = chars.get(next) {
-        if c.is_whitespace() || "()[]{}\"'#;".contains(c) {
+        // `,` terminates an atom (ADR-052 unquote prefix).
+        if c.is_whitespace() || "()[]{}\"'#;,".contains(c) {
             break;
         }
         atom.push(c);
@@ -290,7 +293,7 @@ fn parse(tokens: &[Token]) -> Result<Vec<Node>, EvalError> {
                 };
                 push_child(&mut stack, &mut top, open);
             }
-            "'" | "`" | "~" | "~@" => {
+            "'" | "`" | "," | ",@" => {
                 let mut node = Node::new(
                     Kind::Reader {
                         prefix: token.text.clone(),
@@ -754,8 +757,8 @@ mod tests {
     fn reader_prefixes_hug_their_target() {
         assert_eq!(format_source("'(a b)").unwrap(), "'(a b)\n");
         assert_eq!(format_source("`(a ,b)").unwrap(), "`(a ,b)\n");
-        assert_eq!(format_source("~x").unwrap(), "~x\n");
-        assert_eq!(format_source("~@xs").unwrap(), "~@xs\n");
+        assert_eq!(format_source(",x").unwrap(), ",x\n");
+        assert_eq!(format_source(",@xs").unwrap(), ",@xs\n");
     }
 
     #[test]

@@ -70,15 +70,21 @@ fn integers(values: &[i64]) -> Value {
 
 #[test]
 fn lexical_bindings_and_captured_mutation() {
-    for binding in ["let", "let*"] {
-        contract(
-            &format!("(let [a 40] [({binding} [a 1 b (+ a 1)] (set! a 3) [a b]) a])"),
-            vector([integers(&[3, 2]), Value::Integer(40)]),
-            "",
-        );
-    }
+    // ADR-051: parallel let evaluates `b`'s init in the outer scope (b =
+    // 41); let* sees the earlier sibling (b = 2). `set! a 3` mutates the
+    // inner binding either way; the outer `a` stays 40.
     contract(
-        "(let [n 0 bump (fn [] (set! n (+ n 1))) read (fn [] n)]\n\
+        "(let [a 40] [(let [a 1 b (+ a 1)] (set! a 3) [a b]) a])",
+        vector([integers(&[3, 41]), Value::Integer(40)]),
+        "",
+    );
+    contract(
+        "(let [a 40] [(let* [a 1 b (+ a 1)] (set! a 3) [a b]) a])",
+        vector([integers(&[3, 2]), Value::Integer(40)]),
+        "",
+    );
+    contract(
+        "(let* [n 0 bump (fn [] (set! n (+ n 1))) read (fn [] n)]\n\
          (bump) (bump) [(read) n])",
         integers(&[2, 2]),
         "",
@@ -195,7 +201,7 @@ fn quote_and_nested_quasiquote() {
         "",
     );
     contract(
-        "(let [x 5 xs [6 7]] `(a ~x ~@xs `(b ~unbound)))",
+        "(let [x 5 xs [6 7]] `(a ,x ,@xs `(b ,unbound)))",
         Value::List(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
@@ -214,15 +220,15 @@ fn quote_and_nested_quasiquote() {
         ])),
         "",
     );
-    contract("`[0 ~@(list 1 2) ~(+ 1 2)]", integers(&[0, 1, 2, 3]), "");
-    contract("(get `{:k ~(+ 2 2)} :k)", Value::Integer(4), "");
+    contract("`[0 ,@(list 1 2) ,(+ 1 2)]", integers(&[0, 1, 2, 3]), "");
+    contract("(get `{:k ,(+ 2 2)} :k)", Value::Integer(4), "");
 }
 
 #[test]
 fn procedural_macros_expand_once() {
     // No pre-expansion in the harness: macro expansion itself is observable.
     contract(
-        "(defmacro once [expr] (println \"expand\") `(do ~expr ~expr))\n\
+        "(defmacro once [expr] (println \"expand\") `(do ,expr ,expr))\n\
          (once (do (println \"execute\") 7))",
         Value::Integer(7),
         "expand\nexecute\nexecute\n",
@@ -682,14 +688,14 @@ fn local_forward_definitions_share_bindings() {
     for source in [
         "(let [] (defn f [] g) (if true (def g 7) nil) (f))",
         "(let [] (defn f [] g) (do (def g 7)) (f))",
-        "(let [] (defn f [] g) `(~(def g 7)) (f))",
-        "(let [] (defn f [] g) `(~@(do (def g 7) [1])) (f))",
-        "(let [] (defn f [] g) `(~`(~(def g 7))) (f))",
+        "(let [] (defn f [] g) `(,(def g 7)) (f))",
+        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (f))",
+        "(let [] (defn f [] g) `(,`(,(def g 7))) (f))",
     ] {
         contract(source, Value::Integer(7), "");
     }
     contract(
-        "(def g 1) (let [] (defn f [] g) `(`(~(def g 7))) (f))",
+        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (f))",
         Value::Integer(1),
         "",
     );

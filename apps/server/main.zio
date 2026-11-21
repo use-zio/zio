@@ -63,7 +63,7 @@
       (error (str "backend-failed: 无法加载内容源 concepts-graph.json（候选路径全部失败："
                   fails
                   "请给 --app-web-root 指向含 data/concepts-graph.json 的目录）"))
-      (let [p (get cs 0 nil)
+      (let* [p (get cs 0 nil)
             attempt (try
                       (if (= p "image:resource")
                         ;; §11.4-1: 容器资源区直读（字节与摘要由容器开箱校验）。

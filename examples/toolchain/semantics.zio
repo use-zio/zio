@@ -5,11 +5,11 @@
 (defun make-adder [k] (fn [x] (+ x k)))
 (println ((make-adder 10) 5))
 (println (let* [x 2 y (+ x 3)] (* x y)))
-(println (let [x 3] `(+ ~x 1)))
+(println (let [x 3] `(+ ,x 1)))
 (println (< 9007199254740993 9007199254740994))
 
 ;; Both let and let* bind sequentially. Only nil and false are falsey.
-(println (let [x 2 y (+ x 3)] (* x y)))
+(println (let* [x 2 y (+ x 3)] (* x y)))
 (println [(if nil 1 0) (if false 1 0) (if 0 1 0) (if [] 1 0)])
 
 ;; Lexical mutation survives calls to the same closure.
@@ -29,7 +29,7 @@
 (println (sum-tail 1000 0))
 (println (loop [n 5 acc 1] (if (= n 0) acc (recur (- n 1) (* acc n)))))
 
-(defmacro unless [test body] `(if ~test nil ~body))
+(defmacro unless [test body] `(if ,test nil ,body))
 (println (unless false 42))
 (println (try (/ 1 0) (catch division-by-zero 42)))
 (println [(/ 7 2) (+ 9223372036854775806 1)])

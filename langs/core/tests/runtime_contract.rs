@@ -576,13 +576,13 @@ fn set_literal_is_a_map_backed_set_from_the_bootstrap() {
 fn quasiquote_evaluates_unquote_and_splices() {
     for (src, expected) in [
         ("(str `(a b))", "\"(a b)\""),
-        ("(let [x 5] (str `(a ~x)))", "\"(a 5)\""),
-        ("(str `(~@(list 1 2) 3))", "\"(1 2 3)\""),
-        ("(str `[0 ~@(vector :a)])", "\"[0 :a]\""),
-        ("(get `{:k ~(+ 2 2)} :k)", "4"),
-        ("(defmacro twice [e] `(inc ~e)) (twice 1)", "2"),
+        ("(let [x 5] (str `(a ,x)))", "\"(a 5)\""),
+        ("(str `(,@(list 1 2) 3))", "\"(1 2 3)\""),
+        ("(str `[0 ,@(vector :a)])", "\"[0 :a]\""),
+        ("(get `{:k ,(+ 2 2)} :k)", "4"),
+        ("(defmacro twice [e] `(inc ,e)) (twice 1)", "2"),
         // A nested backquote protects its own unquotes.
-        ("(str `(a `(b ~c)))", "\"(a (quasiquote (b (unquote c))))\""),
+        ("(str `(a `(b ,c)))", "\"(a (quasiquote (b (unquote c))))\""),
     ] {
         let value = run(src).unwrap_or_else(|e| panic!("{src} failed: {e}"));
         assert_eq!(value.to_string(), expected, "{src} produced {value}");
@@ -593,9 +593,9 @@ fn quasiquote_evaluates_unquote_and_splices() {
 fn misplaced_unquote_and_bad_splice_are_refused() {
     let bare = run("(unquote 1)").unwrap_err().to_string();
     assert!(bare.contains("outside quasiquote"), "{bare}");
-    let spliced = run("`(a ~@5)").unwrap_err().to_string();
+    let spliced = run("`(a ,@5)").unwrap_err().to_string();
     assert!(spliced.contains("sequential"), "{spliced}");
-    let dangling = run("`(a ~)").unwrap_err().to_string();
+    let dangling = run("`(a ,)").unwrap_err().to_string();
     assert!(!dangling.is_empty());
 }
 
@@ -624,7 +624,7 @@ fn threading_threads_first_and_last_arguments() {
 #[test]
 fn threading_composes_with_macros_and_zos_calls() {
     // A macro call in the chain expands before threading continues.
-    let expanded = run("(defmacro twice [e] `(inc ~e)) (-> 1 twice twice)")
+    let expanded = run("(defmacro twice [e] `(inc ,e)) (-> 1 twice twice)")
         .unwrap_or_else(|e| panic!("macro chain failed: {e}"));
     assert_eq!(expanded.to_string(), "3");
     // The ZOS convention (gf obj args) threads the object first.

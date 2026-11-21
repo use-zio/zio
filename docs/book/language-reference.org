@@ -59,11 +59,11 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?
 #+BEGIN_SRC lisp
 '(+ 1 2)                    ;; 预期列表 (+ 1 2)，不是 3
 (quote [x :ready])           ;; 向量内的 x 是符号数据
-(let [x 3] `(+ ~x 1))        ;; 预期列表 (+ 3 1)
-`[0 ~@(list 1 2)]            ;; 预期向量 [0 1 2]
+(let [x 3] `(+ ,x 1))        ;; 预期列表 (+ 3 1)
+`[0 ,@(list 1 2)]            ;; 预期向量 [0 1 2]
 #+END_SRC
 
-反引号是 =quasiquote=​，​=~=​ 是 =unquote=​，​=~@=​ 是 =unquote-splicing=​。在匹配的模板深度，​=~=​ 求值；​=~@=​ 将列表或向量的元素插入外围列表／向量。嵌套反引号增加深度，内层 unquote 保留为数据，直到对应深度被处理。映射模板可对键和值作 unquote，但不支持将 =~@=​ 当作映射键值拼接。模板外 unquote、模板根处拼接或拼接非序列值均拒绝。
+反引号是 =quasiquote=​，逗号 =,​ 是 =unquote=​，​=,@=​ 是 =unquote-splicing=​——Common Lisp 正字（ADR-052；=~​/=​~@=​ 拼写已退役，且逗号不是空白、不是符号字符）。在匹配的模板深度，=,​ 求值；=,@=​ 将列表或向量的元素插入外围列表／向量。嵌套反引号增加深度，内层 unquote 保留为数据，直到对应深度被处理。映射模板可对键和值作 unquote，但不支持将 =,@=​ 当作映射键值拼接。模板外 unquote、模板根处拼接或拼接非序列值均拒绝。
 
 * 求值次序与控制流
 
@@ -91,15 +91,16 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?
 
 符号查找从当前词法作用域向外；闭包保留定义处环境，不使用调用者局部变量替代它。
 
-=(let [name init ...] body...)=​ 与 =(let* [name init ...] body...)=​ 都按顺序绑定：initializer 能引用此前绑定，但不能引用尚未建立的后续绑定；body 在新局部作用域内顺序执行。两者不是 parallel／sequential 的对立形式。
+=(let ((name init) …) body…)=​ 按​*并行*​绑定（ADR-051，CL／Scheme／Clojure 一致的语义）：所有 initializer 在外层环境求值，随后绑定一起生效——init 引用的名字读外层绑定，没有外层绑定则类型化报未绑定。顺序依赖是 =(let* ((name init) …) body…)=​ 的合同：每个 initializer 能引用此前绑定。绑定节主形状是括号对 =((x 1) (y 2))=​；扁平形状 =[x 1 y 2]=​ 与 =(x 1 y 2)=​ 是永久别名。body 在新局部作用域内顺序执行（隐式 progn）。
 
 #+BEGIN_SRC lisp
-(let [x 2 y (+ x 3)] (* x y))  ;; 预期 10；let* 同样成立
 (def x 10)
-(let [x 20] x)                 ;; 局部遮蔽，不改外层 x
+(let ((x 1) (y x)) y)           ;; 预期 10：y 的 init 看外层 x
+(let* ((x 1) (y x)) y)          ;; 预期 1：let* 顺序，y 看前序 x
+(let ((x 20)) x)                ;; 局部遮蔽，不改外层 x
 #+END_SRC
 
-绑定参数也可使用列表，但建议用向量；要求偶数个 name／init 项，name 为符号，不承诺解构语法。
+initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同样未绑定，该写法属于 =let*=​；同一 let 的 body 里创建的闭包共享并变异 let 绑定。解构 pattern 在两种形状下都可用（=([a b] v)=​ 与 =[[a b] v]=​），各 pattern 组相互独立，组内提取链顺序求值；=loop=​ 入口绑定同为并行（分组形状同样接受），recur 仍按位置重绑。
 
 =(def name expr)=​ 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。​=(set! name expr)=​ 更新最近的已有绑定；若整条环境链没有该名称，则在当前作用域创建绑定，返回新值——Scheme／CL 对 =set!=​ 未绑定名均报错，创建绑定是 zio 的当前规则。闭包读取和更新的是所捕获的绑定。
 
@@ -142,7 +143,7 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?
 过程宏 =(defmacro name [params...] body...)=​ 接收代码数据，在定义环境执行宏 body，返回可转回表达式的数据；展开结果在调用处求值。quasiquote 可构造展开结果。函数、对象、缓冲、future、channel 等值不能冒充源码形式。
 
 #+BEGIN_SRC lisp
-(defmacro twice [e] `(+ ~e ~e))
+(defmacro twice [e] `(+ ,e ,e))
 (macroexpand-1 '(twice 3))     ;; 预期 (+ 3 3)
 (eval '(+ 1 2))               ;; 预期 3
 #+END_SRC

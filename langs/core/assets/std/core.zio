@@ -549,22 +549,45 @@
   (let [g (gensym)]
     (list 'let (vector g expr) (core--case-expand g clauses))))
 
-;; (core--letfn-bindings specs) → vector — let bindings binding each
-;; spec's name to its fn form. Internal helper for letfn.
-(defun core--letfn-bindings [specs]
+;; (core--letfn-slots specs) → vector — a nil placeholder per name.
+;; Internal helper for letfn: the parallel let binds them all with no
+;; sibling references (every init is a literal nil), then the set!
+;; forms below fill these SAME slots in order.
+(defun core--letfn-slots [specs]
   (if (empty? specs)
     []
     (let [s (first specs)]
-      (into [(first s) (cons 'fn (rest s))]
-            (core--letfn-bindings (rest specs))))))
+      (into [(first s) nil]
+            (core--letfn-slots (rest specs))))))
 
-;; (letfn [(f [x] body...) & more-specs] body...) — let binding each
-;; name to its fn value; earlier names are visible to later specs,
-;; and no mutual reference is promised beyond what let gives.
+;; (core--letfn-assigns specs) → list of (set! name (fn ...)) forms.
+;; Internal helper for letfn.
+(defun core--letfn-assigns [specs]
+  (if (empty? specs)
+    nil
+    (let [s (first specs)]
+      (cons (list 'set! (first s) (cons 'fn (rest s)))
+            (core--letfn-assigns (rest specs))))))
+
+;; (core--list-append xs ys) → list — ys after every element of xs.
+;; Internal helper for letfn (concat builds vectors; the do body needs
+;; a list).
+(defun core--list-append [xs ys]
+  (if (empty? xs)
+    ys
+    (cons (first xs) (core--list-append (rest xs) ys))))
+
+;; (letfn [(f [x] body...) & more-specs] body...) — CL letfn: every
+;; name is bound at its function value before any body runs, so the
+;; fns may call each other (mutual recursion). Expansion reserves a
+;; nil slot per name in ONE parallel let, then assigns each fn value
+;; with set! in order — the fn bodies capture that layer's slots, not
+;; the inits, which is what makes the mutual references resolve.
 (defmacro letfn [specs & body]
   (if (empty? specs)
     (cons 'do body)
-    (list 'let (core--letfn-bindings specs) (cons 'do body))))
+    (list 'let (core--letfn-slots specs)
+          (cons 'do (core--list-append (core--letfn-assigns specs) body)))))
 
 ;; (as-> expr name & forms) — threads expr through the forms with
 ;; each result bound to name: (as-> 5 x (+ x 1) (* x 2)) reads as

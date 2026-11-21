@@ -35,14 +35,16 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 tokens.push(Token::new("`".to_string(), start));
                 chars.next();
             }
-            // Unquote: ~x → (unquote x), ~@x → (unquote-splicing x)
-            '~' => {
+            // Unquote (ADR-052): ,x → (unquote x), ,@x → (unquote-splicing
+            // x). The `~`/`~@` spellings are retired — a lone `~` is an
+            // ordinary symbol character now.
+            ',' => {
                 chars.next();
                 if chars.peek().map(|&(_, c)| c) == Some('@') {
                     chars.next();
-                    tokens.push(Token::new("~@".to_string(), start));
+                    tokens.push(Token::new(",@".to_string(), start));
                 } else {
-                    tokens.push(Token::new("~".to_string(), start));
+                    tokens.push(Token::new(",".to_string(), start));
                 }
             }
             // Dispatch macro: the reader owns the dispatch decision
@@ -151,7 +153,9 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 while let Some(&(_, c)) = chars.peek() {
                     // `#` is not a boundary here (ADR-034): only a token
                     // whose first character is `#` goes through dispatch.
-                    if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
+                    // `,` is the unquote prefix (ADR-052) — it terminates
+                    // an atom instead of joining one.
+                    if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';' {
                         break;
                     }
                     atom.push(chars.next().unwrap().1);

@@ -25,7 +25,7 @@
              (eval-property engine "({ x: 7 })" "x")))
 
   ;; A method reaches `this` through its receiver.
-  (let [counter (eval engine
+  (let* [counter (eval engine
                   "({ n: 0, bump() { this.n += 1; return this.n } })")
         bump    (libs.interop.js/get engine counter "bump")]
     (invoke engine counter bump)

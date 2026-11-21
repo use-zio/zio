@@ -77,7 +77,7 @@
 ;; hints     补充提示列表（可空）
 ;; extra     额外响应头（如 405 的 allow），可空映射
 (defn errors--respond [request code detail hints extra]
-  (let [def (get errors--defs code (get errors--defs "backend-failed"))
+  (let* [def (get errors--defs code (get errors--defs "backend-failed"))
         status (get def :status 500)
         title (get def :title "")
         hint (get def :hint "")

@@ -149,7 +149,7 @@ fn scheduler_run_completes_all_spawned_fibers_and_counts_them() {
 #[test]
 fn cancel_token_flips_is_cancelled_and_stops_the_fiber() {
     let value = vm_value(
-        "(let [sched (scheduler-new)
+        "(let* [sched (scheduler-new)
                token (scheduler-token sched)
                log (make-cell [])]
            (scheduler-cancel! sched token)
@@ -219,7 +219,7 @@ fn dynamic_wind_extent_survives_the_park_and_resumes_inside() {
 #[test]
 fn scope_cancellation_propagates_down_the_subtree() {
     let value = vm_value(
-        "(let [sched (scheduler-new)
+        "(let* [sched (scheduler-new)
                root (scope-new sched 0)
                child (scope-new sched root)
                leaf (scope-new sched child)
@@ -246,7 +246,7 @@ fn fibre_inside_a_cancelled_scope_is_harvested() {
     // long sleep: the victim is harvested (dropped from the timers) and
     // never resumes.
     let value = vm_value(
-        "(let [sched (scheduler-new)
+        "(let* [sched (scheduler-new)
                scope (scope-new sched 0)
                trace (make-cell [])]
            (scheduler-spawn! sched (fn []
@@ -272,7 +272,7 @@ fn cancellation_inside_a_wind_extent_still_runs_the_after_thunk() {
     // The cancel point sits inside the wind extent: the after thunk runs
     // on the cancellation unwind (ADR-043 decision 8, 交互一).
     let value = vm_value(
-        "(let [sched (scheduler-new)
+        "(let* [sched (scheduler-new)
                scope (scope-new sched 0)
                trace (make-cell [])]
            (dynamic-wind (fn [] (scope-enter! sched scope))
@@ -287,7 +287,7 @@ fn cancellation_inside_a_wind_extent_still_runs_the_after_thunk() {
 #[test]
 fn scope_exit_removes_the_subtree() {
     let value = vm_value(
-        "(let [sched (scheduler-new)
+        "(let* [sched (scheduler-new)
                root (scope-new sched 0)
                child (scope-new sched root)]
            (scope-exit! sched child)

@@ -3,19 +3,19 @@ use std::path::PathBuf;
 use zio_core::reader;
 use zio_core::sexp::Sexp;
 
-/// Static lint for the parallel-binding trap in `let` and `loop`.
+/// Enforced lint for sibling-reference violations in binding forms.
 ///
-/// Both forms evaluate every init in the OUTER environment and then bind
-/// (like Scheme `let`), so an init that references an earlier sibling
-/// binding is unbound at evaluation time. All three extension libraries
-/// shipped broken because of exactly this pattern (see the 2026-09
-/// architecture review). This lint scans the repo's Zio sources and fails
-/// on new occurrences; use `let*` for sequential bindings.
+/// ADR-051: `let` binds in parallel — every initializer is evaluated in
+/// the outer environment, so a reference to an earlier sibling binding is
+/// unbound at evaluation time. `fn`/`lambda`/`defmacro` bodies inside an
+/// initializer descend too: the closure captures the OUTER environment,
+/// so a sibling reference is equally unbound at call time. `loop` has
+/// always bound its entry bindings in parallel on every face. Sequential
+/// dependency is `let*`'s explicit contract.
 ///
-/// Shielded constructs (not scanned for references):
-/// - `fn` bodies: parameter bindings shadow, and the body is lazy anyway
-/// - `quote` forms: data, not code
-/// - `defmacro` definitions: templates need macro-level semantics
+/// Scans every workspace `.zio` source (grouped `((x 1) (y 2))` and flat
+/// `[x 1 y 2]` sections alike). `quote`/quasiquote templates are data;
+/// `defmacro` bodies are scanned while their templates stay skipped.
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -24,19 +24,32 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn binding_pairs(items: &im::Vector<Sexp>) -> Vec<(String, Sexp)> {
-    let bindings = match items.get(1) {
-        Some(Sexp::Vector(v, _)) => v.clone(),
-        _ => return Vec::new(),
+fn zio_sources(root: &PathBuf) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let skip = |p: std::path::Component| {
+        let s = p.as_os_str().to_string_lossy();
+        s == "target" || s == ".git" || s == "node_modules"
     };
-    let mut pairs = Vec::new();
-    let mut iter = bindings.iter();
-    while let (Some(name), Some(init)) = (iter.next(), iter.next()) {
-        if let Sexp::Symbol(n, _) = name {
-            pairs.push((n.clone(), init.clone()));
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.components().rev().next().map(skip).unwrap_or(false) {
+                    continue;
+                }
+                stack.push(path);
+            } else if path.extension().map(|e| e == "zio").unwrap_or(false) {
+                out.push(path);
+            }
         }
     }
-    pairs
+    out.sort();
+    out
 }
 
 fn head_symbol(items: &im::Vector<Sexp>) -> Option<String> {
@@ -46,115 +59,261 @@ fn head_symbol(items: &im::Vector<Sexp>) -> Option<String> {
     }
 }
 
-/// Return flagged symbol references in `expr` that are in `names` and not
-/// shadowed by `shadowed`.
-fn flagged_refs(
-    expr: &Sexp,
-    names: &HashSet<String>,
-    shadowed: &mut HashSet<String>,
-) -> Vec<String> {
-    match expr {
-        Sexp::Symbol(s, _) if names.contains(s) && !shadowed.contains(s) => vec![s.clone()],
-        Sexp::List(items, _) => {
-            match head_symbol(items).as_deref() {
-                // Lazy or data contexts: references inside are captured, not read now.
-                Some("fn") | Some("quote") | Some("defmacro") => return Vec::new(),
-                // A nested binding form shadows its own names for its contents.
-                Some("let") | Some("let*") | Some("loop") => {
-                    let mut inner = shadowed.clone();
-                    for (name, _) in binding_pairs(items) {
-                        inner.insert(name);
-                    }
-                    let mut found = Vec::new();
-                    for item in items.iter().skip(1) {
-                        found.extend(flagged_refs(item, names, &mut inner));
-                    }
-                    return found;
-                }
-                _ => {}
+/// Canonical (name, init) pairs for a bindings section — grouped paren
+/// sections `((x 1) (y 2))` and flat even-length sections both flatten
+/// here, mirroring `binding_pairs` in the Rust special forms.
+fn binding_pairs(section: &Sexp) -> Option<Vec<(Sexp, Sexp)>> {
+    let (items, grouped) = match section {
+        Sexp::Vector(v, _) => (v.iter().cloned().collect::<Vec<_>>(), false),
+        Sexp::List(l, _) => (l.iter().cloned().collect::<Vec<_>>(), true),
+        _ => return None,
+    };
+    let first_is_paren_list = matches!(items.first(), Some(Sexp::List(..)));
+    if grouped && first_is_paren_list {
+        let mut pairs = Vec::new();
+        for member in items {
+            let Sexp::List(members, _) = &member else {
+                return None;
+            };
+            if members.len() != 2 {
+                return None;
             }
-            items
-                .iter()
-                .flat_map(|i| flagged_refs(i, names, shadowed))
-                .collect()
+            pairs.push((members[0].clone(), members[1].clone()));
         }
+        Some(pairs)
+    } else {
+        if items.len() % 2 != 0 {
+            return None;
+        }
+        Some(
+            items
+                .chunks(2)
+                .map(|c| (c[0].clone(), c[1].clone()))
+                .collect(),
+        )
+    }
+}
+
+fn fn_params(form: &Sexp) -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Sexp::List(items, _) = form {
+        if let Some(Sexp::Vector(params, _)) = items.get(1) {
+            for p in params.iter() {
+                if let Sexp::Symbol(s, _) = p {
+                    if s != "&" {
+                        names.insert(s.clone());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Symbol references in `expr` that are still in `names` — every binding
+/// or parameter scope subtracts its own names first. `quote` is data.
+fn free_refs(expr: &Sexp, names: &HashSet<String>) -> Vec<String> {
+    match expr {
+        Sexp::Symbol(s, _) => {
+            if names.contains(s) {
+                vec![s.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+        Sexp::List(items, _) => match head_symbol(items).as_deref() {
+            Some("quote") => Vec::new(),
+            Some("fn") | Some("lambda") | Some("defmacro") => {
+                let mut remaining = names.clone();
+                for p in fn_params(expr) {
+                    remaining.remove(&p);
+                }
+                items
+                    .iter()
+                    .skip(2)
+                    .flat_map(|sub| free_refs(sub, &remaining))
+                    .collect()
+            }
+            Some("let") | Some("let*") | Some("loop") => {
+                let mut remaining = names.clone();
+                let mut pairs_inits = Vec::new();
+                if let Some(section) = items.get(1) {
+                    if let Some(pairs) = binding_pairs(section) {
+                        for (name, init) in &pairs {
+                            if let Sexp::Symbol(s, _) = name {
+                                remaining.remove(s);
+                            }
+                            pairs_inits.push(init.clone());
+                        }
+                    }
+                }
+                let mut found: Vec<String> = pairs_inits
+                    .iter()
+                    .flat_map(|init| free_refs(init, &remaining))
+                    .collect();
+                found.extend(
+                    items
+                        .iter()
+                        .skip(2)
+                        .flat_map(|sub| free_refs(sub, &remaining)),
+                );
+                found
+            }
+            _ => items
+                .iter()
+                .flat_map(|sub| free_refs(sub, names))
+                .collect(),
+        },
         Sexp::Vector(items, _) => items
             .iter()
-            .flat_map(|i| flagged_refs(i, names, shadowed))
+            .flat_map(|sub| free_refs(sub, names))
+            .collect(),
+        Sexp::Map(pairs, _) => pairs
+            .iter()
+            .flat_map(|(k, v)| {
+                let mut out = free_refs(k, names);
+                out.extend(free_refs(v, names));
+                out
+            })
             .collect(),
         _ => Vec::new(),
     }
 }
 
-fn check_parallel_form(rel: &str, items: &im::Vector<Sexp>, out: &mut Vec<String>) {
-    let pairs = binding_pairs(items);
-    for (i, (name, init)) in pairs.iter().enumerate() {
-        let earlier: HashSet<String> = pairs[..i].iter().map(|(n, _)| n.clone()).collect();
-        for violated in flagged_refs(init, &earlier, &mut HashSet::new()) {
-            out.push(format!(
-                "{rel}: binding '{name}' references earlier sibling '{violated}' \
-                 — 'let'/'loop' bind in parallel; use 'let*' for sequential bindings"
-            ));
-        }
-    }
-}
-
-fn walk(rel: &str, expr: &Sexp, out: &mut Vec<String>) {
+fn flag_lets(rel: &str, expr: &Sexp, out: &mut Vec<String>) {
     match expr {
         Sexp::List(items, _) => {
-            if let Some(head) = head_symbol(items) {
-                if head == "let" || head == "loop" {
-                    check_parallel_form(rel, items, out);
+            match head_symbol(items).as_deref() {
+                Some("quote") => return,
+                Some("let") => {
+                    if let Some(section) = items.get(1) {
+                        if let Some(pairs) = binding_pairs(section) {
+                            for (i, (name, init)) in pairs.iter().enumerate() {
+                                let earlier: HashSet<String> = pairs[..i]
+                                    .iter()
+                                    .filter_map(|(n, _)| match n {
+                                        Sexp::Symbol(s, _) => Some(s.clone()),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                for violated in free_refs(init, &earlier) {
+                                    let name = match name {
+                                        Sexp::Symbol(s, _) => s.clone(),
+                                        other => format!("{}", other.kind()),
+                                    };
+                                    out.push(format!(
+                                        "{rel}: parallel `let` binding '{name}' references \
+                                         earlier sibling '{violated}' — use `let*` (ADR-051)"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    // Descent: nested lets in the bindings' inits and the body.
+                    if let Some(section) = items.get(1) {
+                        if let Some(pairs) = binding_pairs(section) {
+                            for (_, init) in &pairs {
+                                flag_lets(rel, init, out);
+                            }
+                        }
+                    }
+                    for sub in items.iter().skip(2) {
+                        flag_lets(rel, sub, out);
+                    }
+                    return;
                 }
+                Some("loop") => {
+                    if let Some(section) = items.get(1) {
+                        if let Some(pairs) = binding_pairs(section) {
+                            for (i, (name, init)) in pairs.iter().enumerate() {
+                                let earlier: HashSet<String> = pairs[..i]
+                                    .iter()
+                                    .filter_map(|(n, _)| match n {
+                                        Sexp::Symbol(s, _) => Some(s.clone()),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                for violated in free_refs(init, &earlier) {
+                                    let name = match name {
+                                        Sexp::Symbol(s, _) => s.clone(),
+                                        other => format!("{}", other.kind()),
+                                    };
+                                    out.push(format!(
+                                        "{rel}: `loop` binding '{name}' references \
+                                         earlier sibling '{violated}' — loop entry bindings \
+                                         are parallel on every face"
+                                    ));
+                                }
+                            }
+                            for (_, init) in &pairs {
+                                flag_lets(rel, init, out);
+                            }
+                        }
+                    }
+                    for sub in items.iter().skip(2) {
+                        flag_lets(rel, sub, out);
+                    }
+                    return;
+                }
+                Some("defmacro") => {
+                    // Name and params are data; scan the expansion code.
+                    for sub in items.iter().skip(2) {
+                        flag_lets(rel, sub, out);
+                    }
+                    return;
+                }
+                _ => {}
             }
-            for item in items.iter() {
-                walk(rel, item, out);
+            for sub in items.iter() {
+                flag_lets(rel, sub, out);
             }
         }
         Sexp::Vector(items, _) => {
-            for item in items.iter() {
-                walk(rel, item, out);
+            for sub in items.iter() {
+                flag_lets(rel, sub, out);
+            }
+        }
+        Sexp::Map(pairs, _) => {
+            for (k, v) in pairs.iter() {
+                flag_lets(rel, k, out);
+                flag_lets(rel, v, out);
             }
         }
         _ => {}
     }
 }
 
-fn lint_file(rel: &str) -> Option<Vec<String>> {
-    let path = workspace_root().join(rel);
-    // A published crate ships without the checkout this lint scans.
-    if !path.is_file() {
-        return None;
-    }
-    let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
-    let mut out = Vec::new();
-    for form in reader::reader::read_program(&source).unwrap_or_else(|e| panic!("parse {rel}: {e}"))
-    {
-        walk(rel, &form, &mut out);
-    }
-    Some(out)
-}
-
 #[test]
-fn zio_sources_have_no_parallel_let_misuse() {
+fn workspace_sources_have_no_sibling_binding_violations() {
+    let root = workspace_root();
     let mut violations = Vec::new();
-    for rel in [
-        "libs/std/persistent.zio",
-        "libs/std/datalog.zio",
-        "libs/std/entity.zio",
-        "libs/std/pipeline.zio",
-        "libs/std/protocol.zio",
-        "examples/basics.zio",
-        "examples/macros.zio",
-        "examples/datalog-concept.zio",
-        "examples/zos-concept.zio",
-        "langs/core/assets/std/core.zio",
-    ] {
-        violations.extend(lint_file(rel).unwrap_or_default());
+    let mut scanned = 0usize;
+    for path in zio_sources(&root) {
+        // Dockerfile.zio is Docker syntax wearing a .zio name — `#` is a
+        // Docker comment, a Zio dispatch. Not a Zio source.
+        if path.file_name().map(|n| n == "Dockerfile.zio").unwrap_or(false) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let forms =
+            reader::reader::read_program(&source).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
+        scanned += 1;
+        for form in forms {
+            flag_lets(&rel, &form, &mut violations);
+        }
     }
     assert!(
+        scanned > 50,
+        "lint scanned only {scanned} sources — the workspace walk is broken"
+    );
+    assert!(
         violations.is_empty(),
-        "parallel-binding misuse found:\n{}",
+        "sibling-binding violations found:\n{}",
         violations.join("\n")
     );
 }

@@ -48,7 +48,7 @@ pub fn is_clause_list(s: &Sexp) -> bool {
 
 /// A destructuring pattern: vector or map in a binding/param slot.
 /// Symbols bind directly; everything else is an error.
-fn is_pattern(s: &Sexp) -> bool {
+pub fn is_pattern(s: &Sexp) -> bool {
     matches!(s, Sexp::Vector(..) | Sexp::Map(..))
 }
 
@@ -109,26 +109,29 @@ fn no_match_form(expected: &[usize]) -> Sexp {
 
 // ── pattern expansion ──────────────────────────────────────────────
 
-struct Temps {
+pub(crate) struct Temps {
     next: usize,
 }
 
 impl Temps {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Temps { next: 0 }
     }
-    fn fresh(&mut self) -> String {
+    pub(crate) fn fresh(&mut self) -> String {
         let name = format!("{PREFIX}t{}", self.next);
         self.next += 1;
         name
     }
 }
 
-type Pairs = Vec<(String, Sexp)>;
+pub(crate) type Pairs = Vec<(String, Sexp)>;
 
 /// Expand one destructuring `pattern` bound to the value of `temp`.
-/// Emits flat sequential (name, init) pairs into `pairs`.
-fn destructure(
+/// Emits flat sequential (name, init) pairs into `pairs`. Used both by
+/// the sequential `let*` desugar and by parallel `let`'s second phase
+/// (ADR-051): a symbol slot binds the temp's value, a pattern slot
+/// emits its extraction pairs.
+pub(crate) fn destructure(
     pattern: &Sexp,
     temp: &str,
     pairs: &mut Pairs,
@@ -406,8 +409,11 @@ pub fn compose_body(wrap: &Option<Sexp>, body_forms: Vec<Sexp>) -> Result<Sexp, 
         }
     };
     Ok(match wrap {
+        // let*: the wrap's extraction pairs chain (e.g. `r <- %tail`,
+        // pattern slots off their temps), so sequential binding is the
+        // wrap's own contract regardless of the caller's `let` semantics.
         Some(pairs) => {
-            let mut let_form = vec![sym("let"), pairs.clone()];
+            let mut let_form = vec![sym("let*"), pairs.clone()];
             let_form.push(body);
             list(let_form)
         }
@@ -499,60 +505,46 @@ fn params_sexp(parsed: &FnParams) -> Sexp {
 
 /// Whether any binding name slot is a destructuring pattern. Validation
 /// errors (non-sequential, odd length) match `parse_bindings` exactly.
+/// Grouped sections (`((name init) ...)`, ADR-051) inspect each pair's
+/// name slot.
 pub fn has_pattern_bindings(binding_sexp: &Sexp) -> Result<bool, EvalError> {
-    let items = binding_items(binding_sexp)?;
+    let pairs = super::binding_pairs(binding_sexp)?;
     let mut has_pattern = false;
-    for (i, item) in items.iter().enumerate() {
-        if i % 2 == 0 {
-            match item {
-                Sexp::Symbol(..) => {}
-                other if is_pattern(other) => has_pattern = true,
-                other => {
-                    return Err(EvalError::invalid_form(format!(
-                        "binding name must be a symbol, got {}",
-                        other.kind()
-                    )));
-                }
+    for (name_slot, _) in &pairs {
+        match name_slot {
+            Sexp::Symbol(..) => {}
+            other if is_pattern(other) => has_pattern = true,
+            other => {
+                return Err(EvalError::invalid_form(format!(
+                    "binding name must be a symbol, got {}",
+                    other.kind()
+                )));
             }
         }
     }
     Ok(has_pattern)
 }
 
-fn binding_items(binding_sexp: &Sexp) -> Result<Vec<&Sexp>, EvalError> {
-    let items = match binding_sexp {
-        Sexp::Vector(v, _) => v.iter().collect::<Vec<_>>(),
-        Sexp::List(l, _) => l.iter().collect::<Vec<_>>(),
-        other => {
-            return Err(EvalError::invalid_form(format!(
-                "bindings must be a vector or list, got {}",
-                other.kind()
-            )));
-        }
-    };
-    if items.len() % 2 != 0 {
-        return Err(EvalError::invalid_form(
-            "bindings must have an even number of elements",
-        ));
-    }
-    Ok(items)
-}
-
-/// Expand a `let`/`let*` binding vector into symbol-only pairs, leaving
-/// the body untouched. The caller re-dispatches on the synthesized form;
-/// the expanded bindings are plain symbols, so this terminates.
-pub fn expand_let_form(binding_sexp: &Sexp, body: &[Sexp]) -> Result<Sexp, EvalError> {
-    let items = binding_items(binding_sexp)?;
-    let mut pairs: Pairs = Vec::new();
+/// Expand a `let`/`let*` bindings section into symbol-only pairs, leaving
+/// the body untouched. The caller re-dispatches on the synthesized form
+/// (whose head is `head` — `let` and `let*` keep their own binding
+/// semantics after the ADR-051 split); the expanded bindings are plain
+/// symbols, so this terminates.
+pub fn expand_let_form(
+    binding_sexp: &Sexp,
+    body: &[Sexp],
+    head: &str,
+) -> Result<Sexp, EvalError> {
+    let pairs = super::binding_pairs(binding_sexp)?;
+    let mut out: Pairs = Vec::new();
     let mut temps = Temps::new();
-    let mut iter = items.iter();
-    while let (Some(name_slot), Some(init)) = (iter.next(), iter.next()) {
+    for (name_slot, init) in pairs {
         match name_slot {
-            Sexp::Symbol(s, _) => pairs.push((s.clone(), (*init).clone())),
+            Sexp::Symbol(s, _) => out.push((s.clone(), (*init).clone())),
             pattern @ (Sexp::Vector(..) | Sexp::Map(..)) => {
                 let temp = temps.fresh();
-                pairs.push((temp.clone(), (*init).clone()));
-                destructure(pattern, &temp, &mut pairs, &mut temps)?;
+                out.push((temp.clone(), (*init).clone()));
+                destructure(pattern, &temp, &mut out, &mut temps)?;
             }
             other => {
                 return Err(EvalError::invalid_form(format!(
@@ -562,7 +554,7 @@ pub fn expand_let_form(binding_sexp: &Sexp, body: &[Sexp]) -> Result<Sexp, EvalE
             }
         }
     }
-    let mut let_form = vec![sym("let"), bindings_vector(pairs)];
+    let mut let_form = vec![sym(head), bindings_vector(out)];
     let_form.extend(body.iter().cloned());
     Ok(list(let_form))
 }

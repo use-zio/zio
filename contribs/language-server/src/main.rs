@@ -110,7 +110,7 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
 fn path_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
     for b in path.to_string_lossy().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(b) {
+        if b.is_ascii_alphanumeric() || b"/-._,".contains(b) {
             uri.push(*b as char);
         } else {
             uri.push_str(&format!("%{b:02X}"));
