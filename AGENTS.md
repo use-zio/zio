@@ -50,6 +50,7 @@
 
 - CLI：`cargo build -p zio-cli`；性能测量用 release，不用 debug 耗时下结论。
 - 定向合同与 smoke 先按工作包选择；全量 Rust 验证为 `cargo test --workspace --all-features`。
+- 全量 Rust 验证只在合并前执行一次；迭代期间以定向合同与 smoke 验证，不反复跑全量（全量时长由 self_hosting 自举固定点单套件主导）。
 - 文档路径迁移后运行链接检查、`tools/project-status.sh --check` 和站点构建；语法示例逐块使用 fresh CLI 验 stdout/错误。
 - 站点改动构建后在真实浏览器打开对应入口并检查导航与渲染；本地验证不等于线上部署。
 - 有平台/权限/工具链前置未满足则记录准确缺口，不以另一 profile 的成功替代。
