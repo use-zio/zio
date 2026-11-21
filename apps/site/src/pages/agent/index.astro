@@ -1,6 +1,6 @@
 ---
 import Base from '../../layouts/Base.astro';
-import { scenarios } from '../../data/agent';
+import { scenarios } from '../../data/agent.mjs';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const cards = [
   { key: 'toolAgent', n: '①', title: 'Tool-Calling 路由模拟', desc: '本地关键词规则选择 weather / calc 预置结果；这是语言组合演示，不是真实 LLM 或完整 Agent harness。' },

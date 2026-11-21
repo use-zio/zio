@@ -24,6 +24,7 @@
 (load "statics.zio")
 (load "experiments.zio")
 (load "oidc.zio")
+(load "site.zio")
 (load "router.zio")
 
 ;; 内容路径候选，按优先级：
@@ -216,12 +217,22 @@
                   (error (str "backend-failed: 受信挂载集合无效——" (get mounts-result :error "")))
                   (get mounts-result :mounts {}))
          content (get primary :content nil)
+         ;; 站点内容面（界面重写）：site-content/symbols fail-closed（缺即
+         ;; 启动失败，与 concepts-graph 同纪律）；build-info（ADR-049）与
+         ;; release 快照缺失降级 nil——壳显示占位，不拒服务、不伪造。
+         site-json (site--load-json argv config web-root "site-content.json" true)
+         site-digest (site--load-digest argv config web-root "site-content.json")
+         site (assoc site-json :digest site-digest)
+         symbols (site--load-json argv config web-root "symbols.json" true)
+         build-info (site--load-build-info argv config web-root)
+         release (site--load-json argv config web-root "release-latest.json" false)
          listener (host/http-listen {:address bind :timeout-ms 30000 :max-queue 64})
          ;; P7-c：OIDC 部署绑定（env 白名单，--app-env 注入）——未配置
          ;; 不影响启动，登录路由类型化报 oidc-unconfigured。
          oidc (oidc--config)
          ctx (assoc {:bind bind :web-root web-root :app-root app-root
-                     :mounts mounts :content content :oidc oidc}
+                     :mounts mounts :content content :oidc oidc
+                     :site site :symbols symbols :build-info build-info :release release}
                     :listener listener)
          ;; 启动事实落一行 NDJSON（host/stdio-write），集成时可 grep 定位；
          ;; 失败不打断启动——日志不是关键路径。OIDC 只记是否配置，绝不
@@ -233,6 +244,7 @@
                                 :content-path (get primary :content-path "")
                                 :content-digest (get primary :digest "")
                                 :mounts (str-join "," (keys mounts))
+                                :site-digest site-digest
                                 :oidc-configured (get oidc :configured false)
                                 :basic-configured (get oidc :basic-configured false)
                                 :default-version (get content :default-version "")

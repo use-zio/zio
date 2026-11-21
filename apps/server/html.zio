@@ -1,6 +1,8 @@
 ;; html.zio — 语义 HTML 渲染（SSR）。
 ;;
-;; 无 JS 合同：全部页面零 <script>，正文、导航、实验步骤纯 HTML 可读。
+;; 无 JS 可读合同：全部页面零 JS 时正文、导航、实验步骤纯 HTML 可读；
+;; 客户端脚本是渐进增强（主题切换、代码块运行、REPL），不承载任何内容。
+;; 站点壳与原 Astro Base.astro 同形（导航/页脚/主题/构建溯源行逐字对拍）；
 ;; concepts-graph.json 里的 html 字段是服务端可信内容，逐字嵌入 <article>；
 ;; 其余一切插值（标题、id、路径、错误回显）都过 html--escape。
 
@@ -13,26 +15,189 @@
       (str-replace "\"" "&quot;")
       (str-replace "'" "&#39;")))
 
-;; 页面骨架。lang 属性随内容语言走（zh 页 lang="zh"，en 页 lang="en"），
-;; 无前缀样式表来自 web-root 的 /styles.css。
-(defn html--page [lang title description body]
-  (str "<!DOCTYPE html>\n"
-       "<html lang=\"" (html--escape lang) "\">\n"
-       "<head>\n"
-       "<meta charset=\"utf-8\">\n"
-       "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-       "<meta name=\"description\" content=\"" (html--escape description) "\">\n"
-       "<title>" (html--escape title) "</title>\n"
-       "<link rel=\"stylesheet\" href=\"/styles.css\">\n"
-       "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\n"
-       "</head>\n"
-       "<body>\n"
-       "<header>\n"
-       "<nav aria-label=\"站点导航\"><a href=\"/\">首页</a></nav>\n"
-       "</header>\n"
-       body
-       "<footer><p>zioge P7-a SSR · 内容源 concepts-graph.json · 零 JS 语义 HTML</p></footer>\n"
-       "</body>\n</html>\n"))
+;; ── 站点壳 ─────────────────────────────────────────────────────────
+;; 导航/页脚/分区高亮与 Base.astro 逐字同形（值位向量：[href label]）。
+
+(def html--nav-links
+  [["/intro/" "入门"]
+   ["/map/" "语言地图"]
+   ["/syntax/" "语法与函数"]
+   ["/tools/" "工具"]
+   ["/download/" "下载"]
+   ["/playground/" "在线运行"]
+   ["/blocks/" "积木"]])
+
+(def html--footer-links
+  [["/intro/" "入门"]
+   ["/reference/functions/" "函数地图"]
+   ["/reference/" "库与 API"]
+   ["/roadmap/" "能力路线"]
+   ["/contribute/" "如何贡献"]
+   ["https://github.com/use-zio/zio" "源码"]])
+
+;; 深层页归属分区（高亮规则与 Base.astro AREA_PREFIXES 同形）。
+(def html--area-prefixes
+  {"/intro/" ["/intro" "/tutorial" "/libraries" "/sicp-guide" "/cl-compat"]
+   "/map/" ["/map"]
+   "/syntax/" ["/syntax" "/reference"]
+   "/tools/" ["/tools"]
+   "/download/" ["/download"]
+   "/roadmap/" ["/roadmap" "/contribute"]
+   "/playground/" ["/playground"]
+   "/blocks/" ["/blocks"]})
+
+(defn html--nav-current [href path]
+  (let [prefixes (get html--area-prefixes href nil)]
+    (if (and (vector? prefixes)
+             (loop [i 0]
+               (cond
+                 ((= i (count prefixes)) false)
+                 ((let [p (get prefixes i "")]
+                    (if (= p "/") (= path "/") (str-starts-with? path p)))
+                   true)
+                 (else (recur (+ i 1))))))
+      " aria-current=\"page\""
+      "")))
+
+;; 主题引导 + 循环切换：Base.astro 内联脚本逐字同形（键 zt-theme 与
+;; loom/groiz 共用；首帧前解析 system/light/dark 写 data-theme 防闪烁）。
+(def html--theme-script
+  "(function () {\n  var p; try { p = localStorage.getItem('zt-theme'); } catch (e) {}\n  if (p !== 'light' && p !== 'dark') p = 'system';\n  var d = p === 'dark' ||\n    (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);\n  document.documentElement.dataset.theme = d ? 'dark' : 'light';\n  document.documentElement.dataset.themePref = p;\n})();\nwindow.ztTheme = {\n  order: ['system', 'light', 'dark'],\n  glyph: { system: '◐', light: '☀', dark: '☾' },\n  label: { system: '跟随系统', light: '浅色', dark: '深色' },\n  get() { return document.documentElement.dataset.themePref || 'system'; },\n  apply(p) {\n    var dd = p === 'dark' ||\n      (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);\n    document.documentElement.dataset.theme = dd ? 'dark' : 'light';\n    document.documentElement.dataset.themePref = p;\n    var b = document.getElementById('themeBtn');\n    if (b) {\n      b.textContent = this.glyph[p];\n      b.setAttribute('aria-label', '切换主题（当前：' + this.label[p] + '）');\n      b.title = '主题：' + this.label[p];\n    }\n  },\n  set(p) { try { localStorage.setItem('zt-theme', p); } catch (e) {} this.apply(p); },\n  cycle() { this.set(this.order[(this.order.indexOf(this.get()) + 1) % 3]); },\n};\nwindow.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {\n  if (ztTheme.get() === 'system') ztTheme.apply('system');\n});")
+
+;; 移动端导航：顶栏抽屉 + 文档右栏折叠面板 + Escape 关闭（Base.astro 同形）。
+(def html--drawer-script
+  "(function () {\n  function setDrawer(open, btn, scrim, bodyClass) {\n    document.body.classList.toggle(bodyClass, open);\n    if (scrim) scrim.classList.toggle('on', open);\n    if (btn) btn.setAttribute('aria-expanded', String(open));\n    if (btn) btn.setAttribute('aria-label', open ? '关闭导航菜单' : '打开导航菜单');\n  }\n  var navToggle = document.getElementById('navToggle');\n  var navScrim = document.getElementById('navScrim');\n  if (navToggle && navScrim) {\n    navToggle.addEventListener('click', function () {\n      setDrawer(!document.body.classList.contains('nav-open'), navToggle, navScrim, 'nav-open');\n    });\n    navScrim.addEventListener('click', function () {\n      setDrawer(false, navToggle, navScrim, 'nav-open');\n    });\n    document.querySelectorAll('.nav-links a').forEach(function (a) {\n      a.addEventListener('click', function () { setDrawer(false, navToggle, navScrim, 'nav-open'); });\n    });\n  }\n  var aside = document.querySelector('.doc-anchors');\n  if (aside) {\n    var mq = window.matchMedia('(max-width: 980px)');\n    var panel = null;\n    function wrapPanel() {\n      if (panel) return;\n      var details = document.createElement('details');\n      details.className = 'doc-anchors-panel';\n      var summary = document.createElement('summary');\n      summary.textContent = '本页目录';\n      var frag = document.createDocumentFragment();\n      while (aside.firstChild) frag.appendChild(aside.firstChild);\n      details.appendChild(summary);\n      details.appendChild(frag);\n      aside.appendChild(details);\n      panel = details;\n    }\n    function unwrapPanel() {\n      if (!panel) return;\n      var summary = panel.querySelector('summary');\n      var frag = document.createDocumentFragment();\n      Array.prototype.forEach.call(panel.children, function (el) {\n        if (el !== summary) frag.appendChild(el);\n      });\n      aside.appendChild(frag);\n      panel.remove();\n      panel = null;\n    }\n    function applyPanel() { (mq.matches ? wrapPanel : unwrapPanel)(); }\n    if (mq.addEventListener) mq.addEventListener('change', applyPanel);\n    else if (mq.addListener) mq.addListener(applyPanel);\n    applyPanel();\n  }\n  document.addEventListener('keydown', function (e) {\n    if (e.key !== 'Escape') return;\n    if (document.body.classList.contains('nav-open')) setDrawer(false, navToggle, navScrim, 'nav-open');\n    var toc = document.querySelector('.doc-toc.open');\n    if (toc) {\n      toc.classList.remove('open');\n      var scrim = document.querySelector('.doc-scrim');\n      if (scrim) scrim.classList.remove('on');\n      var tbtn = document.querySelector('.doc-drawer-btn');\n      if (tbtn) tbtn.setAttribute('aria-expanded', 'false');\n    }\n  });\n})();")
+
+;; 页脚构建溯源行：占位串 "dev" 显式比较（占位串是真值），dirty 是三态。
+;; info 来自打包期写入的 site-build-info.json（ADR-049 同一形状）。
+(defn html--provenance [info]
+  (let* [version (get info "version" "dev")
+         commit (get info "commit" "dev")
+         ref (get info "ref" "dev")
+         build-time (get info "build_time" "dev")
+         dirty (get info "dirty" "dev")
+         release (get info "release" false)
+         prerelease (get info "prerelease" false)
+         label (if (= release true)
+                 (if (= prerelease true) "预发布" "正式版")
+                 "开发版")]
+    (str "<div class=\"container build-provenance\" aria-label=\"文档构建版本\">"
+         "<span>文档对应此构建 · v" (html--escape version) " · " label "</span>"
+         "<span>分支：" (html--escape
+                         (if (not (= ref "dev"))
+                           ref
+                           (if (not (= commit "dev")) "detached HEAD" "信息不可用")))
+         "</span>"
+         (if (not (= commit "dev"))
+           (str "<a href=\"https://github.com/use-zio/zio/commit/" (html--escape commit)
+                "\">commit " (html--escape (if (> (count commit) 8) (subs commit 0 8) commit)) "</a>")
+           "<span>Git 构建信息不可用</span>")
+         (if (= dirty true) "<span>包含未提交修改</span>" "")
+         (if (not (= build-time "dev"))
+           (str "<span>构建：" (html--escape build-time) "</span>")
+           "")
+         "</div>")))
+
+;; 页面骨架：Base.astro 同形（lang 属性随内容语言走）。info = 构建身份
+;; （main.zio 启动期从 site-build-info.json 载入）；scripts = 本页附加模块
+;; 脚本 src 向量（壳自带 /_assets/site-entry.js）；extra-css = 附加样式表。
+;; path 用于导航分区高亮（stripBase 后与 Base.astro 同规则）。
+(defn html--site-page [path info lang title description body scripts extra-css]
+  (let* [scripts-tags (str-join "\n"
+                        (map (fn [src]
+                               (str "<script type=\"module\" src=\"/_assets/" (html--escape src) "\"></script>"))
+                             scripts))
+        css-tags (str-join "\n"
+                   (map (fn [href]
+                          (str "<link rel=\"stylesheet\" href=\"" (html--escape href) "\">"))
+                        extra-css))]
+    (str "<!DOCTYPE html>\n"
+         "<html lang=\"" (html--escape lang) "\">\n"
+         "<head>\n"
+         "<meta charset=\"UTF-8\">\n"
+         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+         "<title>" (html--escape title) "</title>\n"
+         "<meta name=\"description\" content=\"" (html--escape description) "\">\n"
+         "<meta name=\"theme-color\" content=\"#F5F7FA\" media=\"(prefers-color-scheme: light)\">\n"
+         "<meta name=\"theme-color\" content=\"#10151D\" media=\"(prefers-color-scheme: dark)\">\n"
+         "<meta name=\"zt-base\" content=\"/\">\n"
+         "<meta name=\"zt-commit\" content=\"" (html--escape (or (let [c (get info "commit" "dev")] (if (= c "dev") "dev" (subs c 0 12))) "dev")) "\">\n"
+         "<script>" html--theme-script "</script>\n"
+         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n"
+         "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/brand/png/zio-icon-32.png\">\n"
+         "<link rel=\"apple-touch-icon\" href=\"/brand/png/apple-touch-icon.png\">\n"
+         "<link rel=\"stylesheet\" href=\"/_assets/global.css\">\n"
+         "<link rel=\"stylesheet\" href=\"/_assets/pages.css\">\n"
+         css-tags
+         "\n</head>\n"
+         "<body>\n"
+         "<header>\n"
+         "<div class=\"container nav-bar\">\n"
+         "<a href=\"/\" class=\"logo\">"
+         "<span class=\"logo-brackets\">&lt;(</span>ZIO<span class=\"logo-brackets\">)&gt;</span>"
+         "<span class=\"logo-tag\">v" (html--escape (get info "version" "dev")) " · "
+         (if (= (get info "release" false) true)
+           (if (= (get info "prerelease" false) true) "预发布" "正式版")
+           "开发版")
+         "</span>"
+         "</a>\n"
+         "<ul class=\"nav-links\" id=\"siteNav\">"
+         (str-join ""
+           (map (fn [entry]
+                  (let [href (get entry 0 "")
+                        label (get entry 1 "")]
+                    (str "<li><a href=\"" (html--escape href) "\""
+                         (html--nav-current href path)
+                         ">" (html--escape label) "</a></li>")))
+                html--nav-links))
+         "</ul>\n"
+         "<div class=\"nav-actions\">"
+         "<a href=\"/contribute/\" class=\"btn btn-secondary\">如何贡献</a>"
+         "<button id=\"themeBtn\" class=\"theme-btn\" type=\"button\" aria-label=\"切换主题\">◐</button>"
+         "<button id=\"navToggle\" class=\"nav-toggle\" type=\"button\" aria-expanded=\"false\" aria-controls=\"siteNav\" aria-label=\"打开导航菜单\">☰</button>"
+         "</div>\n"
+         "</div>\n"
+         "</header>\n"
+         "<div id=\"navScrim\" class=\"drawer-scrim\"></div>\n"
+         "<main>\n"
+         body
+         "\n</main>\n"
+         "<script type=\"module\" src=\"/_assets/site-entry.js\"></script>\n"
+         scripts-tags
+         "\n<footer>\n"
+         "<div class=\"container footer-grid\">"
+         "<div>"
+         "<div class=\"logo\" style=\"margin-bottom: 8px;\">"
+         "<span class=\"logo-brackets\">&lt;(</span>ZIO<span class=\"logo-brackets\">)&gt;</span>"
+         "</div>"
+         "<p>Lisp 家族的通用编程语言 · 表达式、函数、数据与宏。</p>"
+         "</div>"
+         "<div class=\"footer-links\">"
+         (str-join ""
+           (map (fn [entry]
+                  (str "<a href=\"" (html--escape (get entry 0 "")) "\">" (html--escape (get entry 1 "")) "</a>"))
+                html--footer-links))
+         "</div>"
+         "</div>\n"
+         (html--provenance info)
+         "</footer>\n"
+         "<script>" html--drawer-script "</script>\n"
+         "<script>ztTheme.apply(ztTheme.get());\nvar __themeBtn = document.getElementById('themeBtn');\nif (__themeBtn) __themeBtn.addEventListener('click', function () { ztTheme.cycle(); });</script>\n"
+         "</body>\n</html>\n")))
+
+;; 兼容入口：P7 面既有调用（concept/list/experiment/session/progress 页）
+;; 仍走 html--site-page；lang 语义不变，样式与导航升级为站点壳。这些页在
+;; Astro 时代不参与导航分区高亮（AREA_PREFIXES 无对应前缀），path 传 "/"。
+;; ctx 只取 :build-info——页面内容仍由调用方传参，不做隐式读取。
+(defn html--page [ctx lang title description body]
+  (html--site-page "/"
+                   (or (get ctx :build-info nil) {})
+                   lang
+                   title
+                   description
+                   body
+                   []
+                   []))
 
 ;; ── 内容索引访问（索引由 content.zio 建立） ─────────────────────────
 
@@ -129,7 +294,7 @@
 
 ;; 概念页。<article> 逐字嵌入内容源的渲染 HTML；relations 派生前序/后续；
 ;; experiments 派生实验链接；继承概念（v2 沿用 v1 正文）带显式标注。
-(defn html--concept-page [content ver lang resolved]
+(defn html--concept-page [ctx content ver lang resolved]
   (let* [entry (get resolved :entry)
          served-ver (get resolved :served-ver ver)
          inherited (get resolved :inherited false)
@@ -140,7 +305,7 @@
          prereqs (map (fn [r] (get r "target" ""))
                       (filter (fn [r] (= (get r "kind" "") "prerequisite")) relations))
          successors (content--successors content ver id)]
-    (html--page lang
+    (html--page ctx lang
       (str title " — " ver "/" lang " — zioge 概念")
       (str "zioge 概念「" title "」（" ver "/" lang "）——语义 HTML，零 JS 可读")
       (str "<main>\n"
@@ -166,10 +331,10 @@
            "</main>\n"))))
 
 ;; 概念列表页：列出该版本概念目录的全部 id（含继承概念）。
-(defn html--list-page [content ver lang]
+(defn html--list-page [ctx content ver lang]
   (let [ids (or (html--ids-at content ver) [])
         base (str "/v/" ver "/" lang)]
-    (html--page lang
+    (html--page ctx lang
       (str "概念列表 — " ver "/" lang " — zioge")
       (str "zioge 概念目录（" ver "/" lang "），共 " (count ids) " 个概念")
       (str "<main>\n"
@@ -218,7 +383,7 @@
 
 ;; 实验页：正文（含种子代码与逐步命令，已在 <pre><code> 里）+ 步骤总览表
 ;; （编号 / 步骤 / 预期观察）。纯展示——执行走 /api/experiments。
-(defn html--experiment-page [content ver lang entry]
+(defn html--experiment-page [ctx content ver lang entry]
   (let* [exp-id (get entry "id" "")
          title (get entry "title" "")
          base (str "/v/" ver "/" lang)
@@ -226,7 +391,7 @@
          resolved (content--resolve content ver lang concept-id)
          steps (get entry "steps" [])
          numbering (range (count steps))]
-    (html--page lang
+    (html--page ctx lang
       (str title " — " ver "/" lang " — zioge 实验")
       (str "zioge 实验「" title "」（" ver "/" lang "）——步骤代码与预期观察，零 JS 可读")
       (str "<main>\n"
@@ -274,7 +439,7 @@
 ;; P7-d：步骤与标题取会话钉定的条目（创建时的挂载），不查当前内容——
 ;; 镜像切换后旧会话留在旧版本直到结束（步骤、观察语义均不静默升级）；
 ;; 页头展示钉定摘要。个性化页面（带本人观察）由调用方 no-store。
-(defn html--session-page [record note]
+(defn html--session-page [ctx record note]
   (let* [safe (if (nil? note) {} note)
          exp-id (get record :experiment "")
          ver (get record :version "")
@@ -292,7 +457,7 @@
          error-message (if (nil? observation) "" (get observation "error_message" ""))
          exit-class (if (nil? rec) "" (get rec "exit_class" ""))
          title (if (nil? entry) exp-id (get entry "title" exp-id))]
-    (html--page lang
+    (html--page ctx lang
       (str "会话 " (html--escape (get record :id "")) " — " (html--escape title))
       (str "zioge 实验会话（" (html--escape title) "，" (html--escape ver) "/" (html--escape lang) "）——无 JS 原生表单执行与观察")
       (str "<main>\n"
@@ -359,7 +524,7 @@
 ;; P7-b：访客自己的匿名会话进度页（GET /session）。进度记录随匿名会话
 ;; 存储，本页只渲染调用者本人记录（ctx :session）——他人进度天然不可见；
 ;; 会话标识脱敏展示（前 8 位），完整 sid 不落日志、不出现在他人页面。
-(defn html--progress-page [session]
+(defn html--progress-page [ctx session]
   (let* [rec (if (nil? session) {} session)
          sid (get rec :id "")
          shown (if (> (count sid) 8) (str (subs sid 0 8) "…") sid)
@@ -383,7 +548,7 @@
                              "</dd>\n"
                              "<form method=\"post\" action=\"/auth/logout\">"
                              "<button type=\"submit\">退出登录</button></form>\n"))]
-    (html--page "zh"
+    (html--page ctx "zh"
       "我的访问进度 — zioge"
       "匿名会话的阅读与执行进度（仅本人可见）"
       (str "<main>\n"

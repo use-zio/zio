@@ -26,6 +26,7 @@ __pycache__/
 # the committed wasm bundle is what the page loads (tools/build-wasm.sh).
 apps/site/node_modules/
 apps/site/dist/
+apps/site/dist-zio/
 apps/site/.astro/
 
 # macOS metadata (the Projects volume is not APFS-native, so the system

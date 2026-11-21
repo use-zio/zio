@@ -20,8 +20,8 @@ export async function loadEngine(): Promise<ZioSession> {
   // carries the build commit as a cache-buster: a stale cached bundle would
   // silently run old language code (the 0.3 编程会话不持久 bug came from
   // exactly this).
-  const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-  const commit = (import.meta.env.ZIO_BUILD_INFO as { commit?: string | null })?.commit;
+  const base = document.querySelector('meta[name="zt-base"]')?.getAttribute('content')?.replace(/\/$/, '') ?? '';
+  const commit = document.querySelector('meta[name="zt-commit"]')?.getAttribute('content') ?? null;
   const bust = commit ? `?v=${commit.slice(0, 12)}` : '?v=dev';
   const mod = await import(/* @vite-ignore */ `${base}/wasm/zio_core.js${bust}`);
   await mod.default(`${base}/wasm/zio_core.wasm${bust}`);

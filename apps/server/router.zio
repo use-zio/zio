@@ -162,7 +162,7 @@
               hit (cache--get cache k)]
           (if (not (nil? hit))
             (router--public-page ctx hit cache)
-            (let [body (html--concept-page content ver lang resolved)]
+            (let [body (html--concept-page ctx content ver lang resolved)]
               (router--public-page ctx body (cache--put cache k body)))))))))
 
 (defn router--list-page [ctx request ver lang cache]
@@ -173,7 +173,7 @@
             hit (cache--get cache k)]
         (if (not (nil? hit))
           (router--public-page ctx hit cache)
-          (let [body (html--list-page (get ctx :content) ver lang)]
+          (let [body (html--list-page ctx (get ctx :content) ver lang)]
             (router--public-page ctx body (cache--put cache k body))))))))
 
 (defn router--experiment-page [ctx request ver lang exp-id cache]
@@ -189,7 +189,7 @@
               hit (cache--get cache k)]
           (if (not (nil? hit))
             (router--public-page ctx hit cache)
-            (let [body (html--experiment-page content ver lang entry)]
+            (let [body (html--experiment-page ctx content ver lang entry)]
               (router--public-page ctx body (cache--put cache k body))))))
       ;; 没有本语言条目：其他语言有 → lang-missing；完全不存在 → unknown-concept
       ((not (nil? other))
@@ -227,8 +227,24 @@
       ((= head "concepts")
         (cond
           ((= m 1) (router--list-page ctx request ver lang cache))
+          ;; 旧 Astro 站点路由迁移：/concepts/version-maps 是站点文档页；
+          ;; /concepts/<ver>/<lang>/[<id>]（段位在版本/语言目录里）302 到
+          ;; 版本化路由——URL 迁移不保留兼容页，只留重定向（AGENTS.md）。
+          ((and (= m 2) (= (get rest 1 nil) "version-maps"))
+            (let [refusal (router--require-page-method request)]
+              (if (not (nil? refusal))
+                refusal
+                (site--cached ctx cache (get (get ctx :site nil) :digest "") "page" "concepts/version-maps"
+                              (fn [] (site--doc-page ctx (get ctx :site nil) "/concepts/version-maps"
+                                                    "concepts/version-maps" "概念"))))))
           ((= m 2) (router--concept-page ctx request ver lang (get rest 1 nil) cache))
-          (else (errors--respond request "unknown-route" "concepts 下只有列表与单概念页" [] {}))))
+          ((and (>= m 3)
+                (vec--contains (get content :versions []) (get rest 1 nil))
+                (vec--contains (get content :languages []) (get rest 2 nil)))
+            (if (= m 3)
+              (router--redirect (str "/v/" (get rest 1 "") "/" (get rest 2 "") "/concepts"))
+              (router--redirect (str "/v/" (get rest 1 "") "/" (get rest 2 "") "/concepts/" (get rest 3 "")))))
+          (else (errors--respond request "unknown-route" "concepts 下只有列表、单概念页与版本对照页" [] {}))))
       ((= head "experiments")
         (cond
           ((= m 2) (router--experiment-page ctx request ver lang (get rest 1 nil) cache))
@@ -236,7 +252,12 @@
       ;; /v 前缀下不挂静态资源（静态只在根）
       (prefixed
         (errors--respond request "unknown-route" "版本化前缀下没有此页面" [] {}))
-      (else (statics--serve ctx request segments)))))
+      ;; 站点页面族（界面重写面）：未接的路由落静态资源。
+      (else
+        (let [r (site--dispatch ctx request segments cache)]
+          (if (nil? r)
+            (statics--serve ctx request segments)
+            r))))))
 
 ;; ── API 路由 ──────────────────────────────────────────────────────
 
@@ -318,6 +339,12 @@
               id (get parts 0 nil)
               method (get request :method "GET")]
           (cond
+            ;; 旧 Astro 实验路由 /experiments/<lang>/<id> → 版本化实验页
+            ;; （语言段限 en/zh——会话 id 是随机串，永不冲突）
+            ((and (= k 2) (= method "GET")
+                  (site--vec-contains ["en" "zh"] (get parts 0 nil)))
+              (router--redirect (str "/v/" (get (get ctx :content nil) :default-version "v1")
+                                     "/" (get parts 0 "") "/experiments/" (get parts 1 ""))))
             ((= k 1)
               (if (= method "GET")
                 (experiments--guarded ctx request sessions id (fn [] (experiments--form-page ctx request sessions id)))
@@ -347,11 +374,19 @@
             {:status 200
              :headers {"content-type" "text/html; charset=utf-8"
                        "cache-control" "no-store"}
-             :body (html--progress-page (get ctx :session nil))})))
+             :body (html--progress-page ctx (get ctx :session nil))})))
+      ;; 界面重写面：/ 是站点首页（hero + REPL + 快速开始）。原「302 到
+      ;; 概念列表」的入口形状由 /concepts/<ver>/<lang>/ 的 302 兜住；双发行
+      ;; 入口经导航与页脚链接。
       ((= path "/")
-        (let [content (get ctx :content)]
-          (router--redirect (str "/v/" (get content :default-version "v1")
-                                "/" (get content :default-lang "zh") "/concepts"))))
+        (let [refusal (router--require-page-method request)]
+          (if (not (nil? refusal))
+            refusal
+            (let [site (get ctx :site nil)]
+              (if (nil? site)
+                (errors--respond request "backend-failed" "站点内容未加载" [] {})
+                (site--cached ctx cache (get site :digest "") "page" "home"
+                              (fn [] (site--home-page ctx site))))))))
       (else
         (let [parsed (router--parse-path path)]
           (if (not (nil? (get parsed :error nil)))

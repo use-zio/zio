@@ -7,7 +7,7 @@ export const featureStatuses = {
   experimental: '已有 · 实验性',
   partial: '部分交付',
   planned: '规划中',
-} as const;
+};
 
 export const featureEnvironments = {
   browser: '浏览器语言环境',
@@ -16,20 +16,9 @@ export const featureEnvironments = {
   foreign: '外部语言 / 宿主',
   desktop: '桌面平台',
   edge: '边缘 / MCU',
-} as const;
-
-type Feature = {
-  id: string;
-  title: string;
-  status: keyof typeof featureStatuses;
-  environments: (keyof typeof featureEnvironments)[];
-  description: string;
-  limitation: string;
-  links: { label: string; path: string }[];
-  example?: { code: string; online: boolean; note: string };
 };
 
-export const roadmapFeatures: Feature[] = [
+export const roadmapFeatures = [
   {
     id: 'expressions', title: '表达式、函数与集合', status: 'covered',
     environments: ['browser', 'native'],
@@ -164,4 +153,4 @@ export const roadmapStages = [
     outcome: '先定义芯片 / SDK、资源与固件验收，不把现有 WASM 支持等同于 ESP32 支持。',
     features: ['edge-mcu'],
   },
-] as const;
+];
