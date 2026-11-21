@@ -228,7 +228,7 @@ fn quote_and_nested_quasiquote() {
 fn procedural_macros_expand_once() {
     // No pre-expansion in the harness: macro expansion itself is observable.
     contract(
-        "(defmacro once [expr] (println \"expand\") `(do ~expr ~expr))\n\
+        "(defmacro once [expr] (println \"expand\") `(do ,expr ,expr))\n\
          (once (do (println \"execute\") 7))",
         Value::Integer(7),
         "expand\nexecute\nexecute\n",
