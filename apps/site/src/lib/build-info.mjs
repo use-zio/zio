@@ -48,6 +48,12 @@ const ARCH_NAMES = {
 // 输出算成未提交修改，连跑两次得到的身份就不同了。站点侧与 npm 侧用同一条
 // 规则，两边对账时读到的是同一件事。
 const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
+// 构建写出的文件不算工作树脏：它们是构建的产物，不是构建的输入（身份文件与
+// 站点构建期刷新的发行快照 fetch-release.mjs 同理）。
+const BUILD_WRITTEN_FILES = [
+  IDENTITY_FILE,
+  'apps/site/src/data/release-latest.json',
+];
 
 export function getBuildInfo(root, env = process.env) {
   const cargo = readFileSync(join(root, 'Cargo.toml'), 'utf8');
@@ -61,19 +67,30 @@ export function getBuildInfo(root, env = process.env) {
       return null;
     }
   };
-  const rawCommit = env.ZIO_BUILD_COMMIT ?? git('rev-parse', 'HEAD');
+  // 环境注入只在「非空」时才算数：Docker 的 ARG/ENV 链条会把未传的 ARG 以空
+  // 串注入环境（compose 不传 args 时 `ENV ZIO_BUILD_COMMIT=` 就是空串），空串
+  // 不是事实，不能因为「环境里有这个键」就遮蔽 git 回退。
+  const fromEnv = (name) => {
+    const value = env[name];
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+  };
+  const rawCommit = fromEnv('ZIO_BUILD_COMMIT') ?? git('rev-parse', 'HEAD');
   const commit = COMMIT_HASH.test(rawCommit ?? '') ? rawCommit : UNKNOWN;
-  const tag = (env.ZIO_BUILD_TAG ?? git('tag', '--points-at', 'HEAD')) || null;
+  const tag = (fromEnv('ZIO_BUILD_TAG') ?? git('tag', '--points-at', 'HEAD')) || null;
   // ref 是分支名或 tag。优先级：管线注入的 ZIO_BUILD_REF（发布管线给的是
-  // tag）→ 站点旧键 ZIO_BUILD_BRANCH → 工作树的当前分支 → HEAD 上的 tag。
+  // tag）→ 站点旧键 ZIO_BUILD_BRANCH → 工作树的当前分支 → detached HEAD 上的
+  // 上游分支（部署工具拉了分支后 checkout 到最新提交， Dokploy 即此形状）→
+  // HEAD 上的 tag。
   const ref = firstNonEmpty(
-    env.ZIO_BUILD_REF,
-    env.ZIO_BUILD_BRANCH,
+    fromEnv('ZIO_BUILD_REF'),
+    fromEnv('ZIO_BUILD_BRANCH'),
     git('branch', '--show-current'),
+    upstreamBranch(git),
     tag?.split('\n')[0],
   ) ?? UNKNOWN;
-  const status = env.ZIO_BUILD_DIRTY ?? git('status', '--porcelain', '--untracked-files=normal');
-  const dirty = env.ZIO_BUILD_DIRTY !== undefined
+  const dirtyEnv = fromEnv('ZIO_BUILD_DIRTY');
+  const status = dirtyEnv ?? git('status', '--porcelain', '--untracked-files=normal');
+  const dirty = dirtyEnv !== undefined
     ? status === 'true' ? true : status === 'false' ? false : UNKNOWN
     : dirtyFromStatus(status);
   const buildTime = resolveBuildTime(env, git);
@@ -170,9 +187,30 @@ function dirtyFromStatus(status) {
 // 状态码少了一个空格，所以用正则剥而不是按固定下标切。
 function isIdentityEntry(line) {
   const path = line.replace(/^\s*\S+\s+/, '');
-  return path === IDENTITY_FILE
-    || path.startsWith(`${IDENTITY_FILE} -> `)
-    || path.endsWith(` -> ${IDENTITY_FILE}`);
+  return BUILD_WRITTEN_FILES.some((file) => path === file
+    || path.startsWith(`${file} -> `)
+    || path.endsWith(` -> ${file}`));
+}
+
+// detached HEAD（部署 checkout 到某个提交、不在分支上）时的分支名：问 HEAD
+// 落在 origin 的哪个远端分支上。只认「HEAD 恰好等于某远端分支尖端」的答案，
+// name-rev 给出的 `~n`/`^n` 形式（HEAD 在分支尖端之前）不折算 —— 报一个不是
+// HEAD 所在的分支名就是伪造。
+function upstreamBranch(git) {
+  // clone 在 refs/remotes/origin/HEAD 记录默认远端分支：先读符号引用拿到它指
+  // 向的真身，再问 HEAD 是否恰好落在那个分支尖端上。没有 origin/HEAD 的布局
+  // 退回全模式扫描（name-rev 单输出可能落在 origin/HEAD 上，那段答案被过滤）。
+  const head = git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD');
+  const pattern = head && head.startsWith('origin/')
+    ? `refs/remotes/${head}`
+    : 'refs/remotes/origin/*';
+  const name = git('name-rev', '--name-only', `--refs=${pattern}`, 'HEAD');
+  // 无法命名时 name-rev 回显输入（"HEAD"）或报 "undefined"——都不是分支名；
+  // `~n`/`^n` 形式说明 HEAD 在分支尖端之前，报一个不是 HEAD 所在的分支名是伪
+  // 造，宁可是占位串。
+  if (!name || name === 'undefined' || name.endsWith('/HEAD')
+    || name.includes('~') || name.includes('^')) return null;
+  return name.replace(/^remotes\/origin\//, '') || null;
 }
 
 // Unix 秒 → 秒精度的 UTC ISO-8601。

@@ -3,6 +3,11 @@
 # `public/wasm` is copied verbatim, so tools/build-wasm.sh must run before this
 # image is built — a stale wasm means the page runs an old engine.
 FROM oven/bun:1 AS site-build
+# bun:1 is debian-slim: no git. Install it once, before anything that busts
+# with source changes, so the layer caches across deploys.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /build/apps/site
 COPY apps/site/package.json apps/site/bun.lock ./
 RUN bun install --frozen-lockfile
@@ -21,7 +26,14 @@ COPY langs/core/assets/std /build/langs/core/assets/std
 # clean git build dies on ENOENT scanning tools/zio/.
 COPY tools/zio /build/tools/zio
 COPY Cargo.toml /build/Cargo.toml
-# Git is not copied into this build. CI may supply verified provenance.
+# Provenance (ADR-049): the .git directory travels with the build context, so
+# the stamp reflects the real checkout — commit, ref, dirty, build time. CI may
+# still override any field via ZIO_BUILD_* (empty ARGs no longer shadow the git
+# fallback; build-info.mjs treats empty-string injection as no injection).
+# The Dokploy checkout is clean, but /build only holds a partial COPY — without
+# `git reset --hard` the missing paths would read as deletions and fabricate
+# dirty=true. Resetting restores the full HEAD tree from .git (no network):
+# the worktree then genuinely matches the stamp.
 ARG ZIO_BUILD_COMMIT
 ARG ZIO_BUILD_BRANCH
 ARG ZIO_BUILD_TAG
@@ -30,6 +42,11 @@ ENV ZIO_BUILD_COMMIT=$ZIO_BUILD_COMMIT \
     ZIO_BUILD_BRANCH=$ZIO_BUILD_BRANCH \
     ZIO_BUILD_TAG=$ZIO_BUILD_TAG \
     ZIO_BUILD_DIRTY=$ZIO_BUILD_DIRTY
+COPY .git /build/.git
+# /build may have a different owner than the process user; mark it safe before
+# any git command runs.
+RUN git config --system --add safe.directory /build \
+ && git -C /build reset --hard HEAD
 # wasm/ is committed under apps/site/public and rebuilt with tools/build-wasm.sh.
 # `build:bun` — not `build` — because bun run aliases `node` to itself, and the
 # node:test-based step dies outside a real test runner (实测 2026-11-20:

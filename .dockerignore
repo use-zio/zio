@@ -4,9 +4,11 @@
 # excludes something one of them COPYs makes that image unbuildable, with
 # "not found" pointing at the Dockerfile rather than at this file.
 #
-# So only ballast is listed: build output, caches, VCS metadata and the
-# local machine state that must never reach an image.
-.git
+# So only ballast is listed: build output, caches and the local machine
+# state that must never reach an image. .git is deliberately NOT excluded
+# since 0.6.1: the site image copies it to stamp real provenance (ADR-049,
+# Dockerfile `COPY .git`). It never reaches the final image — only dist/ or
+# built binaries are carried over from the builder stages.
 .gnux
 .idea
 .vscode

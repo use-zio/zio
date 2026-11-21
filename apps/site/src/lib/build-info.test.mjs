@@ -163,6 +163,45 @@ test('the ref is the branch, and the tag answers when there is no branch', { ski
   assert.equal(getBuildInfo(root, { ZIO_BUILD_BRANCH: 'release/0.2' }).ref, 'release/0.2');
 });
 
+test('a detached checkout on an upstream branch resolves the branch name', { skip: withoutGit }, (t) => {
+  // 部署工具（Dokploy）拉取分支后 checkout 到最新提交：HEAD 脱离分支但等于
+  // origin/main 尖端。此时 `branch --show-current` 为空，ref 应从上游分支
+  // 解析回 "main"，而不是降级成占位串。
+  const { root, run } = gitFixture(t);
+  run(['clone', '--bare', root, join(root, 'origin.git')]);
+  const work = mkdtempSync(join(tmpdir(), 'zio-build-info-work-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  run(['clone', join(root, 'origin.git'), work]);
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: work, encoding: 'utf8' }).trim();
+  execFileSync('git', ['checkout', '--detach', sha], { cwd: work, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(getBuildInfo(work, {}).ref, 'main');
+  // HEAD 落在分支尖端之前（~n 形式）不折算：报一个不是 HEAD 所在的分支名是
+  // 伪造，宁可是占位串。
+  writeFileSync(join(work, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n# ahead\n');
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-am', 'ahead'],
+  { cwd: work, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(getBuildInfo(work, {}).ref, UNKNOWN);
+});
+
+test('an empty-string injection is no injection at all', { skip: withoutGit }, (t) => {
+  // Docker 的 ARG/ENV 链条把未传的 ARG 以空串注入环境。空串不是事实：它不能
+  // 因为「环境里有这个键」就遮蔽 git 回退，否则部署镜像里 git 在手也拿到
+  // 占位串（线上「Git 构建信息不可用」的根因之一）。
+  const { root } = gitFixture(t);
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const info = getBuildInfo(root, {
+    ZIO_BUILD_COMMIT: '',
+    ZIO_BUILD_BRANCH: '',
+    ZIO_BUILD_TAG: '',
+    ZIO_BUILD_DIRTY: '',
+  });
+  assert.match(info.commit, /^[a-f\d]{40}$/i, '空串注入后 commit 应回退到 git 事实');
+  assert.equal(info.ref, 'main');
+  assert.equal(info.dirty, false, '空串注入后 dirty 应回到真实状态判定');
+  assert.equal(info.commit, git('rev-parse', 'HEAD'));
+});
+
 test('a tree that cannot be judged is dirty=dev, not dirty=false', (t) => {
   const root = fixture(t);
   assert.equal(getBuildInfo(root, {}).dirty, UNKNOWN);
@@ -171,14 +210,19 @@ test('a tree that cannot be judged is dirty=dev, not dirty=false', (t) => {
 test('the identity file itself does not make the tree dirty', { skip: withoutGit }, (t) => {
   const { root, run } = gitFixture(t);
   // 身份文件（npm 包的 build-info.json）是构建写出的产物，不是构建的输入：
-  // 它被改写不算工作树脏，否则生成脚本连跑两次会得到不同的身份。
+  // 它被改写不算工作树脏，否则生成脚本连跑两次会得到不同的身份。站点构建期
+  // 刷新的发行快照（fetch-release.mjs 写 release-latest.json）同理。
   mkdirSync(join(root, 'contribs/node/zio-core'), { recursive: true });
+  mkdirSync(join(root, 'apps/site/src/data'), { recursive: true });
   writeFileSync(join(root, 'contribs/node/zio-core/build-info.json'), '{}\n');
+  writeFileSync(join(root, 'apps/site/src/data/release-latest.json'), '{}\n');
   run(['add', '.']);
   run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'identity']);
   assert.equal(getBuildInfo(root, {}).dirty, false);
   writeFileSync(join(root, 'contribs/node/zio-core/build-info.json'), '{"changed":true}\n');
   assert.equal(getBuildInfo(root, {}).dirty, false, '身份文件被改写不算工作树脏');
+  writeFileSync(join(root, 'apps/site/src/data/release-latest.json'), '{"refreshed":true}\n');
+  assert.equal(getBuildInfo(root, {}).dirty, false, '构建期刷新的发行快照不算工作树脏');
   writeFileSync(join(root, 'Cargo.toml'), '[workspace.package]\nversion = "0.2.0"\n# 改动\n');
   assert.equal(getBuildInfo(root, {}).dirty, true, '别的文件被改动仍然算脏');
 });
