@@ -120,6 +120,12 @@ impl SchedulerState {
 impl SchedulerState {
     pub(crate) fn new() -> Self {
         let mut registered = HashSet::new();
+        // `sleep` parks on a wall-clock deadline: wasm32 has no std time
+        // (Instant panics), and a parked sleep fiber there would hang the
+        // driver forever. Leave it unregistered — the perform raises the
+        // typed unhandled-effect error, and a wasm host that can deliver
+        // timers registers its own op.
+        #[cfg(not(target_arch = "wasm32"))]
         registered.insert("sleep".to_string());
         registered.insert("yield".to_string());
         SchedulerState {
@@ -300,17 +306,23 @@ pub(crate) fn run_quiescent(
             continue;
         }
         // 2. A due timer; block until the earliest one fires when nothing
-        // else is runnable.
-        let now = Instant::now();
+        // else is runnable. The clock is consulted only when timers
+        // exist — wasm32's std time panics, and this loop runs for every
+        // fiber step even without any timer in play.
         let due = {
             let mut s = sched.borrow_mut();
-            let idx = s
-                .timers
-                .iter()
-                .enumerate()
-                .find(|(_, (at, _))| *at <= now)
-                .map(|(i, _)| i);
-            idx.map(|i| s.timers.swap_remove(i).1)
+            if s.timers.is_empty() {
+                None
+            } else {
+                let now = Instant::now();
+                let idx = s
+                    .timers
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (at, _))| *at <= now)
+                    .map(|(i, _)| i);
+                idx.map(|i| s.timers.swap_remove(i).1)
+            }
         };
         if let Some(id) = due {
             let fiber = sched

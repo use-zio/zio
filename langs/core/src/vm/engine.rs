@@ -1612,6 +1612,25 @@ fn exec_dynamic<'a>(
                         }
                         _ => None,
                     };
+                    // The snapshot owns only THIS activation's dynamic frames:
+                    // everything below `dyn_base` belongs to outer
+                    // activations (the driving script, the driver's other
+                    // fibers). Capturing the whole chain would steal a
+                    // foreign extent into the fiber's snapshot — on wake the
+                    // foreign frame reads as the fiber's own open scope and
+                    // every later Return/TailCall in it is rejected (实测：
+                    // 一个在 wind 内挂起的 fiber 会让同 run 的其他 fiber 无法
+                    // 完成)。The chain drains down to dyn_base — the frozen
+                    // extent rides in the snapshot, the same discipline the
+                    // pause capture below applies to the whole chain (ADR-032).
+                    let own_frames: Vec<DynFrame> = state
+                        .dyn_frames
+                        .frames
+                        .borrow()
+                        .iter()
+                        .skip(state.dyn_base)
+                        .cloned()
+                        .collect();
                     let slice = Continuation {
                         run_token: state.dyn_frames.run_token.get(),
                         frames: state
@@ -1632,9 +1651,14 @@ fn exec_dynamic<'a>(
                             pc: state.pc + 1,
                             call_pc: state.fault_pc,
                         },
-                        dyn_frames: state.dyn_frames.frames.borrow().clone(),
+                        dyn_frames: own_frames,
                         delimited: true,
                     };
+                    state
+                        .dyn_frames
+                        .frames
+                        .borrow_mut()
+                        .truncate(state.dyn_base);
                     let park_args: im::Vector<Value> = args.into_iter().collect();
                     return Err(EvalError::park_effect(slice, op, deadline, park_args));
                 }
@@ -2314,16 +2338,18 @@ pub(crate) fn run_loop<'a>(
     }
     RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
     let _loop_depth = LoopDepthGuard;
-    // A resumed snapshot (WP-06 slice 3 / ADR-032 / ADR-043 S2) owns the
-    // WHOLE reinstated chain: the fiber's dynamic frames were captured in
-    // the snapshot and are reinstated below, so they must sit ABOVE this
-    // loop's unwind boundary — otherwise an EndDynamicWind inside the
-    // resumed extent reads its own frame as caller-owned and refuses.
-    let dyn_base = if resume_from.is_some() {
-        0
-    } else {
-        dyn_frames.frames.borrow().len()
-    };
+    // A resumed snapshot (WP-06 slice 3 / ADR-032 / ADR-043 S2) reinstates
+    // its dynamic frames ABOVE this loop's unwind boundary: they were
+    // captured at the snapshot point and are pushed below, so an
+    // EndDynamicWind inside the resumed extent finds them above `dyn_base`
+    // (a dyn_base of 0 would read a foreign extent below — the driver
+    // script's or another fiber's leftover — as this loop's own open
+    // scope). The pause path drained the chain at capture, so its resume
+    // pushes onto an empty chain (dyn_base 0, as before); a fiber park
+    // captured only the fiber's own frames (also drained), so the push
+    // nests the fiber inside its driver's extents instead of clobbering
+    // them.
+    let dyn_base = dyn_frames.frames.borrow().len();
     let source_id = if resume_from.is_some() {
         // The snapshot carries the capturing frame's registered source id;
         // binding the module again would mint a second id for the same
@@ -2354,10 +2380,11 @@ pub(crate) fn run_loop<'a>(
         pending_resumes: Vec::new(),
     };
     if let Some(snapshot) = resume_from {
-        // Resume a paused run (WP-06 slice 3, ADR-032): the chain and the
-        // frames go back exactly as captured — a pause is a freeze, so no
-        // hook runs and nothing unwinds.
-        *state.dyn_frames.frames.borrow_mut() = Vec::new();
+        // Resume a parked run (WP-06 slice 3, ADR-032 / ADR-043 S2): the
+        // snapshot's dynamic frames go back on top of whatever the chain
+        // already holds — a pause is a freeze (no hook runs, nothing
+        // unwinds), and the capture drained the frames it owns, so the
+        // push restores exactly the captured extents.
         for frame in snapshot.dyn_frames.iter() {
             state.dyn_frames.frames.borrow_mut().push(frame.clone());
         }
@@ -2642,6 +2669,17 @@ pub(crate) fn run_loop<'a>(
             Err(err @ EvalError::Paused { .. }) => return Err(err),
             Err(mut error) => {
                 let mut error_pc = state.fault_pc;
+                // Wind extents popped during this error episode (WP-06
+                // slice 2): every popped wind is recorded, whether its
+                // `after` ran or the pop was a common-prefix skip. The
+                // record lives across the outer loop's per-activation
+                // iterations — a transfer acceptance reads the WHOLE
+                // episode's pops (a fresh binding per iteration would
+                // forget common-prefix extents popped while unwinding
+                // through caller frames, and the resume would re-run
+                // their `before` hooks — 实测：函数层内的
+                // handle×dynamic-wind 在 resume 时 before 重跑).
+                let mut winds_popped: Vec<u64> = Vec::new();
                 loop {
                     error = attach_instruction_span(
                         error,
@@ -2676,13 +2714,6 @@ pub(crate) fn run_loop<'a>(
                     // innermost-first, and a restart transfer resumes with
                     // the owner activation's exact module/locals/stack.
                     let mut caught = false;
-                    // Wind extents popped during this unwind round (WP-06
-                    // slice 2): every popped wind is recorded, whether its
-                    // `after` ran or the pop was a common-prefix skip. At
-                    // the resume point the set distinguishes extents that
-                    // left the captured trail from those that never were
-                    // live at the invoke site.
-                    let mut winds_popped: Vec<u64> = Vec::new();
                     loop {
                         loop {
                             let step: Option<DynStep> = {
@@ -2713,6 +2744,9 @@ pub(crate) fn run_loop<'a>(
                                             None // legacy catch is the innermost boundary
                                         } else {
                                             match frames.pop().unwrap() {
+                                                DynFrame::WithHandlers { .. } => {
+                                                    Some(DynStep::Continue)
+                                                }
                                                 DynFrame::WithHandlers { .. } => {
                                                     Some(DynStep::Continue)
                                                 }
@@ -3011,6 +3045,7 @@ fn resume_continuation<'a>(
         if let DynFrame::Wind { id, before, .. } = frame {
             if !skip_before.contains(id) {
                 call_value(before.clone(), Vec::new(), engine)?;
+            } else {
             }
         }
         dyn_frames.frames.borrow_mut().push(frame.clone());
