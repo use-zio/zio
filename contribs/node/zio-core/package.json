@@ -1,6 +1,6 @@
 {
   "name": "@lszio/zio-core",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Zio general-purpose Lisp engine for browsers and Node.js, with persistent WASM sessions, macros and bytecode tooling",
   "license": "MIT",
   "repository": {

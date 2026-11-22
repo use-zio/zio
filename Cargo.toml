@@ -3,7 +3,7 @@ resolver = "2"
 members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py", "contribs/python/zio-lang"]
 
 [workspace.package]
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/use-zio/zio"
@@ -24,10 +24,10 @@ categories = ["compilers", "development-tools"]
 # explicit false is what lets langs/wasi inherit this entry with
 # `default-features = false` — cargo rejects that override against an
 # implied `true`.
-zio-core = { version = "0.6.3", path = "langs/core", default-features = false }
-zio-host = { version = "0.6.3", path = "contribs/native/host" }
-zio-js = { version = "0.6.3", path = "contribs/native/js" }
-zio-py = { version = "0.6.3", path = "contribs/native/py" }
+zio-core = { version = "0.6.4", path = "langs/core", default-features = false }
+zio-host = { version = "0.6.4", path = "contribs/native/host" }
+zio-js = { version = "0.6.4", path = "contribs/native/js" }
+zio-py = { version = "0.6.4", path = "contribs/native/py" }
 zio-proc = { version = "0.6.3", path = "contribs/native/proc" }
 
 # The published binaries: `zio` is the language entry point and `zio-lsp`
