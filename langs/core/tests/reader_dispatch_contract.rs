@@ -171,15 +171,13 @@ fn hash_after_the_first_character_stays_a_symbol() {
 }
 
 #[test]
-fn dot_pair_reading_is_out_of_scope_and_unchanged() {
+fn dot_pair_reading_is_a_pair_not_three_elements() {
+    // ADR-053: `(1 . 2)` is a DOTTED PAIR, not a three-element list.
     assert_eq!(
         read("(1 . 2)").unwrap(),
-        Sexp::List(
-            vector![
-                Sexp::Integer(1, None),
-                Sexp::Symbol(".".into(), None),
-                Sexp::Integer(2, None),
-            ],
+        Sexp::Dotted(
+            vector![Sexp::Integer(1, None)],
+            Box::new(Sexp::Integer(2, None)),
             None
         )
     );

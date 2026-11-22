@@ -100,8 +100,10 @@ fn non_numeric_ordering_is_a_type_error() {
 }
 
 #[test]
-fn integer_division_contract_is_preserved() {
-    assert_eq!(run("(/ 7 2)").unwrap().to_string(), "3");
+fn integer_division_contract_is_exact() {
+    // ADR-053: division is EXACT — 7/2 stays the rational 7/2, and an
+    // exact quotient falls back to the integer.
+    assert_eq!(run("(/ 7 2)").unwrap().to_string(), "7/2");
     assert_eq!(run("(/ 6 3)").unwrap().to_string(), "2");
     assert_eq!(run("(/ 1)").unwrap().to_string(), "1");
     let err = run("(/ 1 0)").expect_err("integer division by zero");

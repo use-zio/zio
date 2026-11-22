@@ -93,7 +93,9 @@ fn rest_and_as_combine_in_vector_patterns() {
 fn rest_collects_a_list_even_from_a_vector() {
     assert_faces_value("(let [[a & c] [1 2 3]] (list? c))", "true");
     assert_faces_value("(let [[a & c] [1 2 3]] c)", "(2 3)");
-    assert_faces_value("(let [[a & c] [1]] c)", "()");
+    // ADR-053: the empty rest is nil — the empty proper list and nil
+    // are one value (CL `'()` = nil).
+    assert_faces_value("(let [[a & c] [1]] c)", "nil");
 }
 
 #[test]

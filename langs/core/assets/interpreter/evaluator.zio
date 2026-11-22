@@ -997,7 +997,8 @@
                 (else []))
               slots (get args (if (or (= (get super :kind) :symbol)
                                      (= (get super :kind) :list) (= (get super :kind) :nil)) 2 1))]
-          (if (zi-e-sequential slots) true
+          ;; ADR-053: an empty slot list IS nil.
+          (if (or (zi-e-sequential slots) (nil? slots)) true
             (zi-e-type s "list or vector" (str "slots: " (zi-e-kind slots))))
           (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
             (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))))))
@@ -1267,7 +1268,7 @@
              specs-data (syntax->data specs)
              inner (interpreter/env :new (get s :env))
              closure-env (if (= op "flet") (get s :env) inner)]
-        (zi-e-check s (or (list? specs-data) (vector? specs-data)) "flet/labels specs must be sequential")
+        (zi-e-check s (or (list? specs-data) (vector? specs-data) (nil? specs-data)) "flet/labels specs must be sequential")
         (loop [i 0]
           (if (= i (count (get specs :children)))
             (zi-e-let-next s (put (put (put (put (put (zi-e-frame s :let)
@@ -1304,7 +1305,7 @@
     ((= op "multiple-value-bind")
       (zi-e-check s (>= (count args) 2) "multiple-value-bind requires names and a value form")
       (let [names-data (syntax->data (get args 0))]
-        (zi-e-check s (list? names-data) "multiple-value-bind requires a list of binding names")
+        (zi-e-check s (or (list? names-data) (nil? names-data)) "multiple-value-bind requires a list of binding names")
         (put s :mv-pending nil)
         (zi-e-node (zi-e-push s (put (put (zi-e-frame s :mv-bind)
             :names (into [] (map str names-data))) :body (zi-e-tail args 2)))

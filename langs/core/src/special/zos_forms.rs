@@ -104,8 +104,11 @@ pub fn do_defclass(
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
     let slots_sexp = &args[slots_idx];
-    let slot_list = match slots_sexp {
-        Sexp::List(l, _) | Sexp::Vector(l, _) => l,
+    let slot_list: Vec<Sexp> = match slots_sexp {
+        Sexp::List(l, _) | Sexp::Vector(l, _) => l.iter().cloned().collect(),
+        // ADR-053: the empty slot list IS nil — a class with no slots
+        // passes nil.
+        Sexp::Nil => Vec::new(),
         other => {
             return Err(EvalError::type_error(
                 "list or vector",
@@ -115,7 +118,7 @@ pub fn do_defclass(
     };
 
     let mut slots = Vec::new();
-    for slot_sexp in slot_list {
+    for slot_sexp in &slot_list {
         let slot_items = match slot_sexp {
             Sexp::List(l, _) => l,
             other => {

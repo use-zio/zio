@@ -95,7 +95,9 @@ fn anonymous_multi_clause_fn_calls_directly() {
 fn rest_clause_collects_the_tail_as_a_list() {
     assert_faces_value(
         "(do (defn g ([a & more] (list a more))) [(g 1 2 3) (g 1)])",
-        "[(1 (2 3)) (1 ())]",
+        // ADR-053: the empty rest IS nil (the empty list and nil are
+        // one value).
+        "[(1 (2 3)) (1 nil)]",
     );
     // A rest clause with no fixed parameters accepts any count.
     assert_faces_value("(do (defn h [& more] (count more)) [(h) (h 1 2)])", "[0 2]");
