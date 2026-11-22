@@ -19,6 +19,7 @@
 | [[ai-language-interaction.org][探索与交互]] | 文档、示例、Trace、受控修改与 MCP 的共同语义 |
 | [[zioge.org][zioge 通用环境镜像]] | 镜像合同、I/O 统一模型与外部环境契约 |
 | [[exploration.org][统一探索协议]] | 人／Agent 共用操作面、MCP 适配、llms.txt 与站点边界 |
+| [[site-star-map.org][官网星图与探索界面]] | 星图首页、三栏联动、节点面板和发行切换 |
 | [[plugins.org][能力包（插件）]] | require 按需装载、manifest 内省与 fail-closed 授权边界 |
 | [[ffi.org][外语前缀与反向嵌入]] | js//py//rs/ 三族前缀的真实语义与三向反向嵌入 |
 | [[libdoc-convention.org][文档元数据约定]] | 语言内可达的文档与示例如何描述 |

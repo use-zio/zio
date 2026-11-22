@@ -5,6 +5,7 @@
 ## 下一版本重构
 
 - [0.7 候选交付](next-release-zioge-live-site.md)按顺序执行：先[实现并验收 CL 原生语义与 Multiple Values（L1/L2）](language-semantics-track.md)，不能停在 ADR；再用新版 runtime 完成 [P7-a 站点交付闭环](next-release-zioge-live-site.md#114-p7-a-交付闭环)，继续后续站点工作包。
+- [官网星图设计](../design/site-star-map.org)及[星图首轮实现与验收](next-release-zioge-live-site.md#星图首轮实现与验收)是新版界面的交接入口。
 
 ## 阅读顺序
 
