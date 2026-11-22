@@ -342,12 +342,21 @@ impl BoundedProcess {
                 if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                let set_rlimit = |kind: i32, limit: u64| -> Result<(), std::io::Error> {
+                // libc's setrlimit resource param has platform shapes:
+                // c_int on Darwin and musl, a u32 alias (__rlimit_resource_t)
+                // on glibc — hardcoding either one breaks the other platform.
+                // Take c_int and cast at the call; the RLIMIT_* constants
+                // are single-digit values, so every cast is lossless.
+                let set_rlimit = |kind: libc::c_int, limit: u64| -> Result<(), std::io::Error> {
                     let limit = libc::rlimit {
                         rlim_cur: limit as libc::rlim_t,
                         rlim_max: limit as libc::rlim_t,
                     };
-                    if libc::setrlimit(kind, &limit) != 0 {
+                    #[cfg(all(not(target_os = "macos"), target_env = "gnu"))]
+                    let rc = libc::setrlimit(kind as libc::__rlimit_resource_t, &limit);
+                    #[cfg(any(target_os = "macos", target_env = "musl"))]
+                    let rc = libc::setrlimit(kind, &limit);
+                    if rc != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                     Ok(())
@@ -359,14 +368,14 @@ impl BoundedProcess {
                 // bytes independently.
                 #[cfg(not(target_os = "macos"))]
                 if let Some(address) = address {
-                    set_rlimit(libc::RLIMIT_AS, address)?;
+                    set_rlimit(libc::RLIMIT_AS as libc::c_int, address)?;
                 }
                 #[cfg(target_os = "macos")]
                 let _ = address;
-                set_rlimit(libc::RLIMIT_CPU, cpu)?;
-                set_rlimit(libc::RLIMIT_NPROC, processes)?;
-                set_rlimit(libc::RLIMIT_NOFILE, MAX_OPEN_FILES)?;
-                set_rlimit(libc::RLIMIT_CORE, 0)?;
+                set_rlimit(libc::RLIMIT_CPU as libc::c_int, cpu)?;
+                set_rlimit(libc::RLIMIT_NPROC as libc::c_int, processes)?;
+                set_rlimit(libc::RLIMIT_NOFILE as libc::c_int, MAX_OPEN_FILES)?;
+                set_rlimit(libc::RLIMIT_CORE as libc::c_int, 0)?;
                 if close_inherited {
                     // CLOEXEC keeps Rust's spawn error pipe until exec
                     // while closing every unrelated inherited capability
