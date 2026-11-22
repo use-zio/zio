@@ -111,6 +111,21 @@ export class ZioSession {
         }
     }
     /**
+     * The REPL entry (ADR-053 历史变量): like `eval_capture`, plus the
+     * history contract — a successful evaluation shifts `*3 ← *2 ←
+     * *1 ← value`; a failure never shifts and records `*e` as the error
+     * message. Doc-block and bundle evaluations keep using
+     * `eval_capture`, so only the REPL dock carries history.
+     * @param {string} code
+     * @returns {any}
+     */
+    eval_repl_capture(code) {
+        const ptr0 = passStringToWasm0(code, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.ziosession_eval_repl_capture(this.__wbg_ptr, ptr0, len0);
+        return takeObject(ret);
+    }
+    /**
      * @param {string} source
      * @param {string} name
      * @returns {string}
