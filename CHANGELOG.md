@@ -3,6 +3,10 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.6.3 — 2026-11-22
+
+星图切片一（site-star-map.org §星图首轮实现与验收）：官网首页升为 2D 星空——六个一级星球（语言介绍/手册/函数地图/构想/交互空间/应用）canvas 星空 + 语义卡片兜底；打开节点进入三栏聚焦（左总览 dock / 中央正文 / 右「关联」邻接：所属星球、子节点、前置、相关、对照）。star-graph.json 内容图（88 节点/89 边）与 SSR 邻接、客户端 canvas 同源；概念/概念列表/实验页穿星图壳（v1/zh）；旧首页等价去向 /welcome/；窄屏中央优先 + 关联/总览抽屉；禁 JS 语义列表完整可达。修复：doc-worker URL 构建期不改写（运行期 404）、engine 在 Worker 语境的 base 解析、canvas 在 CSS 生效前的布局错位、入口脚本 commit 击穿戳。
+
 ## 0.6.2 — 2026-11-22
 
 界面完整重写第一片（zioge SSR）：全站页面族迁入 apps/server 纯 Zio 服务端渲染——13 个页面族（首页、文档六族、语言地图、参考、工具、路线图、Agent、下载、playground、积木工坊）由 site-content.json 内容图驱动直出，与旧 Astro 输出逐项对拍同形；客户端资产改 Bun.build 七入口分包管线（site/repl/agent/blocks/function-map/map-view/doc-worker）；旧 concepts 路由 302 迁移到版本化路由；concepts-graph.json 快照随源码刷新并修复 tutorial 死链。

@@ -107,7 +107,7 @@ check('身份字段齐全且类型正确', () => {
 
 check('version 等于 Cargo.toml 的 workspace version', () => {
   assert.equal(live.version, workspaceVersion(repoRoot));
-  assert.equal(live.version, '0.6.2');
+  assert.equal(live.version, '0.6.3');
 });
 
 check('build_time 是秒精度的 UTC ISO-8601', () => {
