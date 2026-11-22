@@ -74,6 +74,7 @@ const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
 const BUILD_WRITTEN_FILES = [
   IDENTITY_FILE,
   'apps/site/src/data/release-latest.json',
+  'apps/site/public/wasm/zio_core.wasm',
 ];
 
 // 仓库根：从脚本自身位置推出（contribs/node/zio-core/scripts → 仓库根）。
