@@ -74,9 +74,11 @@ COPY --from=runtime-build /src/target/release/zio-cli /usr/local/bin/zio
 ENV ZIO_CLI=/usr/local/bin/zio
 WORKDIR /pack
 COPY apps/server ./apps/server
-COPY tools/build-site-zioge.sh /pack/build-site-zioge.sh
+# The script resolves its repo root from its own location (<root>/tools/),
+# so keep that layout: root=/pack, apps/server beside it.
+COPY tools/build-site-zioge.sh /pack/tools/build-site-zioge.sh
 COPY --from=assets-build /build/apps/site/dist-zio /pack/dist-zio
-RUN chmod +x /pack/build-site-zioge.sh && /pack/build-site-zioge.sh \
+RUN chmod +x /pack/tools/build-site-zioge.sh && /pack/tools/build-site-zioge.sh \
       --site-dist /pack/dist-zio -o /opt/site.zioge
 
 # ── serve: runtime + packed site container ──────────────────────────
