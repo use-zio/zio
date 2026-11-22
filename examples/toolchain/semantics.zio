@@ -32,7 +32,7 @@
 (defmacro unless [test body] `(if ,test nil ,body))
 (println (unless false 42))
 (println (try (/ 1 0) (catch division-by-zero 42)))
-(println [(/ 7 2) (+ 9223372036854775806 1)])
+(println [(/ 7 2) (+ 9223372036854775806 1)]) ;; (/ 7 2) 是精确有理数 7/2（ADR-053）
 
 ;; A module exposes only its declared exports, not inherited stdlib bindings.
 (module baseline :export [answer] (def answer 42) (def private 7))
