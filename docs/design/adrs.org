@@ -1529,3 +1529,12 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *代价*：=(/ 3 2)=​、=(mod -7 3)=​、=(sqrt -1)=​、=(cons 1 2)=​、=(list)=​、=(list? nil)=​ 六个行为点位翻转，既有依赖旧语义的 .zio 源与文档逐一迁移；145 处表示面迁移 + wire/image 载荷扩展；旧 0.6 镜像被 runtime 兼容门拒绝（minor 门本就如此，非本案新增）；浮点复数 =0.0=​ imag 保留的 CL 边角行为需在 sicp-guide 记录。
 
 *约束*：合同先行——cl_pair_contract（点对矩阵 × AST/VM 两面：reader/printer/normalize/car/cdr/cons/length/append/member/list*/equal/hash 键/apply 点对/quote+quasiquote tail/form 位置拒绝）、numeric_tower_contract（有理数字面量与规范化、=​/​=​ 精确除、=​=​ 跨型、复数四则与 abs/sqrt、mod·rem 矩阵 × 全 REAL、显示形式、image/wire 往返）、cli REPL 合同（子进程管道断言 =*1/*2/*3/*e=​）、wasm 探针 =eval_repl=​；全量门合并前照旧；self-build 固定点不得漂移（Constant 扩展须 wire 往返字节稳定）；wasm 重建随合并走；不进入本 ADR：CL 多值版 floor（两值返回）、setf/place、lambda-list 括号列表（ADR-051 分组括号主形不变）、reader 宏用户定义、rat/complex 在 =number->string=​ 之外的格式化面。
+
+*实施实况（2026-11-22 交付）*：
+
+1. *三面同步*：点对与塔字面量在三面全部贯通——AST 面（Rust 求值器）、meta 面（自举解释器 + 自举读取器 + 自举编译器）、编译 VM 面（compiler.zio 打 tag + wire 载荷扩展）。自举读取器新增点对状态机（dot 状态挂在**帧顶**——压栈会复制帧导致 close 弹不干净）、:dotted/:rational/:complex 三种节点；自举编译器新增点对常量打 tag、表单位置类型化拒绝、点对 quasiquote 模板在**节点层**处理（值层的规范化会把表尾展平，而模板的尾是 form）。
+2. *支撑原生*：=list-parts= 与 =complex-parts=（探针式：非匹配返回 nil）——编译器打 tag 与 meta 面读取点对/复数部件用；=rational-text= 标量（canonical text，整数吸收：4/2 → 2）。
+3. *nil=空表的迁移面*：空表统一为 nil 后，所有消费空表的序列原生必须容错 nil——=map/filter/reduce/get/slice/sort/apply= 全部改造（=apply= over nil 调零参）；空 rest 绑定是 nil（CL 语义）。
+4. *跨型数值相等*：实现按本 ADR 决定 2 取**跨型**（CL 语义）——=(= 1 1.0)= 是 =true=，类别之别交给 =eqv?=／=eql=；这是相对 ADR-028 旧例（false）的**翻转**，已写入 CHANGELOG 与标准文档。
+5. *有理数精确取整*：num-rational 的 Integer trait 向零截断，故 floor/ceil 自行实现（负有理数的 floor 在其下方）。
+6. *合同*：cl_pair_contract 13 例、numeric_tower_contract 11 例（均 × 三面）、repl_history_contract 3 例（CLI 子进程）；bigint_contract 与 lambda_list_contract 按新语义改写。
