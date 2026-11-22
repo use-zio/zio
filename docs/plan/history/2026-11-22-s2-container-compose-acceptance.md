@@ -24,6 +24,14 @@
 - 静态：`/_assets/global.css`（text/css）、`/_assets/star.css`、`/_assets/site-entry.js`、`/wasm/zio_core.wasm`（application/wasm）、`/favicon.svg` 全 200；`/data/star-graph.json` 88 节点/89 边；`/_assets/nope.js` → 404
 - 页脚戳：`v0.6.3 · 开发版 · commit e74ac52f`（本机探针时点=0.6.4 分支基于 e74ac52；容器构建后随构建点走）
 
+## 容器全链探针（干净 git clone 构建，模拟 Dokploy 环境）
+
+本机 worktree 是父仓 submodule 的 worktree——`.git` 是指针文件而非仓库目录，`COPY .git` 拷不出真仓库；GitHub clone（Dokploy 构建环境）无此问题。构建用本地干净 clone 对齐环境：
+
+- 构建失败两次、均修在交付里：①zio-proc E0308（上节缺陷 2）；②pack 阶段 `root` 推导——脚本从自身位置（`<root>/tools/`）推 repo root，单文件拷到 `/pack/` 让 root 退化为 `/`；放进 `/pack/tools/` 保持布局。
+- `docker build -f Dockerfile.zio-site -t zio-site-zio:0.6.4 .` exit 0；assets-build 层 git 字段真实（`0.6.4 · 4ad33bd5… · feat/site-container`）；pack 层 `127 dist files → /opt/site.zioge 3.0MB`。
+- `docker run -p 8222:80` 探针：启动日志 `content-path: image:data/concepts-graph.json`、`web-root: ""`；星空首页（title + `starCanvas`）、`/welcome/` `/intro/` `/reference/functions/`、概念页（`star-shell` 三栏壳）、实验页全 200；`/_assets/global.css`、`/wasm/zio_core.wasm`、`/data/star-graph.json` 全 200；页脚 **`v0.6.4 · 开发版 · commit 92dc0c64`**——构建点（92dc0c6=pack 布局笔）真实携带。
+
 ## 版本纪律
 
 0.6.3→0.6.4（六同步位 + Cargo.lock）+ wasm/npm 身份重建。顺手修两个真实缺陷：
