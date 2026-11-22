@@ -93,8 +93,10 @@
                            (if (empty? extra) {} extra)
                            (if (empty? hints) {} {"hints" hints})))
                   ;; HTML 形态：语义 HTML，错误码同时给机器（data-error）与人（dd）。
+                  ;; 错误页不带构建身份事实（拿不到就不显示，占位串语义；
+                  ;; 不做导航分区高亮）。
                   (respond--html status
-                    (html--page "zh"
+                    (html--site-page "/" {} "zh"
                       (str (get def :status 500) " " title " — zioge")
                       (str "类型化错误页：" title "（" code "）")
                       (str "<main>\n"
@@ -110,6 +112,7 @@
                            "\n</ul>\n"
                            "<p><a href=\"/\">返回首页</a> · <a href=\"/v/v1/zh/concepts\">概念列表</a></p>\n"
                            "</article>\n"
-                           "</main>\n"))))]
+                           "</main>\n")
+                      [] [])))]
     (assoc outcome
            :headers (put (get outcome :headers {}) "cache-control" "no-store"))))

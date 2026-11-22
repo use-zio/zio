@@ -1,0 +1,1084 @@
+;; site.zio — 站点页面族（界面完整重写：zioge SSR 承载全站页面）。
+;;
+;; 内容源 site-content.json（build-site-graph.mjs 构建期产物，schema 1）：
+;;   pages     {id: {family,title,description,order,html,headings}}
+;;   families  {key: {title,route,order:[id…]}}
+;;   home      {scenes,features,steps}
+;;   roadmap   {statuses,environments,features,stages}
+;;   agent     {scenarios}
+;;   api       [模块…{id,title,file,symbolCount,symbols,html}]
+;;   tools     [工具…同上]
+;; host/json-read 得到的对象键是字符串，一律 (get m "key" nil) 读取。
+;;
+;; 路由面（由 router--pages 调 site--dispatch；未命中返回 nil 落静态资源）：
+;;   /                     → 首页（hero + REPL + 快速开始 + 任务/特性清单）
+;;   /intro/  /intro/<id>/ /syntax/ /tutorial/ /libraries/ /sicp-guide/
+;;   /cl-compat/ /contribute/            → 文档族（org 渲染 HTML 直出）
+;;   /map/  /map/<node>/                 → 语言地图（客户端图谱）+ 节点页
+;;   /reference/  /reference/<module>/   → 库参考（;; doc 注释构建期提取）
+;;   /reference/functions/  …/<name>/    → 函数地图（列表/图谱）+ 符号页
+;;   /tools/  /tools/<slug>/             → 工具（文档即源码注释）
+;;   /roadmap/ /agent/ /download/        → 结构化数据页
+;;   /playground/ /blocks/               → 代码执行面（客户端 wasm 会话）
+;;   /concepts/version-maps/             → 概念版本对照（旧 URL 原样保留）
+;;   /concepts/<ver>/<lang>/[<id>]       → 302 版本化路由（双发行已验收面）
+;;
+;; 缓存：公共页按 site-content 摘要分区（cache--key digest "site" …）；
+;; 渲染缓存语义与 P7-d 概念页一致。
+
+(load "cache.zio")
+
+;; ── 小工具 ────────────────────────────────────────────────────────
+
+(defn site--vec-contains [xs x]
+  (loop [i 0]
+    (cond
+      ((= i (count xs)) false)
+      ((= (get xs i nil) x) true)
+      (else (recur (+ i 1))))))
+
+(defn site--first8 [s]
+  (if (> (count s) 8) (subs s 0 8) s))
+
+(defn site--first12 [s]
+  (if (> (count s) 12) (subs s 0 12) s))
+
+;; 构建身份 commit（客户端数据 URL 缓存击穿戳；缺省 dev）。
+(defn site--commit-bust [ctx]
+  (let [c (get (get ctx :build-info {}) "commit" "dev")]
+    (if (= c "dev") "dev" (site--first12 c))))
+
+(defn site--ends-with? [s suffix]
+  ;; str-index-of 找 needle 首次出现——后缀判断要确认位置恰在末尾。
+  (let [i (str-index-of s suffix)]
+    (and (>= i 0) (= (+ i (count suffix)) (count s)))))
+
+;; 发行快照的体量行（download/index.astro humanSize 同形：≥1MiB 显示一位小数）。
+(defn site--human-size [bytes]
+  (if (>= bytes 1048576)
+    (let* [whole (/ bytes 1048576)
+           tenths (/ (* (- bytes (* whole 1048576)) 10) 1048576)]
+      (str whole "." tenths " MB"))
+    (let [kb (/ bytes 1024)]
+      (str (if (< kb 1) 1 kb) " KB"))))
+
+(defn site--route-id [path]
+  ;; 请求路径 → 页面 id（去首斜杠、去尾斜杠）。
+  (let [clean (str-trim path)]
+    (let [no-lead (if (str-starts-with? clean "/") (subs clean 1 (count clean)) clean)]
+      (let [n (count no-lead)]
+        (if (and (> n 0) (= (subs no-lead (- n 1) n) "/"))
+          (subs no-lead 0 (- n 1))
+          no-lead)))))
+
+;; ── 加载（main.zio 启动期调用）─────────────────────────────────────
+;; 候选与 concepts-graph 同纪律：容器资源区 → web-root/data/ → app-root/data/。
+;; site-content 与 symbols fail-closed（缺即启动失败）；build-info 与
+;; release 快照缺失降级为 nil（页面显示占位/占位行，不拒服务）。
+
+(defn site--candidates [argv config web-root name]
+  (let* [from-image (try
+                      (do (host/resource-read (str "data/" name)) "image:resource")
+                      (catch any nil))
+         from-argv (loop [i 0]
+                     (cond
+                       ((= i (count argv)) nil)
+                       ((and (string? (get argv i nil))
+                             (str-starts-with? (get argv i nil) (str "--" name "=")))
+                         (subs (get argv i nil) (+ 3 (count name)) (count (get argv i nil))))
+                       (else (recur (+ i 1)))))
+         from-web (if (= web-root "") nil (str web-root "/data/" name))
+         app-root (get config :app-root "")
+         from-app (if (= app-root "") nil (str app-root "/data/" name))]
+    (filter (fn [p] (not (nil? p))) [from-image from-argv from-web from-app])))
+
+(defn site--load-json [argv config web-root name fatal]
+  ;; 逐候选读字节并解析；fatal=true 时全部失败即启动错误（与
+  ;; main--load-mount 同纪律），fatal=false 返回 nil。
+  (loop [cs (site--candidates argv config web-root name) fails ""]
+    (if (empty? cs)
+      (if fatal
+        (error (str "backend-failed: 无法加载内容源 " name
+                    "（候选路径全部失败：" fails
+                    "请给 --app-web-root 指向含 data/ 的目录）"))
+        nil)
+      (let* [p (get cs 0 nil)
+            attempt (try
+                      {:ok (host/json-read
+                             (if (= p "image:resource")
+                               (host/resource-bytes (str "data/" name))
+                               (host/read-bytes p)))}
+                      (catch any
+                        {:fail (str p " → " (str *error*) "；")}))]
+        (if (not (nil? (get attempt :fail nil)))
+          (recur (rest cs) (str fails (get attempt :fail "")))
+          (get attempt :ok nil))))))
+
+(defn site--load-digest [argv config web-root name]
+  ;; 内容摘要（与挂载摘要同源 SHA-256）——渲染缓存分区键。
+  (loop [cs (site--candidates argv config web-root name)]
+    (if (empty? cs)
+      ""
+      (let [p (get cs 0 nil)]
+        (if (= p "image:resource")
+          (try
+            (host/sha256 (host/resource-bytes (str "data/" name)))
+            (catch any ""))
+          (try
+            (host/sha256 (host/read-bytes p))
+            (catch any "")))))))
+
+(defn site--load-build-info [argv config web-root]
+  ;; ADR-049：打包期写入的 site-build-info.json。缺失 → nil（壳显示
+  ;; 「信息不可用」占位——不伪造）。
+  (site--load-json argv config web-root "site-build-info.json" false))
+
+;; ── 页面模板 ───────────────────────────────────────────────────────
+
+(def site--base-scripts [])
+
+;; 文档侧栏（DocNav 同形：一组「入门与库」+ 函数地图/库参考链接）。
+(defn site--doc-nav [site current-path]
+  (let* [title-of (fn [id fallback]
+                    (let [p (get (get site "pages" {}) id nil)]
+                      (if (nil? p) fallback (get p "title" fallback))))
+        items [["/intro/" (title-of "intro" "入门")]
+               ["/syntax/" (title-of "syntax" "语法与函数")]
+               ["/libraries/" (title-of "libraries" "标准库")]
+               ["/reference/functions/" "函数地图"]
+               ["/reference/" "库参考 (API)"]]
+        current-clean (site--route-id current-path)
+        link (fn [entry]
+               (let [href (get entry 0 "")
+                     label (get entry 1 "")]
+                 (str "<a href=\"" (html--escape href) "\""
+                      (if (= (site--route-id href) current-clean)
+                        " aria-current=\"page\""
+                        "")
+                      ">" (html--escape label) "</a>")))]
+    (str "<button type=\"button\" class=\"doc-drawer-btn\" aria-expanded=\"false\" aria-controls=\"docTocDrawer\">"
+         "<span aria-hidden=\"true\">☰</span> 目录与搜索</button>\n"
+         "<aside id=\"docTocDrawer\" class=\"doc-toc\">\n"
+         "<div class=\"doc-toc-head\">"
+         "<span class=\"doc-toc-title\">文档导航</span>"
+         "<button type=\"button\" class=\"doc-toc-close\" aria-label=\"关闭目录\">✕</button>"
+         "</div>\n"
+         "<nav aria-label=\"文档导航\">"
+         "<h4>入门与库</h4>"
+         (str-join "" (map (fn [e] (link e)) items))
+         "</nav>\n"
+         "</aside>\n"
+         "<div class=\"drawer-scrim doc-scrim\"></div>\n"
+         "<script>(function initDocDrawer() {\n"
+         "  var drawer = document.getElementById('docTocDrawer');\n"
+         "  var btn = document.querySelector('.doc-drawer-btn');\n"
+         "  var scrim = document.querySelector('.doc-scrim');\n"
+         "  var close = drawer && drawer.querySelector('.doc-toc-close');\n"
+         "  if (!drawer || !btn || !scrim) return;\n"
+         "  function setOpen(open) {\n"
+         "    drawer.classList.toggle('open', open);\n"
+         "    scrim.classList.toggle('on', open);\n"
+         "    btn.setAttribute('aria-expanded', String(open));\n"
+         "  }\n"
+         "  btn.addEventListener('click', function () { setOpen(!drawer.classList.contains('open')); });\n"
+         "  scrim.addEventListener('click', function () { setOpen(false); });\n"
+         "  if (close) close.addEventListener('click', function () { setOpen(false); });\n"
+         "  drawer.querySelectorAll('a').forEach(function (a) {\n"
+         "    a.addEventListener('click', function () { setOpen(false); });\n"
+         "  });\n"
+         "})();</script>")))
+
+;; 上一页/下一页（doc-tree locate 同形：flat 顺序列表；不在列表中的页面
+;; 没有翻页）。flat 由 site-content 的页面标题构造。
+(defn site--pager [site path]
+  (let* [title-of (fn [id fallback]
+                    (let [p (get (get site "pages" {}) id nil)]
+                      (if (nil? p) fallback (get p "title" fallback))))
+        flat [["/intro/" (title-of "intro" "入门")]
+              ["/syntax/" (title-of "syntax" "语法与函数")]
+              ["/libraries/" (title-of "libraries" "标准库")]
+              ["/reference/functions/" "函数地图"]
+              ["/reference/" "库参考 (API)"]]
+        clean (site--route-id path)]
+    (loop [i 0]
+      (if (= i (count flat))
+        ""
+        (let [href (get (get flat i nil) 0 "")]
+          (if (= (site--route-id href) clean)
+            (let [prev (if (> i 0) (get flat (- i 1) nil) nil)
+                  next (if (< i (- (count flat) 1)) (get flat (+ i 1) nil) nil)]
+              (str "<nav class=\"doc-pager\" aria-label=\"翻页\">"
+                   (if (nil? prev)
+                     "<span></span>"
+                     (str "<a class=\"doc-pager-prev\" href=\"" (html--escape (get prev 0 "")) "\">← "
+                          (html--escape (get prev 1 "")) "</a>"))
+                   (if (nil? next)
+                     "<span></span>"
+                     (str "<a class=\"doc-pager-next\" href=\"" (html--escape (get next 0 "")) "\">"
+                          (html--escape (get next 1 "")) " →</a>"))
+                   "</nav>\n"))
+            (recur (+ i 1))))))))
+
+;; 文档页（[...slug].astro 同形：面包屑 + 三栏布局 + TOC + 翻页）。
+(defn site--doc-page [ctx site path page-id crumb-label]
+  (let* [page (get (get site "pages" {}) page-id nil)
+         family (get page "family" "")
+         fam (get (get site "families" {}) family nil)
+         crumb (if (nil? crumb-label) (get fam "title" family) crumb-label)
+         title (get page "title" "未命名")
+         headings (get page "headings" [])
+         toc (if (> (count headings) 2)
+               (str "<aside class=\"doc-anchors\" aria-label=\"本页目录\"><nav>"
+                    "<h4>本页目录</h4>"
+                    (str-join ""
+                      (map (fn [h]
+                             (str "<a href=\"#" (html--escape (get h "id" "")) "\" style=\"padding-left:"
+                                  (+ (* (- (get h "depth" 2) 2) 12) 10) "px\">"
+                                  (html--escape (get h "text" "")) "</a>"))
+                           headings))
+                    "</nav></aside>\n")
+               "")
+         body (str "<div class=\"container\">\n"
+                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › "
+                   (if (nil? crumb-label)
+                     (str "<a href=\"" (html--escape (get fam "route" "/")) "\">" (html--escape crumb) "</a> › <b>"
+                          (html--escape title) "</b>")
+                     (str "<b>" (html--escape crumb-label) "</b> › <b>" (html--escape title) "</b>"))
+                   "</nav>\n"
+                   "<div class=\"doc-layout\">\n"
+                   (site--doc-nav site path)
+                   "<article class=\"doc-body\">\n"
+                   "<h1>" (html--escape title) "</h1>\n"
+                   (if (= (get page "description" "") "")
+                     ""
+                     (str "<p class=\"doc-lead\">" (html--escape (get page "description" "")) "</p>\n"))
+                   "<div class=\"prose\" data-zio-examples=\"\">\n"
+                   (get page "html" "")
+                   "</div>\n"
+                   (site--pager site path)
+                   "</article>\n"
+                   toc
+                   "</div>\n</div>\n")]
+    (html--site-page path (get ctx :build-info {}) "zh"
+                     (str title " — Zio")
+                     (if (= (get page "description" "") "") title (get page "description" ""))
+                     body site--base-scripts [])))
+
+;; 首页（index.astro 同形：hero + REPL + 快速开始 + 任务/特性清单）。
+(defn site--home-page [ctx site]
+  (let* [home (get site "home" nil)
+         scenes (get home "scenes" [])
+         features (get home "features" [])
+         steps (get home "steps" [])
+         href-of (fn [href] href)
+         task-row (fn [item em-label]
+                    (str "<a class=\"task-row\" href=\"" (html--escape (href-of (get item "href" ""))) "\">"
+                         "<b>" (html--escape (get item "task" (get item "name" ""))) "</b>"
+                         "<span>" (html--escape (get item "body" "")) "</span>"
+                         "<em>" (html--escape em-label) " →</em>"
+                         "</a>"))
+         body (str
+               "<section class=\"hero\">\n"
+               "<div class=\"container hero-grid\">\n"
+               "<div class=\"hero-content\">\n"
+               "<h1>从一个表达式，<br />写出你的程序。</h1>\n"
+               "<p>Zio 是一门通用 Lisp 语言。以表达式组合计算，以函数处理数据，以宏扩展表达方式；从脚本与数据处理，到浏览器交互和建立自己的应用。</p>\n"
+               "<div class=\"hero-cta\">"
+               "<a href=\"/intro/\" class=\"btn btn-primary\">开始学习</a>"
+               "<a href=\"/playground/\" class=\"btn btn-secondary\">在线运行 →</a>"
+               "</div>\n"
+               "</div>\n"
+               "<div class=\"terminal-card repl-hero\" id=\"terminal\">\n"
+               "<div class=\"terminal-title\"><span class=\"terminal-dots\"><i class=\"dot-red\"></i><i class=\"dot-yellow\"></i><i class=\"dot-green\"></i></span>Zio WASM Live Terminal<span id=\"wasm-status-badge\" class=\"logo-tag is-loading\">引擎加载中…</span></div>\n"
+               "<div class=\"terminal-presets\" role=\"toolbar\">"
+               "<button class=\"preset-btn active\" data-preset=\"basics\">表达式与函数</button>"
+               "<button class=\"preset-btn\" data-preset=\"jseval\">JS 互操作 (eval &amp; DOM)</button>"
+               "<button class=\"preset-btn\" data-preset=\"syntax\">syntax-rules 卫生宏</button>"
+               "<button class=\"preset-btn\" data-preset=\"zos\">ZOS 类与多分派</button>"
+               "<button class=\"preset-btn\" data-preset=\"csp\">CSP 同步队列演示</button>"
+               "<button class=\"preset-btn\" data-preset=\"json\">JSON 序列化</button>"
+               "<button class=\"preset-btn repl-clear\" id=\"repl-clear\">清空输出</button>"
+               "</div>\n"
+               "<form id=\"repl-form\" class=\"repl-editor\">"
+               "<label for=\"repl-editor-host\">Zio 源码（多行；Enter 执行，Shift+Enter 换行，Tab 缩进）</label>"
+               "<div id=\"repl-editor-host\"></div>"
+               "<div class=\"repl-actions\">"
+               "<button id=\"repl-run\" class=\"btn btn-primary\" disabled>引擎加载中…</button>"
+               "<span class=\"repl-hint\">同一会话保留你定义的函数与数据</span>"
+               "</div>"
+               "</form>\n"
+               "<div class=\"terminal-body\" id=\"repl-output\" role=\"log\" aria-live=\"polite\"></div>\n"
+               "</div>\n"
+               "</div>\n"
+               "</section>\n"
+               "<section class=\"section section-tight\" id=\"quickstart\">\n"
+               "<div class=\"container\">\n"
+               "<div class=\"section-header\"><h2>快速开始</h2><p>三步从零到第一行运行的 Zio。</p></div>\n"
+               "<div class=\"steps-grid\">"
+               (str-join ""
+                 (map (fn [s]
+                        (str "<div class=\"step-card\"><h3>" (html--escape (get s "title" "")) "</h3>"
+                             "<p>" (html--escape (get s "body" "")) "</p>"
+                             "<a href=\"" (html--escape (href-of (get s "href" ""))) "\">" (html--escape (get s "cta" "")) "</a></div>"))
+                      steps))
+               "</div>\n"
+               "</div>\n</section>\n"
+               "<section class=\"section\" id=\"scenes\">\n"
+               "<div class=\"container\">\n"
+               "<div class=\"section-header\"><h2>用 Zio 做什么</h2><p>同一门语言，不同的任务；每个任务从对应的库开始。</p></div>\n"
+               "<div class=\"task-list\">"
+               (str-join "" (map (fn [s] (task-row s (get s "label" "阅读文档"))) scenes))
+               "</div>\n"
+               "</div>\n</section>\n"
+               "<section class=\"section\" id=\"language\">\n"
+               "<div class=\"container\">\n"
+               "<div class=\"section-header\"><h2>小而一致的表达方式</h2><p>每条特性都直接跳到讲它的文档。</p></div>\n"
+               "<div class=\"task-list\">"
+               (str-join "" (map (fn [f] (task-row f "阅读文档")) features))
+               "</div>\n"
+               "</div>\n</section>\n"
+               "<section class=\"section section-tight\">\n"
+               "<div class=\"container\">\n"
+               "<p class=\"section-link\">程序写法见<a href=\"/syntax/\">语法参考</a>，函数细节见<a href=\"/reference/functions/\">函数地图</a>，能力与支持范围见<a href=\"/roadmap/\">能力路线</a>。设计目标与实现进度分开阅读。</p>\n"
+               "</div>\n</section>\n")]
+    (html--site-page "/" (get ctx :build-info {}) "zh"
+                     "Zio — 通用 Lisp 编程语言"
+                     "Zio 是 Lisp 家族的通用编程语言。从表达式、函数与数据开始，探索库与使用场景，在浏览器在线运行代码。"
+                     body ["repl-entry.js"] [])))
+
+;; 在线运行页（playground/index.astro 同形：studio REPL）。
+(defn site--playground-page [ctx]
+  (let [body (str
+              "<nav class=\"doc-crumbs container\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>在线运行</b></nav>\n"
+              "<section class=\"hero hero-page-head\">\n"
+              "<div class=\"container\">\n"
+              "<h1>在线运行 Zio</h1>\n"
+              "<p>编辑多行源码，立即执行并查看结果；这也是文档里每段代码「在线运行」按钮的落点。同一会话保留你定义的函数与数据；预设示例可以直接修改。</p>\n"
+              "<p>这里运行浏览器版 Zio。原生文件、网络与外部模型能力不在此环境中提供；Future 与 Channel 当前同步执行，不提供异步调度。JavaScript 互操作可访问当前页面，只执行可信代码；长时间计算可能阻塞页面。</p>\n"
+              "<div class=\"hero-cta\">"
+              "<a href=\"/syntax/\" class=\"btn btn-secondary\">语法入门</a>"
+              "<a href=\"/libraries/\" class=\"btn btn-secondary\">查阅库文档</a>"
+              "<a href=\"/blocks/\" class=\"btn btn-secondary\">积木工坊</a>"
+              "</div>\n"
+              "</div>\n</section>\n"
+              "<section class=\"section section-tight\"><div class=\"container\">"
+              "<div class=\"terminal-card repl-studio\" id=\"terminal\">\n"
+              "<div class=\"terminal-title\">Zio 会话 · 浏览器内真实执行<span id=\"wasm-status-badge\" class=\"logo-tag is-loading\">引擎加载中…</span></div>\n"
+              "<div class=\"terminal-presets\" role=\"toolbar\">"
+              "<button class=\"preset-btn active\" data-preset=\"basics\">表达式与函数</button>"
+              "<button class=\"preset-btn\" data-preset=\"jseval\">JS 互操作 (eval &amp; DOM)</button>"
+              "<button class=\"preset-btn\" data-preset=\"syntax\">syntax-rules 卫生宏</button>"
+              "<button class=\"preset-btn\" data-preset=\"zos\">ZOS 类与多分派</button>"
+              "<button class=\"preset-btn\" data-preset=\"csp\">CSP 同步队列演示</button>"
+              "<button class=\"preset-btn\" data-preset=\"json\">JSON 序列化</button>"
+              "<button class=\"preset-btn repl-clear\" id=\"repl-clear\">清空输出</button>"
+              "</div>\n"
+              "<form id=\"repl-form\" class=\"repl-editor\">"
+              "<label for=\"repl-editor-host\">Zio 源码（多行；Enter 执行，Shift+Enter 换行，Tab 缩进）</label>"
+              "<div id=\"repl-editor-host\"></div>"
+              "<div class=\"repl-actions\">"
+              "<button id=\"repl-run\" class=\"btn btn-primary\" disabled>引擎加载中…</button>"
+              "<span class=\"repl-hint\">同一会话保留你定义的函数与数据</span>"
+              "</div>"
+              "</form>\n"
+              "<div class=\"terminal-body\" id=\"repl-output\" role=\"log\" aria-live=\"polite\"></div>\n"
+              "</div>"
+              "</div></section>\n")]
+    (html--site-page "/playground" (get ctx :build-info {}) "zh"
+                     "在线运行 Zio — Zio Playground"
+                     "在浏览器编辑多行 Zio 源码，通过真实 WebAssembly 会话执行并观察返回值或错误。"
+                     body ["repl-entry.js"] [])))
+
+;; 积木工坊（blocks/index.astro 同形：空壳 DOM 由 zio-blocks-editor 全权渲染）。
+(defn site--blocks-page [ctx]
+  (let [body (str
+              "<nav class=\"doc-crumbs container\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>积木工坊</b></nav>\n"
+              "<div class=\"container\">\n"
+              "<div id=\"blocks-app\" class=\"blk-app\">\n"
+              "<header class=\"blk-topbar\">\n"
+              "<div><h1>积木工坊</h1>"
+              "<p class=\"blk-sub\">拖拽积木拼 zio 程序 · 实时生成代码 · 共享会话一键运行；代码可手改后一键回填积木。</p></div>\n"
+              "<div class=\"blk-topbar-actions\">"
+              "<span class=\"blk-examples\" role=\"group\" aria-label=\"载入示例\"></span>"
+              "<button type=\"button\" class=\"btn-ghost blk-undo\" title=\"撤销（Ctrl / ⌘ + Z）\" disabled>撤销</button>"
+              "<button type=\"button\" class=\"btn-ghost blk-clear\" title=\"清空工作区（可撤销）\">清空</button>"
+              "</div>\n</header>\n"
+              "<div class=\"blk-columns\">\n"
+              "<aside class=\"blk-palette\" aria-label=\"积木箱\">"
+              "<div class=\"blk-palette-head\"><span>积木箱 · 点击或拖入工作区</span></div>"
+              "<div class=\"blk-lit-row\" aria-label=\"字面量积木\"></div>"
+              "<div class=\"blk-palette-groups\"></div>"
+              "</aside>\n"
+              "<section class=\"blk-workspace\" aria-label=\"积木工作区\">"
+              "<div class=\"blk-workspace-head\"><span>工作区</span><span class=\"blk-count\"></span></div>"
+              "<div class=\"blk-rows\"></div>"
+              "</section>\n"
+              "<aside class=\"blk-side\">\n"
+              "<details class=\"blk-panel blk-code-panel\" open>"
+              "<summary class=\"blk-panel-head\"><span>生成代码</span>"
+              "<span class=\"blk-code-actions\">"
+              "<button type=\"button\" class=\"btn-ghost blk-copy\" title=\"复制生成代码到剪贴板\">复制</button>"
+              "<a class=\"blk-open\" href=\"#\" title=\"把当前代码带到在线运行页\">Playground 打开</a>"
+              "</span></summary>\n"
+              "<div class=\"blk-code-hint\" hidden>"
+              "<span class=\"blk-code-hint-text\"></span>"
+              "<button type=\"button\" class=\"btn-ghost blk-backfill\" title=\"解析当前代码并还原为积木\">回填为积木</button>"
+              "<button type=\"button\" class=\"btn-ghost blk-revert\" title=\"放弃手改，恢复积木生成的代码\">还原生成代码</button>"
+              "</div>\n"
+              "<div class=\"blk-code-host\"></div>\n"
+              "</details>\n"
+              "<details class=\"blk-panel blk-out-panel\" open>"
+              "<summary class=\"blk-panel-head\"><span>运行输出</span>"
+              "<span class=\"blk-badge\" data-status=\"idle\">共享会话空闲</span>"
+              "<span class=\"blk-out-actions\">"
+              "<button type=\"button\" class=\"btn-ghost blk-out-clear\" title=\"清空输出区\">清空</button>"
+              "<button type=\"button\" class=\"blk-run blk-example-btn\" title=\"在共享会话中运行当前代码\">▶ 运行</button>"
+              "</span></summary>\n"
+              "<pre class=\"blk-out\" aria-live=\"polite\" aria-label=\"运行输出\"></pre>\n"
+              "</details>\n"
+              "</aside>\n"
+              "</div>\n</div>\n</div>\n")]
+    (html--site-page "/blocks" (get ctx :build-info {}) "zh"
+                     "积木工坊 — Zio Blocks"
+                     "Scratch 风格的 Zio 低代码积木编辑器：拖拽积木拼程序，实时生成 zio 源码，共享会话一键运行。"
+                     body ["zio-blocks-editor.js"] ["/_assets/blocks.css"])))
+
+;; 语言地图首页（map/index.astro 同形：图谱容器 + 搜索 + 图例）。
+(defn site--map-page [ctx]
+  (let [body (str
+              "<nav class=\"doc-crumbs container\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>语言地图</b></nav>\n"
+              "<div class=\"map-page\" data-commit=\"" (site--commit-bust ctx) "\">\n"
+              "<header class=\"map-head\">\n"
+              "<h1>语言地图</h1>\n"
+              "<p class=\"map-lead\">每个节点是一个特性或设计决定；点开节点读它的概念、设计思路与延伸知识——不仅是 Zio 怎么做，还有语言设计为什么这样做。实线是结构分支，虚线是相关主题。</p>\n"
+              "<div class=\"map-controls\">\n"
+              "<input id=\"map-search\" type=\"search\" placeholder=\"搜索节点…\" aria-label=\"搜索语言地图节点\" autocomplete=\"off\" />\n"
+              "<div class=\"map-legend\" aria-hidden=\"true\">"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#22d3ee\"></i>核心语义</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#4ade80\"></i>类型与数据</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#fbbf24\"></i>执行与内存</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#fb7185\"></i>能力与边界</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#a78bfa\"></i>模块与包</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#60a5fa\"></i>互操作</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#2dd4bf\"></i>查询与演化</span>"
+              "<span class=\"map-legend-item\"><i class=\"map-dot\" style=\"background:#94a3b8\"></i>生态与交付</span>"
+              "</div>\n</div>\n</header>\n"
+              "<div class=\"map-grid\">\n"
+              "<div class=\"map-stage\" id=\"map-stage\">\n"
+              "<canvas id=\"map-canvas\" role=\"img\" aria-label=\"Zio 语言知识图谱：特性节点按分支横向展开。键盘与读屏用户请使用下方目录。\"></canvas>\n"
+              "<div id=\"map-tip\" class=\"map-tip\" hidden></div>\n"
+              "<p class=\"map-hint\">拖拽平移 · 滚轮缩放 · 点击节点查看详情 · Esc 关闭</p>\n"
+              "</div>\n"
+              "<aside id=\"map-detail\" class=\"map-detail\" aria-label=\"节点详情\" aria-live=\"polite\" hidden></aside>\n"
+              "</div>\n"
+              "<noscript><p class=\"map-noscript\">图谱需要 JavaScript。文字版入口：<a href=\"/intro/\">入门</a>与<a href=\"/reference/functions/\">函数地图</a>覆盖同样的内容。</p></noscript>\n"
+              "</div>\n")]
+    (html--site-page "/map" (get ctx :build-info {}) "zh"
+                     "语言地图 — Zio"
+                     "知识图谱形态的 Zio 全景：每个节点是一个特性或设计，逐层展开概念、设计思路与延伸知识——既是 zio 的学习地图，也是语言设计的学习地图。"
+                     body ["map-view.js"] [])))
+
+;; 库参考首页（reference/index.astro 同形：模块清单）。
+(defn site--reference-page [ctx site]
+  (let* [api (get site "api" [])
+         row (fn [m]
+               (str "<a class=\"task-row\" href=\"/reference/" (html--escape (get m "id" "")) "/\">"
+                    "<b>" (html--escape (get m "title" (get m "id" ""))) "</b>"
+                    "<span>" (html--escape (get m "file" "")) " · " (get m "symbolCount" 0) " 个符号</span>"
+                    "<em>阅读参考 →</em></a>"))
+         body (str
+               "<div class=\"container\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>库与 API</b></nav>\n"
+               "<div class=\"doc-layout\">\n"
+               (site--doc-nav site "/reference/")
+               "<article class=\"doc-body\">\n"
+               "<h1>库与 API</h1>\n"
+               "<p class=\"doc-lead\">从库源码的 ;; doc 注释构建期提取——源码注释是唯一文档（ADR-047）。函数全景见<a href=\"/reference/functions/\">函数地图</a>。</p>\n"
+               "<div class=\"task-list\">"
+               (str-join "" (map (fn [m] (row m)) api))
+               "</div>\n"
+               "</article>\n"
+               "</div>\n</div>\n")]
+    (html--site-page "/reference" (get ctx :build-info {}) "zh"
+                     "库与 API — Zio"
+                     "Zio 标准库与内嵌 std 的 API 参考——从源码 doc 注释构建期提取。"
+                     body site--base-scripts [])))
+
+;; 模块参考页（reference/[...slug].astro 同形：符号锚点导航 + 渲染正文）。
+(defn site--module-page [ctx site module-id]
+  (let* [api (get site "api" [])
+         m (loop [i 0]
+             (cond
+               ((= i (count api)) nil)
+               ((= (get (get api i nil) "id" "") module-id) (get api i nil))
+               (else (recur (+ i 1)))))
+         path (str "/reference/" module-id)]
+    (if (nil? m)
+      nil
+      (let* [symbols (get m "symbols" [])
+             quick-nav (if (> (count symbols) 8)
+                         (str "<nav class=\"module-symbols\" aria-label=\"本模块符号\">"
+                              (str-join ""
+                                (map (fn [s]
+                                       (str "<a href=\"#" (html--escape (get s "name" "")) "\"><code>"
+                                            (html--escape (get s "name" "")) "</code></a>"))
+                                     symbols))
+                              "</nav>\n")
+                         "")
+             body (str
+                   "<div class=\"container\">\n"
+                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <a href=\"/reference/\">库与 API</a> › <b>"
+                   (html--escape (get m "title" module-id)) "</b></nav>\n"
+                   "<div class=\"doc-layout\">\n"
+                   (site--doc-nav site path)
+                   "<article class=\"doc-body\">\n"
+                   "<h1>" (html--escape (get m "title" module-id)) "</h1>\n"
+                   "<p class=\"doc-lead\"><code>" (html--escape (get m "file" "")) "</code> · "
+                   (get m "symbolCount" 0) " 个符号</p>\n"
+                   quick-nav
+                   "<div class=\"prose\">\n"
+                   (get m "html" "")
+                   "</div>\n"
+                   "</article>\n"
+                   "</div>\n</div>\n")]
+        (html--site-page path (get ctx :build-info {}) "zh"
+                         (str (get m "title" module-id) " — Zio")
+                         (str "Zio 模块 " (get m "file" "") " 的 API 参考。")
+                         body site--base-scripts [])))))
+
+;; 函数地图页（reference/functions.astro 同形：控制条 + 列表/图谱容器；
+;; 数据客户端 fetch symbols.json，搜索/过滤全部本地）。
+(defn site--functions-page [ctx]
+  (let [body (str
+              "<nav class=\"doc-crumbs container\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>函数地图</b></nav>\n"
+              "<div class=\"fm-page\" data-commit=\"" (site--commit-bust ctx) "\">\n"
+              "<div class=\"doc-layout\">\n"
+              "<aside class=\"doc-toc\">\n"
+              "<nav aria-label=\"函数地图\">"
+              "<h4>函数地图</h4>"
+              "<a href=\"/reference/\">库参考 (API)</a>"
+              "<a href=\"/reference/functions/\" aria-current=\"page\">函数地图</a>"
+              "</nav>\n"
+              "<p class=\"fm-note\">全部示例与页面其他代码块共享同一会话：在示例里定义的名字，底部 REPL 里也能用。</p>\n"
+              "</aside>\n"
+              "<article class=\"doc-body\">\n"
+              "<h1>函数地图</h1>\n"
+              "<p class=\"doc-lead\">Zio 运行时可见的全部符号——函数、宏、native 与特殊形式。点「运行」在共享会话里直接执行示例。</p>\n"
+              "<div class=\"fm-controls\">\n"
+              "<div class=\"fm-seg\" role=\"group\" aria-label=\"视图切换\">"
+              "<button type=\"button\" class=\"fm-seg-btn\" data-view=\"list\" aria-pressed=\"true\">列表</button>"
+              "<button type=\"button\" class=\"fm-seg-btn\" data-view=\"graph\" aria-pressed=\"false\">图谱</button>"
+              "</div>\n"
+              "<input id=\"fm-search\" type=\"search\" placeholder=\"按名称或文档搜索…\" aria-label=\"搜索函数\" autocomplete=\"off\" />\n"
+              "<div class=\"fm-chips\" role=\"group\" aria-label=\"按类型过滤\">"
+              "<button type=\"button\" class=\"fm-chip\" data-kind=\"all\" aria-pressed=\"true\">全部</button>"
+              "<button type=\"button\" class=\"fm-chip\" data-kind=\"function\" aria-pressed=\"false\">函数</button>"
+              "<button type=\"button\" class=\"fm-chip\" data-kind=\"macro\" aria-pressed=\"false\">宏</button>"
+              "<button type=\"button\" class=\"fm-chip\" data-kind=\"native\" aria-pressed=\"false\">Native</button>"
+              "<button type=\"button\" class=\"fm-chip\" data-kind=\"special-form\" aria-pressed=\"false\">特殊形式</button>"
+              "</div>\n"
+              "<span class=\"fm-count\" id=\"fm-count\"></span>\n"
+              "</div>\n"
+              "<div id=\"fm-list\" class=\"fm-list\" aria-live=\"polite\"></div>\n"
+              "<div id=\"fm-graph\" class=\"fm-graph\" hidden>\n"
+              "<div class=\"fm-graph-grid\">\n"
+              "<div class=\"fm-graph-stage\" id=\"fm-stage\">\n"
+              "<canvas id=\"fm-canvas\" role=\"img\" aria-label=\"函数符号力导向图谱：类别枢纽与成员节点，节点按注册域或类型分组。键盘与读屏用户请切换回列表视图浏览。\"></canvas>\n"
+              "<div id=\"fm-tip\" class=\"fm-graph-tip\" hidden></div>\n"
+              "</div>\n"
+              "<aside id=\"fm-detail\" class=\"fm-detail\" aria-label=\"图谱节点详情\" aria-live=\"polite\" hidden></aside>\n"
+              "</div>\n"
+              "<div class=\"fm-graph-foot\">\n"
+              "<div class=\"fm-legend\" aria-hidden=\"true\">"
+              "<span class=\"fm-legend-item\"><i class=\"fm-dot\" style=\"background:var(--accent-primary)\"></i>函数</span>"
+              "<span class=\"fm-legend-item\"><i class=\"fm-dot\" style=\"background:var(--ph-extract)\"></i>Native</span>"
+              "<span class=\"fm-legend-item\"><i class=\"fm-dot\" style=\"background:var(--ph-check)\"></i>特殊形式</span>"
+              "<span class=\"fm-legend-item\"><i class=\"fm-dot\" style=\"background:var(--ph-exec)\"></i>宏</span>"
+              "<span class=\"fm-legend-item\"><i class=\"fm-dot fm-dot-hub\"></i>类别枢纽</span>"
+              "</div>\n"
+              "</div>\n</div>\n"
+              "</article>\n</div>\n</div>\n")]
+    (html--site-page "/reference/functions" (get ctx :build-info {}) "zh"
+                     "函数地图 — Zio"
+                     "搜索 Zio 全部函数、宏与特殊形式：签名、文档、示例，示例可在共享会话中直接运行。"
+                     body ["function-map.js"] [])))
+
+;; 符号详情页（reference/functions/[name].astro 同形）。URL 段是 symbolSlug
+;; slug（客户端列表链接的落点）——经构建期 slug 表换回名字。
+(defn site--symbol-page [ctx site slug]
+  (let* [symbols (get ctx :symbols nil)]
+    (if (nil? symbols)
+      nil
+      (let [name (get (get site "symbol-slugs" {}) slug nil)]
+        (if (nil? name)
+          nil
+          (let [sym (loop [i 0]
+                      (cond
+                        ((= i (count symbols)) nil)
+                        ((= (get (get symbols i nil) "name" "") name) (get symbols i nil))
+                        (else (recur (+ i 1)))))]
+        (if (nil? sym)
+          nil
+          (let [body (str
+                      "<div class=\"container\">\n"
+                      "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <a href=\"/reference/functions/\">函数地图</a> › <b><code>"
+                      (html--escape name) "</code></b></nav>\n"
+                      "<div class=\"doc-layout\">\n"
+                      (site--doc-nav site (str "/reference/functions/" name))
+                      "<article class=\"doc-body\">\n"
+                      "<h1><code>" (html--escape name) "</code></h1>\n"
+                      "<p class=\"symbol-meta\"><span class=\"symbol-kind\" data-kind=\""
+                      (html--escape (get sym "kind" "")) "\">" (html--escape (get sym "kind" ""))
+                      "</span>"
+                      (if (= (get sym "module" "") "")
+                        ""
+                        (str " · 模块 <a href=\"/reference/" (html--escape (str-replace (or (get sym "module" nil) "") "/" "-")) "/\"><code>"
+                             (html--escape (get sym "module" "")) "</code></a>"))
+                      "</p>\n"
+                      (if (= (get sym "params" "") "")
+                        ""
+                        (str "<p><code>(" (html--escape name) " " (html--escape (or (get sym "params" nil) "")) ")</code></p>\n"))
+                      "<div class=\"prose\"><p>" (html--escape (or (get sym "doc" nil) "")) "</p></div>\n"
+                      "<p><a href=\"/reference/functions/\">← 返回函数地图</a></p>\n"
+                      "</article>\n</div>\n</div>\n")]
+            (html--site-page (str "/reference/functions/" name)
+                             (get ctx :build-info {}) "zh"
+                             (str name " — Zio 函数地图")
+                             (str "Zio 符号 " name " 的文档。")
+                             body site--base-scripts [])))))))))
+
+;; 工具首页与详情（tools/index.astro、tools/[slug].astro 同形）。
+(defn site--tools-page [ctx site]
+  (let* [tools (get site "tools" [])
+         row (fn [m]
+               (str "<a class=\"task-row\" href=\"/tools/" (html--escape (get m "id" "")) "/\">"
+                    "<b>" (html--escape (get m "title" (get m "id" ""))) "</b>"
+                    "<span>" (html--escape (get m "file" "")) " · " (get m "symbolCount" 0) " 个符号</span>"
+                    "<em>阅读工具 →</em></a>"))
+         body (str
+               "<div class=\"container\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>工具</b></nav>\n"
+               "<div class=\"doc-layout\">\n"
+               (site--doc-nav site "/tools/")
+               "<article class=\"doc-body\">\n"
+               "<h1>工具</h1>\n"
+               "<p class=\"doc-lead\">仓库自有的 zio 工具（tools/zio/）——注释即文档，也是用 zio 写 zio 工具的可运行示例。</p>\n"
+               "<div class=\"task-list\">"
+               (str-join "" (map (fn [m] (row m)) tools))
+               "</div>\n"
+               "</article>\n</div>\n</div>\n")]
+    (html--site-page "/tools" (get ctx :build-info {}) "zh"
+                     "工具 — Zio"
+                     "用 zio 自身编写的仓库工具——注释即文档。"
+                     body site--base-scripts [])))
+
+(defn site--tool-page [ctx site tool-id]
+  (let* [tools (get site "tools" [])
+         m (loop [i 0]
+             (cond
+               ((= i (count tools)) nil)
+               ((= (get (get tools i nil) "id" "") tool-id) (get tools i nil))
+               (else (recur (+ i 1)))))
+         path (str "/tools/" tool-id)]
+    (if (nil? m)
+      nil
+      (let* [symbols (get m "symbols" [])
+             quick-nav (if (> (count symbols) 8)
+                         (str "<nav class=\"module-symbols\" aria-label=\"本工具符号\">"
+                              (str-join ""
+                                (map (fn [s]
+                                       (str "<a href=\"#" (html--escape (get s "name" "")) "\"><code>"
+                                            (html--escape (get s "name" "")) "</code></a>"))
+                                     symbols))
+                              "</nav>\n")
+                         "")
+             body (str
+                   "<div class=\"container\">\n"
+                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <a href=\"/tools/\">工具</a> › <b>"
+                   (html--escape (get m "title" tool-id)) "</b></nav>\n"
+                   "<div class=\"doc-layout\">\n"
+                   (site--doc-nav site path)
+                   "<article class=\"doc-body\">\n"
+                   "<h1>" (html--escape (get m "title" tool-id)) "</h1>\n"
+                   "<p class=\"doc-lead\"><code>" (html--escape (get m "file" "")) "</code> · "
+                   (get m "symbolCount" 0) " 个符号</p>\n"
+                   quick-nav
+                   "<div class=\"prose\" data-zio-examples=\"\">\n"
+                   (get m "html" "")
+                   "</div>\n"
+                   "</article>\n</div>\n"
+                   "<section class=\"section doc-execution container\" id=\"doc-execution\" aria-labelledby=\"doc-execution-title\">\n"
+                   (site--doc-execution-panel)
+                   "</section>\n"
+                   "</div>\n")]
+        (html--site-page path (get ctx :build-info {}) "zh"
+                         (str (get m "title" tool-id) " — Zio 工具")
+                         (str "Zio 工具 " (get m "file" "") " 的文档与可运行示例。")
+                         body site--base-scripts [])))))
+
+;; 文档执行面板（DocExecution.astro 同形 DOM；工具/路线图页挂载）。
+(defn site--doc-execution-panel []
+  (str
+   "<div class=\"execution-heading\">"
+   "<div><h2 id=\"doc-execution-title\">文档执行环境</h2></div>"
+   "<span class=\"execution-profile\">Browser WASM · Worker</span>"
+   "</div>\n"
+   "<p>点击文档中的「在此探索」，将示例载入编辑器；代码不会自动运行。同一会话保留定义，停止、超时或重置会丢弃整个会话。</p>\n"
+   "<details class=\"execution-limits\">"
+   "<summary>环境能力与限制：不是原生宿主，也不是安全沙箱</summary>"
+   "<p>使用站点随附的 WASM 引擎。支持核心语言，不直接访问页面 DOM、原生文件、进程、设备或模型宿主；文档中的外部模块不会自动加载。JS 互操作仍可能访问 Worker API（包括网络），仅运行可信代码。未来平台、FFI、CLI 命令和设计草案不能在此模拟执行。时间限制由浏览器终止 Worker 实现，不是硬内存隔离。</p>"
+   "<a href=\"/playground/\">需要 DOM 互操作？进入独立在线运行环境（仅可信代码） →</a>"
+   "</details>\n"
+   "<form id=\"doc-execution-form\">"
+   "<label>Zio 源码 <span>Enter 执行 · Shift+Enter 换行 · 最多 64 KiB</span></label>"
+   "<div id=\"doc-execution-source\" aria-label=\"Zio 源码编辑器\"></div>"
+   "<div class=\"execution-controls\">"
+   "<button type=\"submit\" class=\"btn btn-primary\" id=\"doc-execution-run\">运行示例</button>"
+   "<button type=\"button\" class=\"btn btn-secondary\" id=\"doc-execution-stop\" disabled>停止执行</button>"
+   "<button type=\"button\" class=\"btn btn-secondary\" id=\"doc-execution-reset\">重置会话</button>"
+   "<label for=\"doc-execution-timeout\">执行时限</label>"
+   "<select id=\"doc-execution-timeout\"><option value=\"1000\">1 秒</option><option value=\"2000\" selected>2 秒</option><option value=\"5000\">5 秒</option></select>"
+   "</div>"
+   "</form>\n"
+   "<p id=\"doc-execution-status\" role=\"status\" aria-live=\"polite\">尚未加载引擎；点击运行后按需启动。</p>\n"
+   "<pre id=\"doc-execution-output\" aria-label=\"执行输出与返回值\" tabindex=\"0\">结果将显示在这里。</pre>\n"
+   "<noscript><p>需要启用 JavaScript 才能运行示例；文档和路线图仍可直接阅读。</p></noscript>"))
+
+;; 能力路线页（roadmap/index.astro 同形：阶段清单 + 能力探索器 + 执行面板）。
+(defn site--roadmap-page [ctx site]
+  (let* [rd (get site "roadmap" nil)
+         statuses (get rd "statuses" {})
+         environments (get rd "environments" {})
+         features (get rd "features" [])
+         stages (get rd "stages" [])
+         status-label (fn [k] (get statuses k k))
+         env-label (fn [k] (get environments k k))
+         stage-row (fn [st idx]
+                     (let [n (if (< idx 9) (str "0" (+ idx 1)) (str (+ idx 1)))]
+                       (str "<li id=\"stage-" (html--escape (get st "id" "")) "\" class=\"stage-item\">"
+                            "<div class=\"stage-marker\">" n "</div>"
+                            "<div class=\"stage-card\">"
+                            "<h3>" (html--escape (get st "title" "")) "</h3>"
+                            "<span class=\"stage-status\" data-state=\"" (html--escape (get st "status" "")) "\">"
+                            (html--escape (get st "state" (status-label (get st "status" "")))) "</span>"
+                            "<p class=\"stage-description\">" (html--escape (get st "description" "")) "</p>"
+                            "<p class=\"stage-dependency\">" (html--escape (get st "dependency" "")) "</p>"
+                            "<p class=\"stage-outcome\">" (html--escape (get st "outcome" "")) "</p>"
+                            "<ul class=\"stage-features\">"
+                            (str-join ""
+                              (map (fn [fid]
+                                     (str "<li><a href=\"#feature-" (html--escape fid) "\" data-feature-link>"
+                                          (html--escape fid) "</a></li>"))
+                                   (get st "features" [])))
+                            "</ul>"
+                            "</div></li>")))
+         card (fn [f idx]
+                (let* [envs (get f "environments" [])
+                       search (str (get f "id" "") " " (get f "title" "") " " (get f "description" "") " "
+                                   (get f "limitation" "") " " (status-label (get f "status" ""))
+                                   (str-join " " (map (fn [e] (env-label e)) envs)))
+                       example (get f "example" nil)]
+                  (str "<details id=\"feature-" (html--escape (get f "id" "")) "\" class=\"feature-card\""
+                       " data-feature data-status=\"" (html--escape (get f "status" "")) "\""
+                       " data-environments=\"" (html--escape (str-join " " (map (fn [e] e) envs))) "\""
+                       " data-search=\"" (html--escape (str-lower search)) "\""
+                       (if (= idx 0) " open" "") ">"
+                       "<summary>"
+                       "<span class=\"feature-status\" data-state=\"" (html--escape (get f "status" "")) "\">"
+                       (html--escape (status-label (get f "status" ""))) "</span>"
+                       "<span class=\"feature-title\">" (html--escape (get f "title" "")) "</span>"
+                       "<span class=\"feature-teaser\">" (html--escape (get f "description" "")) "</span>"
+                       "<span class=\"expand-hint\" aria-hidden=\"true\">查看能力边界 <span>＋</span></span>"
+                       "</summary>"
+                       "<div class=\"feature-body\">"
+                       "<ul class=\"environment-tags\" aria-label=\"相关环境或目标\">"
+                       (str-join ""
+                         (map (fn [e] (str "<li>" (html--escape (env-label e)) "</li>")) envs))
+                       "</ul>"
+                       "<div class=\"feature-limit\"><strong>当前边界</strong><p>"
+                       (html--escape (get f "limitation" "")) "</p></div>"
+                       (if (nil? example)
+                         ""
+                         (str "<div class=\"feature-example\">"
+                              "<p class=\"example-label\">"
+                              (if (= (get example "online" false) true)
+                                "浏览器可运行 · Lisp"
+                                "仅原生宿主 · 不能在线运行")
+                              "</p>"
+                              (if (= (get example "online" false) true)
+                                (str "<pre data-zio-example><code>" (html--escape (get example "code" "")) "</code></pre>")
+                                (str "<pre class=\"host-example\"><code>" (html--escape (get example "code" "")) "</code></pre>"))
+                              "<p class=\"example-note\">" (html--escape (get example "note" "")) "</p>"
+                              "</div>"))
+                       "<div class=\"feature-links\">"
+                       (str-join ""
+                         (map (fn [l]
+                                (let [path (get l "path" "")]
+                                  (str "<a href=\"" (html--escape path) "\">" (html--escape (get l "label" "")) " →</a>")))
+                              (get f "links" [])))
+                       "<a href=\"#feature-" (html--escape (get f "id" "")) "\" data-feature-link class=\"permalink\" aria-label=\"链接到"
+                       (html--escape (get f "title" "")) "\"># 固定链接</a>"
+                       "</div>"
+                       "</div></details>")))
+         body (str
+               "<div class=\"container\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>能力路线</b></nav>\n"
+               "<header class=\"roadmap-head\">\n"
+               "<h1>能力路线</h1>\n"
+               "<p>公开的是能力摘要，不是第二份任务台账；实现证据见 docs/plan/feature-matrix.md（仓库内部）。环境标签包含目标环境，不代表全部已支持。</p>\n"
+               "</header>\n"
+               "<ol class=\"stage-list\">"
+               (str-join "" (map (fn [st i] (stage-row st i)) stages (range (count stages))))
+               "</ol>\n"
+               "<section class=\"feature-explorer\" data-feature-explorer aria-labelledby=\"feature-explorer-title\">\n"
+               "<div class=\"explorer-heading\">"
+               "<div><p class=\"section-kicker\">EXPLORE THE LANGUAGE</p>"
+               "<h2 id=\"feature-explorer-title\">按能力探索，而不是猜版本</h2>"
+               "<p>展开卡片查看当前边界、文档与示例。环境标签也包含目标环境，不代表全部已支持。</p></div>"
+               "<a class=\"matrix-link\" href=\"https://github.com/use-zio/zio/blob/main/docs/plan/feature-matrix.md\">查阅完整能力证据 →</a>"
+               "</div>\n"
+               "<form class=\"explorer-filters\" data-feature-filters hidden role=\"search\" aria-label=\"筛选 Zio 能力\">"
+               "<label class=\"search-label\" for=\"feature-search\">搜索能力"
+               "<input id=\"feature-search\" name=\"search\" type=\"search\" placeholder=\"宏、Rust、镜像、ESP32…\" autocomplete=\"off\" aria-controls=\"feature-results\" />"
+               "</label>"
+               "<label for=\"feature-status\">交付状态"
+               "<select id=\"feature-status\" name=\"status\" aria-controls=\"feature-results\">"
+               "<option value=\"\">所有状态</option>"
+               (str-join ""
+                 (map (fn [k] (str "<option value=\"" (html--escape k) "\">" (html--escape (get statuses k k)) "</option>"))
+                      (keys statuses)))
+               "</select></label>"
+               "<label for=\"feature-environment\">环境 / 目标"
+               "<select id=\"feature-environment\" name=\"environment\" aria-controls=\"feature-results\">"
+               "<option value=\"\">所有环境与目标</option>"
+               (str-join ""
+                 (map (fn [k] (str "<option value=\"" (html--escape k) "\">" (html--escape (get environments k k)) "</option>"))
+                      (keys environments)))
+               "</select></label>"
+               "<button type=\"reset\" class=\"filter-reset\">重置筛选</button>"
+               "</form>\n"
+               "<p class=\"result-count\" data-feature-count role=\"status\" aria-live=\"polite\" aria-atomic=\"true\">显示全部 "
+               (count features) " 项能力</p>\n"
+               "<div id=\"feature-results\" class=\"feature-results\">"
+               (str-join "" (map (fn [f i] (card f i)) features (range (count features))))
+               "</div>\n"
+               "<div class=\"feature-empty\" data-feature-empty hidden>"
+               "<h3>没有匹配的能力</h3>"
+               "<p>试试更短的关键词，或重置状态与环境筛选。</p>"
+               "<button type=\"button\" data-feature-reset class=\"filter-reset\">显示全部能力</button>"
+               "</div>\n"
+               "<noscript><p class=\"result-count\">筛选需要 JavaScript；所有能力卡片和文档链接仍可直接展开阅读。</p></noscript>\n"
+               "</section>\n"
+               "<section class=\"section doc-execution container\" id=\"doc-execution\" aria-labelledby=\"doc-execution-title\">\n"
+               (site--doc-execution-panel)
+               "</section>\n"
+               "</div>\n")]
+    (html--site-page "/roadmap" (get ctx :build-info {}) "zh"
+                     "能力路线 — Zio"
+                     "Zio 能力路线：交付状态、环境边界与可运行示例。"
+                     body site--base-scripts [])))
+
+;; Agent 场景页（agent/index.astro 同形：三场景卡 + 训练区；scripts-agent 驱动）。
+(defn site--agent-page [ctx site]
+  (let* [agent (get site "agent" nil)
+         scenarios (get agent "scenarios" {})
+         cards [["toolAgent" "①" "工具调用代理" "本地规则路由到天气/计算工具——真实 Zio 源码，页面内直接求值。"]
+                ["cspAgents" "②" "多 Agent CSP 通道" "chan/send!/recv! 组成同步消息总线，两个 worker 投递、协调者汇总。"]
+                ["llmPipeline" "③" "LLM 结构化输出" "模拟补全 → 提取 → json-stringify 序列化，管道各步都是普通函数。"]]
+         card-row (fn [c]
+                    (let [key (get c 0 "")]
+                      (str "<div class=\"scenario-card\">"
+                           "<h3>" (html--escape (get c 1 "")) " " (html--escape (get c 2 "")) "</h3>"
+                           "<p>" (html--escape (get c 3 "")) "</p>"
+                           "<pre class=\"src\" id=\"src-" (html--escape key) "\"></pre>"
+                           "<button class=\"btn btn-primary run-scenario\" data-scenario=\"" (html--escape key) "\">▶ 运行</button>"
+                           "<div class=\"scenario-output\" id=\"out-" (html--escape key) "\">待运行…</div>"
+                           "</div>")))
+         body (str
+               "<div class=\"container\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>Agent 与自动化</b></nav>\n"
+               "<header class=\"roadmap-head\">\n"
+               "<h1>Zio 跑 Agent</h1>\n"
+               "<p>下面三个场景是完整 Zio 源码（不是预设输出）：点「运行」在页面共享会话里真实求值。会话编排库 loom 是独立仓库，见其文档。</p>\n"
+               "</header>\n"
+               "<div class=\"scenario-grid\">"
+               (str-join "" (map (fn [c] (card-row c)) cards))
+               "</div>\n"
+               "<section class=\"section\" id=\"train\">\n"
+               "<div class=\"section-header\"><h2>训练一个 Q-learning 小智能体</h2><p>纯 Zio 实现的表格 Q-learning，在页面里跑 episodes，实时看奖励曲线。</p></div>\n"
+               "<div class=\"agent-train\">"
+               "<div class=\"train-controls\">"
+               "<button type=\"button\" class=\"btn btn-primary\" id=\"train-toggle\">开始训练</button>"
+               "<button type=\"button\" class=\"btn btn-secondary\" id=\"train-reset\">重置</button>"
+               "<label>episodes <input id=\"eps-slider\" type=\"range\" min=\"50\" max=\"500\" step=\"10\" value=\"200\" /><span id=\"eps-val\">200</span></label>"
+               "<label>速度 <input id=\"speed-slider\" type=\"range\" min=\"1\" max=\"10\" step=\"1\" value=\"4\" /><span id=\"speed-val\">4</span></label>"
+               "<span id=\"engine-badge\" class=\"logo-tag is-loading\">引擎加载中…</span>"
+               "</div>\n"
+               "<pre id=\"train-source\" hidden></pre>\n"
+               "<div class=\"train-viz\">"
+               "<canvas id=\"reward-chart\" height=\"220\" aria-label=\"每 episode 奖励曲线\"></canvas>"
+               "<div id=\"q-bars\" class=\"q-bars\" aria-label=\"Q 表柱状图\"></div>"
+               "</div>\n"
+               "<p id=\"train-stats\" class=\"train-stats\">待训练。</p>\n"
+               "</div>\n"
+               "</section>\n"
+               "</div>\n")]
+    (html--site-page "/agent" (get ctx :build-info {}) "zh"
+                     "Agent 与自动化 — Zio"
+                     "用 Zio 源码现场演示工具调用代理、CSP 多智能体与结构化输出管道。"
+                     body ["agent-entry.js"] [])))
+
+;; 下载页（download/index.astro 同形：发行快照 → 卡片与产物表）。
+(defn site--download-page [ctx site]
+  (let* [rel (get ctx :release nil)
+         version (if (nil? rel) "" (get rel "version" ""))
+         tag (if (nil? rel) "" (get rel "tag" ""))
+         published (if (nil? rel)
+                     ""
+                     (let [pa (get rel "published_at" "")]
+                       (if (>= (count pa) 10) (subs pa 0 10) pa)))
+         artifacts (if (nil? rel) [] (get rel "artifacts" []))
+         archives (filter (fn [a]
+                            (let [n (get a "name" "")]
+                              (or (site--ends-with? n ".tar.gz") (site--ends-with? n ".zip"))))
+                          artifacts)
+         dl-url (fn [name]
+                  (loop [i 0]
+                    (cond
+                      ((= i (count artifacts)) (str "https://github.com/use-zio/zio/releases/download/" tag "/" name))
+                      ((= (get (get artifacts i nil) "name" "") name)
+                       (or (get (get artifacts i nil) "download" nil)
+                           (str "https://github.com/use-zio/zio/releases/download/" tag "/" name)))
+                      (else (recur (+ i 1))))))
+         sha-of (fn [name]
+                  (loop [i 0]
+                    (cond
+                      ((= i (count artifacts)) nil)
+                      ((= (get (get artifacts i nil) "name" "") (str name ".sha256"))
+                       (get (get artifacts i nil) "sha256" nil))
+                      (else (recur (+ i 1))))))
+         rows (str-join "\n"
+                (map (fn [a]
+                       (let* [name (get a "name" "")
+                              sha (sha-of name)]
+                         (str "<tr><td><code>" (html--escape name) "</code></td>"
+                              "<td>" (site--human-size (get a "bytes" 0)) "</td>"
+                              "<td>" (if (nil? sha)
+                                       (str "<a href=\"" (html--escape (dl-url (str name ".sha256"))) "\">sha256 文件</a>")
+                                       (str "<span title=\"" (html--escape sha) "\">"
+                                            (html--escape (site--first8 sha)) "…</span>"))
+                              "</td>"
+                              "<td><a class=\"btn btn-secondary\" href=\"" (html--escape (dl-url name)) "\">下载</a></td></tr>")))
+                     archives))
+         hero-row (if (nil? rel)
+                    "<p class=\"doc-lead\">发行快照缺失（离线构建或首次部署）——产物清单见 GitHub Releases。</p>"
+                    (str "<p class=\"doc-lead\">当前发布 v" (html--escape version) " · 发布于 " (html--escape published)
+                         " · <a href=\"https://github.com/use-zio/zio/releases/tag/" (html--escape tag) "\">GitHub Releases</a></p>"))
+         body (str
+               "<div class=\"container\">\n"
+               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>下载</b></nav>\n"
+               "<header class=\"roadmap-head\"><h1>下载 Zio</h1>" hero-row "</header>\n"
+               "<div class=\"dl-grid\">\n"
+               "<div class=\"dl-card\"><h3>npm 安装</h3><pre><code>npm install -g @lszio/zio</code></pre>"
+               "<p>全局安装 zio CLI（内含 stdlib 与文档）。</p></div>\n"
+               "<div class=\"dl-card\"><h3>直接下载</h3>"
+               (if (empty? archives)
+                 "<p>当前快照没有平台归档——见 GitHub Releases 页。</p>"
+                 (str "<pre><code>curl -LO "
+                      (html--escape (dl-url (get (get archives 0 nil) "name" "")))
+                      "\ncurl -LO " (html--escape (dl-url (str (get (get archives 0 nil) "name" "") ".sha256")))
+                      "\nsha256sum -c " (html--escape (str (get (get archives 0 nil) "name" "") ".sha256"))
+                      "\ntar xzf " (html--escape (get (get archives 0 nil) "name" "")) "</code></pre>"))
+               "</div>\n"
+               "</div>\n"
+               (if (empty? archives)
+                 ""
+                 (str "<div class=\"table-wrap\"><table class=\"dl-table\">"
+                      "<thead><tr><th>产物</th><th>大小</th><th>校验</th><th>下载</th></tr></thead>"
+                      "<tbody>" rows "</tbody></table></div>\n"))
+               "<p class=\"section-link\">浏览器引擎无需安装：<a href=\"/playground/\">在线运行</a>直接用。</p>\n"
+               "</div>\n")]
+    (html--site-page "/download" (get ctx :build-info {}) "zh"
+                     "下载 — Zio"
+                     "安装 Zio CLI（npm 或平台归档）或在浏览器直接运行。"
+                     body site--base-scripts [])))
+
+;; 公共页渲染缓存（P7-d 同纪律：键含 site-content 摘要分区）。
+(defn site--cached [ctx cache digest kind id render]
+  (let* [k (cache--key digest "site" "-" kind id)
+        hit (cache--get cache k)]
+    (if (not (nil? hit))
+      (router--public-page ctx hit cache)
+      (let [body (render)]
+        (router--public-page ctx body (cache--put cache k body))))))
+
+;; ── 分发 ───────────────────────────────────────────────────────────
+;; 返回应答映射或 nil（nil = 本模块不接，落静态资源）。
+(defn site--dispatch [ctx request segments cache]
+  (let* [n (count segments)
+        head (if (>= n 1) (get segments 0 nil) "")
+        path (get request :path "/")
+        site (get ctx :site nil)
+        refusal (router--require-page-method request)]
+    (cond
+      ;; 页面族只收 GET/HEAD
+      ((not (nil? refusal)) refusal)
+      ((nil? site) nil)
+      (else
+        (let* [digest (get site :digest "")
+              cached (fn [kind id render] (site--cached ctx cache digest kind id render))]
+          (cond
+            ((= head "") (cached "page" "home" (fn [] (site--home-page ctx site))))
+            ((= head "intro")
+              (cond
+                ((= n 1) (cached "doc" "intro" (fn [] (site--doc-page ctx site "/intro/" "intro" nil))))
+                ((= n 2)
+                  (let [id (str "intro/" (get segments 1 ""))]
+                    (if (not (nil? (get (get site "pages" {}) id nil)))
+                      (cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
+                      nil)))
+                (else nil)))
+            ((and (site--vec-contains ["syntax" "tutorial" "libraries" "sicp-guide" "cl-compat" "contribute"] head) (= n 1))
+              (if (not (nil? (get (get site "pages" {}) head nil)))
+                (cached "doc" head (fn [] (site--doc-page ctx site path head nil)))
+                nil))
+            ((= head "map")
+              (cond
+                ((= n 1) (cached "page" "map" (fn [] (site--map-page ctx))))
+                ((= n 2)
+                  (let [id (str "map/" (get segments 1 ""))]
+                    (if (not (nil? (get (get site "pages" {}) id nil)))
+                      (cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
+                      nil)))
+                (else nil)))
+            ((= head "reference")
+              (cond
+                ((= n 1) (cached "page" "reference" (fn [] (site--reference-page ctx site))))
+                ((and (= n 2) (= (get segments 1 "") "functions"))
+                  (cached "page" "functions" (fn [] (site--functions-page ctx))))
+                ((and (= n 3) (= (get segments 1 "") "functions"))
+                  (let [name (get segments 2 "")]
+                    (if (nil? (site--symbol-page ctx site name))
+                      nil
+                      (cached "symbol" name (fn [] (site--symbol-page ctx site name))))))
+                ((= n 2)
+                  (let [module-id (get segments 1 "")]
+                    (if (nil? (site--module-page ctx site module-id))
+                      nil
+                      (cached "module" module-id (fn [] (site--module-page ctx site module-id))))))
+                (else nil)))
+            ((= head "tools")
+              (cond
+                ((= n 1) (cached "page" "tools" (fn [] (site--tools-page ctx site))))
+                ((= n 2)
+                  (let [tool-id (get segments 1 "")]
+                    (if (nil? (site--tool-page ctx site tool-id))
+                      nil
+                      (cached "tool" tool-id (fn [] (site--tool-page ctx site tool-id))))))
+                (else nil)))
+            ((and (= head "roadmap") (= n 1)) (cached "page" "roadmap" (fn [] (site--roadmap-page ctx site))))
+            ((and (= head "agent") (= n 1)) (cached "page" "agent" (fn [] (site--agent-page ctx site))))
+            ((and (= head "download") (= n 1)) (cached "page" "download" (fn [] (site--download-page ctx site))))
+            ((and (= head "playground") (= n 1)) (cached "page" "playground" (fn [] (site--playground-page ctx))))
+            ((and (= head "blocks") (= n 1)) (cached "page" "blocks" (fn [] (site--blocks-page ctx))))
+            (else nil)))))))

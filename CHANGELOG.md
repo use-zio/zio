@@ -3,6 +3,10 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.6.2 — 2026-11-22
+
+界面完整重写第一片（zioge SSR）：全站页面族迁入 apps/server 纯 Zio 服务端渲染——13 个页面族（首页、文档六族、语言地图、参考、工具、路线图、Agent、下载、playground、积木工坊）由 site-content.json 内容图驱动直出，与旧 Astro 输出逐项对拍同形；客户端资产改 Bun.build 七入口分包管线（site/repl/agent/blocks/function-map/map-view/doc-worker）；旧 concepts 路由 302 迁移到版本化路由；concepts-graph.json 快照随源码刷新并修复 tutorial 死链。
+
 ## 0.6.1 — 2026-11-22
 
 从本版起执行**合并纪律**：每个并入 main 的 PR 至少把 workspace patch 版本号加一（AGENTS.md「版本与合并纪律」）；站点/镜像构建必须携带真实 git 构建信息，`dev` 占位只允许出现在拿不到事实的场合。本节同时并入此前滞留「未发布」的 issue 批次（#31–#37）与各战役切片（它们已随 main 部署上线）。

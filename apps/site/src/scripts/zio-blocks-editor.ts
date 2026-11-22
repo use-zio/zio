@@ -1097,7 +1097,7 @@ export function mountBlocks(host: HTMLElement): void {
   let parsePromise: Promise<void> | null = null;
   let drag: DragState | null = null;
 
-  const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+  const base = document.querySelector('meta[name="zt-base"]')?.getAttribute('content')?.replace(/\/$/, '') ?? '';
 
   // 可折叠面板（details>summary）：summary 内的按钮/链接不应触发行折叠。
   for (const summary of host.querySelectorAll<HTMLSummaryElement>('.blk-panel > summary')) {

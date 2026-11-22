@@ -1,10 +1,10 @@
 {
   "name": "zio",
-  "version": "0.6.1",
-  "commit": "fe2c9ee02dcb505c22dc1f9b4de620c5b1d25888",
-  "ref": "feat/merge-discipline-buildinfo",
-  "build_time": "2026-11-21T17:27:52Z",
+  "version": "0.6.2",
+  "commit": "e0027a5165e0ef75578464e683275f757d062a3a",
+  "ref": "feat/site-zioge-rewrite",
+  "build_time": "2026-11-22T01:17:25Z",
   "target": "macos-arm64",
   "profile": "release",
-  "dirty": true
+  "dirty": false
 }

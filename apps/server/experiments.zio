@@ -372,7 +372,7 @@
       {:status 200
        :headers {"content-type" "text/html; charset=utf-8"
                  "cache-control" "no-store"}
-       :body (html--session-page record nil)
+       :body (html--session-page ctx record nil)
        :sessions sessions})))
 
 ;; POST /experiments/<id>/run —— 表单运行步骤，页面带观察返回
@@ -414,7 +414,7 @@
                         {:status 200
                          :headers {"content-type" "text/html; charset=utf-8"
                                    "cache-control" "no-store"}
-                         :body (html--session-page updated
+                         :body (html--session-page ctx updated
                                                    {:ran step :result result})
                          :sessions (put sessions id updated)
                          :anon-next anon-next})
@@ -430,7 +430,7 @@
           {:status 200
            :headers {"content-type" "text/html; charset=utf-8"
                      "cache-control" "no-store"}
-           :body (html--session-page (assoc record :runs 0 :last-run nil)
+           :body (html--session-page ctx (assoc record :runs 0 :last-run nil)
                                      {:reset true})
            :sessions (put sessions id (assoc record :runs 0 :last-run nil))}
           (experiments--native-fail request (get outcome :detail "")))))))

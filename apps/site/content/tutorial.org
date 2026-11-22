@@ -337,4 +337,4 @@ help / describe-symbol / apropos 是语言内的一等探索通道——你（�
 (describe-symbol (quote take))
 #+END_SRC
 
-更多函数见[[/reference/functions/][函数地图]]；完整语法形状见[[/syntax/][语法参考]]；形状决策与语义边界（为什么 =~= 不是逗号、=catch= 怎么绑定、=monotonic-ms= 原点在哪）见[[/language-reference/][语言参考]]。
+更多函数见[[/reference/functions/][函数地图]]；完整语法形状见[[/syntax/][语法参考]]；形状决策与语义边界（为什么 =~= 不是逗号、=catch= 怎么绑定、=monotonic-ms= 原点在哪）见[[https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org][语言参考]]。

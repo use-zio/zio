@@ -1,7 +1,7 @@
 // Zio sources evaluated live in the browser. They are Zio code, not mock
 // output: the reader has no string escapes, so mock LLM payloads are map
 // literals. Validated by running against the shipped wasm engine.
-export const scenarios: Record<string, string> = {
+export const scenarios = {
   toolAgent: `;; ── Tool-Calling Agent Loop（模拟 LLM 路由，本地离线规则）──
 (def env {:weather {:city "Hangzhou" :temp-c 24 :cond "sunny"}
           :calc    {:expr "40 + 2" :value 42}})

@@ -7,7 +7,6 @@
 // from doc-rich.js — the wasm bundle may lag behind, so every field tolerates
 // null (doc → "（暂无文档）", params/rest → no signature detail).
 
-import '../styles/editor.css';
 
 import { EditorState, type Extension } from '@codemirror/state';
 import { EditorView, drawSelection, keymap, placeholder } from '@codemirror/view';
@@ -118,7 +117,7 @@ let cachedItems: readonly ZioCompletion[] | null = null;
 
 function fetchSymbols(): Promise<ZioSymbol[]> {
   if (symbolsPromise) return symbolsPromise;
-  const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+  const base = document.querySelector('meta[name="zt-base"]')?.getAttribute('content')?.replace(/\/$/, '') ?? '';
   symbolsPromise = fetch(`${base}/data/symbols.json`)
     .then((res) => (res.ok ? res.json() : []))
     .then((data: unknown) => (Array.isArray(data) ? (data as ZioSymbol[]) : []))
