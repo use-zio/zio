@@ -1,9 +1,9 @@
 {
   "name": "zio",
-  "version": "0.6.4",
-  "commit": "0913f2989b87813ea10c0b2e4320e8600ddb4919",
-  "ref": "feat/site-container",
-  "build_time": "2026-11-22T04:39:12Z",
+  "version": "0.7.0",
+  "commit": "4430fd41acddc2ca544371323e1b8e719a3ee4d2",
+  "ref": "feat/cl-semantics",
+  "build_time": "2026-11-22T09:40:58Z",
   "target": "macos-arm64",
   "profile": "release",
   "dirty": false
