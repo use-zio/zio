@@ -99,8 +99,7 @@
                     (html--site-page "/" {} "zh"
                       (str (get def :status 500) " " title " — zioge")
                       (str "类型化错误页：" title "（" code "）")
-                      (str "<main>\n"
-                           "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
+                      (str "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
                            "<h1>" (get def :status 500) " — " (html--escape title) "</h1>\n"
                            "<dl>\n"
                            "<dt>错误码</dt><dd><code>" (html--escape code) "</code></dd>\n"
@@ -111,8 +110,7 @@
                            (str-join "\n" (map (fn [h] (str "<li>" (html--escape h) "</li>")) hints))
                            "\n</ul>\n"
                            "<p><a href=\"/\">返回首页</a> · <a href=\"/v/v1/zh/concepts\">概念列表</a></p>\n"
-                           "</article>\n"
-                           "</main>\n")
-                      [] [])))]
+                           "</article>\n")
+                      [] [] nil)))]
     (assoc outcome
            :headers (put (get outcome :headers {}) "cache-control" "no-store"))))

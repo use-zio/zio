@@ -20,8 +20,21 @@ export async function loadEngine(): Promise<ZioSession> {
   // carries the build commit as a cache-buster: a stale cached bundle would
   // silently run old language code (the 0.3 编程会话不持久 bug came from
   // exactly this).
-  const base = document.querySelector('meta[name="zt-base"]')?.getAttribute('content')?.replace(/\/$/, '') ?? '';
-  const commit = document.querySelector('meta[name="zt-commit"]')?.getAttribute('content') ?? null;
+  //
+  // 两个语境都要能用：主线程读 zt-base/zt-commit meta；Worker 无 DOM——
+  // base 从 worker 脚本自身的 /_assets/ 前缀反推，commit 沿创建方拼在
+  // Worker URL 查询串上（见 zio-session / doc-execution 的 new Worker）。
+  const inWorker = typeof document === 'undefined';
+  const base = inWorker
+    ? (() => {
+        const p = self.location.pathname;
+        const i = p.lastIndexOf('/_assets/');
+        return i >= 0 ? p.slice(0, i) : '';
+      })()
+    : document.querySelector('meta[name="zt-base"]')?.getAttribute('content')?.replace(/\/$/, '') ?? '';
+  const commit = inWorker
+    ? new URL(self.location.href).searchParams.get('v')
+    : document.querySelector('meta[name="zt-commit"]')?.getAttribute('content') ?? null;
   const bust = commit ? `?v=${commit.slice(0, 12)}` : '?v=dev';
   const mod = await import(/* @vite-ignore */ `${base}/wasm/zio_core.js${bust}`);
   await mod.default(`${base}/wasm/zio_core.wasm${bust}`);

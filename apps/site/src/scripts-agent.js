@@ -3,7 +3,7 @@
 // now goes through ../lib/engine.js so the BASE_URL prefix is resolved once.
 
 import { loadEngine } from './lib/engine.js';
-import { scenarios } from './data/agent.js';
+import { scenarios } from './data/agent.mjs';
 
 let engine = null;
 

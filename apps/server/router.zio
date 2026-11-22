@@ -375,9 +375,10 @@
              :headers {"content-type" "text/html; charset=utf-8"
                        "cache-control" "no-store"}
              :body (html--progress-page ctx (get ctx :session nil))})))
-      ;; 界面重写面：/ 是站点首页（hero + REPL + 快速开始）。原「302 到
-      ;; 概念列表」的入口形状由 /concepts/<ver>/<lang>/ 的 302 兜住；双发行
-      ;; 入口经导航与页脚链接。
+      ;; 界面重写面 + 星图：/ 是星空首页（六个一级星球；site-star-map.org
+      ;; 「默认发行的二维星图」）。旧首页（hero + REPL + 快速开始）的等价
+      ;; 去向是 /welcome/；原「302 到概念列表」的入口形状由
+      ;; /concepts/<ver>/<lang>/ 的 302 兜住。
       ((= path "/")
         (let [refusal (router--require-page-method request)]
           (if (not (nil? refusal))
@@ -385,8 +386,11 @@
             (let [site (get ctx :site nil)]
               (if (nil? site)
                 (errors--respond request "backend-failed" "站点内容未加载" [] {})
-                (site--cached ctx cache (get site :digest "") "page" "home"
-                              (fn [] (site--home-page ctx site))))))))
+                (site--cached ctx cache
+                              (str (get site :digest "") "+"
+                                   (get (get ctx :star-graph nil) :digest ""))
+                              "page" "star-home"
+                              (fn [] (site--star-home-page ctx))))))))
       (else
         (let [parsed (router--parse-path path)]
           (if (not (nil? (get parsed :error nil)))

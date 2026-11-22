@@ -20,7 +20,7 @@
 //   agent-entry       Agent 场景页
 //   doc-worker        共享会话 Worker
 
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getBuildInfo } from '../src/lib/build-info.mjs';
@@ -28,12 +28,15 @@ import { getBuildInfo } from '../src/lib/build-info.mjs';
 const siteRoot = fileURLToPath(new URL('../', import.meta.url));
 const dist = join(siteRoot, 'dist-zio');
 
+// _assets 先清后建：Bun.build 不清理 outdir，陈旧 chunk 会累积进部署物。
+rmSync(join(dist, '_assets'), { recursive: true, force: true });
 mkdirSync(join(dist, '_assets'), { recursive: true });
 mkdirSync(join(dist, 'data'), { recursive: true });
 
 const result = await Bun.build({
   entrypoints: [
     join(siteRoot, 'src/entries/site-entry.js'),
+    join(siteRoot, 'src/scripts/star-map.ts'),
     join(siteRoot, 'src/entries/repl-entry.js'),
     join(siteRoot, 'src/entries/agent-entry.js'),
     join(siteRoot, 'src/scripts/zio-blocks-editor.ts'),
@@ -58,7 +61,7 @@ if (!result.success) {
 for (const artifact of result.outputs) console.log('  js:', artifact.path.slice(dist.length));
 
 // 样式表：源文件原样分发（壳以 <link> 引用；editor.css 由壳与页面共享）。
-for (const css of ['global.css', 'pages.css', 'blocks.css', 'editor.css']) {
+for (const css of ['global.css', 'pages.css', 'star.css', 'blocks.css', 'editor.css']) {
   cpSync(join(siteRoot, 'src/styles', css), join(dist, '_assets', css));
 }
 
