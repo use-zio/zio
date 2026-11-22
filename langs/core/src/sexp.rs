@@ -16,11 +16,23 @@ pub enum Sexp {
     /// 细则): the reader produces it, the compiler interns it as a
     /// constant, and it is self-evaluating like `Integer`.
     BigInt(num_bigint::BigInt, Option<Span>),
+    /// An exact non-integral rational literal (ADR-053): `1/2` reads as
+    /// this; integral ratios are absorbed into Integer/BigInt by the
+    /// numeric layer before one of these is ever built.
+    Rational(num_rational::Ratio<num_bigint::BigInt>, Option<Span>),
     Float(f64, Option<Span>),
+    /// A complex literal from `#C(a b)` (ADR-053): real and imaginary
+    /// parts as forms, boxed because two Sexp children outweigh the
+    /// inline budget.
+    Complex(Box<Sexp>, Box<Sexp>, Option<Span>),
     String(String, Option<Span>),
     Symbol(String, Option<Span>),
     Keyword(String, Option<Span>),
     List(Vector<Sexp>, Option<Span>),
+    /// A dotted pair read from `(a . b)` (ADR-053): spine items plus the
+    /// form after the dot. The evaluator refuses it in form position and
+    /// turns it into a dotted `Value::List` under `quote`/`quasiquote`.
+    Dotted(Vector<Sexp>, Box<Sexp>, Option<Span>),
     Vector(Vector<Sexp>, Option<Span>),
     Map(HashMap<Sexp, Sexp>, Option<Span>),
     Char(char, Option<Span>),
@@ -37,11 +49,23 @@ impl Hash for Sexp {
             Sexp::Boolean(b) => b.hash(state),
             Sexp::Integer(i, _) => i.hash(state),
             Sexp::BigInt(b, _) => b.hash(state),
+            Sexp::Rational(r, _) => {
+                r.numer().hash(state);
+                r.denom().hash(state);
+            }
             Sexp::Float(f, _) => f.to_bits().hash(state),
+            Sexp::Complex(a, b, _) => {
+                a.hash(state);
+                b.hash(state);
+            }
             Sexp::String(s, _) => s.hash(state),
             Sexp::Symbol(s, _) => s.hash(state),
             Sexp::Keyword(k, _) => k.hash(state),
             Sexp::List(l, _) => l.hash(state),
+            Sexp::Dotted(l, t, _) => {
+                l.hash(state);
+                t.hash(state);
+            }
             Sexp::Vector(v, _) => v.hash(state),
             Sexp::Map(m, _) => m.hash(state),
             Sexp::Char(c, _) => c.hash(state),
@@ -56,7 +80,9 @@ impl std::fmt::Display for Sexp {
             Sexp::Boolean(b) => write!(f, "{b}"),
             Sexp::Integer(i, _) => write!(f, "{i}"),
             Sexp::BigInt(b, _) => write!(f, "{b}"),
+            Sexp::Rational(r, _) => write!(f, "{r}"),
             Sexp::Float(fl, _) => write!(f, "{fl}"),
+            Sexp::Complex(a, b, _) => write!(f, "#c({a} {b})"),
             Sexp::String(s, _) => write!(f, "{s:?}"),
             Sexp::Symbol(s, _) => write!(f, "{s}"),
             Sexp::Keyword(k, _) => write!(f, ":{k}"),
@@ -67,6 +93,21 @@ impl std::fmt::Display for Sexp {
                         write!(f, " ")?;
                     }
                     write!(f, "{val}")?;
+                }
+                write!(f, ")")
+            }
+            Sexp::Dotted(l, t, _) => {
+                write!(f, "(")?;
+                for (i, val) in l.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{val}")?;
+                }
+                if l.is_empty() {
+                    write!(f, ". {t}")?;
+                } else {
+                    write!(f, " . {t}")?;
                 }
                 write!(f, ")")
             }
@@ -101,11 +142,16 @@ impl Sexp {
         match self {
             Sexp::Nil => "nil",
             Sexp::Boolean(_) => "boolean",
-            Sexp::Integer(_, _) | Sexp::BigInt(_, _) | Sexp::Float(_, _) => "number",
+            Sexp::Integer(_, _)
+            | Sexp::BigInt(_, _)
+            | Sexp::Rational(_, _)
+            | Sexp::Float(_, _)
+            | Sexp::Complex(_, _, _) => "number",
             Sexp::String(_, _) => "string",
             Sexp::Symbol(_, _) => "symbol",
             Sexp::Keyword(_, _) => "keyword",
             Sexp::List(_, _) => "list",
+            Sexp::Dotted(_, _, _) => "dotted pair",
             Sexp::Vector(_, _) => "vector",
             Sexp::Map(_, _) => "map",
             Sexp::Char(_, _) => "character",
@@ -118,11 +164,14 @@ impl Sexp {
             Sexp::Nil | Sexp::Boolean(_) => None,
             Sexp::Integer(_, s)
             | Sexp::BigInt(_, s)
+            | Sexp::Rational(_, s)
             | Sexp::Float(_, s)
+            | Sexp::Complex(_, _, s)
             | Sexp::String(_, s)
             | Sexp::Symbol(_, s)
             | Sexp::Keyword(_, s)
             | Sexp::List(_, s)
+            | Sexp::Dotted(_, _, s)
             | Sexp::Vector(_, s)
             | Sexp::Map(_, s)
             | Sexp::Char(_, s) => *s,
@@ -136,11 +185,14 @@ impl Sexp {
             Sexp::Boolean(b) => Sexp::Boolean(b),
             Sexp::Integer(i, _) => Sexp::Integer(i, span),
             Sexp::BigInt(b, _) => Sexp::BigInt(b, span),
+            Sexp::Rational(r, _) => Sexp::Rational(r, span),
             Sexp::Float(f, _) => Sexp::Float(f, span),
+            Sexp::Complex(a, b, _) => Sexp::Complex(a, b, span),
             Sexp::String(s, _) => Sexp::String(s, span),
             Sexp::Symbol(s, _) => Sexp::Symbol(s, span),
             Sexp::Keyword(k, _) => Sexp::Keyword(k, span),
             Sexp::List(l, _) => Sexp::List(l, span),
+            Sexp::Dotted(l, t, _) => Sexp::Dotted(l, t, span),
             Sexp::Vector(v, _) => Sexp::Vector(v, span),
             Sexp::Map(m, _) => Sexp::Map(m, span),
             Sexp::Char(c, _) => Sexp::Char(c, span),

@@ -9,6 +9,7 @@ use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
 use crate::sexp::Sexp;
 use im::{HashMap, Vector};
+use num_rational::Ratio;
 
 /// User-defined function.
 #[derive(Debug, Clone)]
@@ -331,7 +332,16 @@ pub enum Value {
     /// Boxed (ADR-040): the persistent vector was 64B inline; the Arc
     /// clone is O(1) shared as before, and `Trace` dereferences through
     /// the handle so collection still reaches every element.
-    List(Arc<Vector<Value>>),
+    ///
+    /// ADR-053 pair representation: `items` is the spine, the optional
+    /// `tail` is the improper part. `(a b)` is `List([a b], None)`,
+    /// `(a b . c)` is `List([a b], Some(c))`. Construction goes through
+    /// `Value::list` / `Value::dotted`, which enforce the normalization
+    /// invariants: the spine is never empty (an empty proper list is
+    /// `Nil` — CL `'()` = nil), and the tail is never `Nil` (stripped to
+    /// proper) nor a `List` (flattened into the spine), so a dotted tail
+    /// is always an atom and every pair chain has one representation.
+    List(Arc<Vector<Value>>, Option<Box<Value>>),
     /// Boxed (ADR-040), same contract as `List`.
     Vector(Arc<Vector<Value>>),
     Map(HashMap<Value, Value>),
@@ -360,6 +370,17 @@ pub enum Value {
     /// collector never traces through it and sharing stays a plain `Arc`
     /// clone — the same rule that keeps strings and keywords inline.
     BigInt(Arc<num_bigint::BigInt>),
+    /// An exact non-integral rational (ADR-053): always reduced with a
+    /// positive denominator, integers absorbed into `Integer`/`BigInt` at
+    /// construction. Digit-only contents, same `Arc`-clone rule as
+    /// `BigInt`.
+    Rational(Arc<Ratio<num_bigint::BigInt>>),
+    /// A complex number (ADR-053): real and imaginary parts, each a REAL
+    /// value (never itself `Complex`) of the same exactness class — both
+    /// exact (Integer/BigInt/Rational) or both floats. An exactly-zero
+    /// imaginary part is stripped to the real part at construction, so
+    /// `Complex` always carries a genuinely two-part number.
+    Complex(Arc<(Value, Value)>),
     /// A first-class continuation captured by `call-cc` (WP-06, ADR-023).
     /// Invocable only within the run that captured it; see
     /// `vm::engine::Continuation` for the captured state.
@@ -398,7 +419,7 @@ impl Clone for Value {
                 Value::String(s) => Value::String(s.clone()),
                 Value::Symbol(s) => Value::Symbol(s.clone()),
                 Value::Keyword(k) => Value::Keyword(k.clone()),
-                Value::List(l) => Value::List(l.clone()),
+                Value::List(l, t) => Value::List(l.clone(), t.clone()),
                 Value::Vector(v) => Value::Vector(v.clone()),
                 Value::Map(m) => Value::Map(m.clone()),
                 Value::Function(f) => Value::Function(f.clone()),
@@ -411,6 +432,8 @@ impl Clone for Value {
                 Value::Future(f) => Value::Future(f.clone()),
                 Value::Channel(c) => Value::Channel(c.clone()),
                 Value::BigInt(b) => Value::BigInt(b.clone()),
+                Value::Rational(r) => Value::Rational(r.clone()),
+                Value::Complex(c) => Value::Complex(c.clone()),
                 Value::Continuation(c) => Value::Continuation(c.clone()),
                 Value::Object(_) => unreachable!("handled above"),
             },
@@ -422,6 +445,101 @@ impl Value {
     /// Wrap a boxed ZOS object into a heap-tracked `Value::Object`.
     pub fn object(inner: Box<dyn crate::zos::object::ZosObject>) -> Value {
         Value::Object(Gc::new(ObjectCell::new(inner)))
+    }
+
+    /// Build a proper list (ADR-053). An empty spine is `Nil`: CL `'()`
+    /// and nil are the same value, so list-producing operations return
+    /// `Nil` for empty results and `(list)` reads as `nil`.
+    pub fn list(items: impl IntoIterator<Item = Value>) -> Value {
+        let items: Vector<Value> = items.into_iter().collect();
+        if items.is_empty() {
+            Value::Nil
+        } else {
+            Value::List(Arc::new(items), None)
+        }
+    }
+
+    /// Wrap an existing spine as a proper list. The migration companion
+    /// of `Value::list` for sites that already hold an `Arc<Vector>`:
+    /// same normalization, an empty spine yields `Nil`.
+    pub fn from_spine(items: Arc<Vector<Value>>) -> Value {
+        if items.is_empty() {
+            Value::Nil
+        } else {
+            Value::List(items, None)
+        }
+    }
+
+    /// Build a (possibly improper) list through the normalization
+    /// invariants (ADR-053): a `Nil` tail makes the list proper, a `List`
+    /// tail flattens into the spine (`(a . (b . c))` ≡ `(a b . c)`), an
+    /// empty spine with an atom tail IS the tail (`(append nil 5)` → 5),
+    /// and anything left has a non-empty spine with an atom tail.
+    pub fn dotted(items: Vector<Value>, tail: Value) -> Value {
+        match tail {
+            Value::Nil => Value::list(items),
+            Value::List(tail_items, tail_tail) => {
+                let mut spine = items;
+                spine.extend(tail_items.iter().cloned());
+                match tail_tail.as_deref() {
+                    Some(t) => Value::dotted(spine, t.clone()),
+                    None => Value::list(spine),
+                }
+            }
+            atom => {
+                if items.is_empty() {
+                    atom
+                } else {
+                    Value::List(Arc::new(items), Some(Box::new(atom)))
+                }
+            }
+        }
+    }
+
+    /// The list spine and improper tail, if this value is a list at all.
+    /// `nil` is the empty proper list.
+    pub fn list_parts(&self) -> Option<(&Arc<Vector<Value>>, Option<&Value>)> {
+        match self {
+            Value::List(items, tail) => Some((items, tail.as_deref())),
+            Value::Nil => None,
+            _ => None,
+        }
+    }
+
+    /// The spine of a proper list, or `None` for an improper list / atom.
+    /// Sequence operations take this arm and refuse dotted lists with a
+    /// typed error.
+    ///
+    /// `nil` has no spine to borrow — callers that want nil-as-empty-list
+    /// test `is_proper_list()` first or handle the `Nil` arm themselves.
+    pub fn as_proper_list(&self) -> Option<&Arc<Vector<Value>>> {
+        match self {
+            Value::List(items, None) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// True for a proper list, including `nil` (CL `list?`: `nil` is the
+    /// empty list). Dotted pairs and atoms are false.
+    pub fn is_proper_list(&self) -> bool {
+        matches!(self, Value::List(_, None) | Value::Nil)
+    }
+
+    /// The flat argument sequence of a list value: spine items, then the
+    /// dotted tail as the last argument (`(apply f '(1 2 . 3))` calls f
+    /// with 1, 2, 3). `None` when the value is not a list.
+    pub fn list_args(&self) -> Option<Vec<Value>> {
+        match self {
+            Value::List(items, tail) => {
+                let mut out: Vec<Value> = items.iter().cloned().collect();
+                if let Some(t) = tail {
+                    out.push((**t).clone());
+                }
+                Some(out)
+            }
+            Value::Nil => Some(Vec::new()),
+            _ => None,
+        }
     }
 }
 
@@ -481,7 +599,21 @@ impl PartialEq for Value {
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
             (Value::Keyword(a), Value::Keyword(b)) => a == b,
-            (Value::List(a), Value::List(b)) => a == b,
+            // ADR-053: the spine and the improper tail compare together;
+            // normalization makes the representation unique per chain, so
+            // `(a b . c)` equals only itself.
+            (Value::List(a, at), Value::List(b, bt)) => {
+                a == b && match (at, bt) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x == y,
+                    _ => false,
+                }
+            }
+            (Value::Rational(a), Value::Rational(b)) => a == b,
+            // Ratios are normalized (integers absorbed), so an exact
+            // rational never equals an Integer/BigInt structurally — the
+            // `=` native carries the numeric cross-type comparison.
+            (Value::Complex(a), Value::Complex(b)) => a.0 == b.0 && a.1 == b.1,
             (Value::Vector(a), Value::Vector(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Function(a), Value::Function(b)) => crate::gc::ptr_eq(a, b),
@@ -546,7 +678,28 @@ impl Hash for Value {
                 std::mem::discriminant(self).hash(state);
                 k.hash(state);
             }
-            Value::List(l) => l.hash(state),
+            Value::List(l, t) => {
+                l.hash(state);
+                match t {
+                    // The `None` arm hashes a discriminant so a proper
+                    // list and a dotted list never share a bucket.
+                    None => false.hash(state),
+                    Some(t) => {
+                        true.hash(state);
+                        t.hash(state);
+                    }
+                }
+            }
+            Value::Rational(r) => {
+                std::mem::discriminant(self).hash(state);
+                r.numer().hash(state);
+                r.denom().hash(state);
+            }
+            Value::Complex(c) => {
+                std::mem::discriminant(self).hash(state);
+                c.0.hash(state);
+                c.1.hash(state);
+            }
             Value::Vector(v) => v.hash(state),
             Value::Map(m) => m.hash(state),
             Value::Function(f) => f.cell_id().hash(state),
@@ -577,8 +730,20 @@ unsafe impl Trace for Value {
             | Value::Char(_)
             | Value::NativeFunction(_)
             | Value::Buffer(_)
-            | Value::BigInt(_) => {}
-            Value::List(l) => l.trace(visit),
+            | Value::BigInt(_)
+            | Value::Rational(_) => {}
+            Value::List(l, t) => {
+                l.trace(visit);
+                if let Some(t) = t {
+                    t.trace(visit);
+                }
+            }
+            // The parts are REAL values — a complex never contains
+            // another complex, so tracing is flat, one level deep.
+            Value::Complex(c) => {
+                c.0.trace(visit);
+                c.1.trace(visit);
+            }
             Value::Vector(v) => v.trace(visit),
             Value::Map(m) => m.trace(visit),
             Value::Function(f) => f.trace(visit),
@@ -646,10 +811,11 @@ impl Value {
             Value::Nil => "nil",
             Value::Boolean(_) => "boolean",
             Value::Integer(_) | Value::Float(_) | Value::BigInt(_) => "number",
+            Value::Rational(_) | Value::Complex(_) => "number",
             Value::String(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::Keyword(_) => "keyword",
-            Value::List(_) => "list",
+            Value::List(_, _) => "list",
             Value::Vector(_) => "vector",
             Value::Map(_) => "map",
             Value::Function(_) => "function",
@@ -673,11 +839,17 @@ impl From<Sexp> for Value {
             Sexp::Boolean(b) => Value::Boolean(b),
             Sexp::Integer(i, _) => Value::Integer(i),
             Sexp::BigInt(b, _) => Value::BigInt(Arc::new(b)),
+            Sexp::Rational(r, _) => Value::Rational(Arc::new(r)),
+            Sexp::Complex(a, b, _) => Value::Complex(Arc::new(((*a).into(), (*b).into()))),
             Sexp::Float(f, _) => Value::Float(f),
             Sexp::String(s, _) => Value::String(s),
             Sexp::Symbol(s, _) => Value::Symbol(s),
             Sexp::Keyword(k, _) => Value::Keyword(k),
-            Sexp::List(l, _) => Value::List(Arc::new(l.into_iter().map(Value::from).collect())),
+            Sexp::List(l, _) => Value::list(l.into_iter().map(Value::from)),
+            Sexp::Dotted(l, t, _) => {
+                let tail: Value = (*t).into();
+                Value::dotted(l.into_iter().map(Value::from).collect(), tail)
+            }
             Sexp::Vector(v, _) => Value::Vector(Arc::new(v.into_iter().map(Value::from).collect())),
             Sexp::Map(m, _) => Value::Map(
                 m.into_iter()
@@ -697,16 +869,23 @@ impl std::fmt::Display for Value {
             Value::Integer(i) => write!(f, "{i}"),
             Value::BigInt(b) => write!(f, "{b}"),
             Value::Float(fl) => write!(f, "{fl}"),
+            Value::Rational(r) => write!(f, "{r}"),
+            Value::Complex(c) => write!(f, "#c({} {})", c.0, c.1),
             Value::String(s) => write!(f, "{s:?}"),
             Value::Symbol(s) => write!(f, "{s}"),
             Value::Keyword(k) => write!(f, ":{k}"),
-            Value::List(l) => {
+            Value::List(l, t) => {
                 write!(f, "(")?;
                 for (i, val) in l.iter().enumerate() {
                     if i > 0 {
                         write!(f, " ")?;
                     }
                     write!(f, "{val}")?;
+                }
+                if let Some(t) = t {
+                    // The spine is non-empty by invariant, so the dot
+                    // always has items before it.
+                    write!(f, " . {t}")?;
                 }
                 write!(f, ")")
             }
@@ -771,7 +950,9 @@ impl Value {
     /// Pretty-print this value with indentation for readability.
     pub fn pretty_print(&self, f: &mut impl std::fmt::Write, indent: usize) -> std::fmt::Result {
         match self {
-            Value::List(l) => pretty_seq(f, l, '(', ')', indent),
+            // Dotted lists ride the one-line Display form: pretty_seq owns
+            // the closing paren, and an improper tail has no layout rule.
+            Value::List(l, None) => pretty_seq(f, l, '(', ')', indent),
             Value::Vector(v) => pretty_seq(f, v, '[', ']', indent),
             Value::Map(m) => {
                 if m.is_empty() {
@@ -884,8 +1065,8 @@ mod tests {
         let v2 = Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
         assert_eq!(v1, v2);
 
-        let l1 = Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
-        let l2 = Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]));
+        let l1 = Value::list(vector![Value::Integer(1), Value::Integer(2)]);
+        let l2 = Value::list(vector![Value::Integer(1), Value::Integer(2)]);
         assert_eq!(l1, l2);
 
         let m1 = Value::Map(hashmap! {Value::Keyword("a".into()) => Value::Integer(1)});
@@ -922,12 +1103,77 @@ mod tests {
         let v: Value = s.into();
         assert_eq!(
             v,
-            Value::List(Arc::new(vector![
+            Value::list(vector![
                 Value::Symbol("+".into()),
                 Value::Integer(1),
                 Value::Integer(2)
-            ]))
+            ])
         );
+    }
+
+    #[test]
+    fn test_dotted_normalization() {
+        // ADR-053 invariants: Nil tails strip, List tails flatten, empty
+        // spines collapse, and the printed form is the dotted syntax.
+        let a = Value::Symbol("a".into());
+        let b = Value::Symbol("b".into());
+        let c = Value::Symbol("c".into());
+        // (a . nil) ≡ (a)
+        assert_eq!(Value::dotted(vector![a.clone()], Value::Nil), Value::list([a.clone()]));
+        // (a . (b . c)) ≡ (a b . c)
+        let inner = Value::dotted(vector![b.clone()], c.clone());
+        assert_eq!(
+            Value::dotted(vector![a.clone()], inner),
+            Value::List(
+                Arc::new(vector![a.clone(), b.clone()]),
+                Some(Box::new(c.clone()))
+            )
+        );
+        // (a . (b)) ≡ (a b)
+        let proper_b = Value::list([b.clone()]);
+        assert_eq!(
+            Value::dotted(vector![a.clone()], proper_b),
+            Value::list([a.clone(), b.clone()])
+        );
+        // Empty spine with atom tail IS the tail: (append nil 5) → 5.
+        let five = Value::Integer(5);
+        assert_eq!(Value::dotted(Vector::new(), five.clone()), five);
+        // Display: (a b . c)
+        let dotted = Value::dotted(vector![a, b], c);
+        assert_eq!(dotted.to_string(), "(a b . c)");
+        // Equality and hashing: distinct chains differ.
+        let x = Value::dotted(vector![Value::Integer(1)], Value::Keyword("t".into()));
+        let y = Value::list([Value::Integer(1)]);
+        assert_ne!(x, y);
+    }
+
+    #[test]
+    fn test_nil_is_empty_list() {
+        // CL '() = nil: the empty proper list IS nil, list? is true for
+        // it, and list_args yields the empty argument sequence.
+        assert_eq!(Value::list(Vec::<Value>::new()), Value::Nil);
+        assert!(Value::Nil.is_proper_list());
+        assert_eq!(
+            Value::Nil.list_args(),
+            Some(Vec::<Value>::new()),
+            "nil carries the empty argument sequence"
+        );
+        assert_eq!(Value::Nil.to_string(), "nil");
+    }
+
+    #[test]
+    fn test_rational_complex_repr() {
+        use num_bigint::BigInt;
+        use num_rational::Ratio;
+        let half = Value::Rational(Arc::new(Ratio::new(BigInt::from(1), BigInt::from(2))));
+        assert_eq!(half.to_string(), "1/2");
+        let one = Value::Rational(Arc::new(Ratio::new(BigInt::from(2), BigInt::from(2))));
+        // NOTE: Value::Rational must never hold an integral ratio — the
+        // numeric layer absorbs those; the Display just prints 1 here.
+        assert_eq!(one.to_string(), "1");
+        let c = Value::Complex(Arc::new((Value::Integer(1), Value::Integer(2))));
+        assert_eq!(c.to_string(), "#c(1 2)");
+        assert_eq!(c.value_type(), "number");
     }
 
     #[test]

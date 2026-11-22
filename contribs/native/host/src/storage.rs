@@ -219,7 +219,7 @@ fn open_database(
 }
 fn parameters(value: &Value) -> Result<Vec<SqlValue>, EvalError> {
     let items = match value {
-        Value::Vector(items) | Value::List(items) => items,
+        Value::Vector(items) | Value::List(items, _) => items,
         _ => {
             return Err(EvalError::type_error(
                 "SQL parameter vector/list",

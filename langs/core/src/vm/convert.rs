@@ -134,7 +134,7 @@ pub(crate) fn value_to_record(
             .ok_or_else(|| EvalError::custom(format!("function record missing :{k}")))
     };
     let params_v = match get("params")? {
-        Value::Vector(v) | Value::List(v) => v,
+        Value::Vector(v) | Value::List(v, _) => v,
         _ => return Err(EvalError::custom("params must be a vector/list")),
     };
     let params: Vector<String> = params_v
@@ -168,7 +168,7 @@ pub(crate) fn value_to_record(
     let captures: Vector<Value> = match get("captures")? {
         // `v` is the ADR-040 boxed handle; the inner persistent vector
         // clones by shared root (O(1)), so the unpack is cheap.
-        Value::Vector(v) | Value::List(v) => (*v).clone(),
+        Value::Vector(v) | Value::List(v, _) => (*v).clone(),
         Value::Nil => Vector::new(),
         _ => return Err(EvalError::custom("captures must be vector/list")),
     };
@@ -188,7 +188,7 @@ pub(crate) fn value_to_record(
         .iter()
         .map(|x| match x {
             Value::Nil => Ok(None),
-            Value::Vector(v) | Value::List(v) if v.len() == 2 => {
+            Value::Vector(v) | Value::List(v, _) if v.len() == 2 => {
                 let line = match &v[0] {
                     Value::Integer(i) => *i as usize,
                     _ => return Err(EvalError::custom("debug line must be integer")),
@@ -394,7 +394,7 @@ pub(crate) fn value_to_instruction(
     slots: &mut Vec<GlobalSlot>,
 ) -> Result<Instruction, EvalError> {
     let items = match v {
-        Value::Vector(v) | Value::List(v) => v.clone(),
+        Value::Vector(v) | Value::List(v, _) => v.clone(),
         _ => return Err(EvalError::custom("instruction must be vector/list")),
     };
     let op = match items.front() {
@@ -429,7 +429,7 @@ pub(crate) fn value_to_instruction(
     };
     let list_arg = |i: usize| -> Result<Vector<Value>, EvalError> {
         match arg(i)? {
-            Value::List(v) | Value::Vector(v) => Ok((*v).clone()),
+            Value::List(v, _) | Value::Vector(v) => Ok((*v).clone()),
             other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
         }
     };
@@ -438,7 +438,7 @@ pub(crate) fn value_to_instruction(
         let mut out = Vec::with_capacity(v.len());
         for entry in v.iter() {
             let pair = match entry {
-                Value::List(p) | Value::Vector(p) => p.clone(),
+                Value::List(p, _) | Value::Vector(p) => p.clone(),
                 _ => return Err(EvalError::custom("handler entry must be [name target]")),
             };
             if pair.len() != 2 {
@@ -484,7 +484,7 @@ pub(crate) fn value_to_instruction(
         let mut out = Vec::with_capacity(v.len());
         for entry in v.iter() {
             let triple = match entry {
-                Value::List(p) | Value::Vector(p) => p.clone(),
+                Value::List(p, _) | Value::Vector(p) => p.clone(),
                 _ => {
                     return Err(EvalError::custom(
                         "restart entry must be [name arity target]",
@@ -750,7 +750,7 @@ pub(crate) fn value_to_constant(v: &Value) -> Result<Constant, EvalError> {
     // (the JSON-friendly form `{:kind :keyword :value "x"}`). Both must
     // decode to the same `Constant` so the wire format is round-trip-safe.
     match v {
-        Value::Vector(items) | Value::List(items) => value_to_constant_vector(items),
+        Value::Vector(items) | Value::List(items, _) => value_to_constant_vector(items),
         Value::Map(map) => value_to_constant_map(map),
         _ => Err(EvalError::custom(format!(
             "constant must be a map or vector, got {v}"
@@ -794,7 +794,7 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     };
     let vec_arg = |i: usize| -> Result<Vector<usize>, EvalError> {
         match arg(i)? {
-            Value::Vector(v) | Value::List(v) => v
+            Value::Vector(v) | Value::List(v, _) => v
                 .iter()
                 .map(|x| match x {
                     Value::Integer(n) => Ok(*n as usize),
@@ -810,11 +810,11 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     };
     let pair_vec = |i: usize| -> Result<Vector<(usize, usize)>, EvalError> {
         match arg(i)? {
-            Value::Vector(v) | Value::List(v) => v
+            Value::Vector(v) | Value::List(v, _) => v
                 .iter()
                 .map(|x| {
                     let pair = match x {
-                        Value::Vector(p) | Value::List(p) => p,
+                        Value::Vector(p) | Value::List(p, _) => p,
                         _ => return Err(EvalError::custom("map entry must be a vector")),
                     };
                     if pair.len() != 2 {
@@ -905,7 +905,7 @@ pub(crate) fn value_to_constant_map(
     };
     let idx_vec = |k: &str| -> Result<Vector<usize>, EvalError> {
         match map.get(&Value::Keyword(k.into())) {
-            Some(Value::Vector(v)) | Some(Value::List(v)) => v
+            Some(Value::Vector(v)) | Some(Value::List(v, _)) => v
                 .iter()
                 .map(|x| match x {
                     Value::Integer(i) => Ok(*i as usize),
@@ -922,11 +922,11 @@ pub(crate) fn value_to_constant_map(
     };
     let pair_vec = |k: &str| -> Result<Vector<(usize, usize)>, EvalError> {
         match map.get(&Value::Keyword(k.into())) {
-            Some(Value::Vector(v)) | Some(Value::List(v)) => v
+            Some(Value::Vector(v)) | Some(Value::List(v, _)) => v
                 .iter()
                 .map(|x| {
                     let pair = match x {
-                        Value::Vector(p) | Value::List(p) => p.clone(),
+                        Value::Vector(p) | Value::List(p, _) => p.clone(),
                         _ => return Err(EvalError::custom("map entry must be [key val]")),
                     };
                     if pair.len() != 2 {
@@ -997,7 +997,7 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
             if kind_matches {
                 Value::Vector(Arc::new(out))
             } else {
-                Value::List(Arc::new(out))
+                Value::from_spine(Arc::new(out))
             }
         }
         Constant::Map(entries) => {

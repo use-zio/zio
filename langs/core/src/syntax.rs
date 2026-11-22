@@ -246,6 +246,27 @@ impl SyntaxNode {
             Sexp::Symbol(s, _) => (NodeKind::Symbol, Some(s.clone()), Vec::new()),
             Sexp::Keyword(k, _) => (NodeKind::Keyword, Some(k.clone()), Vec::new()),
             Sexp::Char(c, _) => (NodeKind::Char, Some(c.to_string()), Vec::new()),
+            // Rational literals keep their exact text in the float node —
+            // NodeKind has no rational variant and the display text
+            // round-trips either way.
+            Sexp::Rational(r, _) => (NodeKind::Float, Some(r.to_string()), Vec::new()),
+            Sexp::Complex(a, b, _) => (
+                NodeKind::List,
+                None,
+                vec![SyntaxNode::from_sexp(a), SyntaxNode::from_sexp(b)],
+            ),
+            Sexp::Dotted(l, t, _) => (
+                // The spine children plus the tail child; the dotted
+                // marker rides the first child list only if the spine is
+                // empty — otherwise the tail is the last child and the
+                // `.` is implied by its position after the spine.
+                NodeKind::List,
+                None,
+                l.iter()
+                    .map(SyntaxNode::from_sexp)
+                    .chain(std::iter::once(SyntaxNode::from_sexp(t)))
+                    .collect(),
+            ),
             Sexp::List(l, _) | Sexp::Vector(l, _) => (
                 if matches!(sexp, Sexp::List(_, _)) {
                     NodeKind::List

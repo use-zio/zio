@@ -87,11 +87,17 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Boolean(b) => Ok(Sexp::Boolean(*b)),
         Value::Integer(i) => Ok(Sexp::Integer(*i, None)),
         Value::BigInt(b) => Ok(Sexp::BigInt((**b).clone(), None)),
+        Value::Rational(r) => Ok(Sexp::Rational((**r).clone(), None)),
         Value::Float(f) => Ok(Sexp::Float(*f, None)),
+        Value::Complex(parts) => Ok(Sexp::Complex(
+            Box::new(value_to_sexp(&parts.0)?),
+            Box::new(value_to_sexp(&parts.1)?),
+            None,
+        )),
         Value::String(s) => Ok(Sexp::String(s.clone(), None)),
         Value::Symbol(s) => Ok(Sexp::Symbol(s.clone(), None)),
         Value::Keyword(k) => Ok(Sexp::Keyword(k.clone(), None)),
-        Value::List(l) => {
+        Value::List(l, _) => {
             let mut new_list = Vector::new();
             for item in l.iter() {
                 new_list.push_back(value_to_sexp(item)?);
@@ -670,7 +676,7 @@ mod tests {
 
     #[test]
     fn test_value_to_sexp_roundtrip() {
-        let v = Value::List(Arc::new(im::vector![
+        let v = Value::from_spine(Arc::new(im::vector![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -836,7 +842,7 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(Arc::new(im::vector![
+            crate::value::Value::from_spine(Arc::new(im::vector![
                 crate::value::Value::Integer(42),
                 crate::value::Value::Integer(21),
             ]))
@@ -854,7 +860,7 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(Arc::new(im::vector![
+            crate::value::Value::from_spine(Arc::new(im::vector![
                 crate::value::Value::Integer(1),
                 crate::value::Value::Integer(2),
                 crate::value::Value::Integer(3),

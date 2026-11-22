@@ -79,7 +79,7 @@ fn compiled_quote_preserves_chars() {
         run_compiled("'(#\\a #\\space)").unwrap_or_else(|e| panic!("quoted list failed: {e}"));
     assert_eq!(
         list,
-        Value::List(Arc::new(im::vector![Value::Char('a'), Value::Char(' ')])),
+        Value::from_spine(Arc::new(im::vector![Value::Char('a'), Value::Char(' ')])),
         "quoted list corrupted: {list}"
     );
 }

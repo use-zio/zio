@@ -321,12 +321,26 @@ fn eval_inner_observed(
     match expr {
         // Self-evaluating types
         Sexp::Nil => Ok(TailResult::Value(Value::Nil)),
+        // ADR-053: `(a . b)` is data syntax — it refuses in form position
+        // instead of silently reading as a degenerate list.
+        Sexp::Dotted(_, _, _) => Err(EvalError::custom(
+            "dotted pair in form position; quote it to use it as data",
+        )),
         Sexp::Boolean(b) => Ok(TailResult::Value(Value::Boolean(*b))),
         Sexp::Integer(i, _) => Ok(TailResult::Value(Value::Integer(*i))),
         Sexp::BigInt(b, _) => Ok(TailResult::Value(Value::BigInt(std::sync::Arc::new(
             b.clone(),
         )))),
+        Sexp::Rational(r, _) => Ok(TailResult::Value(Value::Rational(std::sync::Arc::new(
+            r.clone(),
+        )))),
         Sexp::Float(f, _) => Ok(TailResult::Value(Value::Float(*f))),
+        // #C parts arrive from the reader as numeric atoms (ADR-053),
+        // so the conversion needs no environment.
+        Sexp::Complex(a, b, _) => Ok(TailResult::Value(Value::Complex(std::sync::Arc::new((
+            Value::from((**a).clone()),
+            Value::from((**b).clone()),
+        ))))),
         Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
         Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),
         Sexp::Char(c, _) => Ok(TailResult::Value(Value::Char(*c))),
@@ -757,7 +771,7 @@ mod tests {
         assert_eq!(run("(quote 42)").unwrap(), Value::Integer(42));
         assert_eq!(
             run("(quote (1 2 3))").unwrap(),
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -874,7 +888,7 @@ mod tests {
         // nil and false are runtime values, not symbols
         assert_eq!(
             result,
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Symbol("if".into()),
                 Value::Boolean(false),
                 Value::Nil,
@@ -891,7 +905,7 @@ mod tests {
         let result = eval_in_context(&s, &ctx).unwrap();
         assert_eq!(
             result,
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Symbol("+".into()),
                 Value::Integer(1),
                 Value::Integer(2)
@@ -922,7 +936,7 @@ mod tests {
     fn test_map_filter_reduce() {
         assert_eq!(
             run("(map (fn [x] (* x 2)) [1 2 3])").unwrap(),
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(4),
                 Value::Integer(6)
@@ -930,7 +944,7 @@ mod tests {
         );
         assert_eq!(
             run("(filter (fn [x] (< x 3)) [1 2 3 4])").unwrap(),
-            Value::List(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
+            Value::from_spine(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
         );
         assert_eq!(run("(reduce + 0 [1 2 3 4])").unwrap(), Value::Integer(10));
     }
@@ -939,7 +953,7 @@ mod tests {
     fn test_cons_car_cdr() {
         assert_eq!(
             run("(cons 1 (list 2 3))").unwrap(),
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -948,7 +962,7 @@ mod tests {
         assert_eq!(run("(car (list 1 2 3))").unwrap(), Value::Integer(1));
         assert_eq!(
             run("(cdr (list 1 2 3))").unwrap(),
-            Value::List(Arc::new(vector![Value::Integer(2), Value::Integer(3)]))
+            Value::from_spine(Arc::new(vector![Value::Integer(2), Value::Integer(3)]))
         );
     }
 
@@ -963,7 +977,7 @@ mod tests {
         assert_eq!(run("(apply + (list 1 2 3))").unwrap(), Value::Integer(6));
         assert_eq!(
             run("(apply list (list 1 2 3))").unwrap(),
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -1422,12 +1436,12 @@ mod tests {
         // class-precedence-list
         let s = test_read("(class-precedence-list (make-instance my-obj))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(matches!(result, Value::List(_)), "CPL should be a list");
+        assert!(matches!(result, Value::List(_, _)), "CPL should be a list");
 
         // class-slots
         let s = test_read("(class-slots (make-instance my-obj))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(matches!(result, Value::List(_)), "slots should be a list");
+        assert!(matches!(result, Value::List(_, _)), "slots should be a list");
     }
 
     #[test]
@@ -1463,7 +1477,7 @@ mod tests {
         // GF methods reflection
         let s = test_read("(generic-function-methods collide)").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(matches!(result, Value::List(_)), "methods should be a list");
+        assert!(matches!(result, Value::List(_, _)), "methods should be a list");
     }
     #[test]
     fn test_io_host_capture() {
@@ -1594,7 +1608,7 @@ mod tests {
         );
         assert_eq!(
             run("(slice '(0 1 2 3 4) 0 2)").unwrap(),
-            Value::List(Arc::new(vector![Value::Integer(0), Value::Integer(1)]))
+            Value::from_spine(Arc::new(vector![Value::Integer(0), Value::Integer(1)]))
         );
         // clamped out-of-range bounds
         assert_eq!(
@@ -1664,11 +1678,11 @@ mod tests {
         // fundamental list-building idiom, since (cdr '(x)) is nil.
         assert_eq!(
             run("(cons 1 nil)").unwrap(),
-            Value::List(Arc::new(vector![Value::Integer(1)]))
+            Value::from_spine(Arc::new(vector![Value::Integer(1)]))
         );
         assert_eq!(
             run("(cons 1 (cdr (list 9)))").unwrap(),
-            Value::List(Arc::new(vector![Value::Integer(1)]))
+            Value::from_spine(Arc::new(vector![Value::Integer(1)]))
         );
     }
 

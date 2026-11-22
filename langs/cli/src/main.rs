@@ -797,7 +797,7 @@ fn run_repl() {
             Ok(val) => {
                 // Pretty-print compound values for readability
                 match &val {
-                    Value::List(_) | Value::Vector(_) | Value::Map(_) => {
+                    Value::List(_, _) | Value::Vector(_) | Value::Map(_) => {
                         let mut output = String::new();
                         let _ = val.pretty_print(&mut output, 0);
                         println!("{output}");

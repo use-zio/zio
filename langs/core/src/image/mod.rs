@@ -76,7 +76,9 @@ pub fn savability(value: &Value) -> Savability {
         | Value::Symbol(_)
         | Value::Keyword(_)
         | Value::Char(_)
-        | Value::List(_)
+        | Value::List(_, _)
+        | Value::Rational(_)
+        | Value::Complex(_)
         | Value::Vector(_)
         | Value::Map(_) => Savability::Pure,
         Value::Function(_) | Value::Macro(_) | Value::Buffer(_) | Value::Object(_) => {
@@ -244,7 +246,42 @@ impl Encoder {
             Value::Char(inner) => Ok(Encoded::Inline(
                 serde_json::json!({ "value": inner.to_string(), "kind": "char" }),
             )),
-            Value::List(items) => self.sequence(items.iter(), "list", path),
+            // ADR-053: exact rational digits ride the string+kind channel
+            // like bigint; a complex carries its two parts as nested nodes.
+            Value::Rational(r) => Ok(Encoded::Inline(
+                serde_json::json!({ "value": r.to_string(), "kind": "rational" }),
+            )),
+            Value::Complex(c) => {
+                let mut side = |side: &Value, sub: String| -> Result<serde_json::Value, EvalError> {
+                    match self.value_inner(side, &sub)? {
+                        Encoded::Inline(payload) => Ok(payload),
+                        Encoded::Ref(id) => Ok(serde_json::json!({ "$ref": id })),
+                    }
+                };
+                Ok(Encoded::Inline(serde_json::json!({
+                    "kind": "complex",
+                    "real": side(&c.0, format!("{path}.real"))?,
+                    "imag": side(&c.1, format!("{path}.imag"))?,
+                })))
+            }
+            Value::List(items, tail) => {
+                let mut spine = self.sequence(items.iter(), "list", path)?;
+                if let Some(t) = tail {
+                    let Encoded::Inline(payload) = &mut spine else {
+                        return Err(EvalError::invalid_form(format!(
+                            "improper list spine is not inline at {path}"
+                        )));
+                    };
+                    // The dotted tail rides beside the items: one node,
+                    // same shape rules as every other child position.
+                    let tail_encoded = match self.value_inner(t, &format!("{path}.tail"))? {
+                        Encoded::Inline(payload) => payload,
+                        Encoded::Ref(id) => serde_json::json!({ "$ref": id }),
+                    };
+                    payload["tail"] = tail_encoded;
+                }
+                Ok(spine)
+            }
             Value::Vector(items) => self.sequence(items.iter(), "vector", path),
             Value::Map(entries) => {
                 let mut encoded: Vec<(String, serde_json::Value)> = Vec::new();
@@ -715,7 +752,7 @@ fn root_kind(value: &Value) -> &'static str {
         Value::Symbol(_) => "symbol",
         Value::Keyword(_) => "keyword",
         Value::Char(_) => "char",
-        Value::List(_) => "list",
+        Value::List(_, _) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
         _ => unreachable!("identity carriers and refused values never inline at root"),

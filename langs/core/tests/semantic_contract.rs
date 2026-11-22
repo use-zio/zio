@@ -106,7 +106,7 @@ fn three_element_catch_binds_the_error_object() {
     )
     .expect("three-element catch binds e");
     // e is an inspectable map: the condition type and the rendered message.
-    let expected = Value::List(Arc::new(zio_core::im::vector![
+    let expected = Value::from_spine(Arc::new(zio_core::im::vector![
         Value::String("error".into()),
         Value::String("\"boom\" at line 1, col 6".into()),
     ]));

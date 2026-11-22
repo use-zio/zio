@@ -56,8 +56,10 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             '#' => {
                 chars.next(); // consume the '#'
                 match chars.peek().map(|&(_, c)| c) {
-                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"') => {
+                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"')
+                    | Some('C') | Some('c') => {
                         // Emit '#' as a separate token, the reader handles the dispatch
+                        // ('C'/'c' is the ADR-053 complex dispatch).
                         tokens.push(Token::new("#".to_string(), start));
                     }
                     Some('|') => {

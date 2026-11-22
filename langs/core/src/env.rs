@@ -479,7 +479,7 @@ impl Env {
         // Bind rest args as a list
         if let Some(rest) = rest_param {
             let rest_list: Vector<Value> = args.iter().skip(min_args).cloned().collect();
-            env.set(rest.clone(), Value::List(Arc::new(rest_list)));
+            env.set(rest.clone(), Value::from_spine(Arc::new(rest_list)));
         }
         Ok(env)
     }
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(env.get("a"), Some(Value::Integer(1)));
         assert_eq!(
             env.get("rest"),
-            Some(Value::List(Arc::new(vector![
+            Some(Value::from_spine(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(3)
             ])))

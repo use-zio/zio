@@ -38,7 +38,7 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
         return Ok(value.clone());
     };
     Ok(match node.kind {
-        NodeKind::List => Value::List(Arc::new(
+        NodeKind::List => Value::from_spine(Arc::new(
             node.children.iter().map(SyntaxNode::to_value).collect(),
         )),
         NodeKind::Vector => Value::Vector(Arc::new(
@@ -64,7 +64,7 @@ pub(crate) fn compiler_datum(value: &Value) -> Result<Value, EvalError> {
         return Ok(Value::from(node.to_sexp()?));
     }
     Ok(match value {
-        Value::List(items) => Value::List(Arc::new(
+        Value::List(items, _) => Value::from_spine(Arc::new(
             items.iter().map(compiler_datum).collect::<Result<_, _>>()?,
         )),
         Value::Vector(items) => Value::Vector(Arc::new(
@@ -123,7 +123,7 @@ pub(crate) fn compiler_order_keys(args: &[Value]) -> Result<Value, EvalError> {
 
 pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
     let payload = match value {
-        Value::List(items) | Value::Vector(items) => serde_json::Value::Array(
+        Value::List(items, _) | Value::Vector(items) => serde_json::Value::Array(
             items
                 .iter()
                 .map(canonical_key)

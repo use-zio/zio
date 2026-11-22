@@ -1863,7 +1863,7 @@ impl EvalEngine for MetaEngine<'_> {
             let call_node = self.state.implementation_call(
                 "zi-expand-data",
                 vec![
-                    Value::List(Arc::new(call_data)),
+                    Value::from_spine(Arc::new(call_data)),
                     Value::String(mac.name.clone()),
                     Value::Nil,
                 ],

@@ -1332,13 +1332,17 @@ fn value_json(value: &Value) -> Json {
         // Bigints travel as decimal strings: the wire must not route
         // them through a float parser (contract §6's bigint note).
         Value::BigInt(b) => json!({ "kind": "bigint", "value": b.to_string() }),
+        // Rationals keep their exact reduced text (ADR-053); a complex
+        // prints as its read syntax.
+        Value::Rational(r) => json!({ "kind": "rational", "value": r.to_string() }),
+        Value::Complex(_) => json!({ "kind": "complex", "value": value.to_string() }),
         Value::String(s) => json!({ "kind": "string", "value": s }),
         Value::Nil => json!({ "kind": "nil", "value": Json::Null }),
         Value::Boolean(b) => json!({ "kind": "boolean", "value": b }),
         Value::Float(f) => json!({ "kind": "float", "value": f }),
         Value::Symbol(s) => json!({ "kind": "symbol", "value": s }),
         Value::Keyword(k) => json!({ "kind": "keyword", "value": k }),
-        Value::List(_) => json!({ "kind": "list", "value": value.to_string() }),
+        Value::List(_, _) => json!({ "kind": "list", "value": value.to_string() }),
         Value::Vector(_) => json!({ "kind": "vector", "value": value.to_string() }),
         Value::Map(_) => json!({ "kind": "map", "value": value.to_string() }),
         Value::Function(_) => json!({ "kind": "function", "value": value.to_string() }),

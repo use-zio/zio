@@ -193,7 +193,7 @@ fn loop_body_is_a_single_expression_on_the_compiled_path() {
 fn quote_and_nested_quasiquote() {
     contract(
         "'(+ 1 2)",
-        Value::List(Arc::new(im::vector![
+        Value::from_spine(Arc::new(im::vector![
             Value::Symbol("+".into()),
             Value::Integer(1),
             Value::Integer(2),
@@ -202,16 +202,16 @@ fn quote_and_nested_quasiquote() {
     );
     contract(
         "(let [x 5 xs [6 7]] `(a ,x ,@xs `(b ,unbound)))",
-        Value::List(Arc::new(im::vector![
+        Value::from_spine(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
             Value::Integer(6),
             Value::Integer(7),
-            Value::List(Arc::new(im::vector![
+            Value::from_spine(Arc::new(im::vector![
                 Value::Symbol("quasiquote".into()),
-                Value::List(Arc::new(im::vector![
+                Value::from_spine(Arc::new(im::vector![
                     Value::Symbol("b".into()),
-                    Value::List(Arc::new(im::vector![
+                    Value::from_spine(Arc::new(im::vector![
                         Value::Symbol("unquote".into()),
                         Value::Symbol("unbound".into())
                     ])),
@@ -246,7 +246,7 @@ fn syntax_rules_supported_subset() {
             Value::Integer(9),
             Value::Integer(8),
             Value::Nil,
-            Value::List(Arc::new(im::vector![
+            Value::from_spine(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -621,7 +621,7 @@ fn mutual_tail_calls_and_variadic_rebinding() {
         vector([
             Value::Boolean(true),
             Value::Boolean(false),
-            Value::List(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
+            Value::from_spine(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         ]),
         "",
     );

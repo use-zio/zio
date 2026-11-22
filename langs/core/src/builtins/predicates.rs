@@ -65,7 +65,7 @@ pub fn is_keyword(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
 }
 
 pub fn is_list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    unary_pred(&args, |v| matches!(v, Value::List(_)))
+    unary_pred(&args, |v| matches!(v, Value::List(_, _)))
 }
 
 pub fn is_vector(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -187,12 +187,14 @@ pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
         Value::Integer(_) | Value::BigInt(_) => "integer",
+        Value::Rational(_) => "rational",
         Value::Float(_) => "float",
+        Value::Complex(_) => "complex",
         Value::Continuation(_) => "continuation",
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",
         Value::Keyword(_) => "keyword",
-        Value::List(_) => "list",
+        Value::List(_, _) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
         Value::Function(_) => "fn",
@@ -898,8 +900,8 @@ mod tests {
             &Value::String("a".into())
         ));
         assert!(!is_eq(
-            &Value::List(Arc::new(im::vector![Value::Integer(1)])),
-            &Value::List(Arc::new(im::vector![Value::Integer(1)]))
+            &Value::from_spine(Arc::new(im::vector![Value::Integer(1)])),
+            &Value::from_spine(Arc::new(im::vector![Value::Integer(1)]))
         ));
     }
 
@@ -926,11 +928,11 @@ mod tests {
     #[test]
     fn equal_is_deep_and_total() {
         assert!(is_equal(
-            &Value::List(Arc::new(im::vector![
+            &Value::from_spine(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::String("s".into())
             ])),
-            &Value::List(Arc::new(im::vector![
+            &Value::from_spine(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::String("s".into())
             ]))
@@ -941,7 +943,7 @@ mod tests {
         ));
         assert!(!is_equal(&Value::Integer(1), &Value::Float(1.0)));
         assert!(!is_equal(
-            &Value::List(Arc::new(im::vector![Value::Integer(1)])),
+            &Value::from_spine(Arc::new(im::vector![Value::Integer(1)])),
             &Value::Vector(Arc::new(im::vector![Value::Integer(1)]))
         ));
     }

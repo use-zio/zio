@@ -609,7 +609,7 @@ pub fn teach_render(value: &Value, depth: usize, truncated: &mut bool) -> String
         }
         Value::Symbol(s) => s.clone(),
         Value::Keyword(k) => k.clone(),
-        Value::List(items) | Value::Vector(items) => render_sequence(
+        Value::List(items, _) | Value::Vector(items) => render_sequence(
             &format!("{}-of", value.value_type()),
             items,
             depth,

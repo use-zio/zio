@@ -79,7 +79,7 @@ pub fn bytes_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
     let data = match &args[0] {
         Value::Integer(n) => vec![0u8; (*n).max(0) as usize],
         Value::String(s) => s.as_bytes().to_vec(),
-        Value::Vector(vec) | Value::List(vec) => {
+        Value::Vector(vec) | Value::List(vec, _) => {
             let mut buf = Vec::with_capacity(vec.len());
             for item in vec.iter() {
                 match item {

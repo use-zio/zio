@@ -285,7 +285,7 @@ static SORT_META: NativeMetadata = NativeMetadata {
 /// The elements of a collection as a vector, whatever kind it is.
 fn elements(value: &Value) -> Result<Vector<Value>, EvalError> {
     match value {
-        Value::List(items) | Value::Vector(items) => Ok((**items).clone()),
+        Value::List(items, _) | Value::Vector(items) => Ok((**items).clone()),
         Value::Nil => Ok(Vector::new()),
         Value::Map(map) => Ok(map
             .iter()
@@ -308,10 +308,10 @@ pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
     match &args[0] {
-        Value::List(items) => {
+        Value::List(items, _) => {
             let mut items = (**items).clone();
             items.push_back(args[1].clone());
-            Ok(Value::List(Arc::new(items)))
+            Ok(Value::from_spine(Arc::new(items)))
         }
         other => {
             let mut items = elements(other)?;
@@ -332,12 +332,12 @@ pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
     }
     let additions = elements(&args[1])?;
     match &args[0] {
-        Value::List(items) => {
+        Value::List(items, _) => {
             let mut items = (**items).clone();
             for item in additions {
                 items.push_back(item);
             }
-            Ok(Value::List(Arc::new(items)))
+            Ok(Value::from_spine(Arc::new(items)))
         }
         other => {
             let mut items = elements(other)?;
@@ -378,12 +378,12 @@ pub fn cons(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
     }
     // nil is the empty list: (cons x nil) → (x)
     let mut list = match &args[1] {
-        Value::List(l) => (**l).clone(),
+        Value::List(l, _) => (**l).clone(),
         Value::Nil => Vector::new(),
         other => return Err(EvalError::type_error("list", other.value_type())),
     };
     list.push_front(args[0].clone());
-    Ok(Value::List(Arc::new(list)))
+    Ok(Value::from_spine(Arc::new(list)))
 }
 
 pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -391,7 +391,7 @@ pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::List(l) => l
+        Value::List(l, _) => l
             .front()
             .cloned()
             .ok_or_else(|| EvalError::custom("cannot take car of empty list")),
@@ -404,7 +404,7 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::List(l) => {
+        Value::List(l, _) => {
             if l.is_empty() {
                 return Ok(Value::Nil);
             }
@@ -413,7 +413,7 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
             if rest.is_empty() {
                 Ok(Value::Nil) // (cdr '(x)) → nil
             } else {
-                Ok(Value::List(Arc::new(rest)))
+                Ok(Value::from_spine(Arc::new(rest)))
             }
         }
         Value::Nil => Ok(Value::Nil), // (cdr nil) → nil
@@ -422,7 +422,7 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
 }
 
 pub fn list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    Ok(Value::List(Arc::new(args.iter().cloned().collect())))
+    Ok(Value::from_spine(Arc::new(args.iter().cloned().collect())))
 }
 
 // ── Sequence Operations ────────────────────────────────────────────
@@ -438,7 +438,7 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
     let colls: Vec<Vector<Value>> = args[1..]
         .iter()
         .map(|c| match c {
-            Value::List(v) | Value::Vector(v) => Ok((**v).clone()),
+            Value::List(v, _) | Value::Vector(v) => Ok((**v).clone()),
             other => Err(EvalError::type_error("sequential", other.value_type())),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -456,7 +456,7 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         };
         result.push_back(v);
     }
-    Ok(Value::List(Arc::new(result)))
+    Ok(Value::from_spine(Arc::new(result)))
 }
 
 pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -466,7 +466,7 @@ pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let pred = args[0].clone();
     let coll = args[1].clone();
     let items = match &coll {
-        Value::List(v) => v,
+        Value::List(v, _) => v,
         Value::Vector(v) => v,
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
@@ -484,7 +484,7 @@ pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
             result.push_back(item.clone());
         }
     }
-    Ok(Value::List(Arc::new(result)))
+    Ok(Value::from_spine(Arc::new(result)))
 }
 
 pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -495,7 +495,7 @@ pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let init = args[1].clone();
     let coll = args[2].clone();
     let items = match &coll {
-        Value::List(v) => v,
+        Value::List(v, _) => v,
         Value::Vector(v) => v,
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
@@ -529,7 +529,7 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
         .collect();
     if args.len() > 1 {
         match &args[args.len() - 1] {
-            Value::List(v) => arg_list.extend(v.iter().cloned()),
+            Value::List(v, _) => arg_list.extend(v.iter().cloned()),
             Value::Vector(v) => arg_list.extend(v.iter().cloned()),
             other => return Err(EvalError::type_error("list or vector", other.value_type())),
         }
@@ -590,7 +590,7 @@ pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         None
     };
     match coll {
-        Value::List(v) | Value::Vector(v) => {
+        Value::List(v, _) | Value::Vector(v) => {
             let idx = match key {
                 Value::Integer(i) => *i as usize,
                 _ => return Err(EvalError::type_error("integer index", key.value_type())),
@@ -624,7 +624,7 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     let result = match &args[0] {
-        Value::List(v) | Value::Vector(v) => v.len() as i64,
+        Value::List(v, _) | Value::Vector(v) => v.len() as i64,
         Value::Map(m) => m.len() as i64,
         Value::String(s) => s.chars().count() as i64,
         // nil is the empty sequence (aligned with Clojure); count sees 0.
@@ -785,10 +785,10 @@ pub fn slice_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
                 v.iter().skip(s).take(e - s).cloned().collect(),
             )))
         }
-        Value::List(l) => {
+        Value::List(l, _) => {
             let s = start.min(l.len());
             let e = end.min(l.len()).max(s);
-            Ok(Value::List(Arc::new(
+            Ok(Value::from_spine(Arc::new(
                 l.iter().skip(s).take(e - s).cloned().collect(),
             )))
         }
@@ -819,7 +819,7 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
         )
     };
     let coll = match coll_arg {
-        Value::List(v) | Value::Vector(v) => (**v).clone(),
+        Value::List(v, _) | Value::Vector(v) => (**v).clone(),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut items: Vec<Value> = coll.into_iter().collect();
