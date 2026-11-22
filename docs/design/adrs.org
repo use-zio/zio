@@ -1507,3 +1507,25 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 *代价*：用过 =~​/=​~@=​ 的既有源码与文档一次性迁移（量级见背景）；站点 playground 内容随 wasm 重建同步；Clojure 习惯用户的肌肉记忆需要转换。
 
 *约束*：reader 合同（runtime_contract 的 quasiquote 矩阵、reader_dispatch、syntax_atom、fmt_contract）按新拼写更新；wire 不变；quasiquote 的深度／容器合同不变（本 ADR 只改拼写，不改语义）；不进入本 ADR：dotted pair、#tag、reader 宏用户定义。
+
+* ADR-053：CL 语义全案——点对真表示、数值塔复数与有理数、mod·rem、REPL 历史变量、CL 别名层
+
+*状态：已采纳；实施中（0.7.0，破坏性 minor）。*
+
+*背景*：2026-11-22 用户裁决：CL 语义对齐五项一起做（点对真表示、REPL 历史变量、mod 改 floor 语义并新增 rem、CL 别名层、数值塔复数+有理数），破坏性全案、版本 0.7.0。实测现状：=Value::List=​ 是 =im::Vector=​ 脊（ADR-040 装箱），无 improper tail——=(cons 1 2)=​ 类型化拒绝，CL 点对代数不可表达；数值塔为 =Integer/BigInt/Float=​ 三层（ADR-028），=(/ 3 2)=​ 截断为 1，无有理数、无复数、=(sqrt -1)=​ 拒绝；=mod=​ 是截断余数（符号随被除数），与 CL floor 语义相反；REPL 无历史变量；谓词面只有 Scheme 拼写 =eq?/eqv?/equal?=​，集合原语无 =length/append/member/list*=​。表示面实测：=Value::List=​ 解构 145 处（langs/core 112 + contribs/apps/tests）、=Sexp::List=​ 147 处。
+
+*决定*：
+
+1. *点对真表示*：=Value::List=​ 升为 =List(Arc<Vector<Value>>, Option<Box<Value>>)=​——脊 + 可选 improper tail。ADR-040 尺寸门保持：=Arc=​ 8B + niche =Option<Box>=​ 8B = 16B，=Value=​ 仍 ≤32B。*规范化不变量*（唯一构造路径 =Value::list(items)=​／=Value::dotted(items, tail)=​）：tail 为 Nil → 剥为 proper；tail 是 List → 展平进脊（=(a . (b . c))≡(a b . c)=​）；脊空且 tail 无 → =Nil=​。*​=Nil=​ 与空表统一*（CL：​=​​'​()​ = nil）：空 proper list 构造一律产出 =Nil=​，=(list)=​→=nil=​、=(list? nil)=​→=true=​、map/filter 空结果→=nil=​——=Nil=​ 即 CL 的 =NIL=​。语义面：=cons=​ 第二参任意对象（非表 → 点对）；=car=​ 取脊首、=cdr=​ 脊尾滑（单元素点对 → tail 值本身）；=list?=​ 仅 proper（含 =nil=​）；=length=​ 点对类型化拒绝；=equal?=​／hash 比较脊+tail。读取面：新 =Sexp::Dotted(items, tail, span)=​ 变体——​=​(​a . b)​​ 读出点对；表单位置（求值头／实参／绑定节）类型化拒绝「dotted pair in form position」；=quote=​ → 点对值；quasiquote 模板支持 tail 位 unquote（​=​`​(a . ,b)​​）。机器面：bytecode =Constant=​ 增点对形状（wire 载荷扩展，runtime major.minor 门本就按 minor 钉定镜像兼容）；image 序列化同步。打印 =(a b . c)=​；=apply=​ 实参为点对时脊逐项 + tail 作末参展平。
+2. *数值塔*：新 =Rational(Arc<Ratio<BigInt>>)=​ 与 =Complex(Arc<(Value, Value)>)=​ 两层（均为 ≤8B 句柄，ADR-040 不破）。*有理数*：字面量 =1/2=​（=[+-]?\d+/\d+=​，分母 0 类型化拒绝）；规范化不变量——约简、分母正、整数吸收为 Integer/BigInt（=4/2=​→=2=​）；=(/ 3 2)=​→=3/2=​（*破坏性*：整除尽才回落 Integer——=(/ 6 2)=​→=3=​），有理数与 Integer/BigInt 互相精确混合运算；打印 =3/2=​。*复数*：#C reader（=​#​C(a b)=​／小写同），real+imag 均为 REAL（非复数）且同类——任一部分为浮点 → 双方浮点化（CL 升型），恰为整数 0 的 imag 剥离为实数（浮点 =0.0=​ imag 保留，CL 同）；打印小写 =​#​c(a b)=​。*算术*：精确×精确 → 精确规范化；×浮点 → 浮点（=Rat×Float→Float=​ 与既有 =Int×Float=​ 同列；=Big×Float=​ 保持 ADR-028 类型化拒绝）；=abs=​ 精确部分平方和恰为完全平方 → 精确（=(abs #c(3 4))=​→=5=​），否则浮点 hypot；=sqrt=​ 负实数 → 复数（完全平方精确、否则浮点——=(sqrt -1)=​→=​#​c(0 1)=​，*破坏性*：旧「requires non-negative」拒绝退役）；=max/min=​ 及比较 =< <= > >==​ 限 REAL，复数类型化拒绝；​=​=​=​ 跨型数值相等（含 Rat vs Float 精确二进制展开比较、复数逐位、NaN 不等于任何值）；=Value=​ 的 =PartialEq/Hash=​ 对新变体规范化结构比较（映射键可用）。
+3. *mod·rem*：=mod=​ 翻转为 floor 语义（结果符号随除数：​=​(​mod -7 3)​→2、(mod 7 -3)→-2​​——*破坏性*，旧为截断）；新增 =rem=​（截断余数，符号随被除数 =​(​rem -7 3)​→-1=​，即旧 =mod=​ 行为的名下延续）。二者扩展到全 REAL（Int/Big/Rat/Float；零除数类型化 =division_by_zero=​，非有限浮点类型化拒绝）。配套新增 =floor=​／=ceiling=​／=truncate=​／=round=​ 单值原生（=round=​ 半到偶；=truncate=​ 保型）。
+4. *REPL 历史变量*：Lisp-1 命名空间冲突使 CL 的 =*​/​+​/​/=​​ 不可绑定（=*=​ 是乘法原生）——采纳 Clojure 先例 =*1 *2 *3=​（上一次／两次／三次成功求值结果）与 =*e=​（最近错误消息字符串）。成功求值移位（=​*​3←​*​2←​*​1←结果=​），错误不移位、只写 =*e=​；初值 =nil=​ 预定义（站点 playground 友好，偏离 CL 未绑定态、记录在案）。双面：CLI =run_repl=​（写 =ctx.env=​）+ wasm =ZioSession::eval_repl=​（会话内私有历史，Repl 组件切换调用；=eval=​ 保持无历史——实验执行面不携带 REPL 态）。
+5. *CL 别名层*（原生语义，非 std.cl 宏层——与 flet/labels 原生化同列）：=eq=​（=eq?=​ 同体；List 身份 =Arc::ptr_eq=​ 脊）、=eql=​（数值同型相等：​=​(​eql 1 1.0)​→false、(eql 1/2 0.5)→false=​；字符串因无暴露身份按内容，同 =eqv?=​ 先例，记录偏离）、=equal=​（=equal?=​ 别名）、=equalp=​（深结构 + 数值跨型 =​=​=​ 语义 + 字符串大小写不敏感）、=length=​（nil=0／proper list 脊长／vector／string；点对拒绝）、=append=​（末参任意对象，可产出点对；前序须 proper）、=member=​（返回首匹配 =eql=​ 起的尾子表，缺席 =nil=​——CL 尾表语义，非布尔）、=list*=​（​=​(​list* a b c)→(a b . c)​=​；单参原样返回）、=mapcar=​（=map=​ 别名）、=1+=​、=string-upcase=​（=str-upper=​ 别名）、=truncate=​（见决定 3）、=rational?=​／=complex?=​（塔层谓词）。
+
+*迁移记录*：=Value::List=​ 145 处解构面按编译器错误驱动迁移（pattern 加 tail 位、构造走规范化助手、序列操作经 =as_proper_list=​ 类型化拒绝点对）；.zio 源 =mod=​ 语义依赖处审计改写；空表统一影响面（=(list)=​ 字面与集合空结果）随合同扫描；文档四处（syntax-reference 点对节反转向、language-reference 数值章塔矩阵、sicp-guide 陷阱节、feature-matrix 行）+ CHANGELOG 0.7.0。
+
+*理由*：CL 底色的最后一块表示层补齐——点对代数与数值塔是 CL 语义的骨骼，之前 =cons=​ 的类型化拒绝与 =(/ 3 2)→1=​ 是每一本 CL/SICP 教材第一章就会撞上的墙；五项同案是因为它们共享同一条破坏性窗口（0.7.0 minor 一次付清，避免连续三个破坏版本）；=Nil=​ 统一与尾表 =member=​ 是 SICP 直接依赖；REPL 历史采纳 Clojure 拼写是 Lisp-1 的诚实选择而非偷懒——CL 拼写在 Lisp-1 里无法不破坏算术。
+
+*代价*：=(/ 3 2)=​、=(mod -7 3)=​、=(sqrt -1)=​、=(cons 1 2)=​、=(list)=​、=(list? nil)=​ 六个行为点位翻转，既有依赖旧语义的 .zio 源与文档逐一迁移；145 处表示面迁移 + wire/image 载荷扩展；旧 0.6 镜像被 runtime 兼容门拒绝（minor 门本就如此，非本案新增）；浮点复数 =0.0=​ imag 保留的 CL 边角行为需在 sicp-guide 记录。
+
+*约束*：合同先行——cl_pair_contract（点对矩阵 × AST/VM 两面：reader/printer/normalize/car/cdr/cons/length/append/member/list*/equal/hash 键/apply 点对/quote+quasiquote tail/form 位置拒绝）、numeric_tower_contract（有理数字面量与规范化、=​/​=​ 精确除、=​=​ 跨型、复数四则与 abs/sqrt、mod·rem 矩阵 × 全 REAL、显示形式、image/wire 往返）、cli REPL 合同（子进程管道断言 =*1/*2/*3/*e=​）、wasm 探针 =eval_repl=​；全量门合并前照旧；self-build 固定点不得漂移（Constant 扩展须 wire 往返字节稳定）；wasm 重建随合并走；不进入本 ADR：CL 多值版 floor（两值返回）、setf/place、lambda-list 括号列表（ADR-051 分组括号主形不变）、reader 宏用户定义、rat/complex 在 =number->string=​ 之外的格式化面。
