@@ -95,10 +95,11 @@ fn arithmetic_is_exact_contagious_and_machine_semantics_unchanged() {
     );
 }
 
-/// Division and remainder truncate toward zero, exactly like the machine
-/// contract; division by zero stays a typed error.
+/// Division is EXACT (ADR-053: `(/ 7 2)` is `7/2`, not `3`), and the
+/// remainder follows the floor rule (`mod`) or truncates (`rem`);
+/// division by zero stays a typed error.
 #[test]
-fn division_truncates_and_refuses_zero() {
+fn division_is_exact_and_remainders_follow_their_rule() {
     let s = session();
     let out = eval(
         &s,
@@ -112,12 +113,19 @@ fn division_truncates_and_refuses_zero() {
         Value::Vector(v) => v.clone(),
         other => panic!("expected vector, got {other}"),
     };
-    assert_eq!(v[0].to_string(), "33333333333333333333333333", "truncated");
+    // 10^26 - 1 divides exactly by 3 (the digit sum is 234), so the
+    // quotient is an exact integer.
+    assert_eq!(
+        v[0].to_string(),
+        "33333333333333333333333333",
+        "exact integer quotient"
+    );
     assert_eq!(v[1].to_string(), "1", "10^26 - 1 leaves remainder 1 mod 7");
+    // Over 2 the quotient is not exact — it stays a rational.
     assert_eq!(
         v[2].to_string(),
-        "-49999999999999999999999999",
-        "toward zero"
+        "-99999999999999999999999999/2",
+        "exact rational quotient"
     );
     assert_eq!(v[3].to_string(), "0", "26 nines divide exactly by 3");
     let zero = s.eval("zero", "(/ 99999999999999999999999999 0)");

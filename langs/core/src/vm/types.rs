@@ -641,4 +641,18 @@ pub enum Constant {
     List(Vector<usize>),
     Vector(Vector<usize>),
     Map(Vector<(usize, usize)>),
+    /// ADR-053: an improper list `(a b . c)`. The index vector is the spine
+    /// item indices followed by the final improper-tail index; the rebuild
+    /// goes through `Value::dotted`, so the normalization invariants (Nil
+    /// tail stripped, List tail flattened) hold on the way out.
+    Dotted(Vector<usize>),
+    /// ADR-053: an exact rational. The normalized ratio is parsed from the
+    /// wire's exact `n/d` decimal text at decode time — the tower
+    /// guarantee (never an integer, never a float) is checked there, so a
+    /// rebuild is infallible.
+    Rational(num_rational::Ratio<num_bigint::BigInt>),
+    /// ADR-053: a complex number `#c(real imag)` — both parts are indices
+    /// into the constants table and must decode to REAL (non-complex)
+    /// values; the rebuild type-checks them.
+    Complex(usize, usize),
 }

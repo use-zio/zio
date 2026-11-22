@@ -1,4 +1,4 @@
-use num_traits::ToPrimitive;
+use num_traits::{ToPrimitive, Zero};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -525,6 +525,47 @@ impl Value {
         matches!(self, Value::List(_, None) | Value::Nil)
     }
 
+    /// Build a complex value (ADR-053): both parts are REAL. A float
+    /// part floats BOTH parts (CL upcasting); an exactly-zero imaginary
+    /// part strips the value to its real part (a float `0.0` part is
+    /// kept — CL keeps the inexactness). The rule lives here, in the
+    /// representation layer, so the reader's `#C(a b)` and the numeric
+    /// tower's arithmetic normalize the same way.
+    pub fn complex(real: Value, imag: Value) -> Value {
+        if matches!(real, Value::Float(_)) || matches!(imag, Value::Float(_)) {
+            let r = Value::real_to_f64(&real).unwrap_or(f64::INFINITY);
+            let i = Value::real_to_f64(&imag).unwrap_or(f64::INFINITY);
+            return Value::Complex(Arc::new((Value::Float(r), Value::Float(i))));
+        }
+        if Value::real_is_exact_zero(&imag) {
+            return real;
+        }
+        Value::Complex(Arc::new((real, imag)))
+    }
+
+    /// The float value of a REAL part (integer / bigint / rational /
+    /// float). `None` for a non-real value.
+    pub fn real_to_f64(v: &Value) -> Option<f64> {
+        match v {
+            Value::Float(f) => Some(*f),
+            Value::Integer(i) => Some(*i as f64),
+            Value::BigInt(b) => b.to_f64(),
+            Value::Rational(r) => r.to_f64(),
+            _ => None,
+        }
+    }
+
+    /// True for an exactly-zero REAL part (integer 0, bigint 0, rational
+    /// 0) — a float `0.0` is NOT exact, so a complex keeps it.
+    pub fn real_is_exact_zero(v: &Value) -> bool {
+        match v {
+            Value::Integer(i) => *i == 0,
+            Value::BigInt(b) => b.is_zero(),
+            Value::Rational(r) => r.is_zero(),
+            _ => false,
+        }
+    }
+
     /// The flat argument sequence of a list value: spine items, then the
     /// dotted tail as the last argument (`(apply f '(1 2 . 3))` calls f
     /// with 1, 2, 3). `None` when the value is not a list.
@@ -839,8 +880,24 @@ impl From<Sexp> for Value {
             Sexp::Boolean(b) => Value::Boolean(b),
             Sexp::Integer(i, _) => Value::Integer(i),
             Sexp::BigInt(b, _) => Value::BigInt(Arc::new(b)),
-            Sexp::Rational(r, _) => Value::Rational(Arc::new(r)),
-            Sexp::Complex(a, b, _) => Value::Complex(Arc::new(((*a).into(), (*b).into()))),
+            // The tower keeps integers OUT of the Rational layer: an
+            // integral ratio absorbs back into the exact-integer
+            // layers, whatever path built it (reader literal, syntax
+            // bridge, image restore).
+            Sexp::Rational(r, _) => {
+                if r.is_integer() {
+                    let exact = r.to_integer();
+                    match num_traits::ToPrimitive::to_i64(&exact) {
+                        Some(i) => Value::Integer(i),
+                        None => Value::BigInt(Arc::new(exact)),
+                    }
+                } else {
+                    Value::Rational(Arc::new(r))
+                }
+            }
+            Sexp::Complex(a, b, _) => {
+                Value::complex(Value::from((*a).clone()), Value::from((*b).clone()))
+            }
             Sexp::Float(f, _) => Value::Float(f),
             Sexp::String(s, _) => Value::String(s),
             Sexp::Symbol(s, _) => Value::Symbol(s),

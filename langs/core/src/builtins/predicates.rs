@@ -28,7 +28,16 @@ pub fn is_boolean(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
 
 pub fn is_number(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| {
-        matches!(v, Value::Integer(_) | Value::BigInt(_) | Value::Float(_))
+        // ADR-053: the whole numeric tower is a number — exact integers,
+        // bigints, rationals, floats and complexes.
+        matches!(
+            v,
+            Value::Integer(_)
+                | Value::BigInt(_)
+                | Value::Rational(_)
+                | Value::Float(_)
+                | Value::Complex(_)
+        )
     })
 }
 
@@ -64,8 +73,10 @@ pub fn is_keyword(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
     unary_pred(&args, |v| matches!(v, Value::Keyword(_)))
 }
 
+/// `list?` — the CL predicate: a PROPER list, and `nil` is the empty
+/// list (ADR-053). An improper pair is not a list.
 pub fn is_list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    unary_pred(&args, |v| matches!(v, Value::List(_, _)))
+    unary_pred(&args, |v| v.is_proper_list())
 }
 
 pub fn is_vector(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -306,6 +317,14 @@ fn is_eq(a: &Value, b: &Value) -> bool {
         (Value::BigInt(x), Value::Integer(y)) => **x == num_bigint::BigInt::from(*y),
         (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        // ADR-053: a rational is a value (normalized), so two equal
+        // ratios are `eq?`; a complex compares partwise.
+        (Value::Rational(x), Value::Rational(y)) => x == y,
+        (Value::Complex(x), Value::Complex(y)) => x.0 == y.0 && x.1 == y.1,
+        // ADR-053: a list's identity is its spine handle — two lists
+        // with the same elements are still two objects (CL's `eq` on
+        // cons cells has the same shape).
+        (Value::List(x, _), Value::List(y, _)) => Arc::ptr_eq(x, y),
         (Value::Char(x), Value::Char(y)) => x == y,
         (Value::Symbol(x), Value::Symbol(y)) => x == y,
         (Value::Keyword(x), Value::Keyword(y)) => x == y,
@@ -336,6 +355,109 @@ pub fn is_equal(a: &Value, b: &Value) -> bool {
     a == b
 }
 
+/// `eql` (ADR-053 别名层): the CL eql — numbers of DIFFERENT types are
+/// never eql (`(eql 1 1.0)` is false, `(eql 1/2 0.5)` is false), while
+/// numbers of the same type compare by value. Strings compare by
+/// content (zio exposes no string identity — the documented deviation
+/// from CL, which has no string type at all).
+pub fn is_eql(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Integer(x), Value::Integer(y)) => x == y,
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
+        (Value::Integer(x), Value::BigInt(y)) => num_bigint::BigInt::from(*x) == **y,
+        (Value::BigInt(x), Value::Integer(y)) => **x == num_bigint::BigInt::from(*y),
+        (Value::Rational(x), Value::Rational(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        (Value::Complex(x), Value::Complex(y)) => is_eql(&x.0, &y.0) && is_eql(&x.1, &y.1),
+        (Value::String(x), Value::String(y)) => x == y,
+        _ => is_eqv(a, b),
+    }
+}
+
+/// `equalp` (ADR-053 别名层): the CL equalp — deep structure, numbers
+/// compared ACROSS types (`(equalp 1 1.0)` is true), strings compared
+/// case-insensitively.
+pub fn is_equalp(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => {
+            x.to_lowercase() == y.to_lowercase()
+        }
+        (Value::Integer(_), Value::Float(_))
+        | (Value::Float(_), Value::Integer(_))
+        | (Value::BigInt(_), Value::Float(_))
+        | (Value::Float(_), Value::BigInt(_))
+        | (Value::Rational(_), Value::Float(_))
+        | (Value::Float(_), Value::Rational(_)) => numeric_cross_type_eq(a, b),
+        (Value::Complex(x), Value::Complex(y)) => {
+            is_equalp(&x.0, &y.0) && is_equalp(&x.1, &y.1)
+        }
+        (Value::List(x, xt), Value::List(y, yt)) => {
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|(a, b)| is_equalp(a, b))
+                && match (xt, yt) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => is_equalp(a, b),
+                    _ => false,
+                }
+        }
+        (Value::Vector(x), Value::Vector(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| is_equalp(a, b))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|(k, v)| match y.get(k) {
+                    Some(other) => is_equalp(v, other),
+                    None => false,
+                })
+        }
+        _ => is_equal(a, b),
+    }
+}
+
+/// Numeric equality across types: the rational's exact value against
+/// the float's exact binary expansion (ADR-053). Integers and floats
+/// stay apart — `1` and `1.0` are the same number but different
+/// categories in zio's exact/inexact boundary (ADR-028).
+pub fn numeric_cross_type_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        // A float compares against an exact value through its TRUE
+        // binary expansion — 0.5 is exactly 1/2, 0.1 is not 1/10.
+        (Value::Float(x), other) => match (float_exact_ratio(*x), exact_ratio(other)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
+        (other, Value::Float(y)) => match (exact_ratio(other), float_exact_ratio(*y)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
+        _ => match (exact_ratio(a), exact_ratio(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
+    }
+}
+
+/// The exact value of a float — its binary expansion as a ratio.
+fn float_exact_ratio(f: f64) -> Option<num_rational::Ratio<num_bigint::BigInt>> {
+    if !f.is_finite() {
+        return None;
+    }
+    Some(crate::builtins::numeric::float_to_ratio(f))
+}
+
+/// The exact rational value of a REAL (integer / bigint / rational), or
+/// `None` for a float (handled by the binary expansion path).
+fn exact_ratio(v: &Value) -> Option<num_rational::Ratio<num_bigint::BigInt>> {
+    use num_bigint::BigInt;
+    match v {
+        Value::Integer(i) => Some(num_rational::Ratio::new(BigInt::from(*i), BigInt::from(1u8))),
+        Value::BigInt(b) => Some(num_rational::Ratio::new((**b).clone(), BigInt::from(1u8))),
+        Value::Rational(r) => Some((**r).clone()),
+        _ => None,
+    }
+}
+
 pub fn eq(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
@@ -360,6 +482,25 @@ pub fn equal(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErro
         }
     }
     Ok(Value::Boolean(true))
+}
+
+/// `(eql a b)` — CL eql: numbers of different types are never eql;
+/// numbers of the same type compare by value; strings compare by
+/// content (zio exposes no string identity).
+pub fn eql(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    Ok(Value::Boolean(is_eql(&args[0], &args[1])))
+}
+
+/// `(equalp a b)` — CL equalp: deep structure, numbers compared ACROSS
+/// types, strings compared case-insensitively.
+pub fn equalp(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    Ok(Value::Boolean(is_equalp(&args[0], &args[1])))
 }
 
 // ── Registration metadata (docs/libdoc-convention.md) ───────────────
@@ -616,6 +757,42 @@ const EQV_Q_META: NativeMetadata = NativeMetadata {
   ;; => true",
 };
 
+const EQ_ALIAS_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(eq a b) — CL 拼写别名（ADR-053）：与 eq? 同语义——立即量按值，引用类型按身份。
+  (eq 'a 'a)
+  ;; => true",
+};
+
+const EQUAL_ALIAS_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(equal a b) — CL 拼写别名（ADR-053）：与 equal? 同语义——深结构相等。
+  (equal [1 \"s\"] [1 \"s\"])
+  ;; => true",
+};
+
+const EQL_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(eql a b) — CL eql（ADR-053 别名层）：数值同型相等——(eql 1 1.0) 为 false、(eql 1/2 0.5) 为 false；同型数值按值相等；字符串按内容相等（zio 无暴露身份，偏离 CL 已记录）。
+  (eql 1/2 1/2)
+  ;; => true",
+};
+
+const EQUALP_META: NativeMetadata = NativeMetadata {
+    params: &["a", "b"],
+    rest: None,
+    category: "predicates",
+    doc: "(equalp a b) — CL equalp（ADR-053 别名层）：深结构相等，数值跨型相等（(equalp 1 1.0) 为 true），字符串大小写不敏感。
+  (equalp \"ABC\" \"abc\")
+  ;; => true",
+};
+
 const EQUAL_Q_META: NativeMetadata = NativeMetadata {
     params: &["a", "b"],
     rest: Some("more"),
@@ -817,6 +994,24 @@ pub fn register(env: &Gc<Env>) {
         "eq?".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("eq?", eq).with_metadata(&EQ_Q_META))),
     );
+    // ADR-053 别名层: the CL spellings, natively registered (not a
+    // compatibility macro layer) — `eq` is `eq?`, `equal` is `equal?`,
+    // `eql` is the same-type numeric equality, `equalp` the cross-type
+    // one with case-insensitive strings.
+    env.set(
+        "eq".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("eq", eq).with_metadata(&EQ_ALIAS_META))),
+    );
+    env.set(
+        "eql".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("eql", eql).with_metadata(&EQL_META))),
+    );
+    env.set(
+        "equalp".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("equalp", equalp).with_metadata(&EQUALP_META),
+        )),
+    );
     env.set(
         "eqv?".into(),
         Value::NativeFunction(Arc::new(
@@ -827,6 +1022,12 @@ pub fn register(env: &Gc<Env>) {
         "equal?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("equal?", equal).with_metadata(&EQUAL_Q_META),
+        )),
+    );
+    env.set(
+        "equal".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("equal", equal).with_metadata(&EQUAL_ALIAS_META),
         )),
     );
 

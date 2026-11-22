@@ -36,6 +36,23 @@
     ((list? x)
       (let [r (zc-intern-seq s table x)]
         (zc-intern-tag (first r) table {:kind :list :value (second r)})))
+    ;; ADR-053: an improper list — the spine indices followed by the
+    ;; improper tail as the LAST index.
+    ((and (list-parts x) (not (nil? (get (list-parts x) 1))))
+      (let* [parts (list-parts x)
+             spine (get parts 0)
+             tail (get parts 1)
+             r (zc-intern-seq s table spine)
+             rt (zc-intern (first r) table tail)]
+        (zc-intern-tag (first rt) table
+          {:kind :dotted :value (vector-conj (second r) (second rt))})))
+    ;; ADR-053: a complex — its two parts are interned as constants.
+    ((complex? x)
+      (let* [parts (complex-parts x)
+             r (zc-intern s table (get parts 0))
+             ri (zc-intern (first r) table (get parts 1))]
+        (zc-intern-tag (first ri) table
+          {:kind :complex :real (second r) :imag (second ri)})))
     ((map? x)
       (let [r (zc-intern-pairs s table x)]
         (zc-intern-tag (first r) table {:kind :map :value (second r)})))
@@ -73,6 +90,8 @@
     ;; the wire form, parsed back by the loader.
     ((bigint? x) {:kind :bigint :value (str x)})
     ((integer? x) {:kind :integer :value x})
+    ;; ADR-053: the exact rational text — never a float.
+    ((rational? x) {:kind :rational :value (str x)})
     ((float? x) {:kind :float :value (compiler/float-bits x)})
     ((string? x) {:kind :string :value x})
     ((symbol? x) {:kind :symbol :value (str x)})
@@ -922,6 +941,22 @@
                    nested (zc-quasi head inner (if (= op 'quasiquote) (+ depth 1) (- depth 1)))]
               (zc-emit (zc-emit nested [:quasi-conj false]) [:quasi-list])))))
       (cond
+        ;; ADR-053: a dotted template. The work happens at the NODE
+        ;; level: the node's children are the spine plus the tail (the
+        ;; LAST child). Converting the node to a value first would lose
+        ;; the dot — a template tail is a FORM, and the value layer's
+        ;; normalization flattens a list tail (ADR-053 决定 1).
+        ((and (map? raw) (= (get raw :kind) :dotted))
+          (let* [children (get raw :children)
+                 n (count children)
+                 spine (slice children 0 (- n 1))
+                 tail (get children (- n 1))
+                 ;; `append` is a native in the base env: load it as a
+                 ;; callable, then the two values, then the call.
+                 append-state (zc-load located 'append)
+                 spine-state (zc-quasi-seq append-state spine depth true)
+                 tail-state (zc-quasi spine-state tail depth)]
+            (zc-emit tail-state [:call 2])))
         ((list? x) (zc-quasi-seq located x depth true))
         ((vector? x) (zc-quasi-seq located x depth false))
         ((map? x)
@@ -1411,6 +1446,10 @@
               ((= op 'defmethod) (zc-method located args))
               ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))
               (else (zc-emit (put (zc-many (zc-head located (get x 0)) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
+      ;; ADR-053: a dotted pair is data. In form position it is a typed
+      ;; refusal — never a silently-folded constant.
+      ((and (list-parts x) (not (nil? (get (list-parts x) 1))))
+        (zc-fail located "dotted pair in form position; quote it to use it as data"))
       (else (zc-constant located x)))))
 (defun zio--compile [name forms]
   (let* [state {:name name :source-name name :position nil :code [] :debug [] :locals 0 :env {}

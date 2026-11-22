@@ -337,10 +337,13 @@ fn eval_inner_observed(
         Sexp::Float(f, _) => Ok(TailResult::Value(Value::Float(*f))),
         // #C parts arrive from the reader as numeric atoms (ADR-053),
         // so the conversion needs no environment.
-        Sexp::Complex(a, b, _) => Ok(TailResult::Value(Value::Complex(std::sync::Arc::new((
+        // ADR-053: the literal goes through the shared complex
+        // constructor, so `#C(3 0)` is the real 3 and `#C(1.0 2)` floats
+        // both halves.
+        Sexp::Complex(a, b, _) => Ok(TailResult::Value(Value::complex(
             Value::from((**a).clone()),
             Value::from((**b).clone()),
-        ))))),
+        ))),
         Sexp::String(s, _) => Ok(TailResult::Value(Value::String(s.clone()))),
         Sexp::Keyword(k, _) => Ok(TailResult::Value(Value::Keyword(k.clone()))),
         Sexp::Char(c, _) => Ok(TailResult::Value(Value::Char(*c))),

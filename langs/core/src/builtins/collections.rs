@@ -102,6 +102,72 @@ static LIST_META: NativeMetadata = NativeMetadata {
     category: "collections",
 };
 
+static LENGTH_META: NativeMetadata = NativeMetadata {
+    params: &["coll"],
+    rest: None,
+    doc: "(length coll) — 长度：nil 是 0，正列表取脊长，向量与字符串取元素数（ADR-053）。
+非正列表（点对）无长度——类型化拒绝。
+  (length nil)
+  ;; => 0
+  (length '(1 2 3))
+  ;; => 3",
+    category: "collections",
+};
+
+static APPEND_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("list ..."),
+    doc: "(append list ...) — CL append（ADR-053）：除最后一个参数外都必须正列表，末参可以是任意对象。
+末参为表时并入，末参为原子时结果点对。
+  (append '(1 2) '(3))
+  ;; => (1 2 3)
+  (append '(1 2) 3)
+  ;; => (1 2 . 3)",
+    category: "collections",
+};
+
+static MEMBER_META: NativeMetadata = NativeMetadata {
+    params: &["item", "list"],
+    rest: None,
+    doc: "(member item list) — CL member（ADR-053）：返回首个匹配项起的尾子表，缺席返回 nil（非布尔）。
+比较用 eql 语义（同型同值）。
+  (member 2 '(1 2 3))
+  ;; => (2 3)
+  (member 9 '(1 2 3))
+  ;; => nil",
+    category: "collections",
+};
+
+static LIST_PARTS_META: NativeMetadata = NativeMetadata {
+    params: &["list"],
+    rest: None,
+    doc: "(list-parts list) — 列表的形状（ADR-053）：两元素向量 =[脊 尾]=，正列表的尾是 nil，点对的尾是不正当尾。
+非列表返回 nil（探针式原生）。
+  (list-parts '(1 2 . 3))
+  ;; => [1 2 3]",
+    category: "collections",
+};
+
+static LIST_STAR_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("item ..."),
+    doc: "(list* item ...) — 构造点对（ADR-053）：末参是 cdr，其余是 car 脊。
+  (list* 1 2 3)
+  ;; => (1 2 . 3)
+  (list* 1)
+  ;; => 1",
+    category: "collections",
+};
+
+static MAPCAR_META: NativeMetadata = NativeMetadata {
+    params: &["f", "coll"],
+    rest: None,
+    doc: "(mapcar f coll) — CL 拼写别名（ADR-053 别名层）：与 map 同语义——逐元素应用函数，返回新列表。
+  (mapcar (fn [x] (* x x)) '(1 2 3))
+  ;; => (1 4 9)",
+    category: "collections",
+};
+
 static FUNCALL_META: NativeMetadata = NativeMetadata {
     params: &["f"],
     rest: Some("arg ..."),
@@ -372,20 +438,24 @@ pub fn unique(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
 
 // ── Cons / List Operations ─────────────────────────────────────────
 
+/// `(cons x y)` — the CL pair constructor (ADR-053): `y` may be ANY
+/// object. A proper list grows at the front; a dotted list keeps its
+/// tail; an atom becomes the tail of a one-spine pair.
+///
+/// The normalization invariants live in `Value::dotted`, so this is
+/// one call: a `Nil` tail strips to a proper list, a `List` tail
+/// flattens into the spine, and an atom tail stays an atom.
 pub fn cons(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    // nil is the empty list: (cons x nil) → (x)
-    let mut list = match &args[1] {
-        Value::List(l, _) => (**l).clone(),
-        Value::Nil => Vector::new(),
-        other => return Err(EvalError::type_error("list", other.value_type())),
-    };
-    list.push_front(args[0].clone());
-    Ok(Value::from_spine(Arc::new(list)))
+    Ok(Value::dotted(
+        im::vector![args[0].clone()],
+        args[1].clone(),
+    ))
 }
 
+/// `(car list)` — the first element of a list or pair.
 pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
@@ -395,25 +465,35 @@ pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
             .front()
             .cloned()
             .ok_or_else(|| EvalError::custom("cannot take car of empty list")),
+        Value::Nil => Err(EvalError::custom("cannot take car of empty list")),
         other => Err(EvalError::type_error("list", other.value_type())),
     }
 }
 
+/// `(cdr list)` — the rest of a list or pair. A one-spine pair returns
+/// the tail ITSELF (`(cdr '(1 . 2))` → 2, CL semantics); a longer pair
+/// keeps its tail.
 pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::List(l, _) => {
+        Value::List(l, tail) => {
             if l.is_empty() {
                 return Ok(Value::Nil);
             }
             let mut rest = (**l).clone();
             rest.pop_front();
-            if rest.is_empty() {
-                Ok(Value::Nil) // (cdr '(x)) → nil
-            } else {
-                Ok(Value::from_spine(Arc::new(rest)))
+            match tail {
+                Some(t) => {
+                    if rest.is_empty() {
+                        // (cdr '(1 . 2)) → 2 — the tail is the rest.
+                        Ok((**t).clone())
+                    } else {
+                        Ok(Value::dotted(rest, (**t).clone()))
+                    }
+                }
+                None => Ok(Value::from_spine(Arc::new(rest))),
             }
         }
         Value::Nil => Ok(Value::Nil), // (cdr nil) → nil
@@ -421,8 +501,124 @@ pub fn cdr(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
     }
 }
 
+/// `(list a b c)` — a proper list; the empty list is `nil` (CL `'()` =
+/// nil, ADR-053).
 pub fn list(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    Ok(Value::from_spine(Arc::new(args.iter().cloned().collect())))
+    Ok(Value::list(args.iter().cloned()))
+}
+
+/// `(length coll)` — the CL length: `nil` is 0, a proper list is its
+/// spine length, a vector or string is its element count. An improper
+/// list has no length — a typed refusal, not a guess.
+pub fn length(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Nil => Ok(Value::Integer(0)),
+        Value::List(items, None) => Ok(Value::Integer(items.len() as i64)),
+        Value::List(_, Some(_)) => Err(EvalError::custom(
+            "length is undefined for an improper list; use car/cdr to walk it",
+        )),
+        Value::Vector(items) => Ok(Value::Integer(items.len() as i64)),
+        Value::String(s) => Ok(Value::Integer(s.chars().count() as i64)),
+        other => Err(EvalError::type_error(
+            "list, vector or string",
+            other.value_type(),
+        )),
+    }
+}
+
+/// `(append coll …)` — the CL append: every argument but the last must
+/// be a proper list (or `nil`); the last may be ANY object, so
+/// `(append '(1 2) 3)` is the pair `(1 2 . 3)` and `(append 5)` is 5.
+pub fn append(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let mut spine: Vector<Value> = Vector::new();
+    let Some((last, prefixes)) = args.split_last() else {
+        // (append) → nil
+        return Ok(Value::Nil);
+    };
+    for prefix in prefixes {
+        match prefix {
+            Value::Nil => {}
+            Value::List(items, None) => spine.extend(items.iter().cloned()),
+            Value::List(_, Some(_)) => {
+                return Err(EvalError::custom(
+                    "append accepts a proper list before the last argument",
+                ))
+            }
+            other => {
+                return Err(EvalError::type_error("proper list", other.value_type()));
+            }
+        }
+    }
+    Ok(Value::dotted(spine, last.clone()))
+}
+
+/// `(list-parts list)` — the shape of a list: a two-element vector
+/// `[spine tail]`, where the tail is `nil` for a proper list and the
+/// improper tail for a dotted one (ADR-053). The compiler's constant
+/// tagging needs both halves; a non-list is a typed refusal.
+pub fn list_parts_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Nil => Ok(Value::Vector(Arc::new(vector![
+            Value::Vector(Arc::new(Vector::new())),
+            Value::Nil,
+        ]))),
+        Value::List(items, tail) => Ok(Value::Vector(Arc::new(vector![
+            Value::Vector(Arc::new((**items).clone())),
+            tail.as_deref().cloned().unwrap_or(Value::Nil),
+        ]))),
+        // A non-list answers nil — the native is a probe the compiler
+        // uses to tell a dotted list from a proper one.
+        _ => Ok(Value::Nil),
+    }
+}
+
+/// `(list* a b c)` — the CL list constructor with a tail: the last
+/// argument is the cdr, the rest are the car spine. `(list* x)` is x.
+pub fn list_star(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let (last, spine) = args.split_last().expect("length checked");
+    let items: Vector<Value> = spine.iter().cloned().collect();
+    Ok(Value::dotted(items, last.clone()))
+}
+
+/// `(member item list)` — the CL member: the TAIL of the list starting
+/// at the first element that matches, or `nil` when there is none. The
+/// comparison is `eql` semantics (same type, same value).
+pub fn member(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let needle = &args[0];
+    let items = match &args[1] {
+        Value::Nil => return Ok(Value::Nil),
+        Value::List(items, None) => (**items).clone(),
+        Value::List(_, Some(_)) => {
+            return Err(EvalError::custom(
+                "member is undefined for an improper list",
+            ))
+        }
+        other => return Err(EvalError::type_error("list", other.value_type())),
+    };
+    for (index, item) in items.iter().enumerate() {
+        if crate::builtins::predicates::is_eql(item, needle) {
+            // The tail sublist — CL returns the rest of the list, not a
+            // boolean.
+            let mut rest: Vector<Value> = Vector::new();
+            for element in items.iter().skip(index) {
+                rest.push_back(element.clone());
+            }
+            return Ok(Value::from_spine(Arc::new(rest)));
+        }
+    }
+    Ok(Value::Nil)
 }
 
 // ── Sequence Operations ────────────────────────────────────────────
@@ -439,6 +635,9 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         .iter()
         .map(|c| match c {
             Value::List(v, _) | Value::Vector(v) => Ok((**v).clone()),
+            // ADR-053: nil is the empty list, so it is an empty
+            // sequence here (the map of nothing is nothing).
+            Value::Nil => Ok(Vector::new()),
             other => Err(EvalError::type_error("sequential", other.value_type())),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -468,6 +667,8 @@ pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let items = match &coll {
         Value::List(v, _) => v,
         Value::Vector(v) => v,
+        // ADR-053: nil is the empty list.
+        Value::Nil => return Ok(Value::Nil),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut result = Vector::new();
@@ -497,6 +698,8 @@ pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let items = match &coll {
         Value::List(v, _) => v,
         Value::Vector(v) => v,
+        // ADR-053: nil is the empty list.
+        Value::Nil => return Ok(init),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut acc = init;
@@ -529,8 +732,19 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
         .collect();
     if args.len() > 1 {
         match &args[args.len() - 1] {
-            Value::List(v, _) => arg_list.extend(v.iter().cloned()),
+            // A dotted argument list spreads its tail as the last
+            // argument (ADR-053): (apply f '(1 2 . 3)) calls f with 1, 2
+            // and 3.
+            Value::List(v, tail) => {
+                arg_list.extend(v.iter().cloned());
+                if let Some(t) = tail {
+                    arg_list.push((**t).clone());
+                }
+            }
             Value::Vector(v) => arg_list.extend(v.iter().cloned()),
+            // ADR-053: nil is the empty list — applying over it calls
+            // the function with no arguments.
+            Value::Nil => {}
             other => return Err(EvalError::type_error("list or vector", other.value_type())),
         }
     }
@@ -590,6 +804,11 @@ pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         None
     };
     match coll {
+        // ADR-053: nil is the empty list — it has no elements.
+        Value::Nil => match default {
+            Some(d) => Ok(d.clone()),
+            None => Err(EvalError::custom("index out of range")),
+        },
         Value::List(v, _) | Value::Vector(v) => {
             let idx = match key {
                 Value::Integer(i) => *i as usize,
@@ -785,6 +1004,8 @@ pub fn slice_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
                 v.iter().skip(s).take(e - s).cloned().collect(),
             )))
         }
+        // ADR-053: nil is the empty list — slicing it yields nothing.
+        Value::Nil => Ok(Value::Nil),
         Value::List(l, _) => {
             let s = start.min(l.len());
             let e = end.min(l.len()).max(s);
@@ -820,6 +1041,8 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
     };
     let coll = match coll_arg {
         Value::List(v, _) | Value::Vector(v) => (**v).clone(),
+        // ADR-053: nil is the empty list — sorting it yields nothing.
+        Value::Nil => return Ok(Value::Nil),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut items: Vec<Value> = coll.into_iter().collect();
@@ -871,6 +1094,45 @@ pub fn register(env: &Gc<Env>) {
         "list".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("list", list).with_metadata(&LIST_META),
+        )),
+    );
+    // ADR-053 别名层/点对语义: the CL list natives, natively
+    // registered — length, append, member (tail-returning), list*
+    // (pair constructor) and mapcar (the CL spelling of map).
+    env.set(
+        "length".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("length", length).with_metadata(&LENGTH_META),
+        )),
+    );
+    env.set(
+        "append".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("append", append).with_metadata(&APPEND_META),
+        )),
+    );
+    env.set(
+        "member".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("member", member).with_metadata(&MEMBER_META),
+        )),
+    );
+    env.set(
+        "list-parts".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("list-parts", list_parts_fn).with_metadata(&LIST_PARTS_META),
+        )),
+    );
+    env.set(
+        "list*".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("list*", list_star).with_metadata(&LIST_STAR_META),
+        )),
+    );
+    env.set(
+        "mapcar".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("mapcar", map_fn).with_metadata(&MAPCAR_META),
         )),
     );
 

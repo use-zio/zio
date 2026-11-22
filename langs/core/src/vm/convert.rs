@@ -836,6 +836,15 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
             ))),
         }
     };
+    let idx_arg = |i: usize, what: &str| -> Result<usize, EvalError> {
+        match arg(i)? {
+            Value::Integer(n) if *n >= 0 => usize::try_from(*n)
+                .map_err(|_| EvalError::custom(format!(":{what} index out of range"))),
+            other => Err(EvalError::custom(format!(
+                ":{what} index must be a non-negative integer, got {other}"
+            ))),
+        }
+    };
     Ok(match kind.as_str() {
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(int_arg(1)? != 0),
@@ -860,6 +869,26 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
         "list" => Constant::List(vec_arg(1)?),
         "vector" => Constant::Vector(vec_arg(1)?),
         "map" => Constant::Map(pair_vec(1)?),
+        // ADR-053: [:dotted [spine... tail]] — the LAST index is the
+        // improper tail.
+        "dotted" => {
+            let idxs = vec_arg(1)?;
+            if idxs.is_empty() {
+                return Err(EvalError::custom(
+                    "dotted constant requires spine and tail indices",
+                ));
+            }
+            Constant::Dotted(idxs)
+        }
+        "rational" => Constant::Rational(exact_ratio_from_text(&str_arg(1)?)?),
+        "complex" => {
+            if items.len() != 3 {
+                return Err(EvalError::custom(
+                    "complex constant requires [complex real imag]",
+                ));
+            }
+            Constant::Complex(idx_arg(1, "real")?, idx_arg(2, "imag")?)
+        }
         other => return Err(EvalError::custom(format!("unknown constant kind: {other}"))),
     })
 }
@@ -949,6 +978,16 @@ pub(crate) fn value_to_constant_map(
             None => Err(EvalError::custom(format!("constant missing :{k}"))),
         }
     };
+    let idx_val = |k: &str| -> Result<usize, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::Integer(i)) if *i >= 0 => usize::try_from(*i)
+                .map_err(|_| EvalError::custom(format!(":{k} index out of range"))),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be a non-negative integer, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
     Ok(match kind.as_str() {
         "nil" => Constant::Nil,
         "boolean" => Constant::Boolean(bool_val("value")?),
@@ -973,6 +1012,19 @@ pub(crate) fn value_to_constant_map(
         "list" => Constant::List(idx_vec("value")?),
         "vector" => Constant::Vector(idx_vec("value")?),
         "map" => Constant::Map(pair_vec("value")?),
+        // ADR-053: {:kind :dotted :value [spine... tail]} — the LAST index
+        // is the improper tail.
+        "dotted" => {
+            let idxs = idx_vec("value")?;
+            if idxs.is_empty() {
+                return Err(EvalError::custom(
+                    "dotted constant requires spine and tail indices",
+                ));
+            }
+            Constant::Dotted(idxs)
+        }
+        "rational" => Constant::Rational(exact_ratio_from_text(&str_val("value")?)?),
+        "complex" => Constant::Complex(idx_val("real")?, idx_val("imag")?),
         other => return Err(EvalError::custom(format!("unknown constant kind: {other}"))),
     })
 }
@@ -1007,7 +1059,57 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
             }
             Value::Map(map)
         }
+        // ADR-053: the improper tail is the LAST index; the spine is
+        // everything before it. `Value::dotted` applies the
+        // normalization invariants (Nil tail strips, List tail
+        // flattens, empty spine collapses).
+        Constant::Dotted(idxs) => {
+            let last = idxs
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| EvalError::custom("dotted constant needs a tail"))?;
+            let mut spine_values: Vector<Value> = Vector::new();
+            for i in idxs.iter().take(last) {
+                spine_values.push_back(indexed_constant(_all, *i)?);
+            }
+            let tail = indexed_constant(_all, idxs[last])?;
+            Value::dotted(spine_values, tail)
+        }
+        Constant::Rational(r) => {
+            if r.is_integer() {
+                // The tower keeps integers out of the Rational layer.
+                let exact = r.to_integer();
+                match num_traits::ToPrimitive::to_i64(&exact) {
+                    Some(i) => Value::Integer(i),
+                    None => Value::BigInt(Arc::new(exact)),
+                }
+            } else {
+                Value::Rational(Arc::new(r.clone()))
+            }
+        }
+        Constant::Complex(real, imag) => Value::Complex(Arc::new((
+            indexed_constant(_all, *real)?,
+            indexed_constant(_all, *imag)?,
+        ))),
     })
+}
+
+/// Parse the exact decimal text of a rational constant ("3/2"). The wire
+/// carries the text, never a float — a rational that lost precision on
+/// the way here would be a different number. A text that is not a
+/// reduced rational is a typed refusal, not a silent zero.
+fn exact_ratio_from_text(text: &str) -> Result<num_rational::Ratio<num_bigint::BigInt>, EvalError> {
+    let (numer, denom) = text.split_once('/').ok_or_else(|| {
+        EvalError::custom(format!("rational constant text is not n/d: {text}"))
+    })?;
+    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)
+        .ok_or_else(|| EvalError::custom(format!("rational numerator is not an integer: {numer}")))?;
+    let d = num_bigint::BigInt::parse_bytes(denom.as_bytes(), 10)
+        .ok_or_else(|| EvalError::custom(format!("rational denominator is not an integer: {denom}")))?;
+    if d == num_bigint::BigInt::from(0u8) {
+        return Err(EvalError::custom("rational constant has a zero denominator"));
+    }
+    Ok(num_rational::Ratio::new(n, d))
 }
 
 pub(crate) fn indexed_constant(all: &[Constant], i: usize) -> Result<Value, EvalError> {
@@ -1356,6 +1458,27 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
                         .collect(),
                 )),
             );
+        }
+        // ADR-053: the marker keeps the same shape the compiler emits, so
+        // a dotted/rational/complex constant survives the marker
+        // round-trip with its kind intact.
+        Constant::Dotted(idxs) => {
+            map.insert(kind_kw("kind"), kind_kw("dotted"));
+            map.insert(
+                kind_kw("value"),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
+            );
+        }
+        Constant::Rational(r) => {
+            map.insert(kind_kw("kind"), kind_kw("rational"));
+            map.insert(kind_kw("value"), Value::String(r.to_string()));
+        }
+        Constant::Complex(real, imag) => {
+            map.insert(kind_kw("kind"), kind_kw("complex"));
+            map.insert(kind_kw("real"), Value::Integer(*real as i64));
+            map.insert(kind_kw("imag"), Value::Integer(*imag as i64));
         }
     }
     Value::Map(map)

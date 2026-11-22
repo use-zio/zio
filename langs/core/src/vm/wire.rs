@@ -191,6 +191,16 @@ pub(crate) enum WireConstant {
     Vector { value: Vec<usize> },
     #[serde(rename = "map")]
     Map { value: Vec<[usize; 2]> },
+    /// ADR-053: spine indices followed by the final improper-tail index.
+    #[serde(rename = "dotted")]
+    Dotted { value: Vec<usize> },
+    /// ADR-053: the exact `n/d` decimal text — the payload is the string
+    /// itself, so the rational never crosses the wire through a float.
+    #[serde(rename = "rational")]
+    Rational { text: String },
+    /// ADR-053: constant-table indices of the two REAL parts.
+    #[serde(rename = "complex")]
+    Complex { real: usize, imag: usize },
 }
 
 impl ModuleArtifact {
@@ -543,6 +553,14 @@ pub(crate) fn constant_to_wire(c: &Constant) -> WireConstant {
         Constant::Map(entries) => WireConstant::Map {
             value: entries.iter().map(|(k, v)| [*k, *v]).collect(),
         },
+        Constant::Dotted(v) => WireConstant::Dotted {
+            value: v.iter().cloned().collect(),
+        },
+        Constant::Rational(r) => WireConstant::Rational { text: r.to_string() },
+        Constant::Complex(real, imag) => WireConstant::Complex {
+            real: *real,
+            imag: *imag,
+        },
     }
 }
 
@@ -575,6 +593,15 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
             }
             Constant::Map(out)
         }
+        WireConstant::Dotted { value } => Constant::Dotted(value.iter().cloned().collect()),
+        // ADR-053: the exact text re-parses into the normalized ratio at
+        // decode time; a malformed or integer-valued payload is a typed
+        // decode failure, never a float coercion.
+        WireConstant::Rational { text } => Constant::Rational(
+            crate::syntax::parse_exact_ratio(text)
+                .map_err(|reason| EvalError::custom(format!("malformed rational on wire: {reason}")))?,
+        ),
+        WireConstant::Complex { real, imag } => Constant::Complex(*real, *imag),
     })
 }
 

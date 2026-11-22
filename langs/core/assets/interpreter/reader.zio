@@ -85,7 +85,9 @@
                 ((= c "#")
                   (let [next (zi-r-char chars (+ i 1))]
                     (if (nil? next) (+ i 1)
-                      (if (str-contains? "({\\'\"" next) (+ i 1)
+                      ;; ADR-053: `C`/`c` joins the dispatch set — the
+                      ;; complex literal `#C(a b)`.
+                      (if (str-contains? "({\\'\"Cc" next) (+ i 1)
                         (zi-r-atom-end chars (+ i 1))))))
                 ((= c "\\")
                   (if (= (+ i 1) (count chars)) (+ i 1)
@@ -146,6 +148,16 @@
         ;; beyond i64, never an approximate float).
         (let [literal (interpreter/scalar :integer-literal text)]
           (cond
+            ;; ADR-053: the rational literal `n/d`. The canonical text
+            ;; decides the node: an INTEGRAL ratio is an integer in the
+            ;; tower (ADR-053 决定 2), so it becomes an integer node.
+            ((interpreter/scalar :rational-syntax text)
+              (let [canonical (interpreter/scalar :rational-text text)]
+                (if (nil? canonical)
+                  (interpreter/reader-error :malformed-number text span)
+                  (if (str-contains? canonical "/")
+                    (zi-r-node :rational canonical [] span)
+                    (zi-r-node :integer canonical [] span)))))
             ((nil? literal)
               (let [float (interpreter/scalar :float-text text)]
                 (if (and (interpreter/scalar :float-syntax text) float)
@@ -224,7 +236,11 @@
                  end (if (nil? inner-span) (zi-r-field (get tokens next nil) :start eof) (get inner-span :end))
                  symbol (zi-r-node :symbol (get frame :name) [] (zi-r-span token source-id start))]
             (recur (zi-r-node :list nil [symbol value] (zi-r-span token source-id end)) tail))
-          [(cons (put frame :children (vector-conj (get frame :children) value)) tail) forms])))))
+          ;; ADR-053: a frame whose dot is pending takes this node as
+          ;; the improper tail instead of another spine element.
+          (if (= (get frame :dot false) true)
+            [(cons (put frame :tail value) tail) forms]
+            [(cons (put frame :children (vector-conj (get frame :children) value)) tail) forms]))))))
 (defun zi-r-character [token payload source-id]
   (let* [text (get payload :text) chars (interpreter/chars text)
          span (zi-r-span token source-id (get payload :end))]
@@ -242,7 +258,8 @@
       (interpreter/reader-error :token text span))))
 (defun zi-r-read [source source-id single]
   (let* [chars (interpreter/chars source) eof (interpreter/byte-count source)
-         tokens (zi-r-lex chars eof)]
+         tokens (zi-r-lex chars eof)
+         ]
     (loop [i 0 stack nil forms []]
       (if (if single (= (count forms) 1) false)
         (if (= i (count tokens)) (get forms 0)
@@ -287,6 +304,22 @@
                             (if (zi-r-close? following)
                               (interpreter/reader-error :quote nil (zi-r-span token source-id (get token :end)))
                               (recur after (cons {:kind :quote :name "function" :token token} stack) forms)))))
+                      ;; ADR-053: the complex literal `#C(a b)` — two
+                      ;; real parts, read as children of a :complex
+                      ;; node.
+                      ((or (= dispatch "C") (= dispatch "c"))
+                        (let [opened (get tokens after nil)]
+                          (if (or (nil? opened) (not= (get opened :text) "("))
+                            (interpreter/reader-error :dispatch "#C"
+                              (zi-r-span token source-id (get token :end)))
+                            (let* [parts (zi-r-complex-parts (get tokens (+ after 1) nil)
+                                           tokens (+ after 2) eof source-id)
+                                   complex (zi-r-node :complex nil parts
+                                          (zi-r-span token source-id (get token :end)))
+                                   delivered (zi-r-deliver complex stack forms tokens next eof source-id)]
+                              ;; the parts and their closing paren are
+                              ;; consumed here: continue after the ")".
+                              (recur (+ after 4) (get delivered 0) (get delivered 1))))))
                       ((str-starts-with? dispatch "\\")
                         (let [delivered (zi-r-deliver (zi-r-character token payload source-id)
                                           stack forms tokens after eof source-id)]
@@ -295,6 +328,21 @@
                         (interpreter/reader-error :token dispatch (zi-r-span token source-id (get payload :end))))
                       (else
                         (interpreter/reader-error :dispatch "#" (zi-r-span token source-id (get token :end)))))))))
+            ;; ADR-053: the dot of a dotted pair. The enclosing frame
+            ;; takes the NEXT form as its improper tail; the frame must
+            ;; be a paren list (a pair is paren syntax) and must carry
+            ;; at least one form before the dot.
+            ((= text ".")
+              (let [frame (car stack)]
+                (if (or (nil? frame)
+                        (not= (get frame :kind) :list)
+                        (= (count (get frame :children)) 0)
+                        (= (get frame :dot false) true))
+                  (interpreter/reader-error :token "." (zi-r-span token source-id (get token :end)))
+                  ;; The frame's dot state REPLACES the stack top — the
+                  ;; stack is a list, so the modified frame goes back in
+                  ;; front of the rest, not on top of it.
+                  (recur next (cons (put frame :dot true) (cdr stack)) forms))))
             ((= text "(") (recur next (cons (zi-r-frame :list ")" token []) stack) forms))
             ((= text "[") (recur next (cons (zi-r-frame :vector "]" token []) stack) forms))
             ((= text "{") (recur next (cons (zi-r-frame :map "}" token []) stack) forms))
@@ -307,14 +355,30 @@
                   (if (= text (get frame :close))
                     (if (if (= kind :map) (= (mod (count children) 2) 1) false)
                       (interpreter/reader-error :odd-map nil span)
-                      (let* [value (zi-r-node kind nil (if (= kind :map) (zi-r-map children) children) span)
-                             delivered (zi-r-deliver value (cdr stack) forms tokens next eof source-id)]
+                      (let* [tail-node (get frame :tail nil)
+                             closed (if (nil? tail-node)
+                                       (zi-r-node kind nil (if (= kind :map) (zi-r-map children) children) span)
+                                       (zi-r-node :dotted nil (vector-conj children tail-node) span))
+                             delivered (zi-r-deliver closed (cdr stack) forms tokens next eof source-id)]
                         (recur next (get delivered 0) (get delivered 1))))
                     (interpreter/reader-error :token text (zi-r-span token source-id (get token :end)))))))
             (else
               (let [delivered (zi-r-deliver (zi-r-atom token source-id)
                                 stack forms tokens next eof source-id)]
                 (recur next (get delivered 0) (get delivered 1)))))))))))
+;; ADR-053: the two real parts of a `#C(a b)` literal. The parts are
+;; read as ordinary forms; the value layer checks that each is real.
+(defun zi-r-complex-parts [first-token tokens i eof source-id]
+  (let [first (zi-r-atom first-token source-id)]
+    (let [second-token (get tokens i nil)]
+      (if (nil? second-token)
+        (interpreter/reader-error :eof nil (zi-r-span first-token source-id eof))
+        (let [second (zi-r-atom second-token source-id)]
+          (let [close (get tokens (+ i 1) nil)]
+            (if (or (nil? close) (not= (get close :text) ")"))
+              (interpreter/reader-error :token ")" (zi-r-span second-token source-id (get second-token :end)))
+              [first second])))))))
+
 ;; (zi-read source source-id) — reads all current-language forms as strict SyntaxNode maps.
 ;; Source spans retain UTF8 byte ranges and byte columns; nil/boolean are spanless.
 ;; Malformed input raises categorical reader errors at the same locations as the native reader.

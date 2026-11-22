@@ -101,6 +101,17 @@ fn quasi(
             }
             Ok(Value::from_spine(Arc::new(out)))
         }
+        // ADR-053: a dotted template keeps its tail position — the tail
+        // is quasi-expanded like any other element, so `` `(a . ,b) ``
+        // evaluates the tail and builds the pair.
+        Sexp::Dotted(items, tail, _) => {
+            let mut out = im::Vector::new();
+            for item in items.iter() {
+                out.push_back(quasi(item, depth, env, engine)?);
+            }
+            let tail_value = quasi(tail, depth, env, engine)?;
+            Ok(Value::dotted(out, tail_value))
+        }
         Sexp::Vector(items, _) => {
             let mut out = im::Vector::new();
             for item in items.iter() {

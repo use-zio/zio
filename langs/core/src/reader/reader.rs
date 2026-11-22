@@ -661,10 +661,17 @@ fn parse_rational_literal(token: &str) -> Result<Option<Sexp>, ReaderError> {
         Some(pair) => pair,
         None => return Ok(None),
     };
+    // The denominator may carry its own sign: `1/-2` is -1/2 (the sign
+    // belongs to the fraction, not to the numerator).
+    let (denom_sign, denom_digits) = match denom.as_bytes().first() {
+        Some(b'-') => (-1i8, &denom[1..]),
+        Some(b'+') => (1i8, &denom[1..]),
+        _ => (1i8, denom),
+    };
     if numer.is_empty()
-        || denom.is_empty()
+        || denom_digits.is_empty()
         || !numer.bytes().all(|b| b.is_ascii_digit())
-        || !denom.bytes().all(|b| b.is_ascii_digit())
+        || !denom_digits.bytes().all(|b| b.is_ascii_digit())
     {
         // `1/2x`, `a/b`, `1/2.0`… are not rational syntax — symbols, as
         // before ADR-053.
@@ -672,8 +679,11 @@ fn parse_rational_literal(token: &str) -> Result<Option<Sexp>, ReaderError> {
     }
     let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)
         .ok_or_else(|| ReaderError::MalformedNumber(token.to_string()))?;
-    let d = num_bigint::BigInt::parse_bytes(denom.as_bytes(), 10)
+    let mut d = num_bigint::BigInt::parse_bytes(denom_digits.as_bytes(), 10)
         .ok_or_else(|| ReaderError::MalformedNumber(token.to_string()))?;
+    if denom_sign < 0 {
+        d = -d;
+    }
     if d == num_bigint::BigInt::from(0u8) {
         return Err(ReaderError::RationalLiteralDivisionByZero(token.to_string()));
     }
@@ -695,6 +705,57 @@ fn parse_rational_literal(token: &str) -> Result<Option<Sexp>, ReaderError> {
 pub fn is_integer_syntax(token: &str) -> bool {
     let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Rational literal syntax (ADR-053): `[+-]?[0-9]+/[0-9]+` — the
+/// denominator may carry its own sign. Used by the meta reader, which
+/// refuses the syntax instead of reading it as a symbol.
+pub fn is_rational_syntax(token: &str) -> bool {
+    let body = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let Some((numer, denom)) = body.split_once('/') else {
+        return false;
+    };
+    let denom = denom.strip_prefix(['+', '-']).unwrap_or(denom);
+    !numer.is_empty()
+        && !denom.is_empty()
+        && numer.bytes().all(|b| b.is_ascii_digit())
+        && denom.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The canonical text of a rational literal: the reduced `n/d` for a
+/// non-integral ratio, the decimal integer text for an integral one
+/// (the tower absorbs integers — ADR-053), and `None` when the token
+/// is not rational syntax at all.
+pub fn parse_rational_text(token: &str) -> Option<String> {
+    let body = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let (numer, denom) = body.split_once('/')?;
+    let denom_digits = denom.strip_prefix(['+', '-']).unwrap_or(denom);
+    if numer.is_empty()
+        || denom_digits.is_empty()
+        || !numer.bytes().all(|b| b.is_ascii_digit())
+        || !denom_digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)?;
+    // The denominator carries its OWN sign; the token's leading sign
+    // belongs to the whole fraction.
+    let mut d = num_bigint::BigInt::parse_bytes(denom_digits.as_bytes(), 10)?;
+    if denom.starts_with('-') {
+        d = -d;
+    }
+    if d == num_bigint::BigInt::from(0u8) {
+        return None;
+    }
+    let mut value = num_rational::Ratio::new(n, d);
+    if token.starts_with('-') {
+        value = -value;
+    }
+    if value.is_integer() {
+        Some(value.to_integer().to_string())
+    } else {
+        Some(value.to_string())
+    }
 }
 
 /// Float syntax: a digit somewhere, plus a `.` or an exponent marker.

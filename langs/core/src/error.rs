@@ -41,6 +41,12 @@ pub enum ReaderError {
     /// ADR-053: a rational literal with a zero denominator.
     #[error("division by zero in rational literal: {0}")]
     RationalLiteralDivisionByZero(String),
+    /// ADR-053: the self-hosted meta evaluator's reader does not know
+    /// the dotted-pair / rational / complex literal syntax yet. It
+    /// refuses LOUDLY rather than reading `(1 . 2)` as a three-element
+    /// list — a silent divergence would be worse than a gap.
+    #[error("meta evaluator does not support this syntax yet (ADR-053): {0}")]
+    MetaFaceUnsupported(String),
     #[error("nesting deeper than {0} is refused")]
     NestingTooDeep(usize),
     #[error("{error} at line {}, col {}", .span.line, .span.col)]

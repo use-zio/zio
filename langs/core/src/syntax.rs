@@ -193,6 +193,16 @@ pub enum NodeKind {
     Vector,
     Map,
     Char,
+    /// An improper list `(a b . c)` (ADR-053): the children are the spine
+    /// items followed by the tail item, so the tail is always the last
+    /// child and the spine is never empty.
+    Dotted,
+    /// An exact rational literal `3/2` (ADR-053): the exact `n/d` decimal
+    /// text rides the `value` slot, never a float approximation.
+    Rational,
+    /// A complex literal `#c(real imag)` (ADR-053): the two REAL parts are
+    /// the children, in source order.
+    Complex,
 }
 
 impl NodeKind {
@@ -209,6 +219,9 @@ impl NodeKind {
             NodeKind::Vector => "vector",
             NodeKind::Map => "map",
             NodeKind::Char => "char",
+            NodeKind::Dotted => "dotted",
+            NodeKind::Rational => "rational",
+            NodeKind::Complex => "complex",
         }
     }
 
@@ -225,9 +238,49 @@ impl NodeKind {
             "vector" => NodeKind::Vector,
             "map" => NodeKind::Map,
             "char" => NodeKind::Char,
+            "dotted" => NodeKind::Dotted,
+            "rational" => NodeKind::Rational,
+            "complex" => NodeKind::Complex,
             _ => return None,
         })
     }
+}
+
+/// Parse the exact rational text a `Rational` node carries: `n/d` with
+/// arbitrary-precision decimals on both sides. Fails closed on a zero
+/// denominator and on an integer-valued ratio — a Rational node is a
+/// tower `Rational`, never a dressed-up integer (the reader absorbs
+/// `4/2` before a node can exist). The ratio comes back normalized
+/// (reduced, positive denominator), so the parsed value always displays
+/// in canonical form.
+pub(crate) fn parse_exact_ratio(
+    text: &str,
+) -> Result<num_rational::Ratio<num_bigint::BigInt>, String> {
+    let (numer, denom) = text
+        .split_once('/')
+        .ok_or_else(|| format!("not exact rational text: {text}"))?;
+    // Signs: the numerator may carry one and the denominator carries its
+    // own (`-1/2`, `1/-2`).
+    let n = num_bigint::BigInt::parse_bytes(
+        numer.strip_prefix(['+', '-']).unwrap_or(numer).as_bytes(),
+        10,
+    )
+    .ok_or_else(|| format!("not exact rational text: {text}"))?;
+    let n = if numer.starts_with('-') { -n } else { n };
+    let d = num_bigint::BigInt::parse_bytes(
+        denom.strip_prefix(['+', '-']).unwrap_or(denom).as_bytes(),
+        10,
+    )
+    .ok_or_else(|| format!("not exact rational text: {text}"))?;
+    let d = if denom.starts_with('-') { -d } else { d };
+    if d == num_bigint::BigInt::from(0u8) {
+        return Err(format!("rational denominator is zero: {text}"));
+    }
+    let ratio = num_rational::Ratio::new(n, d);
+    if ratio.is_integer() {
+        return Err(format!("rational text carries an absorbed integer: {text}"));
+    }
+    Ok(ratio)
 }
 
 impl SyntaxNode {
@@ -246,21 +299,22 @@ impl SyntaxNode {
             Sexp::Symbol(s, _) => (NodeKind::Symbol, Some(s.clone()), Vec::new()),
             Sexp::Keyword(k, _) => (NodeKind::Keyword, Some(k.clone()), Vec::new()),
             Sexp::Char(c, _) => (NodeKind::Char, Some(c.to_string()), Vec::new()),
-            // Rational literals keep their exact text in the float node —
-            // NodeKind has no rational variant and the display text
-            // round-trips either way.
-            Sexp::Rational(r, _) => (NodeKind::Float, Some(r.to_string()), Vec::new()),
+            // ADR-053: the exact `n/d` text stays in the node value — the
+            // rational is re-parsed on the way out, never run through a
+            // float.
+            Sexp::Rational(r, _) => (NodeKind::Rational, Some(r.to_string()), Vec::new()),
+            // ADR-053: #C(real imag) — the two REAL parts as children, in
+            // source order.
             Sexp::Complex(a, b, _) => (
-                NodeKind::List,
+                NodeKind::Complex,
                 None,
                 vec![SyntaxNode::from_sexp(a), SyntaxNode::from_sexp(b)],
             ),
+            // ADR-053: the spine children plus the tail child — the tail
+            // is always the LAST child, so the `.` survives the bridge
+            // structurally instead of riding a marker.
             Sexp::Dotted(l, t, _) => (
-                // The spine children plus the tail child; the dotted
-                // marker rides the first child list only if the spine is
-                // empty — otherwise the tail is the last child and the
-                // `.` is implied by its position after the spine.
-                NodeKind::List,
+                NodeKind::Dotted,
                 None,
                 l.iter()
                     .map(SyntaxNode::from_sexp)
@@ -308,6 +362,9 @@ impl SyntaxNode {
     pub fn to_sexp(&self) -> Result<Sexp, crate::error::EvalError> {
         self.validate_node()?;
         let span = self.span;
+        let invalid = |reason: &str| {
+            crate::error::EvalError::invalid_form(reason.to_string()).with_opt_span(span)
+        };
         let text = || self.value.as_deref().expect("validated syntax payload");
         Ok(match &self.kind {
             NodeKind::Nil => Sexp::Nil,
@@ -352,6 +409,40 @@ impl SyntaxNode {
                 }
                 Sexp::Map(map, span)
             }
+            // ADR-053: the last child is the improper tail; the spine is
+            // whatever came before it (validated non-empty).
+            NodeKind::Dotted => {
+                let mut items: Vec<Sexp> = Vec::with_capacity(self.children.len());
+                for child in &self.children {
+                    items.push(child.to_sexp()?);
+                }
+                let tail = items
+                    .pop()
+                    .ok_or_else(|| invalid("dotted node needs a tail"))?;
+                Sexp::Dotted(items.into_iter().collect(), Box::new(tail), span)
+            }
+            // The exact text re-parses into a normalized ratio; malformed
+            // or integer-valued texts are typed rejections, never floats.
+            NodeKind::Rational => {
+                let ratio = parse_exact_ratio(text())
+                    .map_err(|reason| invalid(&reason))?;
+                Sexp::Rational(ratio, span)
+            }
+            NodeKind::Complex => Sexp::Complex(
+                Box::new(
+                    self.children
+                        .first()
+                        .ok_or_else(|| invalid("complex node needs two parts"))?
+                        .to_sexp()?,
+                ),
+                Box::new(
+                    self.children
+                        .get(1)
+                        .ok_or_else(|| invalid("complex node needs two parts"))?
+                        .to_sexp()?,
+                ),
+                span,
+            ),
         })
     }
 
@@ -453,7 +544,12 @@ impl SyntaxNode {
                 return Err(invalid());
             }
         }
-        let container = matches!(self.kind, NodeKind::List | NodeKind::Vector | NodeKind::Map);
+        // ADR-053: Dotted and Complex are containers (no scalar payload);
+        // Rational is an atom whose exact text must re-parse.
+        let container = matches!(
+            self.kind,
+            NodeKind::List | NodeKind::Vector | NodeKind::Map | NodeKind::Dotted | NodeKind::Complex
+        );
         if container || self.kind == NodeKind::Nil {
             if self.value.is_some() {
                 return Err(invalid());
@@ -469,6 +565,7 @@ impl SyntaxNode {
                 NodeKind::Char => text.chars().count() == 1,
                 NodeKind::Symbol => !text.is_empty(),
                 NodeKind::Keyword | NodeKind::String => true,
+                NodeKind::Rational => parse_exact_ratio(text).is_ok(),
                 _ => false,
             };
             if !valid {
@@ -479,6 +576,15 @@ impl SyntaxNode {
             return Err(invalid());
         }
         if self.kind == NodeKind::Map && !self.children.len().is_multiple_of(2) {
+            return Err(invalid());
+        }
+        // The tail is always the LAST child and the spine is never empty
+        // (the invariant Value::dotted maintains); a complex is exactly
+        // two REAL parts.
+        if self.kind == NodeKind::Dotted && self.children.len() < 2 {
+            return Err(invalid());
+        }
+        if self.kind == NodeKind::Complex && self.children.len() != 2 {
             return Err(invalid());
         }
         Ok(())
