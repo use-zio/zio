@@ -80,7 +80,12 @@ function initDocExecution() {
     if (ready && worker) { execute(); return; }
     status!.textContent = '首次加载 WASM 引擎…';
     try {
-      const current = new Worker(new URL('./doc-worker.ts', import.meta.url), { type: 'module' });
+      const current = // Bun.build 不改写 worker 说明符（new URL('./doc-worker.ts') 原样进产物
+    // → 运行期 404，实测）。doc-worker.ts 本身是打包入口，产物名固定
+    // doc-worker.js——按 zt-base 在运行时拼出真实 URL。Worker 内引擎的
+    // 缓存击穿退化为 ?v=dev：doc-worker.js 与 wasm 都是 no-cache，正确性
+    // 由 no-cache 重验保证。
+    new Worker(`${(document.querySelector('meta[name="zt-base"]')?.getAttribute('content') ?? '').replace(/\/$/, '')}/_assets/doc-worker.js`, { type: 'module' });
       worker = current;
       timer = window.setTimeout(() => {
         discard('引擎加载超时；请检查网络并重试。');

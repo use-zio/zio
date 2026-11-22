@@ -262,7 +262,8 @@
     (html--site-page path (get ctx :build-info {}) "zh"
                      (str title " — Zio")
                      (if (= (get page "description" "") "") title (get page "description" ""))
-                     body site--base-scripts [])))
+                     body site--base-scripts []
+                     (site--star-ctx ctx path))))
 
 ;; 首页（index.astro 同形：hero + REPL + 快速开始 + 任务/特性清单）。
 (defn site--home-page [ctx site]
@@ -341,10 +342,172 @@
                "<div class=\"container\">\n"
                "<p class=\"section-link\">程序写法见<a href=\"/syntax/\">语法参考</a>，函数细节见<a href=\"/reference/functions/\">函数地图</a>，能力与支持范围见<a href=\"/roadmap/\">能力路线</a>。设计目标与实现进度分开阅读。</p>\n"
                "</div>\n</section>\n")]
-    (html--site-page "/" (get ctx :build-info {}) "zh"
-                     "Zio — 通用 Lisp 编程语言"
+    ;; 旧首页的星图等价去向（/welcome/）：hero + REPL + 快速开始原样保留。
+    (html--site-page "/welcome/" (get ctx :build-info {}) "zh"
+                     "Zio 是什么 — Zio"
                      "Zio 是 Lisp 家族的通用编程语言。从表达式、函数与数据开始，探索库与使用场景，在浏览器在线运行代码。"
-                     body ["repl-entry.js"] [])))
+                     body ["repl-entry.js"] []
+                     (site--star-ctx ctx "/welcome/"))))
+
+;; ── 星图壳（site-star-map.org：2D 星空首页 + 三栏聚焦） ────────────────
+;; star-graph.json 与站点内容同源构建（build-star-graph.mjs）；SSR 只做
+;; 路由→节点查找与语义邻接渲染，不推导关系。客户端 star-map.js 读同一份
+;; 产物画星空；禁 JS 时语义卡片/邻接列表即完整探索面。
+
+;; 固定路由 → 星图节点 id（星球落点与附属页）；动态段位在 site--star-id-for。
+(def site--star-route-ids
+  {"/intro/" "lang-intro"
+   "/tutorial/" "manual"
+   "/reference/" "function-map"
+   "/v/v1/zh/concepts/" "concepts"
+   "/playground/" "repl"
+   "/blocks/" "apps"
+   "/reference/functions/" "functions-index"
+   "/tools/" "tools-index"
+   "/map/" "map-view"
+   "/roadmap/" "roadmap-page"
+   "/agent/" "agent-page"
+   "/download/" "download-page"
+   "/welcome/" "welcome"
+   "/sicp-guide/" "sicp-guide"
+   "/contribute/" "contribute"
+   "/syntax/" "syntax"
+   "/libraries/" "libraries"
+   "/cl-compat/" "cl-compat"
+   "/concepts/version-maps/" "concepts/version-maps"})
+
+(defn site--star-id-for [path segs]
+  (let* [fixed (get site--star-route-ids path nil)
+         n (count segs)
+         s0 (get segs 0 nil)]
+    (cond
+      ((not (nil? fixed)) fixed)
+      ;; /v/<ver>/<lang>/concepts/<id>/ → concept/<id>
+      ((and (>= n 5) (= s0 "v") (= (get segs 3 nil) "concepts"))
+       (str "concept/" (get segs 4 nil)))
+      ;; /v/<ver>/<lang>/experiments/<id>/ → experiment/<id>
+      ((and (>= n 5) (= s0 "v") (= (get segs 3 nil) "experiments"))
+       (str "experiment/" (get segs 4 nil)))
+      ;; /reference/<module>/ → module/<module>（functions/ 由固定表接走）
+      ((and (= n 2) (= s0 "reference"))
+       (str "module/" (get segs 1 nil)))
+      ;; /tools/<tool>/ → tool/<tool>
+      ((and (= n 2) (= s0 "tools"))
+       (str "tool/" (get segs 1 nil)))
+      ;; /<family>/<page>/ → 页面 id 同形（intro/x、map/x、tutorial/x）
+      ((= n 2)
+       (str s0 "/" (get segs 1 nil)))
+      (else nil))))
+
+(defn site--star-node [star path]
+  (if (nil? star)
+    nil
+    (let* [p (if (str-ends-with? path "/") path (str path "/"))
+           segs (filter (fn [s] (not (= s ""))) (str-split "/" p))
+           id (site--star-id-for p segs)]
+      (if (nil? id)
+        nil
+        (get (get star "nodes" {}) id nil)))))
+
+(defn site--star-links [nodes ids]
+  (str-join ""
+    (map (fn [id]
+           (let [n (get nodes id nil)]
+             (if (nil? n)
+               ""
+               (str "<a class=\"star-adj-link\" data-star-id=\"" (html--escape id)
+                    "\" href=\"" (html--escape (get n "route" "/")) "\">"
+                    (html--escape (get n "title" id)) "</a>"))))
+         ids)))
+
+(defn site--star-group [nodes label ids]
+  (if (empty? ids)
+    ""
+    (str "<div class=\"star-adj-group\"><h4>" label "</h4>"
+         "<nav>" (site--star-links nodes ids) "</nav></div>")))
+
+(defn site--star-adjacency [star node]
+  (let* [nodes (get star "nodes" {})
+         module-id (get node "module" nil)
+         mod-node (if (nil? module-id) nil (get nodes module-id nil))
+         id (get node "id" "")
+         children (get node "children" [])
+         siblings (filter (fn [x] (not (= x id))) (get mod-node "children" []))
+         module-group (if (nil? mod-node)
+                        ""
+                        (str "<div class=\"star-adj-group star-adj-module\"><h4>所属星球</h4><nav>"
+                             (site--star-links nodes [module-id])
+                             "</nav></div>"))
+         sibling-group (if (and (empty? children) (not (empty? siblings)))
+                         (site--star-group nodes "同级页面" siblings)
+                         "")
+         groups (str-join "\n"
+                  [module-group
+                   (site--star-group nodes "子节点" children)
+                   (site--star-group nodes "前置概念" (get node "prereq" []))
+                   (site--star-group nodes "相关节点" (get node "related" []))
+                   (site--star-group nodes "对照" (get node "contrast" []))
+                   sibling-group])]
+    (str "<aside class=\"star-right\" id=\"starRight\" aria-label=\"邻接节点\">"
+         "<div class=\"star-adj-head\"><span class=\"star-adj-title\">关联</span>"
+         "<button type=\"button\" class=\"star-adj-close\" aria-label=\"关闭关联面板\">✕</button></div>"
+         groups
+         "</aside>")))
+
+(defn site--star-left [star current]
+  (let* [modules (get star "modules" [])
+         link (fn [m]
+                (let [mid (get m "id" "")]
+                  (str "<a href=\"" (html--escape (get m "route" "/"))
+                       "\" data-star-id=\"" (html--escape mid) "\""
+                       (if (= (get m "route" "") current) " aria-current=\"page\"" "")
+                       ">" (html--escape (get m "title" "")) "</a>")))]
+    (str "<aside class=\"star-left\" id=\"starLeft\" aria-label=\"星图总览\">"
+         "<div class=\"star-left-head\"><a href=\"/\" class=\"star-overview-link\">↩ 星图总览</a></div>"
+         "<canvas class=\"star-canvas star-canvas-mini\" data-star-mode=\"mini\" aria-hidden=\"true\"></canvas>"
+         "<nav class=\"star-module-list\" aria-label=\"一级星球\">"
+         (str-join "" (map link modules))
+         "</nav>"
+         "</aside>")))
+
+;; 星图壳上下文：nil = 路由不在图内（保持阅读形）；否则三栏包裹所需三件。
+(defn site--star-ctx [ctx path]
+  (let* [star (get ctx :star-graph nil)
+         node (site--star-node star path)]
+    (if (nil? node)
+      nil
+      (let [current (get node "route" path)]
+        {:current current
+         :left (site--star-left star current)
+         :right (site--star-adjacency star node)}))))
+
+;; 星空首页（site-star-map.org §从首页进入一个星球）：中央六个一级星球，
+;; canvas 星空 + 语义卡片兜底；禁 JS 时卡片即完整入口。
+(defn site--star-home-page [ctx]
+  (let* [star (get ctx :star-graph nil)
+         nodes (get star "nodes" {})
+         card (fn [m]
+                (let* [mid (get m "id" "")
+                       n (get nodes mid {})
+                       cnt (count (get n "children" []))]
+                  (str "<a class=\"star-card\" data-star-id=\"" (html--escape mid)
+                       "\" href=\"" (html--escape (get m "route" "/")) "\">"
+                       "<span class=\"star-card-star\" aria-hidden=\"true\">✦</span>"
+                       "<span class=\"star-card-title\">" (html--escape (get m "title" "")) "</span>"
+                       "<span class=\"star-card-summary\">" (html--escape (get m "summary" "")) "</span>"
+                       "<span class=\"star-card-count\">" cnt " 个入口</span>"
+                       "</a>")))
+         body (str "<section class=\"star-stage\" aria-label=\"星图总览\">"
+                   "<canvas id=\"starCanvas\" class=\"star-canvas star-canvas-home\" data-star-mode=\"home\" aria-hidden=\"true\"></canvas>"
+                   "<p class=\"star-stage-hint\">六个星球即六类入口 · 点击星球进入 · 键盘 Tab 顺序可达</p>"
+                   "</section>"
+                   "<nav class=\"star-home-cards\" aria-label=\"六个一级入口\">"
+                   (str-join "" (map card (get star "modules" [])))
+                   "</nav>")]
+    (html--site-page "/" (get ctx :build-info {}) "zh"
+                     "Zio — 星图"
+                     "Zio 官网星图：语言介绍、手册、函数地图、构想、交互空间与应用。"
+                     body site--base-scripts [] nil)))
 
 ;; 在线运行页（playground/index.astro 同形：studio REPL）。
 (defn site--playground-page [ctx]
@@ -387,7 +550,8 @@
     (html--site-page "/playground" (get ctx :build-info {}) "zh"
                      "在线运行 Zio — Zio Playground"
                      "在浏览器编辑多行 Zio 源码，通过真实 WebAssembly 会话执行并观察返回值或错误。"
-                     body ["repl-entry.js"] [])))
+                     body ["repl-entry.js"] []
+                     (site--star-ctx ctx "/playground/"))))
 
 ;; 积木工坊（blocks/index.astro 同形：空壳 DOM 由 zio-blocks-editor 全权渲染）。
 (defn site--blocks-page [ctx]
@@ -441,7 +605,8 @@
     (html--site-page "/blocks" (get ctx :build-info {}) "zh"
                      "积木工坊 — Zio Blocks"
                      "Scratch 风格的 Zio 低代码积木编辑器：拖拽积木拼程序，实时生成 zio 源码，共享会话一键运行。"
-                     body ["zio-blocks-editor.js"] ["/_assets/blocks.css"])))
+                     body ["zio-blocks-editor.js"] ["/_assets/blocks.css"]
+                     (site--star-ctx ctx "/blocks/"))))
 
 ;; 语言地图首页（map/index.astro 同形：图谱容器 + 搜索 + 图例）。
 (defn site--map-page [ctx]
@@ -476,7 +641,8 @@
     (html--site-page "/map" (get ctx :build-info {}) "zh"
                      "语言地图 — Zio"
                      "知识图谱形态的 Zio 全景：每个节点是一个特性或设计，逐层展开概念、设计思路与延伸知识——既是 zio 的学习地图，也是语言设计的学习地图。"
-                     body ["map-view.js"] [])))
+                     body ["map-view.js"] []
+                     (site--star-ctx ctx "/map/"))))
 
 ;; 库参考首页（reference/index.astro 同形：模块清单）。
 (defn site--reference-page [ctx site]
@@ -502,7 +668,8 @@
     (html--site-page "/reference" (get ctx :build-info {}) "zh"
                      "库与 API — Zio"
                      "Zio 标准库与内嵌 std 的 API 参考——从源码 doc 注释构建期提取。"
-                     body site--base-scripts [])))
+                     body site--base-scripts []
+                     (site--star-ctx ctx "/reference/"))))
 
 ;; 模块参考页（reference/[...slug].astro 同形：符号锚点导航 + 渲染正文）。
 (defn site--module-page [ctx site module-id]
@@ -544,7 +711,8 @@
         (html--site-page path (get ctx :build-info {}) "zh"
                          (str (get m "title" module-id) " — Zio")
                          (str "Zio 模块 " (get m "file" "") " 的 API 参考。")
-                         body site--base-scripts [])))))
+                         body site--base-scripts []
+                         (site--star-ctx ctx path))))))
 
 ;; 函数地图页（reference/functions.astro 同形：控制条 + 列表/图谱容器；
 ;; 数据客户端 fetch symbols.json，搜索/过滤全部本地）。
@@ -601,7 +769,8 @@
     (html--site-page "/reference/functions" (get ctx :build-info {}) "zh"
                      "函数地图 — Zio"
                      "搜索 Zio 全部函数、宏与特殊形式：签名、文档、示例，示例可在共享会话中直接运行。"
-                     body ["function-map.js"] [])))
+                     body ["function-map.js"] []
+                     (site--star-ctx ctx "/reference/functions/"))))
 
 ;; 符号详情页（reference/functions/[name].astro 同形）。URL 段是 symbolSlug
 ;; slug（客户端列表链接的落点）——经构建期 slug 表换回名字。
@@ -645,7 +814,10 @@
                              (get ctx :build-info {}) "zh"
                              (str name " — Zio 函数地图")
                              (str "Zio 符号 " name " 的文档。")
-                             body site--base-scripts [])))))))))
+                             body site--base-scripts []
+                             (site--star-ctx ctx (str "/reference/"
+                                                     (str-replace (or (get sym "module" nil) "") "/" "-")
+                                                     "/")))))))))))
 
 ;; 工具首页与详情（tools/index.astro、tools/[slug].astro 同形）。
 (defn site--tools-page [ctx site]
@@ -670,7 +842,8 @@
     (html--site-page "/tools" (get ctx :build-info {}) "zh"
                      "工具 — Zio"
                      "用 zio 自身编写的仓库工具——注释即文档。"
-                     body site--base-scripts [])))
+                     body site--base-scripts []
+                     (site--star-ctx ctx "/tools/"))))
 
 (defn site--tool-page [ctx site tool-id]
   (let* [tools (get site "tools" [])
@@ -714,7 +887,8 @@
         (html--site-page path (get ctx :build-info {}) "zh"
                          (str (get m "title" tool-id) " — Zio 工具")
                          (str "Zio 工具 " (get m "file" "") " 的文档与可运行示例。")
-                         body site--base-scripts [])))))
+                         body site--base-scripts []
+                         (site--star-ctx ctx path))))))
 
 ;; 文档执行面板（DocExecution.astro 同形 DOM；工具/路线图页挂载）。
 (defn site--doc-execution-panel []
@@ -876,7 +1050,8 @@
     (html--site-page "/roadmap" (get ctx :build-info {}) "zh"
                      "能力路线 — Zio"
                      "Zio 能力路线：交付状态、环境边界与可运行示例。"
-                     body site--base-scripts [])))
+                     body site--base-scripts []
+                     (site--star-ctx ctx "/roadmap/"))))
 
 ;; Agent 场景页（agent/index.astro 同形：三场景卡 + 训练区；scripts-agent 驱动）。
 (defn site--agent-page [ctx site]
@@ -926,7 +1101,8 @@
     (html--site-page "/agent" (get ctx :build-info {}) "zh"
                      "Agent 与自动化 — Zio"
                      "用 Zio 源码现场演示工具调用代理、CSP 多智能体与结构化输出管道。"
-                     body ["agent-entry.js"] [])))
+                     body ["agent-entry.js"] []
+                     (site--star-ctx ctx "/agent/"))))
 
 ;; 下载页（download/index.astro 同形：发行快照 → 卡片与产物表）。
 (defn site--download-page [ctx site]
@@ -1001,7 +1177,8 @@
     (html--site-page "/download" (get ctx :build-info {}) "zh"
                      "下载 — Zio"
                      "安装 Zio CLI（npm 或平台归档）或在浏览器直接运行。"
-                     body site--base-scripts [])))
+                     body site--base-scripts []
+                     (site--star-ctx ctx "/download/"))))
 
 ;; 公共页渲染缓存（P7-d 同纪律：键含 site-content 摘要分区）。
 (defn site--cached [ctx cache digest kind id render]
@@ -1025,10 +1202,15 @@
       ((not (nil? refusal)) refusal)
       ((nil? site) nil)
       (else
-        (let* [digest (get site :digest "")
+        (let* [digest (str (get site :digest "")
+                           "+"
+                           (get (get ctx :star-graph nil) :digest ""))
               cached (fn [kind id render] (site--cached ctx cache digest kind id render))]
           (cond
-            ((= head "") (cached "page" "home" (fn [] (site--home-page ctx site))))
+            ;; 星空首页（site-star-map.org：默认 2D 星图）。
+            ((= head "") (cached "page" "star-home" (fn [] (site--star-home-page ctx))))
+            ;; 旧首页的等价去向。
+            ((and (= head "welcome") (= n 1)) (cached "page" "welcome" (fn [] (site--home-page ctx site))))
             ((= head "intro")
               (cond
                 ((= n 1) (cached "doc" "intro" (fn [] (site--doc-page ctx site "/intro/" "intro" nil))))

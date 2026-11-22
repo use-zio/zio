@@ -224,6 +224,11 @@
          site-digest (site--load-digest argv config web-root "site-content.json")
          site (assoc site-json :digest site-digest)
          symbols (site--load-json argv config web-root "symbols.json" true)
+         ;; 星图节点/关系（build-star-graph.mjs 产物）——SSR 邻接与客户端
+         ;; canvas 同源；fail-closed 同站点内容。
+         star-graph-json (site--load-json argv config web-root "star-graph.json" true)
+         star-digest (site--load-digest argv config web-root "star-graph.json")
+         star-graph (assoc star-graph-json :digest star-digest)
          build-info (site--load-build-info argv config web-root)
          release (site--load-json argv config web-root "release-latest.json" false)
          listener (host/http-listen {:address bind :timeout-ms 30000 :max-queue 64})
@@ -232,7 +237,8 @@
          oidc (oidc--config)
          ctx (assoc {:bind bind :web-root web-root :app-root app-root
                      :mounts mounts :content content :oidc oidc
-                     :site site :symbols symbols :build-info build-info :release release}
+                     :site site :symbols symbols :build-info build-info :release release
+                     :star-graph star-graph}
                     :listener listener)
          ;; 启动事实落一行 NDJSON（host/stdio-write），集成时可 grep 定位；
          ;; 失败不打断启动——日志不是关键路径。OIDC 只记是否配置，绝不

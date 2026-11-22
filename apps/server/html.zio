@@ -102,15 +102,33 @@
 ;; （main.zio 启动期从 site-build-info.json 载入）；scripts = 本页附加模块
 ;; 脚本 src 向量（壳自带 /_assets/site-entry.js）；extra-css = 附加样式表。
 ;; path 用于导航分区高亮（stripBase 后与 Base.astro 同规则）。
-(defn html--site-page [path info lang title description body scripts extra-css]
-  (let* [scripts-tags (str-join "\n"
+;; star = 星图壳上下文（site--star-ctx 产物）：nil 保持阅读形；非 nil 时
+;; body 包进三栏聚焦（左总览 dock / 中内容 / 右邻接）——星图脚本与样式
+;; 随壳常载，客户端对无 canvas 页面自动空转。
+(defn html--site-page [path info lang title description body scripts extra-css star]
+  (let* [commit-bust (let [c (get info "commit" "dev")]
+                       (if (or (= c "dev") (nil? c)) "?v=dev" (str "?v=" (subs c 0 12))))
+        scripts-tags (str-join "\n"
                         (map (fn [src]
-                               (str "<script type=\"module\" src=\"/_assets/" (html--escape src) "\"></script>"))
+                               (str "<script type=\"module\" src=\"/_assets/" (html--escape src) commit-bust "\"></script>"))
                              scripts))
         css-tags (str-join "\n"
                    (map (fn [href]
                           (str "<link rel=\"stylesheet\" href=\"" (html--escape href) "\">"))
-                        extra-css))]
+                        extra-css))
+        body2 (if (nil? star)
+                body
+                (str "<div class=\"star-shell\" data-star-current=\""
+                     (html--escape (get star :current ""))
+                     "\">\n"
+                     "<button type=\"button\" class=\"star-dock-btn\" data-dock=\"starLeft\" aria-expanded=\"false\" aria-controls=\"starLeft\">总览</button>\n"
+                     "<button type=\"button\" class=\"star-dock-btn star-dock-btn-right\" data-dock=\"starRight\" aria-expanded=\"false\" aria-controls=\"starRight\">关联</button>\n"
+                     (get star :left "")
+                     "<div class=\"star-center\">\n"
+                     body
+                     "\n</div>\n"
+                     (get star :right "")
+                     "</div>\n"))]
     (str "<!DOCTYPE html>\n"
          "<html lang=\"" (html--escape lang) "\">\n"
          "<head>\n"
@@ -126,8 +144,9 @@
          "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n"
          "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/brand/png/zio-icon-32.png\">\n"
          "<link rel=\"apple-touch-icon\" href=\"/brand/png/apple-touch-icon.png\">\n"
-         "<link rel=\"stylesheet\" href=\"/_assets/global.css\">\n"
-         "<link rel=\"stylesheet\" href=\"/_assets/pages.css\">\n"
+         "<link rel=\"stylesheet\" href=\"/_assets/global.css" commit-bust "\">\n"
+         "<link rel=\"stylesheet\" href=\"/_assets/pages.css" commit-bust "\">\n"
+         "<link rel=\"stylesheet\" href=\"/_assets/star.css" commit-bust "\">\n"
          css-tags
          "\n</head>\n"
          "<body>\n"
@@ -160,9 +179,12 @@
          "</header>\n"
          "<div id=\"navScrim\" class=\"drawer-scrim\"></div>\n"
          "<main>\n"
-         body
+         body2
          "\n</main>\n"
-         "<script type=\"module\" src=\"/_assets/site-entry.js\"></script>\n"
+         ;; 入口脚本未哈希命名：浏览器启发式缓存靠 commit 击穿戳打断
+         ;;（与 engine.ts 的 wasm 戳同一事实源）。
+         "<script type=\"module\" src=\"/_assets/site-entry.js" commit-bust "\"></script>\n"
+         "<script type=\"module\" src=\"/_assets/star-map.js" commit-bust "\"></script>\n"
          scripts-tags
          "\n<footer>\n"
          "<div class=\"container footer-grid\">"
@@ -197,7 +219,8 @@
                    description
                    body
                    []
-                   []))
+                   []
+                   nil))
 
 ;; ── 内容索引访问（索引由 content.zio 建立） ─────────────────────────
 
@@ -305,11 +328,13 @@
          prereqs (map (fn [r] (get r "target" ""))
                       (filter (fn [r] (= (get r "kind" "") "prerequisite")) relations))
          successors (content--successors content ver id)]
-    (html--page ctx lang
+    ;; 星图壳：v1/zh 概念在 star-graph 里有节点（右侧邻接=前置/相关/对照）；
+    ;; 其他版本/语言不在图内 → star 为 nil，保持阅读形。原嵌套 <main> 一并
+    ;; 剥掉（壳自身已提供 main）。
+    (html--site-page (str base "/concepts/" id "/") (get ctx :build-info {}) lang
       (str title " — " ver "/" lang " — zioge 概念")
       (str "zioge 概念「" title "」（" ver "/" lang "）——语义 HTML，零 JS 可读")
-      (str "<main>\n"
-           "<nav class=\"switches\" aria-label=\"版本与语言\">\n"
+      (str "<nav class=\"switches\" aria-label=\"版本与语言\">\n"
            "<p>版本：" (html--version-switches content ver lang id) "</p>\n"
            "<p>语言：" (html--lang-switches content ver lang id) "</p>\n"
            "<p><a href=\"" base "/concepts\">概念列表</a></p>\n"
@@ -327,18 +352,19 @@
            (html--relation-list content ver lang "前序概念" prereqs)
            (html--relation-list content ver lang "后续概念" successors)
            (html--experiment-list content ver lang (get entry "experiments" []))
-           "</section>\n"
-           "</main>\n"))))
+           "</section>\n")
+      [] []
+      (site--star-ctx ctx (str base "/concepts/" id "/")))))
 
 ;; 概念列表页：列出该版本概念目录的全部 id（含继承概念）。
 (defn html--list-page [ctx content ver lang]
   (let [ids (or (html--ids-at content ver) [])
         base (str "/v/" ver "/" lang)]
-    (html--page ctx lang
+    ;; 星图壳：v1/zh 概念列表即「构想」星球落点（/v/v1/zh/concepts/）。
+    (html--site-page (str base "/concepts/") (get ctx :build-info {}) lang
       (str "概念列表 — " ver "/" lang " — zioge")
       (str "zioge 概念目录（" ver "/" lang "），共 " (count ids) " 个概念")
-      (str "<main>\n"
-           "<h1>概念列表（" (html--escape ver) " · " (html--escape lang) "）</h1>\n"
+      (str "<h1>概念列表（" (html--escape ver) " · " (html--escape lang) "）</h1>\n"
            "<nav class=\"switches\" aria-label=\"版本与语言\">\n"
            "<p>版本："
            (str-join " · "
@@ -378,8 +404,9 @@
                                "")
                              "</li>"))))
                   ids))
-           "\n</ul>\n"
-           "</main>\n"))))
+           "\n</ul>\n")
+      [] []
+      (site--star-ctx ctx (str base "/concepts/")))))
 
 ;; 实验页：正文（含种子代码与逐步命令，已在 <pre><code> 里）+ 步骤总览表
 ;; （编号 / 步骤 / 预期观察）。纯展示——执行走 /api/experiments。
@@ -391,11 +418,11 @@
          resolved (content--resolve content ver lang concept-id)
          steps (get entry "steps" [])
          numbering (range (count steps))]
-    (html--page ctx lang
+    ;; 星图壳：实验页（zh 实验在 star-graph 有节点；其他语言不在图内）。
+    (html--site-page (str base "/experiments/" exp-id "/") (get ctx :build-info {}) lang
       (str title " — " ver "/" lang " — zioge 实验")
       (str "zioge 实验「" title "」（" ver "/" lang "）——步骤代码与预期观察，零 JS 可读")
-      (str "<main>\n"
-           "<nav class=\"switches\" aria-label=\"位置\">\n"
+      (str "<nav class=\"switches\" aria-label=\"位置\">\n"
            (if (nil? resolved)
              (str "<p>关联概念 " (html--escape concept-id)
                   "（<span class=\"missing\">在 " (html--escape ver) "/" (html--escape lang)
@@ -431,8 +458,9 @@
            "<button type=\"submit\">创建会话并进入</button>\n"
            "</form>\n"
            "<p class=\"note\">JSON API 同一能力走 <code>POST /api/experiments</code>；两条路径共用同一 runner 合同。</p>\n"
-           "</section>\n"
-           "</main>\n"))))
+           "</section>\n")
+      [] []
+      (site--star-ctx ctx (str base "/experiments/" exp-id "/")))))
 
 ;; §11.4-2: 无 JS 会话页——步骤运行表单、最近观察、重置/关闭表单。
 ;; 全部为原生表单与语义 HTML；观察来自真实 runner 交付。

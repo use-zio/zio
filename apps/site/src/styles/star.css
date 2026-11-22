@@ -1,0 +1,275 @@
+/* star.css — 星图壳与星空首页（site-star-map.org）。
+   三栏聚焦：桌面左总览/中内容/右邻接；窄屏中央优先，「总览」「关联」
+   按钮开抽屉。星空画布永远是深空底（星图自身的视觉，不随主题翻转）。 */
+
+.star-shell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr) 264px;
+  gap: 18px;
+  align-items: start;
+  max-width: 1560px;
+  margin: 0 auto;
+  padding: 14px clamp(12px, 3vw, 28px) 48px;
+}
+
+.star-center {
+  min-width: 0;
+}
+.star-center .container {
+  max-width: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* ── 左 dock：总览 ─────────────────────────────────────────────── */
+.star-left {
+  position: sticky;
+  top: 76px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--card, #fff);
+}
+.star-left-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.star-overview-link {
+  font-weight: 600;
+  font-size: 14px;
+  text-decoration: none;
+}
+.star-canvas {
+  display: block;
+  width: 100%;
+}
+.star-canvas-mini {
+  height: 190px;
+}
+.star-module-list {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 2px;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+.star-module-list a {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  text-decoration: none;
+  color: inherit;
+}
+.star-module-list a:hover {
+  background: var(--hover, rgba(100, 116, 139, 0.12));
+}
+.star-module-list a[aria-current="page"] {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.14));
+  font-weight: 600;
+}
+
+/* ── 右栏：邻接（关系有名称：所属星球/子节点/前置/相关/对照/同级） ── */
+.star-right {
+  position: sticky;
+  top: 76px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px;
+  background: var(--card, #fff);
+  padding: 12px 14px 16px;
+  max-height: calc(100vh - 100px);
+  overflow: auto;
+}
+.star-adj-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.star-adj-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+.star-adj-close {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  color: inherit;
+  display: none;
+}
+.star-adj-group {
+  margin-top: 10px;
+}
+.star-adj-group h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--muted, #64748b);
+}
+.star-adj-group nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.star-adj-link {
+  font-size: 13.5px;
+  text-decoration: none;
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin-left: -8px;
+}
+.star-adj-link:hover {
+  background: var(--hover, rgba(100, 116, 139, 0.12));
+}
+
+/* ── 星空首页 ──────────────────────────────────────────────────── */
+.star-stage {
+  position: relative;
+  height: min(72vh, 660px);
+  background: #070b14;
+  overflow: hidden;
+}
+.star-canvas-home {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  cursor: default;
+}
+.star-stage-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  text-align: center;
+  color: rgba(203, 213, 225, 0.72);
+  font-size: 13px;
+  margin: 0;
+  pointer-events: none;
+}
+.star-home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+  max-width: 1200px;
+  margin: 26px auto 48px;
+  padding: 0 clamp(12px, 3vw, 28px);
+}
+.star-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px;
+  text-decoration: none;
+  color: inherit;
+  background: var(--card, #fff);
+}
+.star-card:hover {
+  border-color: var(--accent, #3b82f6);
+  box-shadow: 0 4px 18px rgba(59, 130, 246, 0.14);
+}
+.star-card-star {
+  color: var(--accent, #3b82f6);
+  font-size: 18px;
+  line-height: 1;
+}
+.star-card-title {
+  font-weight: 700;
+  font-size: 16px;
+}
+.star-card-summary {
+  font-size: 13.5px;
+  color: var(--muted, #64748b);
+}
+.star-card-count {
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  opacity: 0.8;
+}
+
+/* ── 窄屏：中央优先，左右由按钮开抽屉（设计 §窄屏） ─────────────── */
+.star-dock-btn {
+  display: none;
+}
+
+@media (max-width: 1080px) {
+  .star-shell {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+  .star-right {
+    position: fixed;
+    z-index: 60;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 86vw);
+    max-height: none;
+    border-radius: 14px 0 0 14px;
+    transform: translateX(105%);
+    transition: transform 0.22s ease;
+  }
+  .star-right.open {
+    transform: none;
+    box-shadow: -12px 0 40px rgba(2, 6, 23, 0.35);
+  }
+  .star-adj-close {
+    display: block;
+  }
+  .star-dock-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    position: fixed;
+    z-index: 55;
+    right: 14px;
+    bottom: 16px;
+    padding: 10px 16px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #e2e8f0);
+    background: var(--card, #fff);
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+    box-shadow: 0 6px 22px rgba(2, 6, 23, 0.18);
+  }
+  .star-dock-btn-right {
+    bottom: 64px;
+  }
+}
+
+@media (max-width: 760px) {
+  .star-shell {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 8px;
+  }
+  .star-left {
+    position: fixed;
+    z-index: 60;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(300px, 84vw);
+    border-radius: 0 14px 14px 0;
+    overflow: auto;
+    transform: translateX(-105%);
+    transition: transform 0.22s ease;
+  }
+  .star-left.open {
+    transform: none;
+    box-shadow: 12px 0 40px rgba(2, 6, 23, 0.35);
+  }
+  .star-stage {
+    height: min(56vh, 480px);
+    border-radius: 0 0 14px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .star-right,
+  .star-left {
+    transition: none;
+  }
+}
