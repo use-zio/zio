@@ -959,8 +959,8 @@
                       (else (recur (+ i 1))))))
          rows (str-join "\n"
                 (map (fn [a]
-                       (let [name (get a "name" "")
-                             sha (sha-of name)]
+                       (let* [name (get a "name" "")
+                              sha (sha-of name)]
                          (str "<tr><td><code>" (html--escape name) "</code></td>"
                               "<td>" (site--human-size (get a "bytes" 0)) "</td>"
                               "<td>" (if (nil? sha)
