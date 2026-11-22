@@ -48,11 +48,12 @@ const ARCH_NAMES = {
 // 输出算成未提交修改，连跑两次得到的身份就不同了。站点侧与 npm 侧用同一条
 // 规则，两边对账时读到的是同一件事。
 const IDENTITY_FILE = 'contribs/node/zio-core/build-info.json';
-// 构建写出的文件不算工作树脏：它们是构建的产物，不是构建的输入（身份文件与
-// 站点构建期刷新的发行快照 fetch-release.mjs 同理）。
+// 构建写出的文件不算工作树脏：它们是构建的产物，不是构建的输入（身份文件、
+// 站点构建期刷新的发行快照 fetch-release.mjs、build-wasm.sh 写的 wasm 同理）。
 const BUILD_WRITTEN_FILES = [
   IDENTITY_FILE,
   'apps/site/src/data/release-latest.json',
+  'apps/site/public/wasm/zio_core.wasm',
 ];
 
 export function getBuildInfo(root, env = process.env) {
