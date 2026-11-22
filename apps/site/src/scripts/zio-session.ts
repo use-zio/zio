@@ -119,7 +119,11 @@ function discardWorker() {
   }
 }
 
-export async function run(source: string, timeoutMs = 10_000): Promise<RunResult> {
+export async function run(
+  source: string,
+  timeoutMs = 10_000,
+  opts?: { repl?: boolean },
+): Promise<RunResult> {
   if (!source.trim()) return { ok: true, value: '', output: '', reset: false };
   while (inflight) await new Promise((r) => setTimeout(r, 60));
   // One worker for the whole page: spawn only when none exists. The
@@ -137,6 +141,6 @@ export async function run(source: string, timeoutMs = 10_000): Promise<RunResult
       timer: window.setTimeout(() => discardWorker(), timeoutMs),
       resolve,
     };
-    current.postMessage({ source });
+    current.postMessage({ source, repl: opts?.repl === true });
   });
 }

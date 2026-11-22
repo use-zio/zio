@@ -14,6 +14,10 @@ let recording = false;
 // bundle, so every call site falls back to plain eval().
 type EvalCaptureSession = ZioSession & {
   eval_capture?(code: string): { value: string; output: string; error: boolean };
+  // ADR-053 REPL history: the same capture shape, plus the *1/*2/*3/*e
+  // history shift inside the session. Feature-detected per session like
+  // eval_capture, so an older wasm bundle keeps working.
+  eval_repl_capture?(code: string): { value: string; output: string; error: boolean };
 };
 
 function errorMessage(error: unknown) {
@@ -65,12 +69,30 @@ function clamp(text: string): { text: string; truncated: boolean } {
 loadEngine().then((engine) => {
   const session = engine as EvalCaptureSession;
   const evalCapture = typeof session.eval_capture === 'function' ? session.eval_capture.bind(session) : null;
-  globalThis.onmessage = (event: MessageEvent<{ source: string }>) => {
+  const evalReplCapture = typeof session.eval_repl_capture === 'function' ? session.eval_repl_capture.bind(session) : null;
+  globalThis.onmessage = (event: MessageEvent<{ source: string; repl?: boolean }>) => {
     if (typeof event.data?.source !== 'string') return;
     output = '';
     truncated = false;
     recording = true;
     try {
+      // The bottom REPL dock carries history (ADR-053); doc blocks and
+      // program runs go through the plain capture so they never shift it.
+      if (event.data.repl === true && evalReplCapture) {
+        const result = evalReplCapture(event.data.source);
+        const merged = mergeOutputs(result?.output ?? '', output);
+        const out = clamp(merged);
+        const error = result?.error === true;
+        const rawValue = typeof result?.value === 'string' ? result.value : String(result?.value ?? '');
+        if (error) {
+          const message = rawValue.startsWith('Error:') ? rawValue.slice(7).trimStart() : rawValue;
+          send({ type: 'error', message: message.slice(0, outputLimit), output: out.text, truncated: out.truncated || truncated });
+        } else {
+          const clippedValue = clamp(rawValue);
+          send({ type: 'result', value: clippedValue.text, output: out.text, truncated: out.truncated || clippedValue.truncated || truncated });
+        }
+        return;
+      }
       if (evalCapture) {
         // Preferred path: engine-side capture returns value/output/error in
         // one call. console capture still runs (js/console-log) and is merged

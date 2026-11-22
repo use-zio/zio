@@ -84,7 +84,9 @@ function boot() {
     editor.setValue('');
     appendLog(log, `zio> ${source}`, 'input');
     statusEl.textContent = '执行中…';
-    const result = await run(source, 30_000);
+    // repl: true — this is the REPL surface; the engine shifts
+    // *1/*2/*3/*e per ADR-053. Doc blocks keep plain run().
+    const result = await run(source, 30_000, { repl: true });
     executing = false;
     statusEl.textContent = '';
     if (result.output) appendLog(log, result.output, 'output');

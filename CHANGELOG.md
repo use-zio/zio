@@ -3,6 +3,35 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.7.0 — 2026-11-22（破坏性 minor）
+
+CL 语义全案（ADR-053，2026-11-22 裁决五项一起做）。语义变化以 docs/book（language-reference 数值合同、syntax-reference 点对段、sicp-guide 陷阱节重写）为准，本节记录可观察差异。
+
+### 点对真表示（破坏性）
+
+- `(cons 1 2)` 是 `(1 . 2)`——cons 的第二参可以是任意对象；旧「expected list」类型化拒绝退役。`(a . b)` 是数据：quote 下构造 improper list，表单位置类型化拒绝；打印 `(a b . c)`。`(a . nil)` ≡ `(a)`、`(a . (b . c))` ≡ `(a b . c)`（规范化唯一表示）。
+- **空表与 nil 统一（CL 语义）**：`(list)` 是 `nil`，`(list? nil)` 为 `true`，map/filter 空结果是 `nil`——旧「空表是独立列表值」的 Scheme 式行为退役。
+- `cdr '(1 . 2)` 是 `2`（tail 本身）；`length` 对点对类型化拒绝；`append` 末参任意对象（`(append '(1 2) 3)` → `(1 2 . 3)`）；`member` 返回首匹配起的尾子表（CL 语义，旧布尔语义无此函数）；`list*` 构造点对；`apply` 的点对实参列表展平。
+- 新谓词/别名原生：`eq`/`eql`（同型数值相等）/`equal`（=equal?）/`equalp`（跨型数值 + 大小写不敏感字符串）。
+
+### 数值塔：有理数与复数（破坏性）
+
+- `(/ 3 2)` 是 `3/2`（精确有理数）——旧整数截断除法退役；除尽仍回落整数（`(/ 6 2)` 是 `3`）；`(/ i64::MIN -1)` 现在是精确的任意精度整数（旧溢出错误退役）。
+- 有理数字面量 `1/2`（约简、分母正、整数吸收：`4/2` 是 `2`）；`1/0` 类型化拒绝。精确层（整数/任意精度/有理数）互相运算保持精确。
+- `#C(1 2)` 复数字面量（real/imag 同类：任一部分浮点 → 双方浮点化；恰为整数 0 的 imag 剥离为实数）；打印小写 `#c(a b)`。
+- `(sqrt -1)` 是 `#c(0 1)`——旧「requires a non-negative number」退役；`(abs #c(3 4))` 是 `5`（精确完全平方），否则浮点。
+- `=` 跨型数值相等：`(= 1/2 0.5)` 是 `true`（浮点按精确二进制展开）；`(= 1 1.0)` 仍为 `false`（不变）。`<`/`max`/`min` 限 real，复数类型化拒绝。
+- **`mod` 翻转为 floor 语义**（`(mod -7 3)` 是 `2`，旧为截断 `-1`）；新增 `rem`（截断余数，`(rem -7 3)` 是 `-1`，旧 `mod` 行为名下延续）；两者扩展到全 real。新增 `floor`/`ceiling`/`truncate`/`round`（半到偶）单值原生。
+
+### REPL 历史变量（ADR-053）
+
+- CLI REPL 与站点 REPL 停靠栏携带 `*1`/`*2`/`*3`（仅成功求值移位）与 `*e`（最近错误消息）；槽初值 `nil`。Lisp-1 命名空间里 CL 的 `*`/`+`/`/` 拼写是算术原生，采用 Clojure 先例拼写（偏离 CL 记录在 ADR-053）。文档代码块与程序执行不携带历史。
+
+### 其他
+
+- 新原生别名：`1+`、`mapcar`（=map）、`string-upcase`（=str-upper）、`truncate`、`rational?`/`complex?`。
+- wasm 引擎随本版重建（含全部塔级与点对）；站点 REPL 停靠栏经 `eval_repl_capture` 走历史通道。
+
 ## 0.6.4 — 2026-11-22
 
 S2 容器与 compose 切换：生产部署从 Astro/nginx 静态管线切到 zio 运行时——新 `Dockerfile.zio-site` 四阶段（runtime 构建 → dist-zio 内容/资产构建 → apps/server + dist-zio 打包 app-kind zioge → 运行时服容器），`tools/build-site-zioge.sh` 升级为全量站点打包（154 个资源随容器资源区分发：内容 JSON/`_assets`/wasm/favicon/brand，statics--serve 资源区优先），`docker-compose.dokploy.yml` 切换 dockerfile。打包容器无 checkout、无 web-root 启动（§11.4-1），本机 .zioge 探针：星空首页/概念页（三栏星图壳）/实验页/静态资产/wasm/404 全对，页脚构建戳真实。

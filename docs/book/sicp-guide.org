@@ -36,49 +36,31 @@ zio 的表是正规表(proper list):​=cons=​ 在表头添加元素,cdr 位�
 (println (car (cons 1 (list 2 3))))
 (println (cdr (cons 1 (list 2 3))))
 
-;; SICP 式 pair 用二元正规表模拟:car 取首,cadr 取第二
-(defun make-pair [a b] (list a b))
+;; SICP 式 pair 现在就是原生点对:cons 对任意对象成立(ADR-053)
+(defun make-pair [a b] (cons a b))
 (defun pair-first [p] (car p))
 (defun pair-second [p] (car (cdr p)))
 (def p (make-pair :n 42))
 (println (pair-first p) (pair-second p))
 
-;; 陷阱一:点对文本读作三元素列表,不是点对
-(println '(1 . 2))
-(println (count '(1 . 2)))
+;; 陷阱一(已翻案):点对是真数据,(cons 1 2) 就是 (1 . 2)
+(println (cons 1 2))
+(println (car (cons 1 2)) (cdr (cons 1 2)))
 
-;; 陷阱二:'() 是列表值,不是 nil;SICP 式 pair? 要同时排除两种"空"
-(defun pair? [x] (and (list? x) (not (nil? x)) (not= 0 (count x))))
-(println (pair? (list 1 2)) (pair? '()) (pair? nil))
-(println (nil? '()) (nil? nil) (eq? '() nil))
+;; 陷阱二(已翻案):'() 与 nil 是同一个值——判空就是 nil?
+(println (nil? '()) (eq? '() nil) (list? nil))
 #+END_SRC
 
 预期 stdout:
 
 #+BEGIN_SRC text
-(1 2 3)
-1
-(2 3)
 :n 42
 (1 . 2)
-3
-true false false
-false true false
+1 2
+true true true
 #+END_SRC
 
-对 SICP 读者有三个推论。第一,​=(cons 1 2)=​ 直接被类型化拒绝,不产生"退化对"——单独存成文件运行就是:
-
-#+BEGIN_SRC zio
-(cons 1 2)
-#+END_SRC
-
-预期 stdout:
-
-#+BEGIN_SRC text
-Error: type error: expected list, got number at line 1, col 1
-#+END_SRC
-
-第二,字面上写 ='()=​ 得到的是列表值而不是 =nil=,​=(nil? '())=​ 为 =false=;而计算耗尽的表(如 =(cdr (list 1))=)正好以 =nil=​ 结尾。写 =pair?=​、判空和递归终止条件时要区分这两种"空",上面的 =pair?=​ 定义把两者都排除了。第三,需要"树"之类的结构时直接用嵌套正规表表达;​=nil=​ 不能 =car=​(=(car nil)=​ 是类型错误),这与 SICP 对空表的用法一致。
+对 SICP 读者的三个推论(ADR-053 后重写)。第一,点对代数完整可用:​=(cons 1 2)=​ 是 =​(1 . 2)​,=(car '(1 . 2))=​ 是 =1=​、​=(cdr '(1 . 2))=​ 是 =2=​;教材的 =make-rat=​/​=print-rat=​(§2.1)可以直接按 SICP 原文写——有理数也已进塔(​=(/ 3 2)=​ 现在就是 =3/2=​,不再截断)。第二,​='()=​ 与 =nil=​ 是同一个值(CL 语义):判空就是 =nil?=​,递归终止条件与教材一致,不再需要排除两种"空"的 dance;​=(list? nil)=​ 为 =true=​(空表是表)。第三,CL 三档相等各司其职:​=eq?=​ 身份、​=eql=​ 同型数值、​=equal?=​ 深结构、​=equalp=​ 跨型——SICP 用 =eq?=​ 判符号相等的地方在 zio 同样成立;​=member=​ 返回首匹配起的尾子表(CL 语义)而非布尔。​=nil=​ 不能 =car=​(=(car nil)=​ 是类型错误),这与 SICP 对空表的用法一致。
 
 ** 2.2 可变结构:闭包 cell
 
