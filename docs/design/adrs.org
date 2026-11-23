@@ -1546,3 +1546,4 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 9. *dispatch 收窄两侧对齐*：=#C(= 只在跟括号时进 dispatch 集，未知 dispatch（=#car=）保持**一个** token，错误名带全形（ADR-034）；=,= 一律终止原子（Rust lexer 与自举读取器同口径）。
 10. *旧合同适配*：精确除法后 =(/ 7 2)= 是 =7/2=、=(/ 1)= 是 =1=；=()= 是 nil 后空表为假（=(if '() 1 2)= → 2）；map 空结果、str-join 空集合、apply 空参数表都印 nil。合同侧新增 =zio_core::num= 再导出（BigInt/Ratio）——数值塔的公开面。
 11. *产物与站点*：wasm 引擎与 npm 身份随本轮重建（0.7.0 · feat/cl-semantics）；wasm 探针 19 条全绿（含 REPL 历史通道：成功移位、错误入 =*e= 且不移位）；站点内容图快照随语言参考的数值章改写刷新。
+12. *迁移审计的漏网面*：第一轮语义迁移审计扫的是 libs／examples／站点内容，**漏了 =apps/server/=**——精确除法后三处「要整数商」的地方会拿到有理数：OIDC 的 base64url 与十六进制位分解（=subs= 的下标变成有理数 → 令牌编码坏掉，登录面）、发行快照的体积行、会话 cookie 的 Max-Age。补 =oidc--idiv=（floor 除法，保截断语义）与两处显式 floor；实测对着 Node 的 =Buffer.toString('base64url')= 与 =toString(16)= 全等。教训：语义翻转的审计必须按**代码目录**列全（.zio 源的所有宿主目录），不能按「已知的库」列。
