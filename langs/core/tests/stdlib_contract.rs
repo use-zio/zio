@@ -212,7 +212,9 @@ fn map_two_collections_walk_together() {
 #[test]
 fn map_stops_at_the_shortest_collection() {
     assert_faces_value_outside_meta("(map + [1 2] [3 4 5])", "(4 6)");
-    assert_faces_value_outside_meta("(map + [1 2 3] [])", "()");
+    // ADR-053: the empty result IS nil — the empty list is nil, so the
+    // old "()" spelling is retired.
+    assert_faces_value_outside_meta("(map + [1 2 3] [])", "nil");
 }
 
 #[test]
@@ -234,7 +236,9 @@ fn str_join_over_a_collection() {
 #[test]
 fn str_join_edges() {
     assert_faces_value("(str-join \"-\" [])", "\"\"");
-    assert_faces_value("(str-join \"-\" nil)", "\"nil\"");
+    // ADR-053: nil IS the empty collection, so joining it joins
+    // nothing — the empty string, not the text "nil".
+    assert_faces_value("(str-join \"-\" nil)", "\"\"");
 }
 
 #[test]

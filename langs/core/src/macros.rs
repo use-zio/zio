@@ -165,6 +165,11 @@ pub fn expand_syntax_rules(rules: &Sexp, args: &[Sexp]) -> Result<Sexp, EvalErro
             }
             ls
         }
+        // ADR-053: nil IS the empty list, so `nil` is an empty literals
+        // list — the same reading `(syntax-rules () ...)` has. The value
+        // layer collapses `()` into nil, so the VM path arrives here
+        // with `Sexp::Nil` where the source said "the empty list".
+        Sexp::Nil => Vec::new(),
         _ => {
             return Err(EvalError::macro_error(
                 "syntax-rules literals must be a list",
@@ -332,6 +337,10 @@ fn match_pattern(
 fn sexp_equal(a: &Sexp, b: &Sexp) -> bool {
     match (a, b) {
         (Sexp::Nil, Sexp::Nil) => true,
+        // ADR-053: nil IS the empty list — the two spellings are the
+        // same datum, so a pattern matches either form.
+        (Sexp::Nil, Sexp::List(b, _)) if b.is_empty() => true,
+        (Sexp::List(a, _), Sexp::Nil) if a.is_empty() => true,
         (Sexp::Boolean(a), Sexp::Boolean(b)) => a == b,
         (Sexp::Integer(a, _), Sexp::Integer(b, _)) => a == b,
         (Sexp::Float(a, _), Sexp::Float(b, _)) => a == b,

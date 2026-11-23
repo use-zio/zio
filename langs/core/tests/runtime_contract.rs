@@ -121,7 +121,12 @@ fn sqrt_is_a_scalar_primitive() {
     assert_eq!(run("(sqrt 9)").unwrap().to_string(), "3");
     assert_eq!(run("(sqrt 0)").unwrap().to_string(), "0");
 
-    for src in ["(sqrt -1.0)", "(sqrt -1)", "(sqrt (/ 0.0))", "(sqrt \"4\")"] {
+    // ADR-053: a negative real is a COMPLEX result now — the old
+    // non-negative refusal is retired. A non-real argument and an
+    // infinite one stay refused.
+    assert_eq!(run("(sqrt -1)").unwrap().to_string(), "#c(0 1)");
+    assert_eq!(run("(sqrt -1.0)").unwrap().to_string(), "#c(0 1)");
+    for src in ["(sqrt (/ 0.0))", "(sqrt \"4\")"] {
         let err = run(src).expect_err(&format!("{src} must be rejected"));
         assert!(
             !err.to_string().is_empty(),

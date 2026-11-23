@@ -456,6 +456,10 @@ pub fn cons(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
 }
 
 /// `(car list)` — the first element of a list or pair.
+///
+/// ADR-053: nil IS the empty list, so `(car nil)` is the CL refusal —
+/// a type error naming the empty list (CL raises a TYPE-ERROR for
+/// `(car nil)`), not a "not a list" complaint about a non-list value.
 pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
@@ -464,8 +468,8 @@ pub fn car(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError>
         Value::List(l, _) => l
             .front()
             .cloned()
-            .ok_or_else(|| EvalError::custom("cannot take car of empty list")),
-        Value::Nil => Err(EvalError::custom("cannot take car of empty list")),
+            .ok_or_else(|| EvalError::type_error("non-empty list", "nil")),
+        Value::Nil => Err(EvalError::type_error("non-empty list", "nil")),
         other => Err(EvalError::type_error("list", other.value_type())),
     }
 }

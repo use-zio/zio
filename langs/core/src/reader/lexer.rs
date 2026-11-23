@@ -56,11 +56,31 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             '#' => {
                 chars.next(); // consume the '#'
                 match chars.peek().map(|&(_, c)| c) {
-                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"')
-                    | Some('C') | Some('c') => {
+                    Some('(') | Some('{') | Some('\\') | Some('\'') | Some('"') => {
                         // Emit '#' as a separate token, the reader handles the dispatch
-                        // ('C'/'c' is the ADR-053 complex dispatch).
                         tokens.push(Token::new("#".to_string(), start));
+                    }
+                    // ADR-053: the complex dispatch `#C(` joins the known
+                    // set — but only when a paren follows. An unknown
+                    // dispatch like `#car` stays ONE token, so its error
+                    // names the whole thing (ADR-034).
+                    Some('C') | Some('c') => {
+                        let mut lookahead = chars.clone();
+                        lookahead.next(); // the C/c
+                        let followed_by_paren =
+                            lookahead.peek().map(|&(_, c)| c) == Some('(');
+                        if followed_by_paren {
+                            tokens.push(Token::new("#".to_string(), start));
+                        } else {
+                            let mut atom = "#".to_string();
+                            while let Some(&(_, c)) = chars.peek() {
+                                if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';' {
+                                    break;
+                                }
+                                atom.push(chars.next().unwrap().1);
+                            }
+                            tokens.push(Token::new(atom, start));
+                        }
                     }
                     Some('|') => {
                         // ADR-037 block comment `#| … |#`, nestable. A
@@ -90,7 +110,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     _ => {
                         let mut atom = "#".to_string();
                         while let Some(&(_, c)) = chars.peek() {
-                            if c.is_whitespace() || "()[]{}'\"".contains(c) || c == ';' {
+                            if c.is_whitespace() || "()[]{}'\",".contains(c) || c == ';' {
                                 break;
                             }
                             atom.push(chars.next().unwrap().1);

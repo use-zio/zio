@@ -85,9 +85,15 @@
                 ((= c "#")
                   (let [next (zi-r-char chars (+ i 1))]
                     (if (nil? next) (+ i 1)
-                      ;; ADR-053: `C`/`c` joins the dispatch set — the
-                      ;; complex literal `#C(a b)`.
-                      (if (str-contains? "({\\'\"Cc" next) (+ i 1)
+                      ;; ADR-053: the complex dispatch `#C(` joins the
+                      ;; dispatch set — but ONLY when a paren follows.
+                      ;; An unknown dispatch like `#car` stays ONE
+                      ;; token, so its error names the whole thing
+                      ;; (ADR-034).
+                      (if (or (and (or (= next "C") (= next "c"))
+                                     (= (zi-r-char chars (+ i 2)) "("))
+                              (str-contains? "({\\'\"" next))
+                        (+ i 1)
                         (zi-r-atom-end chars (+ i 1))))))
                 ((= c "\\")
                   (if (= (+ i 1) (count chars)) (+ i 1)

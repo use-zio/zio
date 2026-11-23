@@ -430,6 +430,9 @@ pub(crate) fn value_to_instruction(
     let list_arg = |i: usize| -> Result<Vector<Value>, EvalError> {
         match arg(i)? {
             Value::List(v, _) | Value::Vector(v) => Ok((*v).clone()),
+            // ADR-053: nil IS the empty list — an empty argument list is
+            // nil, not a type error.
+            Value::Nil => Ok(Vector::new()),
             other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
         }
     };
