@@ -30,6 +30,7 @@ CL 语义全案（ADR-053，2026-11-22 裁决五项一起做）。语义变化�
 ### 其他
 
 - 新原生别名：`1+`、`mapcar`（=map）、`string-upcase`（=str-upper）、`truncate`、`rational?`/`complex?`。
+- 站点随精确除法迁移了整数商依赖点：OIDC 的 base64url/十六进制位分解、发行快照的体积行、会话 cookie 的 Max-Age（显式 floor 除法，令牌编码与 Node 的 `Buffer.toString('base64url')` 逐字节相等）。
 - wasm 引擎随本版重建（含全部塔级与点对）；站点 REPL 停靠栏经 `eval_repl_capture` 走历史通道。
 
 ## 0.6.4 — 2026-11-22
