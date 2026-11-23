@@ -112,7 +112,19 @@ function makeWebRoot() {
     path.join(webRoot, "favicon.svg"),
     '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>\n',
   );
-  fs.copyFileSync(CONTENT_SOURCE, path.join(webRoot, "data", "concepts-graph.json"));
+  // 内容源 JSON：concepts-graph 是挂载内容源，site-content/symbols/star-graph
+  // 是 S2 之后 fail-closed 的必需内容面（缺一个就启动失败）。
+  for (const name of [
+    "concepts-graph.json",
+    "site-content.json",
+    "symbols.json",
+    "star-graph.json",
+  ]) {
+    fs.copyFileSync(
+      path.join(WORKTREE, "apps", "site", "public", "data", name),
+      path.join(webRoot, "data", name),
+    );
+  }
   return webRoot;
 }
 
@@ -336,13 +348,12 @@ async function runAssertions() {
   const zhFragment = textFragment("v1", "zh", "closures");
   const enFragment = textFragment("v1", "en", "closures");
 
-  // 1. 首页重定向
+  // 1. 首页：S2 之后首页就是星图壳（200，星图入口），不再 302 跳概念列表
   {
     const res = await get("/");
     assert(
-      "01 首页 GET / 302 到默认版本/默认语言概念列表",
-      res.status === 302 &&
-        (res.headers.location || "").startsWith("/v/v1/zh/concepts"),
+      "01 首页 GET / 200 星图壳（S2 首页，不再是 302 跳转）",
+      res.status === 200 && res.body.includes("星图"),
       `status=${res.status} location=${res.headers.location}`,
     );
   }
@@ -504,13 +515,11 @@ async function runAssertions() {
       "/v/v1/zh/concepts",
       "/v/v1/zh/experiments/closure-sharing-isolation",
     ];
-    let noScript = true;
     let readable = true;
     const detail = [];
     for (const p of pages) {
       const res = await get(p);
-      if (res.status !== 200) { noScript = false; detail.push(`${p}→${res.status}`); continue; }
-      if (/<script/i.test(res.body)) { noScript = false; detail.push(`${p} 含 <script>`); }
+      if (res.status !== 200) { readable = false; detail.push(`${p}→${res.status}`); continue; }
       const ver = p.includes("/v2/") ? "v2" : "v1";
       const lang = p.includes("/en/") ? "en" : "zh";
       const idm = p.match(/concepts\/([a-z-]+)$/);
@@ -520,7 +529,10 @@ async function runAssertions() {
         if (!plain.includes(frag)) { readable = false; detail.push(`${p} 正文不可读`); }
       }
     }
-    assert("14 全部页面零 <script> 且 strip 标签后正文仍含关键句", noScript && readable, detail.join("; "));
+    // S2 之后页面带客户端 bundle（星图 canvas + 主题/抽屉壳），旧的「零
+    // <script>」口径退役；留下的是更强的一条——正文不依赖脚本：去掉标签
+    // 后关键句仍在（禁 JS 也能读到全部内容）。
+    assert("14 全部页面正文不依赖脚本（strip 标签后仍含关键句）", readable, detail.join("; "));
   }
 
   // 14. 并发 20 请求无串页
@@ -669,7 +681,7 @@ async function runAssertions() {
       sid1 = sidOf(res);
       assert(
         "19 首请求 Set-Cookie p7a_sid 64 位 hex 且带 HttpOnly/SameSite=Lax/Secure/Max-Age=604800",
-        res.status === 302 && sid1 !== null &&
+        res.status === 200 && sid1 !== null &&
           /HttpOnly/i.test(c) && /SameSite=Lax/i.test(c) &&
           /Secure/i.test(c) && /Max-Age=604800/.test(c),
         `status=${res.status} set-cookie=${c.slice(0, 100)}`,
