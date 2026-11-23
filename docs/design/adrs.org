@@ -1538,3 +1538,11 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 4. *跨型数值相等*：实现按本 ADR 决定 2 取**跨型**（CL 语义）——=(= 1 1.0)= 是 =true=，类别之别交给 =eqv?=／=eql=；这是相对 ADR-028 旧例（false）的**翻转**，已写入 CHANGELOG 与标准文档。
 5. *有理数精确取整*：num-rational 的 Integer trait 向零截断，故 floor/ceil 自行实现（负有理数的 floor 在其下方）。
 6. *合同*：cl_pair_contract 13 例、numeric_tower_contract 11 例（均 × 三面）、repl_history_contract 3 例（CLI 子进程）；bigint_contract 与 lambda_list_contract 按新语义改写。
+
+*实施实况（2026-11-23 收尾）*：
+
+7. *空表塌成 nil 之后的第二波*：值层把 =()= 收敛成 =Nil= 后，凡是「值 → 语法」回转的地方都要重新约定空表的形状，否则同一份源码在三面读出不同形状。=Value::Nil= 回转为 =Sexp::Nil=（nil 字面量）而非空表，于是 =(syntax-rules () ...)= 的字面量表在 VM 面读成 nil，宏展开拒绝「literals 必须是表」——宏层改收 nil 为空字面量表（Rust 与 meta 两侧同口径），=sexp_equal= 同口径认 nil ≡ 空表（模式匹配侧同一条规则）。wire 面的 list 参数同理：空参数表是 nil，不是类型错（与 captures 面的既有读法一致）。
+8. *=(car nil)= 的类型化*：nil 即空表，空表没有首元素——CL 语义里这是 type error（不是「不是表」），故改类型化拒绝，旧 custom 文案退役；=(cdr nil)= 是 nil（CL 答案），而 =(stream-cdr nil)= 仍被拒（空流没有尾 thunk 可调）。
+9. *dispatch 收窄两侧对齐*：=#C(= 只在跟括号时进 dispatch 集，未知 dispatch（=#car=）保持**一个** token，错误名带全形（ADR-034）；=,= 一律终止原子（Rust lexer 与自举读取器同口径）。
+10. *旧合同适配*：精确除法后 =(/ 7 2)= 是 =7/2=、=(/ 1)= 是 =1=；=()= 是 nil 后空表为假（=(if '() 1 2)= → 2）；map 空结果、str-join 空集合、apply 空参数表都印 nil。合同侧新增 =zio_core::num= 再导出（BigInt/Ratio）——数值塔的公开面。
+11. *产物与站点*：wasm 引擎与 npm 身份随本轮重建（0.7.0 · feat/cl-semantics）；wasm 探针 19 条全绿（含 REPL 历史通道：成功移位、错误入 =*e= 且不移位）；站点内容图快照随语言参考的数值章改写刷新。

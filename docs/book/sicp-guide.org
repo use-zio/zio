@@ -14,11 +14,11 @@ SICP 对"一门语言给了你什么"有一个朴素的检验标准:基本元素
 
 * 2. 表示对照:SICP 假设与 zio 现状
 
-SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中在五处,全部有已实证的绕道写法:
+SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中在四处,全部有已实证的绕道写法(点对一项已在 ADR-053 落地,不再需要绕道):
 
 | SICP 假设 | zio 现状 | 绕道方式(本文实证) |
 |---+---+---|
-| =cons=​/​=car=​/​=cdr=​ 构造任意点对 | =cons=​ 的 cdr 必须是列表;​=(cons 1 2)=​ 类型化拒绝;​=(1 . 2)=​ 读作三元素列表 | 二元正规表/向量当 pair:car 取首,cadr 取第二 |
+| =cons=​/​=car=​/​=cdr=​ 构造任意点对 | ADR-053 后原生成立:=(cons 1 2)=​ 就是 =(1 . 2)=​;=(cdr '(1 . 2))=​ 是 =2=​ | 无需绕道(2.1) |
 | =set-car!=​/​=set-cdr!=​ 变异结构 | 列表不可变 | 标准库 =make-cell=​/​=cell-get=​/​=cell-set!=​(ADR-041);教学绕道见 2.2 |
 | =delay=​/​=force=​/​=cons-stream=​ 特殊形式 | 标准库已提供 =delay=​/​=force=​/​=cons-stream=​/​=stream-car=​/​=stream-cdr=​ 与 =range-list=​(ADR-041) | 教学绕道:​=defmacro=​ + memo-proc(2.3),理解原理仍建议手写一遍 |
 | =amb=​ 内置于求值器 | 无内置;​=call-cc=​ 全位置可用(multi-shot,续体合同形态矩阵钉住) | CPS 显式传递成功/失败续体(S7;call-cc 版见 2.4 的已知恢复点异常) |
@@ -28,10 +28,10 @@ SICP 假设一台经典的 Scheme;zio 是 Clojure 谱系的 Lisp。差异集中�
 
 ** 2.1 pair 与点对
 
-zio 的表是正规表(proper list):​=cons=​ 在表头添加元素,cdr 位置必须是列表。SICP 式的"任意点对"用二元正规表模拟——表示变了,但抽象屏障上的访问函数名可以保持不变,这恰好是 SICP 第 2 章反复强调的方法。
+zio 的表是正规表(proper list),=cons=​ 的第二参可以是任意对象(ADR-053):点对是真数据,=(cons 1 2)=​ 就是 =(1 . 2)=​。SICP 式的"任意点对"因此不再需要绕道——SICP 第 2 章的抽象屏障(accessor 的名字)保持不变,表示层直接落地了教材的假设。
 
 #+BEGIN_SRC zio
-;; zio 的 cons:cdr 位置必须是列表(Clojure 式正规表)
+;; zio 的 cons:第二参任意对象(CL 点对,ADR-053)
 (println (cons 1 (list 2 3)))
 (println (car (cons 1 (list 2 3))))
 (println (cdr (cons 1 (list 2 3))))
@@ -39,7 +39,7 @@ zio 的表是正规表(proper list):​=cons=​ 在表头添加元素,cdr 位�
 ;; SICP 式 pair 现在就是原生点对:cons 对任意对象成立(ADR-053)
 (defun make-pair [a b] (cons a b))
 (defun pair-first [p] (car p))
-(defun pair-second [p] (car (cdr p)))
+(defun pair-second [p] (cdr p))
 (def p (make-pair :n 42))
 (println (pair-first p) (pair-second p))
 
@@ -54,6 +54,9 @@ zio 的表是正规表(proper list):​=cons=​ 在表头添加元素,cdr 位�
 预期 stdout:
 
 #+BEGIN_SRC text
+(1 2 3)
+1
+(2 3)
 :n 42
 (1 . 2)
 1 2
