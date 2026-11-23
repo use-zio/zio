@@ -125,8 +125,8 @@ pub fn do_multiple_value_list(
             crate::mvalues::clear();
             let primary = engine.eval_expr(form, env, false)?.into_value();
             let value = match crate::mvalues::take() {
-                Some(values) => Value::List(Arc::new(values.as_ref().clone())),
-                None => Value::List(Arc::new(Vector::unit(primary))),
+                Some(values) => Value::from_spine(Arc::new(values.as_ref().clone())),
+                None => Value::from_spine(Arc::new(Vector::unit(primary))),
             };
             Ok(TailResult::Value(value))
         }

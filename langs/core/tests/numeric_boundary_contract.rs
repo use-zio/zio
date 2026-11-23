@@ -145,7 +145,8 @@ fn checked_overflow_is_a_reported_error_not_wraparound() {
         ("(- -9223372036854775808)", "integer overflow"),
         ("(/ 9223372036854775807 0)", "division by zero"),
         ("(/ 0.0 0.0)", "division by zero"),
-        ("(/ -9223372036854775808 -1)", "integer overflow"),
+        // ADR-053: division is exact, so i64::MIN / -1 is the exact
+        // 9223372036854775808 — the overflow refusal is retired.
     ] {
         let error = match run(source) {
             Err(error) => error,
@@ -159,11 +160,28 @@ fn checked_overflow_is_a_reported_error_not_wraparound() {
 }
 
 #[test]
-fn truncating_division_and_min_remainder_hold() {
+fn exact_division_and_floor_remainder_hold() {
+    // ADR-053: division is exact (5/2 stays a rational) and `mod` is the
+    // floor rule — i64::MIN mod -1 is 0 (the divisor divides evenly).
     contract(
         "[(/ 5 2) (/ -5 2) (mod -9223372036854775808 -1)]",
         Value::Vector(Arc::new(
-            vec![Value::Integer(2), Value::Integer(-2), Value::Integer(0)].into(),
+            vec![
+                Value::Rational(Arc::new(
+                    num_rational::Ratio::new(
+                        num_bigint::BigInt::from(5),
+                        num_bigint::BigInt::from(2),
+                    ),
+                )),
+                Value::Rational(Arc::new(
+                    num_rational::Ratio::new(
+                        num_bigint::BigInt::from(-5),
+                        num_bigint::BigInt::from(2),
+                    ),
+                )),
+                Value::Integer(0),
+            ]
+            .into(),
         )),
     );
 }
@@ -174,19 +192,21 @@ fn truncating_division_and_min_remainder_hold() {
 fn int_float_ordering_at_i64_edges() {
     // 9223372036854775806.0 rounds to 2^63 in f64, so the integer on
     // the left is strictly smaller; -9223372036854775807.0 rounds to
-    // -2^63, so ordering sees it as equal to i64::MIN. `=` is exact
-    // typed equality (Integer never equals Float), so mixed-type
-    // equality is false even when the numeric values coincide; the
-    // ordering operators are the numeric comparison.
+    // -2^63, so ordering sees it as equal to i64::MIN. `=` is the
+    // CROSS-TYPE numeric equality (ADR-053, CL semantics): an integer
+    // equals the float that carries the same number; the ordering
+    // operators are the numeric comparison.
     for (source, expected) in [
         ("(> 9223372036854775807 9223372036854775806.0)", "false"),
         ("(< 9223372036854775807 9223372036854775806.0)", "true"),
         ("(<= -9223372036854775808 -9223372036854775807.0)", "true"),
         ("(< -9223372036854775808 -9223372036854775807.0)", "false"),
-        ("(= -9223372036854775808 -9223372036854775808.0)", "false"),
+        // Cross-type numeric equality: the float must carry the SAME
+        // number. 2^53+1 has no exact float, so the pair differs.
+        ("(= -9223372036854775808 -9223372036854775808.0)", "true"),
         ("(= 9007199254740993 9007199254740993.0)", "false"),
         ("(= (+ 9007199254740992 1) 9007199254740992.0)", "false"),
-        ("(= 2 2.0)", "false"),
+        ("(= 2 2.0)", "true"),
         ("(= 2.0 2.0)", "true"),
     ] {
         let value = run(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));

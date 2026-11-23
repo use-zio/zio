@@ -12,7 +12,9 @@
 
 #+BEGIN_SRC zio
 (defun divmod (a b)
-  (values (/ a b) (mod a b)))
+  ;; ADR-053: 除法是精确除法（=17/5= 是有理数）——本实验要的是整数商，
+  ;; 显式 floor 保住 divmod 的整数语义；mod 本来就是 floor 语义。
+  (values (floor (/ a b)) (mod a b)))
 (defun hop [n]
   (if (= n 0) (values :end nil) (hop (- n 1))))
 #+END_SRC

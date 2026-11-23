@@ -158,6 +158,15 @@ static STR_UPPER_META: NativeMetadata = NativeMetadata {
     category: "strings",
 };
 
+static STRING_UPCASE_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    doc: "(string-upcase s) — CL 拼写别名（ADR-053 别名层）：与 str-upper 同一 Unicode 大写映射，逐字符迭代，非字符串类型化拒绝。
+  (string-upcase \"héllo\")
+  ;; => \"HÉLLO\"",
+    category: "strings",
+};
+
 static STR_LOWER_META: NativeMetadata = NativeMetadata {
     params: &["s"],
     rest: None,
@@ -302,6 +311,12 @@ pub fn str_upper(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
         Value::String(s) => Ok(Value::String(s.to_uppercase())),
         other => Err(EvalError::type_error("string", format!("{other}"))),
     }
+}
+
+/// (string-upcase s) → string — the CL spelling (ADR-053 别名层) of the
+/// same Unicode uppercase mapping `str-upper` performs, one argument.
+pub fn string_upcase(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    str_upper(args, engine)
 }
 
 /// (str-lower s) → string — the Unicode lowercase form of s, per char.
@@ -502,6 +517,12 @@ pub fn register(env: &Gc<Env>) {
         "str-upper".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-upper", str_upper).with_metadata(&STR_UPPER_META),
+        )),
+    );
+    env.set(
+        "string-upcase".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("string-upcase", string_upcase).with_metadata(&STRING_UPCASE_META),
         )),
     );
     env.set(

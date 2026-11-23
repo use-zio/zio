@@ -61,7 +61,7 @@ pub fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
                 .ok_or_else(|| EvalError::custom("JSON requires finite numbers"))?,
         ),
         Value::String(v) => Json::String(v.clone()),
-        Value::List(items) | Value::Vector(items) => {
+        Value::List(items, _) | Value::Vector(items) => {
             Json::Array(items.iter().map(to_json).collect::<Result<_, _>>()?)
         }
         Value::Map(items) => {

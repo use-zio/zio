@@ -475,7 +475,9 @@ fn apply_spreads_the_last_collection_after_leading_arguments() {
     assert_values(&[
         // The existing two-argument form keeps its meaning.
         ("(apply + [1 2 3])", "6"),
-        ("(apply list)", "()"),
+        // ADR-053: the empty list IS nil, so the empty result prints
+        // as nil — the old "()" spelling is retired.
+        ("(apply list)", "nil"),
         // ADR-036: leading arguments are spread, the final argument is
         // the spread collection.
         ("(apply + 1 2 [3 4])", "10"),
@@ -1064,6 +1066,9 @@ fn stream_accessors_refuse_non_streams() {
     expect_rejection("(stream-car 5)", "type error");
     expect_rejection("(stream-car nil)", "type error");
     expect_rejection("(stream-cdr 5)", "type error");
+    // ADR-053: nil IS the empty list, so `(cdr nil)` is nil (the CL
+    // answer) — but the empty stream has no tail THUNK to call, and
+    // asking for it still lands on car's typed refusal.
     expect_rejection("(stream-cdr nil)", "type error");
 }
 

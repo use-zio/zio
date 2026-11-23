@@ -230,12 +230,14 @@ pub fn class_of_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
         Value::Object(o) => o.header().class.name.clone(),
         Value::Nil => "Nil".into(),
         Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
+        Value::Rational(_) => "Rational".into(),
         Value::Float(_) => "Float".into(),
+        Value::Complex(_) => "Complex".into(),
         Value::Boolean(_) => "Boolean".into(),
         Value::String(_) => "String".into(),
         Value::Symbol(_) => "Symbol".into(),
         Value::Keyword(_) => "Keyword".into(),
-        Value::List(_) => "List".into(),
+        Value::List(_, _) => "List".into(),
         Value::Vector(_) => "Vector".into(),
         Value::Map(_) => "Map".into(),
         Value::Function(_) => "Function".into(),
@@ -274,7 +276,7 @@ pub fn class_direct_superclasses_fn(
         .iter()
         .map(|c| Value::Symbol(c.name.clone()))
         .collect();
-    Ok(Value::List(Arc::new(supers)))
+    Ok(Value::from_spine(Arc::new(supers)))
 }
 
 /// (class-precedence-list class) → list of symbols
@@ -291,7 +293,7 @@ pub fn class_precedence_list_fn(
         .iter()
         .map(|name| Value::Symbol(name.clone()))
         .collect();
-    Ok(Value::List(Arc::new(cpl)))
+    Ok(Value::from_spine(Arc::new(cpl)))
 }
 
 /// (class-slots class) → list of slot name symbols
@@ -305,7 +307,7 @@ pub fn class_slots_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
         .iter()
         .map(|s| Value::Symbol(s.name.clone()))
         .collect();
-    Ok(Value::List(Arc::new(slots)))
+    Ok(Value::from_spine(Arc::new(slots)))
 }
 
 /// (generic-function-name gf) → symbol
@@ -352,10 +354,10 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
                         crate::zos::gf::MethodQualifier::Around => Value::Keyword("around".into()),
                     };
                     let method_desc: im::Vector<Value> =
-                        vector![Value::List(Arc::new(specializers)), qual,];
-                    methods.push_back(Value::List(Arc::new(method_desc)));
+                        vector![Value::from_spine(Arc::new(specializers)), qual,];
+                    methods.push_back(Value::from_spine(Arc::new(method_desc)));
                 }
-                Ok(Value::List(Arc::new(methods)))
+                Ok(Value::from_spine(Arc::new(methods)))
             } else {
                 Err(EvalError::type_error("GenericFunction", "non-GF object"))
             }

@@ -545,6 +545,12 @@ impl ZioSession {
         let ctx =
             crate::bootstrap::language_context_with_io(roots, io.clone()).map_err(js_error)?;
         register_js_builtins(&ctx.env);
+        // ADR-053 REPL history slots start as nil (the documented
+        // deviation from CL's unbound state) so a first-turn `*1` reads
+        // instead of erroring in the playground.
+        for name in ["*1", "*2", "*3", "*e"] {
+            ctx.env.set(name.into(), Value::Nil);
+        }
         Ok(ZioSession { ctx, io })
     }
 
@@ -590,6 +596,50 @@ impl ZioSession {
                 ),
                 true,
             ),
+        };
+        let record = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(
+            &record,
+            &JsValue::from_str("value"),
+            &JsValue::from_str(&value),
+        );
+        let _ = js_sys::Reflect::set(
+            &record,
+            &JsValue::from_str("output"),
+            &JsValue::from_str(&output),
+        );
+        let _ = js_sys::Reflect::set(
+            &record,
+            &JsValue::from_str("error"),
+            &JsValue::from_bool(error),
+        );
+        record.into()
+    }
+
+    /// The REPL entry (ADR-053 历史变量): like `eval_capture`, plus the
+    /// history contract — a successful evaluation shifts `*3 ← *2 ←
+    /// *1 ← value`; a failure never shifts and records `*e` as the error
+    /// message. Doc-block and bundle evaluations keep using
+    /// `eval_capture`, so only the REPL dock carries history.
+    pub fn eval_repl_capture(&self, code: &str) -> JsValue {
+        *self.io.capture.lock() = Some(String::new());
+        let result = crate::bytecode::run_source(&self.ctx, "<repl>", code);
+        let output = self.io.capture.lock().take().unwrap_or_default();
+        let (value, error) = match result {
+            Ok(value) => {
+                let one = self.ctx.env.get("*1").unwrap_or(Value::Nil);
+                let two = self.ctx.env.get("*2").unwrap_or(Value::Nil);
+                self.ctx.env.set("*3".into(), two);
+                self.ctx.env.set("*2".into(), one);
+                self.ctx.env.set("*1".into(), value.clone());
+                (value.to_string(), false)
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.ctx.env
+                    .set("*e".into(), Value::String(message.clone()));
+                (format!("Error: {message}"), true)
+            }
         };
         let record = js_sys::Object::new();
         let _ = js_sys::Reflect::set(

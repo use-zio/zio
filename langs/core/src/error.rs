@@ -29,6 +29,24 @@ pub enum ReaderError {
     /// reader refuses instead of silently eating the rest of the source.
     #[error("unterminated block comment")]
     UnterminatedBlockComment,
+    /// ADR-053: the dot of `(a . b)` arrived with no form before it.
+    #[error("dotted pair needs at least one form before the dot")]
+    NothingBeforeDot,
+    /// ADR-053: two forms after the dot — `(a . b c)` is not a pair.
+    #[error("only one form may follow the dot of a dotted pair")]
+    ExtraFormAfterDot,
+    /// ADR-053: a dot inside `[...]` or `{...}` — pairs are paren syntax.
+    #[error("a dotted tail is only allowed in a paren list")]
+    DottedTailOutsideParenList,
+    /// ADR-053: a rational literal with a zero denominator.
+    #[error("division by zero in rational literal: {0}")]
+    RationalLiteralDivisionByZero(String),
+    /// ADR-053: the self-hosted meta evaluator's reader does not know
+    /// the dotted-pair / rational / complex literal syntax yet. It
+    /// refuses LOUDLY rather than reading `(1 . 2)` as a three-element
+    /// list — a silent divergence would be worse than a gap.
+    #[error("meta evaluator does not support this syntax yet (ADR-053): {0}")]
+    MetaFaceUnsupported(String),
     #[error("nesting deeper than {0} is refused")]
     NestingTooDeep(usize),
     #[error("{error} at line {}, col {}", .span.line, .span.col)]

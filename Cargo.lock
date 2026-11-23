@@ -1020,6 +1020,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-rational"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
+dependencies = [
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2364,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "zio-cli"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "im",
@@ -2380,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "zio-core"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "criterion",
  "flate2",
@@ -2388,6 +2399,7 @@ dependencies = [
  "itertools 0.12.1",
  "js-sys",
  "num-bigint",
+ "num-rational",
  "num-traits",
  "parking_lot",
  "serde",
@@ -2404,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "zio-host"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "libc",
@@ -2423,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "zio-js"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "rquickjs",
  "zio-core",
@@ -2431,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "zio-lang"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "parking_lot",
  "pyo3",
@@ -2441,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "zio-lsp"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "serde_json",
  "zio-core",
@@ -2449,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "zio-mcp"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "parking_lot",
  "serde",
@@ -2460,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "zio-proc"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -2468,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "zio-py"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "serde_json",
  "zio-core",
@@ -2477,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "zio-wasi"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "zio-core",
 ]

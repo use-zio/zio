@@ -90,6 +90,15 @@
     ((= (count nodes) 1) (get nodes 0))
     (else (zi-e-mk-node :list nil (into [(zi-e-sym-node "do")] nodes)))))
 (defun zi-e-get-data [coll i] (list (symbol "get") coll i))
+;; ADR-053: is this value an improper list? The tail of a dotted list is
+;; never nil (the normalization strips it), so a non-nil tail marks it.
+(defun zi-e-dotted? [value]
+  (let [parts (list-parts value)]
+    (if (nil? parts) false (not (nil? (get parts 1))))))
+;; The flat argument sequence of a dotted list: the spine plus the tail.
+(defun zi-e-dotted-args [value]
+  (let [parts (list-parts value)]
+    (vector-conj (get parts 0) (get parts 1))))
 (defun zi-e-count-data [coll] (list (symbol "count") coll))
 ;; `(apply list (slice coll n (count coll)))` — the remaining tail as a
 ;; list, the same shape `fn`/`defn` bind for `& rest`.
@@ -680,6 +689,14 @@
       (zi-e-value s
         (cond ((= (get f :kind) :list) (zi-e-list (get f :values)))
               ((= (get f :kind) :map) (zi-e-map (get f :values)))
+              ;; ADR-053: a dotted template — the values are the spine
+              ;; plus the improper tail (the LAST one).
+              ((= (get f :kind) :dotted)
+                (let* [values (get f :values)
+                       n (count values)
+                       spine (slice values 0 (- n 1))
+                       tail (get values (- n 1))]
+                  (apply list* (vector-conj spine tail))))
               (else (get f :values))))
       (let* [node (get nodes 0)
             splice (and (= (get f :depth) 1) (not (= (get f :kind) :map))
@@ -699,7 +716,8 @@
         (else
           (zi-e-quasi (zi-e-push s (put (zi-e-frame s :quasi-wrap) :name op))
             (get (get node :children) 1) (if (= op "quasiquote") (+ depth 1) (- depth 1)))))
-      (if (or (zi-e-sequential node) (= (get node :kind) :map))
+      (if (or (zi-e-sequential node) (= (get node :kind) :map)
+              (= (get node :kind) :dotted))
         (zi-e-quasi-next s (put (put (put (put (zi-e-frame s :quasi-many)
           :kind (get node :kind)) :nodes (get node :children)) :values []) :depth depth))
         (zi-e-value s (syntax->data node))))))
@@ -979,7 +997,8 @@
                 (else []))
               slots (get args (if (or (= (get super :kind) :symbol)
                                      (= (get super :kind) :list) (= (get super :kind) :nil)) 2 1))]
-          (if (zi-e-sequential slots) true
+          ;; ADR-053: an empty slot list IS nil.
+          (if (or (zi-e-sequential slots) (nil? slots)) true
             (zi-e-type s "list or vector" (str "slots: " (zi-e-kind slots))))
           (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
             (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))))))
@@ -1249,7 +1268,7 @@
              specs-data (syntax->data specs)
              inner (interpreter/env :new (get s :env))
              closure-env (if (= op "flet") (get s :env) inner)]
-        (zi-e-check s (or (list? specs-data) (vector? specs-data)) "flet/labels specs must be sequential")
+        (zi-e-check s (or (list? specs-data) (vector? specs-data) (nil? specs-data)) "flet/labels specs must be sequential")
         (loop [i 0]
           (if (= i (count (get specs :children)))
             (zi-e-let-next s (put (put (put (put (put (zi-e-frame s :let)
@@ -1286,7 +1305,7 @@
     ((= op "multiple-value-bind")
       (zi-e-check s (>= (count args) 2) "multiple-value-bind requires names and a value form")
       (let [names-data (syntax->data (get args 0))]
-        (zi-e-check s (list? names-data) "multiple-value-bind requires a list of binding names")
+        (zi-e-check s (or (list? names-data) (nil? names-data)) "multiple-value-bind requires a list of binding names")
         (put s :mv-pending nil)
         (zi-e-node (zi-e-push s (put (put (zi-e-frame s :mv-bind)
             :names (into [] (map str names-data))) :body (zi-e-tail args 2)))
@@ -1453,6 +1472,17 @@
             (if (= op :call-head)
               (interpreter/env :get-callable (get s :env) (get node :value))
               (interpreter/env :get (get s :env) (get node :value))))))
+      ;; ADR-053: the three new literal shapes. Their VALUES are built
+      ;; by the native side (`syntax->data` turns the node into the
+      ;; exact rational / complex value), so the self-hosted evaluator
+      ;; never re-implements the tower's construction rules.
+      ((= kind :rational) (zi-e-value s (syntax->data node)))
+      ((= kind :complex) (zi-e-value s (syntax->data node)))
+      ((= kind :dotted)
+        ;; A dotted pair is DATA: in form position it is a typed
+        ;; refusal, exactly like the native reader's face.
+        (zi-e-fail s :invalid-form
+          "dotted pair in form position; quote it to use it as data"))
       ((= kind :vector) (zi-e-many s (get node :children) {:op :vector}))
       ((= kind :map) (zi-e-many s (get node :children) {:op :map}))
       ((= kind :list)
@@ -1510,9 +1540,16 @@
         (if (and (>= (count args) 1) (<= (count args) 2)) true
           (zi-e-fail s :range-arity [1 2 (count args)]))
         (let [values (if (= (count args) 1) [] (get args 1))]
-          (if (or (list? values) (vector? values)) true
+          ;; ADR-053: nil is the empty list, so it is an empty argument
+          ;; sequence; a dotted list spreads its tail.
+          (if (or (list? values) (vector? values) (nil? values) (zi-e-dotted? values)) true
             (zi-e-type s "list or vector" (zi-e-value-type values)))
-          (zi-e-callback s (get args 0) (reduce vector-conj [] values))))
+          ;; ADR-053: a dotted argument list spreads its tail as the last
+          ;; argument.
+          (zi-e-callback s (get args 0)
+            (reduce vector-conj [] (cond ((zi-e-dotted? values) (zi-e-dotted-args values))
+                                           ((nil? values) [])
+                                           (else values))))))
       (else nil))))
 (defun zi-e-apply-step [s]
   (let* [provided (get s :descriptor nil)

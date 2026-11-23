@@ -83,7 +83,8 @@
 
 (defn sessions--set-cookie [sid]
   (str sessions--cookie-name "=" sid "; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age="
-       (/ sessions--ttl-ms 1000)))
+       ;; ADR-053: 除法是精确除法，Max-Age 要整数秒——floor 显式取整。
+       (floor (/ sessions--ttl-ms 1000))))
 
 (defn sessions--record-concept [record concept-id ver now]
   ;; 阅读进度：概念页命中即记（版本 + 最近时间；重复访问刷新）。

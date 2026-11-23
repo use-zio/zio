@@ -86,7 +86,7 @@ pub fn with_bytes<T>(value: &Value, operation: impl FnOnce(&[u8]) -> T) -> Resul
     match value {
         Value::Buffer(buffer) => Ok(operation(&buffer.lock())),
         Value::String(text) => Ok(operation(text.as_bytes())),
-        Value::Vector(items) | Value::List(items) => {
+        Value::Vector(items) | Value::List(items, _) => {
             let mut bytes = Vec::with_capacity(items.len());
             for item in items.iter() {
                 let number = integer(item)?;

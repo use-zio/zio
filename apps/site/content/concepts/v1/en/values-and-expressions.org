@@ -24,17 +24,17 @@ Expected stdout:
 3 12
 #+END_SRC
 
-Evaluation has typed failure boundaries: integer arithmetic overflow raises an error instead of silently wrapping, integer division truncates toward zero, and =mod= truncates like division. Only =nil= and =false= are falsy; every other value — including 0 — is truthy.
+Evaluation has typed failure boundaries: integer arithmetic overflow raises an error instead of silently wrapping, integer division is exact — it falls back to an integer when it divides evenly and yields an exact rational otherwise (ADR-053: =(/ 7 2)= is =7/2=); =mod= is floor semantics (sign follows the divisor). Only =nil= and =false= are falsy; every other value — including 0 — is truthy.
 
 #+BEGIN_SRC zio
-(println (/ 7 2) (mod -7 2))
+(println (/ 7 2) (mod -7 3))
 (println (if nil "yes" "no") (if 0 "yes" "no"))
 #+END_SRC
 
 Expected stdout:
 
 #+BEGIN_SRC text
-3 -1
+7/2 2
 no yes
 #+END_SRC
 

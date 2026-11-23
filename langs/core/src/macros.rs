@@ -87,11 +87,17 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Boolean(b) => Ok(Sexp::Boolean(*b)),
         Value::Integer(i) => Ok(Sexp::Integer(*i, None)),
         Value::BigInt(b) => Ok(Sexp::BigInt((**b).clone(), None)),
+        Value::Rational(r) => Ok(Sexp::Rational((**r).clone(), None)),
         Value::Float(f) => Ok(Sexp::Float(*f, None)),
+        Value::Complex(parts) => Ok(Sexp::Complex(
+            Box::new(value_to_sexp(&parts.0)?),
+            Box::new(value_to_sexp(&parts.1)?),
+            None,
+        )),
         Value::String(s) => Ok(Sexp::String(s.clone(), None)),
         Value::Symbol(s) => Ok(Sexp::Symbol(s.clone(), None)),
         Value::Keyword(k) => Ok(Sexp::Keyword(k.clone(), None)),
-        Value::List(l) => {
+        Value::List(l, _) => {
             let mut new_list = Vector::new();
             for item in l.iter() {
                 new_list.push_back(value_to_sexp(item)?);
@@ -159,6 +165,11 @@ pub fn expand_syntax_rules(rules: &Sexp, args: &[Sexp]) -> Result<Sexp, EvalErro
             }
             ls
         }
+        // ADR-053: nil IS the empty list, so `nil` is an empty literals
+        // list — the same reading `(syntax-rules () ...)` has. The value
+        // layer collapses `()` into nil, so the VM path arrives here
+        // with `Sexp::Nil` where the source said "the empty list".
+        Sexp::Nil => Vec::new(),
         _ => {
             return Err(EvalError::macro_error(
                 "syntax-rules literals must be a list",
@@ -326,6 +337,10 @@ fn match_pattern(
 fn sexp_equal(a: &Sexp, b: &Sexp) -> bool {
     match (a, b) {
         (Sexp::Nil, Sexp::Nil) => true,
+        // ADR-053: nil IS the empty list — the two spellings are the
+        // same datum, so a pattern matches either form.
+        (Sexp::Nil, Sexp::List(b, _)) if b.is_empty() => true,
+        (Sexp::List(a, _), Sexp::Nil) if a.is_empty() => true,
         (Sexp::Boolean(a), Sexp::Boolean(b)) => a == b,
         (Sexp::Integer(a, _), Sexp::Integer(b, _)) => a == b,
         (Sexp::Float(a, _), Sexp::Float(b, _)) => a == b,
@@ -670,7 +685,7 @@ mod tests {
 
     #[test]
     fn test_value_to_sexp_roundtrip() {
-        let v = Value::List(Arc::new(im::vector![
+        let v = Value::from_spine(Arc::new(im::vector![
             Value::Integer(1),
             Value::Integer(2),
             Value::Integer(3),
@@ -836,7 +851,7 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(Arc::new(im::vector![
+            crate::value::Value::from_spine(Arc::new(im::vector![
                 crate::value::Value::Integer(42),
                 crate::value::Value::Integer(21),
             ]))
@@ -854,7 +869,7 @@ mod tests {
         );
         assert_eq!(
             val,
-            crate::value::Value::List(Arc::new(im::vector![
+            crate::value::Value::from_spine(Arc::new(im::vector![
                 crate::value::Value::Integer(1),
                 crate::value::Value::Integer(2),
                 crate::value::Value::Integer(3),

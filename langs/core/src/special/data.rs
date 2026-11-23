@@ -68,13 +68,13 @@ fn quasi(
                 let mut out = im::Vector::new();
                 out.push_back(Value::Symbol("quasiquote".into()));
                 out.push_back(quasi(inner, depth + 1, env, engine)?);
-                Ok(Value::List(Arc::new(out)))
+                Ok(Value::from_spine(Arc::new(out)))
             }
             _ => {
                 let mut out = im::Vector::new();
                 out.push_back(Value::Symbol(name.into()));
                 out.push_back(quasi(inner, depth - 1, env, engine)?);
-                Ok(Value::List(Arc::new(out)))
+                Ok(Value::from_spine(Arc::new(out)))
             }
         };
     }
@@ -86,7 +86,7 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
+                            Value::List(vs, _) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",
@@ -99,7 +99,18 @@ fn quasi(
                 }
                 out.push_back(quasi(item, depth, env, engine)?);
             }
-            Ok(Value::List(Arc::new(out)))
+            Ok(Value::from_spine(Arc::new(out)))
+        }
+        // ADR-053: a dotted template keeps its tail position — the tail
+        // is quasi-expanded like any other element, so `` `(a . ,b) ``
+        // evaluates the tail and builds the pair.
+        Sexp::Dotted(items, tail, _) => {
+            let mut out = im::Vector::new();
+            for item in items.iter() {
+                out.push_back(quasi(item, depth, env, engine)?);
+            }
+            let tail_value = quasi(tail, depth, env, engine)?;
+            Ok(Value::dotted(out, tail_value))
         }
         Sexp::Vector(items, _) => {
             let mut out = im::Vector::new();
@@ -108,7 +119,7 @@ fn quasi(
                     if let Some(("unquote-splicing", inner)) = wrapping_form(item) {
                         let spliced = engine.eval_expr(inner, env, false)?.into_value();
                         match spliced {
-                            Value::List(vs) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
+                            Value::List(vs, _) | Value::Vector(vs) => out.extend(vs.iter().cloned()),
                             other => {
                                 return Err(EvalError::type_error(
                                     "sequential",

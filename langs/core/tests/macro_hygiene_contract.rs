@@ -96,7 +96,7 @@ fn macroexpand_shows_the_expansion_and_the_trap_is_real() {
     // macroexpand records what the macro produced — the fact about
     // this call, not the program text.
     let value = run("(defmacro inc-macro [x] `(+ ,x 1))\n(macroexpand '(inc-macro 41))");
-    assert_eq!(value, Value::List(Arc::new(im::vector![
+    assert_eq!(value, Value::from_spine(Arc::new(im::vector![
         Value::Symbol("+".into()),
         Value::Integer(41),
         Value::Integer(1),

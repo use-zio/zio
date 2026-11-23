@@ -107,7 +107,7 @@ fn the_compiled_compiler_compiles_programs() {
         (
             "quote",
             "'(1 2)",
-            Value::List(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
+            Value::from_spine(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         ),
         ("cond", "(cond (true 1) (else 2))", Value::Integer(1)),
         ("and/or", "(and true false)", Value::Boolean(false)),

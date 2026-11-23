@@ -9,6 +9,7 @@ use zio_core::bytecode;
 use zio_core::context::{EvalContext, EvalRuntime};
 use zio_core::error::{EvalError, ReaderError};
 use zio_core::io::BufferIoHost;
+use zio_core::num::{BigInt, Ratio};
 use zio_core::span::Span;
 use zio_core::value::Value;
 
@@ -107,7 +108,10 @@ fn truthiness_and_short_circuit() {
     contract(
         "[(if nil 1 2) (if false 1 2) (if 0 1 2) (if \"\" 1 2)\n\
          (if [] 1 2) (if '() 1 2) (if {} 1 2)]",
-        integers(&[2, 2, 1, 1, 1, 1, 1]),
+        // ADR-053: nil IS the empty list, so `()` is false — the old
+        // "an empty list is true" reading is retired with the empty
+        // list's separate identity.
+        integers(&[2, 2, 1, 1, 1, 2, 1]),
         "",
     );
     contract(
@@ -193,7 +197,7 @@ fn loop_body_is_a_single_expression_on_the_compiled_path() {
 fn quote_and_nested_quasiquote() {
     contract(
         "'(+ 1 2)",
-        Value::List(Arc::new(im::vector![
+        Value::from_spine(Arc::new(im::vector![
             Value::Symbol("+".into()),
             Value::Integer(1),
             Value::Integer(2),
@@ -202,16 +206,16 @@ fn quote_and_nested_quasiquote() {
     );
     contract(
         "(let [x 5 xs [6 7]] `(a ,x ,@xs `(b ,unbound)))",
-        Value::List(Arc::new(im::vector![
+        Value::from_spine(Arc::new(im::vector![
             Value::Symbol("a".into()),
             Value::Integer(5),
             Value::Integer(6),
             Value::Integer(7),
-            Value::List(Arc::new(im::vector![
+            Value::from_spine(Arc::new(im::vector![
                 Value::Symbol("quasiquote".into()),
-                Value::List(Arc::new(im::vector![
+                Value::from_spine(Arc::new(im::vector![
                     Value::Symbol("b".into()),
-                    Value::List(Arc::new(im::vector![
+                    Value::from_spine(Arc::new(im::vector![
                         Value::Symbol("unquote".into()),
                         Value::Symbol("unbound".into())
                     ])),
@@ -246,7 +250,7 @@ fn syntax_rules_supported_subset() {
             Value::Integer(9),
             Value::Integer(8),
             Value::Nil,
-            Value::List(Arc::new(im::vector![
+            Value::from_spine(Arc::new(im::vector![
                 Value::Integer(1),
                 Value::Integer(2),
                 Value::Integer(3)
@@ -354,10 +358,14 @@ fn integer_precision_and_division() {
         vector([
             Value::Integer(9007199254740993),
             Value::Integer(1),
-            Value::Integer(3),
-            Value::Integer(-3),
+            // ADR-053: division is EXACT — 7/2 is a rational, and the
+            // truncating integer division (3) is retired. An exact
+            // quotient stays an integer, and `(/ 1)` is the integer 1
+            // (the old float reciprocal is retired with it).
+            Value::Rational(Arc::new(Ratio::new(BigInt::from(7), BigInt::from(2)))),
+            Value::Rational(Arc::new(Ratio::new(BigInt::from(-7), BigInt::from(2)))),
             Value::Integer(2),
-            Value::Float(1.0),
+            Value::Integer(1),
         ]),
         "",
     );
@@ -621,7 +629,7 @@ fn mutual_tail_calls_and_variadic_rebinding() {
         vector([
             Value::Boolean(true),
             Value::Boolean(false),
-            Value::List(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
+            Value::from_spine(Arc::new(im::vector![Value::Integer(1), Value::Integer(2)])),
         ]),
         "",
     );

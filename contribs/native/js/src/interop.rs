@@ -84,7 +84,7 @@ pub fn register(ctx: Rc<EvalContext>) {
             let js = engines_for_call.engine(integer(&args[0])?)?;
             let function = handle(&args[1])?;
             let call_args = match args.get(2) {
-                Some(Value::List(items)) | Some(Value::Vector(items)) => {
+                Some(Value::List(items, _)) | Some(Value::Vector(items)) => {
                     items.iter().map(js_arg).collect::<Result<Vec<_>, _>>()?
                 }
                 _ => Vec::new(),
@@ -103,7 +103,7 @@ pub fn register(ctx: Rc<EvalContext>) {
             let receiver = handle(&args[1])?;
             let function = handle(&args[2])?;
             let call_args = match args.get(3) {
-                Some(Value::List(items)) | Some(Value::Vector(items)) => {
+                Some(Value::List(items, _)) | Some(Value::Vector(items)) => {
                     items.iter().map(js_arg).collect::<Result<Vec<_>, _>>()?
                 }
                 _ => Vec::new(),

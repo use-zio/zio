@@ -106,7 +106,10 @@
            (loop [lo 0 hi (+ vector--scale 1)]
              (if (= (- hi lo) 1)
                lo
-               (let* [mid (/ (+ lo hi) 2)]
+               ;; ADR-053: (/ 3 2) is now the rational 3/2 — the
+               ;; integer bounds contract of this binary search needs an
+               ;; integral midpoint, so floor explicitly.
+               (let* [mid (floor (/ (+ lo hi) 2))]
                  (if (<= mid (+ magnitude 0.5))
                    (recur mid hi)
                    (recur lo mid))))))]

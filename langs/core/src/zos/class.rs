@@ -43,10 +43,12 @@ impl ClassRegistry {
                 self.find_by_name("Integer").unwrap_or_else(|| top.clone())
             }
             Value::Float(_) => self.find_by_name("Float").unwrap_or_else(|| top.clone()),
+            Value::Rational(_) => self.find_by_name("Rational").unwrap_or_else(|| top.clone()),
+            Value::Complex(_) => self.find_by_name("Complex").unwrap_or_else(|| top.clone()),
             Value::String(_) => self.find_by_name("String").unwrap_or_else(|| top.clone()),
             Value::Symbol(_) => self.find_by_name("Symbol").unwrap_or_else(|| top.clone()),
             Value::Keyword(_) => self.find_by_name("Keyword").unwrap_or_else(|| top.clone()),
-            Value::List(_) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
+            Value::List(_, _) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
             Value::Map(_) => self.find_by_name("Map").unwrap_or_else(|| top.clone()),
             Value::Function(_) => self.find_by_name("Function").unwrap_or_else(|| top.clone()),

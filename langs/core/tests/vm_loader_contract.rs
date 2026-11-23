@@ -77,7 +77,7 @@ fn macros_defined_in_an_earlier_unit_expand_in_a_later_one() {
     let v = run_unit(&ctx, "u", "(twice (+ 1 2))").unwrap();
     assert_eq!(
         v,
-        Value::List(Arc::new(im::vector![Value::Integer(3), Value::Integer(3)]))
+        Value::from_spine(Arc::new(im::vector![Value::Integer(3), Value::Integer(3)]))
     );
 }
 
@@ -157,7 +157,7 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     .unwrap_or_else(|e| panic!("compilation after shadowing broke: {e:?}"));
     assert_eq!(
         later,
-        Value::List(Arc::new(im::vector![
+        Value::from_spine(Arc::new(im::vector![
             Value::Integer(2),
             Value::Integer(4),
             Value::Integer(6)

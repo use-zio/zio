@@ -25,6 +25,14 @@ export class ZioSession {
      */
     eval_capture(code: string): any;
     eval_json(source: string, name: string): string;
+    /**
+     * The REPL entry (ADR-053 历史变量): like `eval_capture`, plus the
+     * history contract — a successful evaluation shifts `*3 ← *2 ←
+     * *1 ← value`; a failure never shifts and records `*e` as the error
+     * message. Doc-block and bundle evaluations keep using
+     * `eval_capture`, so only the REPL dock carries history.
+     */
+    eval_repl_capture(code: string): any;
     eval_source(source: string, name: string): string;
     constructor();
     parse(source: string, name: string): string;
@@ -65,6 +73,7 @@ export interface InitOutput {
     readonly ziosession_eval: (a: number, b: number, c: number, d: number) => void;
     readonly ziosession_eval_capture: (a: number, b: number, c: number) => number;
     readonly ziosession_eval_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly ziosession_eval_repl_capture: (a: number, b: number, c: number) => number;
     readonly ziosession_eval_source: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ziosession_new: (a: number) => void;
     readonly ziosession_parse: (a: number, b: number, c: number, d: number, e: number, f: number) => void;

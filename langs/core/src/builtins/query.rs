@@ -550,7 +550,7 @@ fn render_scalar(value: &Value) -> String {
             .map(render_scalar)
             .collect::<Vec<_>>()
             .join(", "),
-        Value::List(items) => format!(
+        Value::List(items, _) => format!(
             "({})",
             items
                 .iter()

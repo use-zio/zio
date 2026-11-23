@@ -6,8 +6,8 @@ zos-concept.zio|runnable|ZOS capability probe completed.
 datalog-concept.zio|runnable|zio-datalog library: planned capability.
 scripting.zio|runnable|=== Scripting scenario ===
 pipeline-demo.zio|runnable|=== Pipeline DSL ===
-toolchain/semantics.zio|runnable|[3 9223372036854775807]
-toolchain/meta-eval.zio|runnable|[3 9223372036854775807]
+toolchain/semantics.zio|runnable|[7/2 9223372036854775807]
+toolchain/meta-eval.zio|runnable|[7/2 9223372036854775807]
 interop/js.zio|runnable|js interop done
 toolchain/query.zio|runnable|PASS query metadata
 interop/issues-plugin.zio|runnable|issues plugin done

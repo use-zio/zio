@@ -642,6 +642,9 @@ fn mechanism(
                 // reach their `|#`.
                 "malformed-number" => ReaderError::MalformedNumber(string(&args[1])?.into()),
                 "unterminated-block-comment" => ReaderError::UnterminatedBlockComment,
+                // ADR-053: the meta reader refuses the new literal
+                // syntax instead of diverging silently.
+                "meta-unsupported" => ReaderError::MetaFaceUnsupported(string(&args[1])?.into()),
                 _ => {
                     return Err(EvalError::invalid_form(
                         "unknown interpreter reader error kind",
@@ -1274,6 +1277,17 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
         // silently re-read as an approximate float.
         "integer-syntax" => Value::Boolean(crate::reader::is_integer_syntax(text)),
         "float-syntax" => Value::Boolean(crate::reader::is_float_syntax(text)),
+        // ADR-053: the rational literal syntax `[+-]?d+/d+` — the meta
+        // reader refuses it (the native reader builds the value).
+        "rational-syntax" => Value::Boolean(crate::reader::is_rational_syntax(text)),
+        // ADR-053: the canonical text of a rational literal. An
+        // INTEGRAL ratio is an integer in the tower, so the text comes
+        // back as the integer's decimal text and the reader makes an
+        // integer node.
+        "rational-text" => match crate::reader::parse_rational_text(text) {
+            Some(text) => Value::String(text),
+            None => Value::Nil,
+        },
         // ADR-037 integer-literal classification for the Zio reader:
         // `nil` — not an integer literal (float/symbol path); the
         // `:malformed` keyword — number-shaped but ill-formed grouping or
@@ -1863,7 +1877,7 @@ impl EvalEngine for MetaEngine<'_> {
             let call_node = self.state.implementation_call(
                 "zi-expand-data",
                 vec![
-                    Value::List(Arc::new(call_data)),
+                    Value::from_spine(Arc::new(call_data)),
                     Value::String(mac.name.clone()),
                     Value::Nil,
                 ],

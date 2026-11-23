@@ -763,6 +763,14 @@ fn run_repl() {
     println!("Zio REPL");
     println!("Press Ctrl+D or type (exit) to quit");
 
+    // ADR-053 REPL history: *3 ← *2 ← *1 ← last value on success; *e
+    // records the latest error message. Lisp-1 naming — CL's `*`/`+`/`/`
+    // spellings are arithmetic natives here, so the Clojure precedent
+    // (*1 *2 *3 *e) carries the feature. Slots start as nil.
+    for name in ["*1", "*2", "*3", "*e"] {
+        ctx.env.set(name.into(), Value::Nil);
+    }
+
     let mut expr_counter = 0u64;
     loop {
         print!("zio> ");
@@ -795,9 +803,16 @@ fn run_repl() {
         // run_source; defs land in the ambient env across inputs.
         match zio_core::bytecode::run_source(&ctx, &name, input) {
             Ok(val) => {
+                // Successful evaluation shifts the value history; an
+                // error never shifts, it only refreshes *e.
+                let one = ctx.env.get("*1").unwrap_or(Value::Nil);
+                let two = ctx.env.get("*2").unwrap_or(Value::Nil);
+                ctx.env.set("*3".into(), two);
+                ctx.env.set("*2".into(), one);
+                ctx.env.set("*1".into(), val.clone());
                 // Pretty-print compound values for readability
                 match &val {
-                    Value::List(_) | Value::Vector(_) | Value::Map(_) => {
+                    Value::List(_, _) | Value::Vector(_) | Value::Map(_) => {
                         let mut output = String::new();
                         let _ = val.pretty_print(&mut output, 0);
                         println!("{output}");
@@ -805,7 +820,11 @@ fn run_repl() {
                     _ => println!("{val}"),
                 }
             }
-            Err(e) => eprintln!("Error: {e}"),
+            Err(e) => {
+                ctx.env
+                    .set("*e".into(), Value::String(format!("{e}")));
+                eprintln!("Error: {e}");
+            }
         }
     }
 }

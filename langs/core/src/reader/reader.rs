@@ -1,4 +1,5 @@
 use im::{Vector, vector};
+use num_traits::ToPrimitive;
 
 use crate::error::ReaderError;
 use crate::reader::lexer::{Token, tokenize};
@@ -40,11 +41,20 @@ fn strip_spans(sexp: Sexp) -> Sexp {
             Sexp::Boolean(b) => Sexp::Boolean(b),
             Sexp::Integer(i, _) => Sexp::Integer(i, None),
             Sexp::BigInt(b, _) => Sexp::BigInt(b, None),
+            Sexp::Rational(r, _) => Sexp::Rational(r, None),
             Sexp::Float(f, _) => Sexp::Float(f, None),
+            Sexp::Complex(a, b, _) => {
+                Sexp::Complex(Box::new(go(*a)), Box::new(go(*b)), None)
+            }
             Sexp::String(s, _) => Sexp::String(s, None),
             Sexp::Symbol(sym, _) => Sexp::Symbol(sym, None),
             Sexp::Keyword(k, _) => Sexp::Keyword(k, None),
             Sexp::List(list, _) => Sexp::List(list.into_iter().map(go).collect(), None),
+            Sexp::Dotted(list, tail, _) => Sexp::Dotted(
+                list.into_iter().map(go).collect(),
+                Box::new(go(*tail)),
+                None,
+            ),
             Sexp::Vector(v, _) => Sexp::Vector(v.into_iter().map(go).collect(), None),
             Sexp::Map(m, _) => {
                 Sexp::Map(m.into_iter().map(|(k, v)| (go(k), go(v))).collect(), None)
@@ -118,6 +128,33 @@ fn token_span(input: &str, source_id: SourceId, start: BytePos, end: BytePos) ->
 /// `depth` counts reader-macro recursion (`'`/`` ` ``/`,`/`,@`, `#(`,
 /// `#{`); combined with the explicit stack's length it bounds total
 /// tree depth, which also bounds the recursive drop of the tree.
+/// Dot state of an open paren list (ADR-053): no dot seen, dot seen
+/// waiting for its tail form, or the tail form captured.
+#[derive(PartialEq)]
+enum Dot {
+    None,
+    Wanted,
+    Have(Sexp),
+}
+
+/// An open delimiter on the reader's explicit stack.
+struct ListFrame {
+    open: String,
+    items: Vector<Sexp>,
+    dot: Dot,
+    open_start: BytePos,
+}
+
+/// Push one completed form into the frame, honoring a pending dot.
+fn push_form(frame: &mut ListFrame, val: Sexp) -> Result<(), ReaderError> {
+    match frame.dot {
+        Dot::None => frame.items.push_back(val),
+        Dot::Wanted => frame.dot = Dot::Have(val),
+        Dot::Have(_) => return Err(ReaderError::ExtraFormAfterDot),
+    }
+    Ok(())
+}
+
 fn read_from_tokens(
     tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>,
     source_id: SourceId,
@@ -127,7 +164,7 @@ fn read_from_tokens(
     if depth > MAX_NESTING {
         return Err(ReaderError::NestingTooDeep(MAX_NESTING));
     }
-    let mut stack: Vec<(String, Vector<Sexp>, BytePos)> = Vec::new();
+    let mut stack: Vec<ListFrame> = Vec::new();
 
     // Precompute line starts once so every span gets a real line/column.
     let line_starts = crate::span::line_starts_of(input);
@@ -162,7 +199,7 @@ fn read_from_tokens(
                 let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
                 let quoted = Sexp::List(vector![sym, inner], Some(span_of(start, inner_span.end)));
                 if let Some(parent) = stack.last_mut() {
-                    parent.1.push_back(quoted);
+                    push_form(parent, quoted)?;
                 } else {
                     return Ok((quoted, tokens.peek().is_some()));
                 }
@@ -188,7 +225,7 @@ fn read_from_tokens(
                 let sym = Sexp::Symbol(form.into(), Some(span_of(start, start)));
                 let wrapped = Sexp::List(vector![sym, inner], Some(span_of(start, inner_span.end)));
                 if let Some(parent) = stack.last_mut() {
-                    parent.1.push_back(wrapped);
+                    push_form(parent, wrapped)?;
                 } else {
                     return Ok((wrapped, tokens.peek().is_some()));
                 }
@@ -225,7 +262,7 @@ fn read_from_tokens(
                         }
                         let vec = Sexp::Vector(items, Some(span_of(list_start, last_end)));
                         if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(vec);
+                            push_form(parent, vec)?;
                         } else {
                             return Ok((vec, tokens.peek().is_some()));
                         }
@@ -256,7 +293,7 @@ fn read_from_tokens(
                         }
                         let sexp = Sexp::List(items, Some(span_of(set_start, last_end)));
                         if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(sexp);
+                            push_form(parent, sexp)?;
                         } else {
                             return Ok((sexp, tokens.peek().is_some()));
                         }
@@ -279,7 +316,7 @@ fn read_from_tokens(
                         let quoted =
                             Sexp::List(vector![sym, inner], Some(span_of(start, inner_span.end)));
                         if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(quoted);
+                            push_form(parent, quoted)?;
                         } else {
                             return Ok((quoted, tokens.peek().is_some()));
                         }
@@ -300,9 +337,83 @@ fn read_from_tokens(
                         let ch_span = Some(span_of(start, tok.end()));
                         let val = Sexp::Char(ch, ch_span);
                         if let Some(parent) = stack.last_mut() {
-                            parent.1.push_back(val);
+                            push_form(parent, val)?;
                         } else {
                             return Ok((val, tokens.peek().is_some()));
+                        }
+                    }
+                    Some(tok) if tok.text == "C" || tok.text == "c" => {
+                        // ADR-053: #C(a b) → complex literal. The reader
+                        // validates both parts are real numeric literals —
+                        // a symbol part never becomes a half-numeric pair.
+                        let c_start = start;
+                        match tokens.next() {
+                            Some(open) if open.text == "(" => {}
+                            Some(other) => {
+                                return Err(ReaderError::UnexpectedToken(other.text.clone())
+                                    .at(span_of(start, other.end())));
+                            }
+                            None => {
+                                return Err(ReaderError::UnexpectedEOF
+                                    .at(span_of(start, BytePos(input.len()))));
+                            }
+                        }
+                        let mut parts: Vector<Sexp> = Vector::new();
+                        loop {
+                            match tokens.peek().map(|t| t.text.as_str()) {
+                                Some(")") => {
+                                    tokens.next();
+                                    break;
+                                }
+                                None => {
+                                    return Err(ReaderError::UnexpectedEOF
+                                        .at(span_of(start, BytePos(input.len()))));
+                                }
+                                _ => {
+                                    if parts.len() == 2 {
+                                        return Err(ReaderError::UnexpectedToken(
+                                            "#c takes exactly two real parts".into(),
+                                        )
+                                        .at(span_of(start, end)));
+                                    }
+                                    let (inner, _) =
+                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
+                                    if !matches!(
+                                        inner,
+                                        Sexp::Integer(_, _)
+                                            | Sexp::BigInt(_, _)
+                                            | Sexp::Rational(_, _)
+                                            | Sexp::Float(_, _)
+                                    ) {
+                                        return Err(ReaderError::UnexpectedToken(format!(
+                                            "#c part must be a real number, got {}",
+                                            inner.kind()
+                                        ))
+                                        .at(span_of(start, end)));
+                                    }
+                                    parts.push_back(inner);
+                                }
+                            }
+                        }
+                        if parts.len() != 2 {
+                            return Err(ReaderError::UnexpectedToken(
+                                "#c takes exactly two real parts".into(),
+                            )
+                            .at(span_of(start, end)));
+                        }
+                        let (imag, real) = (
+                            parts.pop_back().expect("len checked"),
+                            parts.pop_back().expect("len checked"),
+                        );
+                        let complex = Sexp::Complex(
+                            Box::new(real),
+                            Box::new(imag),
+                            Some(span_of(c_start, end)),
+                        );
+                        if let Some(parent) = stack.last_mut() {
+                            push_form(parent, complex)?;
+                        } else {
+                            return Ok((complex, tokens.peek().is_some()));
                         }
                     }
                     Some(other) if other.text.starts_with('"') || other.text == "\\" => {
@@ -333,12 +444,23 @@ fn read_from_tokens(
                 if stack.len() + depth >= MAX_NESTING {
                     return Err(ReaderError::NestingTooDeep(MAX_NESTING).at(span_of(start, end)));
                 }
-                stack.push((token.text.clone(), Vector::new(), start));
+                stack.push(ListFrame {
+                    open: token.text.clone(),
+                    items: Vector::new(),
+                    dot: Dot::None,
+                    open_start: start,
+                });
             }
             ")" | "]" | "}" => {
-                let (open, items, open_start) = stack.pop().ok_or_else(|| {
+                let frame = stack.pop().ok_or_else(|| {
                     ReaderError::UnexpectedToken(token.text.clone()).at(span_of(start, end))
                 })?;
+                let ListFrame {
+                    open,
+                    items,
+                    dot,
+                    open_start,
+                } = frame;
                 if (open == "(" && token.text != ")")
                     || (open == "[" && token.text != "]")
                     || (open == "{" && token.text != "}")
@@ -347,7 +469,15 @@ fn read_from_tokens(
                 }
                 let span = Some(span_of(open_start, end));
                 let val = match open.as_str() {
-                    "(" => Sexp::List(items, span),
+                    "(" => match dot {
+                        Dot::None => Sexp::List(items, span),
+                        Dot::Wanted => {
+                            // `(a . )` — the dot arrived but no tail form.
+                            return Err(ReaderError::UnexpectedToken(token.text.clone())
+                                .at(span_of(open_start, end)));
+                        }
+                        Dot::Have(tail) => Sexp::Dotted(items, Box::new(tail), span),
+                    },
                     "[" => Sexp::Vector(items, span),
                     "{" => {
                         if items.len() % 2 != 0 {
@@ -364,7 +494,7 @@ fn read_from_tokens(
                     _ => unreachable!(),
                 };
                 if let Some(parent) = stack.last_mut() {
-                    parent.1.push_back(val);
+                    push_form(parent, val)?;
                 } else {
                     return Ok((val, tokens.peek().is_some()));
                 }
@@ -384,11 +514,32 @@ fn read_from_tokens(
                         ReaderError::UnknownDispatch(token.text.clone()).at(span_of(start, end))
                     );
                 }
+                // ADR-053: a lone `.` is pair syntax. Outside a paren
+                // list — or inside [ ] / { } — it is not a dot at all.
+                if token.text == "." {
+                    let Some(frame) = stack.last_mut() else {
+                        return Err(ReaderError::UnexpectedToken(".".into())
+                            .at(span_of(start, end)));
+                    };
+                    if frame.open != "(" {
+                        return Err(ReaderError::DottedTailOutsideParenList
+                            .at(span_of(start, end)));
+                    }
+                    if frame.items.is_empty() {
+                        return Err(ReaderError::NothingBeforeDot.at(span_of(start, end)));
+                    }
+                    if frame.dot != Dot::None {
+                        return Err(ReaderError::UnexpectedToken(".".into())
+                            .at(span_of(start, end)));
+                    }
+                    frame.dot = Dot::Wanted;
+                    continue;
+                }
                 // Atom token — parse with position info
                 let span = Some(span_of(start, end));
                 let val = parse_atom(&token.text, span).map_err(|e| e.at(span_of(start, end)))?;
                 if let Some(parent) = stack.last_mut() {
-                    parent.1.push_back(val);
+                    push_form(parent, val)?;
                 } else {
                     return Ok((val, tokens.peek().is_some()));
                 }
@@ -397,7 +548,8 @@ fn read_from_tokens(
     }
 
     if !stack.is_empty() {
-        Err(ReaderError::UnexpectedEOF.at(span_of(stack.last().unwrap().2, BytePos(input.len()))))
+        let last = stack.last().unwrap();
+        Err(ReaderError::UnexpectedEOF.at(span_of(last.open_start, BytePos(input.len()))))
     } else {
         // Input was empty or all whitespace — return Nil
         Ok((Sexp::Nil, false))
@@ -486,13 +638,124 @@ fn parse_number_like(token: &str, span: Option<Span>) -> Result<Sexp, ReaderErro
             return Ok(Sexp::Float(f, span));
         }
     }
+    // ADR-053 rational literal: `[+-]?digits/digits`. Reduced and
+    // denominator-positive by Ratio; an integral value absorbs into
+    // Integer/BigInt, a zero denominator is a typed refusal.
+    if let Some(r) = parse_rational_literal(token)? {
+        return Ok(r);
+    }
     Ok(Sexp::Symbol(token.to_string(), span))
+}
+
+/// Parse `[+-]?[0-9]+/[0-9]+` into a normalized rational literal.
+/// Integral results (denominator reduces to 1) come back as
+/// Integer/BigInt per the tower's absorption rule, so `4/2` is the
+/// integer 2, `1/2` the rational one-half, and `1/0` an error.
+fn parse_rational_literal(token: &str) -> Result<Option<Sexp>, ReaderError> {
+    let (sign, body) = match token.as_bytes().first() {
+        Some(b'+') => (1i8, &token[1..]),
+        Some(b'-') => (-1i8, &token[1..]),
+        _ => (1i8, token),
+    };
+    let (numer, denom) = match body.split_once('/') {
+        Some(pair) => pair,
+        None => return Ok(None),
+    };
+    // The denominator may carry its own sign: `1/-2` is -1/2 (the sign
+    // belongs to the fraction, not to the numerator).
+    let (denom_sign, denom_digits) = match denom.as_bytes().first() {
+        Some(b'-') => (-1i8, &denom[1..]),
+        Some(b'+') => (1i8, &denom[1..]),
+        _ => (1i8, denom),
+    };
+    if numer.is_empty()
+        || denom_digits.is_empty()
+        || !numer.bytes().all(|b| b.is_ascii_digit())
+        || !denom_digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        // `1/2x`, `a/b`, `1/2.0`… are not rational syntax — symbols, as
+        // before ADR-053.
+        return Ok(None);
+    }
+    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)
+        .ok_or_else(|| ReaderError::MalformedNumber(token.to_string()))?;
+    let mut d = num_bigint::BigInt::parse_bytes(denom_digits.as_bytes(), 10)
+        .ok_or_else(|| ReaderError::MalformedNumber(token.to_string()))?;
+    if denom_sign < 0 {
+        d = -d;
+    }
+    if d == num_bigint::BigInt::from(0u8) {
+        return Err(ReaderError::RationalLiteralDivisionByZero(token.to_string()));
+    }
+    let mut value = num_rational::Ratio::new(n, d);
+    if sign < 0 {
+        value = -value;
+    }
+    if value.is_integer() {
+        // Absorbed into the exact-integer layers (ADR-053 tower rules).
+        return Ok(Some(match value.to_integer().to_i64() {
+            Some(i) => Sexp::Integer(i, None),
+            None => Sexp::BigInt(value.to_integer(), None),
+        }));
+    }
+    Ok(Some(Sexp::Rational(value, None)))
 }
 
 /// `[+-]?[0-9]+` — pure integer syntax, no fraction or exponent.
 pub fn is_integer_syntax(token: &str) -> bool {
     let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Rational literal syntax (ADR-053): `[+-]?[0-9]+/[0-9]+` — the
+/// denominator may carry its own sign. Used by the meta reader, which
+/// refuses the syntax instead of reading it as a symbol.
+pub fn is_rational_syntax(token: &str) -> bool {
+    let body = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let Some((numer, denom)) = body.split_once('/') else {
+        return false;
+    };
+    let denom = denom.strip_prefix(['+', '-']).unwrap_or(denom);
+    !numer.is_empty()
+        && !denom.is_empty()
+        && numer.bytes().all(|b| b.is_ascii_digit())
+        && denom.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The canonical text of a rational literal: the reduced `n/d` for a
+/// non-integral ratio, the decimal integer text for an integral one
+/// (the tower absorbs integers — ADR-053), and `None` when the token
+/// is not rational syntax at all.
+pub fn parse_rational_text(token: &str) -> Option<String> {
+    let body = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let (numer, denom) = body.split_once('/')?;
+    let denom_digits = denom.strip_prefix(['+', '-']).unwrap_or(denom);
+    if numer.is_empty()
+        || denom_digits.is_empty()
+        || !numer.bytes().all(|b| b.is_ascii_digit())
+        || !denom_digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)?;
+    // The denominator carries its OWN sign; the token's leading sign
+    // belongs to the whole fraction.
+    let mut d = num_bigint::BigInt::parse_bytes(denom_digits.as_bytes(), 10)?;
+    if denom.starts_with('-') {
+        d = -d;
+    }
+    if d == num_bigint::BigInt::from(0u8) {
+        return None;
+    }
+    let mut value = num_rational::Ratio::new(n, d);
+    if token.starts_with('-') {
+        value = -value;
+    }
+    if value.is_integer() {
+        Some(value.to_integer().to_string())
+    } else {
+        Some(value.to_string())
+    }
 }
 
 /// Float syntax: a digit somewhere, plus a `.` or an exponent marker.

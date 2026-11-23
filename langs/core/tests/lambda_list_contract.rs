@@ -89,7 +89,9 @@ fn rest_binds_the_tail_as_a_list() {
         "(do (defun h (a &rest r) (list a r)) (h 1 2 3))",
         "(1 (2 3))",
     );
-    faces_value("(do (defun h (a &rest r) r) (h 1))", "()");
+    // ADR-053: the empty rest IS nil — the empty proper list and nil
+    // are one value (CL `'()` = nil).
+    faces_value("(do (defun h (a &rest r) r) (h 1))", "nil");
 }
 
 // ── &key ────────────────────────────────────────────────────────────

@@ -80,7 +80,7 @@ fn into_appends_in_order_for_both_targets() {
     for from in ["(list 1 2)", "[1 2]"] {
         assert_eq!(
             run(&format!("(into (list) {from})")),
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2)
             ])),
@@ -88,7 +88,7 @@ fn into_appends_in_order_for_both_targets() {
         );
         assert_eq!(
             run(&format!("(into (list 0) {from})")),
-            Value::List(Arc::new(vector![
+            Value::from_spine(Arc::new(vector![
                 Value::Integer(0),
                 Value::Integer(1),
                 Value::Integer(2)
@@ -102,17 +102,17 @@ fn into_appends_in_order_for_both_targets() {
     assert_eq!(run("(into [] (list))"), ints(&[]));
     assert_eq!(run("(into [] [])"), ints(&[]));
     assert_eq!(run("(into [0 1] [])"), ints(&[0, 1]));
-    assert_eq!(run("(into (list 0) (list))"), Value::List(Arc::new(vector![Value::Integer(0)])));
-    assert_eq!(run("(into (list 0) nil)"), Value::List(Arc::new(vector![Value::Integer(0)])));
+    assert_eq!(run("(into (list 0) (list))"), Value::from_spine(Arc::new(vector![Value::Integer(0)])));
+    assert_eq!(run("(into (list 0) nil)"), Value::from_spine(Arc::new(vector![Value::Integer(0)])));
     // An empty list to is a real value, not nil — appending to it
     // must not walk into it (the old code took its car).
     assert_eq!(
         run("(into (list) (list))"),
-        Value::List(Arc::new(vector![]))
+        Value::from_spine(Arc::new(vector![]))
     );
     assert_eq!(
         run("(into (list) (list 1))"),
-        Value::List(Arc::new(vector![Value::Integer(1)]))
+        Value::from_spine(Arc::new(vector![Value::Integer(1)]))
     );
 }
 

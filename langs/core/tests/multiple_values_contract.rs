@@ -87,12 +87,13 @@ fn zero_values_primary_is_nil_in_single_value_context() {
 #[test]
 fn defun_can_return_multiple_values() {
     faces_value(
+        // ADR-053: the quotient is exact (17/5); `mod` is the floor rule.
         "(do (defun divmod (a b) (values (/ a b) (mod a b))) (divmod 17 5))",
-        "3",
+        "17/5",
     );
     faces_value(
         "(do (defun divmod (a b) (values (/ a b) (mod a b))) (multiple-value-bind (q r) (divmod 17 5) (list q r)))",
-        "(3 2)",
+        "(17/5 2)",
     );
 }
 
@@ -132,7 +133,7 @@ fn multiple_value_bind_binds_in_order_with_nil_padding() {
     );
     faces_value(
         "(multiple-value-list (values))",
-        "()",
+        "nil",
     );
 }
 
@@ -140,7 +141,8 @@ fn multiple_value_bind_binds_in_order_with_nil_padding() {
 fn multiple_value_list_collects_every_value() {
     faces_value("(multiple-value-list (values 1 2 3))", "(1 2 3)");
     faces_value("(multiple-value-list 5)", "(5)");
-    faces_value("(multiple-value-list (values))", "()");
+    // ADR-053: the empty list IS nil.
+    faces_value("(multiple-value-list (values))", "nil");
 }
 
 #[test]

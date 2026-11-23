@@ -6,6 +6,14 @@ mod vm;
 pub mod im {
     pub use ::im::*;
 }
+/// The exact-numeric types the numeric tower is built on (ADR-053):
+/// `BigInt` for arbitrary-precision integers, `Ratio` for exact
+/// rationals. A caller that builds or compares tower values needs the
+/// same types the runtime uses.
+pub mod num {
+    pub use num_bigint::BigInt;
+    pub use num_rational::Ratio;
+}
 pub mod archive;
 pub mod archive_tar;
 pub mod bindings;

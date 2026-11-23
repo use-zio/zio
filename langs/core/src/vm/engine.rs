@@ -288,7 +288,7 @@ pub(crate) fn bind_locals_iter<I: Iterator<Item = Value>>(
             .map(|value| LocalSlot::Inline(BindingCell::Bound(value))),
     );
     if record.rest.is_some() {
-        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::List(
+        locals.push(LocalSlot::Inline(BindingCell::Bound(Value::from_spine(
             Arc::new(args.collect()),
         ))));
     }
@@ -1001,7 +1001,7 @@ fn exec_stack_ops<'a>(
                     // ADR-040: the accumulator is the boxed handle;
                     // make_mut clones the shared root (O(1)) when
                     // another value still references it.
-                    Value::List(values) | Value::Vector(values) => {
+                    Value::List(values, _) | Value::Vector(values) => {
                         Arc::make_mut(&mut items).extend(values.iter().cloned())
                     }
                     other => {
@@ -1017,7 +1017,7 @@ fn exec_stack_ops<'a>(
             let Value::Vector(items) = pop_stack(&mut state.stack)? else {
                 return Err(EvalError::custom("quasiquote accumulator must be vector"));
             };
-            state.stack.push(Value::List(items));
+            state.stack.push(Value::from_spine(items));
         }
         // The controller routes by family; this arm only keeps the match
         // exhaustive and turns a routing bug into a loud panic, never into
@@ -1888,8 +1888,8 @@ fn exec_dynamic<'a>(
         Instruction::MvList => {
             let primary = pop_stack(&mut state.stack)?;
             let value = match crate::mvalues::take() {
-                Some(values) => Value::List(Arc::new(values.as_ref().clone())),
-                None => Value::List(Arc::new(vector![primary])),
+                Some(values) => Value::from_spine(Arc::new(values.as_ref().clone())),
+                None => Value::from_spine(Arc::new(vector![primary])),
             };
             state.stack.push(value);
         }
@@ -1954,7 +1954,7 @@ fn exec_dynamic<'a>(
             let callable = pop_stack(&mut state.stack)?;
             let args: Vec<Value> = match &args_value {
                 Value::Vector(v) => v.iter().cloned().collect(),
-                Value::List(l) => l.iter().cloned().collect(),
+                Value::List(l, _) => l.iter().cloned().collect(),
                 _ => {
                     return Err(EvalError::type_error(
                         "sequential",
@@ -3401,7 +3401,7 @@ pub(crate) fn install_module(
     engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     let name = crate::module::parse_module_name(&name)?;
-    let (Value::List(exports) | Value::Vector(exports)) = exports else {
+    let (Value::List(exports, _) | Value::Vector(exports)) = exports else {
         return Err(EvalError::invalid_form(
             "module :export must be a list or vector",
         ));

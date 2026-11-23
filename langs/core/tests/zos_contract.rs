@@ -516,7 +516,7 @@ fn kw(name: &str) -> Value {
 
 fn value_list(value: &Value) -> Vec<String> {
     let mut names = Vec::new();
-    if let Value::List(items) = value {
+    if let Value::List(items, _) = value {
         for item in items.iter() {
             if let Value::Symbol(s) = item {
                 names.push(s.clone());

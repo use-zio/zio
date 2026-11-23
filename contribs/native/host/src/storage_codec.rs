@@ -21,7 +21,7 @@ fn kind(value: &Value) -> Result<&str, EvalError> {
 
 fn sequence<'a>(value: &'a Value, expected: &'static str) -> Result<&'a Vector<Value>, EvalError> {
     match value {
-        Value::Vector(items) | Value::List(items) => Ok(items),
+        Value::Vector(items) | Value::List(items, _) => Ok(items),
         other => Err(EvalError::type_error(expected, other.value_type())),
     }
 }

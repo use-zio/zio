@@ -258,7 +258,7 @@ impl Builder<'_> {
                     }
                     match map.get("seq").and_then(|s| s.as_str()) {
                         Some("vector") => Value::Vector(Arc::new(values)),
-                        _ => Value::List(Arc::new(values)),
+                        _ => Value::from_spine(Arc::new(values)),
                     }
                 } else if let Some(entries) = map.get("entries").and_then(|e| e.as_array()) {
                     let mut map = im::HashMap::new();
@@ -342,7 +342,7 @@ impl Builder<'_> {
                 if node.kind == "vector" {
                     Value::Vector(Arc::new(values))
                 } else {
-                    Value::List(Arc::new(values))
+                    Value::from_spine(Arc::new(values))
                 }
             }
             "map" => {

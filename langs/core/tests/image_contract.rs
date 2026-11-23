@@ -242,7 +242,7 @@ fn limits_reject_unbounded_graphs_with_named_errors() {
     // Pure nesting is bounded by an explicit depth budget: recursion must
     // stop before the test stack is at risk (deep Values already overflow
     // plain drop, the known quoted-list runtime limit).
-    let deep: Value = (0..300).fold(Value::Nil, |acc, _| Value::List(Arc::new(vec![acc].into())));
+    let deep: Value = (0..300).fold(Value::Nil, |acc, _| Value::from_spine(Arc::new(vec![acc].into())));
     let budget = ImageLimits {
         max_depth: 8,
         ..ImageLimits::default()
@@ -270,7 +270,7 @@ fn wire_rejects_unknown_kind_orphan_ref_duplicate_id_and_mismatch() {
     let error = image::wire::Image::parse(&unknown).unwrap_err();
     assert!(error.to_string().contains("unknown node kind"), "{error}");
 
-    let mut image = encode(&[Value::List(Arc::new(vec![Value::Integer(1)].into()))]);
+    let mut image = encode(&[Value::from_spine(Arc::new(vec![Value::Integer(1)].into()))]);
     // Point the list's element at a missing node.
     let list_id = image.nodes.iter().find(|n| n.kind == "list").unwrap().id;
     image.nodes[list_id].payload["items"] = serde_json::json!([{ "$ref": 999 }]);
@@ -433,7 +433,7 @@ fn restored_macro_expands_in_the_new_context() {
         .expect("macroexpand");
     assert_eq!(
         expanded,
-        Value::List(Arc::new(
+        Value::from_spine(Arc::new(
             vec![
                 Value::Symbol("+".into()),
                 Value::Integer(3),
@@ -587,7 +587,7 @@ fn image_session_example_round_trips_end_to_end() {
     );
     assert_eq!(
         bootstrap::eval_source(&ctx2, "s3.zio", "(macroexpand-1 '(twice 3))").unwrap(),
-        Value::List(Arc::new(
+        Value::from_spine(Arc::new(
             vec![
                 Value::Symbol("+".into()),
                 Value::Integer(3),

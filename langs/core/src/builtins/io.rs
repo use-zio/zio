@@ -211,7 +211,7 @@ pub fn prn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> 
             Value::String(text) => {
                 serde_json::to_string(text).unwrap_or_else(|_| format!("{text:?}"))
             }
-            Value::List(_) | Value::Vector(_) | Value::Map(_) => {
+            Value::List(_, _) | Value::Vector(_) | Value::Map(_) => {
                 let mut text = String::new();
                 let _ = value.pretty_print(&mut text, 0);
                 text

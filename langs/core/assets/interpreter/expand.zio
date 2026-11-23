@@ -276,7 +276,9 @@
       (zi--expand-error "syntax-rules requires (literal ...) and at least one clause" span)
       (let* [literal-node (get items 1)
              literal-kind (get literal-node :kind)]
-        (if (not (or (= literal-kind :list) (= literal-kind :vector)))
+        ;; ADR-053: nil IS the empty list — `nil` is an empty literals
+        ;; list, the same reading `()` has.
+        (if (not (or (= literal-kind :list) (= literal-kind :vector) (= literal-kind :nil)))
           (zi--expand-error "syntax-rules literals must be a list" span)
           (let* [literals
                    (reduce (fn [out item]

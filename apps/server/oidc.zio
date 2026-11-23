@@ -74,11 +74,15 @@
 
 (defn oidc--b64-char [v] (subs oidc--b64 v (+ v 1)))
 
+;; ADR-053: 除法是精确除法（=7/2= 是有理数），整数分解要的是**整数商**——
+;; 显式 floor 保住整数边界（截断语义），否则 base64/hex 的位运算拿到有理数。
+(defn oidc--idiv [a b] (floor (/ a b)))
+
 (defn oidc--enc3 [b0 b1 b2]
   (let [v (+ (* b0 65536) (* b1 256) b2)]
-    (str (oidc--b64-char (/ v 262144))
-         (oidc--b64-char (/ (mod v 262144) 4096))
-         (oidc--b64-char (/ (mod (mod v 262144) 4096) 64))
+    (str (oidc--b64-char (oidc--idiv v 262144))
+         (oidc--b64-char (oidc--idiv (mod v 262144) 4096))
+         (oidc--b64-char (oidc--idiv (mod (mod v 262144) 4096) 64))
          (oidc--b64-char (mod (mod (mod v 262144) 4096) 64)))))
 
 (defn oidc--enc-tail [bytes start]
@@ -88,17 +92,17 @@
         b1 (if (>= (+ start 1) n) nil (get bytes (+ start 1) 0))]
     (if (nil? b1)
       (let [v (* b0 65536)]
-        (str (oidc--b64-char (/ v 262144))
-             (oidc--b64-char (/ (mod v 262144) 4096))))
+        (str (oidc--b64-char (oidc--idiv v 262144))
+             (oidc--b64-char (oidc--idiv (mod v 262144) 4096))))
       (let [v (+ (* b0 65536) (* b1 256))]
-        (str (oidc--b64-char (/ v 262144))
-             (oidc--b64-char (/ (mod v 262144) 4096))
-             (oidc--b64-char (/ (mod (mod v 262144) 4096) 64)))))))
+        (str (oidc--b64-char (oidc--idiv v 262144))
+             (oidc--b64-char (oidc--idiv (mod v 262144) 4096))
+             (oidc--b64-char (oidc--idiv (mod (mod v 262144) 4096) 64)))))))
 
 (defn oidc--b64url [bytes]
   ;; bytes：整数向量（0-255）→ 无填充 base64url 字符串。
   (let* [n (count bytes)
-        full (* (/ n 3) 3)]
+        full (* (oidc--idiv n 3) 3)]
     (loop [i 0 out ""]
       (cond
         ((< i full)
@@ -146,21 +150,21 @@
                   v3 (get vals (+ i 3) 0)
                   v (+ (* v0 262144) (* v1 4096) (* v2 64) v3)]
               (recur (+ i 4)
-                     (conj (conj (conj out (/ v 65536))
-                                 (mod (/ v 256) 256))
+                     (conj (conj (conj out (oidc--idiv v 65536))
+                                 (mod (oidc--idiv v 256) 256))
                            (mod v 256))))
             ;; 尾组：2 值 → 1 字节（"xx=="），3 值 → 2 字节（"xxx="）。
             (cond
               ((= (+ i 2) (count vals))
                 (let [v0 (get vals i 0)
                       v1 (get vals (+ i 1) 0)]
-                  (conj out (+ (* v0 4) (/ v1 16)))))
+                  (conj out (+ (* v0 4) (oidc--idiv v1 16)))))
               ((= (+ i 3) (count vals))
                 (let [v0 (get vals i 0)
                       v1 (get vals (+ i 1) 0)
                       v2 (get vals (+ i 2) 0)]
-                  (conj (conj out (+ (* v0 4) (/ v1 16)))
-                        (+ (* (mod v1 16) 16) (/ v2 4)))))
+                  (conj (conj out (+ (* v0 4) (oidc--idiv v1 16)))
+                        (+ (* (mod v1 16) 16) (oidc--idiv v2 4)))))
               (else out))))))))
 
 (defn oidc--buf-bytes [buf n]
@@ -177,7 +181,7 @@
   (oidc--b64url (oidc--hex-decode (host/sha256 (host/bytes verifier)))))
 
 (defn oidc--byte-hex2 [b]
-  (str (subs oidc--hexup (/ b 16) (+ (/ b 16) 1))
+  (str (subs oidc--hexup (oidc--idiv b 16) (+ (oidc--idiv b 16) 1))
        (subs oidc--hexup (mod b 16) (+ (mod b 16) 1))))
 
 (defn oidc--url-encode [s]

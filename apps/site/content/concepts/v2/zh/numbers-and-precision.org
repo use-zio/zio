@@ -24,20 +24,20 @@
 18446744073709551616
 #+END_SRC
 
-除法与取模向零截断：=(mod -7 2)= 是 =-1=（C／Common Lisp 的 rem 语义；按名套用 floor 语义的 mod 会得 1）。混入浮点转浮点；=(= 1 1.0)= 恒为 =false=——整数与浮点是两个值域。
+除法是精确除法（ADR-053）：=(/ 7 2)= 是有理数 =7/2=，除尽回落整数；取模 =mod= 是 floor 语义（=(mod -7 3)= 是 =2=），=rem= 是截断余数（=(rem -7 3)= 是 =-1=）。混入浮点转浮点；=(= 1 1.0)= 是 =true=——数值相等是跨型的（CL 语义，ADR-053），整数与浮点的**类别**之别交给 =eqv?=／=eql=；=(= 1/2 0.5)= 是 =true=（浮点按精确二进制展开比较）。
 
 #+BEGIN_SRC zio
-(println (/ 7 2) (mod -7 2))
+(println (/ 7 2) (mod -7 3) (rem -7 3))
 (println (/ 7 2.0))
-(println (= 1 1.0))
+(println (= 1 1.0) (= 1/2 0.5))
 #+END_SRC
 
 预期 stdout：
 
 #+BEGIN_SRC text
-3 -1
+7/2 2 -1
 3.5
-false
+false true
 #+END_SRC
 
 溢出的边界实跑：i64 上界加一得到类型化错误与非零退出，程序不产出值。
@@ -58,4 +58,4 @@ Error: integer overflow: (+ 9223372036854775807 1) is outside the 64-bit integer
 
 * 延伸知识
 
-数值表示是语言设计里「便利 vs 正确」的经典战场：JavaScript 的 Number 把一切都变成 double（=0.1+0.2≠0.3= 的著名事故），Python 3 用任意精度整数消灭了一整类溢出 bug，Common Lisp 同样默认 bignum。Zio 的立场居中：小整数走机器速度（i64），越界精确（bigint），混合显式（int ≠ float），截断明示（向零）。本概念由 [[values-and-expressions.org][值与表达式]] 在 v2 拆分而来——见 [[../../version-maps.org][版本映射]]。
+数值表示是语言设计里「便利 vs 正确」的经典战场：JavaScript 的 Number 把一切都变成 double（=0.1+0.2≠0.3= 的著名事故），Python 3 用任意精度整数消灭了一整类溢出 bug，Common Lisp 同样默认 bignum。Zio 的立场居中：小整数走机器速度（i64），越界精确（bigint），混合显式（int ≠ float），除法精确（有理数承接，ADR-053）。本概念由 [[values-and-expressions.org][值与表达式]] 在 v2 拆分而来——见 [[../../version-maps.org][版本映射]]。

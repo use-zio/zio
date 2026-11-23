@@ -134,7 +134,7 @@ pub(crate) fn value_to_record(
             .ok_or_else(|| EvalError::custom(format!("function record missing :{k}")))
     };
     let params_v = match get("params")? {
-        Value::Vector(v) | Value::List(v) => v,
+        Value::Vector(v) | Value::List(v, _) => v,
         _ => return Err(EvalError::custom("params must be a vector/list")),
     };
     let params: Vector<String> = params_v
@@ -168,7 +168,7 @@ pub(crate) fn value_to_record(
     let captures: Vector<Value> = match get("captures")? {
         // `v` is the ADR-040 boxed handle; the inner persistent vector
         // clones by shared root (O(1)), so the unpack is cheap.
-        Value::Vector(v) | Value::List(v) => (*v).clone(),
+        Value::Vector(v) | Value::List(v, _) => (*v).clone(),
         Value::Nil => Vector::new(),
         _ => return Err(EvalError::custom("captures must be vector/list")),
     };
@@ -188,7 +188,7 @@ pub(crate) fn value_to_record(
         .iter()
         .map(|x| match x {
             Value::Nil => Ok(None),
-            Value::Vector(v) | Value::List(v) if v.len() == 2 => {
+            Value::Vector(v) | Value::List(v, _) if v.len() == 2 => {
                 let line = match &v[0] {
                     Value::Integer(i) => *i as usize,
                     _ => return Err(EvalError::custom("debug line must be integer")),
@@ -394,7 +394,7 @@ pub(crate) fn value_to_instruction(
     slots: &mut Vec<GlobalSlot>,
 ) -> Result<Instruction, EvalError> {
     let items = match v {
-        Value::Vector(v) | Value::List(v) => v.clone(),
+        Value::Vector(v) | Value::List(v, _) => v.clone(),
         _ => return Err(EvalError::custom("instruction must be vector/list")),
     };
     let op = match items.front() {
@@ -429,7 +429,10 @@ pub(crate) fn value_to_instruction(
     };
     let list_arg = |i: usize| -> Result<Vector<Value>, EvalError> {
         match arg(i)? {
-            Value::List(v) | Value::Vector(v) => Ok((*v).clone()),
+            Value::List(v, _) | Value::Vector(v) => Ok((*v).clone()),
+            // ADR-053: nil IS the empty list — an empty argument list is
+            // nil, not a type error.
+            Value::Nil => Ok(Vector::new()),
             other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
         }
     };
@@ -438,7 +441,7 @@ pub(crate) fn value_to_instruction(
         let mut out = Vec::with_capacity(v.len());
         for entry in v.iter() {
             let pair = match entry {
-                Value::List(p) | Value::Vector(p) => p.clone(),
+                Value::List(p, _) | Value::Vector(p) => p.clone(),
                 _ => return Err(EvalError::custom("handler entry must be [name target]")),
             };
             if pair.len() != 2 {
@@ -484,7 +487,7 @@ pub(crate) fn value_to_instruction(
         let mut out = Vec::with_capacity(v.len());
         for entry in v.iter() {
             let triple = match entry {
-                Value::List(p) | Value::Vector(p) => p.clone(),
+                Value::List(p, _) | Value::Vector(p) => p.clone(),
                 _ => {
                     return Err(EvalError::custom(
                         "restart entry must be [name arity target]",
@@ -750,7 +753,7 @@ pub(crate) fn value_to_constant(v: &Value) -> Result<Constant, EvalError> {
     // (the JSON-friendly form `{:kind :keyword :value "x"}`). Both must
     // decode to the same `Constant` so the wire format is round-trip-safe.
     match v {
-        Value::Vector(items) | Value::List(items) => value_to_constant_vector(items),
+        Value::Vector(items) | Value::List(items, _) => value_to_constant_vector(items),
         Value::Map(map) => value_to_constant_map(map),
         _ => Err(EvalError::custom(format!(
             "constant must be a map or vector, got {v}"
@@ -794,7 +797,7 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     };
     let vec_arg = |i: usize| -> Result<Vector<usize>, EvalError> {
         match arg(i)? {
-            Value::Vector(v) | Value::List(v) => v
+            Value::Vector(v) | Value::List(v, _) => v
                 .iter()
                 .map(|x| match x {
                     Value::Integer(n) => Ok(*n as usize),
@@ -810,11 +813,11 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
     };
     let pair_vec = |i: usize| -> Result<Vector<(usize, usize)>, EvalError> {
         match arg(i)? {
-            Value::Vector(v) | Value::List(v) => v
+            Value::Vector(v) | Value::List(v, _) => v
                 .iter()
                 .map(|x| {
                     let pair = match x {
-                        Value::Vector(p) | Value::List(p) => p,
+                        Value::Vector(p) | Value::List(p, _) => p,
                         _ => return Err(EvalError::custom("map entry must be a vector")),
                     };
                     if pair.len() != 2 {
@@ -833,6 +836,15 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
                 .collect(),
             other => Err(EvalError::custom(format!(
                 "expected vector arg, got {other}"
+            ))),
+        }
+    };
+    let idx_arg = |i: usize, what: &str| -> Result<usize, EvalError> {
+        match arg(i)? {
+            Value::Integer(n) if *n >= 0 => usize::try_from(*n)
+                .map_err(|_| EvalError::custom(format!(":{what} index out of range"))),
+            other => Err(EvalError::custom(format!(
+                ":{what} index must be a non-negative integer, got {other}"
             ))),
         }
     };
@@ -860,6 +872,26 @@ pub(crate) fn value_to_constant_vector(items: &Vector<Value>) -> Result<Constant
         "list" => Constant::List(vec_arg(1)?),
         "vector" => Constant::Vector(vec_arg(1)?),
         "map" => Constant::Map(pair_vec(1)?),
+        // ADR-053: [:dotted [spine... tail]] — the LAST index is the
+        // improper tail.
+        "dotted" => {
+            let idxs = vec_arg(1)?;
+            if idxs.is_empty() {
+                return Err(EvalError::custom(
+                    "dotted constant requires spine and tail indices",
+                ));
+            }
+            Constant::Dotted(idxs)
+        }
+        "rational" => Constant::Rational(exact_ratio_from_text(&str_arg(1)?)?),
+        "complex" => {
+            if items.len() != 3 {
+                return Err(EvalError::custom(
+                    "complex constant requires [complex real imag]",
+                ));
+            }
+            Constant::Complex(idx_arg(1, "real")?, idx_arg(2, "imag")?)
+        }
         other => return Err(EvalError::custom(format!("unknown constant kind: {other}"))),
     })
 }
@@ -905,7 +937,7 @@ pub(crate) fn value_to_constant_map(
     };
     let idx_vec = |k: &str| -> Result<Vector<usize>, EvalError> {
         match map.get(&Value::Keyword(k.into())) {
-            Some(Value::Vector(v)) | Some(Value::List(v)) => v
+            Some(Value::Vector(v)) | Some(Value::List(v, _)) => v
                 .iter()
                 .map(|x| match x {
                     Value::Integer(i) => Ok(*i as usize),
@@ -922,11 +954,11 @@ pub(crate) fn value_to_constant_map(
     };
     let pair_vec = |k: &str| -> Result<Vector<(usize, usize)>, EvalError> {
         match map.get(&Value::Keyword(k.into())) {
-            Some(Value::Vector(v)) | Some(Value::List(v)) => v
+            Some(Value::Vector(v)) | Some(Value::List(v, _)) => v
                 .iter()
                 .map(|x| {
                     let pair = match x {
-                        Value::Vector(p) | Value::List(p) => p.clone(),
+                        Value::Vector(p) | Value::List(p, _) => p.clone(),
                         _ => return Err(EvalError::custom("map entry must be [key val]")),
                     };
                     if pair.len() != 2 {
@@ -945,6 +977,16 @@ pub(crate) fn value_to_constant_map(
                 .collect(),
             Some(other) => Err(EvalError::custom(format!(
                 ":{k} must be vector, got {other}"
+            ))),
+            None => Err(EvalError::custom(format!("constant missing :{k}"))),
+        }
+    };
+    let idx_val = |k: &str| -> Result<usize, EvalError> {
+        match map.get(&Value::Keyword(k.into())) {
+            Some(Value::Integer(i)) if *i >= 0 => usize::try_from(*i)
+                .map_err(|_| EvalError::custom(format!(":{k} index out of range"))),
+            Some(other) => Err(EvalError::custom(format!(
+                ":{k} must be a non-negative integer, got {other}"
             ))),
             None => Err(EvalError::custom(format!("constant missing :{k}"))),
         }
@@ -973,6 +1015,19 @@ pub(crate) fn value_to_constant_map(
         "list" => Constant::List(idx_vec("value")?),
         "vector" => Constant::Vector(idx_vec("value")?),
         "map" => Constant::Map(pair_vec("value")?),
+        // ADR-053: {:kind :dotted :value [spine... tail]} — the LAST index
+        // is the improper tail.
+        "dotted" => {
+            let idxs = idx_vec("value")?;
+            if idxs.is_empty() {
+                return Err(EvalError::custom(
+                    "dotted constant requires spine and tail indices",
+                ));
+            }
+            Constant::Dotted(idxs)
+        }
+        "rational" => Constant::Rational(exact_ratio_from_text(&str_val("value")?)?),
+        "complex" => Constant::Complex(idx_val("real")?, idx_val("imag")?),
         other => return Err(EvalError::custom(format!("unknown constant kind: {other}"))),
     })
 }
@@ -997,7 +1052,7 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
             if kind_matches {
                 Value::Vector(Arc::new(out))
             } else {
-                Value::List(Arc::new(out))
+                Value::from_spine(Arc::new(out))
             }
         }
         Constant::Map(entries) => {
@@ -1007,7 +1062,57 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
             }
             Value::Map(map)
         }
+        // ADR-053: the improper tail is the LAST index; the spine is
+        // everything before it. `Value::dotted` applies the
+        // normalization invariants (Nil tail strips, List tail
+        // flattens, empty spine collapses).
+        Constant::Dotted(idxs) => {
+            let last = idxs
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| EvalError::custom("dotted constant needs a tail"))?;
+            let mut spine_values: Vector<Value> = Vector::new();
+            for i in idxs.iter().take(last) {
+                spine_values.push_back(indexed_constant(_all, *i)?);
+            }
+            let tail = indexed_constant(_all, idxs[last])?;
+            Value::dotted(spine_values, tail)
+        }
+        Constant::Rational(r) => {
+            if r.is_integer() {
+                // The tower keeps integers out of the Rational layer.
+                let exact = r.to_integer();
+                match num_traits::ToPrimitive::to_i64(&exact) {
+                    Some(i) => Value::Integer(i),
+                    None => Value::BigInt(Arc::new(exact)),
+                }
+            } else {
+                Value::Rational(Arc::new(r.clone()))
+            }
+        }
+        Constant::Complex(real, imag) => Value::Complex(Arc::new((
+            indexed_constant(_all, *real)?,
+            indexed_constant(_all, *imag)?,
+        ))),
     })
+}
+
+/// Parse the exact decimal text of a rational constant ("3/2"). The wire
+/// carries the text, never a float — a rational that lost precision on
+/// the way here would be a different number. A text that is not a
+/// reduced rational is a typed refusal, not a silent zero.
+fn exact_ratio_from_text(text: &str) -> Result<num_rational::Ratio<num_bigint::BigInt>, EvalError> {
+    let (numer, denom) = text.split_once('/').ok_or_else(|| {
+        EvalError::custom(format!("rational constant text is not n/d: {text}"))
+    })?;
+    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)
+        .ok_or_else(|| EvalError::custom(format!("rational numerator is not an integer: {numer}")))?;
+    let d = num_bigint::BigInt::parse_bytes(denom.as_bytes(), 10)
+        .ok_or_else(|| EvalError::custom(format!("rational denominator is not an integer: {denom}")))?;
+    if d == num_bigint::BigInt::from(0u8) {
+        return Err(EvalError::custom("rational constant has a zero denominator"));
+    }
+    Ok(num_rational::Ratio::new(n, d))
 }
 
 pub(crate) fn indexed_constant(all: &[Constant], i: usize) -> Result<Value, EvalError> {
@@ -1356,6 +1461,27 @@ pub(crate) fn constant_to_value_marker(c: &Constant) -> Value {
                         .collect(),
                 )),
             );
+        }
+        // ADR-053: the marker keeps the same shape the compiler emits, so
+        // a dotted/rational/complex constant survives the marker
+        // round-trip with its kind intact.
+        Constant::Dotted(idxs) => {
+            map.insert(kind_kw("kind"), kind_kw("dotted"));
+            map.insert(
+                kind_kw("value"),
+                Value::Vector(Arc::new(
+                    idxs.iter().map(|i| Value::Integer(*i as i64)).collect(),
+                )),
+            );
+        }
+        Constant::Rational(r) => {
+            map.insert(kind_kw("kind"), kind_kw("rational"));
+            map.insert(kind_kw("value"), Value::String(r.to_string()));
+        }
+        Constant::Complex(real, imag) => {
+            map.insert(kind_kw("kind"), kind_kw("complex"));
+            map.insert(kind_kw("real"), Value::Integer(*real as i64));
+            map.insert(kind_kw("imag"), Value::Integer(*imag as i64));
         }
     }
     Value::Map(map)
