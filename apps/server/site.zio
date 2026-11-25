@@ -1,25 +1,34 @@
 ;; site.zio — 站点页面族（界面完整重写：zioge SSR 承载全站页面）。
 ;;
 ;; 内容源 site-content.json（build-site-graph.mjs 构建期产物，schema 1）：
-;;   pages     {id: {family,title,description,order,html,headings}}
-;;   families  {key: {title,route,order:[id…]}}
+;;   pages     {id: {family,title,description,order,html,headings,graph?}}
+;;   families  {key: {title,route,order:[id…],module}}
 ;;   home      {scenes,features,steps}
 ;;   roadmap   {statuses,environments,features,stages}
 ;;   agent     {scenarios}
-;;   api       [模块…{id,title,file,symbolCount,symbols,html}]
+;;   api       [模块…{id,title,file,symbolCount,symbols,headings,html}]
 ;;   tools     [工具…同上]
 ;; host/json-read 得到的对象键是字符串，一律 (get m "key" nil) 读取。
 ;;
+;; 组织模型是星图 star-graph.json（build-star-graph.mjs 产物，schema 2）：
+;; 六个一级星球 → 分册/枢纽 → 页面，带前置/相关/对照/关联函数关系。站点
+;; 壳（顶栏星球导览、左栏结构树、右栏目录与邻接、面包屑、翻页）全部沿图
+;; 的包含链读出——本文件不维护任何路由表或目录表；页面属于哪个星球、
+;; 和谁相关，只在内容头部声明。
+;;
 ;; 路由面（由 router--pages 调 site--dispatch；未命中返回 nil 落静态资源）：
-;;   /                     → 首页（hero + REPL + 快速开始 + 任务/特性清单）
-;;   /intro/  /intro/<id>/ /syntax/ /tutorial/ /libraries/ /sicp-guide/
-;;   /cl-compat/ /contribute/            → 文档族（org 渲染 HTML 直出）
+;;   /                     → 星图总览（星空首页，六个一级星球）
+;;   /welcome/             → 旧首页（hero + REPL + 快速开始）
+;;   /manual/              → 「手册」星球落点（分册 + 章节片）
+;;   /intro/  /intro/<id>/ /tutorial/<ch>/ /syntax/<ch>/ /libraries/
+;;   /cl-compat/ /sicp-guide/ /contribute/ → 文档页（org 渲染 HTML 直出）
 ;;   /map/  /map/<node>/                 → 语言地图（客户端图谱）+ 节点页
-;;   /reference/  /reference/<module>/   → 库参考（;; doc 注释构建期提取）
-;;   /reference/functions/  …/<name>/    → 函数地图（列表/图谱）+ 符号页
+;;   /reference/  /reference/<module>/   → 库与 API（;; doc 注释构建期提取）
+;;   /reference/functions/  …/<slug>/    → 函数地图（列表/图谱）+ 符号页
 ;;   /tools/  /tools/<slug>/             → 工具（文档即源码注释）
 ;;   /roadmap/ /agent/ /download/        → 结构化数据页
 ;;   /playground/ /blocks/               → 代码执行面（客户端 wasm 会话）
+;;   /search?q=…                         → 全站搜索（search-index.json）
 ;;   /concepts/version-maps/             → 概念版本对照（旧 URL 原样保留）
 ;;   /concepts/<ver>/<lang>/[<id>]       → 302 版本化路由（双发行已验收面）
 ;;
@@ -138,133 +147,157 @@
 
 (def site--base-scripts [])
 
-;; 文档侧栏（DocNav 同形：一组「入门与库」+ 函数地图/库参考链接）。
-(defn site--doc-nav [site current-path]
-  (let* [title-of (fn [id fallback]
-                    (let [p (get (get site "pages" {}) id nil)]
-                      (if (nil? p) fallback (get p "title" fallback))))
-        items [["/intro/" (title-of "intro" "入门")]
-               ["/syntax/" (title-of "syntax" "语法与函数")]
-               ["/libraries/" (title-of "libraries" "标准库")]
-               ["/reference/functions/" "函数地图"]
-               ["/reference/" "库参考 (API)"]]
-        current-clean (site--route-id current-path)
-        link (fn [entry]
-               (let [href (get entry 0 "")
-                     label (get entry 1 "")]
-                 (str "<a href=\"" (html--escape href) "\""
-                      (if (= (site--route-id href) current-clean)
-                        " aria-current=\"page\""
-                        "")
-                      ">" (html--escape label) "</a>")))]
-    (str "<button type=\"button\" class=\"doc-drawer-btn\" aria-expanded=\"false\" aria-controls=\"docTocDrawer\">"
-         "<span aria-hidden=\"true\">☰</span> 目录与搜索</button>\n"
-         "<aside id=\"docTocDrawer\" class=\"doc-toc\">\n"
-         "<div class=\"doc-toc-head\">"
-         "<span class=\"doc-toc-title\">文档导航</span>"
-         "<button type=\"button\" class=\"doc-toc-close\" aria-label=\"关闭目录\">✕</button>"
-         "</div>\n"
-         "<nav aria-label=\"文档导航\">"
-         "<h4>入门与库</h4>"
-         (str-join "" (map (fn [e] (link e)) items))
-         "</nav>\n"
-         "</aside>\n"
-         "<div class=\"drawer-scrim doc-scrim\"></div>\n"
-         "<script>(function initDocDrawer() {\n"
-         "  var drawer = document.getElementById('docTocDrawer');\n"
-         "  var btn = document.querySelector('.doc-drawer-btn');\n"
-         "  var scrim = document.querySelector('.doc-scrim');\n"
-         "  var close = drawer && drawer.querySelector('.doc-toc-close');\n"
-         "  if (!drawer || !btn || !scrim) return;\n"
-         "  function setOpen(open) {\n"
-         "    drawer.classList.toggle('open', open);\n"
-         "    scrim.classList.toggle('on', open);\n"
-         "    btn.setAttribute('aria-expanded', String(open));\n"
-         "  }\n"
-         "  btn.addEventListener('click', function () { setOpen(!drawer.classList.contains('open')); });\n"
-         "  scrim.addEventListener('click', function () { setOpen(false); });\n"
-         "  if (close) close.addEventListener('click', function () { setOpen(false); });\n"
-         "  drawer.querySelectorAll('a').forEach(function (a) {\n"
-         "    a.addEventListener('click', function () { setOpen(false); });\n"
-         "  });\n"
-         "})();</script>")))
+;; 文档壳（星图壳的中栏）─────────────────────────────────────────
+;; 文档页不再自带侧栏与右侧目录：结构导航在左栏（当前星球的结构树），本页
+;; 目录与关系在右栏，中栏只留面包屑、正文与翻页——全部沿星图的包含链读出，
+;; 页面自己不维护目录表。
 
-;; 上一页/下一页（doc-tree locate 同形：flat 顺序列表；不在列表中的页面
-;; 没有翻页）。flat 由 site-content 的页面标题构造。
-(defn site--pager [site path]
-  (let* [title-of (fn [id fallback]
-                    (let [p (get (get site "pages" {}) id nil)]
-                      (if (nil? p) fallback (get p "title" fallback))))
-        flat [["/intro/" (title-of "intro" "入门")]
-              ["/syntax/" (title-of "syntax" "语法与函数")]
-              ["/libraries/" (title-of "libraries" "标准库")]
-              ["/reference/functions/" "函数地图"]
-              ["/reference/" "库参考 (API)"]]
-        clean (site--route-id path)]
-    (loop [i 0]
-      (if (= i (count flat))
-        ""
-        (let [href (get (get flat i nil) 0 "")]
-          (if (= (site--route-id href) clean)
-            (let [prev (if (> i 0) (get flat (- i 1) nil) nil)
-                  next (if (< i (- (count flat) 1)) (get flat (+ i 1) nil) nil)]
-              (str "<nav class=\"doc-pager\" aria-label=\"翻页\">"
-                   (if (nil? prev)
-                     "<span></span>"
-                     (str "<a class=\"doc-pager-prev\" href=\"" (html--escape (get prev 0 "")) "\">← "
-                          (html--escape (get prev 1 "")) "</a>"))
-                   (if (nil? next)
-                     "<span></span>"
-                     (str "<a class=\"doc-pager-next\" href=\"" (html--escape (get next 0 "")) "\">"
-                          (html--escape (get next 1 "")) " →</a>"))
-                   "</nav>\n"))
-            (recur (+ i 1))))))))
+;; 本页目录：标题多于 2 个才出（渲染在星图壳右栏顶部）。
+(defn site--toc [headings]
+  (if (> (count headings) 2)
+    (str-join "\n"
+      (map (fn [h]
+             (str "<a class=\"star-toc-link\" data-toc-depth=\"" (get h "depth" 2)
+                  "\" href=\"#" (html--escape (get h "id" "")) "\">"
+                  (html--escape (get h "text" "")) "</a>"))
+           headings))
+    ""))
 
-;; 文档页（[...slug].astro 同形：面包屑 + 三栏布局 + TOC + 翻页）。
+(defn site--index-of [xs x]
+  (loop [i 0]
+    (cond
+      ((= i (count xs)) -1)
+      ((= (get xs i nil) x) i)
+      (else (recur (+ i 1))))))
+
+(defn site--strip-ext [s]
+  ;; 去掉 .zio 扩展名（源码路径作短名用）。
+  (if (str-ends-with? s ".zio")
+    (subs s 0 (- (count s) 4))
+    s))
+
+;; 显示名：库模块的标题是源码首行注释（长句），构建期带 label 短名。
+(defn site--node-label [n fallback]
+  (or (get n "label" nil) (get n "title" fallback)))
+
+;; 图节点链接：data-star-id 供 canvas 悬停联动；带短名的节点用等宽字体。
+(defn site--node-link [nodes id cls]
+  (let [n (get nodes id nil)]
+    (if (nil? n)
+      ""
+      (let* [short (not (nil? (get n "label" nil)))
+            label (site--node-label n id)]
+        (str "<a class=\"" cls (if short " star-link-code" "") "\" data-star-id=\"" (html--escape id)
+             "\" href=\"" (html--escape (get n "route" "/")) "\""
+             (if (= (get n "summary" "") "") "" (str " title=\"" (html--escape (get n "summary" "")) "\""))
+             ">" (if short (str "<code>" (html--escape label) "</code>") (html--escape label)) "</a>")))))
+
+;; 面包屑沿包含链（首页 › 星球 › 分册 › 本页）；不在图内的页回落到给定标签。
+(defn site--crumbs [ctx path fallback-label]
+  (let* [star (get ctx :star-graph nil)
+         nodes (get star "nodes" {})
+         node (site--star-node star path)]
+    (if (nil? node)
+      (str "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>"
+           (html--escape fallback-label) "</b></nav>\n")
+      (str "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a>"
+           (str-join ""
+             (map (fn [id]
+                    (let [n (get nodes id nil)]
+                      (if (nil? n)
+                        ""
+                        (str " › <a href=\"" (html--escape (get n "route" "/")) "\">"
+                             (html--escape (site--node-label n id)) "</a>"))))
+                  (site--star-ancestors nodes node)))
+           " › <b>" (html--escape (site--node-label node "")) "</b></nav>\n"))))
+
+;; 节点族：id 的首段（tutorial/functions → tutorial；裸 id 即自身）。
+(defn site--family-of [id]
+  (let [i (str-index-of id "/")]
+    (if (< i 0) id (subs id 0 i))))
+
+;; 上一页/下一页：同一上级下同族节点的相邻项（顺序即内容头的 #+ORDER）。
+;; 分册之间、星球直属的并列入口之间不翻页——那是结构，不是阅读顺序。
+(defn site--pager [nodes node]
+  (let* [id (get node "id" "")
+         family (site--family-of id)
+         parent-id (get node "parent" nil)
+         parent-node (if (nil? parent-id) nil (get nodes parent-id nil))
+         sibs (if (nil? parent-node)
+                []
+                (filter (fn [x] (= (site--family-of x) family)) (get parent-node "children" [])))
+         pos (site--index-of sibs id)
+         prev-node (if (>= pos 1) (get nodes (get sibs (- pos 1) nil) nil) nil)
+         next-node (if (and (>= pos 0) (< (+ pos 1) (count sibs)))
+                     (get nodes (get sibs (+ pos 1) nil) nil)
+                     nil)]
+    (if (and (nil? prev-node) (nil? next-node))
+      ""
+      (str "<nav class=\"doc-pager\" aria-label=\"翻页\">"
+           (if (nil? prev-node)
+             "<span></span>"
+             (str "<a class=\"doc-pager-prev\" href=\"" (html--escape (get prev-node "route" "/"))
+                  "\">← " (html--escape (site--node-label prev-node "")) "</a>"))
+           (if (nil? next-node)
+             "<span></span>"
+             (str "<a class=\"doc-pager-next next\" href=\"" (html--escape (get next-node "route" "/"))
+                  "\">" (html--escape (site--node-label next-node "")) " →</a>"))
+           "</nav>\n"))))
+
+;; 子节点清单（枢纽页正文下方）：标题 + 摘要。
+(defn site--children-list [nodes node label]
+  (let [kids (get node "children" [])]
+    (if (empty? kids)
+      ""
+      (str "<section class=\"doc-children\" aria-label=\"" label "\">\n<h2>" label "</h2>\n"
+           "<ol class=\"doc-child-list\">\n"
+           (str-join "\n"
+             (map (fn [id]
+                    (str "<li>" (site--node-link nodes id "doc-child-link")
+                         "<span class=\"doc-child-summary\">"
+                         (html--escape (get (get nodes id nil) "summary" "")) "</span></li>"))
+                  kids))
+           "\n</ol>\n</section>\n"))))
+
+(defn site--children-label [node page]
+  (cond
+    ((= (get node "kind" "") "module") "入口")
+    ((= (get node "kind" "") "concept") "相关实验")
+    ((= (get page "family" "") "map") "主题")
+    ((= (get page "family" "") "") "子节点")
+    (else "章节")))
+
+;; 文档页：面包屑 + 正文 + （枢纽页）子节点清单 + 翻页；本页目录交给右栏。
 (defn site--doc-page [ctx site path page-id crumb-label]
   (let* [page (get (get site "pages" {}) page-id nil)
-         family (get page "family" "")
-         fam (get (get site "families" {}) family nil)
-         crumb (if (nil? crumb-label) (get fam "title" family) crumb-label)
+         fam (get (get site "families" {}) (get page "family" "") nil)
          title (get page "title" "未命名")
-         headings (get page "headings" [])
-         toc (if (> (count headings) 2)
-               (str "<aside class=\"doc-anchors\" aria-label=\"本页目录\"><nav>"
-                    "<h4>本页目录</h4>"
-                    (str-join ""
-                      (map (fn [h]
-                             (str "<a href=\"#" (html--escape (get h "id" "")) "\" style=\"padding-left:"
-                                  (+ (* (- (get h "depth" 2) 2) 12) 10) "px\">"
-                                  (html--escape (get h "text" "")) "</a>"))
-                           headings))
-                    "</nav></aside>\n")
-               "")
-         body (str "<div class=\"container\">\n"
-                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › "
-                   (if (nil? crumb-label)
-                     (str "<a href=\"" (html--escape (get fam "route" "/")) "\">" (html--escape crumb) "</a> › <b>"
-                          (html--escape title) "</b>")
-                     (str "<b>" (html--escape crumb-label) "</b> › <b>" (html--escape title) "</b>"))
-                   "</nav>\n"
-                   "<div class=\"doc-layout\">\n"
-                   (site--doc-nav site path)
+         star (get ctx :star-graph nil)
+         nodes (get star "nodes" {})
+         node (site--star-node star path)
+         description (get page "description" "")
+         fallback (if (nil? crumb-label) (get fam "title" (get page "family" "")) crumb-label)
+         ;; 枢纽页在正文里列子节点（带摘要）——右栏就不再重复一份。
+         hub (if (nil? node) "" (site--children-list nodes node (site--children-label node page)))
+         body (str "<div class=\"star-doc\">\n"
+                   (site--crumbs ctx path fallback)
                    "<article class=\"doc-body\">\n"
                    "<h1>" (html--escape title) "</h1>\n"
-                   (if (= (get page "description" "") "")
+                   (if (= description "")
                      ""
-                     (str "<p class=\"doc-lead\">" (html--escape (get page "description" "")) "</p>\n"))
+                     (str "<p class=\"doc-lead\">" (html--escape description) "</p>\n"))
                    "<div class=\"prose\" data-zio-examples=\"\">\n"
                    (get page "html" "")
                    "</div>\n"
-                   (site--pager site path)
-                   "</article>\n"
-                   toc
-                   "</div>\n</div>\n")]
+                   hub
+                   (if (nil? node) "" (site--pager nodes node))
+                   "</article>\n</div>\n")]
     (html--site-page path (get ctx :build-info {}) "zh"
                      (str title " — Zio")
-                     (if (= (get page "description" "") "") title (get page "description" ""))
+                     (if (= description "") title description)
                      body site--base-scripts []
-                     (site--star-ctx ctx path))))
+                     (site--star-ctx-for ctx path (site--toc (get page "headings" []))
+                                         (if (= hub "") {} {:hide-children true})))))
 
 ;; 首页（index.astro 同形：hero + REPL + 快速开始 + 任务/特性清单）。
 (defn site--home-page [ctx site]
@@ -341,7 +374,7 @@
                "</div>\n</section>\n"
                "<section class=\"section section-tight\">\n"
                "<div class=\"container\">\n"
-               "<p class=\"section-link\">程序写法见<a href=\"/syntax/\">语法参考</a>，函数细节见<a href=\"/reference/functions/\">函数地图</a>，能力与支持范围见<a href=\"/roadmap/\">能力路线</a>。设计目标与实现进度分开阅读。</p>\n"
+               "<p class=\"section-link\">程序写法见<a href=\"/manual/\">手册</a>，函数细节见<a href=\"/reference/functions/\">函数地图</a>，能力与支持范围见<a href=\"/roadmap/\">能力路线</a>。设计目标与实现进度分开阅读。</p>\n"
                "</div>\n</section>\n")]
     ;; 旧首页的星图等价去向（/welcome/）：hero + REPL + 快速开始原样保留。
     (html--site-page "/welcome/" (get ctx :build-info {}) "zh"
@@ -352,138 +385,235 @@
 
 ;; ── 星图壳（site-star-map.org：2D 星空首页 + 三栏聚焦） ────────────────
 ;; star-graph.json 与站点内容同源构建（build-star-graph.mjs）；SSR 只做
-;; 路由→节点查找与语义邻接渲染，不推导关系。客户端 star-map.js 读同一份
-;; 产物画星空；禁 JS 时语义卡片/邻接列表即完整探索面。
+;; 路由→节点查找，以及沿包含链的导航渲染（结构树/面包屑/翻页/邻接），不
+;; 推导任何关系。客户端 star-map.js 读同一份产物画星空；禁 JS 时结构树与
+;; 邻接列表即完整探索面。
 
-;; 固定路由 → 星图节点 id（星球落点与附属页）；动态段位在 site--star-id-for。
-(def site--star-route-ids
-  {"/intro/" "lang-intro"
-   "/tutorial/" "manual"
-   "/reference/" "function-map"
-   "/v/v1/zh/concepts/" "concepts"
-   "/playground/" "repl"
-   "/blocks/" "apps"
-   "/reference/functions/" "functions-index"
-   "/tools/" "tools-index"
-   "/map/" "map-view"
-   "/roadmap/" "roadmap-page"
-   "/agent/" "agent-page"
-   "/download/" "download-page"
-   "/welcome/" "welcome"
-   "/sicp-guide/" "sicp-guide"
-   "/contribute/" "contribute"
-   "/syntax/" "syntax"
-   "/libraries/" "libraries"
-   "/cl-compat/" "cl-compat"
-   "/concepts/version-maps/" "concepts/version-maps"})
-
-(defn site--star-id-for [path segs]
-  (let* [fixed (get site--star-route-ids path nil)
-         n (count segs)
-         s0 (get segs 0 nil)]
-    (cond
-      ((not (nil? fixed)) fixed)
-      ;; /v/<ver>/<lang>/concepts/<id>/ → concept/<id>
-      ((and (>= n 5) (= s0 "v") (= (get segs 3 nil) "concepts"))
-       (str "concept/" (get segs 4 nil)))
-      ;; /v/<ver>/<lang>/experiments/<id>/ → experiment/<id>
-      ((and (>= n 5) (= s0 "v") (= (get segs 3 nil) "experiments"))
-       (str "experiment/" (get segs 4 nil)))
-      ;; /reference/<module>/ → module/<module>（functions/ 由固定表接走）
-      ((and (= n 2) (= s0 "reference"))
-       (str "module/" (get segs 1 nil)))
-      ;; /tools/<tool>/ → tool/<tool>
-      ((and (= n 2) (= s0 "tools"))
-       (str "tool/" (get segs 1 nil)))
-      ;; /<family>/<page>/ → 页面 id 同形（intro/x、map/x、tutorial/x）
-      ((= n 2)
-       (str s0 "/" (get segs 1 nil)))
-      (else nil))))
+;; 路由 → 节点：全图按规范路由查（节点路由都带尾斜杠，请求路径可能不带）。
+;; 没有路由表——落点与附属页只存在于图里，加页面不改服务端。
+(defn site--star-route-key [path]
+  (let* [clean (str-trim path)
+         n (count clean)]
+    (if (and (> n 1) (= (subs clean (- n 1) n) "/"))
+      (subs clean 0 (- n 1))
+      clean)))
 
 (defn site--star-node [star path]
   (if (nil? star)
     nil
-    (let* [p (if (str-ends-with? path "/") path (str path "/"))
-           segs (filter (fn [s] (not (= s ""))) (str-split "/" p))
-           id (site--star-id-for p segs)]
-      (if (nil? id)
-        nil
-        (get (get star "nodes" {}) id nil)))))
+    (let* [nodes (get star "nodes" {})
+           key (site--star-route-key path)]
+      (loop [ids (keys nodes)]
+        (cond
+          ((empty? ids) nil)
+          ((= (site--star-route-key (get (get nodes (get ids 0 nil) nil) "route" "")) key)
+           (get nodes (get ids 0 nil) nil))
+          (else (recur (rest ids))))))))
+
+;; 包含链：星球 › … › 直接上级（不含自身）。深度设上限并防重复——数据成
+;; 环时截断而不是死循环（构建期已拒绝成环，这里是兜底）。
+(defn site--star-ancestors [nodes node]
+  (loop [id (get node "parent" nil) chain [] depth 0]
+    (cond
+      ((or (nil? id) (> depth 8) (site--vec-contains chain id)) (reverse chain))
+      ((nil? (get nodes id nil)) (reverse chain))
+      (else (recur (get (get nodes id nil) "parent" nil) (conj chain id) (+ depth 1))))))
+
+;; 右栏的一组：空组不出；cls 给关系色标（前置/相关/对照各有其色）。
+(defn site--star-group [label cls inner]
+  (if (= inner "")
+    ""
+    (str "<div class=\"star-adj-group" (if (= cls "") "" (str " star-adj-" cls)) "\"><h4>" label
+         "</h4><nav>" inner "</nav></div>")))
 
 (defn site--star-links [nodes ids]
-  (str-join ""
-    (map (fn [id]
-           (let [n (get nodes id nil)]
-             (if (nil? n)
-               ""
-               (str "<a class=\"star-adj-link\" data-star-id=\"" (html--escape id)
-                    "\" href=\"" (html--escape (get n "route" "/")) "\">"
-                    (html--escape (get n "title" id)) "</a>"))))
-         ids)))
+  (str-join "\n" (map (fn [id] (site--node-link nodes id "star-adj-link")) ids)))
 
-(defn site--star-group [nodes label ids]
-  (if (empty? ids)
-    ""
-    (str "<div class=\"star-adj-group\"><h4>" label "</h4>"
-         "<nav>" (site--star-links nodes ids) "</nav></div>")))
+(defn site--star-group-of [nodes label cls ids]
+  (site--star-group label cls (site--star-links nodes ids)))
 
-(defn site--star-adjacency [star node]
+;; 函数链接：URL 段是构建期 slug 表里的 slug（SSR 不做 slug 推导）。
+(defn site--fn-link [site name]
+  (let [slug (get (get site "symbol-slugs" {}) name nil)]
+    (if (nil? slug)
+      ""
+      (str "<a class=\"star-adj-link star-adj-fn\" href=\"/reference/functions/" (html--escape slug)
+           "/\"><code>" (html--escape name) "</code></a>"))))
+
+;; 右栏：本页目录 + 图上的邻接。组序固定（所属星球 / 上一级 / 子节点 /
+;; 前置 / 相关 / 对照 / 关联函数），全部来自节点字段，这里不推导任何关系。
+;; opts 是页面级差异：:hide-children（正文已列子节点清单，右栏不重复）、
+;; :extra（页面自带的附加组 HTML，如函数页的「讲解页面」）。一组都没有时
+;; 返回空串——壳随之退成两栏，不留一个空抽屉。
+(defn site--star-adjacency [ctx star node toc opts]
   (let* [nodes (get star "nodes" {})
+         kind (get node "kind" "")
          module-id (get node "module" nil)
-         mod-node (if (nil? module-id) nil (get nodes module-id nil))
-         id (get node "id" "")
-         children (get node "children" [])
-         siblings (filter (fn [x] (not (= x id))) (get mod-node "children" []))
-         module-group (if (nil? mod-node)
-                        ""
-                        (str "<div class=\"star-adj-group star-adj-module\"><h4>所属星球</h4><nav>"
-                             (site--star-links nodes [module-id])
-                             "</nav></div>"))
-         sibling-group (if (and (empty? children) (not (empty? siblings)))
-                         (site--star-group nodes "同级页面" siblings)
-                         "")
+         parent-id (get node "parent" nil)
+         parent-node (if (nil? parent-id) nil (get nodes parent-id nil))
+         toc-group (if (= toc "")
+                     ""
+                     (str "<div class=\"star-adj-group star-adj-toc\"><h4>本页目录</h4>"
+                          "<nav class=\"star-toc\">" toc "</nav></div>"))
+         fn-links (str-join "\n"
+                     (map (fn [name] (site--fn-link (get ctx :site nil) name))
+                          (get node "functions" [])))
          groups (str-join "\n"
-                  [module-group
-                   (site--star-group nodes "子节点" children)
-                   (site--star-group nodes "前置概念" (get node "prereq" []))
-                   (site--star-group nodes "相关节点" (get node "related" []))
-                   (site--star-group nodes "对照" (get node "contrast" []))
-                   sibling-group])]
-    (str "<aside class=\"star-right\" id=\"starRight\" aria-label=\"邻接节点\">"
-         "<div class=\"star-adj-head\"><span class=\"star-adj-title\">关联</span>"
-         "<button type=\"button\" class=\"star-adj-close\" aria-label=\"关闭关联面板\">✕</button></div>"
-         groups
-         "</aside>")))
+                  [toc-group
+                   (if (= kind "module") "" (site--star-group-of nodes "所属星球" "" [module-id]))
+                   (if (or (nil? parent-node) (= parent-id module-id))
+                     ""
+                     (site--star-group-of nodes "上一级" "" [parent-id]))
+                   (if (get opts :hide-children false)
+                     ""
+                     (site--star-group-of nodes
+                                          (if (= kind "concept") "相关实验" (if (= kind "module") "入口" "子节点"))
+                                          "" (get node "children" [])))
+                   (site--star-group-of nodes "前置" "prerequisite" (get node "prereq" []))
+                   (site--star-group-of nodes "相关" "related" (get node "related" []))
+                   (site--star-group-of nodes "对照" "contrast" (get node "contrast" []))
+                   (site--star-group "关联函数" "" fn-links)
+                   (get opts :extra "")])]
+    ;; 全空组时 str-join 仍会拼出换行——按去空白后判断。
+    (if (= (str-trim groups) "")
+      ""
+      (str "<aside class=\"star-right\" id=\"starRight\" aria-label=\"目录与关联\">"
+           "<div class=\"star-adj-head\"><span class=\"star-adj-title\">目录与关联</span>"
+           "<button type=\"button\" class=\"star-adj-close\" aria-label=\"关闭关联面板\">✕</button></div>\n"
+           groups
+           "</aside>"))))
 
-(defn site--star-left [star current]
-  (let* [modules (get star "modules" [])
+;; 结构树的一个节点：当前页到星球的路径展开，其余枢纽折叠成「链接 + 计数」
+;; （点击即到该枢纽页，无需 JS）；当前页自身有子节点时也展开。seen 防重复
+;; 展开、深度封顶——数据异常时截断而不死循环。
+(defn site--star-tree-item [nodes id current chain depth seen]
+  (let [n (get nodes id nil)]
+    (if (or (nil? n) (> depth 3) (site--vec-contains seen id))
+      ""
+      (let* [kids (get n "children" [])
+             on-path (site--vec-contains chain id)
+             is-current (= id current)
+             expand (and (< depth 3) (or on-path is-current))
+             short (not (nil? (get n "label" nil)))
+             label (site--node-label n id)
+             link (str "<a class=\"star-tree-link" (if short " star-tree-link-code" "")
+                       "\" data-star-id=\"" (html--escape id)
+                       "\" href=\"" (html--escape (get n "route" "/")) "\""
+                       (if is-current " aria-current=\"page\"" "")
+                       (if (= (get n "summary" "") "") "" (str " title=\"" (html--escape (get n "summary" "")) "\""))
+                       ">" (if short (str "<code>" (html--escape label) "</code>") (html--escape label))
+                       (if (and (not expand) (> (count kids) 0))
+                         (str "<span class=\"star-tree-count\">" (count kids) "</span>")
+                         "")
+                       "</a>")]
+        (str "<li class=\"star-tree-item" (if on-path " is-on-path" "") "\">" link
+             (if (and expand (> (count kids) 0))
+               (str "<ul class=\"star-tree-list\">"
+                    (str-join ""
+                      (map (fn [kid]
+                             (site--star-tree-item nodes kid current chain (+ depth 1) (conj seen id)))
+                           kids))
+                    "</ul>")
+               "")
+             "</li>")))))
+
+;; 当前星球的结构树：星球本身不重复成一项（上方星球列表已高亮它）。
+;; open-id 给不在图里的面用：那是默认面上同一概念的节点，结构树展开到它
+;; （看得出它在星球里的位置），但不标当前页——当前页是另一个面。
+(defn site--star-tree [nodes planet-id current open-id]
+  (let [planet (get nodes planet-id nil)]
+    (if (or (nil? planet) (empty? (get planet "children" [])))
+      ""
+      (let* [title (get planet "title" "")
+            open-chain (if (nil? (get nodes open-id nil))
+                         (site--star-ancestors nodes (get nodes current nil))
+                         (conj (site--star-ancestors nodes (get nodes open-id nil)) open-id))]
+        (str "<nav class=\"star-tree\" aria-label=\"" (html--escape title) "的结构\">"
+             "<div class=\"star-tree-head\">" (html--escape title) " · 结构</div>"
+             "<ul class=\"star-tree-list\">"
+             (str-join ""
+               (map (fn [kid] (site--star-tree-item nodes kid current open-chain 1 []))
+                    (get planet "children" [])))
+             "</ul></nav>")))))
+
+;; 左 dock：星图总览入口 + mini 星空 + 六个一级星球 + 当前星球的结构树。
+(defn site--star-left [star node open-id]
+  (let* [nodes (get star "nodes" {})
+         planet-id (get node "module" nil)
          link (fn [m]
-                (let [mid (get m "id" "")]
-                  (str "<a href=\"" (html--escape (get m "route" "/"))
-                       "\" data-star-id=\"" (html--escape mid) "\""
-                       (if (= (get m "route" "") current) " aria-current=\"page\"" "")
-                       ">" (html--escape (get m "title" "")) "</a>")))]
+                (str "<a href=\"" (html--escape (get m "route" "/"))
+                     "\" data-star-id=\"" (html--escape (get m "id" "")) "\""
+                     (if (= (get m "id" "") planet-id) " aria-current=\"page\"" "")
+                     ">" (html--escape (get m "title" "")) "</a>"))]
     (str "<aside class=\"star-left\" id=\"starLeft\" aria-label=\"星图总览\">"
-         "<div class=\"star-left-head\"><a href=\"/\" class=\"star-overview-link\">↩ 星图总览</a></div>"
+         "<div class=\"star-left-head\"><a href=\"/\" class=\"star-overview-link\">↩ 星图总览</a>"
+         "<button type=\"button\" class=\"star-left-close\" aria-label=\"关闭总览面板\">✕</button></div>"
          "<canvas class=\"star-canvas star-canvas-mini\" data-star-mode=\"mini\" aria-hidden=\"true\"></canvas>"
          "<nav class=\"star-module-list\" aria-label=\"一级星球\">"
-         (str-join "" (map link modules))
-         "</nav>"
+         (str-join "" (map link (get star "modules" [])))
+         "</nav>\n"
+         (site--star-tree nodes planet-id (get node "id" "") open-id)
          "</aside>")))
 
-;; 星图壳上下文：nil = 路由不在图内（保持阅读形）；否则三栏包裹所需三件。
-(defn site--star-ctx [ctx path]
+;; 只有顶栏导览的壳上下文（路由不在图内，或首页这类不带三栏的页）。
+(defn site--star-nav [ctx]
+  {:modules (get (get ctx :star-graph nil) "modules" [])})
+
+;; 版本化路由的归属：概念/实验只有默认发行面（v1/zh）在图里；其他版本/
+;; 语言的同一概念借默认面的节点。默认面里没有这个概念时逐级上溯到能找到
+;; 的最近一级（v2 独有的概念落到「构想」星球）。路由本就在默认面上（或不在
+;; /v 下）时返回 nil。
+(defn site--star-alias-node [ctx star path]
+  (let* [segs (filter (fn [s] (not (= s ""))) (str-split "/" path))
+         content (get ctx :content nil)
+         ver (get content :default-version "")
+         lang (get content :default-lang "")
+         rest (drop 3 segs)]
+    (if (or (< (count segs) 3) (not (= (get segs 0 "") "v"))
+            (and (= (get segs 1 "") ver) (= (get segs 2 "") lang)))
+      nil
+      (loop [n (count rest)]
+        (cond
+          ((< n 1) nil)
+          (else
+            (let [node (site--star-node
+                        star
+                        (str "/v/" ver "/" lang "/" (str-join "/" (take n rest)) "/"))]
+              (if (nil? node)
+                (recur (- n 1))
+                node))))))))
+
+;; 星图壳上下文：路由不在图里 → 只有顶栏导览；否则三栏包裹所需三件 +
+;; 顶栏高亮所需的星球（壳自己不维护导航表）。
+;; 例外是不在图里的发行面（其他版本／语言的同一概念／实验）：借默认面的
+;; 左栏——星图总览、星球列表与结构树照常，结构树展开到默认面的同一节点
+;; 但不标当前页；不出右栏，邻接链到的是默认面的页面。
+(defn site--star-ctx-for [ctx path toc opts]
   (let* [star (get ctx :star-graph nil)
          node (site--star-node star path)]
     (if (nil? node)
-      nil
-      (let [current (get node "route" path)]
-        {:current current
-         :left (site--star-left star current)
-         :right (site--star-adjacency star node)}))))
+      (let* [anchor (site--star-alias-node ctx star path)
+             planet (if (nil? anchor) nil (get (get star "nodes" {}) (get anchor "module" nil) nil))]
+        (if (nil? planet)
+          (site--star-nav ctx)
+          {:modules (get star "modules" [])
+           :planet (get planet "id" nil)
+           ;; 左栏按「不标当前页」出：节点的 id 置空，另以 open-id 让结构树展开。
+           :left (site--star-left star (assoc anchor "id" "") (get anchor "id" ""))}))
+      {:modules (get star "modules" [])
+       :planet (get node "module" nil)
+       :current (get node "route" path)
+       :left (site--star-left star node "")
+       :right (site--star-adjacency ctx star node toc opts)})))
+
+(defn site--star-ctx-toc [ctx path toc]
+  (site--star-ctx-for ctx path toc {}))
+
+(defn site--star-ctx [ctx path]
+  (site--star-ctx-for ctx path "" {}))
 
 ;; 星空首页（site-star-map.org §从首页进入一个星球）：中央六个一级星球，
-;; canvas 星空 + 语义卡片兜底；禁 JS 时卡片即完整入口。
+;; canvas 星空 + 语义卡片兜底；禁 JS 时星空舞台整块不占位，卡片即完整入口。
 (defn site--star-home-page [ctx]
   (let* [star (get ctx :star-graph nil)
          nodes (get star "nodes" {})
@@ -498,9 +628,14 @@
                        "<span class=\"star-card-summary\">" (html--escape (get m "summary" "")) "</span>"
                        "<span class=\"star-card-count\">" cnt " 个入口</span>"
                        "</a>")))
-         body (str "<section class=\"star-stage\" aria-label=\"星图总览\">"
+         body (str ;; 页面要有 h1：星空没有可见标题，只给读屏。
+                   "<h1 class=\"sr-only\">Zio 星图</h1>\n"
+                   "<section class=\"star-stage\" aria-label=\"星图总览\">"
                    "<canvas id=\"starCanvas\" class=\"star-canvas star-canvas-home\" data-star-mode=\"home\" aria-hidden=\"true\"></canvas>"
-                   "<p class=\"star-stage-hint\">六个星球即六类入口 · 点击星球进入 · 键盘 Tab 顺序可达</p>"
+                   ;; 触屏没有悬停：后半句按输入方式切换（CSS hover:none）
+                   "<p class=\"star-stage-hint\">六个星球即六类入口 · "
+                   "<span class=\"star-hint-hover\">悬停星球看它的入口与关系 · 点击进入 · 键盘走下方卡片</span>"
+                   "<span class=\"star-hint-touch\">点按星球进入 · 入口清单见下方卡片</span></p>"
                    "</section>"
                    "<nav class=\"star-home-cards\" aria-label=\"六个一级入口\">"
                    (str-join "" (map card (get star "modules" [])))
@@ -508,7 +643,7 @@
     (html--site-page "/" (get ctx :build-info {}) "zh"
                      "Zio — 星图"
                      "Zio 官网星图：语言介绍、手册、函数地图、构想、交互空间与应用。"
-                     body site--base-scripts [] nil)))
+                     body site--base-scripts [] (site--star-nav ctx))))
 
 ;; 在线运行页（playground/index.astro 同形：studio REPL）。
 (defn site--playground-page [ctx]
@@ -645,94 +780,78 @@
                      body ["map-view.js"] []
                      (site--star-ctx ctx "/map/"))))
 
-;; 库参考首页（reference/index.astro 同形：模块清单）。
+;; 按 key 找向量里的条目（参考条目与符号表的线性查找都很短）。
+(defn site--find-by [xs key value]
+  (loop [i 0]
+    (cond
+      ((= i (count xs)) nil)
+      ((= (get (get xs i nil) key nil) value) (get xs i nil))
+      (else (recur (+ i 1))))))
+
+;; 库参考首页（函数地图星球的「库与 API」入口）：模块按源码位置分组。
+;; 每行自身就是链接，不再重复一行「阅读参考 →」。
+(defn site--ref-row [m]
+  (str "<a class=\"task-row ref-row\" data-star-id=\"module/" (html--escape (get m "id" "")) "\""
+       " href=\"/reference/" (html--escape (get m "id" "")) "/\">"
+       "<b><code>" (html--escape (site--strip-ext (get m "file" ""))) "</code></b>"
+       "<span>" (html--escape (get m "title" "")) " · " (get m "symbolCount" 0) " 个符号</span></a>"))
+
+(defn site--ref-group [label rows]
+  (if (empty? rows)
+    ""
+    (str "<h2 class=\"ref-group-title\">" label "</h2>\n<div class=\"task-list\">"
+         (str-join "\n" (map (fn [m] (site--ref-row m)) rows))
+         "</div>\n")))
+
 (defn site--reference-page [ctx site]
   (let* [api (get site "api" [])
-         row (fn [m]
-               (str "<a class=\"task-row\" href=\"/reference/" (html--escape (get m "id" "")) "/\">"
-                    "<b>" (html--escape (get m "title" (get m "id" ""))) "</b>"
-                    "<span>" (html--escape (get m "file" "")) " · " (get m "symbolCount" 0) " 个符号</span>"
-                    "<em>阅读参考 →</em></a>"))
-         body (str
-               "<div class=\"container\">\n"
-               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>库与 API</b></nav>\n"
-               "<div class=\"doc-layout\">\n"
-               (site--doc-nav site "/reference/")
-               "<article class=\"doc-body\">\n"
-               "<h1>库与 API</h1>\n"
-               "<p class=\"doc-lead\">从库源码的 ;; doc 注释构建期提取——源码注释是唯一文档（ADR-047）。函数全景见<a href=\"/reference/functions/\">函数地图</a>。</p>\n"
-               "<div class=\"task-list\">"
-               (str-join "" (map (fn [m] (row m)) api))
-               "</div>\n"
-               "</article>\n"
-               "</div>\n</div>\n")]
-    (html--site-page "/reference" (get ctx :build-info {}) "zh"
+         std (filter (fn [m] (str-starts-with? (get m "file" "") "std/")) api)
+         libs (filter (fn [m] (not (str-starts-with? (get m "file" "") "std/"))) api)
+         body (str "<div class=\"star-doc\">\n"
+                   (site--crumbs ctx "/reference/" "库与 API")
+                   "<article class=\"doc-body\">\n<h1>库与 API</h1>\n"
+                   "<p class=\"doc-lead\">从库源码的 ;; doc 注释构建期提取——源码注释是唯一文档（ADR-047）。按名字找定义请用<a href=\"/reference/functions/\">函数地图</a>。</p>\n"
+                   (site--ref-group "随解释器内嵌（std/）" std)
+                   (site--ref-group "库（libs/）" libs)
+                   "</article>\n</div>\n")]
+    (html--site-page "/reference/" (get ctx :build-info {}) "zh"
                      "库与 API — Zio"
                      "Zio 标准库与内嵌 std 的 API 参考——从源码 doc 注释构建期提取。"
                      body site--base-scripts []
                      (site--star-ctx ctx "/reference/"))))
 
-;; 模块参考页（reference/[...slug].astro 同形：符号锚点导航 + 渲染正文）。
+;; 模块参考页：源码路径作标题（源码首行注释常是长句，进导语）；符号目录
+;; 在右栏（构建期从渲染结果取的 h2/h3）。
 (defn site--module-page [ctx site module-id]
-  (let* [api (get site "api" [])
-         m (loop [i 0]
-             (cond
-               ((= i (count api)) nil)
-               ((= (get (get api i nil) "id" "") module-id) (get api i nil))
-               (else (recur (+ i 1)))))
-         path (str "/reference/" module-id)]
+  (let* [m (site--find-by (get site "api" []) "id" module-id)
+         path (str "/reference/" module-id "/")]
     (if (nil? m)
       nil
-      (let* [symbols (get m "symbols" [])
-             quick-nav (if (> (count symbols) 8)
-                         (str "<nav class=\"module-symbols\" aria-label=\"本模块符号\">"
-                              (str-join ""
-                                (map (fn [s]
-                                       (str "<a href=\"#" (html--escape (get s "name" "")) "\"><code>"
-                                            (html--escape (get s "name" "")) "</code></a>"))
-                                     symbols))
-                              "</nav>\n")
-                         "")
-             body (str
-                   "<div class=\"container\">\n"
-                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <a href=\"/reference/\">库与 API</a> › <b>"
-                   (html--escape (get m "title" module-id)) "</b></nav>\n"
-                   "<div class=\"doc-layout\">\n"
-                   (site--doc-nav site path)
-                   "<article class=\"doc-body\">\n"
-                   "<h1>" (html--escape (get m "title" module-id)) "</h1>\n"
-                   "<p class=\"doc-lead\"><code>" (html--escape (get m "file" "")) "</code> · "
-                   (get m "symbolCount" 0) " 个符号</p>\n"
-                   quick-nav
-                   "<div class=\"prose\">\n"
-                   (get m "html" "")
-                   "</div>\n"
-                   "</article>\n"
-                   "</div>\n</div>\n")]
+      (let [body (str "<div class=\"star-doc\">\n"
+                      (site--crumbs ctx path (get m "title" module-id))
+                      "<article class=\"doc-body\">\n"
+                      "<h1><code>" (html--escape (site--strip-ext (get m "file" ""))) "</code></h1>\n"
+                      "<p class=\"doc-lead\"><span class=\"symbol-kind\" data-kind=\"module\">模块</span> "
+                      (html--escape (get m "title" "")) " · " (get m "symbolCount" 0) " 个符号</p>\n"
+                      "<div class=\"prose\">\n" (get m "html" "") "</div>\n"
+                      "</article>\n</div>\n")]
         (html--site-page path (get ctx :build-info {}) "zh"
                          (str (get m "title" module-id) " — Zio")
                          (str "Zio 模块 " (get m "file" "") " 的 API 参考。")
                          body site--base-scripts []
-                         (site--star-ctx ctx path))))))
+                         (site--star-ctx-toc ctx path (site--toc (get m "headings" []))))))))
 
 ;; 函数地图页（reference/functions.astro 同形：控制条 + 列表/图谱容器；
 ;; 数据客户端 fetch symbols.json，搜索/过滤全部本地）。
 (defn site--functions-page [ctx]
   (let [body (str
-              "<nav class=\"doc-crumbs container\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>函数地图</b></nav>\n"
+              "<div class=\"star-doc\">\n"
+              (site--crumbs ctx "/reference/functions/" "函数地图")
               "<div class=\"fm-page\" data-commit=\"" (site--commit-bust ctx) "\">\n"
-              "<div class=\"doc-layout\">\n"
-              "<aside class=\"doc-toc\">\n"
-              "<nav aria-label=\"函数地图\">"
-              "<h4>函数地图</h4>"
-              "<a href=\"/reference/\">库参考 (API)</a>"
-              "<a href=\"/reference/functions/\" aria-current=\"page\">函数地图</a>"
-              "</nav>\n"
-              "<p class=\"fm-note\">全部示例与页面其他代码块共享同一会话：在示例里定义的名字，底部 REPL 里也能用。</p>\n"
-              "</aside>\n"
               "<article class=\"doc-body\">\n"
               "<h1>函数地图</h1>\n"
               "<p class=\"doc-lead\">Zio 运行时可见的全部符号——函数、宏、native 与特殊形式。点「运行」在共享会话里直接执行示例。</p>\n"
+              "<p class=\"fm-note\">全部示例与页面其他代码块共享同一会话：在示例里定义的名字，底部 REPL 里也能用。</p>\n"
               "<div class=\"fm-controls\">\n"
               "<div class=\"fm-seg\" role=\"group\" aria-label=\"视图切换\">"
               "<button type=\"button\" class=\"fm-seg-btn\" data-view=\"list\" aria-pressed=\"true\">列表</button>"
@@ -766,130 +885,125 @@
               "<span class=\"fm-legend-item\"><i class=\"fm-dot fm-dot-hub\"></i>类别枢纽</span>"
               "</div>\n"
               "</div>\n</div>\n"
+              ;; 卡片模板：function-map.js 列表与图谱详情都从它克隆节点。
+              ;; 漏了它脚本拿不到模板——控制条照常、列表却一直是空的。
+              "<template id=\"fm-card\"><section class=\"fm-card\">"
+              "<header class=\"fm-card-head\"><code class=\"fm-name\"></code>"
+              "<span class=\"fm-kind\"></span><span class=\"fm-origin\"></span></header>"
+              "<div class=\"fm-signature\"></div><p class=\"fm-doc\"></p>"
+              "<div class=\"fm-examples\"></div><div class=\"fm-source\"></div>"
+              "<a class=\"fm-detail-link\">独立页 →</a></section></template>\n"
               "</article>\n</div>\n</div>\n")]
-    (html--site-page "/reference/functions" (get ctx :build-info {}) "zh"
+    (html--site-page "/reference/functions/" (get ctx :build-info {}) "zh"
                      "函数地图 — Zio"
                      "搜索 Zio 全部函数、宏与特殊形式：签名、文档、示例，示例可在共享会话中直接运行。"
                      body ["function-map.js"] []
                      (site--star-ctx ctx "/reference/functions/"))))
 
+;; 签名行用的参数列表：构建期的 params 读入后已是字符串向量（["f" "coll"]），
+;; 页面要的是 Lisp 写法 (map f coll)；无参数 → 空串。
+(defn site--params-args [params]
+  (if (or (nil? params) (= (count params) 0))
+    ""
+    (str-join " " params)))
+
 ;; 符号详情页（reference/functions/[name].astro 同形）。URL 段是 symbolSlug
-;; slug（客户端列表链接的落点）——经构建期 slug 表换回名字。
+;; slug（客户端列表链接的落点）——经构建期的反向表（slug → 名字，名字含
+;; URL 不安全字符的符号 slug ≠ 名字）查回定义。函数不是图节点：以所属
+;; 模块为壳的当前节点（结构树落在该模块上），右栏列「讲解页面」（构建期
+;; teaches：头部 #+FUNCTIONS 点到本定义的页面）。
 (defn site--symbol-page [ctx site slug]
-  (let* [symbols (get ctx :symbols nil)]
-    (if (nil? symbols)
+  (let* [symbols (get ctx :symbols nil)
+         name (get (get site "slugs-symbol" {}) slug nil)
+         sym (if (nil? name) nil (site--find-by symbols "name" name))]
+    (if (nil? sym)
       nil
-      (let [name (get (get site "symbol-slugs" {}) slug nil)]
-        (if (nil? name)
-          nil
-          (let [sym (loop [i 0]
-                      (cond
-                        ((= i (count symbols)) nil)
-                        ((= (get (get symbols i nil) "name" "") name) (get symbols i nil))
-                        (else (recur (+ i 1)))))]
-        (if (nil? sym)
-          nil
-          (let [body (str
-                      "<div class=\"container\">\n"
-                      "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <a href=\"/reference/functions/\">函数地图</a> › <b><code>"
-                      (html--escape name) "</code></b></nav>\n"
-                      "<div class=\"doc-layout\">\n"
-                      (site--doc-nav site (str "/reference/functions/" name))
-                      "<article class=\"doc-body\">\n"
-                      "<h1><code>" (html--escape name) "</code></h1>\n"
-                      "<p class=\"symbol-meta\"><span class=\"symbol-kind\" data-kind=\""
-                      (html--escape (get sym "kind" "")) "\">" (html--escape (get sym "kind" ""))
-                      "</span>"
-                      (if (= (get sym "module" "") "")
-                        ""
-                        (str " · 模块 <a href=\"/reference/" (html--escape (str-replace (or (get sym "module" nil) "") "/" "-")) "/\"><code>"
-                             (html--escape (get sym "module" "")) "</code></a>"))
-                      "</p>\n"
-                      (if (= (get sym "params" "") "")
-                        ""
-                        (str "<p><code>(" (html--escape name) " " (html--escape (or (get sym "params" nil) "")) ")</code></p>\n"))
-                      "<div class=\"prose\"><p>" (html--escape (or (get sym "doc" nil) "")) "</p></div>\n"
-                      "<p><a href=\"/reference/functions/\">← 返回函数地图</a></p>\n"
-                      "</article>\n</div>\n</div>\n")]
-            (html--site-page (str "/reference/functions/" name)
-                             (get ctx :build-info {}) "zh"
-                             (str name " — Zio 函数地图")
-                             (str "Zio 符号 " name " 的文档。")
-                             body site--base-scripts []
-                             (site--star-ctx ctx (str "/reference/"
-                                                     (str-replace (or (get sym "module" nil) "") "/" "-")
-                                                     "/")))))))))))
+      (let* [star (get ctx :star-graph nil)
+             nodes (get star "nodes" {})
+             module-key (str-replace (or (get sym "module" nil) "") "/" "-")
+             module-node (get nodes (str "module/" module-key) nil)
+             ;; 模块不在图内（核心 native 等）→ 退到函数地图星球。
+             ctx-path (if (nil? module-node) "/reference/functions/" (get module-node "route" "/"))
+             path (str "/reference/functions/" slug "/")
+             kind (get sym "kind" "")
+             doc-lines (filter (fn [s] (not (= s ""))) (str-split "\n" (or (get sym "doc" nil) "")))
+             extra (site--star-group-of nodes "讲解页面" "" (get (get star "teaches" {}) name []))
+             crumbs (str "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a>"
+                         " › <a href=\"/reference/functions/\">函数地图</a>"
+                         (if (nil? module-node)
+                           ""
+                           (str " › <a href=\"" (html--escape (get module-node "route" "/")) "\">"
+                                (html--escape (site--node-label module-node "")) "</a>"))
+                         " › <b><code>" (html--escape name) "</code></b></nav>\n")
+             body (str "<div class=\"star-doc\">\n" crumbs
+                       "<article class=\"doc-body\">\n"
+                       "<h1><code>" (html--escape name) "</code></h1>\n"
+                       "<p class=\"doc-lead symbol-meta\"><span class=\"symbol-kind\" data-kind=\"" (html--escape kind) "\">"
+                       (html--escape (get site--search-kinds kind kind)) "</span>"
+                       (if (= module-key "")
+                         ""
+                         (str " 模块 <a href=\"/reference/" (html--escape module-key) "/\"><code>"
+                              (html--escape (get sym "module" "")) "</code></a>"))
+                       "</p>\n"
+                       (let [args (site--params-args (get sym "params" ""))]
+                         (if (= args "")
+                           (str "<p class=\"symbol-sig\"><code>(" (html--escape name) ")</code></p>\n")
+                           (str "<p class=\"symbol-sig\"><code>(" (html--escape name) " "
+                                (html--escape args) ")</code></p>\n")))
+                       "<div class=\"prose symbol-doc\">"
+                       (str-join "\n" (map (fn [line] (str "<p>" (html--escape line) "</p>")) doc-lines))
+                       "</div>\n"
+                       "</article>\n</div>\n")]
+        (html--site-page path (get ctx :build-info {}) "zh"
+                         (str name " — Zio 函数地图")
+                         (str "Zio 符号 " name " 的文档。")
+                         body site--base-scripts []
+                         (site--star-ctx-for ctx ctx-path "" {:extra extra}))))))
 
 ;; 工具首页与详情（tools/index.astro、tools/[slug].astro 同形）。
 (defn site--tools-page [ctx site]
   (let* [tools (get site "tools" [])
          row (fn [m]
-               (str "<a class=\"task-row\" href=\"/tools/" (html--escape (get m "id" "")) "/\">"
+               (str "<a class=\"task-row\" data-star-id=\"tool/" (html--escape (get m "id" ""))
+                    "\" href=\"/tools/" (html--escape (get m "id" "")) "/\">"
                     "<b>" (html--escape (get m "title" (get m "id" ""))) "</b>"
-                    "<span>" (html--escape (get m "file" "")) " · " (get m "symbolCount" 0) " 个符号</span>"
-                    "<em>阅读工具 →</em></a>"))
-         body (str
-               "<div class=\"container\">\n"
-               "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>工具</b></nav>\n"
-               "<div class=\"doc-layout\">\n"
-               (site--doc-nav site "/tools/")
-               "<article class=\"doc-body\">\n"
-               "<h1>工具</h1>\n"
-               "<p class=\"doc-lead\">仓库自有的 zio 工具（tools/zio/）——注释即文档，也是用 zio 写 zio 工具的可运行示例。</p>\n"
-               "<div class=\"task-list\">"
-               (str-join "" (map (fn [m] (row m)) tools))
-               "</div>\n"
-               "</article>\n</div>\n</div>\n")]
-    (html--site-page "/tools" (get ctx :build-info {}) "zh"
+                    "<span>" (html--escape (site--strip-ext (get m "file" ""))) " · "
+                    (get m "symbolCount" 0) " 个符号</span></a>"))
+         body (str "<div class=\"star-doc\">\n"
+                   (site--crumbs ctx "/tools/" "工具")
+                   "<article class=\"doc-body\">\n<h1>工具</h1>\n"
+                   "<p class=\"doc-lead\">仓库自有的 zio 工具（tools/zio/）——注释即文档，也是用 zio 写 zio 工具的可运行示例。</p>\n"
+                   "<div class=\"task-list\">"
+                   (str-join "\n" (map (fn [m] (row m)) tools))
+                   "</div>\n</article>\n</div>\n")]
+    (html--site-page "/tools/" (get ctx :build-info {}) "zh"
                      "工具 — Zio"
                      "用 zio 自身编写的仓库工具——注释即文档。"
                      body site--base-scripts []
                      (site--star-ctx ctx "/tools/"))))
 
 (defn site--tool-page [ctx site tool-id]
-  (let* [tools (get site "tools" [])
-         m (loop [i 0]
-             (cond
-               ((= i (count tools)) nil)
-               ((= (get (get tools i nil) "id" "") tool-id) (get tools i nil))
-               (else (recur (+ i 1)))))
-         path (str "/tools/" tool-id)]
+  (let* [m (site--find-by (get site "tools" []) "id" tool-id)
+         path (str "/tools/" tool-id "/")]
     (if (nil? m)
       nil
-      (let* [symbols (get m "symbols" [])
-             quick-nav (if (> (count symbols) 8)
-                         (str "<nav class=\"module-symbols\" aria-label=\"本工具符号\">"
-                              (str-join ""
-                                (map (fn [s]
-                                       (str "<a href=\"#" (html--escape (get s "name" "")) "\"><code>"
-                                            (html--escape (get s "name" "")) "</code></a>"))
-                                     symbols))
-                              "</nav>\n")
-                         "")
-             body (str
-                   "<div class=\"container\">\n"
-                   "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <a href=\"/tools/\">工具</a> › <b>"
-                   (html--escape (get m "title" tool-id)) "</b></nav>\n"
-                   "<div class=\"doc-layout\">\n"
-                   (site--doc-nav site path)
-                   "<article class=\"doc-body\">\n"
-                   "<h1>" (html--escape (get m "title" tool-id)) "</h1>\n"
-                   "<p class=\"doc-lead\"><code>" (html--escape (get m "file" "")) "</code> · "
-                   (get m "symbolCount" 0) " 个符号</p>\n"
-                   quick-nav
-                   "<div class=\"prose\" data-zio-examples=\"\">\n"
-                   (get m "html" "")
-                   "</div>\n"
-                   "</article>\n</div>\n"
-                   "<section class=\"section doc-execution container\" id=\"doc-execution\" aria-labelledby=\"doc-execution-title\">\n"
-                   (site--doc-execution-panel)
-                   "</section>\n"
-                   "</div>\n")]
+      (let [body (str "<div class=\"star-doc\">\n"
+                      (site--crumbs ctx path (get m "title" tool-id))
+                      "<article class=\"doc-body\">\n"
+                      "<h1>" (html--escape (get m "title" tool-id)) "</h1>\n"
+                      "<p class=\"doc-lead\"><span class=\"symbol-kind\" data-kind=\"tool\">工具</span> "
+                      "<code>" (html--escape (site--strip-ext (get m "file" ""))) "</code> · "
+                      (get m "symbolCount" 0) " 个符号</p>\n"
+                      "<div class=\"prose\" data-zio-examples=\"\">\n" (get m "html" "") "</div>\n"
+                      "</article>\n</div>\n"
+                      "<section class=\"section doc-execution container\" id=\"doc-execution\" aria-labelledby=\"doc-execution-title\">"
+                      (site--doc-execution-panel)
+                      "</section>\n")]
         (html--site-page path (get ctx :build-info {}) "zh"
                          (str (get m "title" tool-id) " — Zio 工具")
                          (str "Zio 工具 " (get m "file" "") " 的文档与可运行示例。")
                          body site--base-scripts []
-                         (site--star-ctx ctx path))))))
+                         (site--star-ctx-toc ctx path (site--toc (get m "headings" []))))))))
 
 ;; 文档执行面板（DocExecution.astro 同形 DOM；工具/路线图页挂载）。
 (defn site--doc-execution-panel []
@@ -1181,6 +1295,214 @@
                      body site--base-scripts []
                      (site--star-ctx ctx "/download/"))))
 
+;; 星球落点页（手册）：分册 = 星球的子节点，每册列其章节片（序号取章节的
+;; #+ORDER；没有子节点的分册，标题本身即入口）。其他星球的落点是各自的
+;; 应用/视图页（在线运行、积木工坊、函数地图、概念列表），由它们的页面
+;; 函数承接。
+(defn site--planet-chips [site nodes volume]
+  (let [kids (get volume "children" [])]
+    (if (empty? kids)
+      ""
+      (str-join "\n"
+        (map (fn [id i]
+               (let [n (get nodes id nil)]
+                 (if (nil? n)
+                   ""
+                   (let [order (get (get (get site "pages" {}) id nil) "order" nil)]
+                     (str "<li><a class=\"planet-chip\" data-star-id=\"" (html--escape id)
+                          "\" href=\"" (html--escape (get n "route" "/")) "\""
+                          (if (= (get n "summary" "") "")
+                            ""
+                            (str " title=\"" (html--escape (get n "summary" "")) "\""))
+                          ">"
+                          (if (integer? order) (str "<span class=\"planet-chip-order\">" order "</span>") "")
+                          (html--escape (site--node-label n id)) "</a></li>")))))
+             kids (range (count kids)))))))
+
+;; 落点页的一个分册／入口块：标题链接 + 摘要 + 子节点章片。收节点本身
+;; （调用方可以改写它，比如去掉 children 只留标题与摘要）。
+(defn site--planet-volume [site nodes v]
+  (if (nil? v)
+    ""
+    (let [id (get v "id" "")]
+      (str "<section class=\"planet-volume\">\n<header>"
+           "<a class=\"planet-volume-title\" data-star-id=\"" (html--escape id)
+           "\" href=\"" (html--escape (get v "route" "/")) "\">"
+           (html--escape (site--node-label v id)) "</a>"
+           (if (= (get v "summary" "") "")
+             ""
+             (str "<p class=\"planet-volume-summary\">"
+                  (html--escape (get v "summary" "")) "</p>"))
+           "</header>\n"
+           (if (empty? (get v "children" []))
+             ""
+             (str "<ol class=\"planet-chips\">\n" (site--planet-chips site nodes v)
+                  "\n</ol>\n"))
+           "</section>\n"))))
+
+(defn site--manual-page [ctx site]
+  (let* [star (get ctx :star-graph nil)
+         nodes (get star "nodes" {})
+         manual (get nodes "manual" nil)]
+    (if (nil? manual)
+      nil
+      (let [body (str "<div class=\"star-doc\">\n"
+                      (site--crumbs ctx "/manual/" "手册")
+                      "<header class=\"doc-body planet-head\">\n<h1>手册</h1>\n"
+                      "<p class=\"doc-lead\">" (html--escape (get manual "summary" "")) "</p>\n</header>\n"
+                      "<section class=\"planet-volumes\" aria-label=\"分册\">\n"
+                      (str-join "\n"
+                        (map (fn [id] (site--planet-volume site nodes (get nodes id nil)))
+                             (get manual "children" [])))
+                      "\n</section>\n</div>\n")]
+        (html--site-page "/manual/" (get ctx :build-info {}) "zh"
+                         "手册 — Zio" (get manual "summary" "")
+                         body site--base-scripts []
+                         (site--star-ctx-for ctx "/manual/" "" {:hide-children true}))))))
+
+;; ── 全站搜索 ───────────────────────────────────────────────────────
+;; 索引 = search-index.json（图节点 + 函数定义，构建期产物）。匹配：关键词
+;; 按空白切分，全部命中才算；标题 / 摘要 / id / 讲解的函数名做不分大小写的
+;; 子串匹配（中文没有分词，子串即可用）。标题命中多的在前，同分保持索引
+;; 原序。索引没随构建产物走时明说，不假装无结果。
+
+(def site--search-kinds
+  {"page" "页面" "concept" "概念" "experiment" "实验" "module" "模块" "tool" "工具"
+   "function" "函数" "macro" "宏" "native" "native" "special-form" "特殊形式"})
+
+;; 查询串取值的表单解码（+ → 空格，%XX 按字节重组为 UTF-8）。不复用
+;; oidc--query-params——那里的组件解码见到 % 整体拒绝（为 OAuth state 的
+;; 严格性），而搜索词经浏览器表单提交必然是百分号编码的。
+(defn site--form-decode [s]
+  (let [bytes (loop [i 0 acc []]
+                (cond
+                  ((= i (count s)) acc)
+                  ((= (subs s i (+ i 1)) "+") (recur (+ i 1) (conj acc 32)))
+                  ((and (= (subs s i (+ i 1)) "%") (not (> (+ i 3) (count s))))
+                    (let* [hi (str-index-of str--hex (str-lower (subs s (+ i 1) (+ i 2))))
+                          lo (str-index-of str--hex (str-lower (subs s (+ i 2) (+ i 3))))]
+                      (if (or (< hi 0) (< lo 0))
+                        (recur (+ i 1) (into acc (str--char-bytes "%")))
+                        (recur (+ i 3) (conj acc (+ (* hi 16) lo))))))
+                  (else (recur (+ i 1) (into acc (str--char-bytes (subs s i (+ i 1))))))))]
+    (try (host/bytes-utf8 bytes) (catch any ""))))
+
+(defn site--query-param [raw name]
+  (let [prefix (str name "=")]
+    (loop [segs (str-split "&" (or raw ""))]
+      (cond
+        ((empty? segs) "")
+        ((str-starts-with? (get segs 0 "") prefix)
+         (site--form-decode (subs (get segs 0 "") (count prefix) (count (get segs 0 "")))))
+        (else (recur (rest segs)))))))
+
+(defn site--search-terms [q]
+  (filter (fn [s] (not (= s ""))) (str-split " " (str-lower (str-trim q)))))
+
+;; nil（不命中）或分数：标题每命中一个关键词 2 分，其余字段 1 分。
+(defn site--search-score [entry terms]
+  (let* [title (str-lower (get entry "title" ""))
+         text (str (str-lower (get entry "summary" "")) " "
+                   (str-lower (get entry "id" "")) " "
+                   (str-lower (get entry "keywords" "")))]
+    (loop [ts terms score 0]
+      (cond
+        ((empty? ts) score)
+        ((let [t (get ts 0 "")]
+           (and (not (str-contains? title t)) (not (str-contains? text t))))
+         nil)
+        (else (recur (rest ts)
+                     (+ score (if (str-contains? title (get ts 0 "")) 2 1))))))))
+
+;; 命中条目按分数降序（sort 稳定，同分保持索引原序）。
+(defn site--search-hits [entries terms]
+  (loop [i 0 es entries scored []]
+    (if (or (empty? es) (empty? terms))
+      (sort (fn [a b]
+              (if (= (get a 0 0) (get b 0 0)) (< (get a 1 0) (get b 1 0)) (< (get a 0 0) (get b 0 0))))
+            scored)
+      (let [score (site--search-score (get es 0 nil) terms)]
+        (recur (+ i 1) (rest es)
+               (if (nil? score) scored (conj scored [(- 0 score) i (get es 0 nil)])))))))
+
+(defn site--module-title [star id]
+  (let [m (site--find-by (get star "modules" []) "id" id)]
+    (if (nil? m) "" (get m "title" ""))))
+
+;; 结果的所在位置（「手册 › 教程」）：图节点取包含链；函数一律在函数地图。
+(defn site--search-where [star entry]
+  (let* [nodes (get star "nodes" {})
+         node (site--star-node star (get entry "route" ""))
+         chain (if (nil? node) [] (site--star-ancestors nodes node))]
+    (str-join " › "
+      (map (fn [s] (html--escape s))
+        (if (nil? node)
+          [(site--module-title star (get entry "module" nil))]
+          (map (fn [id] (site--node-label (get nodes id nil) id)) chain))))))
+
+;; 命中高亮：逐段转义后拼接，第一个命中的关键词包 <mark>。str-lower 改变
+;; 长度时（个别 Unicode 字符）放弃高亮——位置对不上就不标。
+(defn site--highlight [text terms]
+  (let* [low (str-lower text)
+         hit (loop [ts terms]
+               (cond
+                 ((empty? ts) nil)
+                 ((let [t (get ts 0 "")]
+                    (and (> (count t) 0) (>= (str-index-of low t) 0)))
+                  [(str-index-of low (get ts 0 "")) (count (get ts 0 ""))])
+                 (else (recur (rest ts)))))]
+    (if (or (nil? hit) (not (= (count low) (count text))))
+      (html--escape text)
+      (let* [i (get hit 0 0) n (get hit 1 0)]
+        (str (html--escape (subs text 0 i)) "<mark>" (html--escape (subs text i (+ i n))) "</mark>"
+             (html--escape (subs text (+ i n) (count text))))))))
+
+(defn site--search-item [ctx entry terms]
+  (let* [kind (get entry "kind" "page")
+        where (site--search-where (get ctx :star-graph nil) entry)]
+    (str "<li class=\"search-result\">"
+         "<a class=\"search-result-link\" href=\"" (html--escape (get entry "route" "/")) "\">"
+         "<span class=\"search-kind\" data-kind=\"" (html--escape kind) "\">"
+         (html--escape (get site--search-kinds kind kind)) "</span>"
+         "<span class=\"search-result-title\">" (site--highlight (get entry "title" "") terms) "</span>"
+         (if (= where "") "" (str "<span class=\"search-result-path\">" where "</span>"))
+         "</a><p class=\"search-result-summary\">" (site--highlight (get entry "summary" "") terms)
+         "</p></li>")))
+
+;; 搜索页（GET /search?q=…）：顶栏搜索框的无 JS 落点，也是完整结果页。
+(defn site--search-page [ctx query]
+  (let* [index (get ctx :search-index nil)
+         entries (if (nil? index) [] (get index "entries" []))
+         q (site--query-param query "q")
+         terms (site--search-terms q)
+         hits (site--search-hits entries terms)
+         shown (take 60 hits)
+         results (str-join "\n"
+                   (map (fn [hit] (site--search-item ctx (get hit 2 nil) terms)) shown))]
+    (html--site-page "/search/" (get ctx :build-info {}) "zh"
+                     (if (= q "") "搜索 — Zio" (str "搜索：" q " — Zio"))
+                     "Zio 站点搜索：页面、概念、实验与函数定义。"
+                     (str "<div class=\"container search-page\">\n<h1>搜索</h1>\n"
+                          "<form class=\"search-form\" role=\"search\" action=\"/search\" method=\"get\">"
+                          "<input class=\"search-input\" type=\"search\" name=\"q\" value=\"" (html--escape q)
+                          "\" placeholder=\"页面、概念、函数名…\" aria-label=\"搜索全站\" autocomplete=\"off\" />"
+                          "<button class=\"btn btn-primary\" type=\"submit\">搜索</button></form>\n"
+                          (cond
+                            ((nil? index)
+                             "<p class=\"search-empty\">搜索索引未加载（构建产物缺 search-index.json）。</p>\n")
+                            ((empty? terms)
+                             "<p class=\"search-hint\">输入关键词：页面标题、摘要、概念或函数名（如 macros、闭包、str-join）。多个关键词用空格分隔，全部命中才算。</p>\n")
+                            ((empty? hits)
+                             (str "<p class=\"search-summary\">共 0 条</p>\n<p class=\"search-empty\">没有匹配「"
+                                  (html--escape q) "」的页面、概念或函数。</p>\n"))
+                            (else
+                             (str "<p class=\"search-summary\">「" (html--escape q) "」共 " (count hits) " 条"
+                                  (if (> (count hits) 60) "，显示前 60 条——换个更具体的关键词可以缩小范围" "")
+                                  "</p>\n<ol class=\"search-results\">\n" results "\n</ol>\n")))
+                          "</div>\n")
+                     site--base-scripts []
+                     (site--star-nav ctx))))
+
 ;; 公共页渲染缓存（P7-d 同纪律：键含 site-content 摘要分区）。
 (defn site--cached [ctx cache digest kind id render]
   (let* [k (cache--key digest "site" "-" kind id)
@@ -1212,19 +1534,18 @@
             ((= head "") (cached "page" "star-home" (fn [] (site--star-home-page ctx))))
             ;; 旧首页的等价去向。
             ((and (= head "welcome") (= n 1)) (cached "page" "welcome" (fn [] (site--home-page ctx site))))
-            ((= head "intro")
-              (cond
-                ((= n 1) (cached "doc" "intro" (fn [] (site--doc-page ctx site "/intro/" "intro" nil))))
-                ((= n 2)
-                  (let [id (str "intro/" (get segments 1 ""))]
-                    (if (not (nil? (get (get site "pages" {}) id nil)))
-                      (cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
-                      nil)))
-                (else nil)))
-            ((and (site--vec-contains ["syntax" "tutorial" "libraries" "sicp-guide" "cl-compat" "contribute"] head) (= n 1))
-              (if (not (nil? (get (get site "pages" {}) head nil)))
-                (cached "doc" head (fn [] (site--doc-page ctx site path head nil)))
-                nil))
+            ;; 「手册」星球落点（/intro/ 是语言介绍星球的落点，即 intro 落点页）。
+            ((and (= head "manual") (= n 1))
+              (if (nil? (site--manual-page ctx site)) nil (cached "page" "manual" (fn [] (site--manual-page ctx site)))))
+            ;; 文档页族：路径段即页面 id（/tutorial/functions/ → 页面
+            ;; tutorial/functions）——目录族的章节页与落点页走同一入口，
+            ;; 加一章内容不需要改这里。
+            ((and (site--vec-contains ["intro" "syntax" "tutorial" "libraries" "sicp-guide" "cl-compat" "contribute"] head)
+                  (or (= n 1) (= n 2)))
+              (let [id (if (= n 1) head (str head "/" (get segments 1 "")))]
+                (if (not (nil? (get (get site "pages" {}) id nil)))
+                  (cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
+                  nil)))
             ((= head "map")
               (cond
                 ((= n 1) (cached "page" "map" (fn [] (site--map-page ctx))))

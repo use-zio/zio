@@ -398,8 +398,8 @@
              "content-type" "text/html; charset=utf-8"
              "cache-control" "no-store"}
    :body (str "<!DOCTYPE html>\n<html lang=\"zh\"><head><meta charset=\"utf-8\">"
-              "<title>zioge 登录</title></head><body><main><article>"
-              "<h1>zioge 登录</h1>"
+              "<title>Zio 登录</title></head><body><main><article>"
+              "<h1>Zio 登录</h1>"
               "<p>浏览器应弹出凭据对话框；取消后回到本页（" (html--escape note) "）。</p>"
               "</article></main></body></html>\n")})
 

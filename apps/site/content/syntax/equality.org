@@ -1,0 +1,18 @@
+#+TITLE: 相等与谓词
+#+DESCRIPTION: eq? / eqv? / equal? 三档相等，以及类型谓词族。
+#+ORDER: 10
+#+RELATED: map/equality
+#+FUNCTIONS: eq? eqv? equal? nil? integer? keyword? fn?
+
+
+三档相等：=eq?=（身份）＝=eqv?=（含数值等价）＝=equal?=（结构）。
+
+#+BEGIN_SRC zio
+[(eq? :a :a) (eqv? 1 1) (equal? [1 2] [1 2]) (= 1 1.0)]
+#+END_SRC
+
+类型谓词族：=nil? boolean? number? integer? float? bigint? string? symbol? keyword? list? vector? map? fn? char?=。
+
+#+BEGIN_SRC zio
+[(integer? 1) (integer? 1.5) (bigint? 99999999999999999999999) (keyword? :k) (fn? square)]
+#+END_SRC

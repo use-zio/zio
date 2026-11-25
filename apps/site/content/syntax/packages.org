@@ -1,0 +1,17 @@
+#+TITLE: 包：defpackage / in-package / intern
+#+DESCRIPTION: 一等 Package 身份：声明包、切换当前包与铸造符号。
+#+ORDER: 6
+#+RELATED: tutorial/modules map/packages
+#+FUNCTIONS: defpackage in-package intern find-package current-package
+
+
+#+BEGIN_SRC zio
+(defpackage :demo :export (:run))
+(find-package :demo)
+#+END_SRC
+
+#+BEGIN_SRC zio
+(in-package :demo)
+(current-package)
+(intern (quote helper))
+#+END_SRC

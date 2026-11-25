@@ -1,5 +1,5 @@
 {
- "schema": 1,
+ "schema": 2,
  "modules": [
   {
    "id": "lang-intro",
@@ -10,13 +10,13 @@
   {
    "id": "manual",
    "title": "手册",
-   "route": "/tutorial/",
+   "route": "/manual/",
    "summary": "按编程任务组织的教程、语法和库参考。"
   },
   {
    "id": "function-map",
    "title": "函数地图",
-   "route": "/reference/",
+   "route": "/reference/functions/",
    "summary": "可检索的定义、模块和分类关系。"
   },
   {
@@ -42,20 +42,22 @@
   "lang-intro": {
    "kind": "module",
    "module": "lang-intro",
+   "parent": null,
    "summary": "Zio 的语言定位、特点和一个短的首例。",
    "children": [
-    "welcome",
     "intro/what-is-zio",
     "intro/quick-start",
     "intro/language-tour",
     "intro/philosophy",
     "intro/capabilities",
     "intro/ecosystem",
+    "welcome",
     "roadmap-page"
    ],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "lang-intro",
    "title": "语言介绍",
    "route": "/intro/"
@@ -63,8 +65,10 @@
   "manual": {
    "kind": "module",
    "module": "manual",
+   "parent": null,
    "summary": "按编程任务组织的教程、语法和库参考。",
    "children": [
+    "tutorial",
     "syntax",
     "libraries",
     "cl-compat"
@@ -72,16 +76,18 @@
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "manual",
    "title": "手册",
-   "route": "/tutorial/"
+   "route": "/manual/"
   },
   "function-map": {
    "kind": "module",
    "module": "function-map",
+   "parent": null,
    "summary": "可检索的定义、模块和分类关系。",
    "children": [
-    "functions-index",
+    "reference-index",
     "module/interop-js",
     "module/numa-numeric",
     "module/numa-tensor",
@@ -104,27 +110,30 @@
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "function-map",
    "title": "函数地图",
-   "route": "/reference/"
+   "route": "/reference/functions/"
   },
   "concepts": {
    "kind": "module",
    "module": "concepts",
+   "parent": null,
    "summary": "语言规则、设计动机、原理与取舍，以及对应的实测用例。",
    "children": [
+    "map-view",
+    "concepts/version-maps",
     "concept/bindings-and-scope",
     "concept/closures",
     "concept/functions",
     "concept/modules-and-capabilities",
     "concept/shared-state",
-    "concept/values-and-expressions",
-    "concepts/version-maps",
-    "map-view"
+    "concept/values-and-expressions"
    ],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "concepts",
    "title": "构想",
    "route": "/v/v1/zh/concepts/"
@@ -132,11 +141,13 @@
   "repl": {
    "kind": "module",
    "module": "repl",
+   "parent": null,
    "summary": "编辑器、项目文件与真实运行环境。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "repl",
    "title": "交互空间",
    "route": "/playground/"
@@ -144,6 +155,7 @@
   "apps": {
    "kind": "module",
    "module": "apps",
+   "parent": null,
    "summary": "积木工坊、SICP 课程与可独立打开的应用。",
    "children": [
     "sicp-guide",
@@ -154,6 +166,7 @@
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "apps",
    "title": "应用",
    "route": "/blocks/"
@@ -161,11 +174,13 @@
   "intro/what-is-zio": {
    "kind": "page",
    "module": "lang-intro",
-   "summary": "Zio 是一门*通用的 Lisp 语言*。它以 S-expression、代码即数据、词法闭包和宏组织程序；以 ZOS 的多分派、方法组合和元对象协议支持开放扩展；以自描述、自举和双向互操作连…",
+   "parent": "lang-intro",
+   "summary": "语言完备、执行高效、机制可扩展的通用 Lisp——程序的含义由语言合同决定。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "intro/what-is-zio",
    "title": "什么是 Zio",
    "route": "/intro/what-is-zio/"
@@ -173,11 +188,13 @@
   "intro/quick-start": {
    "kind": "page",
    "module": "lang-intro",
-   "summary": "安装 三选一： *npm*（推荐）：​ ~ npm install -g @lszio/zio ​——首次运行 zio 时自动下载平台二进制并校验 sha256。 *直接下载*：到 下载页 取…",
+   "parent": "lang-intro",
+   "summary": "安装、第一个程序、REPL 与下一步方向。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "intro/quick-start",
    "title": "五分钟上手",
    "route": "/intro/quick-start/"
@@ -185,11 +202,13 @@
   "intro/language-tour": {
    "kind": "page",
    "module": "lang-intro",
-   "summary": "值与集合 动态类型、默认不可变。向量、映射、集合与列表是一等公民，持久数据结构共享内部节点。 (def user {:name \"zio\" :tags #{:lisp :general}}) …",
+   "parent": "lang-intro",
+   "summary": "一页走过值、函数、控制、宏、对象、模块与能力边界。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "intro/language-tour",
    "title": "语言速览",
    "route": "/intro/language-tour/"
@@ -197,11 +216,13 @@
   "intro/philosophy": {
    "kind": "page",
    "module": "lang-intro",
-   "summary": "这一页解释 Zio 的几个基本立场。它们不是宣传语——每一条背后都有正式决定（仓库 `docs/design/adrs.org` 的 ADR 系列）与合同测试。理解这些立场，也是在理解语言设计…",
+   "parent": "lang-intro",
+   "summary": "语义先行、合同文化、自举与可查询性——把 zio 当作语言设计的学习材料。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "intro/philosophy",
    "title": "设计理念",
    "route": "/intro/philosophy/"
@@ -209,11 +230,13 @@
   "intro/capabilities": {
    "kind": "page",
    "module": "lang-intro",
-   "summary": "Zio 把\"程序能做什么\"分成两层：*纯语言语义*（任何宿主里行为一致）与*宿主能力*（必须被显式授予才存在）。 IoHost：效果的端口 语言内部只有 print ​、​ read-file…",
+   "parent": "lang-intro",
+   "summary": "文件、网络、进程与环境变量都是启动器授予的宿主能力；语言之内没有隐藏效果。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "intro/capabilities",
    "title": "能力与授权",
    "route": "/intro/capabilities/"
@@ -221,59 +244,657 @@
   "intro/ecosystem": {
    "kind": "page",
    "module": "lang-intro",
-   "summary": "Zio 不试图重写整个世界：数值、HTTP、机器学习这些领域，复用成熟生态是正确选择。桥接按外语前缀组织，每座桥都有显式的值映射与授权规则。 rs/——Rust 库，编译进引擎 rs/* 与 …",
+   "parent": "lang-intro",
+   "summary": "rs/、py/、js/ 三座外语桥；反向嵌入让宿主语言调用 Zio；能力包负责分发。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "intro/ecosystem",
    "title": "生态与互操作",
    "route": "/intro/ecosystem/"
   },
-  "syntax": {
+  "tutorial": {
    "kind": "page",
    "module": "manual",
-   "summary": "Reader：字面量与记号 数字 [42 -7 3.14 1.5e2] 进制与分隔符。 [0xff 0b101 1_000] 注意形状决策： 017 读作*十进制 17*（没有八进制）； 1/…",
-   "children": [],
+   "parent": "manual",
+   "summary": "渐进式 Zio 教程——值、函数、数据、宏、对象、错误恢复与 call/cc。每一节示例都可以直接编辑运行，全部示例共享同一个会话。",
+   "children": [
+    "tutorial/values",
+    "tutorial/functions",
+    "tutorial/data-structures",
+    "tutorial/control",
+    "tutorial/macros",
+    "tutorial/conditions",
+    "tutorial/continuations",
+    "tutorial/objects",
+    "tutorial/modules",
+    "tutorial/strings",
+    "tutorial/exploring"
+   ],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
+   "id": "tutorial",
+   "title": "教程：从表达式到续体",
+   "route": "/tutorial/"
+  },
+  "tutorial/values": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "S 表达式、前缀算术与不降级的精确整数：求值一个表达式，得到一个值。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "syntax/reader",
+    "syntax/numbers",
+    "concept/values-and-expressions"
+   ],
+   "contrast": [],
+   "functions": [
+    "+",
+    "*",
+    "sqrt"
+   ],
+   "id": "tutorial/values",
+   "title": "值与表达式",
+   "route": "/tutorial/values/"
+  },
+  "tutorial/functions": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "def、let、defun 与 fn；函数是一等值，另有可变参数、多 arity 子句与解构绑定。",
+   "children": [],
+   "prereq": [
+    "tutorial/values"
+   ],
+   "related": [
+    "syntax/bindings",
+    "concept/bindings-and-scope",
+    "concept/functions",
+    "concept/closures"
+   ],
+   "contrast": [],
+   "functions": [
+    "def",
+    "let",
+    "defun",
+    "fn",
+    "map",
+    "filter",
+    "reduce",
+    "cons"
+   ],
+   "id": "tutorial/functions",
+   "title": "绑定与函数",
+   "route": "/tutorial/functions/"
+  },
+  "tutorial/data-structures": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "列表、向量、映射与集合字面量；映射操作、序列工具与线程宏 -> / ->>。",
+   "children": [],
+   "prereq": [
+    "tutorial/functions"
+   ],
+   "related": [
+    "syntax/reader",
+    "map/collections"
+   ],
+   "contrast": [],
+   "functions": [
+    "get",
+    "assoc",
+    "assoc-in",
+    "range",
+    "take",
+    "->",
+    "->>"
+   ],
+   "id": "tutorial/data-structures",
+   "title": "数据结构",
+   "route": "/tutorial/data-structures/"
+  },
+  "tutorial/control": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "if / cond / case 分支；loop 与 recur 是循环与递归的统一形态，尾调用不消耗栈。",
+   "children": [],
+   "prereq": [
+    "tutorial/data-structures"
+   ],
+   "related": [
+    "syntax/control",
+    "map/tail-calls"
+   ],
+   "contrast": [],
+   "functions": [
+    "if",
+    "cond",
+    "case",
+    "loop",
+    "recur"
+   ],
+   "id": "tutorial/control",
+   "title": "条件与递归",
+   "route": "/tutorial/control/"
+  },
+  "tutorial/macros": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "quote 与准引用把代码变数据；defmacro 在求值前变换代码，syntax-rules 给出卫生宏。",
+   "children": [],
+   "prereq": [
+    "tutorial/control"
+   ],
+   "related": [
+    "syntax/macros",
+    "map/macros",
+    "map/code-as-data"
+   ],
+   "contrast": [],
+   "functions": [
+    "quote",
+    "defmacro",
+    "macroexpand-1"
+   ],
+   "id": "tutorial/macros",
+   "title": "引用与宏",
+   "route": "/tutorial/macros/"
+  },
+  "tutorial/conditions": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "error! 发出条件信号，with-handlers 按条件名分派，handler 返回只是 decline，恢复由 restart 承担。",
+   "children": [],
+   "prereq": [
+    "tutorial/macros"
+   ],
+   "related": [
+    "syntax/conditions",
+    "map/conditions"
+   ],
+   "contrast": [],
+   "functions": [
+    "error!",
+    "with-handlers",
+    "invoke-restart",
+    "restart-case"
+   ],
+   "id": "tutorial/conditions",
+   "title": "错误、handler 与 restart",
+   "route": "/tutorial/conditions/"
+  },
+  "tutorial/continuations": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "call-cc 捕获「当前计算的剩余部分」，可多次调用；逃逸、非尾位置与提前返回。",
+   "children": [],
+   "prereq": [
+    "tutorial/conditions"
+   ],
+   "related": [
+    "syntax/continuations",
+    "map/call-cc"
+   ],
+   "contrast": [],
+   "functions": [
+    "call-cc"
+   ],
+   "id": "tutorial/continuations",
+   "title": "续体：call-cc",
+   "route": "/tutorial/continuations/"
+  },
+  "tutorial/objects": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "ZOS：defclass 描述对象，泛型函数按参数类型选择方法。",
+   "children": [],
+   "prereq": [
+    "tutorial/continuations"
+   ],
+   "related": [
+    "syntax/objects",
+    "map/zos"
+   ],
+   "contrast": [],
+   "functions": [
+    "defclass",
+    "make-instance",
+    "slot-value",
+    "defgeneric",
+    "defmethod"
+   ],
+   "id": "tutorial/objects",
+   "title": "对象与多分派",
+   "route": "/tutorial/objects/"
+  },
+  "tutorial/modules": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "inline 模块与文件模块的出口；defpackage / in-package 管理符号身份。",
+   "children": [],
+   "prereq": [
+    "tutorial/objects"
+   ],
+   "related": [
+    "syntax/modules",
+    "syntax/packages",
+    "concept/modules-and-capabilities",
+    "map/module-system",
+    "map/packages"
+   ],
+   "contrast": [],
+   "functions": [
+    "module",
+    "require",
+    "defpackage",
+    "in-package",
+    "intern"
+   ],
+   "id": "tutorial/modules",
+   "title": "模块与包",
+   "route": "/tutorial/modules/"
+  },
+  "tutorial/strings": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "按字符处理 unicode 的字符串工具、对 nil 安全的序列函数，以及 if-let / when-let。",
+   "children": [],
+   "prereq": [
+    "tutorial/modules"
+   ],
+   "related": [
+    "syntax/bindings",
+    "cl-compat"
+   ],
+   "contrast": [],
+   "functions": [
+    "str-upper",
+    "str-replace",
+    "subs",
+    "if-let",
+    "when-let"
+   ],
+   "id": "tutorial/strings",
+   "title": "字符串与实用宏",
+   "route": "/tutorial/strings/"
+  },
+  "tutorial/exploring": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "tutorial",
+   "summary": "help / describe-symbol / apropos 是语言内的一等探索通道；由此走向函数地图与语法参考。",
+   "children": [],
+   "prereq": [
+    "tutorial/strings"
+   ],
+   "related": [
+    "function-map",
+    "syntax/reader"
+   ],
+   "contrast": [],
+   "functions": [
+    "help",
+    "describe-symbol",
+    "apropos"
+   ],
+   "id": "tutorial/exploring",
+   "title": "探索语言",
+   "route": "/tutorial/exploring/"
+  },
+  "syntax": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "manual",
+   "summary": "Zio 全部语法形状：字面量与 reader、特殊形式逐一示例、相等语义与已知形状决策。每个示例都可以在共享会话里直接运行。",
+   "children": [
+    "syntax/reader",
+    "syntax/bindings",
+    "syntax/control",
+    "syntax/macros",
+    "syntax/modules",
+    "syntax/packages",
+    "syntax/objects",
+    "syntax/conditions",
+    "syntax/continuations",
+    "syntax/equality",
+    "syntax/numbers",
+    "syntax/decisions"
+   ],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
    "id": "syntax",
    "title": "语法参考",
    "route": "/syntax/"
   },
-  "libraries": {
+  "syntax/reader": {
    "kind": "page",
    "module": "manual",
-   "summary": "概览 zio 仓库只收领域中立的内置包；建立在语言之上的领域程序（loom、groiz）是独立仓库，不在本站范围内。 库 内容 参考页 std 数据流水线 DSL、持久化集合、datalog …",
+   "parent": "syntax",
+   "summary": "数字、字符串与字符、关键字与符号、集合字面量、注释、引用与准引用，以及「注释即文档」。",
    "children": [],
    "prereq": [],
-   "related": [],
+   "related": [
+    "tutorial/values",
+    "tutorial/data-structures",
+    "map/reader"
+   ],
    "contrast": [],
-   "id": "libraries",
-   "title": "内置库",
-   "route": "/libraries/"
+   "functions": [
+    "keyword",
+    "char->integer",
+    "describe-symbol"
+   ],
+   "id": "syntax/reader",
+   "title": "Reader：字面量与记号",
+   "route": "/syntax/reader/"
+  },
+  "syntax/bindings": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "顶层与局部绑定、匿名函数、可变参数、多 arity 子句与解构绑定。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/functions",
+    "tutorial/strings",
+    "map/lexical-binding",
+    "concept/bindings-and-scope"
+   ],
+   "contrast": [],
+   "functions": [
+    "def",
+    "defun",
+    "fn",
+    "let",
+    "let*",
+    "set!"
+   ],
+   "id": "syntax/bindings",
+   "title": "绑定：def / defun / fn / let / set!",
+   "route": "/syntax/bindings/"
+  },
+  "syntax/control": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "分支与短路逻辑；loop / recur 与函数尾调用都不消耗栈。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/control",
+    "map/tail-calls"
+   ],
+   "contrast": [],
+   "functions": [
+    "if",
+    "do",
+    "cond",
+    "case",
+    "and",
+    "or",
+    "loop",
+    "recur"
+   ],
+   "id": "syntax/control",
+   "title": "控制：if / do / cond / case / and / or / loop / recur",
+   "route": "/syntax/control/"
+  },
+  "syntax/macros": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "过程式宏、准引用模板、syntax-rules 卫生宏，以及展开过程的查看。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/macros",
+    "map/macros",
+    "map/code-as-data"
+   ],
+   "contrast": [],
+   "functions": [
+    "defmacro",
+    "macroexpand-1",
+    "macroexpand"
+   ],
+   "id": "syntax/macros",
+   "title": "宏：defmacro / macroexpand",
+   "route": "/syntax/macros/"
+  },
+  "syntax/modules": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "inline 模块与文件模块：出口声明、限定名访问，以及未出口名字的边界。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/modules",
+    "map/module-system",
+    "concept/modules-and-capabilities"
+   ],
+   "contrast": [],
+   "functions": [
+    "module",
+    "require",
+    "export",
+    "module-exports"
+   ],
+   "id": "syntax/modules",
+   "title": "模块：module / require / export",
+   "route": "/syntax/modules/"
+  },
+  "syntax/packages": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "一等 Package 身份：声明包、切换当前包与铸造符号。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/modules",
+    "map/packages"
+   ],
+   "contrast": [],
+   "functions": [
+    "defpackage",
+    "in-package",
+    "intern",
+    "find-package",
+    "current-package"
+   ],
+   "id": "syntax/packages",
+   "title": "包：defpackage / in-package / intern",
+   "route": "/syntax/packages/"
+  },
+  "syntax/objects": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "ZOS 的类、实例与槽；泛型函数按参数类型分派，call-next-method 链到下一个方法。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/objects",
+    "map/zos"
+   ],
+   "contrast": [],
+   "functions": [
+    "defclass",
+    "make-instance",
+    "slot-value",
+    "class-of",
+    "defgeneric",
+    "defmethod",
+    "call-next-method"
+   ],
+   "id": "syntax/objects",
+   "title": "对象：defclass / defgeneric / defmethod",
+   "route": "/syntax/objects/"
+  },
+  "syntax/conditions": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "发信号、handler 返回即 decline、invoke-restart 恢复，以及 try / catch 与 unwind-protect。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/conditions",
+    "map/conditions"
+   ],
+   "contrast": [],
+   "functions": [
+    "error!",
+    "condition?",
+    "with-handlers",
+    "invoke-restart",
+    "restart-case",
+    "find-restart",
+    "unwind-protect"
+   ],
+   "id": "syntax/conditions",
+   "title": "条件系统：error! / with-handlers / restart",
+   "route": "/syntax/conditions/"
+  },
+  "syntax/continuations": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "全位置可用的 call-cc、逃逸语义，以及 dynamic-wind 的进出钩子。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/continuations",
+    "map/call-cc"
+   ],
+   "contrast": [],
+   "functions": [
+    "call-cc",
+    "dynamic-wind"
+   ],
+   "id": "syntax/continuations",
+   "title": "续体：call-cc / dynamic-wind",
+   "route": "/syntax/continuations/"
+  },
+  "syntax/equality": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "eq? / eqv? / equal? 三档相等，以及类型谓词族。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "map/equality"
+   ],
+   "contrast": [],
+   "functions": [
+    "eq?",
+    "eqv?",
+    "equal?",
+    "nil?",
+    "integer?",
+    "keyword?",
+    "fn?"
+   ],
+   "id": "syntax/equality",
+   "title": "相等与谓词",
+   "route": "/syntax/equality/"
+  },
+  "syntax/numbers": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "整数、浮点、bigint、有理数与复数；精确除法、floor 语义的 mod 与截断的 rem、位运算。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "tutorial/values",
+    "map/numeric-tower"
+   ],
+   "contrast": [],
+   "functions": [
+    "mod",
+    "bit-and",
+    "bit-shift-left",
+    "rand-int"
+   ],
+   "id": "syntax/numbers",
+   "title": "数值",
+   "route": "/syntax/numbers/"
+  },
+  "syntax/decisions": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "syntax",
+   "summary": "准引用记号、八进制、分数、点对、set 打印等形状决策一览。",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "syntax/reader",
+    "syntax/numbers"
+   ],
+   "contrast": [],
+   "functions": [],
+   "id": "syntax/decisions",
+   "title": "已知形状决策速查（详细见语言参考）",
+   "route": "/syntax/decisions/"
   },
   "sicp-guide": {
    "kind": "page",
    "module": "apps",
-   "summary": "为什么用 SICP 检验一门语言 SICP 教的不是语法，而是三件事：* 原语、组合手段、抽象手段 ——一门语言是否\"完备\"，就看这些思想能否在它上面自然表达。zios 审核用它做了七项检验（…",
+   "parent": "apps",
+   "summary": "用《计算机程序的构造和解释》的七大核心思想逐一检验 zio：高阶抽象、数据导向、符号数据、环境模型、流、元循环求值器与非确定性求值。每个演示都可在共享会话里直接运行。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "sicp-guide",
    "title": "SICP 指南",
    "route": "/sicp-guide/"
   },
-  "cl-compat": {
+  "libraries": {
    "kind": "page",
    "module": "manual",
-   "summary": "定位与加载 cl.zio 是 CL 形状 兼容层：名字和求值习惯对齐 Common Lisp，底层是 zio 的 defun/letfn/条件系统。它不是完整 CL——语义差异逐项写在每个形状…",
+   "parent": "manual",
+   "summary": "zio 仓库自带的领域中立库：std、numa、rill 与 interop 边界。每个库的完整符号参考由源码注释生成，可在函数地图搜索。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
+   "id": "libraries",
+   "title": "内置库",
+   "route": "/libraries/"
+  },
+  "cl-compat": {
+   "kind": "page",
+   "module": "manual",
+   "parent": "manual",
+   "summary": "Common Lisp 形状写 zio：defun、defvar、labels、lambda、多值与 &optional/&key 已是核心原生；本页标注 std.cl 兼容层余下的形状（dolist、prog1、prog2、ignore-errors）及其语义差异点；全部示例可运行。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
    "id": "cl-compat",
    "title": "Common Lisp 形状兼容层",
    "route": "/cl-compat/"
@@ -281,879 +902,21 @@
   "contribute": {
    "kind": "page",
    "module": "apps",
-   "summary": "从一个可复现的问题开始 欢迎改进语言、库、工具和文档。先在 GitHub 查找已有 issue；报告问题时附上最小 Zio 程序、运行方式、预期与实际结果，以及使用的版本和平台。提交改动时说明…",
+   "parent": "apps",
+   "summary": "搭建本地环境、找到源码与测试、改进库文档，并了解语言设计的背景。",
    "children": [],
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "contribute",
    "title": "参与 Zio 开发",
    "route": "/contribute/"
   },
-  "map/zio": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "Zio 是 Lisp 家族的通用编程语言：以表达式组织计算，以函数处理数据，以宏扩展表达方式；语义独立于任何宿主与执行后端。 概念 这棵地图有八个分支：核心语义（程序意味着什么）、类型与数据（…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/zio",
-   "title": "Zio",
-   "route": "/map/zio/"
-  },
-  "map/code-as-data": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 Lisp 的中心思想：程序就是数据。代码以 S-expression 写出——与列表、向量、符号同一套语法——因此程序可以像数据一样被构造、遍历、变换，再交给求值器。 quote 把表达…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/code-as-data",
-   "title": "代码即数据",
-   "route": "/map/code-as-data/"
-  },
-  "map/reader": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 读取器（reader）把源码文本解析成 S-expression。Zio 的读取器支持列表、向量、映射、集合、字符串、关键字（​ :kw ​）、字符、数字与符号；每个字面量都携带来源位置…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/reader",
-   "title": "读取器",
-   "route": "/map/reader/"
-  },
-  "map/lexical-binding": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。 (defun make-counter [] (let [n (box 0)] (…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/lexical-binding",
-   "title": "词法作用域与闭包",
-   "route": "/map/lexical-binding/"
-  },
-  "map/tail-calls": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 尾位置（tail position）是一个表达式求值完毕后其值直接成为外层调用结果的位置。尾位置的调用*不保留当前栈帧*——递归写成尾形式就是迭代： ;; 线性递归（非尾形式）：栈深 O…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/tail-calls",
-   "title": "尾调用与递归",
-   "route": "/map/tail-calls/"
-  },
-  "map/call-cc": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 续体（continuation）是\"从当前点到程序结束的剩余计算\"。 call-cc 把它捕获为普通函数值：调用它，程序跳回捕获点，剩余计算以你提供的值继续。 ;; 用续体做非局部退出（…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/call-cc",
-   "title": "完整续体 call/cc",
-   "route": "/map/call-cc/"
-  },
-  "map/conditions": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 condition/restart 把\"出错\"与\"如何恢复\"分离。抛出 condition 后程序在抛出点悬挂；上层安装的 handler 从一组*重启项*（restart）里选择恢复方…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/conditions",
-   "title": "Condition 与 restart",
-   "route": "/map/conditions/"
-  },
-  "map/macros": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 宏是接收代码、返回代码的函数，在求值前展开。新控制结构、新记法、编译期计算都以普通函数书写： (defmacro unless [test body] (list 'if test ni…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/macros",
-   "title": "宏与展开阶段",
-   "route": "/map/macros/"
-  },
-  "map/eval-pipeline": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 一个程序的旅程：读取器产出 datum → 宏展开器变换 → 编译器产出字节码（或解释器直接求值）→ VM 执行。每一段都是独立的合同面： ;; 同一份源码，三条执行路径： ;; 1) …",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/eval-pipeline",
-   "title": "求值管线",
-   "route": "/map/eval-pipeline/"
-  },
-  "map/collections": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 持久数据结构：每次\"修改\"返回新集合，与旧集合共享未变化的内部节点。向量追加、映射 assoc 都是 O(log n) 路径复制： (def v [1 2 3]) (def v2 (co…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/collections",
-   "title": "持久集合",
-   "route": "/map/collections/"
-  },
-  "map/equality": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​ =​：数学上相等吗）、*结构相等*（=equal? ​：内容一样吗）。 (def a [1 2 3])…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/equality",
-   "title": "相等与哈希",
-   "route": "/map/equality/"
-  },
-  "map/numeric-tower": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 数值类型按精度分层：机器整数（快、精确、溢出是硬错误）、任意精度 bigint（无限精度）、浮点（近似、显式）。混合运算的规则显式定义，精确值不会静默变成近似值： (* 2 3 4) ;…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/numeric-tower",
-   "title": "数值塔",
-   "route": "/map/numeric-tower/"
-  },
-  "map/zos": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 ZOS 是 Zio 的对象协议层：类定义槽与结构，泛型函数按*全部参数类型*选择方法（多分派），方法可组合。 (defclass point () ((x :initarg :x) (y…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/zos",
-   "title": "ZOS 对象系统",
-   "route": "/map/zos/"
-  },
-  "map/symbols-packages": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 符号（symbol）不是字符串：它是*身份对象*——同样的拼写 intern 到同一个符号对象，比较是身份比较而非内容比较。Package 管理符号的归属与可见性： (eq? 'abc …",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/symbols-packages",
-   "title": "符号与 Package",
-   "route": "/map/symbols-packages/"
-  },
-  "map/bytecode-vm": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 程序编译为字节码，VM 是权威执行面。compile/save/load 产物跨会话复用；镜像（image）固化运行时状态。 zio compile program.zio -o pro…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/bytecode-vm",
-   "title": "字节码 VM",
-   "route": "/map/bytecode-vm/"
-  },
-  "map/heap-gc": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 运行时拥有堆（runtime-owned heap）：对象的分配、追踪、回收都归 VM 实例管理；collector 是可替换组件，在实例创建时选定。 ;; 语言层不暴露 GC 控制——…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/heap-gc",
-   "title": "堆与 GC",
-   "route": "/map/heap-gc/"
-  },
-  "map/fibers": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 效应（effect）把\"程序要什么\"与\"怎么给\"分离： perform 请求效应， handle 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。 (han…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/fibers",
-   "title": "Fiber 与效应",
-   "route": "/map/fibers/"
-  },
-  "map/budgets": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 运行不受信任或不可信代码时，每类资源单独记账：求值步数（step-limit）、墙钟时限（timeout-ms）、递归深度（depth-limit）。取消是协作式的——VM 在安全点检查…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/budgets",
-   "title": "预算与取消",
-   "route": "/map/budgets/"
-  },
-  "map/self-hosting": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 Zio 的 reader、展开器、求值器与编译器前端都是 .zio 源码（=langs/core/assets/=​），由 Rust 内核引导装载。自宿验证：编译器编译自身，三个阶段的产…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/self-hosting",
-   "title": "自举",
-   "route": "/map/self-hosting/"
-  },
-  "map/io-host": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 IoHost 是语言与外界之间唯一的效果端口：print、read、文件读写、路径操作都通过它发生。语言内核定义接口，宿主提供实现： StdIoHost 真实文件系统 + stdin/s…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/io-host",
-   "title": "IoHost 端口",
-   "route": "/map/io-host/"
-  },
-  "map/capabilities": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 能力（capability）是\"可以做某类事\"的授权位：=file-read=​、​ file-write ​、​ network ​、​ process-spawn ​、​ envir…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/capabilities",
-   "title": "能力与授权",
-   "route": "/map/capabilities/"
-  },
-  "map/host-primitives": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 host/* 是宿主能力的具体面：HTTP 客户端与服务端、子进程与协议管道、原子文件写与目录操作、环境变量、张量后端。每个原语在授权检查后注册；同名 rs/* 别名是 Rust 实现的…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/host-primitives",
-   "title": "host/* 原语",
-   "route": "/map/host-primitives/"
-  },
-  "map/mcp": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，八个工具覆盖完整生命周期。 initialize → …",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/mcp",
-   "title": "MCP 会话面",
-   "route": "/map/mcp/"
-  },
-  "map/module-system": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 模块是文件级装载单位：点分名映射到授权根下的路径， require 按需装载并缓存。 (require :std.cl) ;; &#x3C;root>/libs/std/cl.zio (…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/module-system",
-   "title": "模块系统",
-   "route": "/map/module-system/"
-  },
-  "map/plugins": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 能力包是普通的可 require 模块加上一份 manifest 约定：导出 (plugin-manifest) 返回声明表。 (require :libs.plugins.gh-iss…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/plugins",
-   "title": "能力包",
-   "route": "/map/plugins/"
-  },
-  "map/packages": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 包管理回答\"程序需要哪些别的程序、什么版本、从哪来、怎么保证明天还装得出一样的\"。设计中的形状： zio.pkg 项目清单：名字、依赖约束、根声明 zio.lock 解析结果 + 每个 …",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/packages",
-   "title": "包管理方向",
-   "route": "/map/packages/"
-  },
-  "map/rs-alias": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 rs/* 与 host/* 指向同一批实现：=rs/http-request=​ 与 host/http-request 是同一个函数对象。别名在引擎安装时注册，目标面不存在则别名不安装…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/rs-alias",
-   "title": "rs/ 别名族",
-   "route": "/map/rs-alias/"
-  },
-  "map/py-sidecar": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 py/* 面通过 sidecar 进程调用 Python：启动真实解释器（=python -I -u=​），经 stdin/stdout 的 NDJSON 帧协议通信。 (py/star…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/py-sidecar",
-   "title": "py/ sidecar",
-   "route": "/map/py-sidecar/"
-  },
-  "map/js-families": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 原生宿主的 js/* 是 QuickJS 引擎面：值按句柄跨越边界，回调经 js/on 注册： (def e (js/new)) (js/eval e \"2 + 3\") ;; => 5 …",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/js-families",
-   "title": "js/ 两家族",
-   "route": "/map/js-families/"
-  },
-  "map/embed": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 三个方向的外语宿主可以把 Zio 嵌进来： // Rust: zio-core crate let ctx = language_context(ModuleRoots::empty()…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/embed",
-   "title": "反向嵌入",
-   "route": "/map/embed/"
-  },
-  "map/l7-query": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。 (apropos \"map\" 0 20) ;; 分页列出匹配符号 (describe-symbol 'ma…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/l7-query",
-   "title": "L7 查询面",
-   "route": "/map/l7-query/"
-  },
-  "map/libdoc": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 库文档写在定义处：紧邻定义的普通 ;; 块就是文档，首行是签名摘要，缩进行成为可运行示例。文件头可用 #+DOC_FORMAT: org 或 #+DOC_FORMAT: markdown…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/libdoc",
-   "title": "源码即文档",
-   "route": "/map/libdoc/"
-  },
-  "map/controlled-evolution": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 语言内修改走三阶段：*提议*（候选代码/宏/库）→ *验证*（有界会话中实际执行、对照结果）→ *采用*（显式确认后进入当前环境）。每阶段是独立操作，不自动连跳。 ;; 候选在有界会话（…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/controlled-evolution",
-   "title": "受控修改",
-   "route": "/map/controlled-evolution/"
-  },
-  "map/layering": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 仓库布局即架构边界： langs/ 语言本体：core、cli、wasi、mcp libs/ 领域中立内置包：std、numa、rill、interop、plugins contribs…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/layering",
-   "title": "分层原则",
-   "route": "/map/layering/"
-  },
-  "map/artifacts": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 一个 Zio 程序有四种发行形态，各有生命周期： 源码 .zio require 世界，可读可改 字节码 .zio-vm 编译产物，VM 直接执行 镜像 .image 运行时状态固化（代…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/artifacts",
-   "title": "发行与制品",
-   "route": "/map/artifacts/"
-  },
-  "map/platforms": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念 平台不是\"编译过去就算支持\"，而是\"该平台的验收全绿\"。当前真实范围： Linux x86_64 / aarch64 全量：语言 + 工具链 + 全部能力面 macOS x86_64 /…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "map/platforms",
-   "title": "跨平台",
-   "route": "/map/platforms/"
-  },
-  "concepts/version-maps": {
-   "kind": "page",
-   "module": "concepts",
-   "summary": "概念的结构变化（删除／拆分／改名）通过本表的显式映射条目处理，不按标题猜迁移（计划 §7.1）。构建期校验每条映射：来源必须存在于 MAP_FROM 版本，目标必须存在于 MAP_TO 版本，…",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "concepts/version-maps",
-   "title": "概念版本映射",
-   "route": "/concepts/version-maps/"
-  },
-  "welcome": {
-   "kind": "page",
-   "module": "lang-intro",
-   "summary": "Lisp 家族的通用编程语言：表达式、函数、数据与宏，一句话看清定位与特点。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "welcome",
-   "title": "Zio 是什么",
-   "route": "/welcome/"
-  },
-  "concept/bindings-and-scope": {
-   "kind": "concept",
-   "module": "concepts",
-   "summary": "概念 绑定给值命名。 def 在当前作用域定义名字， let 建立有边界的局部绑定——离开 let 的身体，名字与它携带的值一起消失。 set! 更新最近已有的绑定，不越过作用域边界。 (de…",
-   "children": [],
-   "prereq": [
-    "concept/values-and-expressions"
-   ],
-   "related": [],
-   "contrast": [],
-   "id": "concept/bindings-and-scope",
-   "title": "绑定与作用域",
-   "route": "/v/v1/zh/concepts/bindings-and-scope/"
-  },
-  "concept/closures": {
-   "kind": "concept",
-   "module": "concepts",
-   "summary": "概念 闭包 函数值 + 捕获的词法环境。=fn 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——…",
-   "children": [
-    "experiment/closure-sharing-isolation"
-   ],
-   "prereq": [
-    "concept/functions"
-   ],
-   "related": [
-    "concept/shared-state"
-   ],
-   "contrast": [
-    "concept/functions"
-   ],
-   "id": "concept/closures",
-   "title": "闭包",
-   "route": "/v/v1/zh/concepts/closures/"
-  },
-  "concept/functions": {
-   "kind": "concept",
-   "module": "concepts",
-   "summary": "概念 函数把表达式参数化。 fn 造匿名函数值； defun 定义全局函数槽；固定参数精确匹配， &#x26; rest 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。 (def…",
-   "children": [],
-   "prereq": [
-    "concept/bindings-and-scope"
-   ],
-   "related": [],
-   "contrast": [],
-   "id": "concept/functions",
-   "title": "函数",
-   "route": "/v/v1/zh/concepts/functions/"
-  },
-  "concept/modules-and-capabilities": {
-   "kind": "concept",
-   "module": "concepts",
-   "summary": "概念 模块把绑定装进命名的围栏： module 在新作用域里定义绑定， :export 声明哪些名字出墙； require 导入公开名，alias 是关键字到值的映射。模块内的可变绑定仍在词法…",
-   "children": [
-    "experiment/capability-denial"
-   ],
-   "prereq": [
-    "concept/shared-state"
-   ],
-   "related": [],
-   "contrast": [],
-   "id": "concept/modules-and-capabilities",
-   "title": "模块与能力边界",
-   "route": "/v/v1/zh/concepts/modules-and-capabilities/"
-  },
-  "concept/shared-state": {
-   "kind": "concept",
-   "module": "concepts",
-   "summary": "概念 共享状态 = 多个闭包持有同一格绑定。状态不依附对象或全局变量，而依附*绑定*：谁在定义处捕获了它，谁就能读写它。同一工厂调用产出的闭包共享；不同调用产出的闭包隔离——隔离与共享是同一条…",
-   "children": [],
-   "prereq": [
-    "concept/closures"
-   ],
-   "related": [],
-   "contrast": [],
-   "id": "concept/shared-state",
-   "title": "共享状态",
-   "route": "/v/v1/zh/concepts/shared-state/"
-  },
-  "concept/values-and-expressions": {
-   "kind": "concept",
-   "module": "concepts",
-   "summary": "概念 Zio 是表达式语言：程序由顶层表达式组成，每个表达式求值得到一个值。值有类别而无隐式转换——整数、浮点、字符串、字符、关键字、布尔与 nil 是标量起点；向量、映射与集合把值组织起来。…",
-   "children": [
-    "experiment/macro-expansion",
-    "experiment/multiple-values-returning"
-   ],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "concept/values-and-expressions",
-   "title": "值与表达式",
-   "route": "/v/v1/zh/concepts/values-and-expressions/"
-  },
-  "experiment/capability-denial": {
-   "kind": "experiment",
-   "module": "repl",
-   "summary": "实测实验：modules-and-capabilities。建立会话、执行、观察、重置。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "experiment/capability-denial",
-   "title": "实验：能力拒绝",
-   "route": "/v/v1/zh/experiments/capability-denial/"
-  },
-  "experiment/closure-sharing-isolation": {
-   "kind": "experiment",
-   "module": "repl",
-   "summary": "实测实验：closures。建立会话、执行、观察、重置。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "experiment/closure-sharing-isolation",
-   "title": "实验：闭包共享与隔离",
-   "route": "/v/v1/zh/experiments/closure-sharing-isolation/"
-  },
-  "experiment/macro-expansion": {
-   "kind": "experiment",
-   "module": "repl",
-   "summary": "实测实验：values-and-expressions。建立会话、执行、观察、重置。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "experiment/macro-expansion",
-   "title": "实验：宏展开",
-   "route": "/v/v1/zh/experiments/macro-expansion/"
-  },
-  "experiment/multiple-values-returning": {
-   "kind": "experiment",
-   "module": "repl",
-   "summary": "实测实验：values-and-expressions。建立会话、执行、观察、重置。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "experiment/multiple-values-returning",
-   "title": "实验：原生多值返回",
-   "route": "/v/v1/zh/experiments/multiple-values-returning/"
-  },
-  "functions-index": {
-   "kind": "page",
-   "module": "function-map",
-   "summary": "336 个定义的检索视图。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "functions-index",
-   "title": "函数总索引",
-   "route": "/reference/functions/"
-  },
-  "module/interop-js": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "8 个定义 · interop/js.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/interop-js",
-   "title": "Zio wrapper over the native JavaScript engine. The engine crosses by",
-   "route": "/reference/interop-js/"
-  },
-  "module/numa-numeric": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "12 个定义 · numa/numeric.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/numa-numeric",
-   "title": "zio.numa.numeric — pure numerical policy",
-   "route": "/reference/numa-numeric/"
-  },
-  "module/numa-tensor": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "29 个定义 · numa/tensor.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/numa-tensor",
-   "title": "zio.numa.tensor — generic CPU tensor client",
-   "route": "/reference/numa-tensor/"
-  },
-  "module/numa-vector": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "15 个定义 · numa/vector.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/numa-vector",
-   "title": "zio.vector — semantic index over the same experience records",
-   "route": "/reference/numa-vector/"
-  },
-  "module/plugins-gh-issues": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "7 个定义 · plugins/gh-issues.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/plugins-gh-issues",
-   "title": "GitHub Issues 插件 —— capability pack 的一等示例：`(require :libs.plugins.gh-issues)`",
-   "route": "/reference/plugins-gh-issues/"
-  },
-  "module/plugins-procs": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "7 个定义 · plugins/procs.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/plugins-procs",
-   "title": "协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`",
-   "route": "/reference/plugins-procs/"
-  },
-  "module/rill-cli": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "12 个定义 · rill/cli.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/rill-cli",
-   "title": "Small data-driven command parser. Spec keys: :name, :summary,",
-   "route": "/reference/rill-cli/"
-  },
-  "module/std-cl": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "6 个定义 · std/cl.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-cl",
-   "title": "zio.cl — Common Lisp shape compatibility layer",
-   "route": "/reference/std-cl/"
-  },
-  "module/std-core": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "83 个定义 · std/core.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-core",
-   "title": "Zio Core Standard Library",
-   "route": "/reference/std-core/"
-  },
-  "module/std-datalog": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "12 个定义 · std/datalog.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-datalog",
-   "title": "zio.datalog — deterministic set-of-datoms query engine",
-   "route": "/reference/std-datalog/"
-  },
-  "module/std-entity": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "7 个定义 · std/entity.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-entity",
-   "title": "zio.entity — Entity model (identity + metadata)",
-   "route": "/reference/std-entity/"
-  },
-  "module/std-persistent": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "6 个定义 · std/persistent.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-persistent",
-   "title": "zio.persistent — Persistent (immutable) collections",
-   "route": "/reference/std-persistent/"
-  },
-  "module/std-pipeline": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "1 个定义 · std/pipeline.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-pipeline",
-   "title": "zio.pipeline — Data pipeline DSL (MVP)",
-   "route": "/reference/std-pipeline/"
-  },
-  "module/std-protocol": {
-   "kind": "function",
-   "module": "function-map",
-   "summary": "2 个定义 · std/protocol.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "module/std-protocol",
-   "title": "zio.protocol — Protocol system (on ZOS generic functions)",
-   "route": "/reference/std-protocol/"
-  },
-  "tools-index": {
-   "kind": "page",
-   "module": "function-map",
-   "summary": "随发行提供的命令行工具一览。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "tools-index",
-   "title": "工具总索引",
-   "route": "/tools/"
-  },
-  "tool/export-symbol-map": {
-   "kind": "tool",
-   "module": "function-map",
-   "summary": "3 个定义 · export-symbol-map.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "tool/export-symbol-map",
-   "title": "符号地图导出",
-   "route": "/tools/export-symbol-map/"
-  },
-  "tool/pkg-registry": {
-   "kind": "tool",
-   "module": "function-map",
-   "summary": "9 个定义 · pkg-registry.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "tool/pkg-registry",
-   "title": "registry 索引校验",
-   "route": "/tools/pkg-registry/"
-  },
-  "tool/project-status": {
-   "kind": "tool",
-   "module": "function-map",
-   "summary": "6 个定义 · project-status.zio",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "tool/project-status",
-   "title": "项目状态表",
-   "route": "/tools/project-status/"
-  },
-  "roadmap-page": {
-   "kind": "page",
-   "module": "lang-intro",
-   "summary": "语言与环境的阶段规划与特性状态。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "roadmap-page",
-   "title": "路线图",
-   "route": "/roadmap/"
-  },
-  "agent-page": {
-   "kind": "page",
-   "module": "apps",
-   "summary": "把 Zio 用作 Agent 执行与探索环境的场景与入口。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "agent-page",
-   "title": "Agent 场景",
-   "route": "/agent/"
-  },
-  "download-page": {
-   "kind": "page",
-   "module": "apps",
-   "summary": "CLI 与各平台发行物的获取方式。",
-   "children": [],
-   "prereq": [],
-   "related": [],
-   "contrast": [],
-   "id": "download-page",
-   "title": "下载",
-   "route": "/download/"
-  },
   "map-view": {
    "kind": "page",
    "module": "concepts",
+   "parent": "concepts",
    "summary": "语言特性的依赖全景：从读到编译到运行时的整张图。",
    "children": [
     "map/zio",
@@ -1196,17 +959,1035 @@
    "prereq": [],
    "related": [],
    "contrast": [],
+   "functions": [],
    "id": "map-view",
    "title": "语言地图",
    "route": "/map/"
+  },
+  "map/zio": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "Zio 是 Lisp 家族的通用编程语言：以表达式组织计算，以函数处理数据，以宏扩展表达方式；语义独立于任何宿主与执行后端。 这棵地图有八个分支：核心语义（程序意味着什么）、类型与数据（值如何…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/zio",
+   "title": "Zio",
+   "route": "/map/zio/"
+  },
+  "map/code-as-data": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "Lisp 的中心思想：程序就是数据。代码以 S-expression 写出——与列表、向量、符号同一套语法——因此程序可以像数据一样被构造、遍历、变换，再交给求值器。 quote 把表达式变回…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/code-as-data",
+   "title": "代码即数据",
+   "route": "/map/code-as-data/"
+  },
+  "map/reader": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "读取器（reader）把源码文本解析成 S-expression。Zio 的读取器支持列表、向量、映射、集合、字符串、关键字（​ :kw ​）、字符、数字与符号；每个字面量都携带来源位置（文件…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/reader",
+   "title": "读取器",
+   "route": "/map/reader/"
+  },
+  "map/lexical-binding": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "词法作用域：标识符指向源码中最近一层定义。闭包：函数值捕获定义时的绑定环境，离开定义作用域后仍然可用。 (defun make-counter [] (let [n (box 0)] (fn …",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/lexical-binding",
+   "title": "词法作用域与闭包",
+   "route": "/map/lexical-binding/"
+  },
+  "map/tail-calls": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "尾位置（tail position）是一个表达式求值完毕后其值直接成为外层调用结果的位置。尾位置的调用*不保留当前栈帧*——递归写成尾形式就是迭代： ;; 线性递归（非尾形式）：栈深 O(n)…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/tail-calls",
+   "title": "尾调用与递归",
+   "route": "/map/tail-calls/"
+  },
+  "map/call-cc": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "续体（continuation）是\"从当前点到程序结束的剩余计算\"。 call-cc 把它捕获为普通函数值：调用它，程序跳回捕获点，剩余计算以你提供的值继续。 ;; 用续体做非局部退出（gen…",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "map/fibers"
+   ],
+   "contrast": [],
+   "functions": [],
+   "id": "map/call-cc",
+   "title": "完整续体 call/cc",
+   "route": "/map/call-cc/"
+  },
+  "map/conditions": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "condition/restart 把\"出错\"与\"如何恢复\"分离。抛出 condition 后程序在抛出点悬挂；上层安装的 handler 从一组*重启项*（restart）里选择恢复方式，恢…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/conditions",
+   "title": "Condition 与 restart",
+   "route": "/map/conditions/"
+  },
+  "map/macros": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "宏是接收代码、返回代码的函数，在求值前展开。新控制结构、新记法、编译期计算都以普通函数书写： (defmacro unless [test body] (list 'if test nil b…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/macros",
+   "title": "宏与展开阶段",
+   "route": "/map/macros/"
+  },
+  "map/eval-pipeline": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "一个程序的旅程：读取器产出 datum → 宏展开器变换 → 编译器产出字节码（或解释器直接求值）→ VM 执行。每一段都是独立的合同面： ;; 同一份源码，三条执行路径： ;; 1) Rus…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/eval-pipeline",
+   "title": "求值管线",
+   "route": "/map/eval-pipeline/"
+  },
+  "map/collections": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "持久数据结构：每次\"修改\"返回新集合，与旧集合共享未变化的内部节点。向量追加、映射 assoc 都是 O(log n) 路径复制： (def v [1 2 3]) (def v2 (conj …",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/collections",
+   "title": "持久集合",
+   "route": "/map/collections/"
+  },
+  "map/equality": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "三种相等回答三个问题：*身份*（=eq?=​：是不是同一个对象）、*数值等价*（​ =​：数学上相等吗）、*结构相等*（=equal? ​：内容一样吗）。 (def a [1 2 3]) (d…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/equality",
+   "title": "相等与哈希",
+   "route": "/map/equality/"
+  },
+  "map/numeric-tower": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "数值类型按精度分层：机器整数（快、精确、溢出是硬错误）、任意精度 bigint（无限精度）、浮点（近似、显式）。混合运算的规则显式定义，精确值不会静默变成近似值： (* 2 3 4) ;; =…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/numeric-tower",
+   "title": "数值塔",
+   "route": "/map/numeric-tower/"
+  },
+  "map/zos": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "ZOS 是 Zio 的对象协议层：类定义槽与结构，泛型函数按*全部参数类型*选择方法（多分派），方法可组合。 (defclass point () ((x :initarg :x) (y :i…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/zos",
+   "title": "ZOS 对象系统",
+   "route": "/map/zos/"
+  },
+  "map/symbols-packages": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "符号（symbol）不是字符串：它是*身份对象*——同样的拼写 intern 到同一个符号对象，比较是身份比较而非内容比较。Package 管理符号的归属与可见性： (eq? 'abc 'ab…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/symbols-packages",
+   "title": "符号与 Package",
+   "route": "/map/symbols-packages/"
+  },
+  "map/bytecode-vm": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "程序编译为字节码，VM 是权威执行面。compile/save/load 产物跨会话复用；镜像（image）固化运行时状态。 zio compile program.zio -o progra…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/bytecode-vm",
+   "title": "字节码 VM",
+   "route": "/map/bytecode-vm/"
+  },
+  "map/heap-gc": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "运行时拥有堆（runtime-owned heap）：对象的分配、追踪、回收都归 VM 实例管理；collector 是可替换组件，在实例创建时选定。 ;; 语言层不暴露 GC 控制——回收是…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/heap-gc",
+   "title": "堆与 GC",
+   "route": "/map/heap-gc/"
+  },
+  "map/fibers": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "效应（effect）把\"程序要什么\"与\"怎么给\"分离： perform 请求效应， handle 安装解释器。VM 层以 Fiber 调度承载——暂停、恢复、组合都是一等操作。 (handle…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/fibers",
+   "title": "Fiber 与效应",
+   "route": "/map/fibers/"
+  },
+  "map/budgets": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "运行不受信任或不可信代码时，每类资源单独记账：求值步数（step-limit）、墙钟时限（timeout-ms）、递归深度（depth-limit）。取消是协作式的——VM 在安全点检查取消标…",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "map/capabilities",
+    "map/mcp"
+   ],
+   "contrast": [],
+   "functions": [],
+   "id": "map/budgets",
+   "title": "预算与取消",
+   "route": "/map/budgets/"
+  },
+  "map/self-hosting": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "Zio 的 reader、展开器、求值器与编译器前端都是 .zio 源码（=langs/core/assets/=​），由 Rust 内核引导装载。自宿验证：编译器编译自身，三个阶段的产物字节…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/self-hosting",
+   "title": "自举",
+   "route": "/map/self-hosting/"
+  },
+  "map/io-host": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "IoHost 是语言与外界之间唯一的效果端口：print、read、文件读写、路径操作都通过它发生。语言内核定义接口，宿主提供实现： StdIoHost 真实文件系统 + stdin/stdo…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/io-host",
+   "title": "IoHost 端口",
+   "route": "/map/io-host/"
+  },
+  "map/capabilities": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "能力（capability）是\"可以做某类事\"的授权位：=file-read=​、​ file-write ​、​ network ​、​ process-spawn ​、​ environm…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/capabilities",
+   "title": "能力与授权",
+   "route": "/map/capabilities/"
+  },
+  "map/host-primitives": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "host/* 是宿主能力的具体面：HTTP 客户端与服务端、子进程与协议管道、原子文件写与目录操作、环境变量、张量后端。每个原语在授权检查后注册；同名 rs/* 别名是 Rust 实现的另一入…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/host-primitives",
+   "title": "host/* 原语",
+   "route": "/map/host-primitives/"
+  },
+  "map/mcp": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，八个工具覆盖完整生命周期。 initialize → not…",
+   "children": [],
+   "prereq": [],
+   "related": [
+    "map/controlled-evolution"
+   ],
+   "contrast": [],
+   "functions": [],
+   "id": "map/mcp",
+   "title": "MCP 会话面",
+   "route": "/map/mcp/"
+  },
+  "map/module-system": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "模块是文件级装载单位：点分名映射到授权根下的路径， require 按需装载并缓存。 (require :std.cl) ;; <root>/libs/std/cl.zio (require …",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/module-system",
+   "title": "模块系统",
+   "route": "/map/module-system/"
+  },
+  "map/plugins": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "能力包是普通的可 require 模块加上一份 manifest 约定：导出 (plugin-manifest) 返回声明表。 (require :libs.plugins.gh-issues…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/plugins",
+   "title": "能力包",
+   "route": "/map/plugins/"
+  },
+  "map/packages": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "包管理回答\"程序需要哪些别的程序、什么版本、从哪来、怎么保证明天还装得出一样的\"。设计中的形状： zio.pkg 项目清单：名字、依赖约束、根声明 zio.lock 解析结果 + 每个 pac…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/packages",
+   "title": "包管理方向",
+   "route": "/map/packages/"
+  },
+  "map/rs-alias": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "rs/* 与 host/* 指向同一批实现：=rs/http-request=​ 与 host/http-request 是同一个函数对象。别名在引擎安装时注册，目标面不存在则别名不安装（fa…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/rs-alias",
+   "title": "rs/ 别名族",
+   "route": "/map/rs-alias/"
+  },
+  "map/py-sidecar": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "py/* 面通过 sidecar 进程调用 Python：启动真实解释器（=python -I -u=​），经 stdin/stdout 的 NDJSON 帧协议通信。 (py/start) …",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/py-sidecar",
+   "title": "py/ sidecar",
+   "route": "/map/py-sidecar/"
+  },
+  "map/js-families": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "原生宿主的 js/* 是 QuickJS 引擎面：值按句柄跨越边界，回调经 js/on 注册： (def e (js/new)) (js/eval e \"2 + 3\") ;; => 5 (js…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/js-families",
+   "title": "js/ 两家族",
+   "route": "/map/js-families/"
+  },
+  "map/embed": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "三个方向的外语宿主可以把 Zio 嵌进来： // Rust: zio-core crate let ctx = language_context(ModuleRoots::empty())?;…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/embed",
+   "title": "反向嵌入",
+   "route": "/map/embed/"
+  },
+  "map/l7-query": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "语言的自描述面：任何符号的签名、文档、示例、来源与当前能力都可以在运行时查询。 (apropos \"map\" 0 20) ;; 分页列出匹配符号 (describe-symbol 'map) …",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/l7-query",
+   "title": "L7 查询面",
+   "route": "/map/l7-query/"
+  },
+  "map/libdoc": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "库文档写在定义处：紧邻定义的普通 ;; 块就是文档，首行是签名摘要，缩进行成为可运行示例。文件头可用 #+DOC_FORMAT: org 或 #+DOC_FORMAT: markdown 声明…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/libdoc",
+   "title": "源码即文档",
+   "route": "/map/libdoc/"
+  },
+  "map/controlled-evolution": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "语言内修改走三阶段：*提议*（候选代码/宏/库）→ *验证*（有界会话中实际执行、对照结果）→ *采用*（显式确认后进入当前环境）。每阶段是独立操作，不自动连跳。 ;; 候选在有界会话（零授权…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/controlled-evolution",
+   "title": "受控修改",
+   "route": "/map/controlled-evolution/"
+  },
+  "map/layering": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "仓库布局即架构边界： langs/ 语言本体：core、cli、wasi、mcp libs/ 领域中立内置包：std、numa、rill、interop、plugins contribs/ 可…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/layering",
+   "title": "分层原则",
+   "route": "/map/layering/"
+  },
+  "map/artifacts": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "一个 Zio 程序有四种发行形态，各有生命周期： 源码 .zio require 世界，可读可改 字节码 .zio-vm 编译产物，VM 直接执行 镜像 .image 运行时状态固化（代码 +…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/artifacts",
+   "title": "发行与制品",
+   "route": "/map/artifacts/"
+  },
+  "map/platforms": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "map-view",
+   "summary": "平台不是\"编译过去就算支持\"，而是\"该平台的验收全绿\"。当前真实范围： Linux x86_64 / aarch64 全量：语言 + 工具链 + 全部能力面 macOS x86_64 / aa…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "map/platforms",
+   "title": "跨平台",
+   "route": "/map/platforms/"
+  },
+  "concepts/version-maps": {
+   "kind": "page",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "概念的结构变化（删除／拆分／改名）通过本表的显式映射条目处理，不按标题猜迁移（计划 §7.1）。构建期校验每条映射：来源必须存在于 MAP_FROM 版本，目标必须存在于 MAP_TO 版本，…",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "concepts/version-maps",
+   "title": "概念版本映射",
+   "route": "/concepts/version-maps/"
+  },
+  "welcome": {
+   "kind": "page",
+   "module": "lang-intro",
+   "parent": "lang-intro",
+   "summary": "Lisp 家族的通用编程语言：表达式、函数、数据与宏，一句话看清定位与特点。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "welcome",
+   "title": "Zio 是什么",
+   "route": "/welcome/"
+  },
+  "concept/bindings-and-scope": {
+   "kind": "concept",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "绑定给值命名。 def 在当前作用域定义名字， let 建立有边界的局部绑定——离开 let 的身体，名字与它携带的值一起消失。 set! 更新最近已有的绑定，不越过作用域边界。 (def g…",
+   "children": [],
+   "prereq": [
+    "concept/values-and-expressions"
+   ],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "concept/bindings-and-scope",
+   "title": "绑定与作用域",
+   "route": "/v/v1/zh/concepts/bindings-and-scope/"
+  },
+  "concept/closures": {
+   "kind": "concept",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "闭包 函数值 + 捕获的词法环境。=fn 在定义处记住它能看见的绑定；之后这个函数值无论传到哪里，读到的仍是定义处那几格绑定，而不是调用处的同名者。捕获的是*绑定*本身，不是值的拷贝——这正是…",
+   "children": [
+    "experiment/closure-sharing-isolation"
+   ],
+   "prereq": [
+    "concept/functions"
+   ],
+   "related": [
+    "concept/shared-state"
+   ],
+   "contrast": [
+    "concept/functions"
+   ],
+   "functions": [],
+   "id": "concept/closures",
+   "title": "闭包",
+   "route": "/v/v1/zh/concepts/closures/"
+  },
+  "concept/functions": {
+   "kind": "concept",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "函数把表达式参数化。 fn 造匿名函数值； defun 定义全局函数槽；固定参数精确匹配， & rest 把剩余参数收成列表。函数是一等值：可以绑定、传递、按需调用。 (defun squar…",
+   "children": [],
+   "prereq": [
+    "concept/bindings-and-scope"
+   ],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "concept/functions",
+   "title": "函数",
+   "route": "/v/v1/zh/concepts/functions/"
+  },
+  "concept/modules-and-capabilities": {
+   "kind": "concept",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "模块把绑定装进命名的围栏： module 在新作用域里定义绑定， :export 声明哪些名字出墙； require 导入公开名，alias 是关键字到值的映射。模块内的可变绑定仍在词法规则下…",
+   "children": [
+    "experiment/capability-denial"
+   ],
+   "prereq": [
+    "concept/shared-state"
+   ],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "concept/modules-and-capabilities",
+   "title": "模块与能力边界",
+   "route": "/v/v1/zh/concepts/modules-and-capabilities/"
+  },
+  "concept/shared-state": {
+   "kind": "concept",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "共享状态 = 多个闭包持有同一格绑定。状态不依附对象或全局变量，而依附*绑定*：谁在定义处捕获了它，谁就能读写它。同一工厂调用产出的闭包共享；不同调用产出的闭包隔离——隔离与共享是同一条捕获规…",
+   "children": [],
+   "prereq": [
+    "concept/closures"
+   ],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "concept/shared-state",
+   "title": "共享状态",
+   "route": "/v/v1/zh/concepts/shared-state/"
+  },
+  "concept/values-and-expressions": {
+   "kind": "concept",
+   "module": "concepts",
+   "parent": "concepts",
+   "summary": "Zio 是表达式语言：程序由顶层表达式组成，每个表达式求值得到一个值。值有类别而无隐式转换——整数、浮点、字符串、字符、关键字、布尔与 nil 是标量起点；向量、映射与集合把值组织起来。调用形…",
+   "children": [
+    "experiment/macro-expansion",
+    "experiment/multiple-values-returning"
+   ],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "concept/values-and-expressions",
+   "title": "值与表达式",
+   "route": "/v/v1/zh/concepts/values-and-expressions/"
+  },
+  "reference-index": {
+   "kind": "page",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "14 个模块的参考，由源码注释在构建期提取。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "reference-index",
+   "title": "库与 API",
+   "route": "/reference/"
+  },
+  "module/interop-js": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "8 个定义 · Zio wrapper over the native JavaScript engine. The engine crosses by",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/interop-js",
+   "title": "Zio wrapper over the native JavaScript engine. The engine crosses by",
+   "label": "interop/js",
+   "route": "/reference/interop-js/"
+  },
+  "module/numa-numeric": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "12 个定义 · zio.numa.numeric — pure numerical policy",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/numa-numeric",
+   "title": "zio.numa.numeric — pure numerical policy",
+   "label": "numa/numeric",
+   "route": "/reference/numa-numeric/"
+  },
+  "module/numa-tensor": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "29 个定义 · zio.numa.tensor — generic CPU tensor client",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/numa-tensor",
+   "title": "zio.numa.tensor — generic CPU tensor client",
+   "label": "numa/tensor",
+   "route": "/reference/numa-tensor/"
+  },
+  "module/numa-vector": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "15 个定义 · zio.vector — semantic index over the same experience records",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/numa-vector",
+   "title": "zio.vector — semantic index over the same experience records",
+   "label": "numa/vector",
+   "route": "/reference/numa-vector/"
+  },
+  "module/plugins-gh-issues": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "7 个定义 · GitHub Issues 插件 —— capability pack 的一等示例：`(require :libs.plugins.gh-issues)`",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/plugins-gh-issues",
+   "title": "GitHub Issues 插件 —— capability pack 的一等示例：`(require :libs.plugins.gh-issues)`",
+   "label": "plugins/gh-issues",
+   "route": "/reference/plugins-gh-issues/"
+  },
+  "module/plugins-procs": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "7 个定义 · 协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/plugins-procs",
+   "title": "协议 worker 编排插件 —— capability pack：`(require :libs.plugins.procs)`",
+   "label": "plugins/procs",
+   "route": "/reference/plugins-procs/"
+  },
+  "module/rill-cli": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "12 个定义 · Small data-driven command parser. Spec keys: :name, :summary,",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/rill-cli",
+   "title": "Small data-driven command parser. Spec keys: :name, :summary,",
+   "label": "rill/cli",
+   "route": "/reference/rill-cli/"
+  },
+  "module/std-cl": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "6 个定义 · zio.cl — Common Lisp shape compatibility layer",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-cl",
+   "title": "zio.cl — Common Lisp shape compatibility layer",
+   "label": "std/cl",
+   "route": "/reference/std-cl/"
+  },
+  "module/std-core": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "83 个定义 · Zio Core Standard Library",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-core",
+   "title": "Zio Core Standard Library",
+   "label": "std/core",
+   "route": "/reference/std-core/"
+  },
+  "module/std-datalog": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "12 个定义 · zio.datalog — deterministic set-of-datoms query engine",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-datalog",
+   "title": "zio.datalog — deterministic set-of-datoms query engine",
+   "label": "std/datalog",
+   "route": "/reference/std-datalog/"
+  },
+  "module/std-entity": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "7 个定义 · zio.entity — Entity model (identity + metadata)",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-entity",
+   "title": "zio.entity — Entity model (identity + metadata)",
+   "label": "std/entity",
+   "route": "/reference/std-entity/"
+  },
+  "module/std-persistent": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "6 个定义 · zio.persistent — Persistent (immutable) collections",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-persistent",
+   "title": "zio.persistent — Persistent (immutable) collections",
+   "label": "std/persistent",
+   "route": "/reference/std-persistent/"
+  },
+  "module/std-pipeline": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "1 个定义 · zio.pipeline — Data pipeline DSL (MVP)",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-pipeline",
+   "title": "zio.pipeline — Data pipeline DSL (MVP)",
+   "label": "std/pipeline",
+   "route": "/reference/std-pipeline/"
+  },
+  "module/std-protocol": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "2 个定义 · zio.protocol — Protocol system (on ZOS generic functions)",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/std-protocol",
+   "title": "zio.protocol — Protocol system (on ZOS generic functions)",
+   "label": "std/protocol",
+   "route": "/reference/std-protocol/"
+  },
+  "tools-index": {
+   "kind": "page",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "随发行提供的命令行工具一览。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "tools-index",
+   "title": "工具",
+   "route": "/tools/"
+  },
+  "tool/export-symbol-map": {
+   "kind": "tool",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "3 个定义 · export-symbol-map.zio",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "tool/export-symbol-map",
+   "title": "符号地图导出",
+   "route": "/tools/export-symbol-map/"
+  },
+  "tool/pkg-registry": {
+   "kind": "tool",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "9 个定义 · pkg-registry.zio",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "tool/pkg-registry",
+   "title": "registry 索引校验",
+   "route": "/tools/pkg-registry/"
+  },
+  "tool/project-status": {
+   "kind": "tool",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "6 个定义 · project-status.zio",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "tool/project-status",
+   "title": "项目状态表",
+   "route": "/tools/project-status/"
+  },
+  "experiment/capability-denial": {
+   "kind": "experiment",
+   "module": "concepts",
+   "parent": "concept/modules-and-capabilities",
+   "summary": "实测实验：模块与能力边界。建立会话、执行、观察、重置。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "experiment/capability-denial",
+   "title": "实验：能力拒绝",
+   "route": "/v/v1/zh/experiments/capability-denial/"
+  },
+  "experiment/closure-sharing-isolation": {
+   "kind": "experiment",
+   "module": "concepts",
+   "parent": "concept/closures",
+   "summary": "实测实验：闭包。建立会话、执行、观察、重置。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "experiment/closure-sharing-isolation",
+   "title": "实验：闭包共享与隔离",
+   "route": "/v/v1/zh/experiments/closure-sharing-isolation/"
+  },
+  "experiment/macro-expansion": {
+   "kind": "experiment",
+   "module": "concepts",
+   "parent": "concept/values-and-expressions",
+   "summary": "实测实验：值与表达式。建立会话、执行、观察、重置。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "experiment/macro-expansion",
+   "title": "实验：宏展开",
+   "route": "/v/v1/zh/experiments/macro-expansion/"
+  },
+  "experiment/multiple-values-returning": {
+   "kind": "experiment",
+   "module": "concepts",
+   "parent": "concept/values-and-expressions",
+   "summary": "实测实验：值与表达式。建立会话、执行、观察、重置。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "experiment/multiple-values-returning",
+   "title": "实验：原生多值返回",
+   "route": "/v/v1/zh/experiments/multiple-values-returning/"
+  },
+  "roadmap-page": {
+   "kind": "page",
+   "module": "lang-intro",
+   "parent": "lang-intro",
+   "summary": "语言与环境的阶段规划与特性状态。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "roadmap-page",
+   "title": "能力路线",
+   "route": "/roadmap/"
+  },
+  "agent-page": {
+   "kind": "page",
+   "module": "apps",
+   "parent": "apps",
+   "summary": "把 Zio 用作 Agent 执行与探索环境的场景与入口。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "agent-page",
+   "title": "Agent 场景",
+   "route": "/agent/"
+  },
+  "download-page": {
+   "kind": "page",
+   "module": "apps",
+   "parent": "apps",
+   "summary": "CLI 与各平台发行物的获取方式。",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "download-page",
+   "title": "下载",
+   "route": "/download/"
   }
  },
  "edges": [
-  {
-   "from": "lang-intro",
-   "to": "welcome",
-   "kind": "contains"
-  },
   {
    "from": "lang-intro",
    "to": "intro/what-is-zio",
@@ -1238,13 +2019,133 @@
    "kind": "contains"
   },
   {
-   "from": "lang-intro",
-   "to": "roadmap-page",
+   "from": "manual",
+   "to": "tutorial",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/values",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/functions",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/data-structures",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/control",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/macros",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/conditions",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/continuations",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/objects",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/modules",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/strings",
+   "kind": "contains"
+  },
+  {
+   "from": "tutorial",
+   "to": "tutorial/exploring",
    "kind": "contains"
   },
   {
    "from": "manual",
    "to": "syntax",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/reader",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/bindings",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/control",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/macros",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/modules",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/packages",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/objects",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/conditions",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/continuations",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/equality",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/numbers",
+   "kind": "contains"
+  },
+  {
+   "from": "syntax",
+   "to": "syntax/decisions",
+   "kind": "contains"
+  },
+  {
+   "from": "apps",
+   "to": "sicp-guide",
    "kind": "contains"
   },
   {
@@ -1258,98 +2159,13 @@
    "kind": "contains"
   },
   {
-   "from": "function-map",
-   "to": "functions-index",
+   "from": "apps",
+   "to": "contribute",
    "kind": "contains"
   },
   {
-   "from": "function-map",
-   "to": "module/interop-js",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/numa-numeric",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/numa-tensor",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/numa-vector",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/plugins-gh-issues",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/plugins-procs",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/rill-cli",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-cl",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-core",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-datalog",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-entity",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-persistent",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-pipeline",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "module/std-protocol",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "tools-index",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "tool/export-symbol-map",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "tool/pkg-registry",
-   "kind": "contains"
-  },
-  {
-   "from": "function-map",
-   "to": "tool/project-status",
+   "from": "concepts",
+   "to": "map-view",
    "kind": "contains"
   },
   {
@@ -1534,6 +2350,16 @@
   },
   {
    "from": "concepts",
+   "to": "concepts/version-maps",
+   "kind": "contains"
+  },
+  {
+   "from": "lang-intro",
+   "to": "welcome",
+   "kind": "contains"
+  },
+  {
+   "from": "concepts",
    "to": "concept/bindings-and-scope",
    "kind": "contains"
   },
@@ -1563,13 +2389,98 @@
    "kind": "contains"
   },
   {
-   "from": "concepts",
-   "to": "concepts/version-maps",
+   "from": "function-map",
+   "to": "reference-index",
    "kind": "contains"
   },
   {
-   "from": "concepts",
-   "to": "map-view",
+   "from": "function-map",
+   "to": "module/interop-js",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/numa-numeric",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/numa-tensor",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/numa-vector",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/plugins-gh-issues",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/plugins-procs",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/rill-cli",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-cl",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-core",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-datalog",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-entity",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-persistent",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-pipeline",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/std-protocol",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "tools-index",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "tool/export-symbol-map",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "tool/pkg-registry",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "tool/project-status",
    "kind": "contains"
   },
   {
@@ -1593,13 +2504,8 @@
    "kind": "contains"
   },
   {
-   "from": "apps",
-   "to": "sicp-guide",
-   "kind": "contains"
-  },
-  {
-   "from": "apps",
-   "to": "contribute",
+   "from": "lang-intro",
+   "to": "roadmap-page",
    "kind": "contains"
   },
   {
@@ -1646,6 +2552,624 @@
    "from": "concept/closures",
    "to": "concept/shared-state",
    "kind": "related"
+  },
+  {
+   "from": "map/budgets",
+   "to": "map/capabilities",
+   "kind": "related"
+  },
+  {
+   "from": "map/budgets",
+   "to": "map/mcp",
+   "kind": "related"
+  },
+  {
+   "from": "map/call-cc",
+   "to": "map/fibers",
+   "kind": "related"
+  },
+  {
+   "from": "map/mcp",
+   "to": "map/controlled-evolution",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/conditions",
+   "to": "tutorial/macros",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/conditions",
+   "to": "syntax/conditions",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/conditions",
+   "to": "map/conditions",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/continuations",
+   "to": "tutorial/conditions",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/continuations",
+   "to": "syntax/continuations",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/continuations",
+   "to": "map/call-cc",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/control",
+   "to": "tutorial/data-structures",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/control",
+   "to": "syntax/control",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/control",
+   "to": "map/tail-calls",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/data-structures",
+   "to": "tutorial/functions",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/data-structures",
+   "to": "syntax/reader",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/data-structures",
+   "to": "map/collections",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/exploring",
+   "to": "tutorial/strings",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/exploring",
+   "to": "function-map",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/exploring",
+   "to": "syntax/reader",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/functions",
+   "to": "tutorial/values",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/functions",
+   "to": "syntax/bindings",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/functions",
+   "to": "concept/bindings-and-scope",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/functions",
+   "to": "concept/functions",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/functions",
+   "to": "concept/closures",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/macros",
+   "to": "tutorial/control",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/macros",
+   "to": "syntax/macros",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/macros",
+   "to": "map/macros",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/macros",
+   "to": "map/code-as-data",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/modules",
+   "to": "tutorial/objects",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/modules",
+   "to": "syntax/modules",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/modules",
+   "to": "syntax/packages",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/modules",
+   "to": "concept/modules-and-capabilities",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/modules",
+   "to": "map/module-system",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/modules",
+   "to": "map/packages",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/objects",
+   "to": "tutorial/continuations",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/objects",
+   "to": "syntax/objects",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/objects",
+   "to": "map/zos",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/strings",
+   "to": "tutorial/modules",
+   "kind": "prerequisite"
+  },
+  {
+   "from": "tutorial/strings",
+   "to": "syntax/bindings",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/strings",
+   "to": "cl-compat",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/values",
+   "to": "syntax/reader",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/values",
+   "to": "syntax/numbers",
+   "kind": "related"
+  },
+  {
+   "from": "tutorial/values",
+   "to": "concept/values-and-expressions",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/bindings",
+   "to": "tutorial/functions",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/bindings",
+   "to": "tutorial/strings",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/bindings",
+   "to": "map/lexical-binding",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/bindings",
+   "to": "concept/bindings-and-scope",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/conditions",
+   "to": "tutorial/conditions",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/conditions",
+   "to": "map/conditions",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/continuations",
+   "to": "tutorial/continuations",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/continuations",
+   "to": "map/call-cc",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/control",
+   "to": "tutorial/control",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/control",
+   "to": "map/tail-calls",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/decisions",
+   "to": "syntax/reader",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/decisions",
+   "to": "syntax/numbers",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/equality",
+   "to": "map/equality",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/macros",
+   "to": "tutorial/macros",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/macros",
+   "to": "map/macros",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/macros",
+   "to": "map/code-as-data",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/modules",
+   "to": "tutorial/modules",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/modules",
+   "to": "map/module-system",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/modules",
+   "to": "concept/modules-and-capabilities",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/numbers",
+   "to": "tutorial/values",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/numbers",
+   "to": "map/numeric-tower",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/objects",
+   "to": "tutorial/objects",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/objects",
+   "to": "map/zos",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/packages",
+   "to": "tutorial/modules",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/packages",
+   "to": "map/packages",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/reader",
+   "to": "tutorial/values",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/reader",
+   "to": "tutorial/data-structures",
+   "kind": "related"
+  },
+  {
+   "from": "syntax/reader",
+   "to": "map/reader",
+   "kind": "related"
   }
- ]
+ ],
+ "teaches": {
+  "error!": [
+   "tutorial/conditions",
+   "syntax/conditions"
+  ],
+  "with-handlers": [
+   "tutorial/conditions",
+   "syntax/conditions"
+  ],
+  "invoke-restart": [
+   "tutorial/conditions",
+   "syntax/conditions"
+  ],
+  "restart-case": [
+   "tutorial/conditions",
+   "syntax/conditions"
+  ],
+  "call-cc": [
+   "tutorial/continuations",
+   "syntax/continuations"
+  ],
+  "if": [
+   "tutorial/control",
+   "syntax/control"
+  ],
+  "cond": [
+   "tutorial/control",
+   "syntax/control"
+  ],
+  "case": [
+   "tutorial/control",
+   "syntax/control"
+  ],
+  "loop": [
+   "tutorial/control",
+   "syntax/control"
+  ],
+  "recur": [
+   "tutorial/control",
+   "syntax/control"
+  ],
+  "get": [
+   "tutorial/data-structures"
+  ],
+  "assoc": [
+   "tutorial/data-structures"
+  ],
+  "assoc-in": [
+   "tutorial/data-structures"
+  ],
+  "range": [
+   "tutorial/data-structures"
+  ],
+  "take": [
+   "tutorial/data-structures"
+  ],
+  "->": [
+   "tutorial/data-structures"
+  ],
+  "->>": [
+   "tutorial/data-structures"
+  ],
+  "help": [
+   "tutorial/exploring"
+  ],
+  "describe-symbol": [
+   "tutorial/exploring",
+   "syntax/reader"
+  ],
+  "apropos": [
+   "tutorial/exploring"
+  ],
+  "def": [
+   "tutorial/functions",
+   "syntax/bindings"
+  ],
+  "let": [
+   "tutorial/functions",
+   "syntax/bindings"
+  ],
+  "defun": [
+   "tutorial/functions",
+   "syntax/bindings"
+  ],
+  "fn": [
+   "tutorial/functions",
+   "syntax/bindings"
+  ],
+  "map": [
+   "tutorial/functions"
+  ],
+  "filter": [
+   "tutorial/functions"
+  ],
+  "reduce": [
+   "tutorial/functions"
+  ],
+  "cons": [
+   "tutorial/functions"
+  ],
+  "quote": [
+   "tutorial/macros"
+  ],
+  "defmacro": [
+   "tutorial/macros",
+   "syntax/macros"
+  ],
+  "macroexpand-1": [
+   "tutorial/macros",
+   "syntax/macros"
+  ],
+  "module": [
+   "tutorial/modules",
+   "syntax/modules"
+  ],
+  "require": [
+   "tutorial/modules",
+   "syntax/modules"
+  ],
+  "defpackage": [
+   "tutorial/modules",
+   "syntax/packages"
+  ],
+  "in-package": [
+   "tutorial/modules",
+   "syntax/packages"
+  ],
+  "intern": [
+   "tutorial/modules",
+   "syntax/packages"
+  ],
+  "defclass": [
+   "tutorial/objects",
+   "syntax/objects"
+  ],
+  "make-instance": [
+   "tutorial/objects",
+   "syntax/objects"
+  ],
+  "slot-value": [
+   "tutorial/objects",
+   "syntax/objects"
+  ],
+  "defgeneric": [
+   "tutorial/objects",
+   "syntax/objects"
+  ],
+  "defmethod": [
+   "tutorial/objects",
+   "syntax/objects"
+  ],
+  "str-upper": [
+   "tutorial/strings"
+  ],
+  "str-replace": [
+   "tutorial/strings"
+  ],
+  "subs": [
+   "tutorial/strings"
+  ],
+  "if-let": [
+   "tutorial/strings"
+  ],
+  "when-let": [
+   "tutorial/strings"
+  ],
+  "+": [
+   "tutorial/values"
+  ],
+  "*": [
+   "tutorial/values"
+  ],
+  "sqrt": [
+   "tutorial/values"
+  ],
+  "let*": [
+   "syntax/bindings"
+  ],
+  "set!": [
+   "syntax/bindings"
+  ],
+  "condition?": [
+   "syntax/conditions"
+  ],
+  "find-restart": [
+   "syntax/conditions"
+  ],
+  "unwind-protect": [
+   "syntax/conditions"
+  ],
+  "dynamic-wind": [
+   "syntax/continuations"
+  ],
+  "do": [
+   "syntax/control"
+  ],
+  "and": [
+   "syntax/control"
+  ],
+  "or": [
+   "syntax/control"
+  ],
+  "eq?": [
+   "syntax/equality"
+  ],
+  "eqv?": [
+   "syntax/equality"
+  ],
+  "equal?": [
+   "syntax/equality"
+  ],
+  "nil?": [
+   "syntax/equality"
+  ],
+  "integer?": [
+   "syntax/equality"
+  ],
+  "keyword?": [
+   "syntax/equality"
+  ],
+  "fn?": [
+   "syntax/equality"
+  ],
+  "macroexpand": [
+   "syntax/macros"
+  ],
+  "export": [
+   "syntax/modules"
+  ],
+  "module-exports": [
+   "syntax/modules"
+  ],
+  "mod": [
+   "syntax/numbers"
+  ],
+  "bit-and": [
+   "syntax/numbers"
+  ],
+  "bit-shift-left": [
+   "syntax/numbers"
+  ],
+  "rand-int": [
+   "syntax/numbers"
+  ],
+  "class-of": [
+   "syntax/objects"
+  ],
+  "call-next-method": [
+   "syntax/objects"
+  ],
+  "find-package": [
+   "syntax/packages"
+  ],
+  "current-package": [
+   "syntax/packages"
+  ],
+  "keyword": [
+   "syntax/reader"
+  ],
+  "char->integer": [
+   "syntax/reader"
+  ]
+ }
 }

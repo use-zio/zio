@@ -1,0 +1,29 @@
+#+TITLE: 值与表达式
+#+DESCRIPTION: S 表达式、前缀算术与不降级的精确整数：求值一个表达式，得到一个值。
+#+ORDER: 1
+#+RELATED: syntax/reader syntax/numbers concept/values-and-expressions
+#+FUNCTIONS: + * sqrt
+
+
+Zio 程序由 S 表达式组成。求值一个表达式，得到一个值。
+
+#+BEGIN_SRC zio
+42
+3.14
+"你好, zio"
+:key
+#+END_SRC
+
+算术是前缀记法；括号里第一个位置是操作符。
+
+#+BEGIN_SRC zio
+(+ 1 2 3)
+(* (+ 2 3) 4)
+(sqrt 144)
+#+END_SRC
+
+整数超宽不静默降级——精确值一直保持。
+
+#+BEGIN_SRC zio
+(* 99999999999999999999 2)
+#+END_SRC

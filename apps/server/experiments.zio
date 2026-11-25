@@ -444,6 +444,6 @@
         (if (get outcome :ok false)
           (put (experiments--redirect
                  (str "/v/" (get record :version "") "/" (get record :lang "")
-                      "/experiments/" (get record :experiment "")))
+                      "/experiments/" (get record :experiment "") "/"))
                :sessions (dissoc sessions id))
           (experiments--native-fail request (get outcome :detail "")))))))

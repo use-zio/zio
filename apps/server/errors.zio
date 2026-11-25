@@ -93,13 +93,16 @@
                            (if (empty? extra) {} extra)
                            (if (empty? hints) {} {"hints" hints})))
                   ;; HTML 形态：语义 HTML，错误码同时给机器（data-error）与人（dd）。
-                  ;; 错误页不带构建身份事实（拿不到就不显示，占位串语义；
-                  ;; 不做导航分区高亮）。
+                  ;; 错误页不带构建身份事实（拿不到就不显示，占位串语义）；
+                  ;; 顶栏星球导览随请求带入（:nav-modules，main 每次交换注入），
+                  ;; 但不标当前星球——错误页不属于任何星球。
+                  ;; 不套星图壳：正文自己带容器，否则贴视口左缘。
                   (respond--html status
                     (html--site-page "/" {} "zh"
-                      (str (get def :status 500) " " title " — zioge")
+                      (str (get def :status 500) " " title " — Zio")
                       (str "类型化错误页：" title "（" code "）")
-                      (str "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
+                      (str "<main class=\"container error-page\">\n"
+                           "<article class=\"error\" data-error=\"" (html--escape code) "\">\n"
                            "<h1>" (get def :status 500) " — " (html--escape title) "</h1>\n"
                            "<dl>\n"
                            "<dt>错误码</dt><dd><code>" (html--escape code) "</code></dd>\n"
@@ -109,8 +112,8 @@
                            "<ul class=\"hints\">\n"
                            (str-join "\n" (map (fn [h] (str "<li>" (html--escape h) "</li>")) hints))
                            "\n</ul>\n"
-                           "<p><a href=\"/\">返回首页</a> · <a href=\"/v/v1/zh/concepts\">概念列表</a></p>\n"
-                           "</article>\n")
-                      [] [] nil)))]
+                           "<p><a href=\"/\">返回星图总览</a> · <a href=\"/search\">搜索</a></p>\n"
+                           "</article>\n</main>\n")
+                      [] [] {:modules (get request :nav-modules [])})))]
     (assoc outcome
            :headers (put (get outcome :headers {}) "cache-control" "no-store"))))

@@ -1,6 +1,7 @@
 #+TITLE: Common Lisp 形状兼容层
 #+DESCRIPTION: Common Lisp 形状写 zio：defun、defvar、labels、lambda、多值与 &optional/&key 已是核心原生；本页标注 std.cl 兼容层余下的形状（dolist、prog1、prog2、ignore-errors）及其语义差异点；全部示例可运行。
 #+ORDER: 9
+#+MODULE: manual
 
 * 定位与加载
 

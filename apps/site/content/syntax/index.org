@@ -1,0 +1,10 @@
+#+TITLE: 语法参考
+#+DESCRIPTION: Zio 全部语法形状：字面量与 reader、特殊形式逐一示例、相等语义与已知形状决策。每个示例都可以在共享会话里直接运行。
+#+ORDER: 3
+#+MODULE: manual
+
+按主题分节查阅：每节给出形状、可运行的示例，以及需要留意的形状决策。想按顺序学着写，走[[/tutorial/][教程]]；查单个函数的签名与文档，走[[/reference/functions/][函数地图]]。
+
+* 形状决策
+
+「形状决策」是 zio 有意选择、且与某些 Lisp 方言不同的记号或语义——例如准引用用逗号、没有八进制字面量、除法是精确除法。它们在各节就地标注，并汇总在[[file:decisions.org][速查表]]；完整推导见[[https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org][语言参考]]。

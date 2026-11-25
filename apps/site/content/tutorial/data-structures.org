@@ -1,0 +1,38 @@
+#+TITLE: 数据结构
+#+DESCRIPTION: 列表、向量、映射与集合字面量；映射操作、序列工具与线程宏 -> / ->>。
+#+ORDER: 3
+#+PREREQUISITE: tutorial/functions
+#+RELATED: syntax/reader map/collections
+#+FUNCTIONS: get assoc assoc-in range take -> ->>
+
+
+列表 =('=)、向量 =[...]=、映射 ={...}=、集合 =#{...}=——字面量即数据。
+
+#+BEGIN_SRC zio
+'(a b c)
+[1 :two "three"]
+{:name "zio" :paradigm "lisp"}
+#{1 2 3}
+#+END_SRC
+
+映射操作：取值、放入、更新嵌套路径。
+
+#+BEGIN_SRC zio
+(def user {:name "Ada" :age 36})
+(get user :name)
+(assoc user :lang "zio")
+(assoc-in user [:address :city] "London")
+#+END_SRC
+
+序列工具一瞥。
+
+#+BEGIN_SRC zio
+(range 5)
+(take 3 (range 100))
+(->> (range 10)
+     (filter even?)
+     (map (fn [x] (* x x)))
+     (reduce + 0))
+#+END_SRC
+
+=->= 与 =->>= 是线程宏：把上一个结果插进下一个调用的第一个/最后一个参数位。上面等价于嵌套写法 =(reduce + 0 (map square (filter even? (range 10))))=。

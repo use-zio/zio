@@ -3,8 +3,8 @@
 //
 // 无外部依赖（node 内置 http/net/fs/os 即可）。流程：
 //   1. cargo build -p zio-cli（worktree 内）；
-//   2. 造一个最小 web-root（styles.css / favicon.svg / data/concepts-graph.json，
-//      内容源从只读的 apps/site/public/data/concepts-graph.json 复制）；
+//   2. 造一个最小 web-root（styles.css / favicon.svg / data/*.json，
+//      内容源从只读的 apps/site/public/data/ 复制）；
 //   3. 以 `ZIO_APP_ENTRY=main zio-cli --app apps/server/main.zio --app-bind …
 //      --app-root <tmp> --app-web-root <web-root>` 启动应用；
 //   4. 黑盒 HTTP 断言（合同先行：本脚本的断言是应用先立的合同）。
@@ -29,6 +29,37 @@ const WORKTREE = ROOT; // 脚本假定在 worktree 的 apps/server/ 下
 const ZIO_BIN = path.join(WORKTREE, "target", "debug", "zio-cli");
 const APP_MAIN = path.join(WORKTREE, "apps", "server", "main.zio");
 const CONTENT_SOURCE = path.join(WORKTREE, "apps", "site", "public", "data", "concepts-graph.json");
+// 星图壳的事实源（39–46）：节点路由与同级次序（star-graph）、章节正文与
+// 符号 slug 反向表（site-content）、搜索命中集合（search-index）、符号签名
+// （symbols）。断言的期望值都从这里派生，内容调整后自动跟随。
+const DATA_DIR = path.join(WORKTREE, "apps", "site", "public", "data");
+const readData = (name) => JSON.parse(fs.readFileSync(path.join(DATA_DIR, name), "utf8"));
+const star = readData("star-graph.json");
+const siteContent = readData("site-content.json");
+const searchIndex = readData("search-index.json").entries;
+const symbols = readData("symbols.json");
+const escapeHtml = (s) =>
+  String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// 与 SSR 同一规则（site--search-score / site--search-hits）：关键词逐个小写；
+// 标题每命中一个 2 分，其余字段（摘要/id/关键词）1 分；全部关键词都命中才算；
+// 按分数降序，同分保持索引原序。
+function searchHits(query) {
+  const terms = query.trim().toLowerCase().split(" ").filter(Boolean);
+  const scored = [];
+  searchIndex.forEach((e, i) => {
+    const title = (e.title || "").toLowerCase();
+    const text = `${(e.summary || "").toLowerCase()} ${(e.id || "").toLowerCase()} ${(e.keywords || "").toLowerCase()}`;
+    let score = 0;
+    for (const t of terms) {
+      const inTitle = title.includes(t);
+      if (!inTitle && !text.includes(t)) return;
+      score += inTitle ? 2 : 1;
+    }
+    scored.push({ score, i, e });
+  });
+  return scored.sort((a, b) => (a.score === b.score ? a.i - b.i : b.score - a.score));
+}
 
 // ── 内容源（只读参考，断言所用的关键片段从这里派生） ────────────────
 const graph = JSON.parse(fs.readFileSync(CONTENT_SOURCE, "utf8"));
@@ -113,12 +144,14 @@ function makeWebRoot() {
     '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>\n',
   );
   // 内容源 JSON：concepts-graph 是挂载内容源，site-content/symbols/star-graph
-  // 是 S2 之后 fail-closed 的必需内容面（缺一个就启动失败）。
+  // 是 S2 之后 fail-closed 的必需内容面（缺一个就启动失败）；
+  // search-index 是搜索页的数据源（服务端非致命加载——这里给全，搜索断言才成立）。
   for (const name of [
     "concepts-graph.json",
     "site-content.json",
     "symbols.json",
     "star-graph.json",
+    "search-index.json",
   ]) {
     fs.copyFileSync(
       path.join(WORKTREE, "apps", "site", "public", "data", name),
@@ -370,7 +403,8 @@ async function runAssertions() {
         body.includes('lang="zh"') &&
         body.includes("<article") &&
         stripTags(body).includes(zhFragment) &&
-        body.includes(`href="/v/v1/zh/concepts/${prereq.target}"`),
+        // 关系链接用带结尾斜杠的规范地址（与星图节点路由一致）
+        body.includes(`href="/v/v1/zh/concepts/${prereq.target}/"`),
       `status=${res.status} fragment=${zhFragment}`,
     );
   }
@@ -533,6 +567,323 @@ async function runAssertions() {
     // <script>」口径退役；留下的是更强的一条——正文不依赖脚本：去掉标签
     // 后关键句仍在（禁 JS 也能读到全部内容）。
     assert("14 全部页面正文不依赖脚本（strip 标签后仍含关键句）", readable, detail.join("; "));
+  }
+
+  // ── 星图壳：一张图组织全站（顶栏导览 / 节点路由 / 手册分册 / 章节页 /
+  //    函数地图 / 搜索 / 窄屏抽屉）。期望值从 public/data/*.json 派生。 ──
+  {
+    // 39. 首页顶栏 = 星图的全部一级星球；搜索是原生表单（无 JS 也能提交）
+    const home = await get("/");
+    const missing = star.modules.filter(
+      (m) => !home.body.includes(`<li><a href="${m.route}" data-star-id="${m.id}">${m.title}</a></li>`),
+    );
+    assert(
+      `39 首页顶栏列出星图全部 ${star.modules.length} 个一级星球；搜索表单指向 /search；提示语分悬停/触屏两版`,
+      home.status === 200 &&
+        missing.length === 0 &&
+        home.body.includes('<form class="nav-search" role="search" action="/search"') &&
+        home.body.includes('class="star-hint-hover"') &&
+        home.body.includes('class="star-hint-touch"'),
+      `status=${home.status} missing=${missing.map((m) => m.id).join(",")}`,
+    );
+  }
+
+  {
+    // 40. 覆盖率的权威源是 star-graph.json：每个节点的路由都是真实页面（200），
+    //     且顶栏标出它所属的星球（寻路反馈）。
+    const nodeIds = Object.keys(star.nodes);
+    const detail = [];
+    let ok = true;
+    for (const id of nodeIds) {
+      const n = star.nodes[id];
+      const res = await get(n.route);
+      const mod = star.nodes[n.module];
+      const marked = new RegExp(
+        `<a href="${mod.route}" data-star-id="${mod.id}" aria-current="page">`,
+      ).test(res.body);
+      if (res.status !== 200 || !marked) {
+        ok = false;
+        detail.push(`${id}→${res.status}${marked ? "" : "(未标星球)"}`);
+        if (detail.length >= 8) break;
+      }
+    }
+    assert(`40 星图 ${nodeIds.length} 个节点路由全部 200，且顶栏标出所属星球`, ok, detail.join("; "));
+  }
+
+  {
+    // 41. 手册落点页：右栏无内容 → 两栏壳（不留空栏）；每个分册有标题链接，
+    //     分册下的章节按星图里的次序以「章节片」列出。
+    const res = await get("/manual/");
+    const detail = [];
+    let ok = res.status === 200 && res.body.includes('class="star-shell star-shell-two"');
+    let lastPos = -1;
+    for (const vid of star.nodes.manual.children) {
+      const vol = star.nodes[vid];
+      if (!res.body.includes(`<a class="planet-volume-title" data-star-id="${vol.id}" href="${vol.route}">`)) {
+        ok = false;
+        detail.push(`${vid}(分册标题)`);
+      }
+      for (const cid of vol.children) {
+        const c = star.nodes[cid];
+        const pos = res.body.indexOf(`<a class="planet-chip" data-star-id="${c.id}" href="${c.route}"`);
+        if (pos < 0) {
+          ok = false;
+          detail.push(cid);
+        } else if (pos < lastPos) {
+          ok = false;
+          detail.push(`${cid}(次序)`);
+        }
+        lastPos = Math.max(lastPos, pos);
+      }
+    }
+    assert("41 手册 /manual/ 200：两栏壳 + 各分册标题 + 分册下全部章节片按星图次序", ok, detail.join(","));
+  }
+
+  {
+    // 42. 章节页：面包屑走包含链、结构树标出当前项、翻页按同级次序（首章无
+    //     上一页、末章无下一页）、右栏是目录与关系、正文不依赖脚本；标题多于
+    //     两个的页面，右栏目录条数 = 内容头的 headings 条数。
+    const sib = star.nodes.tutorial.children;
+    const detail = [];
+    let ok = true;
+    const check = (label, cond) => {
+      if (!cond) {
+        ok = false;
+        detail.push(label);
+      }
+    };
+    for (const idx of [0, 1, sib.length - 1]) {
+      const n = star.nodes[sib[idx]];
+      const res = await get(n.route);
+      const page = siteContent.pages[n.id];
+      check(`${n.id} status`, res.status === 200);
+      check(`${n.id} 面包屑`, res.body.includes('<nav class="doc-crumbs"') &&
+        res.body.includes(`<a href="${star.nodes.manual.route}">`) &&
+        res.body.includes(`<a href="${star.nodes.tutorial.route}">`));
+      check(`${n.id} 结构树当前项`, res.body.includes(
+        `<a class="star-tree-link" data-star-id="${n.id}" href="${n.route}" aria-current="page"`,
+      ));
+      check(`${n.id} 上一页`, idx === 0
+        ? !res.body.includes("doc-pager-prev")
+        : res.body.includes(`<a class="doc-pager-prev" href="${star.nodes[sib[idx - 1]].route}">`));
+      check(`${n.id} 下一页`, idx === sib.length - 1
+        ? !res.body.includes("doc-pager-next")
+        : res.body.includes(`<a class="doc-pager-next next" href="${star.nodes[sib[idx + 1]].route}">`));
+      check(`${n.id} 右栏`, res.body.includes(
+        '<aside class="star-right" id="starRight" aria-label="目录与关联">',
+      ));
+      check(`${n.id} 标题`, res.body.includes(`<h1>${escapeHtml(n.title)}</h1>`));
+      const plain = stripTags(page.html).trim().slice(0, 40);
+      check(`${n.id} 正文`, plain.length > 10 && stripTags(res.body).includes(plain));
+      const tocCount = (res.body.match(/<a class="star-toc-link"/g) || []).length;
+      const wantToc = page.headings.length > 2 ? page.headings.length : 0;
+      check(`${n.id} 目录(${tocCount}/${wantToc})`, tocCount === wantToc);
+    }
+    assert(
+      "42 章节页（首/次/末章）：面包屑/结构树当前项/同级翻页/右栏目录与关联/正文可读",
+      ok,
+      detail.join("; "),
+    );
+  }
+
+  {
+    // 43. 函数地图：列表与图谱详情都从 <template id="fm-card"> 克隆节点——模板
+    //     缺了页面看着正常、列表却一直空白。符号独立页：URL 段是 slug，经
+    //     slugs-symbol 反向表查回名字；抽样核对状态码、标题与签名行。
+    const fm = await get("/reference/functions/");
+    const slugs = siteContent["slugs-symbol"];
+    const names = Object.keys(slugs);
+    const sample = names.filter((_, i) => i % 19 === 0);
+    // 名字含连字符的符号 slug ≠ 名字——反向表用反时的回归点。
+    if (names.includes("compiler-install-macro")) sample.push("compiler-install-macro");
+    const byName = new Map(symbols.map((s) => [s.name, s]));
+    const detail = [];
+    let ok = fm.status === 200 && fm.body.includes('<template id="fm-card">') &&
+      fm.body.includes('id="fm-list"') && fm.body.includes('id="fm-graph"');
+    if (!ok) detail.push(`fm=${fm.status}`);
+    for (const slug of sample) {
+      const res = await get(`/reference/functions/${slug}/`);
+      const name = slugs[slug];
+      const args = (byName.get(name)?.params ?? []).join(" ");
+      const sig = `(${name}${args ? ` ${args}` : ""})`;
+      const good = res.status === 200 &&
+        res.body.includes(`<h1><code>${escapeHtml(name)}</code></h1>`) &&
+        res.body.includes(`<code>${escapeHtml(sig)}</code>`);
+      if (!good) {
+        ok = false;
+        detail.push(`${slug}→${res.status}`);
+        if (detail.length > 6) break;
+      }
+    }
+    assert(
+      `43 函数地图页带卡片模板与列表/图谱容器；符号独立页抽样 ${sample.length}/${names.length} 全部 200 且标题/签名对得上`,
+      ok,
+      detail.join(","),
+    );
+  }
+
+  {
+    // 44. 搜索（SSR，无 JS）：命中集合与次序 = 索引按同一规则打分；查询串做
+    //     表单解码（%XX 的 UTF-8 多字节、+ 号空格、大小写不敏感）；三态。
+    const detail = [];
+    let ok = true;
+    for (const query of ["闭包", "str join", "MACROS", "zzqqxx-no-such-term"]) {
+      const res = await get(`/search?q=${encodeURIComponent(query).replace(/%20/g, "+")}`);
+      const shown = searchHits(query).slice(0, 60);
+      const hrefs = [...res.body.matchAll(/<a class="search-result-link" href="([^"]*)"/g)]
+        .map((m) => m[1]);
+      const summary = shown.length === 0 ? null
+        : `<p class="search-summary">「${escapeHtml(query)}」共 ${searchHits(query).length} 条`;
+      const good = res.status === 200 &&
+        res.body.includes(`value="${escapeHtml(query)}"`) &&
+        (summary ? res.body.includes(summary) : res.body.includes('class="search-empty"')) &&
+        hrefs.length === shown.length &&
+        shown.every((h, i) => hrefs[i] === h.e.route);
+      if (!good) {
+        ok = false;
+        detail.push(`${query}→${res.status} shown=${hrefs.length}/${shown.length}`);
+      }
+    }
+    const blank = await get("/search");
+    if (!(blank.status === 200 && blank.body.includes('class="search-hint"'))) {
+      ok = false;
+      detail.push(`无词→${blank.status}`);
+    }
+    assert(
+      "44 搜索：命中集合与次序同索引打分；百分号编码中文与 + 号空格正确解码；无词/无结果/结果三态",
+      ok,
+      detail.join("; "),
+    );
+  }
+
+  {
+    // 45. 窄屏壳的可达性合同（SSR 可断言的部分）：导航抽屉与它的遮罩在同一个
+    //     层叠上下文里（遮罩在 header 内、且排在抽屉之后）——遮罩若是 body 的
+    //     直接子元素，会盖住抽屉、吞掉星球链接的点击；左右抽屉各带关闭键。
+    const res = await get("/tutorial/macros/");
+    const b = res.body;
+    const hStart = b.indexOf("<header>");
+    const hEnd = b.indexOf("</header>");
+    const nav = b.indexOf('id="siteNav"');
+    const scrim = b.indexOf('id="navScrim"');
+    const ok = res.status === 200 &&
+      hStart >= 0 && hEnd > hStart && nav > hStart && scrim > nav && scrim < hEnd &&
+      b.includes('<button type="button" class="star-dock-btn" data-dock="starLeft" aria-expanded="false" aria-controls="starLeft">') &&
+      b.includes('<button type="button" class="star-dock-btn star-dock-btn-right" data-dock="starRight" aria-expanded="false" aria-controls="starRight">') &&
+      b.includes('<button type="button" class="star-left-close" aria-label="关闭总览面板">') &&
+      b.includes('<button type="button" class="star-adj-close" aria-label="关闭关联面板">');
+    assert(
+      "45 窄屏壳：遮罩与导航抽屉同在 header 内（抽屉在前）；左右抽屉各带关闭键；「总览/关联」按钮带 aria-controls",
+      ok,
+      `status=${res.status} header=[${hStart},${hEnd}] nav=${nav} scrim=${scrim}`,
+    );
+  }
+
+  {
+    // 46. 错误页不把人困死：带「返回星图总览」「搜索」两个出口。
+    const res = await get("/no-such-route");
+    const ok = res.status === 404 &&
+      res.body.includes('<a href="/">返回星图总览</a>') &&
+      res.body.includes('<a href="/search">搜索</a>');
+    assert("46 404 错误页带「返回星图总览」与「搜索」出口", ok, `status=${res.status}`);
+  }
+
+  {
+    // 47. 构想星球的三类页面在星图壳里成形：落点页列入口页与带摘要的概念
+    //     清单；概念页有版本／语言切换条与关系组；实验页的步骤表和表单在
+    //     正文容器里。期望值从概念图派生。
+    const landing = await get("/v/v1/zh/concepts");
+    const conceptPage = await get("/v/v1/zh/concepts/closures");
+    const exp = await get("/v/v1/zh/experiments/closure-sharing-isolation");
+    const v1Ids = [...new Set([
+      ...graph.concepts.filter((c) => c.version === "v1").map((c) => c.id),
+      ...(graph.graphs.v1 || []).flatMap((e) => [e.from, e.to]),
+    ])];
+    const landingOk = landing.status === 200 &&
+      landing.body.includes('class="star-shell star-shell-two"') &&
+      (landing.body.match(/class="planet-volume"/g) || []).length === 2 &&
+      landing.body.includes('data-star-id="map-view"') &&
+      landing.body.includes('data-star-id="concepts/version-maps"') &&
+      (landing.body.match(/class="doc-child-link"/g) || []).length === v1Ids.length &&
+      (landing.body.match(/class="doc-child-summary"/g) || []).length === v1Ids.length;
+    const conceptOk = conceptPage.status === 200 &&
+      (conceptPage.body.match(/<nav class="switches" aria-label="版本与语言">/g) || []).length === 1 &&
+      (conceptPage.body.match(/<div class="relation-group">/g) || []).length === 3 &&
+      conceptPage.body.includes('<div class="relation-group"><h2>后续概念</h2>');
+    const ordered = (body, marks) => {
+      let at = -1;
+      return marks.every((m) => {
+        const next = body.indexOf(m, at + 1);
+        if (next < 0) return false;
+        at = next;
+        return true;
+      });
+    };
+    const expOk = exp.status === 200 &&
+      ordered(exp.body, ['<div class="prose">', '<section class="steps"', 'class="btn btn-primary"', '<aside class="star-right"']);
+    assert(
+      "47 构想星球页面：落点页列入口与概念清单；概念页有切换条与三组关系；实验页的步骤表与表单在正文容器内",
+      landingOk && conceptOk && expOk,
+      `landing=${landing.status}/${landingOk} concept=${conceptPage.status}/${conceptOk} exp=${exp.status}/${expOk}`,
+    );
+
+    // 48. 不在图里的发行面（其他版本／语言）借默认面的左栏出两栏壳：有左栏、
+    //     无右栏，结构树展开到默认面的同一节点但不标当前页。
+    const faces = [
+      { p: "/v/v2/zh/concepts/closures", onPath: true },
+      { p: "/v/v1/en/concepts", onPath: false },
+    ];
+    const faceDetail = [];
+    let faceOk = true;
+    for (const { p, onPath } of faces) {
+      const res = await get(p);
+      const tree = (res.body.match(/<nav class="star-tree"[\s\S]*?<\/nav>/) || [""])[0];
+      const ok = res.status === 200 &&
+        res.body.includes('class="star-shell star-shell-two"') &&
+        res.body.includes('class="star-left"') &&
+        !res.body.includes('class="star-right"') &&
+        (tree.match(/aria-current="page"/g) || []).length === 0 &&
+        tree.includes("is-on-path") === onPath;
+      if (!ok) {
+        faceOk = false;
+        faceDetail.push(`${p}→${res.status}`);
+      }
+    }
+    assert("48 不在图里的发行面（v2/zh、v1/en）借默认面左栏出两栏壳：有左栏、无右栏、结构树不标当前页", faceOk, faceDetail.join("; "));
+
+    // 49. 页面内生成的概念／实验链接一律是带结尾斜杠的规范地址（与星图节点
+    //     路由一致）；实验页步骤表只有「步骤／预期观察」两列（标题自带编号）。
+    const slashless = /href="\/v\/v[0-9]+\/[a-z]+\/(?:concepts|experiments)\/[^"/]+"/g;
+    const linkOk = [landing, conceptPage, exp].every(
+      (r) => r.status === 200 && (r.body.match(slashless) || []).length === 0,
+    );
+    assert(
+      "49 概念／实验链接是带结尾斜杠的规范地址；实验页步骤表为「步骤／预期观察」两列",
+      linkOk &&
+        landing.body.includes('class="doc-child-link" href="/v/v1/zh/concepts/closures/"') &&
+        exp.body.includes("<thead><tr><th>步骤</th><th>预期观察</th></tr></thead>") &&
+        !exp.body.includes("<th>编号</th>"),
+      `landing=${landing.status} concept=${conceptPage.status} exp=${exp.status} links=${linkOk}`,
+    );
+
+    // 50. 首页的无脚本出口：页面有 h1（只给读屏）；页面头给 <html> 打 zt-js
+    //     标记（样式表里的 html:not(.zt-js) 收起规则不在这里验——自检用的是
+    //     最小 web-root，没有构建产物）。
+    const homePage = await get("/");
+    assert(
+      "50 首页有 h1；页面头有 zt-js 标记脚本",
+      homePage.status === 200 && homePage.body.includes('<h1 class="sr-only">') &&
+        homePage.body.includes("classList.add('zt-js')"),
+      `home=${homePage.status}`,
+    );
+
+    // 51. 错误页不套星图壳，正文自带容器（否则贴视口左缘）。
+    const notFound = await get("/this-page-does-not-exist/");
+    assert(
+      "51 错误页：正文带容器",
+      notFound.status === 404 && notFound.body.includes('<main class="container error-page">'),
+      `status=${notFound.status}`,
+    );
   }
 
   // 14. 并发 20 请求无串页
@@ -723,6 +1074,18 @@ async function runAssertions() {
           page.body.includes("<code>multiple-values-returning</code> — 已运行 1 步，最近步骤 1"),
         `create=${create.status} e1=${e1 ? "有" : "无"} body=${page.body.slice(0, 80)}`,
       );
+      // 21b. 实验会话页（无 JS 表单的执行会话）：正文带容器、步骤标题不重复
+      //      编号、表单按钮用站点按钮样式。
+      if (e1) {
+        const sp = await get(`/experiments/${e1}`, { headers: cookieOf(sid1) });
+        assert(
+          "21b 实验会话页：正文带容器；步骤标题不重复编号；表单按钮用站点样式",
+          sp.status === 200 && sp.body.includes('class="container session-page"') &&
+            !sp.body.includes("步骤 1：步骤 1：") &&
+            sp.body.includes('class="btn btn-secondary">运行步骤 1</button>'),
+          `status=${sp.status}`,
+        );
+      }
     }
 
     // 22. 双用户隔离：进度互不可见；会话操作跨所有者 403 ownership-denied

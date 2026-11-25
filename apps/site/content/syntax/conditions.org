@@ -1,0 +1,47 @@
+#+TITLE: 条件系统：error! / with-handlers / restart
+#+DESCRIPTION: 发信号、handler 返回即 decline、invoke-restart 恢复，以及 try / catch 与 unwind-protect。
+#+ORDER: 8
+#+RELATED: tutorial/conditions map/conditions
+#+FUNCTIONS: error! condition? with-handlers invoke-restart restart-case find-restart unwind-protect
+
+
+=error!= 发信号（条件用符号命名）；=condition?= 检查。
+
+#+BEGIN_SRC zio
+(defun validate [n]
+  (if (or (not (integer? n)) (< n 0))
+    (error! 'bad-age n)
+    n))
+(validate 42)
+#+END_SRC
+
+=with-handlers= 的 handler **返回即 decline**——条件继续外传。
+
+#+BEGIN_SRC zio :eval no
+(with-handlers ((bad-age (fn [c] :declining-only)))
+  (validate -5))
+#+END_SRC
+
+恢复 = handler 内 =invoke-restart= + =restart-case= 声明策略。=find-restart= 探测可用 restart。
+
+#+BEGIN_SRC zio
+(with-handlers ((bad-age (fn [c] (invoke-restart 'use-value 0))))
+  (restart-case (validate -5)
+    (use-value (fallback) fallback)))
+#+END_SRC
+
+=try/catch= 是简化的兜底形状：错误串绑定在 =*error*=。
+
+#+BEGIN_SRC zio
+(try (validate -1) (catch error (println *error*)))
+#+END_SRC
+
+形状决策：=(catch e ...)= 会把 =e= 当类型名而永不匹配——第一位置必须是条件类型名。
+
+=unwind-protect= 保证清理段运行。
+
+#+BEGIN_SRC zio
+(unwind-protect
+  :body
+  (println "cleanup ran"))
+#+END_SRC

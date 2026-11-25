@@ -1,0 +1,17 @@
+#+TITLE: 已知形状决策速查（详细见语言参考）
+#+DESCRIPTION: 准引用记号、八进制、分数、点对、set 打印等形状决策一览。
+#+ORDER: 12
+#+RELATED: syntax/reader syntax/numbers
+
+
+| 形状 | 决策 |
+|---|---|
+| 准引用记号 | 逗号记号 , 与 ,@（ADR-052）；~ 退役为普通符号字符 |
+| 八进制 | 017 读作十进制 17；无八进制字面量 |
+| 分数 | 有 1/2 精确有理数字面量（ADR-053）；a/b 在符号上下文仍是包限定名 |
+| 点对 | 有——(a . b) 是点对，cons 的第二参任意对象（ADR-053） |
+| set 打印 | #{1 2} 打印为 map 形状 |
+| cond/case 子句 | cond 列表子句；case 尾 (else ...) |
+| catch 变量 | (catch type ...) 加 *error* 绑定 |
+| 文档通道 | 紧邻定义的 ;; 注释 + #+DOC_FORMAT: 格式头（ADR-025/047），无 docstring 形状 |
+| 特殊形式 help | help / describe-symbol / apropos 探索（部分对象元数据 0.3 补齐） |

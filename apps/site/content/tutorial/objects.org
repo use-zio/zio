@@ -1,0 +1,21 @@
+#+TITLE: 对象与多分派
+#+DESCRIPTION: ZOS：defclass 描述对象，泛型函数按参数类型选择方法。
+#+ORDER: 8
+#+PREREQUISITE: tutorial/continuations
+#+RELATED: syntax/objects map/zos
+#+FUNCTIONS: defclass make-instance slot-value defgeneric defmethod
+
+
+ZOS：类描述对象，泛型函数按参数类型选择方法。
+
+#+BEGIN_SRC zio
+(defclass point () ((x :initarg :x) (y :initarg :y)))
+(def p (make-instance point :x 3 :y 4))
+(slot-value p :x)
+#+END_SRC
+
+#+BEGIN_SRC zio
+(defgeneric area (shape))
+(defmethod area ((s point)) 0)
+(area p)
+#+END_SRC

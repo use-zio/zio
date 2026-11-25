@@ -1,0 +1,31 @@
+#+TITLE: 模块：module / require / export
+#+DESCRIPTION: inline 模块与文件模块：出口声明、限定名访问，以及未出口名字的边界。
+#+ORDER: 5
+#+RELATED: tutorial/modules map/module-system concept/modules-and-capabilities
+#+FUNCTIONS: module require export module-exports
+
+
+inline 模块：出口 + 顶层定义；限定名访问。
+
+#+BEGIN_SRC zio
+(module arith (export double inc)
+  (defun double [x] (* 2 x))
+  (defun inc [x] (+ x 1)))
+[(arith/double 21) (arith/inc 20)]
+#+END_SRC
+
+未出口的名字不可限定访问；=(module-exports (quote arith))= 查出口。
+
+#+BEGIN_SRC zio
+(module hidden (export ok)
+  (defun ok [] :yes)
+  (defun secret [] :no))
+(hidden/ok)
+#+END_SRC
+
+文件模块（需文件宿主）：文件名 = 模块名，顶层 =def=，=(export ...)= 声明出口。
+
+#+BEGIN_SRC zio :eval no
+(require :std.pipeline)
+(pipeline/map inc [1 2 3])
+#+END_SRC

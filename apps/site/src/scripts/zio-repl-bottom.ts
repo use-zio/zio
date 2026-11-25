@@ -27,6 +27,8 @@ function boot() {
   if (document.getElementById('zio-repl-dock')) return;
   const dock = document.createElement('div');
   dock.id = 'zio-repl-dock';
+  // 悬浮定位写在 .zio-repl-dock 上：只有 id 的话容器会掉进文档流，排在页脚后面。
+  dock.className = 'zio-repl-dock';
   dock.innerHTML = `
     <button type="button" class="zio-repl-pill" id="zio-repl-toggle" aria-expanded="false">
       <span class="zio-repl-pulse" aria-hidden="true"></span>REPL

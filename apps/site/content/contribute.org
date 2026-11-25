@@ -1,6 +1,7 @@
 #+TITLE: 参与 Zio 开发
 #+DESCRIPTION: 搭建本地环境、找到源码与测试、改进库文档，并了解语言设计的背景。
 #+ORDER: 10
+#+MODULE: apps
 
 * 从一个可复现的问题开始
 
