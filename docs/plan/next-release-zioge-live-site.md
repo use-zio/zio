@@ -319,7 +319,8 @@ Zio 负责路由、请求上下文、语义 HTML、内容选择、实验接口�
   - 真实浏览器（无头 Chrome 158，真实按键与鼠标）：键盘——搜索框上下键选择、回车打开、Esc 收起；首页 Tab 序走到六张星球卡后回车进入；窄屏三个抽屉打开后焦点进入，Esc 或关闭键关上后焦点回到开合按钮，关着的抽屉不进焦点序。禁用 JS——8 类页面正文可见、无空链接，用真实鼠标与回车走通「首页 → 构想 → 闭包 → 实验 → 创建会话 → 运行一步得到观察 → 后退」，搜索走原生表单；没有脚本时首页星空舞台与左栏缩略星图不占位。减少动态效果——模拟 `prefers-reduced-motion: reduce` 后 8 类页面上带过渡的元素为 0，星图画布静止。版式——9 类页面在 1440 与 390 两种宽度、脚本开关两种状态下无横向溢出，页脚贴底。
   - 内置浏览器：桌面与窄屏逐页量测并对关键页面截图，前进／后退后页面与结构树高亮正确。
   - 提交前复跑（2026-11-25，本地源码模式实例）：SSR 自检 55 PASS／0 SKIP／0 FAIL；站点内容与资产管线（`build-site-graph`／`build-star-graph`／`build-assets`）全绿——star-graph 112 节点／184 边，search-index 442 条，site-content 73 页面；`tools/project-status.sh --check` 通过。
-- 仍欠的证据与未做的部分：以打包的站点 Zioge 启动核对首个响应（上面全部用的是本地源码模式实例）；第 2 步剩余内容——交互空间的本地项目，博客、语言规范构想、编译原理与 SICP；第 3 步的两个真实发行验收。版本号按合并纪律已补至 0.7.1；合并前跑一次全量门（本次改动不触 `langs/`，Rust 侧无源码改动）。
+  - 打包站点 Zioge 核对（2026-11-25）：`tools/build-site-zioge.sh` 打包 155 个资源（3.2 MB），以 `zio --app <pack> --app-bind 127.0.0.1:8131 --app-root <dir>` 启动——**无 checkout、无 web-root**，内容与静态资源全部走容器资源区。首个 HTML 响应 200（9966 字节）；`/manual/`、`/tutorial/values/`、`/syntax/bindings/`、`/reference/functions/`、`/search?q=闭包`、`/v/v1/zh/concepts/closures`、`/data/star-graph.json`、`/data/search-index.json`、`/wasm/zio_core.wasm`、`/_assets/star-map.js`、`/favicon.svg` 全 200，未知路由 404；搜索页的服务端渲染结果非空（无 JS 也可用）；页脚构建戳真实（v0.7.1 · 分支 feat/site-explore · commit 6e80685e · 构建时间 2026-11-25T13:19:55Z）；`/manual/` 的壳结构实测含 `aside.star-left`（星图总览）、`nav.star-module-list`（一级星球）、`nav.star-tree`（结构树）与 `nav.doc-crumbs`（面包屑）。
+- 仍欠的证据与未做的部分：第 2 步剩余内容——交互空间的本地项目，博客、语言规范构想、编译原理与 SICP；第 3 步的两个真实发行验收。版本号按合并纪律已补至 0.7.1；合并前跑一次全量门（本次改动不触 `langs/`，Rust 侧无源码改动）。
 
 ### 9.1 人与 Agent 共用探索模型
 
