@@ -1,0 +1,41 @@
+#+TITLE: 条件与递归
+#+DESCRIPTION: if / cond / case 分支；loop 与 recur 是循环与递归的统一形态，尾调用不消耗栈。
+#+ORDER: 4
+#+PREREQUISITE: tutorial/data-structures
+#+RELATED: syntax/control map/tail-calls
+#+FUNCTIONS: if cond case loop recur
+
+
+=if= 永远三段或两段；=cond= 按条件从上到下；=case= 的测试值不求值。
+
+#+BEGIN_SRC zio
+(defun classify [n]
+  (cond
+    ((< n 0) :negative)
+    ((= n 0) :zero)
+    (else :positive)))
+(classify -5)
+
+(defun size-name [n]
+  (case n 1 :small 2 :medium (else :large)))
+(size-name 2)
+#+END_SRC
+
+=loop/recur= 是循环与递归的统一形态：=recur= 跳回绑定起点且不消耗栈。
+
+#+BEGIN_SRC zio
+(loop [i 0 acc 1]
+  (if (= i 5)
+    acc
+    (recur (+ i 1) (* acc 2))))
+#+END_SRC
+
+函数级尾调用同样不消耗栈——一百万层递归也没问题。
+
+#+BEGIN_SRC zio
+(defun count-down [n]
+  (if (= n 0)
+    :done
+    (count-down (- n 1))))
+(count-down 2000000)
+#+END_SRC

@@ -1,0 +1,33 @@
+#+TITLE: 模块与包
+#+DESCRIPTION: inline 模块与文件模块的出口；defpackage / in-package 管理符号身份。
+#+ORDER: 9
+#+PREREQUISITE: tutorial/objects
+#+RELATED: syntax/modules syntax/packages concept/modules-and-capabilities map/module-system map/packages
+#+FUNCTIONS: module require defpackage in-package intern
+
+
+inline 模块声明出口，限定名访问。
+
+#+BEGIN_SRC zio
+(module arith (export double inc)
+  (defun double [x] (* 2 x))
+  (defun inc [x] (+ x 1)))
+arith/double 21
+(arith/inc 20)
+#+END_SRC
+
+文件即模块：文件名 = 模块名，顶层 =def=，=(export ...)= 声明出口，=(require :模块名)= 装载后同样用限定名访问（下面的形状演示，需要文件宿主）。
+
+#+BEGIN_SRC zio :eval no
+(require :std.pipeline)
+(pipeline/map inc [1 2 3])
+#+END_SRC
+
+包管理符号身份（ADR-024）：=defpackage= 声明包（铸一等 Package 身份），=in-package= 切换当前包，=intern= 造符号。
+
+#+BEGIN_SRC zio
+(defpackage :demo :export (:run))
+(find-package :demo)
+(in-package :demo)
+(current-package)
+#+END_SRC

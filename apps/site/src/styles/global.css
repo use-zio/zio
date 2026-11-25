@@ -267,8 +267,10 @@ body {
   padding: 0 24px;
 }
 
-/* Header & Navigation:M2 毛玻璃,透明度来自令牌 */
-header {
+/* Header & Navigation:M2 毛玻璃,透明度来自令牌。
+   只作用于站点顶栏(body 的直接子元素)——正文里的 <header>(页头、分册头、
+   应用顶栏)是语义标签,不该被套上顶栏的 sticky/毛玻璃/层级。 */
+body > header {
   position: sticky;
   top: 0;
   background: var(--glass-background);
@@ -278,7 +280,7 @@ header {
   z-index: 100;
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  header { background: var(--bg-elevated); }
+  body > header { background: var(--bg-elevated); }
 }
 
 .nav-bar {
@@ -911,12 +913,13 @@ footer {
 
 @media (max-width: 640px) {
   .container { padding: 0 16px; }
-  /* 顶栏:单行 logo + 操作;7 个导航链接收进左侧抽屉(汉堡触发)。
-     注意不再给 .nav-bar 额外水平内边距,避免与 .container 叠加错位。
-     另外 header 必须去毛玻璃:backdrop-filter 会为 fixed 后代建立
-     containing block,把 .nav-links 抽屉压进 57px 高的 header 里。 */
-  header { background: var(--bg-elevated); -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .nav-bar { height: auto; padding: 10px 0; gap: 8px; }
+  /* 顶栏:单行 logo + 操作;六个一级星球的导航链接收进左侧抽屉(汉堡触发)。
+     水平内边距只由 .container 给(这里不能写 padding 简写,否则会把它的
+     左右 16px 清成 0,内容贴屏幕边);另外 header 必须去毛玻璃:
+     backdrop-filter 会为 fixed 后代建立 containing block,把 .nav-links
+     抽屉压进 57px 高的 header 里。 */
+  body > header { background: var(--bg-elevated); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .nav-bar { height: auto; padding-top: 10px; padding-bottom: 10px; gap: 8px; }
   .nav-links {
     position: fixed; top: 0; left: 0; bottom: 0; z-index: 240;
     width: min(300px, 82vw);

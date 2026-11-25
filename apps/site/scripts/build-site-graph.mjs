@@ -7,13 +7,15 @@
 //
 // 产物 public/data/site-content.json 由 apps/server/site.zio 在启动期加载：
 //   schema 1:
-//     pages     {id: {family,title,description,order,html,headings,children?}}
-//     families  {key: {title,route,order:[id…]}}      —— 族目录（hub/上一页下一页）
+//     pages     {id: {family,title,description,order,html,headings,graph?}}
+//               graph = 页面头部声明的星图归属与关系（没声明过的页不带该键）：
+//                 {module, prerequisite, related, contrast, functions}
+//     families  {key: {title,route,order:[id…],module}}  —— 族目录（落点页 + 页面序；module = 所属星球）
 //     home      {scenes,features,steps}
 //     roadmap   {statuses,environments,features,stages}
 //     agent     {scenarios,cards}
-//     api       [模块…]（libs/ + 内嵌 std，zio-lib-docs 同形状 + html）
-//     tools     [工具…]（tools/zio，同上）
+//     api       [模块…]（libs/ + 内嵌 std，zio-lib-docs 同形状 + html + headings）
+//     tools     [工具…]（tools/zio，同上；headings 取自渲染结果的 h2/h3）
 //
 // 校验 fail-closed（构建期失败即退出，与 build-concepts-graph.mjs 同纪律）：
 //   - 页面 id 唯一、html/title 非空；
@@ -41,13 +43,14 @@ const fail = (msg) => failures.push(msg);
 
 // ── 页面族声明 ──────────────────────────────────────────────────────
 // 单文件族：content/<file>.org → id 即族名；目录族：content/<dir>/**.org →
-// id "<dir>/<name>"（index.org → 裸族名，即族落点页）。concepts/ 只有
-// version-maps 一个页面走站点路由（其余归 concepts-graph 双发行面）。
-const SINGLE_FILE_FAMILIES = ['syntax', 'tutorial', 'libraries', 'sicp-guide', 'cl-compat', 'contribute'];
-const DIR_FAMILIES = ['intro', 'map'];
+// id "<dir>/<name>"（index.org → 裸族名，即族落点页）。教程与语法参考是
+// 目录族：落点页 + 章节页（章节页在头部声明前置/相关/关联函数）。concepts/
+// 只有 version-maps 一个页面走站点路由（其余归 concepts-graph 双发行面）。
+const SINGLE_FILE_FAMILIES = ['libraries', 'sicp-guide', 'cl-compat', 'contribute'];
+const DIR_FAMILIES = ['intro', 'map', 'tutorial', 'syntax'];
 const FAMILY_META = {
   intro: { title: '入门', route: '/intro/' },
-  syntax: { title: '语法与函数', route: '/syntax/' },
+  syntax: { title: '语法参考', route: '/syntax/' },
   tutorial: { title: '教程', route: '/tutorial/' },
   libraries: { title: '标准库', route: '/libraries/' },
   'sicp-guide': { title: 'SICP 指南', route: '/sicp-guide/' },
@@ -93,6 +96,22 @@ marked.setOptions({ gfm: true, renderer });
 const pages = {};
 const familyOrder = {};
 
+// 头部声明 → 星图字段。列表值以空白分隔；语言地图的 #+RELATED 沿用其
+// 既有约定（逗号分隔的裸主题 id），所以两种分隔都接受，解析在
+// build-star-graph.mjs。只有声明过至少一项的页面才带 graph 键。
+const list = (value) => (value ? value.split(/[\s,]+/).filter(Boolean) : []);
+function graphOf(meta) {
+  const graph = {
+    module: meta.MODULE ?? null,
+    prerequisite: list(meta.PREREQUISITE),
+    related: list(meta.RELATED),
+    contrast: list(meta.CONTRAST),
+    functions: list(meta.FUNCTIONS),
+  };
+  const declared = Object.values(graph).some((v) => (Array.isArray(v) ? v.length > 0 : v !== null));
+  return declared ? graph : null;
+}
+
 function addPage(id, family, rendered, filePath) {
   if (Object.hasOwn(pages, id)) {
     fail(`页面 id 重复：${id}（${filePath}）`);
@@ -104,6 +123,7 @@ function addPage(id, family, rendered, filePath) {
   if (!rendered.html || rendered.html.trim() === '') {
     fail(`页面正文为空：${id}（${filePath}）`);
   }
+  const graph = graphOf(rendered.meta ?? {});
   pages[id] = {
     family,
     title: rendered.title,
@@ -111,6 +131,7 @@ function addPage(id, family, rendered, filePath) {
     order: rendered.order,
     headings: rendered.headings,
     html: rendered.html,
+    ...(graph ? { graph } : {}),
   };
   (familyOrder[family] ??= []).push(id);
 }
@@ -150,27 +171,11 @@ for (const [family, meta] of Object.entries(FAMILY_META)) {
   families[family] = { title: meta.title, route: meta.route, order: sorted };
 }
 
-// ── 站内链接校验 ────────────────────────────────────────────────────
-// 已知路由面：站点页面（/intro/<id>/…）、版本化概念（/v/<ver>/<lang>/…）、
-// 旧 Astro concepts 路由（302 → /v/…）、API 族前缀、固定页面。
-const KNOWN_PREFIXES = [
-  '/intro', '/syntax', '/tutorial', '/libraries', '/sicp-guide', '/cl-compat',
-  '/contribute', '/map', '/reference', '/tools', '/roadmap', '/agent',
-  '/download', '/playground', '/blocks', '/session', '/v/', '/concepts',
-];
-function checkLinks(id) {
-  const html = pages[id].html;
-  for (const m of html.matchAll(/<a [^>]*href="([^"]+)"/g)) {
-    const href = m[1];
-    if (/^(?:[a-z][a-z\d+.-]*:|#)/i.test(href)) continue;
-    const path = href.split(/[#?]/)[0].replace(/\/$/, '') || '/';
-    if (path === '/') continue;
-    if (pages[path.replace(/^\//, '')]) continue;
-    if (KNOWN_PREFIXES.some((p) => path.startsWith(p))) continue;
-    fail(`页面 ${id} 有悬空站内链接：${href}`);
-  }
+// 族 → 星球：取落点页的 #+MODULE；没有落点页的族取首页的。族没有声明
+// 星球时不在这里报错——留给 build-star-graph.mjs（那里知道全部星球 id）。
+for (const meta of Object.values(families)) {
+  meta.module = pages[meta.order[0]]?.graph?.module ?? null;
 }
-for (const id of Object.keys(pages)) checkLinks(id);
 
 // ── 库与工具参考（;; doc 注释 → markdown → HTML）──────────────────
 // 与 zio-lib-docs.mjs 的 body 构造逐字同形；markdown 渲染用 marked
@@ -205,8 +210,19 @@ function moduleEntry(dir, prefix, path) {
     docFormat: parsed.docFormat,
     symbolCount: symbols.length,
     symbols,
+    headings: headingsOf(marked.parse(body)),
     html: marked.parse(body),
   };
+}
+
+// 标题清单（右栏目录用）：从渲染结果取 h2/h3 的 id 与文字——渲染器的 id
+// 是 slugOf(纯文字)，与 org 页面的 headings 同形。
+function headingsOf(html) {
+  const out = [];
+  for (const m of html.matchAll(/<h([23]) id="([^"]*)">([\s\S]*?)<\/h\1>/g)) {
+    out.push({ depth: Number(m[1]), id: m[2], text: m[3].replace(/<[^>]+>/g, '') });
+  }
+  return out;
 }
 
 function walkZio(dir, out = []) {
@@ -227,9 +243,14 @@ function collect(roots) {
 }
 
 // 符号 slug 表：函数地图详情页 URL（symbolSlug 规则）与 SSR 符号页路由
-// 同源——SSR 端不做 slug 推导，直接查表。
+// 同源——SSR 端不做 slug 推导，直接查表。两张方向都要：symbol-slugs
+//（名字 → slug）给链接用，slugs-symbol（slug → 名字）给符号页按 URL 段
+// 查定义用——名字含 URL 不安全字符的符号（*、->、char? …）slug ≠ 名字，
+// 拿 slug 去查「名字 → slug」表会查空。
 const symbolsJson = JSON.parse(readFileSync(join(siteRoot, 'public', 'data', 'symbols.json'), 'utf8'));
-const symbolSlugs = Object.fromEntries(slugTable(symbolsJson.map((x) => x.name)));
+const slugMap = slugTable(symbolsJson.map((x) => x.name));
+const symbolSlugs = Object.fromEntries(slugMap);
+const slugsSymbol = Object.fromEntries([...slugMap].map(([name, slug]) => [slug, name]));
 
 const api = collect([
   { dir: join(repoRoot, 'libs'), prefix: '' },
@@ -237,6 +258,76 @@ const api = collect([
 ]);
 const tools = collect([{ dir: join(repoRoot, 'tools', 'zio'), prefix: '' }]);
 api.sort((a, b) => a.file.localeCompare(b.file));
+
+// ── 站内链接校验 ────────────────────────────────────────────────────
+// 已知路由面与 apps/server 的分发逐项对应——不按前缀放行（/libraries/rill
+// 这类落在已知前缀下的 404 就是前缀放行漏出去的）：
+//   站点页面 /<id>/、固定页、库与工具详情、函数 slug 页、版本化概念/实验
+//   （概念可向早期版本继承）、旧 Astro 路由的 302 别名。
+// org 正文与结构化数据（首页清单、能力路线链接）里的站内链接都必须落在
+// 这个面上——悬空内链即构建失败，不发布 404。
+const cg = JSON.parse(readFileSync(join(siteRoot, 'public', 'data', 'concepts-graph.json'), 'utf8'));
+const FIXED_ROUTES = new Set([
+  '/', '/welcome', '/manual', '/map', '/reference', '/reference/functions', '/tools', '/roadmap', '/agent',
+  '/download', '/playground', '/blocks', '/search', '/session', '/concepts/version-maps',
+]);
+const apiIds = new Set(api.map((m) => m.id));
+const toolIds = new Set(tools.map((t) => t.id));
+const slugSet = new Set(slugMap.values());
+const conceptAt = new Set(cg.concepts.map((c) => `${c.version}/${c.lang}/${c.id}`));
+const experimentAt = new Set((cg.experiments ?? []).map((e) => `${e.lang}/${e.id}`));
+const versionIndex = new Map(cg.versions.map((v, i) => [v, i]));
+const langSet = new Set(cg.languages);
+// 概念继承：≤ ver 的最近正文可用（服务端 content--resolve 的只读镜像）。
+const conceptResolves = (ver, lang, id) =>
+  versionIndex.has(ver) && langSet.has(lang) &&
+  cg.versions.some((v) => versionIndex.get(v) <= versionIndex.get(ver) && conceptAt.has(`${v}/${lang}/${id}`));
+const versionLangOk = (ver, lang) => versionIndex.has(ver) && langSet.has(lang);
+
+function knownRoute(path) {
+  if (FIXED_ROUTES.has(path)) return true;
+  if (pages[path.slice(1)]) return true;
+  let m;
+  if ((m = path.match(/^\/reference\/([^/]+)$/))) return m[1] === 'functions' || apiIds.has(m[1]);
+  if ((m = path.match(/^\/reference\/functions\/([^/]+)$/))) return slugSet.has(m[1]);
+  if ((m = path.match(/^\/tools\/([^/]+)$/))) return toolIds.has(m[1]);
+  if ((m = path.match(/^\/v\/([^/]+)\/([^/]+)$/))) return versionLangOk(m[1], m[2]);
+  if ((m = path.match(/^\/v\/([^/]+)\/([^/]+)\/concepts(?:\/([^/]+))?$/))) {
+    return m[3] === undefined ? versionLangOk(m[1], m[2]) : conceptResolves(m[1], m[2], m[3]);
+  }
+  if ((m = path.match(/^\/v\/([^/]+)\/([^/]+)\/experiments\/([^/]+)$/))) {
+    return versionLangOk(m[1], m[2]) && experimentAt.has(`${m[2]}/${m[3]}`);
+  }
+  // 旧 Astro 路由：/concepts/<ver>/<lang>[/<id>] 与 /experiments/<lang>/<id>
+  // 302 到版本化路由（router.zio）——目标必须真实存在。
+  if ((m = path.match(/^\/concepts\/(v[^/]+)\/([a-z]{2})(?:\/([^/]+))?$/))) {
+    return m[3] === undefined ? versionLangOk(m[1], m[2]) : conceptResolves(m[1], m[2], m[3]);
+  }
+  if ((m = path.match(/^\/experiments\/(en|zh)\/([^/]+)$/))) return experimentAt.has(`${m[1]}/${m[2]}`);
+  return false;
+}
+
+function checkHref(where, href) {
+  if (href.startsWith('#') || href.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(href)) return;
+  let path = href.replace(/&amp;/g, '&').split(/[#?]/)[0];
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    fail(`${where} 有无法解码的站内链接：${href}`);
+    return;
+  }
+  path = path.replace(/\/$/, '');
+  if (!knownRoute(path)) fail(`${where} 有悬空站内链接：${href}`);
+}
+for (const id of Object.keys(pages)) {
+  for (const m of pages[id].html.matchAll(/<a [^>]*href="([^"]+)"/g)) checkHref(`页面 ${id}`, m[1]);
+}
+for (const [where, href] of [
+  ...[...scenes, ...features, ...steps].map((x) => ['首页清单', x.href]),
+  ...roadmapFeatures.flatMap((f) => (f.links ?? []).map((l) => [`能力 ${f.id}`, l.path])),
+]) {
+  checkHref(where, href);
+}
 
 // ── 校验汇总 ────────────────────────────────────────────────────────
 if (failures.length > 0) {
@@ -253,6 +344,7 @@ const doc = {
   roadmap: { statuses: featureStatuses, environments: featureEnvironments, features: roadmapFeatures, stages: roadmapStages },
   agent: { scenarios },
   "symbol-slugs": symbolSlugs,
+  "slugs-symbol": slugsSymbol,
   api,
   tools,
 };

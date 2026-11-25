@@ -1,0 +1,14 @@
+#+TITLE: 数值
+#+DESCRIPTION: 整数、浮点、bigint、有理数与复数；精确除法、floor 语义的 mod 与截断的 rem、位运算。
+#+ORDER: 11
+#+RELATED: tutorial/values map/numeric-tower
+#+FUNCTIONS: mod bit-and bit-shift-left rand-int
+
+
+整数/浮点/bigint/有理数/复数（ADR-053）；精确除法 =(/ 3 2)=→=3/2=；floor =mod= + 截断 =rem=；checked 双机器整数；位运算与随机。
+
+#+BEGIN_SRC zio
+[(mod 7 2) (bit-and 12 10) (bit-shift-left 1 4) (rand-int 10)]
+#+END_SRC
+
+形状决策：=mod= 是 floor 语义（CL 正字，符号随除数），=rem= 是截断余数（旧 mod 行为名下延续）。

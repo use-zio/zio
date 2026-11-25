@@ -1,9 +1,11 @@
 # apps/server — P7-a「通用路由与 SSR 协议基座」应用侧
 
 一个 Zio 应用：经既有 `host/http-listen` / `host/http-next` / `host/http-reply`
-natives 服务**版本化路由的语义 HTML 页面**。内容源是只读的
-`apps/site/public/data/concepts-graph.json`（7 概念 / 4 实验 / v1+v2 版本目录 /
-zh+en 双语）。全部页面零 `<script>`：可读、可导航、看正文与实验步骤不依赖 JS。
+natives 服务**语义 HTML 页面**——星图壳下的全站页面（`site.zio`，数据是
+`data/star-graph.json` 等构建产物）与版本化的概念／实验页面（内容源是只读的
+`apps/site/public/data/concepts-graph.json`：7 概念 / 4 实验 / v1+v2 版本目录 /
+zh+en 双语）。页面正文不依赖 JS：禁用 JS 时仍可读、可导航、可执行实验步骤；
+星图壳另带客户端脚本，只负责画布、主题与抽屉。
 
 ## 启动
 
@@ -55,11 +57,14 @@ target/release/zio-cli \
 
 | 路由 | 说明 |
 | --- | --- |
-| `GET/HEAD /` | 302 → `/v/<默认ver>/<默认lang>/concepts`（默认取版本目录第一个；语言取 zh（目录含 zh 时），即 v1/zh） |
-| `GET/HEAD /v/<ver>/<lang>/concepts` | 概念列表：该版本概念目录全部 id（正文条目 ∪ 本版图边引用，含继承概念） |
-| `GET/HEAD /v/<ver>/<lang>/concepts/<id>` | 概念页：`<article>` 逐字嵌入内容源渲染 HTML；`<nav>` 版本/语言切换；前序/后续（prerequisite 关系边）；实验链接 |
-| `GET/HEAD /v/<ver>/<lang>/experiments/<id>` | 实验页：正文（种子代码 + 步骤命令已在 `<pre><code>`）+ 步骤总览表（编号/步骤/预期观察）；纯展示 |
+| `GET/HEAD /` | 星空首页：六个一级星球（组织模型见 `docs/design/site-star-map.org`，数据是 `data/star-graph.json`）；没有脚本时星空舞台整块不占位，星球卡片就是入口；旧首页（hero + REPL + 快速开始）在 `/welcome/` |
+| `GET/HEAD /search?q=…` | 全站搜索结果页：数据是 `data/search-index.json`（标题每命中一个关键词 2 分，摘要／id／关键词 1 分，全部关键词命中才算）；顶栏搜索框的无 JS 落点 |
+| `GET/HEAD /manual/` | 手册落点页：分册（教程／语法／库参考／兼容层）与各册章节 |
+| `GET/HEAD /v/<ver>/<lang>/concepts` | 构想落点页：带摘要的概念清单——该版本概念目录全部 id（正文条目 ∪ 本版图边引用，含继承概念）；默认面在星图里，正文另列星球的入口页 |
+| `GET/HEAD /v/<ver>/<lang>/concepts/<id>` | 概念页：`<article>` 逐字嵌入内容源渲染 HTML；版本/语言切换条；前序/后续（prerequisite 关系边）；实验链接 |
+| `GET/HEAD /v/<ver>/<lang>/experiments/<id>` | 实验页：正文（种子代码 + 步骤命令已在 `<pre><code>`）+ 步骤总览表（步骤/预期观察）+ 无 JS 执行会话表单；执行走下面的 API。概念／实验页的规范地址带结尾斜杠，页面内生成的链接都指向它 |
 | `GET/HEAD /<无前缀路径>` | 无 `/v` 前缀 = 默认版本/默认语言（如 `/concepts`、`/experiments/<id>`） |
+| `GET/HEAD <星图节点路由>` | `site--dispatch` 按星图节点分发站点页面：`/intro/…`、`/tutorial/<章>/`、`/syntax/<章>/`、`/reference/…`（库参考、函数地图 `/reference/functions/<slug>/`）、`/tools/…`、`/blocks/…`、`/playground/`；共用星图壳（顶栏六星球 + 左栏结构树 + 右栏目录与关系） |
 | `GET/HEAD <其他路径>` | web-root 静态资源，Content-Type 按扩展名；未命中 404 unknown-route |
 
 版本/语言切换的显式标注（不做静默回退）：
@@ -152,10 +157,14 @@ apps/server/
   main.zio         入口（launcher config → 内容加载 → http-listen → pump 循环）
   router.zio       路径解析（逐段解码与穿越拒绝）+ 页面/API 分发
   content.zio      concepts-graph.json 加载、版本目录索引、继承解析、实验种子/步骤代码抽取
-  html.zio         SSR 渲染（页面骨架、切换器、概念页/列表页/实验页）
+  html.zio         SSR 渲染（页面骨架、切换器、概念页/落点页/实验页）
+  site.zio         星图壳与站点页面族（首页星图、节点路由、手册、函数地图、搜索）
   errors.zio       类型化错误页（JSON+HTML 双形）
   statics.zio      静态资源（扩展名 Content-Type，web-root 读字节）
   experiments.zio  实验 API + 会话表 + host/experiment-* 冻结合同调用
+  sessions.zio     匿名会话与用户状态
+  cache.zio        公共 SSR 渲染缓存
+  oidc.zio         OIDC 与 Basic Auth 过渡登录
   selfcheck.mjs    黑盒自验证脚本（无外部依赖）
 ```
 

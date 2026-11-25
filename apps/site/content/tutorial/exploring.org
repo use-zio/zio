@@ -1,0 +1,23 @@
+#+TITLE: 探索语言
+#+DESCRIPTION: help / describe-symbol / apropos 是语言内的一等探索通道；由此走向函数地图与语法参考。
+#+ORDER: 11
+#+PREREQUISITE: tutorial/strings
+#+RELATED: function-map syntax/reader
+#+FUNCTIONS: help describe-symbol apropos
+
+
+help / describe-symbol / apropos 是语言内的一等探索通道——你（或 agent）用它查任何符号。
+
+#+BEGIN_SRC zio
+(help (quote take))
+#+END_SRC
+
+#+BEGIN_SRC zio
+(apropos "string" 0 10)
+#+END_SRC
+
+#+BEGIN_SRC zio
+(describe-symbol (quote take))
+#+END_SRC
+
+更多函数见[[/reference/functions/][函数地图]]；完整语法形状见[[/syntax/][语法参考]]；形状决策与语义边界（为什么 =~= 不是逗号、=catch= 怎么绑定、=monotonic-ms= 原点在哪）见[[https://github.com/use-zio/zio/blob/main/docs/book/language-reference.org][语言参考]]。

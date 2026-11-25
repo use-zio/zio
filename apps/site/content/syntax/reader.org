@@ -1,0 +1,83 @@
+#+TITLE: Reader：字面量与记号
+#+DESCRIPTION: 数字、字符串与字符、关键字与符号、集合字面量、注释、引用与准引用，以及「注释即文档」。
+#+ORDER: 1
+#+RELATED: tutorial/values tutorial/data-structures map/reader
+#+FUNCTIONS: keyword char->integer describe-symbol
+
+
+* 数字
+
+#+BEGIN_SRC zio
+[42 -7 3.14 1.5e2]
+#+END_SRC
+
+进制与分隔符。
+
+#+BEGIN_SRC zio
+[0xff 0b101 1_000]
+#+END_SRC
+
+注意形状决策：=017= 读作*十进制 17*（没有八进制）；=1/2= 是精确有理数字面量（ADR-053；=a/b= 在符号上下文仍是包限定名语法）；超 i64 的整数是精确 bigint。
+
+#+BEGIN_SRC zio
+[017 99999999999999999999999]
+#+END_SRC
+
+* 字符串与字符
+
+字符串转义当前支持 5 种：=\n \t \r \\ \"=。
+
+#+BEGIN_SRC zio
+"a\nb\tc\\d\"e"
+#+END_SRC
+
+字符字面量： =#\a=, =#\newline=, =#\space= 等。
+
+#+BEGIN_SRC zio
+[#\a #\newline (char->integer #\a)]
+#+END_SRC
+
+* 关键字与符号
+
+#+BEGIN_SRC zio
+[:foo :a/b (keyword "k")]
+#+END_SRC
+
+* 集合字面量
+
+#+BEGIN_SRC zio
+['(1 2 3) [4 5] {:a 1} #{6 7}]
+#+END_SRC
+
+形状决策：set 读入 =#{...}=，打印为 map 形状（set 即值为 true 的 map）。
+
+* 注释
+
+行注释 =；= 之后；块注释 =#| ... |#=。
+
+#+BEGIN_SRC zio
+#| 块注释
+   可跨行 |#
+(+ 1 2) ; 行注释
+#+END_SRC
+
+* 引用与准引用
+
+='x= 读作 =(quote x)=；=#'= 是函数引用糖；反引号 + =,= + =,@= 是准引用三件套（ADR-052：逗号是 unquote 记号，~ 退役为普通符号字符）。
+
+#+BEGIN_SRC zio
+['x #'map `(a ,(+ 1 2))]
+#+END_SRC
+
+* 结构化注释即文档（ADR-025）
+
+紧邻定义的连续普通 =;;= 行成为符号文档；缩进 ≥2 空格的行成为示例块，help/describe-symbol/函数地图全部从它读取。文件头可用 =#+DOC_FORMAT:= 声明文档正文格式（默认 Org）；历史上的 =doc:= 前缀已退役，与普通注释没有语义差别。
+
+#+BEGIN_SRC zio
+;; (double x) — 返回 x 的两倍。
+;;
+;;   (double 21)
+;;   ; 预期 42
+(defun double [x] (* x 2))
+(describe-symbol (quote double))
+#+END_SRC

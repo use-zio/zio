@@ -1,0 +1,46 @@
+#+TITLE: 控制：if / do / cond / case / and / or / loop / recur
+#+DESCRIPTION: 分支与短路逻辑；loop / recur 与函数尾调用都不消耗栈。
+#+ORDER: 3
+#+RELATED: tutorial/control map/tail-calls
+#+FUNCTIONS: if do cond case and or loop recur
+
+
+=cond= 的每个子句是一个列表 =(测试 结果)=；=else= 子句兜底。
+
+#+BEGIN_SRC zio
+(defun sign [n]
+  (cond
+    ((< n 0) :neg)
+    ((> n 0) :pos)
+    (else :zero)))
+[(sign -1) (sign 0) (sign 9)]
+#+END_SRC
+
+=case= 的测试值*不求值*，尾子句 =(else ...)= 是默认。
+
+#+BEGIN_SRC zio
+(defun size-name [n]
+  (case n 1 :small 2 :medium (else :large)))
+[(size-name 1) (size-name 3)]
+#+END_SRC
+
+=and= / =or= 短路。
+
+#+BEGIN_SRC zio
+[(and 1 2 3) (and 1 nil 3) (or nil false 7) (or)]
+#+END_SRC
+
+=do= 顺序求值取最后一个；=if= 无 else 分支时返回 nil。
+
+#+BEGIN_SRC zio
+[(do 1 2 3) (if false :then)]
+#+END_SRC
+
+=loop/recur= 不消耗栈；函数尾调用同理。
+
+#+BEGIN_SRC zio
+(loop [i 0 acc 1]
+  (if (= i 10)
+    acc
+    (recur (+ i 1) (* acc 2))))
+#+END_SRC

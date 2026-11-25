@@ -1,0 +1,31 @@
+#+TITLE: 续体：call-cc / dynamic-wind
+#+DESCRIPTION: 全位置可用的 call-cc、逃逸语义，以及 dynamic-wind 的进出钩子。
+#+ORDER: 9
+#+RELATED: tutorial/continuations map/call-cc
+#+FUNCTIONS: call-cc dynamic-wind
+
+
+=call-cc= 全位置可用（顶层/尾位置/实参位/初始化位），可多次调用。
+
+#+BEGIN_SRC zio
+(+ 100 (call-cc (fn [k] (k 5))))
+#+END_SRC
+
+逃逸即跳过剩余计算。
+
+#+BEGIN_SRC zio
+(call-cc (fn [k] (k :escaped) :unreached))
+#+END_SRC
+
+续体的作用域是当前顶层 form——跨 form 调用是已知的 0.3 边界（详见语言参考）。
+
+=dynamic-wind= 包装进出钩子；逃逸跑 after，续体重入装 before。
+
+#+BEGIN_SRC zio
+(def trace [])
+(dynamic-wind
+  (fn [] (set! trace (conj trace :in)))
+  (fn [] (set! trace (conj trace :body)) :body-result)
+  (fn [] (set! trace (conj trace :out))))
+trace
+#+END_SRC

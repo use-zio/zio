@@ -251,10 +251,15 @@ function rehypeCJKVerbatim() {
 
 // Metadata keywords arrive as orgast 'keyword' nodes; these are pulled
 // out before conversion so they never leak into the page body. PARENT/
-// CATEGORY/SUMMARY carry the language-map graph structure (consumed by
-// build-map-graph.mjs before render). Everything else (notably #+HTML:,
-// used for literal anchors in adrs) stays for uniorg.
-const metaKeys = new Set(['TITLE', 'DESCRIPTION', 'ORDER', 'PARENT', 'CATEGORY', 'SUMMARY', 'RELATED']);
+// CATEGORY/SUMMARY/RELATED carry the language-map graph structure (consumed
+// by build-map-graph.mjs before render). MODULE/PREREQUISITE/RELATED/CONTRAST/
+// FUNCTIONS place a site page in the star graph (consumed by
+// build-star-graph.mjs via the raw `meta` returned here). Everything else
+// (notably #+HTML:, used for literal anchors in adrs) stays for uniorg.
+const metaKeys = new Set([
+  'TITLE', 'DESCRIPTION', 'ORDER', 'PARENT', 'CATEGORY', 'SUMMARY', 'RELATED',
+  'MODULE', 'PREREQUISITE', 'CONTRAST', 'FUNCTIONS',
+]);
 
 export function renderOrg(source, { filePath } = {}) {
   const meta = {};
@@ -286,5 +291,7 @@ export function renderOrg(source, { filePath } = {}) {
     description: meta.DESCRIPTION ?? '',
     order: Number(meta.ORDER ?? 0) || 0,
     headings,
+    // 原始头部关键字（TITLE/DESCRIPTION/ORDER 之外的归属与关系声明）。
+    meta,
   };
 }

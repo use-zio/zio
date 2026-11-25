@@ -1,6 +1,7 @@
 #+TITLE: 内置库
 #+DESCRIPTION: zio 仓库自带的领域中立库：std、numa、rill 与 interop 边界。每个库的完整符号参考由源码注释生成，可在函数地图搜索。
 #+ORDER: 8
+#+MODULE: manual
 
 * 概览
 

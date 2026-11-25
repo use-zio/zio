@@ -10,7 +10,9 @@
 ;;
 ;; 内容源：concepts-graph.json（只读，apps/site/public/data 侧为源头）。
 ;; 候选路径见 main--content-candidates；默认取 <web-root>/data/，
-;; 因为站点构建产物把 public/ 原样带进 dist/。
+;; 因为站点构建产物把 public/ 原样带进 dist/。站点页面族另读同目录的
+;; site-content.json / symbols.json / star-graph.json（fail-closed）与
+;; search-index.json（可缺）。
 ;;
 ;; 请求循环：沿 groiz http.zio 的 pump 模式——host/http-next 至多阻塞
 ;; 200ms，nil 即空转续泵；请求逐台串行处理（运行时单线程，ADR-012），
@@ -100,7 +102,9 @@
                   :query (get raw :query "")
                   :headers (get raw :headers {})
                   :body (get raw :body nil)
-                  :id (get raw :id 0)}
+                  :id (get raw :id 0)
+                  ;; 顶栏星球导览的数据（错误页渲染拿不到 ctx，随请求带入）。
+                  :nav-modules (get (get ctx :star-graph nil) "modules" [])}
          now (host/clock-ms)
          mounts (get ctx :mounts {})
          prev-active (get state :active "main")
@@ -224,11 +228,15 @@
          site-digest (site--load-digest argv config web-root "site-content.json")
          site (assoc site-json :digest site-digest)
          symbols (site--load-json argv config web-root "symbols.json" true)
-         ;; 星图节点/关系（build-star-graph.mjs 产物）——SSR 邻接与客户端
-         ;; canvas 同源；fail-closed 同站点内容。
+         ;; 星图节点/关系（build-star-graph.mjs 产物）——站点壳（顶栏星球
+         ;; 导览/结构树/邻接）与客户端 canvas 同一份数据；fail-closed 同站点
+         ;; 内容。
          star-graph-json (site--load-json argv config web-root "star-graph.json" true)
          star-digest (site--load-digest argv config web-root "star-graph.json")
          star-graph (assoc star-graph-json :digest star-digest)
+         ;; 全站搜索索引（同一次构建的产物）：缺失降级 nil——/search 页明示
+         ;; 「搜索索引未加载」，不拒服务、不假装无结果。
+         search-index (site--load-json argv config web-root "search-index.json" false)
          build-info (site--load-build-info argv config web-root)
          release (site--load-json argv config web-root "release-latest.json" false)
          listener (host/http-listen {:address bind :timeout-ms 30000 :max-queue 64})
@@ -238,7 +246,7 @@
          ctx (assoc {:bind bind :web-root web-root :app-root app-root
                      :mounts mounts :content content :oidc oidc
                      :site site :symbols symbols :build-info build-info :release release
-                     :star-graph star-graph}
+                     :star-graph star-graph :search-index search-index}
                     :listener listener)
          ;; 启动事实落一行 NDJSON（host/stdio-write），集成时可 grep 定位；
          ;; 失败不打断启动——日志不是关键路径。OIDC 只记是否配置，绝不

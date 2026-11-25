@@ -1,12 +1,17 @@
 ;; router.zio — 版本化路由分发。
 ;;
 ;; 路由面（页面，语义 HTML）：
-;;   GET/HEAD /                              → 302 到 /v/<默认ver>/<默认lang>/concepts
+;;   GET/HEAD /                              → 星空首页（六个一级星球）；旧首页在 /welcome/
+;;   GET/HEAD /search?q=…                    → 全站搜索结果页（顶栏搜索框的无 JS 落点）
+;;   GET/HEAD /manual/                       → 手册落点页（分册与章节）
 ;;   GET/HEAD /v/<ver>/<lang>/concepts       → 概念列表
 ;;   GET/HEAD /v/<ver>/<lang>/concepts/<id>  → 概念页
 ;;   GET/HEAD /v/<ver>/<lang>/experiments/<id> → 实验页
 ;;   无 /v 前缀 = 默认版本/默认语言（/concepts、/experiments/<id> 也成立）
-;;   GET/HEAD 其余路径                        → web-root 静态资源（未命中 404 unknown-route）
+;;   GET/HEAD 其余站点路径                    → site--dispatch 按星图节点分发（/intro/、
+;;                                              /tutorial/<章>/、/syntax/<章>/、/reference/…、
+;;                                              /tools/…、/blocks/…、/playground/）
+;;   GET/HEAD 再其余                          → web-root 静态资源（未命中 404 unknown-route）
 ;;
 ;; API 面（JSON，实验执行；宿主 natives 由并行片交付）：
 ;;   POST   /api/experiments                 → 创建会话
@@ -344,7 +349,7 @@
             ((and (= k 2) (= method "GET")
                   (site--vec-contains ["en" "zh"] (get parts 0 nil)))
               (router--redirect (str "/v/" (get (get ctx :content nil) :default-version "v1")
-                                     "/" (get parts 0 "") "/experiments/" (get parts 1 ""))))
+                                     "/" (get parts 0 "") "/experiments/" (get parts 1 "") "/")))
             ((= k 1)
               (if (= method "GET")
                 (experiments--guarded ctx request sessions id (fn [] (experiments--form-page ctx request sessions id)))
@@ -365,6 +370,12 @@
               (errors--respond request "unknown-route" "" [] {})))))
       ((str-starts-with? path "/api/")
         (errors--respond request "unknown-route" "只有 /api/experiments 一族 API" [] {}))
+      ;; 全站搜索（GET /search?q=…）：结果随查询串变化，不进渲染缓存。
+      ((= path "/search")
+        (let [refusal (router--require-page-method request)]
+          (if (not (nil? refusal))
+            refusal
+            (router--public-page ctx (site--search-page ctx (get request :query "")) cache))))
       ;; P7-b: 访客本人的匿名会话进度页（只渲染调用者自己的记录；
       ;; 个性化内容不进共享缓存——no-store）。
       ((= path "/session")
@@ -378,7 +389,8 @@
       ;; 界面重写面 + 星图：/ 是星空首页（六个一级星球；site-star-map.org
       ;; 「默认发行的二维星图」）。旧首页（hero + REPL + 快速开始）的等价
       ;; 去向是 /welcome/；原「302 到概念列表」的入口形状由
-      ;; /concepts/<ver>/<lang>/ 的 302 兜住。
+      ;; /concepts/<ver>/<lang>/ 的 302 兜住。其余站点页面（手册、文档族、
+      ;; 参考、工具、应用页）走 site--dispatch——组织与归属见 star-graph。
       ((= path "/")
         (let [refusal (router--require-page-method request)]
           (if (not (nil? refusal))

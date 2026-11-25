@@ -1,0 +1,33 @@
+#+TITLE: 续体：call-cc
+#+DESCRIPTION: call-cc 捕获「当前计算的剩余部分」，可多次调用；逃逸、非尾位置与提前返回。
+#+ORDER: 7
+#+PREREQUISITE: tutorial/conditions
+#+RELATED: syntax/continuations map/call-cc
+#+FUNCTIONS: call-cc
+
+完整续体 =call-cc= 捕获「当前计算剩余部分」，可多次调用。全位置可用：顶层、尾位置、实参位、初始化位。
+
+#+BEGIN_SRC zio
+(call-cc (fn [k]
+  (k :escaped)
+  :unreached))
+#+END_SRC
+
+非尾位置同样成立。
+
+#+BEGIN_SRC zio
+(+ 100 (call-cc (fn [k] (k 5))))
+#+END_SRC
+
+=list-product= 风格的提前返回是 call-cc 的经典用法：找到即逃逸。
+
+#+BEGIN_SRC zio
+(defun find-first-even [xs]
+  (call-cc (fn [return]
+    (loop [ys xs]
+      (cond
+        ((nil? ys) nil)
+        ((even? (first ys)) (return (first ys)))
+        (else (recur (rest ys))))))))
+(find-first-even '(1 3 4 6))
+#+END_SRC
