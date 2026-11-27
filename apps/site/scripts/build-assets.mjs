@@ -1,4 +1,4 @@
-// build-assets.mjs — 站点客户端资产管线（Bun.build，替代 Astro 打包）。
+// build-assets.mjs — 站点客户端资产管线（Bun.build）。
 //
 // zioge SSR 重写的资产面（ADR-048 §6：构建期 JS 工具链保留——页面由
 // apps/server Zio SSR 直出，客户端脚本/样式经这里打包成静态产物，随容器
@@ -11,7 +11,7 @@
 //   wasm/ data/ favicon.svg brand/   public/ 原样拷贝（含 site-content.json）
 //   data/site-build-info.json        ADR-049 构建身份（SSR 页脚读取）
 //
-// 入口清单与原 Astro 页面脚本一一对应：
+// 入口清单（每个交互页面一个，SSR 壳按页引入）：
 //   site-entry        全站壳增强（doc-rich/doc-execution/zio-blocks/底部 REPL）
 //   repl-entry        首页与在线运行页 REPL 面板
 //   zio-blocks-editor 积木工坊

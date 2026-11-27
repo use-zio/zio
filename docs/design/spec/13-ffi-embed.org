@@ -1,0 +1,134 @@
+#+TITLE: Zio 语言规范 · 13 外语前缀与反向嵌入
+#+DESCRIPTION: rs//py//js/ 三前缀族的真实语义、host/ 授权原语、反向嵌入入口、跨界值语义与能力拒绝形态。
+#+ORDER: 23
+
+* 本章范围
+
+本章规定 zio 与宿主语言世界的三个接缝：=rs/=（编译进引擎的 Rust
+包）、=py/=（授权的 Python sidecar）、=js/=（两个家族的 JS 面）；以
+及 zio 被嵌入的入口。总体设计见 [[../ffi.org]] 与
+[[../adrs.org][ADR-046]]（能力与根）；本章冻结*已实现且实测/源码可
+核*的部分。前缀名的安装由启动器/宿主决定（AGENTS.md：候选代码、
+库、宏不得自行扩大文件根、可执行文件、环境变量或其他 grants）。
+
+* 前缀族
+
+*** R-FFI-01 rs/ —— 编译进引擎的 Rust 包
+
+- 级别：必须
+- 正文：=rs/xx= 是 =host/xx= 的*别名视角*：每个别名与对应 =host/=
+  名绑定同一 =NativeFunction= 实现——同一 policy 检查、同一能力执
+  法、同一诊断词表（错误报告原始符号，见 R-FFI-05）。别名只对
+  build 内实际存在的 =host/= 名安装：宿主裁剪掉某模块后，其 =rs/=
+  名未绑定而不是谎称存在。首批 15 个（=rs/http-request=、=rs/db-*=
+  ×5、=rs/read-bytes=、=rs/write-atomic=、=rs/mkdir=、=rs/list-dir=
+  、=rs/remove=、=rs/getenv=、=rs/tensor-*×3=）。别名不新增能力。
+- 适用：native 宿主（contribs/native/host）；其他 profile 无 =host/=
+  面时 =rs/= 同样缺席
+- 实现锚点：contribs/native/host/src/lib.rs:270-296（install_rs_aliases）、:250-266（install）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../ffi.org]]（rs/ 节）；[[../adrs.org][ADR-046]]
+
+*** R-FFI-02 host/ —— 授权原语与 policy
+
+- 级别：必须
+- 正文：=host/= 面是嵌入侧的授权原语族（63 个内建，六个
+  arm：storage/transport/tensor/experiments/teach/execution）。安装
+  按 =HostPolicy= 臂展：storage/transport/tensor 各自的读写根、环境
+  变量白名单、网络/进程开关来自 policy；=host/experiment-*= 只在
+  launcher 授权 experiments 时可用（缺授权 fail-closed，每个绑定
+  拒绝而不存在 runner 子进程）；=host/trace-since=（teach arm）只在
+  授予的环境名下臂展；*execution arm 无条件安装*=唯一零授权原语
+  （=host/evaluate-isolated=，其职责就是以零能力跑代码）。policy 根
+  做 canonicalize，symlink 解析不得替换授权根。
+- 适用：native 宿主
+- 实现锚点：contribs/native/host/src/lib.rs:250-266（install 各 arm 注释）、:26-46（HostPolicy 字段）、:133-136（symlink 保留授权拼写）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-048]]（决定 5，experiment 面）
+
+*** R-FFI-03 py/ —— launcher 授权的 sidecar
+
+- 级别：必须（native 宿主面）
+- 正文：=py/start=／=py/eval=／=py/call=／=py/close= 由 launcher 决
+  定解释器与桥脚本（双授权缺一不可，半授权先于任何应用代码拒绝）。
+  传输是 NDJSON 帧协议（=python -I -u= 起桥，进程组隔离、rlimits、
+  双向超时、stderr 封顶）；值走*严格 JSON profile*：i64 内整数精
+  确、非有限数拒绝、不可序列化类型化拒绝，永不 stringify 硬转；
+  会话单例同线程（ADR-014）、=py/close= 幂等。
+- 适用：native 宿主（--app 面）
+- 实现锚点：contribs/native/py/（zio-py crate，NDJSON 桥）；docs/design/ffi.org（py/ 节）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-014]]（句柄本线程）；[[../ffi.org]]
+
+*** R-FFI-04 js/ —— 两个家族
+
+- 级别：必须（分家族陈述，不互为子集）
+- 正文：同一 =js/= 前缀、两个家族，语义*不*互为子集：*wasm 浏览器
+  族*（langs/core/src/wasm.rs，仅 wasm feature）=globalThis= 直通、
+  无句柄，面 =js/eval=、=js/prop=、=js/set=、=js/call=、
+  =js/console-log=、=js/dom-set-text=、点分 =js/<global.path>= 符
+  号，复合值经 JSON 深转、JS 对象为 opaque =#<js-object>=；*native
+  引擎族*（QuickJS）句柄制（=js/new= 建 engine），面 =js/eval(engine,
+  src)=、=js/call=、=js/call-this=、=js/get=、=js/set=、=js/on=、
+  =js/eval-property=，i64/BigInt 精确、非有限数拒绝、对象为
+  =#js<engine>:<slot>= 句柄。WASI 应用在*构建期*拒绝 browser-only
+  头符号（=js/eval=、=js/global=、=js/prop=、=js/require=、
+  =globalThis=）。
+- 适用：wasm 浏览器 / native（QuickJS）；WASI 构建期拒绝 browser-only
+- 实现锚点：langs/core/src/wasm.rs（浏览器族）；contribs/native/js/（QuickJS 族）；langs/cli/src/bundle.rs:325-360（refuse_browser_only）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../ffi.org]]（js/ 节，两族统一=ZIO-030/031 挂账）
+
+* 反向嵌入
+
+*** R-FFI-05 嵌入入口（Rust 侧）
+
+- 级别：必须
+- 正文：Rust 嵌入有*三个入口*：①=language_context_with_io(roots,
+  io_host)= 装配完整语言上下文（内建、模块 loader、编译器面、解释
+  器面），配 =eval_source(ctx, source)= 逐顶层 form 求值返回最后值
+  ——「run this Zio text」的唯一入口；②harness =Session=（compile/
+  eval 信封 + immutable CapabilitySet + SessionDefaults 预算，见
+  [[14-profiles.org][R-PROF-01]]）；③=vm::engine::call_value= 直接
+  调用函数值（续体/宿主回调桥，语义见
+  [[05-callables.org][R-CALL-03]]）。=langs/wasi/src/main.rs= 是最
+  小模板：实现 =IoHost=（每个文件操作过授权根检查）+
+  =run_payload_with(host, payload, true)=。嵌入方*不经过 CLI*，因
+  此脚本授权面（[[10-modules.org][R-MOD-11]]）不适用——授权完全由
+  嵌入者传入的 IoHost/Policy/CapabilitySet 决定。
+- 适用：Rust 嵌入
+- 实现锚点：langs/core/src/bootstrap.rs:285-306（language_context_with_io）、:309-318（eval_source）；langs/core/src/harness.rs:286/391/427（Session::new/compile/eval）；langs/core/src/vm/engine.rs:38（call_value）；langs/wasi/src/main.rs:63-117（IoHost impl）、:119-154（main）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../ffi.org]]（反向嵌入表）
+
+*** R-FFI-06 跨界值语义与能力拒绝
+
+- 级别：必须（拒绝形态）/ 未定义（完整映射，挂账）
+- 正文：*现状*：host/native 内建消费的 Value 集合 =String=、
+  =Integer=、=Map=（键 keyword 或 string）、=Buffer=/bytes 变体、
+  原语直映射；type 不符报类型化错误（=type error: expected string=
+  等）。*能力拒绝形态*：语言侧 =CapabilityDenied= 显示为
+  =capability denied: {capability}=（error.rs Display），host 侧臂
+  内拒绝文案 =capability-denied: …=（如 =capability-denied:
+  environment {name}=）；WASI 文件越界报 =file access denied: {path}
+  is outside every granted root=。*完整值/错误双向映射细则*
+  （WP-09）与统一嵌入合同（ZIO-030）是挂账，Function/Future/Channel
+  等宿主不透明类型的跨界语义未定。
+- 适用：全部 FFI 面
+- 实现锚点：langs/core/src/error.rs:233/450-453/672-675（CapabilityDenied）；contribs/native/host/src/storage.rs:57/527/619（capability-denied 文案）；contribs/native/host/src/values.rs:8-36（arity/string/integer/get 助手）；langs/wasi/src/main.rs:47-53（check 拒绝文案）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../ffi.org]]（WP-09 挂账）
+
+* 待核实
+
+- *待补用例*：R-FFI-01..06 各至少一条（多需宿主面 fixture，建议放
+  tests/conformance/13-ffi-embed/ 或宿主合同测试）。
+- WASI 单文件应用（payload 编译进模块、--grant 边界）已在
+  docs/plan/feature-matrix.md A02 行实跑验收（wasmtime 49/50）；
+  本章按其结果引用，不重复验收。

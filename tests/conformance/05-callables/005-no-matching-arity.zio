@@ -1,0 +1,3 @@
+;; 钉 case-lambda 无匹配子句抛 no-matching-arity condition（R-CALL-06）
+(defn f ([x] :one))
+(try (f 1 2) (catch any :no-arity))

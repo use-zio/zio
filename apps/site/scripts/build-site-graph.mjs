@@ -1,7 +1,7 @@
 // build-site-graph.mjs — 站点内容图：docs 语料（org）+ 结构化页面数据 → site-content.json
 //
 // zioge SSR 重写的内容管线（ADR-048 §6：构建期工具链保留，请求期不依赖
-// Node/Astro）。org → HTML 的 uniorg 管线原样复用（org-render.mjs）；库与
+// Node）。org → HTML 的 uniorg 管线原样复用（org-render.mjs）；库与
 // 工具的 `;;` doc 注释沿用 zio-lib-docs 的解析，markdown 体经 marked 渲染
 // （代码围栏带 .astro-code 类，客户端 doc-rich.js 挂钩不变）。
 //
@@ -73,7 +73,7 @@ function walkOrg(dir, out = []) {
 // data-language——与 shiki 产物同形（doc-rich.js 彩虹括号挂钩不变）；标题
 // 带 slugOf 锚点（与 org 管线同一 CJK 保留规则，符号快捷导航可达）。注意
 // **不带** data-zio-block：只有 org 管线（rehypeZioDoc）给正文 zio 块挂
-// 编辑器；api/tools 的签名块在 Astro 时代就是纯展示（zio-blocks.ts 与
+// 编辑器；api/tools 的签名块一直是纯展示（zio-blocks.ts 与
 // doc-execution 都排除 [data-zio-signature] 内的块）。
 const renderer = new marked.Renderer();
 renderer.code = ({ text, lang }) => {
@@ -179,7 +179,7 @@ for (const meta of Object.values(families)) {
 
 // ── 库与工具参考（;; doc 注释 → markdown → HTML）──────────────────
 // 与 zio-lib-docs.mjs 的 body 构造逐字同形；markdown 渲染用 marked
-// （astro 的 renderMarkdown 不可在构建器外复用——satteri 管线绑定 astro）。
+// （构建期渲染不进请求期，见 ADR-048 §6 的边界）。
 function moduleEntry(dir, prefix, path) {
   const parsed = parseZioDoc(readFileSync(path, 'utf8'));
   const rel = prefix + relative(dir, path);
@@ -263,7 +263,7 @@ api.sort((a, b) => a.file.localeCompare(b.file));
 // 已知路由面与 apps/server 的分发逐项对应——不按前缀放行（/libraries/rill
 // 这类落在已知前缀下的 404 就是前缀放行漏出去的）：
 //   站点页面 /<id>/、固定页、库与工具详情、函数 slug 页、版本化概念/实验
-//   （概念可向早期版本继承）、旧 Astro 路由的 302 别名。
+//   （概念可向早期版本继承）、旧站线路由的 302 别名。
 // org 正文与结构化数据（首页清单、能力路线链接）里的站内链接都必须落在
 // 这个面上——悬空内链即构建失败，不发布 404。
 const cg = JSON.parse(readFileSync(join(siteRoot, 'public', 'data', 'concepts-graph.json'), 'utf8'));
@@ -298,7 +298,7 @@ function knownRoute(path) {
   if ((m = path.match(/^\/v\/([^/]+)\/([^/]+)\/experiments\/([^/]+)$/))) {
     return versionLangOk(m[1], m[2]) && experimentAt.has(`${m[2]}/${m[3]}`);
   }
-  // 旧 Astro 路由：/concepts/<ver>/<lang>[/<id>] 与 /experiments/<lang>/<id>
+  // 旧站线路由：/concepts/<ver>/<lang>[/<id>] 与 /experiments/<lang>/<id>
   // 302 到版本化路由（router.zio）——目标必须真实存在。
   if ((m = path.match(/^\/concepts\/(v[^/]+)\/([a-z]{2})(?:\/([^/]+))?$/))) {
     return m[3] === undefined ? versionLangOk(m[1], m[2]) : conceptResolves(m[1], m[2], m[3]);

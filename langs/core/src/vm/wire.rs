@@ -99,7 +99,7 @@ pub(crate) enum WireInstruction {
     #[serde(rename = "quasi-list")]
     QuasiList,
     #[serde(rename = "handler")]
-    Handler(Vec<(String, usize)>),
+    Handler(Vec<(String, usize, Option<String>)>),
     #[serde(rename = "unhandler")]
     Unhandler,
     #[serde(rename = "clear-error")]
@@ -406,9 +406,12 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::MapN(n) => WireInstruction::MapN(*n),
         Instruction::QuasiConj(splice) => WireInstruction::QuasiConj(*splice),
         Instruction::QuasiList => WireInstruction::QuasiList,
-        Instruction::Handler(table) => {
-            WireInstruction::Handler(table.iter().map(|(a, b)| (a.clone(), *b)).collect())
-        }
+        Instruction::Handler(table) => WireInstruction::Handler(
+            table
+                .iter()
+                .map(|(a, b, c)| (a.clone(), *b, c.clone()))
+                .collect(),
+        ),
         Instruction::Unhandler => WireInstruction::Unhandler,
         Instruction::ClearError => WireInstruction::ClearError,
         Instruction::WithHandlers(n) => WireInstruction::WithHandlers(*n),
@@ -484,8 +487,8 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::QuasiList => Instruction::QuasiList,
         WireInstruction::Handler(t) => {
             let mut table = Vec::with_capacity(t.len());
-            for pair in t.iter() {
-                table.push((pair.0.clone(), pair.1));
+            for (name, target, binding) in t.iter() {
+                table.push((name.clone(), *target, binding.clone()));
             }
             Instruction::Handler(table)
         }
@@ -556,7 +559,9 @@ pub(crate) fn constant_to_wire(c: &Constant) -> WireConstant {
         Constant::Dotted(v) => WireConstant::Dotted {
             value: v.iter().cloned().collect(),
         },
-        Constant::Rational(r) => WireConstant::Rational { text: r.to_string() },
+        Constant::Rational(r) => WireConstant::Rational {
+            text: r.to_string(),
+        },
         Constant::Complex(real, imag) => WireConstant::Complex {
             real: *real,
             imag: *imag,
@@ -597,10 +602,11 @@ pub(crate) fn wire_to_constant(w: &WireConstant) -> Result<Constant, EvalError> 
         // ADR-053: the exact text re-parses into the normalized ratio at
         // decode time; a malformed or integer-valued payload is a typed
         // decode failure, never a float coercion.
-        WireConstant::Rational { text } => Constant::Rational(
-            crate::syntax::parse_exact_ratio(text)
-                .map_err(|reason| EvalError::custom(format!("malformed rational on wire: {reason}")))?,
-        ),
+        WireConstant::Rational { text } => {
+            Constant::Rational(crate::syntax::parse_exact_ratio(text).map_err(|reason| {
+                EvalError::custom(format!("malformed rational on wire: {reason}"))
+            })?)
+        }
         WireConstant::Complex { real, imag } => Constant::Complex(*real, *imag),
     })
 }
@@ -652,7 +658,7 @@ mod tests {
             Instruction::MapN(1),
             Instruction::QuasiConj(true),
             Instruction::QuasiList,
-            Instruction::Handler(vec![("probe-catch".into(), 0)]),
+            Instruction::Handler(vec![("probe-catch".into(), 0, None)]),
             Instruction::Unhandler,
             Instruction::ClearError,
             Instruction::WithHandlers(1),

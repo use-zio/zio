@@ -209,7 +209,6 @@ fn scheduler_spawn(
         Fiber {
             snapshot: None,
             entry: Some(args[1].clone()),
-            op: String::new(),
             scope: None,
         },
     );

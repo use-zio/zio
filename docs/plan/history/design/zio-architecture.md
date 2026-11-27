@@ -176,7 +176,7 @@ DOM、Node 内建模块与 npm 按 profile 声明，不跨 profile 假装兼容�
 
 ## 4 规划性能目标
 
-当前可复现的 AST 测量见[AST evaluator baseline](../../../benchmarks/README.md)。
+当前可复现的 AST 测量见[AST evaluator baseline](../../../../benchmarks/history/README.md)。
 字节码运行时已有源码，不代表本轮验证加速；优化 ZIR/JIT 为规划。
 
 本页不复制某台机器上的当前耗时。已批准设计中的 VM/JIT 性能数字仅是未来

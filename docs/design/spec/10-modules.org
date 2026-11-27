@@ -1,0 +1,200 @@
+#+TITLE: Zio 语言规范 · 10 模块
+#+DESCRIPTION: module/require/export、导入冲突、限定名、循环依赖、模块路径解析、load 与模块的分工、defpackage 与脚本授权面。
+#+ORDER: 20
+
+* 本章范围
+
+本章规定模块系统：模块定义（=module=）、导出（=:export= 与 =export=）、
+导入（=require= 的 =:refer=/:as=）、限定名、循环依赖、文件模块的路径
+解析与根序、=load= 与模块的分工、=defpackage= 与包的关系，以及脚本
+授权面的现状缺口。包清单与包身份的内容在 [[../packages.org]] 与
+[[../adrs.org][ADR-055]]，本章不重复。
+
+术语说明：语言只有 =module=/=require=/=export= 三个记法；=provide=
+（CL 记法）在实现与设计文档中均不存在，本章按实际实现写。
+
+* 模块定义
+
+*** R-MOD-01 module 形式与注册
+
+- 级别：必须
+- 正文：=(module :a.b clause … body …)= 定义名为 =a.b= 的模块。名字是
+  keyword 或 symbol、按 =.= 分段；=:export= 子句只能紧跟名字之后；
+  body 在*新的子环境*求值。模块定义完成即注册进模块表；同名重注册
+  替换旧模块且即刻可见（旧引用别名不自动跟随）。body 内自引用
+  =require= 同名模块是类型化错误（文案 =circular require: module {name}
+  is still being defined=）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/module_forms.rs:14-108（do_module）、:99-108（构造+validate+register）、:227-232（自引用检测）；langs/core/src/module.rs:122-125（register=remove+push）
+- 合同测试：待补用例（推荐 tests/conformance/10-modules/）
+- 验证用例：待补用例（重注册后 require 得新值）
+- 相关决定：[[../adrs.org][ADR-055]]（包/模块关系）
+
+*** R-MOD-02 导出面
+
+- 级别：必须
+- 正文：模块的导出面是 =:export= 声明与 body 内 =(export name …)= 调用
+  收集结果的并集。导出名必须是本模块环境自己的绑定（函数槽或值槽，
+  见 [[04-evaluation.org][R-EVAL-12]]），继承来的名字不可导出——否则
+  类型化错误 =module {name} export {sym} is not an owned binding=。
+  不在导出面上的名字从模块外不可见（含经 =:refer= 显式点名，见
+  R-MOD-04 的错误形态）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/module_forms.rs:39-73（:export 子句）、:89-97（(export …) 合并）、:115-152（do_export）；langs/core/src/module.rs:43-56（validate_exports）、:58-66（exported）
+- 合同测试：待补合同
+- 验证用例：待补用例（未导出名 (module :m.h (def hidden 9) (export shown)) → symbol not found: hidden）
+- 相关决定：无（现行合同）
+
+*** R-MOD-03 文件模块的导出形态（已知缺陷 FIX-MOD-1）
+
+- 级别：必须（以顶层 =(export …)= 为准；=:export= 包裹形态见缺陷登记）
+- 正文：经模块装载器加载的文件里，顶层 =(export name …)= 调用是导出
+  记法（实测 =(defn triple [x] (* 3 x))= + =(export triple)= 后
+  =(triple 7)= → =21=）。*已知缺陷 FIX-MOD-1*：文件内 =(module
+  :demo.util :export [double] …)= 包裹形态经 loader 加载后导出面为
+  空——require 后引用报 =module demo.util does not export owned
+  binding double=（:refer/别名/限定名均失败），而内联 =module= 的
+  同形态正常（=(demo.util/double 21)= → =42=）：=:export= 子句只有内联
+  do_module 收集（module_forms.rs:39-73），loader 面只消费 =(export …)=
+  调用。此为要修的缺陷，待装载器统一两形态后，本条升级为对 =:export=
+  包裹形态同样必须级。在修复落地前，文件模块一律用顶层 =(export …)=。
+- 适用：core 0.7.x
+- 实现锚点：langs/core/src/bootstrap.rs:179-235（loader 求值与注册）；langs/core/src/special/module_forms.rs:39-73（仅内联收集 :export）
+- 合同测试：待补合同（建议钉住：文件模块顶层 (export …) 有效）
+- 验证用例：待补用例（修复后：文件 (module … :export …) 与内联一致）
+- 相关决定：无（缺陷跟踪 FIX-MOD-1）
+
+* 导入
+
+*** R-MOD-04 require 与 :refer / :as
+
+- 级别：必须
+- 正文：=(require :a.b)= 把导出面展开导入当前环境（每个导出名各建一个
+  绑定）。=(require :a.b :refer [x y])= 只导入点名；不在导出面的点名
+  是类型化错误（=module a.b does not export owned binding x=）。
+  =(require :a.b :as alias)= 把别名绑定为*关键字 map*=（=alias= 不是
+  命名空间）：=(get alias :x)= 取导出值，未导出名不在 map 里。=require=
+  的模块已装载时直接用缓存，不重新求值文件。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/module_forms.rs:203-354（do_require）、:256-286/:328-337（:refer）、:338-350（:as）、:327（空导出面）、:330-335（不在导出面错误）
+- 合同测试：待补合同
+- 验证用例：待补用例（:as → (get p :a)；:refer 越点名报错）
+- 相关决定：[[../adrs.org][ADR-055]]
+
+*** R-MOD-05 导入冲突
+
+- 级别：必须
+- 正文：两个不同来源的模块向同一环境安装同名绑定是类型化错误（文案
+  =import conflict: requiring {source} would install {key}, but {key}
+  is already imported from {from}; use :as or a narrower :refer=）；
+  本地已有同名绑定时首次 =require= 同样冲突（=…already defined in
+  this scope…=）。冲突不静默遮蔽。同一来源重复 require 幂等；再次
+  require 时被本地定义遮蔽的导入名按遮蔽处理、不覆盖。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/env.rs:220-260（set_imported 分支与文案）
+- 合同测试：待补合同
+- 验证用例：待补用例（两个模块导出同名 → import conflict）
+- 相关决定：[[../adrs.org][ADR-024]]（细节则）
+
+*** R-MOD-06 限定名
+
+- 级别：必须
+- 正文：=name.part= 形式的符号在求值时按「已 require 且注册中的模块
+  =name= 的导出 =part=」解析；解析器取最后一个 =/= 前的段作模块名。
+  模块未 require（或不存在）、=part= 不在导出面时按普通未绑定符号
+  报 =symbol not found: name/part=。限定名与 =:refer= 导入的裸名可
+  并存，指向同一导出值。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/module_forms.rs:359-367（resolve_qualified）；langs/core/src/special/bindings.rs:238-292（do_function 解析序中 module_forms::resolve_qualified）
+- 合同测试：待补合同
+- 验证用例：待补用例（内联 (module :m.q :export [n] …) → (m.q/n)）
+- 相关决定：无（现行合同）
+
+*** R-MOD-07 循环依赖
+
+- 级别：必须
+- 正文：模块求值期自引用是类型化错误（R-MOD-01）。文件级循环
+  （a.zio require b、b require a）由装载器的路径栈检测，报
+  =circular require detected: {a} → {b}=。模块图必须是 DAG。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/module.rs:147-156（begin_loading 路径栈）
+- 合同测试：待补合同
+- 验证用例：待补用例（两文件互 require）
+- 相关决定：无（现行合同）
+
+* 路径与装载
+
+*** R-MOD-08 模块路径与根序
+
+- 级别：必须
+- 正文：模块名 =a.b.c= 映射到模块根下 =a/b/c.zio=（=.zio= 后缀强制，
+  不是 =a.b.c.zio= 文件名平铺）；名字含 =/=\=:= 或空段是 =invalid module
+  name=。模块根按序：=--lib-dir=/=ZIO_PATH= 显式根 → =zio.lock= 锁定
+  包根 → 进程 CWD 追加；解析路径 canonicalize 后必须仍在授予根内
+  （symlink 逃逸拒绝，=module {p} resolves outside the granted roots=，
+  路径规范见 [[../adrs.org][ADR-046]]）；所有根都未命中报 =module not
+  found: {name} (searched the granted roots only)=。文件模块在新的子
+  环境求值一次、缓存注册；求值期当前 source 目录切到模块目录（影响
+  R-LIB-11 的 =load= 相对解析），结束后恢复。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/bootstrap.rs:77-129（resolve_with_io）、:179-235（loader）、:219（source_dir）；langs/cli/src/main.rs:45-59（language_roots 根序）
+- 合同测试：待补合同
+- 验证用例：待补用例（--lib-dir + demo/util.zio 布局）
+- 相关决定：[[../adrs.org][ADR-046]]、[[../packages.org]]（包根）
+
+*** R-MOD-09 load 与 require/module 的分工
+
+- 级别：必须
+- 正文：=load=（[[12-stdlib.org][R-LIB-11]]）是*文本拼接*：逐顶层 form
+  在引擎根环境求值，无导出面、无隔离、副作用直入全局，每次调用重新
+  求值。=module=/=require= 是*隔离*：子环境 + 导出面 + 缓存。跨文件
+  复用用模块；一次性脚本拼装用 load。两者不可混用的典型错误：把
+  =(export …)= 写在被 =load= 的文件里（export 面只由模块装载器消费）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/io.rs:301-345（do_load）；langs/core/src/bootstrap.rs:179-235（loader）
+- 合同测试：待补合同
+- 验证用例：待补用例（load 相对路径按 source_dir）
+- 相关决定：无（现行合同）
+
+* defpackage 与包
+
+*** R-MOD-10 defpackage
+
+- 级别：应当
+- 正文：=(defpackage :name (:use :p1) (:export x))= 声明包并 intern
+  符号。=:use= 的目标包必须已注册，否则类型化错误（=defpackage :{name}
+  uses :{use}, but no package with that name is registered=）。同名重
+  声明铸*新*包身份并携带旧 interned 集：旧对象存活但不再注册（ADR-024
+  细则 2）。包与模块是两套设施：包管符号身份（intern），模块管代码
+  装载；包清单内容见 [[../packages.org]]。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/zos_forms.rs:396 起（do_defpackage）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-024]]、[[../adrs.org][ADR-055]]
+
+* 授权面
+
+*** R-MOD-11 脚本与 --app 的宿主能力差异（现状缺口）
+
+- 级别：未定义（现状记录，待补）
+- 正文：普通脚本模式（=zio script.zio=）的宿主面只有标准库与文件 IO
+  授权；=argv=、进程、网络等宿主能力目前只在 =--app= 应用面存在
+  （应用装载提供 entry/app_root/app_share/resource_root 等授予）。实测
+  脚本模式 =(config :argv)= 报 =symbol not found: config=——脚本拿不到
+  命令行参数是*现状缺口*，不是设计决定：脚本模式是否应当有受限 argv、
+  config 应以何种形态暴露，待裁决（见 [[00-conventions.org][OPEN-1]]
+  同级问题）。在此裁决前，脚本不得假设存在任何宿主配置读法。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/cli/src/main.rs:538-720（--app 装载面）、:330-352（AppLaunch 授予结构）、:555（--app 下 argv 来源）
+- 合同测试：待补合同（--app 面在发行工作流验证，脚本面可钉 (config :argv) 缺失）
+- 验证用例：待补用例
+- 相关决定：待裁决
+
+* 已知缺陷
+
+- *FIX-MOD-1（文件模块 =:export= 包裹形态导出面为空）*：R-MOD-03 记录；
+  loader 面与内联面对 =:export= 子句处理不一致，属要修的缺陷。修复后
+  R-MOD-03 升级为两形态必须级，本条删除。
+- *待补用例*：R-MOD-01/02/04/05/06/07/08/09 各至少一条（目录
+  tests/conformance/10-modules/；R-MOD-03/11 按现状钉住）。

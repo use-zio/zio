@@ -1,0 +1,2 @@
+;; R-ERR-05（catch 类别分派）：division-by-zero 类别命中后返回 handler 体末值。
+(println (try (/ 1 0) (catch division-by-zero 42)))

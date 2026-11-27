@@ -1,0 +1,4 @@
+;; 钉重复 deliver 首次为准（R-CONC-01）
+(def p (promise))
+(deliver p :first)
+(deref (deliver p :second))

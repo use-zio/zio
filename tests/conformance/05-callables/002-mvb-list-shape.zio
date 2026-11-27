@@ -1,0 +1,2 @@
+;; 钉多值主值协议（R-CALL-08）：multiple-value-bind 绑定名必须 list
+(multiple-value-bind (a b) (values 1 2) (+ a b))

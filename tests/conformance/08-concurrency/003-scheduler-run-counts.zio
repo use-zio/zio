@@ -1,0 +1,4 @@
+;; 钉调度器协作驱动完成计数（R-CONC-04）：spawn 的纤程执行后 run! 返回完成数 1
+(def s (scheduler-new))
+(scheduler-spawn! s (fn [] :ran))
+(scheduler-run! s)

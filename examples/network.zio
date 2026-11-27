@@ -1,0 +1,86 @@
+;; examples/network.zio —— HTTP 通讯示例（--app 模式）：服务端 + 客户端
+;;
+;; zio 的网络面是 host/http-*（HTTP 客户端与服务端半边都在；没有裸 TCP
+;; socket 绑定，最小 TCP echo 不可行，HTTP 即边界）。一个 OS 进程里只有
+;; 一个协作式单线程调度器，http-next / http-request 都是阻塞 native，
+;; 服务端与客户端不能在同一进程内互相等待——所以本示例一个文件两个角色，
+;; 由第一个 argv 参数选择：
+;;
+;;   server：起 HTTP 服务，GET /health 返回 JSON、GET /sum?a=&b= 解析
+;;           query 做加法、其余 404；无请求时轮询等待。
+;;   client：对 127.0.0.1:8991 发三个请求（/health、/sum?a=19&b=23、
+;;           /nope）并打印状态与响应体。
+;;
+;; 这是 --app 模式示例：普通脚本模式没有 host 能力面（network 能力由
+;; launcher 授予），host/* 会报 symbol not found。
+;;
+;; 完整运行命令（两个终端，或用 & 串成一个命令）：
+;;   ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;     --app examples/network.zio --app-root /tmp/zio-net-demo --args server &
+;;   sleep 1
+;;   ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;     --app examples/network.zio --app-root /tmp/zio-net-demo --args client
+;;   curl -s http://127.0.0.1:8991/health        # 也可用 curl 验证服务端
+;;   curl -s "http://127.0.0.1:8991/sum?a=19&b=23"
+;;
+;; 已知坑（都撞过）：
+;; 1. http-next 是 (srv timeout-ms) 两参，无请求时返回 nil——服务端必须
+;;    loop-recur 自己轮询；http-request 是同步阻塞调用。
+;; 2. http-reply 是 (srv id response) 三参；response 的 "headers" 是必填
+;;    对象（缺了报 invalid-input: HTTP response headers must be an
+;;    object），"status"/"body" 与其同级。
+;; 3. 请求/响应 map 都用关键字键：请求 :method :path :query :id，响应
+;;    :status :headers :body；:body 是 buffer，(buffer->string body) 转文本。
+;; 4. loop 体必须是单个表达式（多句要包 do）；when 体同理。
+;; 5. 端口被占报 backend-failed: Address already in use；本例用 8991。
+
+(def port 8991)
+(def base (str "http://127.0.0.1:" port))
+
+(defn query-sum [query]
+  (apply + (map (fn [kv] (string->number (second kv)))
+                (map (fn [kv] (str-split "=" kv))
+                     (str-split "&" query)))))
+
+(defn route [req]
+  (let [path (get req :path)
+        query (get req :query)]
+    (if (= path "/health")
+      {"status" 200 "headers" {"content-type" "application/json"} "body" "{\"ok\":true}"}
+      (if (= path "/sum")
+        {"status" 200 "headers" {"content-type" "application/json"}
+         "body" (json-stringify {"sum" (query-sum query)})}
+        {"status" 404 "headers" {"content-type" "text/plain"} "body" "not found"}))))
+
+(defn serve []
+  (def srv (host/http-listen {"address" (str "127.0.0.1:" port)}))
+  (println "=== listening on" (str "127.0.0.1:" port))
+  (loop [i 0]
+    (when (< i 600)
+      (let [req (host/http-next srv 200)]
+        (if req
+          (do (host/http-reply srv (get req :id) (route req))
+              (println "=== served" (get req :path) (if (= (get req :query) "") "" (str "?" (get req :query))))
+              (recur (inc i)))
+          (recur (inc i))))))
+  (host/http-close srv)
+  (println "=== server done"))
+
+(defn fetch [path]
+  (let [r (host/http-request {"url" (str base path)})]
+    [(get r :status) (buffer->string (get r :body))]))
+
+(defn client []
+  (def h (fetch "/health"))
+  (def s (fetch "/sum?a=19&b=23"))
+  (def nf (fetch "/nope"))
+  (println "=== health:" h)
+  (println "=== sum:" s)
+  (println "=== 404:" nf)
+  (println "=== network done"))
+
+(defn main [argv config]
+  ;; main 的 argv 只含 --args 之后的值（CLI 旗标不进来），角色取第一个。
+  (if (and (> (count argv) 0) (= (first argv) "server"))
+    (serve)
+    (client)))

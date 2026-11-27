@@ -2,7 +2,7 @@
 #+DESCRIPTION: 更新：2026-10-24。查询、AST／源码定义元循环／显式 VM 的同步 condition/restart、部分执行 harness 与独立 stdio MCP 服务已有实现；预算/取消条件、完整预算、长会话和远程恢复仍未完成。下文把
 #+ORDER: 6
 
-更新：2026-10-24。查询、AST／源码定义元循环／显式 VM 的同步 condition/restart、部分执行 harness 与独立 stdio MCP 服务已有实现；预算/取消条件、完整预算、长会话和远程恢复仍未完成。下文把当前接口与设计目标分开；详细结构见[[../../plan/history/design/ai-language-interaction.md#4-查询合同-v1zio-003][AI 交互设计 §4]]，当前证据见[[../../plan/feature-matrix.md][特性矩阵]]。
+更新：2026-10-24。查询、AST／源码定义元循环／显式 VM 的同步 condition/restart、部分执行 harness 与独立 stdio MCP 服务已有实现；预算/取消条件、完整预算、长会话和远程恢复仍未完成。下文把当前接口与设计目标分开；详细结构见[[../plan/history/design/ai-language-interaction.md#4-查询合同-v1zio-003][AI 交互设计 §4]]，当前证据见[[../plan/feature-matrix.md][特性矩阵]]。
 
 一个新语言想让 AI 用起来，除了让模型能写出正确括号，还需要回答几个实际问题：它怎样找到可用函数，怎样确认某项特性真的存在，怎样运行实验，以及程序出问题后怎样继续？
 

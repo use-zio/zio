@@ -137,7 +137,7 @@ target/release/zio-cli \
 
 ## 自验证
 
-`--image` 与下文的镜像资源覆盖来自 P7-a 的本地工作区验证，依赖配套的自检和打包脚本改动。源码模式是当前提交可直接使用的自检入口。验证范围见 [版本计划](../../docs/plan/next-release-zioge-live-site.md#115-官网加载版本化-zio-产物审查提案)。
+`--image` 与下文的镜像资源覆盖来自 P7-a 的本地工作区验证，依赖配套的自检和打包脚本改动。源码模式是当前提交可直接使用的自检入口。验证范围见 [版本计划](../../docs/plan/history/next-release-zioge-live-site.md#115-官网加载版本化-zio-产物审查提案)。
 
 ```sh
 cargo build -p zio-cli -p zio-host --bin zio-cli --bin zio-experiment-runner
@@ -171,8 +171,9 @@ apps/server/
 ## 边界与已知事项
 
 - 实验页的原生表单支持无 JS 执行、观察和重置，浏览器证据见
-  [P7-a 交付闭环](../../docs/plan/next-release-zioge-live-site.md#114-p7-a-交付闭环)。
-- 当前部署的构建入口仍使用 Astro 和 nginx，镜像自检用于验证切换前的本地启动链。
+  [P7-a 交付闭环](../../docs/plan/history/next-release-zioge-live-site.md#114-p7-a-交付闭环)。
+- 站点镜像已切换到 zioge SSR 壳（Astro 构建期已退役，见
+  docs/plan/architecture-reset.md C02）；镜像自检用于验证本地启动链。
 - 上游 stdlib 缺陷（已在 content.zio 注释登记）：`(into <列表> <向量>)` 会经
   `(rest <向量>)` 无限递归挂死（into 的列表分支只在 from 为列表时终止于
   nil）。本片以「先 `(into [] …)` 落向量再合并」绕开，未触碰 `langs/**`。

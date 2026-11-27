@@ -5,19 +5,18 @@ ZOS objects and the self-hosting compiler frontend, for browser and Node
 embedding. The native CLI runs the same core, but the WASM package is a
 separate host surface: it exposes a session API, not the native host
 (file access, processes, QuickJS bindings). Capability status is tracked
-in the [feature matrix](https://github.com/use-zio/zio/blob/main/plan/feature-matrix.md),
+in the [feature matrix](https://github.com/use-zio/zio/blob/main/docs/plan/feature-matrix.md),
 which is the authority on what runs where.
 
-Published on every `v*` release; the npm version matches the Zio tag.
+The release workflow builds the npm package from the matching Zio tag.
 
-## Install the alpha preview
+## Install
 
 ```sh
-npm install @lszio/zio-core@alpha
+npm install @lszio/zio-core
 ```
 
-Version 0.2.2 is an alpha preview. Both npm packages use the `alpha` tag;
-`latest` still resolves to 0.2.1. Use `@0.2.2` to pin this exact preview.
+Pin a published version with `@lszio/zio-core@<version>`. The `alpha` channel is used for tagged prereleases. See the [release guide](https://github.com/use-zio/zio/blob/main/docs/plan/release.md) for publication status.
 
 ## Node (>= 18)
 

@@ -1,0 +1,165 @@
+#+TITLE: Zio 语言规范 · 11 错误与条件
+#+DESCRIPTION: 错误值与消息格式、span 归属、读错误、EvalError 变体清单、try/catch 可捕获类别、条件与动态处理器、restart、unwind-protect；错误分类学待裁决提案。
+#+ORDER: 21
+
+* 本章范围
+
+本章规定错误的形态、归属与可捕获性，以及条件（condition）／动态处理器／
+restart／清理（cleanup）机制。实现锚点：langs/core/src/error.rs、
+langs/core/src/special/zos_forms.rs（try/catch）、special/condition.rs。
+机制合同的历史底稿：docs/plan/history/specs/2026-10-16-zio-condition-restart-contract.md
+（condition/restart 最小语义，D09）、
+docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
+（执行 harness 合同：预算 §8、取消 §9、错误 §10）。求值面见
+[[04-evaluation.org]]。
+
+* 错误形态与文本
+
+*** R-ERR-01 错误值与消息格式
+
+- 级别：必须
+- 正文：运行时错误是携带消息与可选源码位置的错误值；会话面文本格式固定
+  为 =Error: <message> at line L, col C=，无位置信息时省略位置后缀。
+  行列从 1 计。CLI 顶层以 =Error: = 前缀打印错误。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/error.rs:52（Display 格式 =at line {}, col {}=）、:113-116（SpanContext::location）、langs/cli/src/main.rs:759（=eprintln!("Error: {e}")=）
+- 合同测试：runtime_contract.rs（错误文本断言）、numeric_boundary_contract.rs（"integer overflow" 等文案）
+- 验证用例：tests/conformance/04-evaluation/002-let-parallel-bindings.zio（error 类，stderr 含 "symbol not found: x"）
+- 相关决定：[[../adrs.org][ADR-021]]（错误文本是三面合同面）
+
+*** R-ERR-02 span 归属
+
+- 级别：必须
+- 正文：错误归属到引发它的源码位置；宏展开内引发的错误归属*调用点*的
+  span（不是宏定义处）；reader 拒绝的非法字面量携带该 token 的 span。
+  无源码位置的错误（合成值、内部错误）省略位置后缀。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/error.rs:97-116（SpanContext）
+- 合同测试：macro_hygiene_contract.rs::expansion_and_runtime_errors_carry_the_call_site_span；lexer_literal_contract.rs::malformed_literals_carry_the_token_span_inside_a_form
+- 验证用例：待补用例（错误位置断言：=(car nil)= 报 at line 1, col 1）
+- 相关决定：[[../adrs.org][ADR-021]]
+
+*** R-ERR-03 读错误
+
+- 级别：必须
+- 正文：词法与语法错误是*类型化*读错误，不静默吞掉：未闭合（UnexpectedEOF）、
+  意外 token（UnexpectedToken）、未知 =#= dispatch（UnknownDispatch）、
+  map 奇数元素（OddMapElements）、非法字符串（MalformedString）、整数越界
+  （IntegerOutOfRange）、非法数字（MalformedNumber）、块注释未终止
+  （UnterminatedBlockComment）、点对错位（NothingBeforeDot /
+  ExtraFormAfterDot / DottedTailOutsideParenList）、分母为零的有理数字面量
+  （RationalLiteralDivisionByZero）、嵌套超限（NestingTooDeep，上限 4096）。
+  自举 meta evaluator 遇到它尚不支持的语法响亮拒绝（MetaFaceUnsupported），
+  不静默分歧。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/error.rs:8-53（ReaderError）；langs/core/src/reader/reader.rs:14（MAX_NESTING = 4096）
+- 合同测试：reader_dispatch_contract.rs；lexer_literal_contract.rs；syntax_atom_contract.rs
+- 验证用例：待补用例（未知 dispatch / 未终止块注释）
+- 相关决定：[[../adrs.org][ADR-034]]（dispatch 拒绝语义）、[[../adrs.org][ADR-053]]（点对/有理数读法）
+
+*** R-ERR-04 运行时错误变体清单
+
+- 级别：必须
+- 正文：求值错误（EvalError）按变体冻结如下（langs/core/src/error.rs:141-321）：
+  符号解析——=symbol not found=（SymbolNotFound :142）、函数未定义
+  （UndefinedFunction :147，Lisp-2 头位解析未中）、值位读函数槽名
+  （FunctionHint :151，带 =#'= 提示）、特殊形式名取函数值
+  （SpecialFormHint :157）；类型与参数——NotAFunction :171、WrongArgCount
+  :175、WrongArgCountMin :180、MissingRequiredArg :190、WrongArgCountRange
+  :195、IndexOutOfBounds :201、TypeError :206；数值——DivisionByZero :211；
+  形态——InvalidForm :214、MacroError :215、RecurNotTail :216、
+  RecurWithoutLoop :219；预算与宿主边界——Cancelled :225（取消）、
+  CapabilityDenied :233（能力拒绝）、TimedOut :287（墙钟超时）、
+  LoadError :295（镜像加载）、ReadOnlyPath :301、QuotaExceeded :309、
+  EncodingError :317；条件与控制转移——Condition :241（未捕获条件）、
+  RestartRequested :249、ContinuationTransfer :260、Paused :273、
+  WithCleanupError :279（body 失败且清理也失败）；效果——UnhandledEffect
+  :161；兜底——Custom :321。=ParkEffect=（:170）不是错误面：fiber 停靠由
+  调度驱动消化，不以错误呈现（[[../adrs.org][ADR-032]]）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/error.rs:141-321
+- 合同测试：runtime_contract.rs；lisp2_contract.rs（UndefinedFunction/FunctionHint 文案）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（函数类错误拆分）、[[../adrs.org][ADR-046]]（I/O 类错误）
+
+* 可捕获性：try / catch
+
+*** R-ERR-05 catch 类别与错误对象
+
+- 级别：必须
+- 正文：=try= 的 catch 子句尾置；类别名*只有六个*：=any=、=error=、
+  =symbol-not-found=、=type-error=、=wrong-arg-count=、=division-by-zero=。
+  错误到类别的映射：符号解析四变体 → =symbol-not-found=；TypeError →
+  =type-error=；参数计数四变体 → =wrong-arg-count=；DivisionByZero →
+  =division-by-zero=；UnhandledEffect → =unhandled-effect=（可被 =any=
+  捕获，不在具名清单）；其余一律 → =error=。=any= 匹配一切；
+  RestartRequested（restart 控制转移）*不被* catch 拦截。两元素 catch
+  （=(catch type body)=）在 =*error*= 绑定消息串；三元素
+  （=(catch type e body)=）另把 =e= 绑定为错误对象 map（含 =:type= 与
+  =:message=）。未知类别名在 AST/meta 面是 parse 时拒绝（面差异见本章
+  已知偏差 FIX-ERR-1）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/zos_forms.rs:516-522（类别表）、:657-674（extract_error_type 映射）、:579-622（do_try；RestartRequested 旁路 :607-608；*error* 绑定）、:530-578（parse_catch_clause；三元素错误对象；未知类别拒绝 :554-562）
+- 合同测试：condition_restart_contract.rs；meta_condition_contract.rs
+- 验证用例：待补用例（=(try (/ 1 0) (catch division-by-zero "caught"))= → "caught"）
+- 相关决定：[[../adrs.org][ADR-043]]（unhandled-effect 类别）
+
+* 条件、动态处理器与清理
+
+*** R-ERR-06 条件与动态处理器
+
+- 级别：必须
+- 正文：条件是一等值（有名字、载荷与自身 span）。=(with-handlers
+  ((name handler-fn) …) body…)= 在 body 期间动态绑定处理器：handler 函数
+  在入口求值；signal 点按*内层优先*匹配；handler 正常返回=拒绝该条件
+  （继续向外传播）。=(restart-case body (name (params) body2…) …)= 为
+  body 的动态范围绑定具名 restart，调用参数个数不符是合同错误；restart
+  调用是内部控制转移，穿透 catch。未捕获条件呈现为 =uncaught-condition:
+  <name>= 错误（携带载荷与 span）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/condition.rs:133-186（with-handlers）、:191-276（restart-case）、:276-326（invoke/find-restart）、:61-102（condition?/signal-condition!/error!）；langs/core/src/error.rs:241-256
+- 合同测试：condition_restart_contract.rs（row1–row8、row11；restart_frames_do_not_outlive_their_scope；tail_position_* 三例）；vm_condition_contract.rs
+- 验证用例：待补用例
+- 相关决定：docs/plan/history/specs/2026-10-16-zio-condition-restart-contract.md（D09）；[[../adrs.org][ADR-043]]
+
+*** R-ERR-07 unwind-protect 清理
+
+- 级别：必须
+- 正文：=(unwind-protect body cleanup…)=：body 求值后*无论正常、错误、
+  restart 转移*都逐个求值清理 form（非尾位）；body 的值是正常路径的值。
+  body 失败且清理也失败时两者都报告——原错误在前（WithCleanupError），
+  不恢复执行。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/condition.rs:327-368（do_unwind_protect）、:44-58（finish_protected）；langs/core/src/error.rs:279-286
+- 合同测试：condition_restart_contract.rs::row5_cleanup_order_on_normal_exit / …_condition_exit / …_restart_transfer、::row6_cleanup_failure_reports_original_first_and_does_not_resume、::tail_position_unwind_protect_runs_cleanup_after_body
+- 验证用例：待补用例
+- 相关决定：D09 合同 §5
+
+* 待裁决与待核实
+
+- *待裁决 OPEN-ERR-A 错误分类学*：现行系统没有正式的错误分类学——
+  catchable 类别只有 R-ERR-05 的六项，EvalError 的 20+ 变体（R-ERR-04）
+  没有公开的分类层级，用户无法定义可捕获的条件类型层级。提案最小分类
+  （*仅提案，待用户裁决，本规范不选*）：读错误 / 编译错误 / 运行时错误 /
+  预算与取消 / 宿主边界 / 能力拒绝 六类。选项：
+  - A. 维持现状——catchable 六类别文档化，变体不设公开层级；
+  - B. 引入分层错误类别枚举（上述六类），catch 类别从层级派生，用户
+    条件类型可注册到层级；
+  - C. CL 式完整 condition 类型层级（serious-condition/error/…），
+    catch 类别映射到层级节点。
+  登记：eval-pipeline.org「尚需裁决的协议细节」；与 [[00-conventions.org]]
+  OPEN 列表互通。
+- *待核实 VERIFY-ERR-1*：=(error "boom")= 的顶层消息显示为带引号的
+  ="boom"=（消息取值的读语法打印，与 [[02-values.org]] 打印契约一致但
+  观感存疑），是否改为原样文本待产品裁决。
+- *待补用例*：R-ERR-02（错误位置断言）、R-ERR-03（未知 dispatch /
+  未终止块注释）、R-ERR-05（catch 命中与 *error*）、R-ERR-06
+  （with-handlers 内层优先）、R-ERR-07（清理失败双报告）。
+
+* 已知偏差
+
+- *FIX-ERR-1（catch 未知类别的面差异）*：AST/interpreter 面 parse 时
+  拒绝未知 catch 类别名（zos_forms.rs:554-562）；编译面 zc-try
+  （compiler.zio:631-673）不校验类别名，未知类型成为永不匹配的死子句
+  （实测 =(try 1 (catch nope 2 3))= 编译面无错返回 1）。编译面宽于
+  AST 面；修齐方向是把类别校验移植进 zc-try。

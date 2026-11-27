@@ -1,0 +1,4 @@
+(module :m.x :export [v] (def v 1))
+(require :m.x)
+(module :m.y :export [v] (def v 2))
+(require :m.y)

@@ -15,7 +15,7 @@ supply_facts() {
   # pipefail — a zero count is a legitimate snapshot, so guard the match
   # step and let wc report it.
   local tests natives
-  tests="$(cargo test --workspace -- --list 2>/dev/null | awk '/: test$/ { count += 1 } END { print count + 0 }')"
+  tests="$(cargo test --locked --workspace -- --list | awk '/: test$/ { count += 1 } END { print count + 0 }')"
   natives="$( (rg -n 'NativeFn::new\(' langs/core/src/builtins/ || true) | wc -l | tr -d ' ')"
 
   # Repo build first, installed binary second, ZIO_BIN override last.

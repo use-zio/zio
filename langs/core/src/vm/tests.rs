@@ -120,7 +120,7 @@ mod tests {
         // `fuel_charged_per_instruction` by the P-4 contract revision: the
         // VM dispatch loop meters fuel in blocks of FUEL_BLOCK, so the
         // per-instruction granularity the old name pinned is no longer the
-        // observable — see docs/plan/audit-remediation.md P-4.)
+        // observable — see docs/plan/history/audit-remediation.md P-4.)
         let c = ctx();
         c.set_step_ceiling(1_000_000);
         let v = run_source(&c, "t", "(defn id [x] x) (id 7)").unwrap();

@@ -10,7 +10,7 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -18,40 +18,18 @@ use serde_json::Value as Json;
 
 use super::framing;
 
-/// Frame byte caps enforced on every host-side stdio and rpc read.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Caps {
-    pub ndjson_line: usize,
-    pub rpc_headers: usize,
-    pub rpc_body: usize,
+struct Caps {
+    ndjson_line: usize,
+    rpc_headers: usize,
+    rpc_body: usize,
 }
 
-impl Default for Caps {
-    fn default() -> Self {
-        // Defaults mirror ProcessConfig: 1 MiB JSON line, 16 KiB headers,
-        // 1 MiB body. Anything larger than these is overwhelmingly a bug.
-        Self {
-            ndjson_line: 1 << 20,
-            rpc_headers: 16 * 1024,
-            rpc_body: 1 << 20,
-        }
-    }
-}
-
-static CAPS: OnceLock<Caps> = OnceLock::new();
-
-// The entry point an installing host uses to raise or lower the
-// transport's read limits. Nothing installs it today, so the transport
-// runs on `Caps::default()`; the setter exists rather than an inlined
-// default so a host that needs different limits has one place to go.
-#[allow(dead_code)]
-pub(crate) fn configure(caps: Caps) {
-    let _ = CAPS.set(caps);
-}
-
-fn current() -> Caps {
-    CAPS.get().copied().unwrap_or_default()
-}
+// Frame byte caps mirror ProcessConfig's defaults.
+const CAPS: Caps = Caps {
+    ndjson_line: 1 << 20,
+    rpc_headers: 16 * 1024,
+    rpc_body: 1 << 20,
+};
 
 struct State {
     reader: BufReader<std::io::Stdin>,
@@ -140,7 +118,6 @@ fn into_io(error: io::Error) -> zio_core::error::EvalError {
 /// - clean EOF after a partial line: `protocol-violation` (truncated frame)
 /// - line longer than the cap: `protocol-violation`
 pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::EvalError> {
-    let caps = current();
     let mut state = state().lock();
     if state.eof {
         return Ok(Frame::Eof);
@@ -160,7 +137,7 @@ pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::E
             }
             Ok(n) => {
                 if let Some(newline) = chunk_bytes[..n].iter().position(|byte| *byte == b'\n') {
-                    if buffer.len() + newline + 1 > caps.ndjson_line {
+                    if buffer.len() + newline + 1 > CAPS.ndjson_line {
                         return Err(bad("NDJSON frame exceeds byte limit"));
                     }
                     buffer.extend_from_slice(&chunk_bytes[..=newline]);
@@ -168,7 +145,7 @@ pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::E
                         .map_err(|error| bad(format!("invalid NDJSON frame: {error}")))?;
                     return Ok(Frame::Value(value));
                 }
-                if buffer.len() + n > caps.ndjson_line {
+                if buffer.len() + n > CAPS.ndjson_line {
                     return Err(bad("NDJSON frame exceeds byte limit"));
                 }
                 buffer.extend_from_slice(&chunk_bytes[..n]);
@@ -196,7 +173,6 @@ pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::E
 /// Content-Length framed read; delegates to `framing::read_content_length`
 /// so the wire format matches every other JSON-RPC peer in the project.
 pub(crate) fn read_rpc(timeout: Duration) -> Result<Frame, zio_core::error::EvalError> {
-    let caps = current();
     let mut state = state().lock();
     if state.eof {
         return Ok(Frame::Eof);
@@ -224,7 +200,7 @@ pub(crate) fn read_rpc(timeout: Duration) -> Result<Frame, zio_core::error::Eval
         }
     }
 
-    match framing::read_content_length(&mut state.reader, caps.rpc_headers, caps.rpc_body) {
+    match framing::read_content_length(&mut state.reader, CAPS.rpc_headers, CAPS.rpc_body) {
         Ok(Some(value)) => Ok(Frame::Value(value)),
         // A clean end of stream is not a frame and not an error; the
         // caller decides what a closed peer means.
@@ -237,9 +213,8 @@ pub(crate) fn read_rpc(timeout: Duration) -> Result<Frame, zio_core::error::Eval
 }
 
 pub(crate) fn write_ndjson(value: &Json) -> Result<(), zio_core::error::EvalError> {
-    let caps = current();
     let bytes = serde_json::to_vec(value).map_err(|error| bad(format!("serialize: {error}")))?;
-    if bytes.len() + 1 > caps.ndjson_line {
+    if bytes.len() + 1 > CAPS.ndjson_line {
         return Err(bad("NDJSON frame exceeds byte limit"));
     }
     let stdout = std::io::stdout();
@@ -251,12 +226,6 @@ pub(crate) fn write_ndjson(value: &Json) -> Result<(), zio_core::error::EvalErro
 }
 
 pub(crate) fn write_rpc(value: &Json) -> Result<(), zio_core::error::EvalError> {
-    let caps = current();
     let mut stdout = std::io::stdout().lock();
-    framing::write_content_length(&mut stdout, value, caps.rpc_body).map_err(into_io)
-}
-
-#[allow(dead_code)]
-pub(crate) fn flush() -> io::Result<()> {
-    std::io::stdout().flush()
+    framing::write_content_length(&mut stdout, value, CAPS.rpc_body).map_err(into_io)
 }

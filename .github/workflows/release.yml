@@ -27,6 +27,7 @@ jobs:
     outputs:
       tag: ${{ steps.decide.outputs.tag }}
       version: ${{ steps.decide.outputs.version }}
+      commit: ${{ steps.decide.outputs.commit }}
       # GitHub expressions need the `${{ }}` form inside an `if:`; a bare
       # `inputs.dry_run == true` compares two literals and is always
       # false, which would make a dry run publish for real.
@@ -36,16 +37,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && (startsWith(inputs.tag, 'refs/tags/') && inputs.tag || format('refs/tags/{0}', inputs.tag)) || github.ref }}
 
       # A tag that disagrees with the workspace version produces a
       # release whose binaries announce the wrong version. That is a
       # silent wrong answer, so it stops the build instead.
       - name: Check the tag against the workspace version
         id: decide
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="$RELEASE_TAG"
           if [ "${tag#refs/tags/}" != "$tag" ]; then tag="${tag#refs/tags/}"; fi
           version="$(awk -F'"' '/^version/ {print $2; exit}' Cargo.toml)"
           echo "tag=$tag version=$version"
@@ -64,6 +67,7 @@ jobs:
           npm_tag=latest
           if [ "$prerelease" = true ]; then npm_tag=alpha; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "npm_tag=$npm_tag" >> "$GITHUB_OUTPUT"
@@ -75,21 +79,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --workspace --all-targets
-      - run: cargo test --workspace
-      - name: Self-hosting contracts
-        run: cargo test -p zio-core --test self_hosting
+      - run: cargo build --locked --workspace --all-targets
+      - name: Workspace contracts (all features)
+        run: cargo test --locked --workspace --all-features --exclude zio-lang
+      - name: Python binding contracts
+        run: cargo test --locked -p zio-lang
       - name: Language server session
         run: |
-          cargo build -p zio-lsp
+          cargo build --locked -p zio-lsp
           python3 tools/lsp_probe.py target/debug/zio-lsp
       - name: Build provenance answers to the tag
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-          COMMIT: ${{ github.sha }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
@@ -124,7 +129,7 @@ jobs:
             os: macos-latest
             archive: zio-macos-aarch64
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             archive: zio-macos-x86_64
           # Windows is absent because zio-host does not compile for it.
           # macOS archives carry the same honest narrowing: the language,
@@ -137,7 +142,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -155,11 +160,11 @@ jobs:
         # zio-mcp ships in every archive: the tree is the distribution, and
         # an MCP service the installed language never carried would be a
         # capability it does not actually have.
-        run: cargo build --release -p zio-cli -p zio-lsp -p zio-mcp --target ${{ matrix.target }}
+        run: cargo build --locked --release -p zio-cli -p zio-lsp -p zio-mcp --target ${{ matrix.target }}
         env:
           # Build provenance compiled into the binary (`zio version`); the
           # installer records the same ref/time in manifest.json.
-          ZIO_BUILD_COMMIT: ${{ github.sha }}
+          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
           ZIO_BUILD_TARGET: ${{ matrix.target }}
@@ -173,6 +178,8 @@ jobs:
           # target/<triple>/release. Without it the archives would carry
           # whichever binary the runner's host triple produced.
           ZIO_TARGET: ${{ matrix.target }}
+          ZIO_BUILD_TARGET: ${{ matrix.target }}
+          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
 
@@ -212,7 +219,7 @@ jobs:
           - os: ubuntu-latest
           - os: ubuntu-24.04-arm
           - os: macos-latest
-          - os: macos-13
+          - os: macos-15-intel
     # The runner set mirrors the native matrix. Windows stays out for a
     # different reason than native: the wheel does not even pull zio-host,
     # but nobody has verified a Windows build either, and an unverified
@@ -232,7 +239,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -276,7 +283,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Dependency order, and every package of the published library
@@ -330,7 +337,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -345,7 +352,7 @@ jobs:
         # loads this wasm reads the stamp out of the module itself.
         run: ./tools/build-wasm.sh
         env:
-          ZIO_BUILD_COMMIT: ${{ github.sha }}
+          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
           ZIO_BUILD_TARGET: wasm32-unknown-unknown
@@ -362,7 +369,7 @@ jobs:
           # The package states which build produced it. The stamp is
           # generated here, not copied from the tree: the pipeline knows
           # the tag and the commit this release was cut from.
-          ZIO_BUILD_COMMIT="${{ github.sha }}" \
+          ZIO_BUILD_COMMIT="${{ needs.plan.outputs.commit }}" \
           ZIO_BUILD_REF="${{ needs.plan.outputs.tag }}" \
           ZIO_BUILD_TIME="${{ steps.stamp.outputs.build_time }}" \
           ZIO_BUILD_TARGET="wasm32-unknown-unknown" \
@@ -406,7 +413,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
       - name: Stage the package
         run: |
           set -euo pipefail
@@ -452,7 +459,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
       - name: Log in to GHCR
         # No point authenticating when a dry run never pushes.
         if: needs.plan.outputs.dry_run != 'true'
@@ -497,18 +504,57 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ needs.plan.outputs.commit }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Build and verify the official pack registry
+        run: |
+          set -euo pipefail
+          pack_stage="$(mktemp -d)"
+          trap 'rm -rf "$pack_stage"' EXIT
+          pack_flags=()
+          for spec in \
+            zio-linux-x86_64:x86_64-unknown-linux-gnu \
+            zio-linux-aarch64:aarch64-unknown-linux-gnu \
+            zio-macos-aarch64:aarch64-apple-darwin \
+            zio-macos-x86_64:x86_64-apple-darwin; do
+            archive="${spec%:*}"
+            triple="${spec#*:}"
+            tar -xzf "dist/$archive.tar.gz" -C "$pack_stage" "$archive/bin/zio-mcp"
+            pack_flags+=(--mcp-target "$triple" --mcp-bin "$pack_stage/$archive/bin/zio-mcp")
+          done
+          tar -xzf dist/zio-linux-x86_64.tar.gz -C "$pack_stage" zio-linux-x86_64/bin/zio
+          pack_cli="$pack_stage/zio-linux-x86_64/bin/zio"
+          bash tools/build-registry-packs.sh --cli "$pack_cli" -o "$pack_stage" \
+            --mcp-version "$VERSION" --smoke-install "${pack_flags[@]}"
+          cp "$pack_stage"/registry/pack-*.tar.gz dist/
+          node -e '
+            const fs = require("node:fs");
+            const index = fs.readFileSync(process.argv[1], "utf8");
+            const header = "{:schema 1\n";
+            if (!index.startsWith(header)) throw new Error("unexpected pack index header");
+            const source = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/{archive}`;
+            fs.writeFileSync("dist/packs.zio", header + ` :source ${JSON.stringify(source)}\n` + index.slice(header.length));
+          ' "$pack_stage/registry/packs.zio"
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
       - name: Assemble the WASM payload
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - name: Install wasm-bindgen
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
-      - run: ./tools/build-wasm.sh
+      - name: Build the release WASM payload
+        run: |
+          export ZIO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ./tools/build-wasm.sh
+        env:
+          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
+          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
+          ZIO_BUILD_TARGET: wasm32-unknown-unknown
       - name: Stage everything
         run: |
           set -euo pipefail
@@ -526,7 +572,7 @@ jobs:
         # the matrix jobs ran minutes apart at most.
         run: |
           set -euo pipefail
-          first_archive="$(find dist -maxdepth 1 \( -name '*.tar.gz' -o -name '*.zip' \) | sort | head -1)"
+          first_archive="dist/zio-linux-x86_64.tar.gz"
           inner="$(basename "$first_archive")"
           inner="${inner%.tar.gz}"; inner="${inner%.zip}"
           case "$first_archive" in
@@ -566,7 +612,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ needs.plan.outputs.tag }}
-          COMMIT: ${{ github.sha }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
       - name: Publish
         # A dry run stages every asset a release would carry (native
         # archives, checksums, abi3 wheels, WASM payload, release info)
@@ -587,6 +633,7 @@ jobs:
             dist/*.zip
             dist/*.sha256
             dist/*.whl
+            dist/packs.zio
             dist/release-info.json
             dist/zio-wasm/**
       - name: Refresh the download-page snapshot

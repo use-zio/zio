@@ -1,5 +1,8 @@
 # file|status|expected_stdout_marker
 # macros.zio 的 marker 是它 def-logger 演示打印的日志行，不是错误（见该文件末段）。
+hpc-numeric.zio|runnable|=== hpc numeric done ===
+hpc-calculus.zio|runnable|=== hpc calculus done ===
+files-io.zio|runnable|=== files io done ===
 basics.zio|runnable|=== Higher-order ===
 macros.zio|runnable|[ERROR] disk full
 zos-concept.zio|runnable|ZOS capability probe completed.
@@ -11,3 +14,5 @@ toolchain/meta-eval.zio|runnable|[7/2 9223372036854775807]
 interop/js.zio|runnable|js interop done
 toolchain/query.zio|runnable|PASS query metadata
 interop/issues-plugin.zio|runnable|issues plugin done
+multiprocess.zio|documentary|--app 多进程 map-reduce（host/process-*，运行命令见文件头）
+network.zio|documentary|--app HTTP 服务端+客户端（host/http-*，运行命令见文件头）

@@ -1,0 +1,55 @@
+;; ── HPC 微积分场景：超越函数、定积分与求导 ──────────────────────
+;; 依赖 core 数值能力里的超越函数（sin cos exp log pow pi e …），
+;; 普通脚本模式（zio examples/hpc-calculus.zio）即可运行。
+;;
+;; 演示：
+;;   1. Simpson 复合求积：∫₀^π sin x dx = 2、∫₀¹ e^(-x²) dx ≈ 0.7468241328
+;;   2. 中心差分求导：d/dx sin x at 0 = 1、d/dx x³ at 2 = 12
+;;   3. 精确整数幂与浮点超越函数的分工：pow 精确、exp/log 走 f64 精度层
+
+(defun simpson-inner [f a h n]
+  (loop [i 1
+         sum 0.0]
+    (if (< i n)
+      (let* [x (+ a (* i h))
+             y (f x)
+             weight (if (even? i) 2.0 4.0)]
+        (recur (+ i 1) (+ sum (* weight y))))
+      sum)))
+
+(defun simpson [f a b n]
+  (let* [h (/ (- b a) n)
+         inner (simpson-inner f a h n)]
+    (/ (* (+ (f a) (f b) inner) h) 3.0)))
+
+(defun derivative [f x h]
+  (/ (- (f (+ x h)) (f (- x h))) (* 2.0 h)))
+
+(defun near? [x y tolerance]
+  (< (abs (- x y)) tolerance))
+
+(defn sine [x] (sin x))
+(defn gaussian [x] (exp (- 0.0 (* x x))))
+
+(defun report [label value expected tolerance]
+  (println label "=" value
+           (if (near? value expected tolerance) "(ok)" "(FAILED)")))
+
+;; Simpson 在 [0, π] 上对 sin 求积：解析值 2。
+(report "integral[0,pi] sin" (simpson sine 0.0 (pi) 1000) 2.0 1e-9)
+
+;; 高斯积分的 [0,1] 段：解析值 (√π/2)·erf(1) ≈ 0.7468241328124271。
+(report "integral[0,1] exp(-x^2)" (simpson gaussian 0.0 1.0 1000) 0.7468241328124271 1e-12)
+
+;; 中心差分对 sin 在 0 处给出 cos 0 = 1。
+(report "d/dx sin @ 0" (derivative sine 0.0 1e-6) 1.0 1e-9)
+
+;; 精确整数幂：pow 在整数底与非负整数指数上不经过浮点。
+(println "pow 2 10 exact =" (pow 2 10))
+(println "pow 10 20 exact =" (pow 10 20))
+
+;; 复平面的域外求值走复数主值，和 sqrt 的约定一致。
+(println "log -1 =" (log -1))
+(report "exp(log 7)" (exp (log 7.0)) 7.0 1e-12)
+
+(println "=== hpc calculus done ===")

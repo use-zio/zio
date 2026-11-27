@@ -3,13 +3,13 @@
 #+ORDER: 0
 
 #+BEGIN_QUOTE
-阅读定位：本文是语言哲学的历史设计阐述，保留原文及当时的实现背景，不是语言规范或现行进度表。语言定义见[[../design/index.org][设计文档]]，语法用法见[[../book/index.org][语言手册]]，实现工作以[[../../plan/README.md][计划]]为准。文中的旧机制、示意 API 和验收描述不能作为今日可运行承诺。
+阅读定位：本文是语言哲学的历史设计阐述，保留原文及当时的实现背景，不是语言规范或现行进度表。语言定义见[[../design/index.org][设计文档]]，语法用法见[[../book/index.org][语言手册]]，实现工作以[[../plan/README.md][计划]]为准。文中的旧机制、示意 API 和验收描述不能作为今日可运行承诺。
 #+END_QUOTE
 
 #+BEGIN_QUOTE
 Version 1.2 — 语义独立、自举与运行时镜像（2026-10-11）
 
-Zio 是语义独立的通用 Lisp；Rust 是引导与机制层，不是永久语言语义。 当前源码、L00–L02 语义与首轮便携工具链自举验收、历史实跑和规划目标分别记录；镜像和完整发行仍需独立验收。 权威目标见[[../../plan/history/specs/2026-10-11-zio-language-toolchain-design.md][语言与工具链规格]]， 当前执行顺序见[[../../plan/history/plans/2026-10-11-zio-language-toolchain.md][主计划]]。
+Zio 是语义独立的通用 Lisp；Rust 是引导与机制层，不是永久语言语义。 当前源码、L00–L02 语义与首轮便携工具链自举验收、历史实跑和规划目标分别记录；镜像和完整发行仍需独立验收。 权威目标见[[../plan/history/specs/2026-10-11-zio-language-toolchain-design.md][语言与工具链规格]]， 当前执行顺序见[[../plan/history/plans/2026-10-11-zio-language-toolchain.md][主计划]]。
 #+END_QUOTE
 
 -----
@@ -22,7 +22,7 @@ Zio 是一门以同像性（homoiconicity）为基石的通用 Lisp 语言。代
 
 当前可检查的实现基础包括 Rust Reader、AST eval/apply、宏、标准库与 Experimental ZOS 子集，以及 =langs/core/src/bytecode.rs=​ 的字节码运行时、 =langs/core/assets/compiler/compiler.zio=​ 的 Zio 编译器和 =langs/core/tests/self_hosting.rs=​ 的自举对照测试。源码存在不等于本轮实跑验收，也不等于完整目标语义已经自举。
 
-四层目录保持 =langs/=​、​=libs/=​、​=contribs/=​、​=apps/=​：语言与工具链在 =langs/=​，Zio 库在 =libs/=​，可信宿主与外部引擎适配在 =contribs/=​，站点在 =apps/site/=​。Numa 持计算，Rill 持 CLI 组合，Loom 持 harness 组合； 短名不等于已注册包 ID。Groiz 是独立项目（[[https://github.com/use-zio/groiz][use-zio/groiz]]）， 不在本仓库，也不是语言完整发行的必需组成。 目录与现状见[[../design/zio-architecture.org][架构]]，历史切换证据见 [[../../plan/history/plans/2026-10-07-language-first-layout.md][目录计划]]。
+四层目录保持 =langs/=​、​=libs/=​、​=contribs/=​、​=apps/=​：语言与工具链在 =langs/=​，Zio 库在 =libs/=​，可信宿主与外部引擎适配在 =contribs/=​，站点在 =apps/site/=​。Numa 持计算，Rill 持 CLI 组合，Loom 持 harness 组合； 短名不等于已注册包 ID。Groiz 是独立项目（[[https://github.com/use-zio/groiz][use-zio/groiz]]）， 不在本仓库，也不是语言完整发行的必需组成。 目录与现状见[[../design/zio-architecture.org][架构]]，历史切换证据见 [[../plan/history/plans/2026-10-07-language-first-layout.md][目录计划]]。
 
 ** 1.2 核心命题
 
@@ -54,7 +54,7 @@ Zio 语言 = AST / bytecode 执行基础 + 核心 Experimental ZOS 子集
 
 *推论*​：可变语言状态与宿主能力必须有显式归属和生命周期。当前 =EvalContext=​ 与 =EvalEngine=​ 是 Rust 实现接口，不是未来 Zio 语义必须依附的合同。
 
-*状态*​：当前实现与限制见[[../design/zio-architecture.org][架构]]及[[../../plan/feature-matrix.md][特性矩阵]]； 显式元循环求值器与后续镜像必须维持隔离和能力显式授权，不能靠隐藏全局状态恢复。
+*状态*​：当前实现与限制见[[../design/zio-architecture.org][架构]]及[[../plan/feature-matrix.md][特性矩阵]]； 显式元循环求值器与后续镜像必须维持隔离和能力显式授权，不能靠隐藏全局状态恢复。
 
 *原理*: 隐藏的可变状态是测试、嵌入、并发的最大敌人。显式状态使系统可隔离、可 mock、可缩放。
 
@@ -151,13 +151,13 @@ Zio 的核心特性构成一个自洽的整体，不是其他语言特性的组�
 
 第二条主线是保存并恢复已建立的运行时环境，而非只序列化 AST 或编译模块。 镜像必须保留对象身份、共享引用、循环、闭包捕获与所需代码/模块绑定； 文件、连接、线程及外部引擎句柄不能直接搬运，必须显式声明重建方式，否则拒绝 保存/恢复。恢复不继承原宿主权限，必须重新授予。
 
-以源码为输入，规划产物分为 *完整开发发行版、编译模块（便携字节码）、 运行时镜像、应用产物*​ 四类。应用产物的子类型是 native bin、 WASM-browser 和 WASM-WASI，不把 bin/WASM 拆成两个顶层类别。 首轮 bin 是 bytecode/初始镜像 + runtime 的打包，不是机器码 AOT； 浏览器 WASM 与 WASI 分别声明能力和验收。模块制品不等于镜像。 同 runtime/格式版本的 portable 镜像子集要求跨 native/browser/WASI 恢复； 含平台资源的镜像仅在匹配 profile 与恢复器下恢复，否则拒绝。全部格式与边界见 [[../../plan/history/specs/2026-10-11-zio-language-toolchain-design.md][新规格]]。
+以源码为输入，规划产物分为 *完整开发发行版、编译模块（便携字节码）、 运行时镜像、应用产物*​ 四类。应用产物的子类型是 native bin、 WASM-browser 和 WASM-WASI，不把 bin/WASM 拆成两个顶层类别。 首轮 bin 是 bytecode/初始镜像 + runtime 的打包，不是机器码 AOT； 浏览器 WASM 与 WASI 分别声明能力和验收。模块制品不等于镜像。 同 runtime/格式版本的 portable 镜像子集要求跨 native/browser/WASI 恢复； 含平台资源的镜像仅在匹配 profile 与恢复器下恢复，否则拒绝。全部格式与边界见 [[../plan/history/specs/2026-10-11-zio-language-toolchain-design.md][新规格]]。
 
 ** 4.4 外部语言与完整发行
 
 解释型与编译型外部语言通过引擎库接入。​=inline=​ 是外语代码入口，不是所有 引擎都必须执行的 =eval=​：解释引擎可以执行代码，编译引擎可以产生模块或制品， 各自声明值转换、生命周期、能力与错误合同，不能把外语语义变成 Zio 核心语义。 当前原生 CLI 已装配 QuickJS（J00），浏览器 bridge 是另一宿主入口； Node/TypeScript、Python/Go、Rust 适配器和通用 inline 仍未交付，不能把 某一 profile 的实跑当作通用引擎已完成。
 
-* 完整开发发行目标一次配齐解释器、编译器、LSP、语法/编辑器资源、WASM 与文档， 不是让用户逐个补装才能获得完整工具链。最小应用产物可裁剪开发工具与未使用 引擎；Groiz 不随语言发行强制装配。执行依赖与验收以 [[../../plan/history/plans/2026-10-11-zio-language-toolchain.md][主计划]]为准。
+* 完整开发发行目标一次配齐解释器、编译器、LSP、语法/编辑器资源、WASM 与文档， 不是让用户逐个补装才能获得完整工具链。最小应用产物可裁剪开发工具与未使用 引擎；Groiz 不随语言发行强制装配。执行依赖与验收以 [[../plan/history/plans/2026-10-11-zio-language-toolchain.md][主计划]]为准。
 
 * 5 什么是 ZOS
 
@@ -250,7 +250,7 @@ ZOS（Zio Object System）是 Zio 的统一运行时对象模型。它不是传�
 
 ** 7.3 规划中的扩展库
 
-=persistent.zio=​、​=datalog.zio=​ 等文件存在不代表规划 API 均可用； 查询数据、集合基础操作、AI 宿主、数值合成与完整领域执行必须分开。 本页不把规划 API 写成可运行示例，具体入口和状态见[[../../plan/feature-matrix.md][特性矩阵]]。
+=persistent.zio=​、​=datalog.zio=​ 等文件存在不代表规划 API 均可用； 查询数据、集合基础操作、AI 宿主、数值合成与完整领域执行必须分开。 本页不把规划 API 写成可运行示例，具体入口和状态见[[../plan/feature-matrix.md][特性矩阵]]。
 
 -----
 

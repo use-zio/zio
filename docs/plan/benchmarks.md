@@ -9,8 +9,8 @@
 | `tools/bench.sh` | 全语言统一冷进程外部时间窗；每个 workload 先校验打印结果再采信计时；failed/timed-out/invalid/skipped 显式分类（缺工具 skipped，其余失败使退出码非零）；`--measure-one` 合同钩子供受控分类回放；`--output` 落 JSONL（language/engine/status/双时间窗/result） |
 | `langs/core/benches/zio_bench.rs` | Criterion 组按执行面前缀：`stage0_ast/`（AST 求值含 reader）、`vm_compile/`、`vm_execute_precompiled/`（热 VM）、`production_run_source/`（生产入口），冷热不混 |
 | `tools/record-vm-baseline.sh` | 默认 CLI 基线 recorder，engine=vm；先验证结果再计时；3 样本加中位数；失败不留工件；旧 `record-ast-baseline.sh` 已删除，调用全部迁移 |
-| `benchmarks/ast-baseline.json` | 历史快照，保持 engine=ast 原文，不与 VM 数字比较 |
-| `benchmarks/vm-baseline.json`、`benchmarks/control-run-*.jsonl` | WP-03 起的新证据位；控制组数据附环境记录 |
+| `benchmarks/history/ast-baseline.json` | 历史快照，保持 engine=ast 原文，不与 VM 数字比较 |
+| `benchmarks/history/`（`vm-baseline.json`、`control-run-*.jsonl` 等） | WP-03 起的旧证据位，随 C09 迁入历史；控制组数据附环境记录 |
 
 不运行未支持的 workload 后再用溢出、舍入、短路返回或 timeout 耗时竞争排名。缺失 runtime／库／能力记为 skipped/unsupported；错误结果记为 invalid；非零退出和超时分别记为 failed/timed-out，均不进入成功样本。
 
@@ -65,4 +65,4 @@
 
 ## 实施入口
 
-按[工作包](work-packages.md)先执行 WP-03；大数实现后补精确数值组，堆实现后补强制回收和长会话组。未来的 benchmark 结果作为有日期的新证据写入本目录或 `benchmarks/`，本页的方法与历史结果分别维护。本文尚无新性能实测。
+按[架构复位工作包](work-packages.md)为具体切片选择基准：数值用精确组，堆与控制用强制回收和长会话组，构建缓存用同输入的冷热对照。原测量切片见[历史工作包](history/work-packages-wp-series.md#wp-03测量入口可信化)。新增结果记录日期、构建配置和测量命令。

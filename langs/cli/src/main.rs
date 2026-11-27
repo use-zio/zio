@@ -20,9 +20,8 @@ use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::im::Vector;
 use zio_core::io::CapturingIoHost;
-use zio_core::value::Value;
+use zio_core::value::{NativeFn, Value};
 
 mod build_info;
 mod bundle;
@@ -31,6 +30,8 @@ mod commands;
 // prepare / run pre-validation); lean builds keep the plain run only.
 #[cfg(feature = "host-platform")]
 mod image_lifecycle;
+mod package_manifest;
+mod package_target;
 mod pkg;
 
 // ── Context setup ───────────────────────────────────────────────
@@ -92,6 +93,8 @@ fn run_script(
     path: &str,
     extra_roots: &[PathBuf],
     depth_limit: Option<u64>,
+    grants: &ScriptGrants,
+    script_args: &[String],
 ) -> Result<Value, EvalError> {
     // USAGE documents `-` as stdin for the plain run; the bounded run
     // path has its own stdin handling and this is the shared case.
@@ -109,6 +112,7 @@ fn run_script(
         )
     };
     let ctx = script_ctx(path, extra_roots)?;
+    grants.install(&ctx, script_args);
     // `Some(0)` never reaches here: the caller refuses it so both
     // surfaces share one rule about explicit zero.
     match depth_limit {
@@ -143,6 +147,90 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
     #[cfg(feature = "js-engine")]
     zio_js::interop::register(Rc::clone(&ctx));
     Ok(ctx)
+}
+
+// ── Script grants ───────────────────────────────────────────────
+
+/// The host capabilities `--grant` arms for a plain script run.
+///
+/// The default script surface stays capability-free — that contract is
+/// what lets a reviewer read `zio script.zio` as "this can print and
+/// compute, nothing else" — so every capability here exists only because
+/// the launcher named it. Grants are decided by whoever launched the
+/// process, never by the source being run, exactly like the bounded
+/// runner above and the `--app` launcher below.
+#[derive(Default)]
+struct ScriptGrants {
+    /// `(host/argv)` — the arguments after `--`, as a string vector.
+    argv: bool,
+    /// `(host/exit n)` — terminate the process with exit code n.
+    exit: bool,
+}
+
+impl ScriptGrants {
+    /// Parse a comma-separated `--grant` value. An unknown name is a
+    /// launcher mistake, not a silently ignored one: the run refuses
+    /// rather than leaving the script to discover the missing
+    /// capability at the call site.
+    fn parse(spec: &str) -> Result<ScriptGrants, EvalError> {
+        let mut grants = ScriptGrants::default();
+        for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match name {
+                "argv" => grants.argv = true,
+                "exit" => grants.exit = true,
+                other => {
+                    return Err(EvalError::custom(format!(
+                        "invalid-input: unknown --grant {other} (known: argv, exit)"
+                    )));
+                }
+            }
+        }
+        Ok(grants)
+    }
+
+    /// Register exactly the granted natives on the script context. The
+    /// names mirror the `--app` host surface (`contribs/native/host`)
+    /// so a script promoted to an application keeps its vocabulary;
+    /// without the grant the symbols stay unbound and head resolution
+    /// reports the default `symbol not found: host/argv`.
+    fn install(&self, ctx: &EvalContext, script_args: &[String]) {
+        if self.argv {
+            let argv: Vec<String> = script_args.to_vec();
+            ctx.env.set(
+                "host/argv".into(),
+                Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
+                    if !args.is_empty() {
+                        return Err(EvalError::wrong_arg_count(0, args.len()));
+                    }
+                    Ok(Value::Vector(Arc::new(
+                        argv.iter().map(|arg| Value::String(arg.clone())).collect(),
+                    )))
+                }))),
+            );
+        }
+        if self.exit {
+            ctx.env.set(
+                "host/exit".into(),
+                Value::NativeFunction(Arc::new(NativeFn::new("host/exit", |args, _| {
+                    if args.len() != 1 {
+                        return Err(EvalError::wrong_arg_count(1, args.len()));
+                    }
+                    let code = match &args[0] {
+                        Value::Integer(n) => *n,
+                        other => {
+                            return Err(EvalError::type_error("integer", other.value_type()));
+                        }
+                    };
+                    // Terminate the process itself rather than unwind:
+                    // the interpreter has no "stop everything cleanly"
+                    // path, and `std::process::exit` skips destructors
+                    // exactly like a C `exit(3)` — buffered stdout has
+                    // been flushed by every print before this call.
+                    std::process::exit(i32::try_from(code).unwrap_or(1).clamp(0, 255));
+                }))),
+            );
+        }
+    }
 }
 
 // ── Bounded candidate runner ────────────────────────────────────
@@ -696,7 +784,7 @@ fn run_app_image(
     argv: &[String],
     ctx: EvalContext,
 ) -> Result<Value, EvalError> {
-    use zio_core::image::{restore, zioge, ImageLimits};
+    use zio_core::image::{ImageLimits, restore, zioge};
     let bytes = std::fs::read(path)
         .map_err(|error| EvalError::custom(format!("cannot read {}: {error}", path.display())))?;
     let product = zioge::open_zioge(bytes, &ImageLimits::default(), "--app container")
@@ -821,8 +909,7 @@ fn run_repl() {
                 }
             }
             Err(e) => {
-                ctx.env
-                    .set("*e".into(), Value::String(format!("{e}")));
+                ctx.env.set("*e".into(), Value::String(format!("{e}")));
                 eprintln!("Error: {e}");
             }
         }
@@ -838,7 +925,10 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        \x20        [--app-py-python FILE] [--app-py-bridge FILE]\n\
        \x20        [--app-root-dir DIR] [--app-bind ADDR] [--app-workers N] [--app-env NAME]... [--app-sidecar FILE]...\n\
        \x20        [--args ARG]...\n\
-       zio pkg init|add|remove|update|install|list|pack  (usage below)\n\
+       zio pkg init|check|add|remove|update|install|list|pack|verify|search  (usage below)\n\
+       zio add|remove|upgrade|install|list|verify|search|init|pack|check\n\
+       \x20        top-level shorthand for `zio pkg <command>` (`zio install NAME` = add;\n\
+       \x20        `-g`/`--global` manages $ZIO_HOME/global.zio on add/remove/install/upgrade/list)\n\
        zio mcp [ARGS]...    launch the locked mcp pack (stdio passthrough)\n\
        zio version [--json]\n\
        zio self-build [--verify] [--out-dir DIR]\n\
@@ -854,6 +944,11 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --depth-limit N  max recursion depth (default 100000; 0 is refused)\n\
        --emit-framed    print one NDJSON result envelope instead of the value\n\
        --args ARG       pass ARG to the application entry (repeatable)\n\
+       --grant LIST     comma-separated host capabilities for a script run\n\
+       \x20                (--grant argv: (host/argv) reads the args after '--';\n\
+       \x20                 --grant exit: (host/exit n) terminates with code n;\n\
+       \x20                 default: no grants — host/argv and host/exit are unbound)\n\
+       '-- ARGS'        script arguments, readable through (host/argv)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
        '-'              read the source from stdin\n";
 
@@ -972,6 +1067,17 @@ fn main() {
         }
         return;
     }
+    // Top-level package verbs: `zio add/install/…` are shorthand for
+    // the matching `zio pkg …` command. Returns false on a first word
+    // that is not a pkg verb, so the script runner below is untouched.
+    match pkg::run_top_level(&args) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+    }
     if args.first().is_some_and(|arg| arg == "mcp") {
         if let Err(error) = pkg::run_mcp(&args[1..]) {
             eprintln!("Error: {error}");
@@ -1039,6 +1145,14 @@ fn main() {
     }
     let mut extra_roots: Vec<PathBuf> = Vec::new();
     let mut script: Option<String> = None;
+    let mut grants = ScriptGrants::default();
+    // Everything after `--` belongs to the script: the `--` itself is
+    // consumed here so the flag loop cannot eat a script argument that
+    // happens to look like a zio flag. Before the `--`, `--` is just
+    // another token position — the script path may never be named `--`
+    // (that spelling is stdin's), so there is no ambiguity.
+    let mut script_args: Vec<String> = Vec::new();
+    let mut args_only = false;
     let mut bounded = BoundedRun {
         entry: None,
         step_limit: 0,
@@ -1052,6 +1166,11 @@ fn main() {
 
     let mut i = 0;
     while i < args.len() {
+        if args_only {
+            script_args.push(args[i].clone());
+            i += 1;
+            continue;
+        }
         // Parse `--name VALUE` and bare tokens against one cursor. The
         // value sits at a known index, so an arm that reads it does not
         // also have to move the cursor — the two used to move
@@ -1078,8 +1197,10 @@ fn main() {
                 }
             }
         };
-        // Every flag here takes a value except `--emit-framed`.
-        let takes_value = flag.starts_with("--") && flag != "--emit-framed";
+        // Every flag here takes a value except `--emit-framed` (a bare
+        // marker) and `--` itself (the argv boundary, not a flag with
+        // a value — the token after it belongs to the script).
+        let takes_value = flag.starts_with("--") && flag != "--emit-framed" && flag != "--";
 
         match flag.as_str() {
             "--app" => launch.entry_path = Some(value()),
@@ -1106,6 +1227,16 @@ fn main() {
             "--timeout-ms" => bounded.timeout_ms = number("--timeout-ms").max(0) as u64,
             "--depth-limit" => bounded.depth_limit = Some(number("--depth-limit").max(0) as u64),
             "--emit-framed" => framed = true,
+            "--grant" => {
+                grants = match ScriptGrants::parse(&value()) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        eprintln!("Error: {error}\n{USAGE}");
+                        std::process::exit(2);
+                    }
+                };
+            }
+            "--" => args_only = true,
             other if other.starts_with("--") => {
                 eprintln!("unknown option: {other}\n{USAGE}");
                 std::process::exit(2);
@@ -1186,7 +1317,13 @@ fn main() {
         eprintln!("Error: invalid-input: --depth-limit must be greater than zero");
         std::process::exit(2);
     }
-    let result = run_script(&path, &extra_roots, bounded.depth_limit);
+    let result = run_script(
+        &path,
+        &extra_roots,
+        bounded.depth_limit,
+        &grants,
+        &script_args,
+    );
 
     match result {
         Ok(val) => {
@@ -1203,11 +1340,4 @@ fn main() {
             std::process::exit(1);
         }
     }
-}
-
-/// Unused today, kept honest: the vector type is part of the public
-/// argument shape a bounded entry may take, so the import is not dead.
-#[allow(dead_code)]
-fn _entry_argument_type() -> Vector<Value> {
-    Vector::new()
 }

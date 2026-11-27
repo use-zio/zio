@@ -1,0 +1,6 @@
+;; 钉按特化类分派（R-ZOS-03）
+(defclass Shape () ())
+(defclass Circle Shape ((r)))
+(defgeneric area (obj))
+(defmethod area ((obj Circle)) (* 3 (slot-value obj :r)))
+(area (make-instance Circle :r 4))

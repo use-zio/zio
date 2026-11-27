@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zio_core::reader;
 use zio_core::sexp::Sexp;
 
@@ -24,13 +24,13 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn zio_sources(root: &PathBuf) -> Vec<PathBuf> {
+fn zio_sources(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let skip = |p: std::path::Component| {
         let s = p.as_os_str().to_string_lossy();
         s == "target" || s == ".git" || s == "node_modules"
     };
-    let mut stack = vec![root.clone()];
+    let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
@@ -39,7 +39,18 @@ fn zio_sources(root: &PathBuf) -> Vec<PathBuf> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if path.components().rev().next().map(skip).unwrap_or(false) {
+                if path.components().next_back().map(skip).unwrap_or(false) {
+                    continue;
+                }
+                // Conformance fixtures are deliberate samples: the negative
+                // cases encode programs the language must reject (including
+                // parallel-let sibling references), so linting them as
+                // workspace sources would flag the tests themselves.
+                let is_fixture_dir = path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .ends_with("tests/conformance");
+                if is_fixture_dir {
                     continue;
                 }
                 stack.push(path);

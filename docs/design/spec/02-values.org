@@ -1,0 +1,168 @@
+#+TITLE: Zio 语言规范 · 02 值域与相等
+#+DESCRIPTION: 值域集合与类型探针、等价谓词族（eq?/eqv?/equal?/eql/equalp）、集合不可变性、identity 语义、点对与复合值规范化、打印↔重读往返。
+#+ORDER: 12
+
+* 本章范围
+
+本章规定运行时值域（value universe）及其上的相等与身份。实现锚点：
+langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs（等价
+谓词）。数值类型的*算术与比较语义*在 [[03-numbers.org]]；记法在
+[[01-notation.org]]。
+
+* 值域
+
+*** R-VAL-01 类型集合
+
+- 级别：必须
+- 正文：core 运行时值恰为以下类型之一：=nil=、=boolean=、=number=
+  （Integer/Float/BigInt/Rational/Complex 五个子类型，见 [[03-numbers.org]]）、
+  =string=、=symbol=、=keyword=、=list=、=vector=、=map=、=function=、
+  =native-function=、=macro=、=character=、=condition=、=package=、=object=、
+  =buffer=、=future=、=channel=、=continuation=。=type= 探针返回这些名字。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:324-388（Value 枚举）、:850-874（value_type）
+- 合同测试：stdlib_surface_contract.rs（=type= 注册）；numeric_tower_contract.rs::tower_predicates
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-040]]（值表示合同）
+
+*** R-VAL-02 空表即 nil
+
+- 级别：必须
+- 正文：空 list 与 =nil= 是同一个值：='()= 打印为 =nil=，=nil= 的 =type=
+  是 =nil=。这是相对 Common Lisp =nil= 语义的有意采纳（CL ='()= 即 =nil=）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:344-352（List 变体注释：Nil 即空表）、:916-920（Display Nil→nil）
+- 合同测试：cl_pair_contract.rs::nil_is_the_empty_list
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 1（CL 数据形状）
+
+*** R-VAL-03 点对的值层表示
+
+- 级别：必须
+- 正文：点对是一等数据：=cons= 接受任意对象作尾；=(a . b)= 是一个 pair，
+  不是三元素 list。构造入口（=cons=、=list*=、apply 尾展平）经规范化：spine
+  永不空、tail 永不取 Nil 或 List 为点尾（规范化不丢弃信息）。序列操作
+  （=length= 等）对非正常列表*必须*类型化拒绝。
+- 适用：core，全版本（0.7.0 起）
+- 实现锚点：langs/core/src/value.rs:453-460（Value::list）、:478-497（Value::dotted 规范化）、:515-526（as_proper_list / is_proper_list）
+- 合同测试：cl_pair_contract.rs::cons_accepts_any_object、::car_and_cdr_walk_pairs、::length_refuses_improper_lists、::list_star_builds_pairs、::apply_spreads_a_dotted_argument_list
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 1
+
+*** R-VAL-04 集合不可变性
+
+- 级别：必须
+- 正文：=list=、=vector=、=map=、=set=（map 承载的集合）是*持久数据结构*：
+  更新操作返回新值（如 =put= 返回新映射），不改变既有值；不存在
+  =set-car!=、=vector-set!=、=map-set!= 一类对 list/vector/map 的原地变异
+  原生原语。唯一的原生字节变异面是 =buffer-set!=（buffer 是显式可变类型，
+  语义见宿主/IO 合同）。语言不得在未定义变异原语的类型上把别名共享暴露为
+  可观察突变。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:408-442（Clone：List/Vector Arc 共享 O(1)）；langs/core/src/builtins/collections.rs（put 返回新映射）；langs/core/src/builtins/buffer.rs:206-211（buffer-set! 唯一变异面）
+- 合同测试：stdlib_surface_contract.rs（=put= 面）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-040]]（值表示与 32 字节上限下的共享表示）
+
+*** R-VAL-05 对象与宿主可变类型
+
+- 级别：应当
+- 正文：=object=（ZOS 实例）与 =condition=、=package=、=future=、=channel=、
+  =continuation= 携带身份与状态，其变异与相等由各自章节（对象系统、条件、
+  并发）规定；本章只声明它们在等价谓词下的行为（R-VAL-09）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:408-442（Object 克隆走 image_contract）
+- 合同测试：image_contract.rs::native_bindings_record_registration_never_counter_ids
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-040]]；类合同见 [[../zos-spec.org]]
+
+* 打印与重读
+
+*** R-VAL-06 打印是读语法（往返合同）
+
+- 级别：应当
+- 正文：每个值的 Display 输出*应当*能被 reader 读回为相等的值（打印↔重读
+  往返）。已满足往返的类型：数（Rational a/b、Complex #c(a b)）、keyword、
+  list（含点尾 =(a . t)=）、vector =[...]=、map ={k v ...}=（键值对以单个
+  空格分隔——旧 =", "= 分隔已被修正为读语法兼容）、字符 =#\x=、布尔与 nil。
+  *已知偏差*：函数、宏、条件、包、对象、buffer、future、channel、continuation
+  打印为 =#<...>= 不可读形式（无读者语法，属实现自由）；浮点采用 Rust ={f}=
+  格式，非有限浮点（inf/NaN）不产生 zio 数值字面量（R-NOTA-02），其打印
+  往返*未定义*（OPEN-NUM-A 关联）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:916-1005（Display 全量）、:959-973（map 单空格与读语法注释）
+- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip（原子往返）；numeric_tower_contract.rs::division_is_exact（3/2 显示）
+- 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（打印形态 =[1 2]=）、tests/conformance/03-numbers/001-exact-division.zio（=7/2=）
+- 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；浮点打印格式无 ADR（OPEN-NUM-A）
+
+* 等价谓词族
+
+Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
+=eq= / =eql= / =equal= / =equalp=（ADR-053 决定 5，原生注册）。语义如下。
+
+*** R-VAL-07 eq?（身份）
+
+- 级别：必须
+- 正文：=eq?= 对两类值返回真：(1) *数值或字符值相等*——布尔按值；Integer
+  与 BigInt 跨宽度按数值相等；Float 按 IEEE 位型；Rational 同值；Complex
+  逐部；字符按值；(2) *同一对象*——符号、keyword 按值；list 按脊
+  Arc 指针身份；function、macro、condition、package、future、channel、
+  continuation 按对象身份；buffer 按 Arc 身份。跨类型一律假；*字符串
+  不按内容 intern*，两个内容相同的字符串 =eq?= 为假。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/predicates.rs:309-343（is_eq）；跨宽度数值相等注释引 ADR-028
+- 合同测试：cl_pair_contract.rs::cl_equality_spellings；bigint_contract.rs（eqv?/equal? 跨宽度矩阵，L178-190）；stdlib_surface_contract.rs（cell eqv? 身份）
+- 验证用例：tests/conformance/02-values/002-symbol-identity.zio（=eq?= 'a 'a= → true）、tests/conformance/02-values/003-string-identity.zio（=eq?= "ab" "ab" → false）
+- 相关决定：[[../adrs.org][ADR-028]]（数值细则）、[[../adrs.org][ADR-053]]（Rational/List 语义）
+
+*** R-VAL-08 eqv? 与 equal?
+
+- 级别：必须
+- 正文：=eqv?= = =eq?= ∪（字符串按内容相等）。=equal?= 是结构递归相等：
+  与值层 =PartialEq= 一致——list 比较脊与尾、vector/map 逐元素、数值按
+  R-VAL-07 数值相等规则、字符串按内容、函数按身份、浮点按位型。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/predicates.rs:348-356（is_eqv/is_equal）；langs/core/src/value.rs:626-674（PartialEq）
+- 合同测试：bigint_contract.rs（L182 起，=(eqv? 1 1.0)= 为假、跨宽度为真）；cl_pair_contract.rs::pairs_are_hashable_keys
+- 验证用例：tests/conformance/02-values/001-list-vector-unequal.zio（=equal?= '(1 2) [1 2] → false）
+- 相关决定：[[../adrs.org][ADR-028]]；[[../adrs.org][ADR-053]] 决定 2（数值跨型）
+
+*** R-VAL-09 eql 与 equalp（CL 别名层）
+
+- 级别：必须
+- 正文：=eql= 与 =equalp= 是 ADR-053 别名层的原生拼写。=eql=：数值仅*同型*
+  相等（Integer×Integer、BigInt×BigInt 跨宽度、Rational×Rational、Float×Float
+  位型、Complex 逐部），字符串按内容，其余同 =eqv?=——这是对 CL 的文档化
+  偏离（CL eql 对字符串按身份）。=equalp=：字符串相等*大小写不敏感*；数值
+  跨型相等（浮点与精确值经浮点→有理数对精确比值比较，非有限浮点一律假）；
+  复合值逐元素；其余同 =equal?=。
+- 适用：core，全版本（0.7.0 起注册）
+- 实现锚点：langs/core/src/builtins/predicates.rs:363-375（is_eql）、:380-415（is_equalp）、:421-439（numeric_cross_type_eq）、:997-1032（注册与别名注释）
+- 合同测试：cl_pair_contract.rs::cl_equality_spellings（eql/equalp 矩阵）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 5
+
+*** R-VAL-10 相等与散列的一致性
+
+- 级别：必须
+- 正文：=equal?= 意义下相等的两个值*必须*在 map 键下等价：跨宽度整数
+  （=1= 与 =1n=）作键互认；值层 =Hash= 与 =PartialEq= 配套实现。浮点按位型
+  散列（NaN 自等自散列）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:678-759（Hash 与 PartialEq 配套，BigInt 可装 i64 时按 Integer discriminant 散列）
+- 合同测试：collection_keys_contract.rs::cross_width_integer_keys_hit_both_ways
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-040]]
+
+* 待裁决与待核实
+
+- *待裁决 OPEN-VAL-A（浮点打印格式）*：浮点 Display 用 Rust ={f}=
+  （langs/core/src/value.rs:928），非有限值打印形态与往返未定版（=inf=/=NaN=
+  读作符号，见 OPEN-NOTA-A）。选项：A. 保 ={:?}=/{f} 现状并在规范声明
+  非有限浮点打印往返未定义；B. 打印为带前缀的读不回形式（如 =#<float inf>=）
+  换取严格往返；C. 引入浮点字面量 =#f(...)= dispatch。裁决须走 ADR。
+- *待核实 VERIFY-VAL-1*：字符串在 reader 层不 intern 的断言基于
+  is_eq 代码路径；若未来引入符号表共享，R-VAL-07 须同步修订。
+- *待补用例*：R-VAL-01（type 全集）、R-VAL-02（'()=nil）、R-VAL-03
+  （点对）、R-VAL-04（put 不突变旧映射）、R-VAL-09（eql/equalp）、
+  R-VAL-10（跨宽度键）。

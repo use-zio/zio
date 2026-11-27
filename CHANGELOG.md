@@ -3,11 +3,16 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.7.3 — 未发布
+
+- 对齐 Rust workspace、npm 包与站点的构建身份。
+- 架构复位的实施顺序与验收记录见[当前计划](docs/plan/architecture-reset.md)。
+
 ## 0.7.1 — 2026-11-25
 
 星图首轮：星图壳成为全站唯一的页面壳。组织模型与落地口径见
 [官网星图设计](docs/design/site-star-map.org)，进展记录见
-[下一版本重构计划](docs/plan/next-release-zioge-live-site.md)。
+[下一版本重构计划](docs/plan/history/next-release-zioge-live-site.md)。
 
 ### 组织模型
 

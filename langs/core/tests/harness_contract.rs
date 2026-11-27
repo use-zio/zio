@@ -526,7 +526,6 @@ fn run_image_restores_a_named_root_value() {
     image.root_names = vec!["root-0".into()];
     // The container wraps the same graph: save_zioge with an explicit
     // spec keeps this fixture independent of any live EvalContext.
-    let text = image.canonical().expect("canonical");
     let bytes = zioge::container_from_graph(&image, &ImageLimits::default(), "harness fixture")
         .expect("container from graph");
 

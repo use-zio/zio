@@ -36,8 +36,6 @@ pub(crate) struct Fiber {
     pub(crate) snapshot: Option<Continuation>,
     /// The entry function of a spawned fiber (before its first turn).
     pub(crate) entry: Option<Value>,
-    /// The op this fiber parked on (`sleep` / `yield` / registered ops).
-    pub(crate) op: String,
 }
 
 #[derive(Default)]
@@ -164,15 +162,6 @@ pub(crate) fn with_current<R>(f: impl FnOnce(Option<&Rc<RefCell<SchedulerState>>
     CURRENT.with(|slot| f(slot.borrow().as_ref()))
 }
 
-/// Publish `sched` for the duration of `f` (the driver's per-activation
-/// scope), restoring whatever was there before.
-pub(crate) fn scoped<R>(sched: &Rc<RefCell<SchedulerState>>, f: impl FnOnce() -> R) -> R {
-    let previous = CURRENT.with(|slot| slot.borrow_mut().replace(Rc::clone(sched)));
-    let result = f();
-    CURRENT.with(|slot| *slot.borrow_mut() = previous);
-    result
-}
-
 thread_local! {
     /// T2-S3: the scope the current fiber has entered (via scope-enter!).
     /// The park capture reads it to stamp the parked Fiber with its scope
@@ -207,7 +196,6 @@ pub(crate) enum Step {
     /// value becomes the perform's value), after `deadline` for `sleep`.
     Parked {
         snapshot: Continuation,
-        op: String,
         deadline: Option<Instant>,
         scope: Option<u64>,
     },
@@ -238,17 +226,13 @@ pub(crate) fn run_fiber(
         Ok(()) => Ok(Step::Completed),
         Err(EvalError::ParkEffect(parked)) => {
             let crate::error::ParkedEffect {
-                slice,
-                op,
-                deadline,
-                ..
+                slice, deadline, ..
             } = *parked;
             // T2-S3: stamp the parked fiber with the scope it entered, so
             // a scope cancellation can harvest it before its wake.
             let scope = CURRENT_SCOPE.with(|slot| *slot.borrow_mut());
             Ok(Step::Parked {
                 snapshot: *slice,
-                op,
                 deadline,
                 scope,
             })
@@ -278,7 +262,6 @@ pub(crate) fn run_quiescent(
                 Step::Completed => completed += 1,
                 Step::Parked {
                     snapshot,
-                    op,
                     deadline,
                     scope,
                 } => {
@@ -292,7 +275,6 @@ pub(crate) fn run_quiescent(
                         Fiber {
                             snapshot: Some(snapshot),
                             entry: None,
-                            op,
                             scope,
                         },
                         deadline,
@@ -334,7 +316,6 @@ pub(crate) fn run_quiescent(
                 Step::Completed => completed += 1,
                 Step::Parked {
                     snapshot,
-                    op,
                     deadline,
                     scope,
                 } => {
@@ -348,7 +329,6 @@ pub(crate) fn run_quiescent(
                         Fiber {
                             snapshot: Some(snapshot),
                             entry: None,
-                            op,
                             scope,
                         },
                         deadline,

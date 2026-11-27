@@ -19,6 +19,7 @@ pub fn do_if(
     }
     let test = engine.eval_expr(&args[0], env, false)?;
     let taken = is_truthy(&test.into_value());
+    crate::mvalues::clear();
     // The branch is reported because it was *taken*, not because the
     // source mentions an `if`. The arm that did not run produces
     // nothing, which is the whole reason a trace is evidence.

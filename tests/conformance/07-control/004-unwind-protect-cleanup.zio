@@ -1,0 +1,4 @@
+;; 钉 unwind-protect：cleanup form 照常执行、body 值保留为表达式值（R-CTRL-06）
+;; 用 cell 记录 cleanup 副作用，与 body 值拼成单行输出
+(def c (make-cell nil))
+(println (str (unwind-protect 42 (cell-set! c :done)) ":" (cell-get c)))

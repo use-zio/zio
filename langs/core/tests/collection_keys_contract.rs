@@ -34,9 +34,6 @@ use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode;
 use zio_core::value::Value;
 
-const WIDE: &str = "18446744073709551616"; // 2^64 — beyond machine width
-const WIDE_MINUS_5: &str = "18446744073709551611"; // 2^64 - 5
-
 /// The shared key set, named in source so every case reads the same
 /// data: `machine-5`, `bignum-5` (the same value in the bignum
 /// representation, produced by arithmetic), `wide` (2^64).

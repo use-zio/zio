@@ -519,10 +519,54 @@
       (if (= end 0) [end handlers]
         (let [node (get args (- end 1))]
           (if (= (zi-e-head node) "catch")
-            (let* [xs (get node :children) ty (get xs 1 nil)]
-              (recur (- end 1) (vector-conj handlers
-                {:type (if (or (= (zi-e-get ty :kind) :symbol) (= (zi-e-get ty :kind) :keyword))
-                         (get ty :value) "any") :body (zi-e-tail xs 2)})))
+            (let* [xs (get node :children)
+                   ;; (catch) with no fields at all keeps its historical
+                   ;; meaning: match anything, empty handler (the Rust
+                   ;; face's len<=1 early return).
+                   bare (= (count xs) 0)
+                   ;; Category validation mirrors the Rust AST face
+                   ;; (special/zos_forms.rs parse_catch_clause /
+                   ;; CATCH_CONDITION_TYPES:515): a name that
+                   ;; extract_error_type can never produce would make
+                   ;; this handler dead code and errors would propagate
+                   ;; uncaught — reject it up front. Sync point: keep
+                   ;; this list and the Rust const identical; the
+                   ;; contract tests/try_catch_category_contract.rs
+                   ;; walks every category on every face and turns any
+                   ;; drift red.
+                   ty (get xs 1 nil)
+                   kinds (if bare :symbol (get ty :kind))
+                   type-name (if (or (= kinds :symbol) (= kinds :keyword)) (get ty :value) nil)
+                   effective (if bare "any" type-name)]
+              (if (= effective nil)
+                ;; Direct native call, NOT zi-e-fail: these checks sit in
+                ;; the loop body's tail position, and zi-e-fail is a defun
+                ;; closure — a tail-position closure call escapes as
+                ;; TailResult::TailCall which panics at the let*-binding
+                ;; boundary (special/mod.rs into_value). interpreter/error
+                ;; is a native: it returns Err immediately, no trampoline.
+                (interpreter/error :invalid-form
+                  (str "catch condition type must be a symbol or keyword, got " (zi-e-kind ty))
+                  (zi-e-span s))
+                (if (not (or (= effective "any") (= effective "error")
+                             (= effective "symbol-not-found") (= effective "type-error")
+                             (= effective "wrong-arg-count") (= effective "division-by-zero")))
+                  (interpreter/error :invalid-form
+                    (str "unknown condition type `" effective "` in catch — known types: "
+                         "any, error, symbol-not-found, type-error, wrong-arg-count, division-by-zero"
+                         "; to bind the error object write (catch <type> <binding> body...)")
+                    (zi-e-span s))
+                  (recur (- end 1) (vector-conj handlers
+                    ;; Three-element shape mirrors the Rust AST face
+                    ;; (parse_catch_clause): a known type, a plain symbol
+                    ;; in the binding position, and at least one body
+                    ;; form after it. The dispatch binds that symbol to
+                    ;; the error object {:type :message} (FIX-CATCH-BIND;
+                    ;; contract semantic_contract.rs vm_face_catch_shapes).
+                    {:type effective
+                     :binding (if (if (> (count xs) 3) (= (zi-e-get (get xs 2) :kind) :symbol) false)
+                                (get (get xs 2) :value) nil)
+                     :body (zi-e-tail xs (if (if (> (count xs) 3) (= (zi-e-get (get xs 2) :kind) :symbol) false) 3 2))})))))
             [end handlers]))))]
     (zi-e-sequence (zi-e-push s (put (zi-e-frame s :try) :handlers (get parsed 1)))
       (slice args 0 (get parsed 0)) (get s :env) false)))
@@ -621,6 +665,16 @@
                 (if chosen
                   (let [env (interpreter/env :new (get f :env))]
                     (interpreter/env :set env "*error*" (get error :message))
+                    ;; Three-element catch binding (FIX-CATCH-BIND): bind
+                    ;; the error object exactly like the Rust special form
+                    ;; (zos_forms.rs error_object) — a map with the
+                    ;; condition category and the rendered message. The
+                    ;; envelope's :type is the same extract_error_type
+                    ;; name the AST face stores, only as a keyword.
+                    (if (= (get chosen :binding) nil) nil
+                      (interpreter/env :set env (get chosen :binding)
+                        {:type (zi-e-key-name (get error :type))
+                         :message (get error :message)}))
                     (zi-e-sequence next (get chosen :body) env (get f :tail)))
                   (put (put next :mode :exit) :exit exit))))
             (else (put (put next :mode :exit) :exit exit))))))))
@@ -791,7 +845,9 @@
           (if (= (count nodes) 0) (zi-e-finish-many state (get f :action) values)
             (zi-e-node (zi-e-push state (put (put f :values values) :nodes (zi-e-tail nodes 1)))
               (get nodes 0) (get f :env) false))))
-      ((= op :if) (zi-e-node state (if value (get f :then) (get f :else)) (get f :env) (get f :tail)))
+      ((= op :if)
+        (zi-e-node (dissoc state :mv-pending) (if value (get f :then) (get f :else))
+          (get f :env) (get f :tail)))
       ((= op :set)
         (do (interpreter/env (get f :operation) (get f :env) (get f :name) value)
           (zi-e-value state value)))

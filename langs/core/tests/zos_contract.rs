@@ -46,17 +46,12 @@
 
 use std::sync::Arc;
 
-use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::im::vector;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
 
 fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
-}
-
-fn context() -> zio_core::context::EvalContext {
-    language_context(ModuleRoots::empty()).expect("bootstrap")
 }
 
 fn run(source: &str) -> Value {

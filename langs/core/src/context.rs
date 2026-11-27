@@ -56,6 +56,15 @@ pub trait EvalRuntime {
         None
     }
 
+    /// Switch the directory nested `load` calls resolve against. The
+    /// default is a no-op `Ok`: engines that keep no source directory
+    /// keep the previous resolution behavior exactly (the CWD fallback),
+    /// so external engines never regress. `EvalContext` replaces its
+    /// RefCell field; wrapper engines (RootEngine/MetaEngine) delegate
+    /// to their underlying engine. The caller reads `source_dir` first
+    /// and restores it after evaluation, on success and on error alike.
+    fn set_source_dir(&self, _dir: Option<std::path::PathBuf>) {}
+
     /// Get the host I/O implementation for this evaluation runtime (ADR-011).
     fn io(&self) -> &dyn crate::io::IoHost {
         &DEFAULT_STD_IO

@@ -1,0 +1,128 @@
+#+TITLE: Zio 语言规范 · 07 控制流
+#+DESCRIPTION: 序列求值、分支、短路、循环、VM 专属控制形式（call-cc/dynamic-wind/perform）的现状与提前退出。
+#+ORDER: 17
+
+* 本章范围
+
+本章规定控制流：序列、分支、短路、循环与提前退出，以及 VM 专属控制
+形式（=call-cc=、=dynamic-wind=、=perform=）的现状。分支与绑定的求值
+顺序、尾调用定义见 [[04-evaluation.org]]（R-EVAL-09/R-EVAL-10），本章
+不重复；条件与 restart 见 [[11-errors.org]]；多值返回协议已在
+[[05-callables.org][R-CALL-08/09]] 一处写全。
+
+* 序列与分支
+
+*** R-CTRL-01 do 与序列
+
+- 级别：必须
+- 正文：=(do form …)= 顺序求值各 form，返回最后一个的值；=(do)= 返回
+  nil。循环体等多表达式位置用 =do= 打包。*=begin=/*=progn= *不存在*：
+  实测 =(begin 1 2)= → =symbol not found: begin=，序列形式只有 =do=。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/control.rs:52-59（do_do）；langs/core/src/special/mod.rs:65-128（注册表无 begin）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：无（现行合同）
+
+*** R-CTRL-02 if 与 cond
+
+- 级别：必须
+- 正文：真值性与 =if=、=cond= 的语义（含缺 else 分支返回 nil、=else=
+  无条件子句）在 [[04-evaluation.org][R-EVAL-02/03]] 定义，本章不重复。
+  控制流面补充：=if= 缺 else 且条件为假时*继续顺序执行*（不提前退出）；
+  =cond= 无命中返回 nil，不报错。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/control.rs:11-48（do_if）、:113-146（do_cond）
+- 合同测试：04 章用例覆盖
+- 验证用例：待补用例
+- 相关决定：无（现行合同）
+
+*** R-CTRL-03 and / or 短路
+
+- 级别：必须
+- 正文：=and=／=or= 特殊形式短路：=and= 遇第一个假值停（返回该假值）、
+  空 =and= 返回 true；=or= 遇第一个真值停（返回该值）、空 =or= 返回
+  nil。这是特殊形式语义，与 core.zio 中同名*函数*绑定（非短路）不同
+  ——头位 =and=/=or= 永远走特殊形式（[[04-evaluation.org][R-EVAL-01]]
+  分发先于函数查找）。最后操作数是尾位置（R-EVAL-09）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/control.rs:63-86（do_and）、:88-109（do_or）
+- 合同测试：04 章用例覆盖
+- 验证用例：待补用例
+- 相关决定：无（现行合同）
+
+* 循环
+
+*** R-CTRL-04 loop / recur
+
+- 级别：必须
+- 正文：=loop= 的并行入口绑定、body 恰一个表达式、=recur= 只能在尾
+  位置——语义与尾调用帧复用在 [[04-evaluation.org][R-EVAL-08/09/10]]
+  定义，本章不重复。控制流面补充：=recur= 是*唯一的*循环重启记法；
+  循环无内置 break/continue，提前退出靠 =if= 分支收尾、escape 续体
+  （VM 面 =call-cc=）或抛条件。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/letloop.rs:130-177（do_loop）、:179-196（do_recur）
+- 合同测试：04 章用例 + let_loop_tail_contract.rs 覆盖
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-051]]
+
+* VM 专属控制形式（现状）
+
+*** R-CTRL-05 call-cc / dynamic-wind / perform 的面差异
+
+- 级别：未定义（现状记录，等 OPEN-3/4/5 裁决）
+- 正文：=call-cc=、=dynamic-wind=、=perform= 只在指令 VM 面实现
+  （ADR-021/WP-06/ADR-043）。*CLI 默认脚本面就是 VM 权威面*：实测
+  =(call-cc (fn [k] 5))= → =5=、=(dynamic-wind before thunk after)=
+  进出 extent 正常（before/after 各打一行）。*AST/元解释器面*（
+  stage-0 机制）对三者类型化拒绝、不提供第二套语义：文案
+  =call-cc requires the instruction VM (ADR-021); the AST evaluator is
+  stage-0 mechanism only=（dynamic-wind 同、perform 引 ADR-043），
+  合同 ast_surface_rejects_callcc_with_a_typed_error 钉住。两个面的
+  能力差异是现状记录：是否冻结 VM-only、AST 面是否永久拒绝、
+  multi-shot 续体与 dynamic-wind 的交互等，见
+  [[00-conventions.org][OPEN-3/4/5]]，裁决后本条升级改写。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/special/mod.rs:130-146（AST 面拒绝）；langs/core/src/vm/convert.rs:582/606-607/616-621（编译面）；langs/core/src/vm/engine.rs:1315（CallCC）、:1538（Perform）、:2004-2025（DynamicWind/End）
+- 合同测试：langs/core/tests/continuation_contract.rs::ast_surface_rejects_callcc_with_a_typed_error
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-021]]、[[../adrs.org][ADR-023]]、[[../adrs.org][ADR-043]]
+
+*** R-CTRL-06 dynamic-wind 与 unwind-protect
+
+- 级别：未定义（现状记录）
+- 正文：=dynamic-wind= 建立*动态 extent*（before 进、after 出，续体
+  穿越时 extent 重入——细节属 VM 机制面）；=unwind-protect= 是*一次性
+  清理*（body 正常/异常/重启转移都跑清理 form，清理失败时原错误优先
+  报告）。两者的重入协议与交互（extent vs one-shot）未经裁决，见
+  [[00-conventions.org][OPEN-4]]。错误路径行为见
+  [[11-errors.org][R-ERR-07]]，本章不重复。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/vm/engine.rs:353（dynamic-wind doc）、:549-550（extent id）；langs/core/src/special/condition.rs:327-368（do_unwind_protect）
+- 合同测试：condition_restart_contract.rs row5/row6
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-043]]、[[../adrs.org][ADR-059]]（L03）
+
+* 提前退出
+
+*** R-CTRL-07 错误与提前退出
+
+- 级别：必须
+- 正文：控制流的提前退出途径固定为四种：①正常返回（含尾调用）；
+  ②=recur= 重启循环；③抛错误/条件（=error!=／=signal-condition!=，
+  穿 =try=/=with-handlers= 捕获，见 [[11-errors.org]]）；④续体调用
+  （VM 面 escape，=funcall= 续体是控制转移见
+  [[05-callables.org][R-CALL-03]]）。=unwind-protect= 保证③④路径上
+  的清理（R-ERR-07）。不存在 return/throw 特殊形式。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/condition.rs:82-103（signal-condition!/error!）；langs/core/src/special/mod.rs:65-128（注册表无 return/throw）
+- 合同测试：condition_restart_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-050]]（多值不改变返回边界）
+
+* 待核实
+
+- *待补用例*：R-CTRL-01/05/07 各至少一条（目录建议
+  tests/conformance/07-control/；R-CTRL-05 的 CLI 面可用性与 AST 面
+  拒绝建议各钉一条，后者需 runner 支持 AST 面触发，暂缓）。

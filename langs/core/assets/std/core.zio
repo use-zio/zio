@@ -867,9 +867,9 @@
     (error "cell-set! requires a cell (make-cell)")))
 
 ;; ── Streams (SICP 3.5) ────────────────────────────────────────
-;; ADR-041. zio has no point pairs (cons's cdr must be a list) and no
-;; lazy sequence type by design; a stream is the audit-proven binary
-;; regular table [head memo-thunk]: the head evaluated now, the tail
+;; ADR-041. zio has no lazy sequence type by design (ADR-053 added proper
+;; pairs, but streams stay an explicit encoding); a stream is the
+;; audit-proven binary regular table [head memo-thunk]: the head evaluated now, the tail
 ;; wrapped in a memoized zero-argument function. The empty stream is
 ;; nil. delay and cons-stream are macros so the tail expression is data
 ;; at construction time; their expansions introduce no bindings, so no

@@ -154,7 +154,7 @@ export function initZioBlocks() {
     .forEach(enhance);
 }
 
-// 函数地图页在客户端重渲染示例块后调用(window 挂载,见 Base.astro)。
+// 函数地图页在客户端重渲染示例块后调用(window 挂载,见 site-entry.js)。
 if (typeof window !== 'undefined') {
   (window as unknown as { initZioBlocks: () => void }).initZioBlocks = initZioBlocks;
 }

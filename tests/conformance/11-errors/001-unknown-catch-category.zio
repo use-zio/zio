@@ -1,0 +1,2 @@
+;; R-ERR-04（catch 类别名）：未知类别名必须被拒绝，三面同一文案。
+(println (try 1 (catch nope 2 3)))

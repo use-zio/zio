@@ -1,4 +1,4 @@
-// 语言地图页脚本（原 map/index.astro 内联脚本抽取）：Cytoscape + dagre 横向
+// 语言地图页脚本：Cytoscape + dagre 横向
 // 层次布局，数据 /data/map-graph.json（data-commit 缓存击穿），节点详情内嵌。
     import cytoscape from 'cytoscape';
     import dagre from 'cytoscape-dagre';
@@ -189,7 +189,7 @@
         }
         cy.edges().addClass('dim');
         const first = cy.nodes('.hl');
-        if (first.length > 0) cy.fit(first.union(first.neighbors()), 80);
+        if (first.length > 0) cy.fit(first.union(first.neighborhood()), 80);
       };
       search.addEventListener('input', () => applySearch(search.value));
       document.addEventListener('keydown', (event) => {

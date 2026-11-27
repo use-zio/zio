@@ -22,7 +22,7 @@ use zio_core::io::{BufferIoHost, IoHost};
 use zio_core::vfs::VfsHost;
 use zio_host::providers::database::{bind_database, check_database, DatabaseDriver};
 use zio_host::providers::{
-    ExternalResolver, PreparedArchive, PublicKeyHandle, Resolved, SecretHandle,
+    ExternalResolver, PublicKeyHandle, Resolved, SecretHandle,
 };
 use zio_host::HostPolicy;
 
@@ -1198,7 +1198,6 @@ impl PostgresFixture {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         drop(listener);
-        let container = format!("zio-p3-pg-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let command = format!(
             "docker run -d --rm -p {port}:5432 -e POSTGRES_PASSWORD=zioge_test postgres:16-alpine"
         );

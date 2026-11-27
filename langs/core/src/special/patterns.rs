@@ -910,19 +910,11 @@ mod tests {
     use crate::builtins;
     use crate::context::EvalContext;
     use crate::eval;
-    use crate::testing::{test_read_tokens, test_tokenize};
 
     fn make_ctx() -> EvalContext {
         let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
-    }
-
-    fn parse(s: &str) -> Sexp {
-        let tokens = test_tokenize(s);
-        let mut tokens = tokens.into_iter().peekable();
-        let (sexp, _) = test_read_tokens(&mut tokens).unwrap();
-        sexp
     }
 
     fn run(src: &str) -> Result<Value, EvalError> {

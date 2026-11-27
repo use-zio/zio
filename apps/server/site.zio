@@ -29,6 +29,8 @@
 ;;   /roadmap/ /agent/ /download/        → 结构化数据页
 ;;   /playground/ /blocks/               → 代码执行面（客户端 wasm 会话）
 ;;   /search?q=…                         → 全站搜索（search-index.json）
+;;   /registry                           → 包索引页（registry.zio，只读托管 packs.zio）
+;;   /registry/index/packs.zio           → 索引文件原样回传（ZIO_REGISTRY 消费）
 ;;   /concepts/version-maps/             → 概念版本对照（旧 URL 原样保留）
 ;;   /concepts/<ver>/<lang>/[<id>]       → 302 版本化路由（双发行已验收面）
 ;;
@@ -1503,6 +1505,11 @@
                      site--base-scripts []
                      (site--star-nav ctx))))
 
+;; site-content 摘要单值形态（镜像里的构建身份；star-graph 摘要位留空——
+;; 只需要 site-content 分区的调用方用这个）。
+(defn site--page-digest [ctx]
+  (str (get (get ctx :site nil) :digest "")))
+
 ;; 公共页渲染缓存（P7-d 同纪律：键含 site-content 摘要分区）。
 (defn site--cached [ctx cache digest kind id render]
   (let* [k (cache--key digest "site" "-" kind id)
@@ -1585,4 +1592,10 @@
             ((and (= head "download") (= n 1)) (cached "page" "download" (fn [] (site--download-page ctx site))))
             ((and (= head "playground") (= n 1)) (cached "page" "playground" (fn [] (site--playground-page ctx))))
             ((and (= head "blocks") (= n 1)) (cached "page" "blocks" (fn [] (site--blocks-page ctx))))
+            ;; registry 只读第一版（registry.zio）：/registry、
+            ;; /registry/index/packs.zio、/registry/archives/<archive>。
+            ;; 索引字节缺失时页面出「尚未生成」空态；nil 落静态资源
+            ;; 404（router--parse-path 已保证段内无穿越）。
+            ((= head "registry")
+              (registry--dispatch ctx request segments cache))
             (else nil)))))))

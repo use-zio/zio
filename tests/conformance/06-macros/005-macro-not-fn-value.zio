@@ -1,0 +1,4 @@
+;; 钉宏值形态（R-MACR-01）：宏名按值解析回显 #<macro>，可作值传递，
+;; 但 funcall/apply 调用被拒（R-CALL-03，见 004 用例）
+(defmacro twice [f] (list f f))
+twice

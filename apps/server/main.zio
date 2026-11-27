@@ -27,6 +27,7 @@
 (load "experiments.zio")
 (load "oidc.zio")
 (load "site.zio")
+(load "registry.zio")
 (load "router.zio")
 
 ;; 内容路径候选，按优先级：
@@ -36,6 +37,9 @@
 ;;   2. --args 里的 --content=<路径>（操作者逐次覆盖）
 ;;   3. <web-root>/data/concepts-graph.json（站点构建产物自带内容源）
 ;;   4. <app-root>/data/concepts-graph.json
+;; registry（只读第一版，registry.zio）：索引文件按同一候选序从容器
+;; 资源区（registry/index/packs.zio）或 <app-root>/registry/index/packs.zio
+;; 惰性直读——每请求读取，不进启动期挂载，不加新的授权根。
 (defn main--content-candidates [argv config web-root]
   (let* [from-image (try
                       ;; 镜像启动时 host/resource-read 存在；源码启动时

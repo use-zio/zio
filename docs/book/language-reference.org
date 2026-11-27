@@ -4,7 +4,7 @@
 
 本章解释怎样写 Zio 表达式，以及这些形式怎样求值。语言由值、词法作用域、控制流和可观察行为定义，不由实现语言、源码目录或某次测试结果定义。
 
-第一次阅读可先用[[syntax-reference.org][语法速查]]中的八个独立程序建立直觉，再按主题查阅本章。这里的示例不引入规划中的新语法：目标语言、架构与决策见[[../design/index.org][设计文档]]；宿主可用性、实现限制和验收历史见[[../../plan/README.md][计划]]及[[../../plan/history/reference-notes.md][参考迁移记录]]。
+第一次阅读可先用[[syntax-reference.org][语法速查]]中的八个独立程序建立直觉，再按主题查阅本章。这里的示例不引入规划中的新语法：目标语言、架构与决策见[[../design/index.org][设计文档]]；宿主可用性、实现限制和验收历史见[[../plan/README.md][计划]]及[[../plan/history/reference-notes.md][参考迁移记录]]。
 
 * 表达式与值
 
@@ -106,7 +106,7 @@ cell、package、continuation 等引用型值一律按堆单元身份参与 =eq?
 
 initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同样未绑定，该写法属于 =let*=​；同一 let 的 body 里创建的闭包共享并变异 let 绑定。解构 pattern 在两种形状下都可用（=([a b] v)=​ 与 =[[a b] v]=​），各 pattern 组相互独立，组内提取链顺序求值；=loop=​ 入口绑定同为并行（分组形状同样接受），recur 仍按位置重绑。
 
-=(def name expr)=​ 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。​=(set! name expr)=​ 更新最近的已有绑定；若整条环境链没有该名称，则在当前作用域创建绑定，返回新值——Scheme／CL 对 =set!=​ 未绑定名均报错，创建绑定是 zio 的当前规则。闭包读取和更新的是所捕获的绑定。
+=(def name expr)=​ 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。​=(set! name expr)=​ 更新最近的已有绑定；若整条环境链没有该名称，则类型化报错 `cannot set! undefined variable`，不创建新绑定（与 Scheme／CL 一致）。闭包读取和更新的是所捕获的绑定。
 
 *双命名空间（Lisp-2，ADR-044）*​：每个环境分​*值槽*​与​*函数槽*​。​=(defun name …)=​ 写函数槽——库级命名函数的主面；​=(defn name …)=​ 是 defun 的永久别名，写值槽（Clojure 风格）。头位为符号时按序解析：词法函数绑定（flet/labels）→ 全局函数槽 → 值槽回退 → 类型化拒绝。两个后果：​*defun 名*​的头位调用无视词法值绑定（​=(let [f 42] (f 1))=​ 调用函数而非整数），裸值引用报 =unbound variable=​ 并提示 =#'f=​；​*defn 名*​保持 Lisp-1 行为（let 遮蔽头位生效、裸名可作值传给 map/reduce）。函数值引用用 =#'name=​ 或 =(function name)=​，调用用 =(funcall f …)=​，判别用 =function?=​。
 

@@ -1,0 +1,2 @@
+;; R-ERR-04（catch 类别名）：类别名必须是符号或关键字。
+(println (try 1 (catch "nope" 2)))

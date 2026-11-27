@@ -19,9 +19,9 @@ pub fn do_quote(args: &[Sexp]) -> Result<TailResult, EvalError> {
 
 // ── quasiquote ─────────────────────────────────────────────────────
 
-/// (quasiquote form) — template written as `` `form ``. A `~expr` inside the
+/// (quasiquote form) — template written as `` `form ``. A `,expr` inside the
 /// template evaluates; a `,@expr` splices a list or vector into the enclosing
-/// list or vector. A nested backquote increases depth: only the `~` at the
+/// list or vector. A nested backquote increases depth: only the `,` at the
 /// matching depth evaluates, deeper ones are rebuilt literally.
 pub fn do_quasiquote(
     args: &[Sexp],

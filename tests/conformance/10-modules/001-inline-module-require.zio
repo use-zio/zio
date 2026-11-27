@@ -1,0 +1,3 @@
+(module :m.a :export [x] (def x 1))
+(require :m.a)
+x

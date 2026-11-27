@@ -1,0 +1,169 @@
+#+TITLE: Zio 语言规范 · 05 可调用与调用
+#+DESCRIPTION: 函数值、头位/值位、funcall/apply、参数绑定三形态、case-lambda、多值返回协议与调用错误面。
+#+ORDER: 15
+
+* 本章范围
+
+本章规定「可调用」与「调用」：函数值是什么、头位与值位如何解析、
+=funcall=/=apply= 的展开规则、参数绑定的三种形态、case-lambda 分派、
+多值返回协议与调用错误面。绑定的求值顺序与尾调用见
+[[04-evaluation.org]]；=#'=/=function= 的完整解析序在
+[[04-evaluation.org][R-EVAL-14]]，本章只引用。
+
+* 函数值与调用
+
+*** R-CALL-01 函数值与头位
+
+- 级别：必须
+- 正文：函数是一等值：=(fn …)=／=lambda= 求值为函数对象（打印
+  =#<function (x & %args)>= 形态），可绑定、传递、经 =funcall= 调用。
+  头位（复合表达式的首元素）求值后应用；头位写 =#'f= 引用函数绑定。
+  实测 =(#'car '(1 2))= → =1=、=(#'(lambda (x) (* x 2)) 21)= → =42=。flet/labels 绑定的函数同样
+  经 =#'f= 引用（=(flet ((f [x] (* x 2))) (funcall #'f 5))= → =10=）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:80-112（do_fn）；langs/core/src/special/bindings.rs:190-230（do_defun 函数槽）；langs/core/src/builtins/query.rs:89（lambda 三态别名）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）、[[../adrs.org][ADR-053]]（决定 5：lambda 别名）
+
+*** R-CALL-02 头位/值位的 Lisp-2 提示
+
+- 级别：必须
+- 正文：值位裸符号只查值绑定，不解引用同名函数；把函数名当值传入
+  高阶参数是带修复提示的类型化错误：实测 =(map inc [1])= →
+  =Error: unbound variable: inc (inc names a function; use #'inc to
+  reference it)=。函数名当值用必须写 =#'f=。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:238-292（do_function，special_form_hint/FunctionHint）、langs/core/src/error.rs:151-156（FunctionHint）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]
+
+*** R-CALL-03 funcall
+
+- 级别：必须
+- 正文：=(funcall f arg …)= 以位置参数调用函数值 f，不展开任何参数。
+  空调用是参数个数错误。f 是续体时调用是控制转移（续体恢复），不是
+  普通应用；f 是宏时拒绝而不展开（宏不是一等函数值）。多值实参在
+  调用边界收为主值：实测 =(funcall #'+ (values 1 2))= → =1=。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/collections.rs:770-799（funcall_fn：Continuation→call_value、其余 eval::apply）、:174-178（doc）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-043]]（S1 续体调用面）、[[../adrs.org][ADR-044]]
+
+*** R-CALL-04 apply 与尾列表展开
+
+- 级别：必须
+- 正文：=(apply f a … last)= 调用 f，前导参数 a… 原样传递，*最后*一个
+  参数必须是 list/vector/nil：list 展开为尾部实参（点对尾也展开——
+  实测 =(apply #'cons '(1 . 2))= → =(1 . 2)= 即 f 收 1 和 2）、vector
+  逐元素展开、nil 表示无尾参。=(apply f)= 无参调用。最后一个参数不是
+  集合是类型化错误（=expected list or vector=）；两个集合只展开最后
+  一个，倒数第二个当普通实参（实测 =(apply + [1 2] [3 4])= →
+  =type error: expected number, got vector=）。宏值作 f 拒绝不展开。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/collections.rs:723-764（apply_fn）、:1163-1165（注册）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-036]]（混合形态）、[[../adrs.org][ADR-053]]（点对尾展开）
+
+* 参数绑定三形态
+
+*** R-CALL-05 三态判别
+
+- 级别：必须
+- 正文：=fn=／=lambda=／=defn=／=defun= 的参数形态按名字后（或 =fn=
+  首元素）的形状判别，三种语法不相交：*向量* =[a b]= 是单一向量参数
+  表（支持解构）；*多个子句* =([x] …) ([x y] …)= 是 case-lambda；
+  *括号列表且首元素是符号* =(a &optional b &rest r)= 是 CL lambda-list。
+  实测 =(defn f ([x] :one) ([x y] :two))= 回显 =#<function (& %args)>=、
+  =(defn g (a &optional b &rest r) …)= 回显 =#<function (a &optional b
+  &rest r)>=。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:90-97（fn 三态）、:213-217（defn）、:351-363（defun）；langs/core/src/special/patterns.rs:579-…（expand_lambda_list）
+- 合同测试：bindings_semantics_contract.rs（向量形态）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（B0/B3 三态）
+
+*** R-CALL-06 case-lambda 首匹配
+
+- 级别：必须
+- 正文：多子句函数按*源序*逐子句匹配：固定 arity 子句匹配实参个数
+  恰等，=&rest= 子句匹配实参个数 ≥ n；命中即用，不再看后续子句。
+  零匹配抛 =no-matching-arity= 条件（携带期望 arity 向量与实参个数），
+  未经捕获时表现为 =uncaught-condition: no-matching-arity at line L,
+  col C [期望 arity] 实参个数=（实测 =(f 1 2 3)= 对 =([x])/([x y])=
+  → =Error: uncaught-condition: no-matching-arity at line 2, col 1
+  [1 2] 3=）。条件处理见 [[11-errors.org]]。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/patterns.rs:425-434（dispatcher_function 源序注释）、:96-103（error! 展开模板）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（B3）
+
+*** R-CALL-07 CL lambda-list
+
+- 级别：必须
+- 正文：括号形态支持 =&optional=（可带 initform，未给实参时求值）、
+  =&rest=（收集余参成 list）、=&key=（关键词实参）。=&key= 收到未声明
+  的键在*函数体执行前*抛 =invalid-keyword-arg= 条件（实测 =(h 1 :zz 9)=
+  对 =(a &key k)= → =Error: uncaught-condition: invalid-keyword-arg at
+  line 2, col 1 :zz=）。括号形态不支持向量形态的解构语法。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/patterns.rs:579-…（expand_lambda_list，Section Required/Optional/Rest/Key）、:766-778（invalid-keyword-arg）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（B3）
+
+* 多值返回协议
+
+*** R-CALL-08 values 与单值上下文
+
+- 级别：必须
+- 正文：=(values a b …)= 产生多值返回。每个函数调用默认恰返回一值；
+  多值落入*单值上下文*时取主值（第一个值）：实测 =(+ 1 (values 10 20))=
+  → =11=、=(funcall #'+ (values 1 2))= → =1=。REPL/CLI 顶层回显多值为
+  =1; 2= 空格分号形态。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/mod.rs 注册表（values 特殊形式）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-050]]（多值返回协议）
+
+*** R-CALL-09 多值接收形式
+
+- 级别：必须
+- 正文：=(multiple-value-bind (a b) form body)=：绑定名*必须是 list*
+  （向量 =[a b]= 是类型化错误 =multiple-value-bind requires a list of
+  binding names=，实测）；值不足补 nil。=(multiple-value-list form)=
+  收全部值为 list（实测 =→ (1 2 3)=）。=(nth-value i form)= 取第 i 值
+  （0 起）。=(multiple-value-call f form …)= 对各 form 的全部值应用 f
+  （实测 =(multiple-value-call #'+ (values 1 2) (values 3 4))= → =10=）。
+  多值只在上述形式与调用边界处可见，不作为普通对象在集合中传递。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/mod.rs 注册表（multiple-value-bind/list/call、nth-value）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-050]]
+
+* 错误面
+
+*** R-CALL-10 调用错误
+
+- 级别：必须
+- 正文：调用非函数值是类型化错误：=(funcall 5)= → =Error: not a
+  function: integer 5=。参数个数不符按 R-CALL-06 的 =no-matching-arity=
+  （多子句）或 =wrong argument count=（内建）报告。=&key= 未声明键见
+  R-CALL-07。所有调用错误带调用点 span。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/error.rs:171-174（NotAFunction）、:175-200（WrongArgCount 族）；langs/core/src/builtins/collections.rs:773-775（funcall 空参）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[11-errors.org]]（错误形态）
+
+* 待核实
+
+- *待补用例*：R-CALL-01..10 各至少一条（目录建议
+  tests/conformance/05-callables/；R-CALL-02/06/07/09/10 优先，含
+  error 类）。

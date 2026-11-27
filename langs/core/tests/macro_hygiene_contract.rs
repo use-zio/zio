@@ -15,7 +15,6 @@
 //! at work). Module macros travel: an exported macro expands at its
 //! import site with the same rules.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use zio_core::bootstrap::{ModuleRoots, language_context};

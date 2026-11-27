@@ -6,13 +6,12 @@
 //!
 //! Declaration is not authorization: nothing here touches a provider.
 
+use zio_core::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
 use zio_core::bootstrap::{self, ModuleRoots};
-use zio_core::bindings::{parse_bindings, validate_bindings, Binding, Bindings, Provider};
-use zio_core::image::zioge::{
-    emit_manifest, open_zioge, parse_external, parse_manifest, save_zioge, ExternalEntry,
-    ExternalKind, SaveSpec,
-};
 use zio_core::image::ImageLimits;
+use zio_core::image::zioge::{
+    ExternalEntry, ExternalKind, SaveSpec, emit_manifest, open_zioge, parse_manifest, save_zioge,
+};
 use zio_core::value::Value;
 
 fn limits() -> ImageLimits {

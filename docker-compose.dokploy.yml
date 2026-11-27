@@ -3,9 +3,8 @@
 #
 # S2: the site is the zio runtime serving the packed app-kind zioge — pages
 # render from apps/server Zio SSR, content and statics come out of the
-# container's resource region (§11.4-1, no checkout, no nginx). The old
-# static Astro pipeline stays one `git checkout` away in Dockerfile (nginx)
-# for rollback until the Astro retirement step lands.
+# container's resource region (§11.4-1, no checkout, no nginx). The Astro
+# build-time pages are retired (C02); the legacy static image files are gone.
 services:
   site:
     build:

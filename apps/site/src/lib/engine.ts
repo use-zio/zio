@@ -1,8 +1,8 @@
 // Single place where the WASM engine is loaded. A relative
-// './wasm/zio_core.js' silently breaks from any page not served out of the
-// directory the path was written against (the agent page did exactly that),
-// so the URL is always built from Astro's base prefix. Both pages import this
-// and get one loader, one URL.
+// './wasm/zio_core.js' silently breaks from any page not served from the site
+// root (the agent page did exactly that), so the URL is built absolute from
+// the documented base prefix. All pages importing this get one loader, one
+// URL.
 export interface ZioSession {
   eval(code: string): string;
 }

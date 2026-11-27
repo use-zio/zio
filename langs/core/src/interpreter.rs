@@ -858,9 +858,9 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                     // AST/VM faces — a name that only exists in the function
                     // slot (defun, flet, labels) reads with #'name. A
                     // special-form name gets the introspection hint instead.
-                    if env.get_fn(&name).is_some() {
-                        EvalError::function_hint(name.clone())
-                    } else if crate::special::is_special_form_name(&name) {
+                    if env.get_fn(name).is_some() {
+                        EvalError::function_hint(name)
+                    } else if crate::special::is_special_form_name(name) {
                         EvalError::special_form_hint(name)
                     } else {
                         EvalError::symbol_not_found(name)
@@ -1704,6 +1704,9 @@ impl EvalRuntime for RootEngine<'_> {
     fn source_dir(&self) -> Option<PathBuf> {
         self.underlying.source_dir()
     }
+    fn set_source_dir(&self, dir: Option<PathBuf>) {
+        self.underlying.set_source_dir(dir)
+    }
     fn io(&self) -> &dyn crate::io::IoHost {
         self.underlying.io()
     }
@@ -1746,6 +1749,9 @@ impl EvalRuntime for MetaEngine<'_> {
     }
     fn source_dir(&self) -> Option<PathBuf> {
         self.underlying.source_dir()
+    }
+    fn set_source_dir(&self, dir: Option<PathBuf>) {
+        self.underlying.set_source_dir(dir)
     }
     fn io(&self) -> &dyn crate::io::IoHost {
         self.underlying.io()

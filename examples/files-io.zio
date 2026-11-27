@@ -1,0 +1,65 @@
+;; ── 文件读写场景：文本/CSV/JSON 与二进制 roundtrip ───────────────
+;; 只用 core IO 能力（slurp spit slurp-bytes spit-bytes file-exists?）
+;; 与 json 能力（json-parse json-stringify），普通脚本模式即可运行。
+;;
+;; 演示：
+;;   1. 文本写入 → 读回 → 行切分 → 字段解析（CSV 的朴素实现）
+;;   2. 结构数据 → JSON 串 → 解析回来 → 取字段（roundtrip）
+;;   3. 二进制字节写入 → 读回 → 长度校验
+;;
+;; 运行：target/debug/zio-cli examples/files-io.zio
+
+(defun csv->rows [text]
+  (map (fn [line] (str-split "," line))
+       (filter (fn [line] (not (empty? line)))
+               (str-split "\n" text))))
+
+(defun field->number [field] (string->number field))
+
+;; 每行形如 name,score；返回 [{:name .. :score ..} ...]
+(defun rows->records [rows]
+  (map (fn [fields]
+         {:name (first fields)
+          :score (field->number (second fields))})
+       rows))
+
+(defun sum-scores [records]
+  (reduce (fn [acc record] (+ acc (get record :score))) 0 records))
+
+(defun main []
+  (println "=== files io ===")
+
+  ;; ── 1. 文本写读 + CSV 解析 ──────────────────────────────────
+  (let* [csv-path "/tmp/zio-example-scores.csv"
+         csv-text "ada,90\nlin,75\nzio,100\n"]
+    (spit csv-path csv-text)
+    (println "    wrote" csv-path "exists?"
+             (file-exists? csv-path))
+    (let* [text (slurp csv-path)
+           rows (csv->rows text)
+           records (rows->records rows)]
+      (println "    rows =" (length rows))
+      (println "    first record =" (first records))
+      (println "    total score =" (sum-scores records))))
+
+  ;; ── 2. JSON roundtrip ──────────────────────────────────────
+  (let* [value {:name "zio" :version 3 :tags ["lang" "lisp"]}
+         encoded (json-stringify value)
+         decoded (json-parse encoded)]
+    (println "    encoded =" encoded)
+    (println "    decoded name =" (get decoded "name"))
+    (println "    decoded version =" (get decoded "version"))
+    (println "    decoded tags =" (get decoded "tags")))
+
+  ;; ── 3. 二进制 bytes roundtrip ──────────────────────────────
+  (let* [bytes-path "/tmp/zio-example-bytes.bin"
+         payload (bytes [0 1 2 253 254 255])]
+    (spit-bytes bytes-path payload)
+    (let* [read-back (slurp-bytes bytes-path)]
+      (println "    wrote bytes len =" (buffer-length payload)
+               "read back len =" (buffer-length read-back))
+      (println "    first byte =" (buffer-get read-back 0))))
+
+  (println "=== files io done ==="))
+
+(main)

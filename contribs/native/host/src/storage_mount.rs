@@ -137,7 +137,7 @@ pub fn external_mounts(policy: &HostPolicy) -> Result<Vec<ExternalMount>, EvalEr
     let policy = policy.clone().canonicalized()?;
     let authority = Arc::new(Authority::capture(&policy)?);
     let mut chosen: Vec<PathBuf> = Vec::new();
-    let mut consider = |root: &Path, chosen: &mut Vec<PathBuf>| {
+    let consider = |root: &Path, chosen: &mut Vec<PathBuf>| {
         if !chosen.iter().any(|prior| root.starts_with(prior)) {
             chosen.push(root.to_path_buf());
         }

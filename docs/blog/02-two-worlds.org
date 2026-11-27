@@ -3,7 +3,7 @@
 #+ORDER: 2
 
 #+BEGIN_QUOTE
-2026-10-07 目录更新：本文教学代码与旧阶段/验收描述保留历史语境；源码链接和运行路径已映射到当前位置。现行目标是 =libs/=​ 的官方 Zio 库；通用 Rust transport/host adapter 在 =contribs/native/loom/=​。当前归属见[[../design/zio-architecture.org][架构]]与[[../../plan/history/plans/2026-10-07-language-first-layout.md][批准目录计划]]。
+2026-10-07 目录更新：本文教学代码与旧阶段/验收描述保留历史语境；源码链接和运行路径已映射到当前位置。现行目标是 =libs/=​ 的官方 Zio 库；通用 Rust transport/host adapter 在 =contribs/native/loom/=​。当前归属见[[../design/zio-architecture.org][架构]]与[[../plan/history/plans/2026-10-07-language-first-layout.md][批准目录计划]]。
 #+END_QUOTE
 
 #+BEGIN_QUOTE

@@ -61,7 +61,7 @@ fn jail_canaries_symlink_escape_and_network_are_absent_or_namespace_is_refused()
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.join("credential"), root.join("scratch/escape")).unwrap();
     let probe = format!(
-        "test ! -e {0}/credential && test ! -e /scratch/escape && test ! -e /home && test ! -e /etc/resolv.conf && echo '{{\"isolated\":true}}' && echo allowed > /scratch/ok",
+        "test ! -e {0}/credential && test ! -e /scratch/escape && test ! -e /home && test ! -e /etc/resolv.conf && echo allowed > /scratch/ok && echo '{{\"isolated\":true}}'",
         root.display()
     );
     let config = ProcessConfig::from_json(json!({"executable":"/usr/bin/sh", "argv":["-c",probe], "scratch":root.join("scratch"), "read-only-mounts":[{"source":"/usr", "target":"/usr"}], "timeout-ms":3000}), &policy()).unwrap();

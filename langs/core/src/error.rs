@@ -339,7 +339,7 @@ pub struct ParkedEffect {
 /// Shared tail of every `EvalError::Display` arm that reports a span:
 /// format `head`, then the span location suffix. Output is byte-identical
 /// to the previous per-arm `write!(f, "…{}", ctx.location())` concatenation
-/// (docs/plan/audit-remediation.md R7, audit I-6).
+/// (docs/plan/history/audit-remediation.md R7, audit I-6).
 fn with_loc(
     f: &mut std::fmt::Formatter<'_>,
     head: std::fmt::Arguments<'_>,

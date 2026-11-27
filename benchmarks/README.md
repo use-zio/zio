@@ -1,22 +1,15 @@
 # Benchmarks
 
-Recorded artifacts live in this directory; the measurement contract is
-[plan/benchmarks.md](../plan/benchmarks.md). Every artifact states its
+Active benchmarks live in this directory; the measurement contract is
+[plan/benchmarks.md](../docs/plan/benchmarks.md). Every artifact states its
 engine, revision, machine and window — numbers from different engines,
-machines or time windows are not comparable.
+machines or time windows are not comparable. Results recorded against
+past baselines are kept verbatim in [history/](history/README.md) and
+carry no current meaning.
 
-## `ast-baseline.json` — historical
+## Recording a new baseline
 
-A reproducible snapshot for the **AST evaluator** (the stage-0 Rust
-mechanism, reader time included), recorded with the pre-WP-03
-`tools/record-ast-baseline.sh`. That script hardcoded `engine: "ast"`
-while the default CLI had already moved to the VM, so the artifact is
-kept as history and nothing re-labels it. It is not a VM baseline and
-must not be compared against VM numbers.
-
-## `vm-baseline.json` — default CLI (compile→VM)
-
-Record with:
+Record the default CLI (compile→VM) baseline with:
 
 ```bash
 tools/record-vm-baseline.sh --output benchmarks/vm-baseline.json
@@ -28,10 +21,9 @@ wall-clock samples per workload (fresh process each: bootstrap + compile +
 execute) and records samples plus the median. It records the revision,
 machine and profile. A workload process failing, printing a wrong result,
 or producing an unparseable time aborts the recording without leaving an
-artifact — enforced by `tools/test-record-vm-baseline.sh`.
-
-The AST snapshot and the VM snapshot describe different execution
-surfaces; never compare their elapsed values directly.
+artifact — enforced by `tools/test-record-vm-baseline.sh`. The recorder's
+output is a fresh snapshot of its own run; it is not a comparison target
+and must not be read as one.
 
 ## `tools/bench.sh` — cross-language control group
 
@@ -75,3 +67,12 @@ another surface's cost:
 | `vm_compile/` | the Zio compiler producing a module artifact (bootstrap excluded) |
 | `vm_execute_precompiled/` | hot VM: executing a module compiled outside the timed loop |
 | `production_run_source/` | the default script entry: read + per-form compile + execute |
+
+## `history/` — past baselines, verbatim
+
+Committed measurement artifacts from superseded baselines (the AST
+evaluator snapshot and the WP-03 control runs) live in
+[history/](history/README.md) with their original content unchanged.
+They describe old revisions on old machines; nothing in this directory
+re-labels or compares them, and no number from `history/` may be
+presented as a current measurement.

@@ -175,7 +175,7 @@ pub fn run_payload_with(
             // The old name keeps only the conversion boundary: a payload
             // still carrying the legacy JSON graph is refused with the
             // rebuild guidance, never executed.
-            if let Some(_) = json {
+            if json.is_some() {
                 return Err(EvalError::custom(
                     "bundle image entry is legacy zio-image v1; rebuild the application from \
                      a .zioge container (`zio image convert OLD -o NEW.zioge` first, then \
@@ -360,7 +360,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         None => &cleaned[..],
         Some(_) => return Err("padding character inside the body".to_string()),
     };
-    if cleaned.len() % 4 != 0 {
+    if !cleaned.len().is_multiple_of(4) {
         return Err("length is not a multiple of 4".to_string());
     }
     let mut out = Vec::with_capacity(body.len() * 3 / 4);

@@ -1,0 +1,122 @@
+#+TITLE: Zio 语言规范 · 06 宏
+#+DESCRIPTION: defmacro、macroexpand(-1)、quasiquote 与 unquote 族、展开时机、卫生现状与展开深度风险。
+#+ORDER: 16
+
+* 本章范围
+
+本章规定宏系统：=defmacro= 定义、=macroexpand(-1)= 观察、quasiquote
+记法、展开时机与递归展开的实际行为。宏的*卫生边界*是登记在案的未决
+问题（[[00-conventions.org][OPEN-1]]），本章按现状写、不裁决。宏值与
+函数值的区分见 [[05-callables.org][R-CALL-03]]。
+
+* 定义与观察
+
+*** R-MACR-01 defmacro
+
+- 级别：必须
+- 正文：=(defmacro name [params] body…)= 定义宏，回显
+  =#<macro name (params)>=。宏是头位展开机制：调用点按*数据*取实参
+  （不求值），宏体返回的 form 在调用点替换原 form 后继续求值。宏值
+  不是函数值：经 =funcall=/=apply= 调用宏值被拒绝而不展开
+  （[[05-callables.org][R-CALL-03/04]]）；头位之外的名字解析不会把
+  宏当函数找到（[[04-evaluation.org][R-EVAL-14]]）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/mod.rs:107（defmacro 分发）；langs/core/src/special/bindings.rs（do_defmacro）
+- 合同测试：langs/core/tests/macro_hygiene_contract.rs（现状行为）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-021]]（权威面）、[[../eval-pipeline.org]]（展开时机）
+
+*** R-MACR-02 macroexpand-1 / macroexpand / eval
+
+- 级别：必须
+- 正文：=(macroexpand-1 'form)= 只展开一层（实测 =(tw a)= →
+  =(do a a)=）；=(macroexpand 'form)= 在*头位*反复展开直到头不再是宏
+  ——不下降进子 form（CL 语义，实测 =(tw (tw b))= → =(do (tw b)
+  (tw b))=）。两者都是内建函数、实参是*引用的 form*。=(eval form)=
+  把值转回 form 在引擎根环境求值单个 form（实测 =(eval '(+ 1 2))=
+  → =3=）；把含内建函数值（非引用构造）的 form 传给 =eval= 报
+  =macro error: macro returned a native function value=（面差异，见
+  待核实）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/macroexpand.rs:56-116（eval/macroexpand-1/macroexpand）、:118-137（注册）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：无（现行合同）
+
+* quasiquote
+
+*** R-MACR-03 记法与退役
+
+- 级别：必须
+- 正文：quasiquote 模板 =`(a ,b ,@c)=：反引号进入模板，=,= 求值插入
+  一层，=,@= 求值并把序列拼接进当前层。*旧记法 =~=／=~= 已退役*
+  （ADR-052）：=~= 现在是普通符号字符（ADR-034），=(~ 5)= 读作调用
+  未绑定符号 ~==（实测 =symbol not found: ~=）。reader 层把
+  ='=、=`=、=,=、=,@= 读成 =(quote)=/(quasiquote)/(unquote)/
+  =(unquote-splicing)=（[[01-notation.org][R-NOTA-06]]）；裸
+  =(unquote …)= 出现在 quasiquote 外是 reader 错误。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:227-252（quasiquote 族）；langs/core/src/reader/lexer.rs:41-49（, 与 ,@ token）
+- 合同测试：reader_dispatch_contract.rs（misplaced unquote）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-052]]（~ 退役）、[[../adrs.org][ADR-034]]
+
+* 展开时机与递归
+
+*** R-MACR-04 展开时机
+
+- 级别：必须
+- 正文：宏在*编译/求值前*展开：调用点 form 先经 =try_expand_by_name=
+  展开、再进入求值或编译（权威 VM 面）；bootstrap 自举编译器同样在
+  生成指令前展开宏。展开产物中的宏调用会继续展开（递归宏可用，实测
+  互递归 =(ping 4)= → =4=、深度 2000 的自递归展开求值正确）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/macros.rs（try_expand_by_name）；langs/core/src/special/mod.rs:44-55（eval_special_form 前的宏路径）
+- 合同测试：macro_hygiene_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-021]]
+
+*** R-MACR-05 展开深度（无上限，风险）
+
+- 级别：未定义（现状记录，含风险）
+- 正文：展开与求值路径*没有深度或工作量上限*。实测：自递归宏
+  =(deep 2000)= 头位求值正确但耗时 27s（展开开销随深度近平方增长）；
+  =deep 3000= 60s 未完成（须外部 =--timeout-ms= 兜底）；展开结果与原
+  form 完全相同的立即自引用在*求值路径*把该 form 当数据返回（实测
+  =(selfloop)= 回显 =(selfloop)=、后续 form 继续执行），同一形态在
+  =macroexpand= 函数路径则*循环不终止*（10s 超时）——两路径行为不一
+  致。程序不得依赖这些边界；是否加展开深度/工作量上限待裁决。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/macros.rs（try_expand_by_name，无深度参数）；langs/core/src/builtins/macroexpand.rs:89-116（macroexpand 循环）
+- 合同测试：待补合同（建议钉住：deep 2000 结果正确；超时行为不钉）
+- 验证用例：待补用例
+- 相关决定：待裁决
+
+* 卫生
+
+*** R-MACR-06 宏卫生的现状与未定义边界
+
+- 级别：未定义（等 OPEN-1 裁决）
+- 正文：*现状*：宏展开在调用点的词法环境重入——展开里写死的临时名
+  会与调用点新词法绑定互为 shadowing（不互相破坏），=gensym= 生成的
+  临时名完全避开冲突，宏与运行期错误 span 都指向调用点
+  （macro_hygiene_contract.rs 钉住这四条可观察行为）。*边界未定义*：
+  「卫生的精确边界」（展开引入的名字是否应自动避免捕获、语法对象与
+  datum 的区分如何进入展开协议）在 [[../eval-pipeline.org]] 已声明
+  须由语言合同定义且当前未定（[[00-conventions.org][OPEN-1]]）——
+  本规范不把现状抬升为卫生承诺，程序不得依赖「展开引入的名字一定
+  不被捕获」。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/macros.rs（gensym 与展开重入）；langs/core/tests/macro_hygiene_contract.rs:1-24（合同头注释）
+- 合同测试：macro_hygiene_contract.rs::a_fixed_temp_in_the_expansion_shadows_without_colliding、::gensym_temps_avoid_the_shadow_entirely、::expansion_and_runtime_errors_carry_the_call_site_span
+- 验证用例：待补用例
+- 相关决定：[[00-conventions.org][OPEN-1]]
+
+* 待核实
+
+- *VERIFY-MACR-1（eval 与内建函数值）*：=(eval (list + 1 2))=（非引
+  用、内建值进头位）报 =macro error: macro returned a native function
+  value=；=eval= 的头位解析面与 VM 面不一致，行为待核实后归入
+  R-MACR-02 或改写。
+- *待补用例*：R-MACR-01/02/03/05 各至少一条（目录建议
+  tests/conformance/06-macros/）。

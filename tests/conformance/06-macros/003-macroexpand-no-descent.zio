@@ -1,0 +1,3 @@
+;; 钉 macroexpand 头位反复展开但不下降子 form（R-MACR-02，CL 语义）
+(defmacro tw [x] (list 'do x x))
+(macroexpand '(tw (tw b)))

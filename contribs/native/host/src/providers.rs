@@ -900,7 +900,7 @@ impl ExternalResolver {
                 mount_point,
                 host: Arc::new(ArchiveDirHost {
                     root: staging.0.clone(),
-                    staging: Arc::clone(&staging),
+                    _staging: Arc::clone(&staging),
                 }),
             },
             staging,
@@ -997,8 +997,7 @@ fn sanitize_id(id: &str) -> String {
 /// staging 目录由共享的 [`StagingDir`];持有——挂载宿主活着，目录就在。
 struct ArchiveDirHost {
     root: PathBuf,
-    #[allow(dead_code)]
-    staging: Arc<StagingDir>,
+    _staging: Arc<StagingDir>,
 }
 
 impl ArchiveDirHost {

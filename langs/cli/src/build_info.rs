@@ -12,8 +12,8 @@
 use std::path::Path;
 use std::process::Command;
 
-pub use zio_core::build::{BuildInfo, UNKNOWN};
 use zio_core::build::epoch_to_iso8601;
+pub use zio_core::build::{BuildInfo, UNKNOWN};
 
 /// Provenance of this binary.
 ///
@@ -123,7 +123,11 @@ pub fn repo_root() -> std::path::PathBuf {
 /// Run git in `root` and return trimmed stdout, or `None` when git is
 /// unavailable or the command fails.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).current_dir(root).output().ok()?;
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }

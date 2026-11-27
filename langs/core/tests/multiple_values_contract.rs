@@ -181,6 +181,19 @@ fn conditionals_preserve_multiple_values() {
 }
 
 #[test]
+fn conditional_tests_do_not_leak_values_into_the_selected_branch() {
+    for (probe, expected) in [
+        ("(multiple-value-list (if (values false :unused) :yes :no))", "(:no)"),
+        ("(multiple-value-list (if (values false :unused) :yes))", "(nil)"),
+        ("(multiple-value-list (if (values true :unused) (values :a :b) :no))", "(:a :b)"),
+    ] {
+        for (face, result) in faces(probe) {
+            assert_eq!(result.unwrap().to_string(), expected, "{face}: {probe}");
+        }
+    }
+}
+
+#[test]
 fn tail_calls_preserve_multiple_values() {
     faces_value(
         "(do (defun inner [] (values :a :b)) (defun outer [] (inner)) (multiple-value-bind (x y) (outer) (list x y)))",
@@ -252,13 +265,13 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
         "(multiple-value-bind (a b) (handle (values 1 2) ((fetch resume) :unused)) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle body×values failed: {:?}", r.error);
-    assert!(format!("{:?}", r.value).contains("1"), "vm handle body×values: {:?}", r.value);
+    assert_eq!(r.value.expect("handler returned a value").to_string(), "(1 2)");
     let r = session().eval(
         "mv-handle-resume",
         "(multiple-value-bind (a b) (handle (perform (fetch)) ((fetch resume) (resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
-    assert!(format!("{:?}", r.value).contains("1"), "vm handle resume: {:?}", r.value);
+    assert_eq!(r.value.expect("effect resumed with a value").to_string(), "(1 nil)");
 }
 
 #[test]
@@ -268,19 +281,16 @@ fn non_local_exits_do_not_preserve_values_typed_contract() {
     // delivery happened inline), but a RESUME delivers a single value
     // (typed contract, mirrors CL's implementation-defined behavior).
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
-    // First pass: the bind sees the values delivery → (:first 1 2). The
-    // resume re-enters the SAME bind with a single value → (:second nil)
-    // — the register did not survive the non-local exit (typed contract).
+    // The first bind sees both values. Re-entry into the same bind delivers
+    // one value, so the second binding is nil.
     let r = session.eval(
         "mv-cc",
         "(do (def k (make-cell nil)) (def pass (make-cell :first)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) (values 1 2))) (if (= (cell-get pass) :first) (do (cell-set! pass :second) ((cell-get k) :resumed)) (list (cell-get pass) a b))))",
     );
     assert!(r.error.is_none(), "vm call-cc×values failed: {:?}", r.error);
-    // (:second :resumed nil) — the resumed bind saw ONE value; b is nil.
-    assert!(
-        format!("{:?}", r.value).contains("Nil"),
-        "the resumed bind must see a single value (:second :resumed nil): {:?}",
-        r.value
+    assert_eq!(
+        r.value.expect("continuation returned a value").to_string(),
+        "(:second :resumed nil)"
     );
 }
 

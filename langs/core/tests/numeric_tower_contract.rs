@@ -188,3 +188,47 @@ fn tower_predicates() {
     faces_display("(1+ 1.5)", "2.5");
     faces_display("(1+ 1/2)", "3/2");
 }
+
+// ── transcendental functions ─────────────────────────────────────
+
+/// The trans family is inexact by nature, so the three faces assert
+/// through a relative-tolerance predicate instead of pinned strings.
+fn faces_close(probe: &str, expected: f64) {
+    for (face, result) in faces(probe) {
+        let value = result.unwrap_or_else(|e| panic!("{face}: {probe} failed: {e}"));
+        let Value::Float(got) = value else {
+            panic!("{face}: {probe} produced {value}, expected a float")
+        };
+        assert!(
+            (got - expected).abs() <= 1e-12 * f64::max(1.0, expected.abs()),
+            "{face}: {probe} produced {got}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn transcendental_constants_and_ids() {
+    faces_close("(pi)", std::f64::consts::PI);
+    faces_close("(e)", std::f64::consts::E);
+    faces_display("(cos 0)", "1");
+    faces_display("(exp 0)", "1");
+    faces_display("(log 1)", "0");
+    faces_close("(sin (/ (pi) 2))", 1.0);
+    faces_close("(atan2 1 1)", std::f64::consts::FRAC_PI_4);
+    faces_close("(atan2 0 -1)", std::f64::consts::PI);
+    faces_display("(pow 2 10)", "1024");
+    faces_display("(log10 1000)", "3");
+    faces_display("(log (exp 2))", "2");
+}
+
+#[test]
+fn transcendental_negative_domains_climb_to_complex() {
+    // The sqrt convention: a restricted real domain answers with the
+    // complex principal value on every face.
+    faces_display("(log -1)", "#c(0 3.141592653589793)");
+    faces_display("(sqrt -1)", "#c(0 1)");
+    faces_refuse("(log 0)");
+    faces_refuse("(atan2 0 0)");
+    faces_refuse("(pi 1)");
+    faces_refuse("(atan2 1 2 3)");
+}

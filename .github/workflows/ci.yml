@@ -32,15 +32,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --workspace --all-targets
+        run: cargo build --locked --workspace --all-targets
 
-      - name: Test
-        run: cargo test --workspace
+      - name: Project status and evidence links
+        run: bash tools/project-status.sh --check
 
-      # A test that says the compiler compiles itself has to actually
-      # run; it is not a smoke test to be skipped for speed.
-      - name: Self-hosting contracts
-        run: cargo test -p zio-core --test self_hosting
+      - name: Workspace contracts (all features)
+        run: cargo test --locked --workspace --all-features --exclude zio-lang
+
+      # In-process PyO3 tests link libpython. The extension-module feature
+      # belongs to the maturin wheel build and disables that link.
+      - name: Python binding contracts
+        run: cargo test --locked -p zio-lang
 
       - name: Formatting
         run: cargo fmt --all -- --check
@@ -62,7 +65,7 @@ jobs:
       #     later review actually needs to read.
       - name: Clippy
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings \
+          cargo clippy --locked --workspace --all-targets -- -D warnings \
             -A clippy::arc_with_non_send_sync \
             -A clippy::too_many_arguments \
             -A clippy::needless_return \
@@ -96,8 +99,7 @@ jobs:
             -A clippy::while_let_on_iterator \
             -A clippy::err_expect \
             -A clippy::map_unwrap_or \
-            -A clippy::single_match_else \
-            -A dead_code
+            -A clippy::single_match_else
 
   wasm:
     name: wasm build
@@ -162,6 +164,34 @@ jobs:
       # contract checks the shape and that the site side and the package
       # side read the same facts from the same tree.
       - run: node --test contribs/node/zio-core/build-info.test.mjs
+
+  site-assets:
+    name: Zio site assets and build identity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+      - name: Build site assets
+        working-directory: apps/site
+        run: |
+          bun install --frozen-lockfile
+          bun scripts/build-assets.mjs
+      - run: node --test apps/site/src/lib/build-info.test.mjs
+      - run: node apps/site/scripts/check-build-info.mjs
+      - name: Check the shipped browser engine version
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { getBuildInfo } from './apps/site/src/lib/build-info.mjs';
+          import { initSync, build_info } from './apps/site/public/wasm/zio_core.js';
+
+          initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') });
+          assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version);
+          JS
 
   language-server:
     name: language server

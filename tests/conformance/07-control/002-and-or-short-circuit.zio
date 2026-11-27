@@ -1,0 +1,2 @@
+;; 钉 and 短路：遇到第一个假值立即返回它、不执行后续（R-CTRL-03）
+(and false (error "never"))

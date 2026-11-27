@@ -16,8 +16,7 @@
  *
  * 颜色:全部经 getComputedStyle 读取 zt 语义令牌(--accent-* / --ph-* /
  * --border-* / --bg-*),html[data-theme] 变化时由 MutationObserver 重读
- * 重绘。kind→令牌映射与 functions.astro 内的图例一一对应,改这里要同步改
- * 那边的 .fm-legend。
+ * 重绘。kind→令牌映射与站点地图页的 .fm-legend 图例一一对应,改这里要同步改。
  *
  * 交互:hover 出 DOM 层 tooltip(纯 textContent,防注入);单击成员出详情
  * (回调交给页面渲染卡片),单击 hub 聚光该组;搜索命中即聚光;Esc 清除
@@ -105,7 +104,7 @@ const KIND_LABEL: Record<string, string> = {
   class: '类',
 };
 
-/** kind → 颜色令牌(与 functions.astro 的 .fm-legend 保持一致)。 */
+/** kind → 颜色令牌(与 .fm-legend 图例保持一致)。 */
 const KIND_TOKEN: Record<string, string> = {
   function: '--accent-primary',
   native: '--ph-extract',

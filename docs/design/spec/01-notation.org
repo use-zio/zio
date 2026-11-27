@@ -1,0 +1,218 @@
+#+TITLE: Zio 语言规范 · 01 记法与 reader
+#+DESCRIPTION: 源码记法与读取合同：token 形态、五种集合字面量、引用与准引用、注释、点对、字符串与字符字面量、数字字面量语法、UTF-8 与 span 约定。
+#+ORDER: 11
+
+* 本章范围
+
+本章规定源码的*记法*（notation）：文本如何切成 token、token 如何组成
+datum、错误如何呈现。记法语义的实现锚点是两份 reader：Rust 原生
+reader（langs/core/src/reader/）与自举 Zio reader
+（langs/core/assets/interpreter/reader.zio），两份必须一致（R-NOTA-13）。
+数字字面量的*语义*（塔、精度、错误）在 [[03-numbers.org]]；本章只定语法形态。
+
+reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；本章条款以
+「读出的 datum 形态」陈述，对自举面（meta evaluator）同样适用。
+
+* Token 与原子
+
+*** R-NOTA-01 token 集合与原子边界
+
+- 级别：必须
+- 正文：单字符 token 为 =(=、=)=、=[=、=]=、={=、=}=、='=、=`=、=,= 与
+  =,@=。普通原子（符号、数字、keyword、字符串之外的裸 token）的终止边界集是
+  =( ) [ ] { } ' " ,= 与 =;=；*#* 不是原子边界——=#= 出现在符号非首位时不
+  终止该符号（ADR-034）。*~=* 已退役为普通符号字符（ADR-052），逗号 =,=
+  终止原子并可作为前缀 token（ADR-052）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/lexer.rs:29、:41-49、:173-188
+- 合同测试：reader_dispatch_contract.rs::hash_after_the_first_character_stays_a_symbol；
+  lexer_literal_contract.rs::underscores_in_symbols_stay_symbols
+- 相关决定：[[../adrs.org][ADR-034]]（未知 dispatch 类型化）、[[../adrs.org][ADR-052]]（~ 退役、, 收编）
+
+*** R-NOTA-02 符号、keyword 与保留读法
+
+- 级别：必须
+- 正文：以 =:= 开头的 token 读作 keyword（=:​= 读作空名 keyword）。裸 token
+  =nil= 读作空值、=true=/=false= 读作布尔；=inf=、=nan=、=infinity=
+  无论大小写组合*保持符号*，不是数值（浮点写法要求显式小数点或指数，
+  R-NOTA-09）。其余裸 token 进入数字字面量分类（R-NOTA-09），不成数字的
+  读作符号。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:579-624（parse_atom）、:634、:782（inf/nan 保持符号）
+- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip
+- 相关决定：无单条 ADR；形态与 [[../adrs.org][ADR-053]] 数值塔配合
+
+* 注释
+
+*** R-NOTA-03 行注释与块注释
+
+- 级别：必须
+- 正文：=;= 起行注释，至行尾。=#|= 起*可嵌套*块注释，至配对 =|#=；未终止的
+  块注释是类型化 reader 错误。注释是空白，可出现在任何 token 之间。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/lexer.rs:85-109（嵌套块注释）、:147-154（行注释）
+- 合同测试：lexer_literal_contract.rs::block_comments_are_whitespace_and_support_nesting、
+  ::unterminated_block_comments_are_typed_reader_errors
+- 相关决定：无
+
+* 括号与集合字面量
+
+*** R-NOTA-04 五种集合字面量（现行合同）
+
+- 级别：必须
+- 正文：按 ADR-058 现行已采纳合同，五种括号形态读作：=(a b c)= 读作 list；
+  =[a b c]= 与 =#(a b c)= *都*读作 vector（两种拼法，同一种值）；={:k v}= 读作
+  map（键值交替，*奇数个元素是类型化错误*）；=#{a b c}= 读作 =(set a b c)=
+  形态的集合。闭括号必须匹配开放括号的种类；栈未闭合时 EOF 是错误。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:459-473（压栈）、:474-521（闭括号匹配、奇数 map、vector）、:290-320（#{ → set）
+- 合同测试：reader_dispatch_contract.rs::known_dispatch_still_reads；
+  runtime_contract.rs::set_literal_is_a_map_backed_set_from_the_bootstrap
+- 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（=#(1 2)= 打印为 =[1 2]=）
+- 相关决定：[[../adrs.org][ADR-058]] 决定 1（现行合同；新数据模型与目标语法待裁决）
+
+*** R-NOTA-05 嵌套上限
+
+- 级别：必须
+- 正文：reader 嵌套深度上限 =MAX_NESTING = 4096=；超限是类型化错误。超限
+  拒绝优先于任何语义求值。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:14
+- 合同测试：（暂缺，见待办——深嵌套拒绝未见独立合同，待核实）
+- 相关决定：无
+
+* 引用与准引用
+
+*** R-NOTA-06 引用糖
+
+- 级别：必须
+- 正文：='x= 读作 =(quote x)=；=`x= 读作 =(quasiquote x)=；=,x= 读作
+  =(unquote x)=；=,@x= 读作 =(unquote-splicing x)=；=#'x= 读作
+  =(function x)=——函数命名空间引用，不是 quote（ADR-044）。全部糖形携带
+  覆盖糖符与被引用形的 span。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:207-226（'）、:227-252（` , ,@）、:321-343（#'）
+- 合同测试：toolchain_contract.rs::quote_and_nested_quasiquote；
+  runtime_contract.rs::quasiquote_evaluates_unquote_and_splices、::misplaced_unquote_and_bad_splice_are_refused；
+  reader_dispatch_contract.rs::known_dispatch_still_reads（#' 部分）
+- 验证用例：tests/conformance/01-notation/003-quote-list.zio（='(1 2)=）
+- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2 与 #'）
+
+*** R-NOTA-07 准引用求值合同（求值面）
+
+- 级别：必须
+- 正文：准引用在求值面处理 =unquote= 与 =unquote-splicing=；嵌套的
+  quasiquote 保护自己的 unquote（内层 ,@ 对外层不可见）。裸 =(unquote x)=
+  出现在 quasiquote 之外、非序列值上的 splicing 是类型化错误。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/data.rs（quasiquote/unquote 求值；文件头注释仍用已退役的 ~=~ 拼写，见 [[00-conventions.org]] 已知文档偏差）
+- 合同测试：runtime_contract.rs::quasiquote_evaluates_unquote_and_splices、::misplaced_unquote_and_bad_splice_are_refused
+- 相关决定：[[../adrs.org][ADR-021]]（defmacro 展开面）
+
+* 字符串与字符
+
+*** R-NOTA-08 字符串字面量
+
+- 级别：必须
+- 正文：字符串由 =\"...\"= 包裹；支持的转义为 =\n=、=\t=、=\r=、=\\=、=\"=。
+  *未知转义序列保留反斜杠与后续字符原样*（不报错）。未终止的字面量、尾部
+  悬挂的反斜杠（奇数个连续反斜杠收尾）是类型化错误。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:581-605（转义与悬挂检查）；langs/core/assets/interpreter/reader.zio:104-130（自举面同合同）
+- 合同测试：（转义专项合同暂缺，见待办；自举面合同见 self_hosting.rs::compiled_and_interpreted_agree_on_behavior 间接覆盖）
+- 相关决定：无
+
+*** R-NOTA-09 字符字面量与数字字面量语法
+
+- 级别：必须
+- 正文：字符字面量 =#\x= 读单字符；具名 =#\space=、=#\newline=、=#\tab=；
+  其余多字符序列是类型化错误。数字字面量语法：整数支持 =0x=/=0X=（十六进制）、
+  =0b=/=0B=（二进制）前缀与 =_= 分组（_ 不得在首位或紧邻另一 =_=）；有理数
+  形态 =[+-]?digits/digits=（分母*不得为 0*，分母可带符号，整数值在读取时
+  吸收为整数）；浮点要求至少一位数字并含 =.= 或 =e=/=E=，=inf=/=nan= 不是
+  浮点（R-NOTA-02）。形态不合法的数字 token（如 =1abc=）是类型化错误
+  （=malformed= 类），拒绝发生在 reader 层并携带原 token span。
+- 适用：core，全版本；数值*语义*见 [[03-numbers.org]]
+- 实现锚点：langs/core/src/reader/reader.rs:344-364（#\）、:626-668（整数/浮点策略）、:670-722（有理数）、:790-866（分类器）
+- 合同测试：reader_dispatch_contract.rs::known_dispatch_still_reads（#\ 部分）；
+  lexer_literal_contract.rs::hex_binary_and_grouped_literals_read_as_integers、::malformed_integer_literals_are_typed_reader_errors、::malformed_literals_carry_the_token_span_inside_a_form、::float_grammar_is_unchanged；
+  numeric_tower_contract.rs::rational_literals_are_exact_and_reduced
+- 验证用例：tests/conformance/01-notation/002-rational-literal.zio（=1/2=）
+- 相关决定：[[../adrs.org][ADR-053]]（有理数字面量）；[[../adrs.org][ADR-028]]（整数细则）
+
+* 点对
+
+*** R-NOTA-10 点对记法
+
+- 级别：必须
+- 正文：=(a . b)= 读作点对（dotted pair），不是三元素 list（ADR-053）。
+  点记法只允许出现在括号 list 内；点前必须至少有一个元素；tail 位置之后
+  闭合括号前恰有一个表达式。非 list 上下文中的点、点前无元素是类型化错误。
+  读出的点对经规范化进入值层（[[02-values.org]] R-VAL-03）。
+- 适用：core，全版本（ADR-053 于 0.7.0 起生效）
+- 实现锚点：langs/core/src/reader/reader.rs:153-157（Dot 状态机）、:537-557（两处类型化拒绝）、:494-499（闭括号交互）
+- 合同测试：reader_dispatch_contract.rs::dot_pair_reading_is_a_pair_not_three_elements；
+  cl_pair_contract.rs::length_refuses_improper_lists、::apply_spreads_a_dotted_argument_list
+- 相关决定：[[../adrs.org][ADR-053]] 决定 1
+
+* # dispatch 与包引用
+
+*** R-NOTA-11 # dispatch 白名单
+
+- 级别：必须
+- 正文：=#= 之后只允许已知 dispatch 续字符：=(=（vector）、={=（set）、
+  =\=（字符）、='=（function 引用）、="=（*类型化拒绝*，无字符串 dispatch）、
+  =C=/=c= 仅在跟 =(= 时构成复数 dispatch。未知 dispatch 是类型化 reader
+  错误，整 token 拒绝，且在自举 meta reader 中同样拒绝。裸 =#=（后随空白
+  或 EOF）是错误；=#= 出现在符号非首位不触发 dispatch（R-NOTA-01）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/lexer.rs:56-121（dispatch 切分）；langs/core/src/reader/reader.rs:259-457、:439-456（#" 拒绝与未知 dispatch）、:529-536
+- 合同测试：reader_dispatch_contract.rs::unknown_dispatch_is_a_typed_reader_error、::bare_hash_with_whitespace_or_eof_is_rejected、::unknown_dispatch_surfaces_through_eval_as_parse_error、::string_dispatch_keeps_its_typed_rejection、::meta_reader_refuses_unknown_dispatch_like_the_native_reader、::meta_reader_keeps_the_string_dispatch_rejection
+- 相关决定：[[../adrs.org][ADR-034]]
+
+*** R-NOTA-12 包引用 dispatch 的启用条件
+
+- 级别：应当
+- 正文：=#js/…=、=#py/…=、=#rust/…=、=#zig/…= 形态的包引用*仅*在启用
+  =package_refs= 的装载入口（=read_program_with_source= /
+  =read_package_manifest=）中是包引用；未启用的入口把它们读作普通符号。
+  程序不应依赖入口差异之外的读法。
+- 适用：core 装载入口；依赖宿主装载配置
+- 实现锚点：langs/core/src/reader/reader.rs:100-110、:127-131（is_package_reference）
+- 合同测试：（暂缺，见待办——未见直接钉住包引用读法的合同）
+- 相关决定：[[../zio-architecture.org]]（包/宿主边界）
+
+* UTF-8 与 span
+
+*** R-NOTA-13 span 约定与双面一致
+
+- 级别：必须
+- 正文：span 以 *UTF-8 字节区间* 与*字节列号*表达；=nil= 与布尔是仅有的
+  无 span 读法。来源映射拒绝伪造的 Unicode 边界与越界位置。自举 Zio
+  reader（reader.zio）与 Rust 原生 reader 在全部 dispatch 形态与新字面量上
+  *必须一致*；两面对同一源文本不得给出不同 datum。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs:19-34、:69-84（span 携带入口）；langs/core/assets/interpreter/reader.zio:388-395（UTF-8 byte ranges 契约）；langs/core/src/sexp.rs:162-179（spanless Nil/Boolean）
+- 合同测试：syntax_atom_contract.rs::source_span_validation_rejects_forged_unicode_boundaries_and_locations；
+  reader_dispatch_contract.rs::meta_reader_agrees_with_native_reader_on_dispatch_forms；
+  lexer_literal_contract.rs::meta_reader_agrees_with_native_reader_on_new_literals；
+  self_hosting.rs::compiled_and_interpreted_agree_on_behavior
+- 相关决定：来源映射合同见 [[../eval-pipeline.org]]（来源映射贯穿所有阶段）
+
+* 待裁决与待核实
+
+- *待裁决 OPEN-NOTA-A（字符串转义集合）*：现行转义集合 =\n \t \r \\ \"=
+  与「未知转义保留原样」是实现行为，尚无 ADR 定版。选项：A. 定版现状
+  （最小集合 + 保留原样）；B. 扩充 =\uXXXX=/=​\xNN= 数值转义并拒绝未知
+  转义（更严，破坏读容错）；C. 扩充具名转义（=\e=、=\0= 等）同时保留
+  未知转义原样。裁决须走 ADR。
+- *待核实 VERIFY-NOTA-1*：R-NOTA-05 嵌套上限、R-NOTA-08 字符串转义、
+  R-NOTA-12 包引用均未见专项合同测试；补测试前条款以实现锚点为证。
+- *待核实 VERIFY-NOTA-2*：reader.zio 自举 reader 与 Rust reader 的字符
+  字面量（=#\space= 系列）逐例一致性未单独核实；R-NOTA-13 的双面一致
+  以 dispatch 与字面量合同为据。
+- *待补用例*：R-NOTA-03（注释）、R-NOTA-04 的 map/set 分支（={[ :a 1]}=、
+  =#{1 2}=）、R-NOTA-07（错置 unquote）、R-NOTA-08（字符串转义与悬挂
+  反斜杠）、R-NOTA-09 字符字面量与 malformed 分支、R-NOTA-10（点对
+  读法）、R-NOTA-11（未知 dispatch 错误输出）、R-NOTA-13（span）尚无
+  一致性用例。

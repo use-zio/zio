@@ -140,6 +140,41 @@ fn sqrt_is_a_scalar_primitive() {
     );
 }
 
+fn float_part(value: &Value) -> f64 {
+    match value {
+        Value::Float(f) => *f,
+        other => panic!("expected a float part, got {other}"),
+    }
+}
+
+#[test]
+fn complex_sqrt_keeps_the_non_negative_real_part() {
+    // Smith's algorithm on the x < 0 branch divides |y| by 2w: using y
+    // there returns the root of the conjugate whenever the imaginary part
+    // is negative, and Re(sqrt z) >= 0 is a C99/cmath invariant the spec
+    // pins (R-NUM-11).
+    let value = run("(sqrt #c(-1 -2))").expect("complex sqrt");
+    let Value::Complex(parts) = &value else {
+        panic!("expected a complex result, got {value}");
+    };
+    let re = float_part(&parts.0);
+    let im = float_part(&parts.1);
+    assert!((re - 0.786_151_377_757_423_3).abs() < 1e-12, "re = {re}");
+    assert!((im + 1.272_019_649_514_069).abs() < 1e-12, "im = {im}");
+    assert!(re > 0.0, "Re(sqrt(-1-2i)) must stay positive, got {re}");
+
+    // The conjugate argument mirrors only the imaginary sign.
+    let value = run("(sqrt #c(-1 2))").expect("conjugate complex sqrt");
+    let Value::Complex(parts) = &value else {
+        panic!("expected a complex result, got {value}");
+    };
+    assert!((float_part(&parts.0) - 0.786_151_377_757_423_3).abs() < 1e-12);
+    assert!((float_part(&parts.1) - 1.272_019_649_514_069).abs() < 1e-12);
+
+    // Exact tower cases keep their exactness and still pick Re >= 0.
+    assert_eq!(run("(sqrt -1)").unwrap().to_string(), "#c(0 1)");
+}
+
 // ── assembly ──────────────────────────────────────────────────────
 
 #[test]
@@ -245,6 +280,62 @@ fn nested_require_shares_source_registration() {
             .to_string_lossy()
             .into_owned(),
         "error must be registered under the module's own source"
+    );
+}
+
+#[test]
+fn required_module_loads_sibling_source() {
+    let fx = Fixture::new("sibling_load");
+    fx.write(
+        "nested/api.zio",
+        "(load \"helper.zio\")\n(defn answer [] (double 21))\n(export answer)\n",
+    );
+    fx.write("nested/helper.zio", "(defn double [x] (* 2 x))\n");
+
+    let ctx = language_context(fx.roots()).expect("bootstrap");
+    let value = eval_source(
+        &ctx,
+        "script.zio",
+        "(require :nested.api)\n(nested.api/answer)",
+    )
+    .expect("required module must be able to load a sibling");
+    assert_eq!(value.to_string(), "42");
+}
+
+#[test]
+fn loaded_source_loads_its_own_sibling_before_cwd() {
+    // A loaded file's own `(load "sibling.zio")` resolves against the
+    // loaded file's directory first, not the process working directory.
+    // This is what makes a loaded numeric.zio's sibling vector.zio work
+    // from the repo root (P03 pack layout is the same shape). The CWD
+    // stays as the fallback for paths the source directory does not
+    // satisfy.
+    let fx = Fixture::new("load_sibling");
+    fx.write(
+        "pkgdir/numeric.zio",
+        "(load \"vector.zio\")\n(defn numa-sum [xs] (apply + xs))\n",
+    );
+    fx.write("pkgdir/vector.zio", "(def vector--tag \"sibling\")\n");
+
+    // A distinct marker in the CWD: if resolution fell back to the CWD
+    // first, this vector.zio would win and the tag would read "cwd".
+    let cwd_marker = fx.dir.join("cwd_marker.zio");
+    std::fs::write(&cwd_marker, "(def vector--tag \"cwd\")\n").expect("write cwd marker");
+
+    let ctx = language_context(fx.roots()).expect("bootstrap");
+    let prev = std::env::current_dir().expect("current dir");
+    std::env::set_current_dir(&fx.dir).expect("enter fixture cwd");
+    let value = eval_source(
+        &ctx,
+        "script.zio",
+        "(load \"pkgdir/numeric.zio\")\nvector--tag",
+    );
+    let _ = std::env::set_current_dir(prev); // restore even on failure
+    let value = value.expect("loaded file must load its own sibling");
+    assert_eq!(
+        value.to_string(),
+        "\"sibling\"",
+        "sibling must resolve against the loaded file's dir, not the CWD"
     );
 }
 
@@ -639,4 +730,215 @@ fn threading_composes_with_macros_and_zos_calls() {
          (-> (make-instance pt :x 5) (slot-value :x) (+ 5))")
     .unwrap_or_else(|e| panic!("zos chain failed: {e}"));
     assert_eq!(zos.to_string(), "10");
+}
+
+// ── transcendental functions ──────────────────────────────────────
+
+/// Float closeness with a 1e-12 relative tolerance — the trans family
+/// is inexact by nature, so exact string equality would pin bit patterns
+/// that are free to drift between libm versions.
+fn trans_close(src: &str, expected: f64) {
+    let value = run(src).unwrap_or_else(|e| panic!("{src} failed: {e}"));
+    let got = match value {
+        Value::Float(f) => f,
+        Value::Integer(i) => i as f64,
+        other => panic!("{src} produced {other}, expected a number"),
+    };
+    assert!(
+        (got - expected).abs() <= 1e-12 * f64::max(1.0, expected.abs()),
+        "{src} produced {got}, expected {expected}"
+    );
+}
+
+#[test]
+fn pi_and_e_are_zero_arity_natives() {
+    trans_close("(pi)", std::f64::consts::PI);
+    trans_close("(e)", std::f64::consts::E);
+    // The (rand)/(now-ms) zero-argument convention: arguments refused.
+    for src in ["(pi 1)", "(e 1)"] {
+        let err = run(src).expect_err("{src} must be rejected");
+        assert!(
+            err.to_string().contains("argument count"),
+            "{src} rejected with: {err}"
+        );
+    }
+}
+
+#[test]
+fn trig_functions_hit_the_pinned_values() {
+    trans_close("(sin (/ (pi) 2))", 1.0);
+    trans_close("(cos 0)", 1.0);
+    trans_close("(cos (pi))", -1.0);
+    trans_close("(sin 0)", 0.0);
+    trans_close("(tan 0)", 0.0);
+    trans_close("(atan 1)", std::f64::consts::FRAC_PI_4);
+    trans_close("(atan2 1 1)", std::f64::consts::FRAC_PI_4);
+    trans_close("(atan2 0 -1)", std::f64::consts::PI);
+    trans_close("(atan2 0 1)", 0.0);
+    trans_close("(atan2 1 0)", std::f64::consts::FRAC_PI_2);
+    trans_close(
+        "(atan2 -1 -1)",
+        -std::f64::consts::PI + std::f64::consts::FRAC_PI_4,
+    );
+}
+
+#[test]
+fn exp_log_log10_round_trip() {
+    trans_close("(exp 0)", 1.0);
+    trans_close("(exp 1)", std::f64::consts::E);
+    trans_close("(log (exp 2))", 2.0);
+    trans_close("(log (e))", 1.0);
+    trans_close("(log10 1000)", 3.0);
+    trans_close("(log10 0.001)", -3.0);
+    trans_close("(log 1)", 0.0);
+}
+
+#[test]
+fn pow_is_exact_on_integer_powers() {
+    // The pinned contract: an integer power of an integer base is
+    // exactly representable and must not drift through powf.
+    trans_close("(pow 2 10)", 1024.0);
+    assert_eq!(run("(pow 2 10)").unwrap().to_string(), "1024");
+    trans_close("(pow 10 20)", 1e20);
+    trans_close("(pow 2 -2)", 0.25);
+    trans_close("(pow 2 0.5)", std::f64::consts::SQRT_2);
+    trans_close("(pow 0 0)", 1.0);
+    // Fractional and negative-base powers stay on the float path.
+    trans_close("(pow 9 0.5)", 3.0);
+    trans_close("(pow -2 3)", -8.0);
+}
+
+#[test]
+fn hyperbolic_functions_hit_the_pinned_values() {
+    trans_close("(sinh 0)", 0.0);
+    trans_close("(cosh 0)", 1.0);
+    trans_close("(tanh 0)", 0.0);
+    trans_close("(sinh 1)", 1.175_201_193_643_801_4);
+    trans_close("(cosh 1)", 1.543_080_634_815_243_7);
+    trans_close("(tanh 1)", 0.761_594_155_955_764_9);
+    // e^x identity ties the family to exp/log: cosh 2 = (e² + e⁻²)/2.
+    let a = run("(exp 2)").unwrap();
+    let b = run("(exp -2)").unwrap();
+    let (Value::Float(a), Value::Float(b)) = (a, b) else {
+        panic!("exp must return floats")
+    };
+    trans_close("(cosh 2)", (a + b) / 2.0);
+}
+
+#[test]
+fn negative_domains_return_complex_principal_values_like_sqrt() {
+    // The sqrt convention: (sqrt -1) is #c(0 1); the restricted-domain
+    // trans family follows it instead of erroring or returning NaN.
+    assert_eq!(
+        run("(log -1)").unwrap().to_string(),
+        "#c(0 3.141592653589793)"
+    );
+    // asin(2) = π/2 + i·ln(2+√3).
+    let parts = run("(complex-parts (asin 2))").unwrap();
+    let Value::Vector(v) = &parts else {
+        panic!("complex-parts must return a vector, got {parts}")
+    };
+    let Value::Float(im) = v[1] else {
+        panic!("asin 2 imag half must be a float, got {}", v[1])
+    };
+    // asin(2) = π/2 + i·ln(2 + √3): the imaginary half is that log.
+    let expected_im = (2.0 + (2.0f64 * 2.0f64 - 1.0).sqrt()).ln();
+    assert!(
+        (im - expected_im).abs() <= 1e-12,
+        "asin 2 imaginary half {im}, expected {expected_im}"
+    );
+    // acos(-2) = π − i·ln(2+√3): real part π.
+    let parts = run("(complex-parts (acos -2))").unwrap();
+    let Value::Vector(v) = &parts else {
+        panic!("complex-parts must return a vector, got {parts}")
+    };
+    let Value::Float(re) = v[0] else {
+        panic!("acos -2 real half must be a float, got {}", v[0])
+    };
+    assert!(
+        (re - std::f64::consts::PI).abs() <= 1e-12,
+        "acos -2 real half {re}, expected π"
+    );
+    // pow with a negative base and fractional exponent: the principal
+    // cube root of −8 is 1 + i√3.
+    let parts = run("(complex-parts (pow -8 (/ 1 3)))").unwrap();
+    let Value::Vector(v) = &parts else {
+        panic!("complex-parts must return a vector, got {parts}")
+    };
+    let (Value::Float(re), Value::Float(im)) = (&v[0], &v[1]) else {
+        panic!("pow halves must be floats")
+    };
+    assert!((re - 1.0).abs() <= 1e-12, "pow -8 1/3 real half {re}");
+    assert!(
+        (im - 3f64.sqrt()).abs() <= 1e-12,
+        "pow -8 1/3 imag half {im}"
+    );
+}
+
+#[test]
+fn real_domain_edges_stay_floats() {
+    trans_close("(asin 1)", std::f64::consts::FRAC_PI_2);
+    trans_close("(asin -1)", -std::f64::consts::FRAC_PI_2);
+    trans_close("(acos 1)", 0.0);
+    trans_close("(acos -1)", std::f64::consts::PI);
+    // The tower keeps the sqrt convention: sqrt of a negative real is a
+    // complex, and so is log of one.
+    assert_eq!(run("(sqrt -1)").unwrap().to_string(), "#c(0 1)");
+}
+
+#[test]
+fn transcendental_refusals_name_the_contract() {
+    // Zero has no logarithm.
+    for src in ["(log 0)", "(log10 0)"] {
+        let err = run(src).expect_err("{src} must be refused");
+        assert!(
+            err.to_string().contains("no logarithm"),
+            "{src} rejected with: {err}"
+        );
+    }
+    // atan2 at the origin has no angle.
+    let err = run("(atan2 0 0)").expect_err("atan2 0 0 must be refused");
+    assert!(err.to_string().contains("origin"), "{err}");
+    // Non-finite inputs are refused like sqrt.
+    for src in [
+        "(sin (/ 0.0))",
+        "(log (/ 0.0))",
+        "(pow (/ 0.0) 2)",
+        "(atan2 1 (/ 0.0))",
+    ] {
+        let err = run(src).expect_err("{src} must be refused");
+        assert!(
+            err.to_string().contains("finite"),
+            "{src} rejected with: {err}"
+        );
+    }
+    // atan2 takes reals only — the tower has no complex atan2.
+    let err = run("(atan2 #c(1 2) 1)").expect_err("complex atan2 must be refused");
+    assert!(err.to_string().contains("real number"), "{err}");
+}
+
+#[test]
+fn transcendental_arity_errors_match_the_contract() {
+    for src in [
+        "(sin)",
+        "(sin 1 2)",
+        "(asin 1 2)",
+        "(atan2 1)",
+        "(atan2 1 2 3)",
+        "(exp)",
+        "(log 1 2)",
+        "(pow 2)",
+        "(pow 2 3 4)",
+    ] {
+        let err = run(src).expect_err("{src} must be refused");
+        assert!(
+            err.to_string().contains("argument count"),
+            "{src} rejected with: {err}"
+        );
+    }
+    // Type errors keep the shared shape.
+    let err = run("(sin \"x\")").expect_err("sin of a string must be refused");
+    assert!(err.to_string().contains("number"), "{err}");
+    let err = run("(atan2 \"y\" \"x\")").expect_err("atan2 of strings must be refused");
+    assert!(err.to_string().contains("number"), "{err}");
 }

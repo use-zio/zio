@@ -48,15 +48,32 @@ COPY Cargo.toml /build/Cargo.toml
 # fabricate dirty=true. Resetting restores the full HEAD tree (no network).
 ARG ZIO_BUILD_COMMIT
 ARG ZIO_BUILD_BRANCH
+ARG ZIO_BUILD_REF
 ARG ZIO_BUILD_TAG
 ARG ZIO_BUILD_DIRTY
+ARG ZIO_BUILD_TIME
 ENV ZIO_BUILD_COMMIT=$ZIO_BUILD_COMMIT \
     ZIO_BUILD_BRANCH=$ZIO_BUILD_BRANCH \
+    ZIO_BUILD_REF=$ZIO_BUILD_REF \
     ZIO_BUILD_TAG=$ZIO_BUILD_TAG \
-    ZIO_BUILD_DIRTY=$ZIO_BUILD_DIRTY
+    ZIO_BUILD_DIRTY=$ZIO_BUILD_DIRTY \
+    ZIO_BUILD_TIME=$ZIO_BUILD_TIME
 COPY .git /build/.git
-RUN git config --system --add safe.directory /build \
- && git -C /build reset --hard HEAD
+# Provenance repair is only valid on a real work-tree. A submodule checkout
+# copies a .git *pointer file* (gitdir: ../.git/modules/zio) whose target is
+# absent in the context, so git cannot resolve a repository at all; and when
+# the build passes ZIO_BUILD_DIRTY explicitly, the working tree state is the
+# fact being recorded — reset would overwrite uncommitted changes back to
+# HEAD and falsify the stamp. In both cases keep the context as-is and let
+# build-info fall back to the injected env values.
+RUN if [ -f /build/.git ] && grep -q '^gitdir:' /build/.git; then \
+      echo "build-info: skipping git reset (submodule pointer .git)"; \
+    elif [ -n "${ZIO_BUILD_DIRTY}" ]; then \
+      echo "build-info: skipping git reset (explicit ZIO_BUILD_DIRTY, keep work tree)"; \
+    else \
+      git config --system --add safe.directory /build \
+      && git -C /build reset --hard HEAD; \
+    fi
 # Content graphs (checked-in snapshots are refreshed from the real sources)
 # then the asset bundle. No Astro, no pagefind: the SSR site serves pages
 # from apps/server Zio and statics from dist-zio itself.

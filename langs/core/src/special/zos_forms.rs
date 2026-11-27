@@ -639,8 +639,10 @@ pub fn do_try(
 
 /// The error object bound by the three-element catch shape: an inspectable
 /// map (`:type` condition category, `:message` rendered error). The message
-/// matches what `*error*` carries as a string.
-fn error_object(e: &EvalError) -> Value {
+/// matches what `*error*` carries as a string. `pub(crate)` so the VM's
+/// handler dispatch binds the identical object on the compiled face
+/// (FIX-CATCH-BIND).
+pub(crate) fn error_object(e: &EvalError) -> Value {
     let mut object = im::HashMap::new();
     object.insert(
         Value::Keyword("type".into()),

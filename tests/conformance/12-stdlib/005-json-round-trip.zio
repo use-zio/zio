@@ -1,0 +1,1 @@
+(println (json-stringify (json-parse (json-stringify {:a [1 2] :b "x"}))))

@@ -1,0 +1,2 @@
+;; 钉空调度器 run! 完成数为 0（R-CONC-04）
+(scheduler-run! (scheduler-new))

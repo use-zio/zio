@@ -36,6 +36,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Resolve path arguments before switching to the server source directory.
+[[ "$output" = /* ]] || output="$PWD/$output"
+[[ "$site_dist" = /* ]] || site_dist="$PWD/$site_dist"
+if [[ "$zio_bin" = */* && "$zio_bin" != /* ]]; then
+  zio_bin="$PWD/$zio_bin"
+fi
+
 # Fail closed before packing: the SSR startup only hard-fails on
 # site-content/symbols, so a dist missing star-graph or the wasm would boot
 # into a half-dead site. Everything the container needs must be here.

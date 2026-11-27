@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use zio_core::bindings::{parse_bindings, validate_bindings, Binding, Bindings, Provider};
+use zio_core::bindings::{Binding, Bindings, Provider, parse_bindings, validate_bindings};
 use zio_core::error::EvalError;
 use zio_core::image::zioge::{ExternalEntry, ExternalKind, ImageKind, ZiogeProduct};
 use zio_core::image::{ImageLimits, restore, zioge};
@@ -105,7 +105,9 @@ fn parse_lifecycle(argv: &[String], command: &str) -> Result<LifecycleArgs, Eval
                 index += 1;
                 args.eval = Some(
                     argv.get(index)
-                        .ok_or_else(|| EvalError::invalid_form("image: --eval needs an expression"))?
+                        .ok_or_else(|| {
+                            EvalError::invalid_form("image: --eval needs an expression")
+                        })?
                         .clone(),
                 );
             }
@@ -113,7 +115,9 @@ fn parse_lifecycle(argv: &[String], command: &str) -> Result<LifecycleArgs, Eval
                 index += 1;
                 args.envs.push(
                     argv.get(index)
-                        .ok_or_else(|| EvalError::invalid_form("image: --env needs a variable name"))?
+                        .ok_or_else(|| {
+                            EvalError::invalid_form("image: --env needs a variable name")
+                        })?
                         .clone(),
                 );
             }
@@ -128,11 +132,9 @@ fn parse_lifecycle(argv: &[String], command: &str) -> Result<LifecycleArgs, Eval
             }
             "--prepare-root" => {
                 index += 1;
-                args.prepare_root = Some(PathBuf::from(
-                    argv.get(index).ok_or_else(|| {
-                        EvalError::invalid_form("image prepare: --prepare-root needs a directory")
-                    })?,
-                ));
+                args.prepare_root = Some(PathBuf::from(argv.get(index).ok_or_else(|| {
+                    EvalError::invalid_form("image prepare: --prepare-root needs a directory")
+                })?));
             }
             "--authorize-destructive" => args.authorize_destructive = true,
             other if args.image.is_empty() && !other.starts_with('-') => {
@@ -227,7 +229,6 @@ impl Resolved {
             | Resolved::Database { id, .. } => id,
         }
     }
-
 }
 
 /// Reverse-order cleanup of everything this invocation created: staging
@@ -277,7 +278,13 @@ fn resolve_all(
                 entries
                     .iter()
                     .filter(|entry| entry.required)
-                    .map(|entry| (entry.id.clone(), entry.kind.as_str(), Outcome::Failed(error.to_string())))
+                    .map(|entry| {
+                        (
+                            entry.id.clone(),
+                            entry.kind.as_str(),
+                            Outcome::Failed(error.to_string()),
+                        )
+                    })
                     .collect(),
             );
         }
@@ -439,10 +446,7 @@ fn report_entries(
                 failed += 1;
                 println!("failed {id} kind={kind} {text}");
                 if first_failure.is_none() {
-                    first_failure = Some(format!(
-                        "{id} ({kind}): {}",
-                        category_of(text)
-                    ));
+                    first_failure = Some(format!("{id} ({kind}): {}", category_of(text)));
                 }
             }
         }
@@ -462,11 +466,7 @@ fn report_entries(
 }
 
 fn kind_name(kind: ImageKind) -> &'static str {
-    if kind == ImageKind::App {
-        "app"
-    } else {
-        "env"
-    }
+    if kind == ImageKind::App { "app" } else { "env" }
 }
 
 // ── check ────────────────────────────────────────────────────────
@@ -494,8 +494,7 @@ pub fn check_command(argv: &[String]) -> Result<(), EvalError> {
     }
 
     let (resolved, results) = resolve_all(&args, &entries, &bindings, what);
-    let (ready, failed, skipped, first_failure) =
-        report_entries(&entries, &resolved, &results);
+    let (ready, failed, skipped, first_failure) = report_entries(&entries, &resolved, &results);
     println!(
         "check: {ready} ready, {failed} failed, {skipped} skipped of {} resources",
         entries.len()
@@ -712,7 +711,10 @@ fn prepare_impl(
             destructive.len()
         )));
     }
-    for item in plan.iter().filter(|item| item.destructive && !item.executable) {
+    for item in plan
+        .iter()
+        .filter(|item| item.destructive && !item.executable)
+    {
         println!(
             "refused {} {}: {} [{}]: no provider-defined path in this delivery; \
              migrate or restore out-of-band",
@@ -915,7 +917,7 @@ fn expand_archive(
     prepare_root: &Path,
     what: &str,
 ) -> Result<usize, EvalError> {
-    use zio_core::archive_tar::{extract_tar_gz, GZIP_MAGIC, TarLimits};
+    use zio_core::archive_tar::{GZIP_MAGIC, TarLimits, extract_tar_gz};
 
     let path = format!("{what}: external resource {:?}", entry.id);
     let sha256 = archive_contract_digest(entry, &path)?;
@@ -954,7 +956,10 @@ fn expand_archive(
     }
     // Digest over the exact bytes that will be expanded.
     let actual = sha256_file(&granted).map_err(|error| {
-        EvalError::custom(format!("artifact-unavailable: {path}: {}: {error}", binding.reference))
+        EvalError::custom(format!(
+            "artifact-unavailable: {path}: {}: {error}",
+            binding.reference
+        ))
     })?;
     if actual != sha256 {
         return Err(EvalError::custom(format!(
@@ -968,9 +973,8 @@ fn expand_archive(
             EvalError::custom(format!("backend-failed: {path}: clear staging: {error}"))
         })?;
     }
-    std::fs::create_dir_all(&staging).map_err(|error| {
-        EvalError::custom(format!("backend-failed: {path}: staging: {error}"))
-    })?;
+    std::fs::create_dir_all(&staging)
+        .map_err(|error| EvalError::custom(format!("backend-failed: {path}: staging: {error}")))?;
     let result = {
         let mut file = std::fs::File::open(&granted).map_err(|error| {
             EvalError::custom(format!(
@@ -1010,7 +1014,9 @@ fn expand_archive(
 
 fn archive_contract_digest(entry: &ExternalEntry, what: &str) -> Result<String, EvalError> {
     let sha256 = entry.str_field("sha256").ok_or_else(|| {
-        EvalError::custom(format!("invalid-input: {what}: archive contract requires :sha256"))
+        EvalError::custom(format!(
+            "invalid-input: {what}: archive contract requires :sha256"
+        ))
     })?;
     if sha256.len() != 64
         || !sha256
@@ -1055,7 +1061,7 @@ fn write_prepare_record(
     record: &PrepareRecord,
     what: &str,
 ) -> Result<(), EvalError> {
-    use zio_core::image::zioge::{emit_zdata, ZData};
+    use zio_core::image::zioge::{ZData, emit_zdata};
     let mut map = std::collections::BTreeMap::new();
     map.insert("schema".to_string(), ZData::Int(1));
     map.insert(
@@ -1494,12 +1500,13 @@ fn prepare_database_plan(
                     &format!("SELECT \"{column}\" FROM \"{table}\" LIMIT 1"),
                     [],
                     |row| {
-                        row.get::<_, rusqlite::types::Value>(0).map(|value| match value {
-                            rusqlite::types::Value::Text(text) => text,
-                            rusqlite::types::Value::Integer(number) => number.to_string(),
-                            rusqlite::types::Value::Real(number) => number.to_string(),
-                            _ => String::new(),
-                        })
+                        row.get::<_, rusqlite::types::Value>(0)
+                            .map(|value| match value {
+                                rusqlite::types::Value::Text(text) => text,
+                                rusqlite::types::Value::Integer(number) => number.to_string(),
+                                rusqlite::types::Value::Real(number) => number.to_string(),
+                                _ => String::new(),
+                            })
                     },
                 )
                 .ok();
@@ -1613,7 +1620,11 @@ fn prepare_database_plan(
         }
     }
     if items.is_empty() {
-        items.push(PrepItem::already(&id, "database", format!("satisfied ({target})")));
+        items.push(PrepItem::already(
+            &id,
+            "database",
+            format!("satisfied ({target})"),
+        ));
     }
     Ok(items)
 }
@@ -1634,13 +1645,17 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
                 ))
             })?;
         }
-        Connection::open(path)
-            .map_err(|error| EvalError::custom(format!("backend-failed: {what}: {}: {error}", path.display())))
+        Connection::open(path).map_err(|error| {
+            EvalError::custom(format!(
+                "backend-failed: {what}: {}: {error}",
+                path.display()
+            ))
+        })
     };
     let close = |connection: Connection| -> Result<(), EvalError> {
-        connection
-            .close()
-            .map_err(|(_, error)| EvalError::custom(format!("backend-failed: {what}: close: {error}")))
+        connection.close().map_err(|(_, error)| {
+            EvalError::custom(format!("backend-failed: {what}: close: {error}"))
+        })
     };
     match &item.action {
         PrepAction::SqliteCreate {
@@ -1676,7 +1691,9 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
                         [],
                     )
                     .map_err(|error| {
-                        EvalError::custom(format!("backend-failed: {what}: create {table}: {error}"))
+                        EvalError::custom(format!(
+                            "backend-failed: {what}: create {table}: {error}"
+                        ))
                     })?;
             }
             if let Some((table, column, expected)) = version {
@@ -1686,7 +1703,9 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
                         [],
                     )
                     .map_err(|error| {
-                        EvalError::custom(format!("backend-failed: {what}: create {table}: {error}"))
+                        EvalError::custom(format!(
+                            "backend-failed: {what}: create {table}: {error}"
+                        ))
                     })?;
                 connection
                     .execute(
@@ -1711,7 +1730,11 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
             }
             close(connection)
         }
-        PrepAction::SqliteCreateTable { path, table, columns } => {
+        PrepAction::SqliteCreateTable {
+            path,
+            table,
+            columns,
+        } => {
             let connection = open(path)?;
             let column_list = columns
                 .iter()
@@ -1728,7 +1751,11 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
                 })?;
             close(connection)
         }
-        PrepAction::SqliteAlterAddColumn { path, table, column } => {
+        PrepAction::SqliteAlterAddColumn {
+            path,
+            table,
+            column,
+        } => {
             let connection = open(path)?;
             connection
                 .execute(
@@ -1740,7 +1767,12 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
                 })?;
             close(connection)
         }
-        PrepAction::SqliteCreateVersion { path, table, column, expected } => {
+        PrepAction::SqliteCreateVersion {
+            path,
+            table,
+            column,
+            expected,
+        } => {
             let connection = open(path)?;
             connection
                 .execute(
@@ -1760,7 +1792,12 @@ fn execute_sqlite_action(item: &PrepItem, what: &str) -> Result<(), EvalError> {
                 })?;
             close(connection)
         }
-        PrepAction::SqliteInsertMarker { path, table, column, value } => {
+        PrepAction::SqliteInsertMarker {
+            path,
+            table,
+            column,
+            value,
+        } => {
             let connection = open(path)?;
             connection
                 .execute(
@@ -1915,11 +1952,7 @@ fn hook_schedule(hooks: &[zio_core::image::zioge::HookEntry]) -> Vec<usize> {
                 Some(current) => {
                     let a = (&hooks[current].order, &hooks[current].path);
                     let b = (&hook.order, &hook.path);
-                    if b < a {
-                        index
-                    } else {
-                        current
-                    }
+                    if b < a { index } else { current }
                 }
             });
         }
@@ -1960,9 +1993,8 @@ pub fn run_command(argv: &[String]) -> Result<(), EvalError> {
                 .or_else(|| Some(format!("{id} ({kind}): {}", category_of(text))));
         }
     }
-    if first_failure.is_some() {
+    if let Some(detail) = first_failure {
         cleanup_resolved(&resolved);
-        let detail = first_failure.expect("checked above");
         return Err(EvalError::custom(format!(
             "image run failed: preconditions not ready (first failure: {detail}); \
              run does not prepare — use `zio image prepare` for the mutable phase"
@@ -2089,9 +2121,7 @@ pub fn run_command(argv: &[String]) -> Result<(), EvalError> {
             (None, ImageKind::App, None) => {
                 // parse_manifest rejects kind "app" without :entry; this
                 // arm only keeps the match total for that invariant.
-                return Err(EvalError::custom(
-                    "image run: app image declares no entry",
-                ));
+                return Err(EvalError::custom("image run: app image declares no entry"));
             }
         };
         let ceiling = ctx.steps_spent().saturating_add(PHASE_STEP_BUDGET);

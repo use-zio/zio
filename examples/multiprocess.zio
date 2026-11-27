@@ -1,0 +1,55 @@
+;; examples/multiprocess.zio —— 多进程 map-reduce 示例（--app 模式）
+;;
+;; 这个示例演示：用 host/process-start 起多个被隔离（Linux user-namespace
+;; jail）的子进程 worker，各自算一个平方，经 NDJSON 帧协议回传，主程序做
+;; reduce。它是 --app 模式示例：普通脚本模式（zio examples/multiprocess.zio）
+;; 没有安装 host 能力面，任何 host/* 调用都会报 symbol not found。
+;;
+;; 完整运行命令（先建目录）：
+;;   mkdir -p /tmp/zio-proc-demo/data /tmp/zio-proc-demo/work
+;;   ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;     --app examples/multiprocess.zio \
+;;     --app-root /tmp/zio-proc-demo \
+;;     --app-root-dir /tmp/zio-proc-demo/data \
+;;     --app-share /tmp/zio-proc-demo/work
+;; 若报 "unshare: fork failed: Resource temporarily unavailable"（见坑 5），
+;; 用 root 跑（root 的任务数远低于 4096）：
+;;   sudo -n env ZIO_APP_ENTRY=main ./target/debug/zio-cli \
+;;     --app examples/multiprocess.zio \
+;;     --app-root /tmp/zio-proc-demo \
+;;     --app-root-dir /tmp/zio-proc-demo/data \
+;;     --app-share /tmp/zio-proc-demo/work
+;;
+;; 已知坑（都撞过，写在这里）：
+;; 1. scratch 必须落在 launcher 的可写根（--app-root-dir 授予的 data 目录）
+;;    内，否则 capability-denied: write ...。
+;; 2. read-only-mounts 是强制的（"isolated process requires declared
+;;    read-only mounts"），且 source 必须是"已授予的独立目录"（不能是文件、
+;;    不能与 scratch 互相包含、target 不能占用 /scratch /proc /dev /old）。
+;; 3. executable 必须在某条挂载的 target 之内：/bin/sh 是指向 bash 的
+;;    symlink 且 /bin 不在挂载内会失败；应挂 /usr→/usr 并用 /usr/bin/sh。
+;; 4. max-address-space 缺省 2GiB 太小：jail 引导（unshare --fork）在这个
+;;    预算下会报 "unshare: fork failed: Resource temporarily unavailable"，
+;;    实测调到 ≥ 1<<40 才稳定。
+;; 5. RLIMIT_NPROC 由 max-processes 施加（上限 4096，config 键
+;;    "max-processes"），而 Linux 上它统计的是同一用户的全部任务数：若
+;;    桌面会话线程总数已超过 4096，任何 jail spawn 都会 EAGAIN——这是
+;;    环境条件，不是本示例的 bug。
+;; 6. 进程隔离仅 Linux（unshare user namespaces）；其他平台报
+;;    capability-denied: process isolation requires Linux namespaces。
+
+(defn main [argv config]
+  (def scratch (get config :root))
+  (defn worker [i]
+    (host/process-start {"executable" "/usr/bin/sh"
+                         "argv" ["-c" (str "printf '{\"n\":" (* i i) "}\\n'")]
+                         "scratch" scratch
+                         "max-address-space" 1099511627776
+                         "max-processes" 4096
+                         "read-only-mounts" [{"source" "/usr" "target" "/usr"}]}))
+  (def ps (map worker [2 3 4 5]))
+  (def frames (map (fn [p] (get (host/process-read p 5000) :frame)) ps))
+  (println "=== frames:" frames)
+  (println "=== total:" (apply + (map (fn [f] (get f "n")) frames)))
+  (def exits (map (fn [p] (get (host/process-wait p 5000) :code)) ps))
+  (println "=== exits:" exits))

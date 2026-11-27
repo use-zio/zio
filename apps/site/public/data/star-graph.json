@@ -92,9 +92,11 @@
     "module/numa-numeric",
     "module/numa-tensor",
     "module/numa-vector",
+    "module/pkg-manifest",
     "module/plugins-gh-issues",
     "module/plugins-procs",
     "module/rill-cli",
+    "module/rill-package",
     "module/std-cl",
     "module/std-core",
     "module/std-datalog",
@@ -1612,7 +1614,7 @@
    "kind": "page",
    "module": "function-map",
    "parent": "function-map",
-   "summary": "14 个模块的参考，由源码注释在构建期提取。",
+   "summary": "16 个模块的参考，由源码注释在构建期提取。",
    "children": [],
    "prereq": [],
    "related": [],
@@ -1682,6 +1684,21 @@
    "label": "numa/vector",
    "route": "/reference/numa-vector/"
   },
+  "module/pkg-manifest": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "8 个定义 · Reader-only validation for package.zio. Each rule specifies its fixed",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/pkg-manifest",
+   "title": "Reader-only validation for package.zio. Each rule specifies its fixed",
+   "label": "pkg/manifest",
+   "route": "/reference/pkg-manifest/"
+  },
   "module/plugins-gh-issues": {
    "kind": "function",
    "module": "function-map",
@@ -1726,6 +1743,21 @@
    "title": "Small data-driven command parser. Spec keys: :name, :summary,",
    "label": "rill/cli",
    "route": "/reference/rill-cli/"
+  },
+  "module/rill-package": {
+   "kind": "function",
+   "module": "function-map",
+   "parent": "function-map",
+   "summary": "0 个定义 · rill — the first package authored with a package.zio manifest (ADR-055).",
+   "children": [],
+   "prereq": [],
+   "related": [],
+   "contrast": [],
+   "functions": [],
+   "id": "module/rill-package",
+   "title": "rill — the first package authored with a package.zio manifest (ADR-055).",
+   "label": "rill/package",
+   "route": "/reference/rill-package/"
   },
   "module/std-cl": {
    "kind": "function",
@@ -2415,6 +2447,11 @@
   },
   {
    "from": "function-map",
+   "to": "module/pkg-manifest",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
    "to": "module/plugins-gh-issues",
    "kind": "contains"
   },
@@ -2426,6 +2463,11 @@
   {
    "from": "function-map",
    "to": "module/rill-cli",
+   "kind": "contains"
+  },
+  {
+   "from": "function-map",
+   "to": "module/rill-package",
    "kind": "contains"
   },
   {

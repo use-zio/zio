@@ -338,7 +338,7 @@ pub(crate) fn validate_function(
                 if table.len() > MAX_STRUCTURED {
                     return Err(EvalError::invalid_form("handler table too large"));
                 }
-                for (_, target) in table {
+                for (_, target, _) in table {
                     if *target >= code_len {
                         return Err(index_err("handler target", *target));
                     }
@@ -436,7 +436,7 @@ pub(crate) fn value_to_instruction(
             other => Err(EvalError::custom(format!("expected list arg, got {other}"))),
         }
     };
-    let table_arg = |i: usize| -> Result<Vec<(String, usize)>, EvalError> {
+    let table_arg = |i: usize| -> Result<Vec<(String, usize, Option<String>)>, EvalError> {
         let v = list_arg(i)?;
         let mut out = Vec::with_capacity(v.len());
         for entry in v.iter() {
@@ -444,8 +444,10 @@ pub(crate) fn value_to_instruction(
                 Value::List(p, _) | Value::Vector(p) => p.clone(),
                 _ => return Err(EvalError::custom("handler entry must be [name target]")),
             };
-            if pair.len() != 2 {
-                return Err(EvalError::custom("handler entry must be [name target]"));
+            if pair.len() < 2 || pair.len() > 3 {
+                return Err(EvalError::custom(
+                    "handler entry must be [name target binding?]",
+                ));
             }
             let name = match &pair[0] {
                 Value::String(s) => s.clone(),
@@ -463,7 +465,19 @@ pub(crate) fn value_to_instruction(
                     )));
                 }
             };
-            out.push((name, target));
+            // Optional third field: the three-element catch binding name.
+            // Absent = two-element shape (only *error* is bound).
+            let binding = match pair.get(2) {
+                None => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Nil) => None,
+                Some(other) => {
+                    return Err(EvalError::custom(format!(
+                        "handler binding must be string or nil, got {other}"
+                    )));
+                }
+            };
+            out.push((name, target, binding));
         }
         Ok(out)
     };
@@ -632,10 +646,7 @@ pub(crate) fn value_to_instruction(
             }
         },
         "mv-bind" => match (items.len(), arg(1)?) {
-            (
-                2,
-                Value::Vector(pair),
-            ) if pair.len() == 2 => {
+            (2, Value::Vector(pair)) if pair.len() == 2 => {
                 let first = match &pair[0] {
                     Value::Integer(n) if *n >= 0 => *n as u32,
                     _ => {
@@ -1102,15 +1113,19 @@ pub(crate) fn constant_to_value(_all: &[Constant], c: &Constant) -> Result<Value
 /// the way here would be a different number. A text that is not a
 /// reduced rational is a typed refusal, not a silent zero.
 fn exact_ratio_from_text(text: &str) -> Result<num_rational::Ratio<num_bigint::BigInt>, EvalError> {
-    let (numer, denom) = text.split_once('/').ok_or_else(|| {
-        EvalError::custom(format!("rational constant text is not n/d: {text}"))
+    let (numer, denom) = text
+        .split_once('/')
+        .ok_or_else(|| EvalError::custom(format!("rational constant text is not n/d: {text}")))?;
+    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10).ok_or_else(|| {
+        EvalError::custom(format!("rational numerator is not an integer: {numer}"))
     })?;
-    let n = num_bigint::BigInt::parse_bytes(numer.as_bytes(), 10)
-        .ok_or_else(|| EvalError::custom(format!("rational numerator is not an integer: {numer}")))?;
-    let d = num_bigint::BigInt::parse_bytes(denom.as_bytes(), 10)
-        .ok_or_else(|| EvalError::custom(format!("rational denominator is not an integer: {denom}")))?;
+    let d = num_bigint::BigInt::parse_bytes(denom.as_bytes(), 10).ok_or_else(|| {
+        EvalError::custom(format!("rational denominator is not an integer: {denom}"))
+    })?;
     if d == num_bigint::BigInt::from(0u8) {
-        return Err(EvalError::custom("rational constant has a zero denominator"));
+        return Err(EvalError::custom(
+            "rational constant has a zero denominator",
+        ));
     }
     Ok(num_rational::Ratio::new(n, d))
 }
@@ -1301,10 +1316,13 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Vector(Arc::new(
                 table
                     .iter()
-                    .map(|(name, target)| {
+                    .map(|(name, target, binding)| {
                         Value::Vector(Arc::new(vector![
                             Value::String(name.clone()),
                             Value::Integer(*target as i64),
+                            // Three-element catch binding name, or nil for
+                            // the two-element shape.
+                            binding.clone().map(Value::String).unwrap_or(Value::Nil),
                         ]))
                     })
                     .collect(),

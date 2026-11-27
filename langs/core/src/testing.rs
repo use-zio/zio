@@ -7,7 +7,7 @@
 //! version, the most complete of the three copies (backquote/unquote
 //! branches included). It is intentionally a minimal fixture — extending
 //! its lexical coverage would change test semantics and is out of scope
-//! here (docs/plan/audit-remediation.md R3, audit I-4).
+//! here (docs/plan/history/audit-remediation.md R3, audit I-4).
 
 use crate::error::ReaderError;
 use crate::sexp::Sexp;

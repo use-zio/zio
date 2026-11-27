@@ -527,6 +527,22 @@ fn numeric_natives_are_documented_with_convention_shape() {
         "/",
         "mod",
         "sqrt",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "exp",
+        "log",
+        "log10",
+        "pow",
+        "pi",
+        "e",
+        "sinh",
+        "cosh",
+        "tanh",
         "abs",
         "min",
         "max",
@@ -737,7 +753,10 @@ fn migrated_doc_text_matches_the_pre_migration_baseline() {
     let cases: &[(&str, &str)] = &[
         ("identity", "(identity x) — returns x unchanged."),
         ("inc", "(inc x) — x plus 1."),
-        ("constantly", "(constantly x) — returns a function that ignores its arguments and always returns x."),
+        (
+            "constantly",
+            "(constantly x) — returns a function that ignores its arguments and always returns x.",
+        ),
         (
             "assoc",
             "(assoc m & kvs) — map with each key/value pair from kvs put in.\nRaises an error when the number of kvs arguments is odd.",
@@ -749,7 +768,11 @@ fn migrated_doc_text_matches_the_pre_migration_baseline() {
     ];
     for (name, expected) in cases {
         let description = run(&ctx, &format!("(describe-symbol '{name})"));
-        assert_eq!(field(&description, "documentation"), &keyword("available"), "{name}");
+        assert_eq!(
+            field(&description, "documentation"),
+            &keyword("available"),
+            "{name}"
+        );
         assert_eq!(
             field(&description, "doc"),
             &Value::String((*expected).into()),
@@ -782,10 +805,19 @@ fn doc_format_defaults_to_org_and_non_source_docs_stay_unknown() {
     .unwrap();
     let description = run(&ctx, "(describe-symbol 'fmt-default-fn)");
     assert_eq!(field(&description, "doc-format"), &keyword("org"));
-    assert_eq!(run(&ctx, "(get (describe-symbol 'map) :doc-format)"), Value::Nil);
-    assert_eq!(run(&ctx, "(get (describe-symbol 'if) :doc-format)"), Value::Nil);
     assert_eq!(
-        run(&ctx, "(get (describe-symbol 'missing-doc-format-target) :doc-format)"),
+        run(&ctx, "(get (describe-symbol 'map) :doc-format)"),
+        Value::Nil
+    );
+    assert_eq!(
+        run(&ctx, "(get (describe-symbol 'if) :doc-format)"),
+        Value::Nil
+    );
+    assert_eq!(
+        run(
+            &ctx,
+            "(get (describe-symbol 'missing-doc-format-target) :doc-format)"
+        ),
         Value::Nil,
         "unknown shape carries every key, values differ only"
     );
@@ -865,16 +897,24 @@ fn doc_format_unknown_value_is_a_typed_error_with_position() {
         ";; #+DOC_FORMAT: rst\n;; 文档正文。\n(defun fmt-bad-fn [x] x)",
     )
     .unwrap();
-    let error = eval_source(&ctx, "fmt-bad-query.zio", "(describe-symbol 'fmt-bad-fn)")
-        .unwrap_err();
+    let error =
+        eval_source(&ctx, "fmt-bad-query.zio", "(describe-symbol 'fmt-bad-fn)").unwrap_err();
     match &error {
-        EvalError::TypeError { expected, got, span } => {
+        EvalError::TypeError {
+            expected,
+            got,
+            span,
+        } => {
             assert!(
                 expected.contains("org") && expected.contains("markdown"),
                 "expected={expected}"
             );
             assert!(got.contains("rst"), "got={got}");
-            let SpanContext { span: Some(location), .. } = span else {
+            let SpanContext {
+                span: Some(location),
+                ..
+            } = span
+            else {
                 panic!("unknown DOC_FORMAT error must carry position: {error:?}");
             };
             assert_eq!(location.line, 1, "the offending header line");
@@ -897,7 +937,11 @@ fn doc_format_unknown_value_is_a_typed_error_with_position() {
     match &error {
         EvalError::TypeError { got, span, .. } => {
             assert!(got.contains("asciidoc"), "got={got}");
-            let SpanContext { span: Some(location), .. } = span else {
+            let SpanContext {
+                span: Some(location),
+                ..
+            } = span
+            else {
                 panic!("unknown DOC_FORMAT error must carry position: {error:?}");
             };
             assert_eq!(location.line, 3, "the offending block header line");
@@ -957,9 +1001,7 @@ fn plain_comments_are_doc_and_empty_comment_lines_are_body() {
     assert_eq!(field(&description, "documentation"), &keyword("available"));
     assert_eq!(
         field(&description, "doc"),
-        &Value::String(
-            "普通注释就是文档：这一行紧邻定义。\n\n空注释行之后仍有正文。".into()
-        )
+        &Value::String("普通注释就是文档：这一行紧邻定义。\n\n空注释行之后仍有正文。".into())
     );
     assert_eq!(field(&description, "doc-format"), &keyword("org"));
 }

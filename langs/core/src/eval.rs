@@ -34,6 +34,13 @@ impl EvalRuntime for EvalContext {
         self.source_dir.borrow().clone()
     }
 
+    // Replace the directory nested `load` calls resolve against. The
+    // caller (do_load) reads the previous value via source_dir first and
+    // restores it after evaluation — on success and on error alike.
+    fn set_source_dir(&self, dir: Option<std::path::PathBuf>) {
+        *self.source_dir.borrow_mut() = dir;
+    }
+
     fn eval_expr(&self, expr: &Sexp, env: &Gc<Env>, tail: bool) -> Result<TailResult, EvalError> {
         eval_inner(expr, env, tail, self)
     }
@@ -730,7 +737,7 @@ mod tests {
     use im::vector;
 
     use crate::error::ReaderError;
-    // Shared minimal test reader (docs/plan/audit-remediation.md R3): one
+    // Shared minimal test reader (docs/plan/history/audit-remediation.md R3): one
     // implementation for the eval/control/letloop unit tests.
     use crate::testing::{test_read_tokens, test_tokenize};
 

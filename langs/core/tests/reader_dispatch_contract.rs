@@ -26,7 +26,7 @@ fn ctx() -> zio_core::context::EvalContext {
 
 #[test]
 fn unknown_dispatch_is_a_typed_reader_error() {
-    for source in ["#car", "#tag", "#1", "##x"] {
+    for source in ["#car", "#tag", "#1", "##x", "#js@scope/name"] {
         let error = read_error(source);
         assert!(
             matches!(error.root_cause(), ReaderError::UnknownDispatch(ref t) if t == source),
@@ -230,7 +230,7 @@ fn meta_reader_agrees_with_native_reader_on_dispatch_forms() {
 
 #[test]
 fn meta_reader_refuses_unknown_dispatch_like_the_native_reader() {
-    for source in ["#car", "#tag", "#1", "#", "# ", "# car", "(list #)", "##x"] {
+    for source in ["#car", "#tag", "#1", "#", "# ", "# car", "(list #)", "##x", "#js@scope/name"] {
         let ctx = ctx();
         let source_id = ctx
             .source_map

@@ -461,8 +461,8 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             let outcome = receiver.recv().map_err(|_| {
                 EvalError::custom("backend-failed: experiment run worker died".to_string())
             })?;
-            Ok(values::from_json(outcome_json(&outcome))
-                .map_err(|error| EvalError::custom(format!("backend-failed: {error}")))?)
+            values::from_json(outcome_json(&outcome))
+                .map_err(|error| EvalError::custom(format!("backend-failed: {error}")))
         });
     }
 

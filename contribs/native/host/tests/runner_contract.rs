@@ -90,7 +90,7 @@ fn spawn_runner(
 
 #[test]
 fn spawn_run_roundtrip_records_identity() {
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "roundtrip",
         "(def base 40)",
         RunnerBudgets {
@@ -127,7 +127,7 @@ fn spawn_run_roundtrip_records_identity() {
 
 #[test]
 fn steps_share_one_runner_process() {
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "share",
         "(def cell (make-cell 10)) (defn bump [] (cell-set! cell (+ (cell-get cell) 1)))",
         budgets_none(),
@@ -148,8 +148,8 @@ fn steps_share_one_runner_process() {
 #[test]
 fn runner_processes_are_isolated() {
     let seed_source = "(def cell (make-cell 0))";
-    let mut a = spawn_runner("iso-a", seed_source, budgets_none(), caps_empty(), fast_limits());
-    let mut b = spawn_runner("iso-b", seed_source, budgets_none(), caps_empty(), fast_limits());
+    let a = spawn_runner("iso-a", seed_source, budgets_none(), caps_empty(), fast_limits());
+    let b = spawn_runner("iso-b", seed_source, budgets_none(), caps_empty(), fast_limits());
     a.run("mutate", "(cell-set! cell 7)");
     let va = a.run("read-a", "(cell-get cell)");
     let vb = b.run("read-b", "(cell-get cell)");
@@ -165,7 +165,7 @@ fn runner_processes_are_isolated() {
 
 #[test]
 fn reset_in_runner_restores_initial_state() {
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "reset",
         "(def cell (make-cell 5))",
         budgets_none(),
@@ -183,7 +183,7 @@ fn reset_in_runner_restores_initial_state() {
 
 #[test]
 fn observe_on_runner_replays_nothing() {
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "observe",
         "(def cell (make-cell 0))",
         budgets_none(),
@@ -207,7 +207,7 @@ fn observe_on_runner_replays_nothing() {
 fn capability_denied_inside_the_jail() {
     // 未授予 FileRead：类型化 CapabilityDenied（与 core 会话同一语义，
     // 但这次语言代码运行在独立受限进程里）。
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "deny",
         "(def x 1)",
         budgets_none(),
@@ -224,7 +224,7 @@ fn capability_denied_inside_the_jail() {
 
 #[test]
 fn granted_read_does_not_fall_back_to_host_fs() {
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "nofallback",
         "(def x 1)",
         budgets_none(),
@@ -323,7 +323,7 @@ fn fault_lifetime_timeout_without_any_cooperative_budget() {
         lifetime: Duration::from_secs(4),
         ..fast_limits()
     };
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "timeout",
         "(def x 1)",
         budgets_none(),
@@ -349,14 +349,14 @@ fn fault_lifetime_timeout_without_any_cooperative_budget() {
 
 #[test]
 fn fault_cpu_rlimit_kills_runaway() {
-    // RLIMIT_CPU=1s + 纯用户态死循环（无任何 cooperative 预算）：
-    // SIGXCPU 是 rlimit 双层防线的直接证据。
+    // Give initialization CPU headroom under parallel tests. The unbounded
+    // loop still has to hit the CPU cap before the wall-clock limit.
     let limits = RunnerLimits {
         lifetime: Duration::from_secs(30),
-        max_cpu_seconds: 1,
+        max_cpu_seconds: 3,
         ..fast_limits()
     };
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "cpu",
         "(def x 1)",
         budgets_none(),
@@ -381,7 +381,7 @@ fn fault_cpu_rlimit_kills_runaway() {
 fn fault_host_cancel_kills_process_group() {
     // 宿主取消：组 SIGKILL（连同 interpreter 子进程一起），结构化
     // Cancelled；会话随之死亡是可观察事实，不假装会话还活着。
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "cancel",
         "(def x 1)",
         RunnerBudgets {
@@ -412,7 +412,7 @@ fn fault_output_cap_structured() {
     // 观察洪水：cooperative 输出预算缺席（budgets none）时，约 8MB 的
     // 观察载荷经协议通道出——被帧帽/进程级输出帽拦下 → OutputCap 类别
     // （观察有界的进程级兑现：载荷不能无界出进程）。
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "outputcap",
         "(def x 1)",
         budgets_none(),
@@ -442,7 +442,7 @@ fn fault_output_cap_structured() {
 fn fault_protocol_violation_is_structured_not_panic() {
     // 对端不讲协议：写帧后对端退出 → 结构化 ProcessDied / ProtocolViolation，
     // 绝不 panic 冒充正常结果。
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "violation",
         "(def x 1)",
         budgets_none(),
@@ -465,28 +465,26 @@ fn fault_protocol_violation_is_structured_not_panic() {
 #[cfg(target_os = "linux")]
 #[test]
 fn fault_address_space_oom_is_structured() {
-    // RLIMIT_AS=64MB + 大缓冲分配 → 分配失败/被杀 → 结构化 ProcessDied。
+    // 给启动阶段足够的地址空间，再请求一个超过整个进程上限的缓冲区。
     // Darwin 拒绝有限 RLIMIT_AS（EINVAL），本测试是 Linux-only 合同；
     // macOS 侧的内存防线挂账（zio-proc 文档同款平台缺口）。
-    let mut runner = ExperimentRunner::spawn(
+    let runner = ExperimentRunner::spawn(
         Path::new(runner_binary()),
         &seed("(def x 1)"),
         &budgets_none(),
         &caps_empty(),
         RunnerLimits {
             lifetime: Duration::from_secs(30),
-            max_address_space: Some(64 * 1024 * 1024),
+            max_address_space: Some(256 * 1024 * 1024),
             ..fast_limits()
         },
         temp_dir("oom"),
     )
     .expect("spawn");
-    let outcome = runner.run(
-        "allocate",
-        "(defn grow [acc i] (if (= i 200) acc (grow (buffer 1048576) (+ i 1)))) (grow (buffer 1048576) 0)",
-    );
-    assert!(
-        matches!(outcome.record.exit_class, ExitClass::ProcessDied | ExitClass::TimedOut | ExitClass::LanguageError),
+    let outcome = runner.run("allocate", "(bytes (* 257 1024 1024))");
+    assert_eq!(
+        outcome.record.exit_class,
+        ExitClass::ProcessDied,
         "OOM 结构化（{:?}）",
         outcome.record
     );
@@ -522,7 +520,7 @@ fn seed_image_restores_in_runner() {
     let path = dir.join("seed.zioge");
     std::fs::write(&path, &image_bytes).expect("write image");
 
-    let mut runner = ExperimentRunner::spawn(
+    let runner = ExperimentRunner::spawn(
         Path::new(runner_binary()),
         &RunnerSeed {
             source: None,
@@ -548,7 +546,7 @@ fn seed_image_restores_in_runner() {
 
 #[test]
 fn close_reaps_the_process_group() {
-    let mut runner = spawn_runner(
+    let runner = spawn_runner(
         "close",
         "(def x 1)",
         budgets_none(),

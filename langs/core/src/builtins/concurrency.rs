@@ -6,7 +6,7 @@
 //! finished value; `deref` on such a future never blocks in practice.
 //! Channels work for same-thread buffering and for hosts (JS, native
 //! embedders) that drive the other end. Real concurrency is a deliberate
-//! future decision — see docs/adrs.md ADR-012.
+//! future decision (see ADR-012 in docs/design/adrs.org).
 //!
 //! Heap note (WP-05, ADR-031): futures and channels are heap cells so the
 //! collector can trace the values they hold — a queued value can reference

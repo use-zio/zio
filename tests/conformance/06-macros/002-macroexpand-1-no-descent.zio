@@ -1,0 +1,3 @@
+;; 钉 macroexpand-1 只展开一层（R-MACR-02）
+(defmacro tw [x] (list 'do x x))
+(macroexpand-1 '(tw a))

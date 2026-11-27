@@ -395,7 +395,7 @@ impl ExperimentRunner {
             Ok(ProcessRead::Frame(response)) => self.outcome_from_response(request_id, response),
             Ok(ProcessRead::Timeout) => {
                 let exit = proc.kill().ok();
-                let signal = exit.as_ref().map(|exit| exit.signal).flatten();
+                let signal = exit.as_ref().and_then(|exit| exit.signal);
                 drop(guard);
                 self.mark_dead();
                 ExperimentRunOutcome {
@@ -597,7 +597,7 @@ impl ExperimentRunner {
     /// 退出 = 进程死亡；干净退出但无响应 = 违约。
     fn outcome_from_eof(&self, proc: &mut BoundedProcess, request_id: u64) -> ExperimentRunOutcome {
         let exit = proc.wait(Duration::from_secs(2)).ok().flatten();
-        let signal = exit.as_ref().map(|exit| exit.signal).flatten();
+        let signal = exit.as_ref().and_then(|exit| exit.signal);
         let (class, detail) = if self.cancel_flag.load(Ordering::SeqCst) {
             (
                 ExitClass::Cancelled,
@@ -693,7 +693,7 @@ impl ExperimentRunner {
             ),
         };
         let exit = proc.kill().ok();
-        let signal = signal.or(exit.as_ref().map(|exit| exit.signal).flatten());
+        let signal = signal.or(exit.as_ref().and_then(|exit| exit.signal));
         ExperimentRunOutcome {
             observation: None,
             record: self.record(request_id, 0, class, signal, Some(detail)),

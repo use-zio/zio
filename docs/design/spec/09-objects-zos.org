@@ -1,0 +1,127 @@
+#+TITLE: Zio 语言规范 · 09 对象与 ZOS
+#+DESCRIPTION: defclass/槽/defgeneric/defmethod、make-instance 与槽访问、C3 继承与调度序、MOP 公开面现状。
+#+ORDER: 19
+
+* 本章范围
+
+本章规定 ZOS（统一对象与行为协议）的现行公开面：类定义、实例、槽
+访问、泛型函数与方法组合、反射入口。总体设计见
+[[../zos-spec.org]]；本规范只冻结*已实现且实测可观察*的部分，MOP
+完整协议族是设计目标不是现行合同。类重定义时点未定
+（[[00-conventions.org][OPEN-8]]）。
+
+* 类与实例
+
+*** R-ZOS-01 defclass
+
+- 级别：必须
+- 正文：=(defclass name supers slots)= *三个操作数*：名字是符号、
+  supers 是符号/表/nil、slots 是槽定义表——每个槽定义是*非空
+  list*（至少含槽名符号），空槽类传 =nil=（ADR-053：空表即 nil）。
+  实测 =(defclass Point (x y))=（槽不给 list）报 =invalid form:
+  defclass requires name, supers and slots=；每个槽定义必须是
+  list、不得为空（=slot definition must be a list= / =cannot be
+  empty=）。超类按当前环境解析，解析不到时铸同名占位 ClassRef
+  继续定义；继承图 C3 线性化不一致是*定义期错误*。
+  =defgeneric= 创建的泛型函数进*值槽*（B2）；
+  =(defclass name …)= 本身在环境里把名字绑到类对象（实测裸类名
+  =A= 回显 =#<A>=）。类重定义（同名再 =defclass=）对既有实例的
+  生效时点未定义（见 R-ZOS-06 与 OPEN-8）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/zos_forms.rs:15-140（do_defclass：3 参、槽解析、占位超类、C3）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../zos-spec.org]]（类、继承与槽）；[[../adrs.org][ADR-053]]
+
+*** R-ZOS-02 make-instance 与槽读取
+
+- 级别：必须
+- 正文：=(make-instance class initarg val …)= 创建实例：class 可以
+  是类对象或符号（符号按当前环境查找）；initarg 是 keyword 或符
+  号，与值交替出现。=(slot-value instance slot)= 读槽，slot 用
+  keyword 或符号。实测 =(defclass Point () ((x) (y)))= →
+  =(make-instance Point :x 1 :y 2)= → =(slot-value p :x)= → =1=。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/zos_access.rs（make_instance_fn、slot_value_fn：138-160 区段；注册 :377-441）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../zos-spec.org]]
+
+* 泛型函数与方法
+
+*** R-ZOS-03 defgeneric / defmethod
+
+- 级别：必须
+- 正文：=(defgeneric name (params…))= 定义泛型函数（lambda list 形
+  实不限，占位记名）；=(defmethod name ((p Class) …) body)= 定义方
+  法，specializer 按位置与形参对应，按特化类分派（实测
+  =(defmethod g ((o Integer)) "int")= 与 =(defmethod g ((o String))
+  "str")= 各自命中）。qualifier 支持 =:before=／=:after=／=:around=
+  与 primary：实测组合调用顺序 =before → primary → after=。
+  =(call-next-method)= 在方法体内调用链上下一方法。
+  =defgeneric= 名进值槽——头位调用走值槽兜底（B2，
+  [[04-evaluation.org][R-EVAL-14]] 解析序的 ZOS 分支）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/zos_forms.rs:205-251（do_defgeneric，env.set 值槽注释）、:253-（do_defmethod，qualifier 解析）；langs/core/src/special/mod.rs:114-117（分发）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../zos-spec.org]]（多参数分派、方法组合）；[[../adrs.org][ADR-044]]
+
+* 反射与公开面
+
+*** R-ZOS-04 反射入口（经类对象访问）
+
+- 级别：必须（现状合同）
+- 正文：反射内建收*类对象*（=Value::Object=）：=class-of= 返回任何
+  值的类名符号（内置值返回 =Integer=/=String= 等）、=class-name=/
+  =class-direct-superclasses=/=class-precedence-list=/=class-slots=
+  /=slot-definitions= 收类对象，返回名字/槽名符号表；泛型侧
+  =generic-function-name=／=generic-function-methods= 收泛型对象
+  （实测 =(((Integer) :primary))= 形态的方法描述表）。*取类对象的
+  现行途径是 =(class-of instance)=*：=find-class= 不存在（实测
+  =symbol not found: find-class=；多个内建 docstring 示例写
+  =(find-class 'Point)= 是 doc 错误——已按实测为准）；把类名符号
+  直接传给反射内建报 =expected class object, got symbol=。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/zos_access.rs:370-375（value_to_class_ref 只收 Object）、:46-58（class-of doc）、:83-93（CPL doc 的 find-class 错误示例）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../zos-spec.org]]（反射）
+
+*** R-ZOS-05 槽写入（不存在，已知缺口）
+
+- 级别：未定义（现状记录 + 已知缺口）
+- 正文：现行公开面*没有槽写入原语*：=setf=、=set-slot-value=、
+  =with-slots= 均不存在（实测 =symbol not found=）；实例槽只能在
+  =make-instance= 时给初值、之后只读。这不是「不可变语义」的裁决
+  （[[../zos-spec.org]]：身份不因槽变化而改变、元类可扩展槽解释），
+  而是内建缺口。槽写入协议（setf 展开？slot-value 泛化？）待裁决，
+  不得把「当前只读」写进依赖它的程序。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/builtins/zos_access.rs:377-441（注册面无写入项）
+- 合同测试：无（缺口不钉）
+- 验证用例：待补用例
+- 相关决定：[[../zos-spec.org]]:80（协议族待裁决）
+
+*** R-ZOS-06 类重定义时点
+
+- 级别：未定义（等 OPEN-8 裁决）
+- 正文：*现状实测*：=(defclass P () ((x)))= → 建 =p= → 再
+  =(defclass P () ((x) (y)))= 重定义后，旧实例 =(slot-value p :x)=
+  仍返回 =1=——重定义不改写既有实例、也不立即迁移。急切/惰性迁移、
+  原子范围、在途调用固定旧版本还是新版本，都是
+  [[../zos-spec.org]] 声明的待裁决机制细节
+  （[[00-conventions.org][OPEN-8]]）；程序不得依赖任何特定时点。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/special/zos_forms.rs:15-140（重定义=铸新类对象；无迁移代码）
+- 合同测试：待补合同（钉住现状：旧实例 :x 仍可读）
+- 验证用例：待补用例
+- 相关决定：[[00-conventions.org][OPEN-8]]
+
+* 待核实
+
+- *VERIFY-ZOS-1（find-class doc 错误）*：zos_access.rs 多处
+  docstring 用 =(find-class 'Point)= 作示例，但该名字未注册——文档
+  错误，待内建 doc 修正（本规范按实测写）。
+- *待补用例*：R-ZOS-01/02/03/04/06 各至少一条（目录建议
+  tests/conformance/09-objects-zos/）。

@@ -3,14 +3,14 @@
 #+ORDER: 9
 
 #+BEGIN_QUOTE
-阅读定位：本文完整保留一次设计调研的论证与固定版本证据，是持续演化的设计阐述，不是 Zio 语言规范，也不是现行工作计划。文中的日期、“本轮”、缺口和工作包描述均属于原文语境；正式语言边界见[[../design/index.org][设计文档]]，后续实现以[[../../plan/README.md][计划]]为准，不能据此改变采用授权。
+阅读定位：本文完整保留一次设计调研的论证与固定版本证据，是持续演化的设计阐述，不是 Zio 语言规范，也不是现行工作计划。文中的日期、“本轮”、缺口和工作包描述均属于原文语境；正式语言边界见[[../design/index.org][设计文档]]，后续实现以[[../plan/README.md][计划]]为准，不能据此改变采用授权。
 #+END_QUOTE
 
 日期：2026-10-15。状态：​*用户目标已明确，具体机制与自动采用策略为设计草案*​。本轮为源码/合同评审，未执行训练、服务部署、版本发布或运行时测试；没有修改 Groiz。
 
 评审基线：Zio =acdbd48cca70cac6301172442a101a61623b8134=​ 加本轮未提交设计文档；Groiz =33673b1e10ff8e5f43d244c4e1ed7a9d4e5c1d46=​，检查时工作区干净。下文 G1～G9 链接固定到该 Groiz 提交。
 
-关联：[[../design/ai-language-interaction.org][AI 交互设计]] · [[../../plan/history/language-design-decisions.md][决策 D22～D26]] · [[../../plan/history/ecosystem-roadmap.md][生态路线图]] · [[07-continuous-evolution.org][为什么 restart 还不足以实现持续自我进化]]。
+关联：[[../design/ai-language-interaction.org][AI 交互设计]] · [[../plan/history/language-design-decisions.md][决策 D22～D26]] · [[../plan/history/ecosystem-roadmap.md][生态路线图]] · [[07-continuous-evolution.org][为什么 restart 还不足以实现持续自我进化]]。
 
 用户进一步提出多 Groiz 实例联结、分工和讨论，见[[collective-intelligence-design.org][群体协作设计]]。它扩展本页的单实例持续演化：实例各自保留状态/版本/预算，以任务与证据协议协作；不把原有内部 population/worker 直接视为自主实例网络。
 

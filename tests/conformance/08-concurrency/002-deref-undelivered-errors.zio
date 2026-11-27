@@ -1,0 +1,2 @@
+;; 钉未交付不阻塞、类型化报错（R-CONC-01）
+(try (deref (promise)) (catch any :not-delivered))

@@ -1,0 +1,62 @@
+#+TITLE: Registry 只读托管（zioge 第一版）
+#+DESCRIPTION: /registry 路径族：把仓库索引 packs.zio 托管到 zioge 站点上，读取端零改动；只读，不做发布、鉴权或数据库。
+#+ORDER: 0
+
+zioge（SSR 官网）把仓库索引 =registry/packs.zio= 托管到固定路径族 =/registry*= 上。本页只说明站点侧的形态与边界；索引文件格式与读取端语义见 [[packages.org][包管理]]。
+
+* 与既有决定的边界
+
+- [[packages.org:93][packages.org「Registry 索引」]]：「registry 是一个文件」；CI（release 流程）校验索引中的 sha256 与实际产物一致。zioge 上的 =/registry= 托管的正是这个文件——没有第二份索引、没有中央服务在记账，站点只把它挂到 URL 上。
+- [[zioge.org:113][zioge.org「明确不做」]]：「自建密钥管理服务、数据库服务、云基础设施编排或中央镜像 registry」。本托管与该边界一致：不提供搜索服务之外的任何计算（本版连搜索都只做列表）、不做写面、不做账户与配额。这是「托管同一个文件」，不是「中央镜像 registry」——中央镜像意味着一个独立于发行流程的服务实体，而这里站点只是文件的一个只读出口。
+
+* URL 布局
+
+| 路由 | 方法 | 说明 |
+|---+---+---|
+| =/registry= | GET/HEAD | 人看的索引页：说明 + 按 name 排序的包/版本/归档/sha256 列表 |
+| =/registry/index/packs.zio= | GET/HEAD | 索引文件字节原样回传（=application/zio=），=zio pkg= 直接消费 |
+| =/registry/archives/<archive>= | GET/HEAD | 归档下载形态（第一版只固定 URL，见「归档路径」） |
+
+- 页面路由沿用 zioge 双层路由：=router--dispatch=（apps/server/router.zio）先接 =/api/*、/auth/*、/search、/session= 与无 JS 表单面，其余进 =router--pages= → =site--dispatch= → =statics--serve=；=registry= 前缀分支挂在 =site--dispatch=（apps/server/site.zio），页面方法检查（GET/HEAD）沿用既有 =router--require-page-method=。全部端点是 GET，不需要动 =router.zio= 的 API 层。
+- 部署形态是同域路径前缀：生产 =zio.lszio.space/registry=，Dokploy 网关后无需新 DNS、无需新证书。
+
+* 读取端零改动
+
+读取端（=langs/cli/src/pkg.rs=）已有的 HTTP 源合同完全够用：
+
+#+BEGIN_SRC sh
+ZIO_REGISTRY=https://<host>/registry/index/packs.zio zio pkg add zio/rill
+#+END_SRC
+
+- =RegistryLocation::parse= 把 =http(s)://= 前缀识别为 =Url= 源，=load_registry= 走 =http_get= 后用与文件源同一的「恰一个数据字面量」合同解析。
+- 索引携带 =:source= 模板（含 ={archive}= 占位）时，归档 URL 由模板展开——站点的 =/registry/archives/<archive>= 只是这个模板的一种取值。索引不携带 =:source= 时 URL 源明确报错（读取端既有行为），站点不做补写或改写。
+
+* 数据目录布局（部署侧）
+
+索引与归档的放置布局（容器资源区与 app-root 同名同位，站点按候选序直读）：
+
+#+BEGIN_SRC text
+registry/
+  index/packs.zio                              ← 索引文件（=registry/packs.zio= 同格式）
+  archives/<name>/<version>/<sha256>.tar.gz    ← 归档字节（内容寻址）
+#+END_SRC
+
+- 站点读取候选：容器资源区 =registry/index/packs.zio=（=host/resource-bytes=，镜像交付形态）→ =<app-root>/registry/index/packs.zio=（=host/read-bytes=，本地/运维放置形态）。两处都没有 → 页面渲染「registry 索引尚未生成」空态、索引端 404 类型化错误——不预置、不伪造任何包。
+- 归档路径与读取端缓存布局（=$ZIO_HOME/archives/<name>/<version>/<sha256>.tar.gz=）同构：内容寻址，同版本不同字节是两个不同的权威，不存在同名竞态。
+- =:source= 模板对接本布局时取 =https://<host>/registry/archives/{archive}= 形态；={archive}= 是扁平文件名，按 name/version/sha 编码进文件名（如 =pack-zio-rill-0.5.0-<sha12>.tar.gz=）由发布侧生成索引时决定，站点不解释文件名。
+- 第一版局限：=/registry/archives/<archive>= 只固定 URL 形态；站点尚未把该路径接到归档字节（扁平名到内容寻址路径的映射需要发布侧给出），安装归档仍可由既有 release URL 或本地目录源承担。接入是下一片的工作。
+
+* 站点行为
+
+- 索引解析用语言内置 =read-string=：索引文件是 zio data，与语言同一语法，没有转换层。解析失败或形状不对（不是一个数据映射 / 缺 =:packs=）→ 页面如实报错，绝不静默渲染空列表。
+- 列表按 name 排序（UTF-8 字节序）；每行给 name、version、target（=universal= 或三元组）、archive 文件名、sha256 前 12 位（完整值在悬停属性里）与下载链接。版本字符串按字典序展示（=0.10.0= 排在 =0.5.0= 前）——展示序不是解析序，读取端选择版本用 semver 数值序，本页不做第二份排序实现。
+- 渲染缓存键含索引字节的 SHA-256：换索引文件即换键，无陈旧窗口；索引缺失的空态页同样可缓存。
+- 权限：索引与归档读取只走站点已有的两个读根（容器资源区与 app-root），不新增授权、不读环境、不联网。
+
+* 未做（留作后续）
+
+- 发布上传（写面）：向 registry 提交新 pack 的流程与鉴权。
+- OIDC / 账户体系：第一版无鉴权，全部端点匿名只读。
+- 数据库：索引就是那个文件；引入数据库等于第二份事实源，违背「registry 是一个文件」。
+- 归档下载的字节映射（见上）与 =/registry/archives= 的实际服务。
+- 列表页的搜索/过滤、分页：第一版是全量列表。

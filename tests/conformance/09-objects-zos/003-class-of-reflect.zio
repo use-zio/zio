@@ -1,0 +1,2 @@
+;; 钉 class-of 反射入口（R-ZOS-04）：内置值返回内置类名
+(class-of "hi")

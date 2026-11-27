@@ -239,7 +239,7 @@ fn next_returns_only_after_the_whole_body_arrived() {
 fn the_queue_cap_rejects_with_503_and_the_body_cap_with_400() {
     // max-queue 1: the first exchange occupies the queue slot (the pump
     // is deliberately idle); a second connection is rejected with 503.
-    let mut server = Server::listen(config(1, 2000, 1 << 20)).expect("listen");
+    let server = Server::listen(config(1, 2000, 1 << 20)).expect("listen");
     let address = server.address;
 
     let first = thread::spawn(move || raw_roundtrip(address, "POST /a HTTP/1.1", b"first"));
@@ -250,7 +250,7 @@ fn the_queue_cap_rejects_with_503_and_the_body_cap_with_400() {
     let _ = first.join().unwrap();
 
     // Body cap: a Content-Length beyond max-body-bytes is refused.
-    let mut server = Server::listen(config(8, 2000, 1000)).expect("listen");
+    let server = Server::listen(config(8, 2000, 1000)).expect("listen");
     let address = server.address;
     let (status, _) = raw_roundtrip(address, "POST /big HTTP/1.1", &pattern(2000));
     assert_eq!(status, 400, "a body beyond the cap is refused");
@@ -303,22 +303,21 @@ fn a_stalled_client_times_out_and_the_server_serves_the_next_request() {
     // Dial, send half a head, stall. The exchange deadline drops it.
     let stalled = thread::spawn(move || {
         let mut stream = TcpStream::connect(address).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         stream.write_all(b"POST /stall HTTP/1.1\r\n").unwrap();
         stream.flush().unwrap();
         let mut raw = Vec::new();
-        // The exchange deadline drops the connection: the client sees an
-        // HTTP rejection or a bare close — either way the read ENDS.
-        let _ = stream.read_to_end(&mut raw);
-        raw.len()
+        // A rejection followed by EOF, a bare EOF, or a reset all end the exchange.
+        if let Err(error) = stream.read_to_end(&mut raw) {
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}");
+        }
     });
     // No request arrives: the pump's poll comes up empty.
     let nothing = server.next(Duration::from_millis(1200)).expect("next");
     assert!(nothing.is_none(), "a stalled head never dispatches");
-    let read_ended = stalled.join().unwrap();
-    assert!(
-        read_ended >= 0,
-        "the stalled client's connection ended (the read returned)"
-    );
+    stalled.join().unwrap();
 
     // The server answers the next client as if nothing happened: the
     // client and the pump must overlap (a pump that starts after the

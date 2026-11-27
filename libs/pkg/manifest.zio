@@ -1,0 +1,102 @@
+;; Reader-only validation for package.zio. Each rule specifies its fixed
+;; arguments, optional repeated arguments, and permitted child declarations.
+(def package-manifest-rules
+  {"package"    [[:package] nil ["version" "runtime" "module" "dependency" "script" "target" "asset"]]
+   "version"    [[:string] nil []]
+   "runtime"    [[:runtime] nil []]
+   "module"     [[:symbol] nil ["source" "export" "capability"]]
+   "source"     [[:string] nil []]
+   "export"     [[:symbol] :symbol []]
+   "dependency" [[:reference :string] nil []]
+   "script"     [[:symbol :string] nil []]
+   "target"     [[:symbol] nil ["entry" "runtime" "io" "capability" "feature" "asset" "limit"]]
+   "entry"      [[:qualified] nil []]
+   "io"         [[:symbol] nil []]
+   "capability" [[:symbol] nil []]
+   "feature"    [[:symbol] nil []]
+   "asset"      [[:string] nil []]
+   "limit"      [[:symbol :amount] nil []]})
+
+(defn package-manifest-error [name node message]
+  (let [span (get node :span nil)]
+    (error (str name ":" (get span :line 1) ":" (get span :col 1) ": " message))))
+
+(defn package-manifest-qualified? [text]
+  (let [parts (str-split "/" text)]
+    (and (= (count parts) 2)
+         (every? (fn [part] (> (count part) 0)) parts))))
+
+(defn package-manifest-reference? [text external]
+  (let* [parts (str-split "/" text)
+         source (get parts 0 "")]
+    (and (package-manifest-qualified? text)
+         (or (not (str-starts-with? source "#"))
+             (and external
+                  (or (some (fn [prefix] (= source prefix)) ["#js" "#py" "#rust" "#zig"])
+                      (and (str-starts-with? source "#js@") (> (count source) 4))))))))
+
+(defn package-manifest-argument [name node expected]
+  (let [kind (get node :kind)
+        value (get node :value)]
+    (if (cond
+          ((or (= expected :package) (= expected :reference))
+            (and (= kind :symbol)
+                 (or (and (= expected :reference) (= value "numa"))
+                     (package-manifest-reference? value (= expected :reference)))))
+          ((= expected :qualified) (and (= kind :symbol) (package-manifest-qualified? value)))
+          ((= expected :amount) (or (= kind :string) (= kind :integer)))
+          (else (= kind expected)))
+      (if (and (= expected :reference) (= value "numa")) "zio/numa" value)
+      (package-manifest-error name node (str "expected " expected)))))
+
+(defn package-manifest-js-dependency [name children]
+  (let* [head (get children 0)
+         package-node (get children 1 head)
+         raw (package-manifest-argument name package-node :symbol)
+         reference (str (if (str-starts-with? raw "@") "#js" "#js/") raw)]
+    (unless (= (count children) 3)
+      (package-manifest-error name head "package/js expects a package name and version constraint"))
+    (unless (package-manifest-reference? reference true)
+      (package-manifest-error name package-node "expected an npm package name"))
+    {:declaration "dependency"
+     :arguments [reference (package-manifest-argument name (get children 2) :string)]
+     :children [] :span (get head :span)}))
+
+(defn package-manifest-form [name node parent allowed]
+  (let* [children (get node :children)
+         head (get children 0 node)]
+    (unless (and (= (get node :kind) :list) (= (get head :kind) :symbol))
+      (package-manifest-error name node "expected a declaration"))
+    (if (and (= parent "package") (= (get head :value) "package/js"))
+      (package-manifest-js-dependency name children)
+      (let* [tag (get head :value)
+           rule (get package-manifest-rules tag nil)
+           fixed (get rule 0 nil)
+           repeated (get rule 1 nil)
+           nested (get rule 2 nil)
+           required (+ 1 (count fixed))
+           length (count children)]
+      (unless (and rule (some (fn [form] (= form tag)) allowed))
+        (package-manifest-error name head (str "unknown declaration " tag)))
+      (when (< length required)
+        (package-manifest-error name head (str tag " is missing arguments")))
+      (let [args (map (fn [index]
+                        (package-manifest-argument name (get children (+ 1 index))
+                          (if (= tag "runtime") (if (= parent "target") :symbol :string)
+                            (get fixed index))))
+                      (range (count fixed)))
+            tail (map (fn [index]
+                        (let [child (get children index)]
+                          (cond
+                            (repeated (package-manifest-argument name child repeated))
+                            ((> (count nested) 0) (package-manifest-form name child tag nested))
+                            (else (package-manifest-error name child (str tag " has extra arguments"))))))
+                      (range required length))]
+        {:declaration tag :arguments (apply vector args) :children (apply vector tail)
+         :span (get head :span)})))))
+
+(defn package-manifest-parse [nodes name]
+  (unless (= (count nodes) 1)
+    (package-manifest-error name (get nodes 1 {:span nil}) "expected one package declaration"))
+  (let [manifest (package-manifest-form name (get nodes 0) nil ["package"])]
+    (put manifest :name (get (get manifest :arguments) 0))))

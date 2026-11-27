@@ -7,15 +7,11 @@ inside it.
 
 ## Install
 
-v0.2.2 is an alpha preview; the npm `latest` tag is still 0.2.1. Install
-the alpha channel to get it:
-
 ```bash
-npm install -g @lszio/zio@alpha
+npm install -g @lszio/zio
 ```
 
-Tracking the `latest` tag (`npm install -g @lszio/zio`) installs the most
-recent non-alpha release instead.
+Pin a published version with `@lszio/zio@<version>`. The `alpha` channel is used for tagged prereleases. See the [release guide](https://github.com/use-zio/zio/blob/main/docs/plan/release.md) for artifact and publication status.
 
 ```bash
 zio program.zio          # run a script

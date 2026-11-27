@@ -17,13 +17,17 @@
 
 * 数据格式：zio data，单一语法
 
-清单、锁文件、registry 索引、pack 清单——本层读写的所有文件都是 *zio data 字面量*：与源码同一个 reader（=zio_core::reader=），同一个语法。没有 JSON 方言，没有转换层：
+=zio.pkg=、锁文件、registry 索引和归档内的 =PACK.zio= 使用 *zio data 字面量*，由 =zio_core::reader= 读取。
 
 - *零转换差异*：CLI 写下的文件，任何 zio 工具 =(read-syntax)= 直接吃，反之亦然——一份语法，两类消费者。
 - *注释合法*：=;;= 行注释可用（JSON 做不到），锁文件头部因此能写明"生成物，勿手改"。
 - *确定性发射*：写回时键排序、固定布局、小值内联（72 列预算）——重新生成不产生 diff，锁文件逐字节合同不破。
 - *数据形状合同*：字符串 / 整数 / 布尔 / 向量 / keyword 键的 map。list、symbol、float、nil 是代码形值，拒绝并说明原因——约束语法是合同，数据语法同理。
 - map 键：keyword 键是主写法（=:rill=）；keyword 拼不出的名字（如版本号 ="0.5.0"=）用字符串键，解析端两者都收。
+
+* 包声明 =package.zio=
+
+=zio pkg check [path]= 验证一个声明文件，缺省路径为当前目录的 =package.zio=。校验器检查声明的位置、参数类型和允许的子声明，并给出带行列的诊断。依赖可使用 =numa=、=zio/numa=、=#js@scope/name= 或其他 ADR-054 定义的外部来源。=(package/js @scope/name "^1")= 是对应 npm 依赖声明的简写。
 
 * 项目清单 =zio.pkg=
 
@@ -53,9 +57,10 @@
    :sha256 "<hex64>"}}}
 #+END_SRC
 
-- 锁文件是构建产物：=add=​/​=update= 重写（头部注释随之重写），其余命令只读。
+- =add= 未指定约束时，在清单中写入所选版本的 =^X.Y=，在锁中写入精确版本和归档摘要。
 - =sha256= 是归档字节的内容身份；重装必须逐字节一致（可复现构建合同）。
-- =install --frozen= 拒绝改写锁文件——只按锁安装。
+- =install= 保留仍满足清单约束的锁定项，解析缺失或已漂移的依赖，删除清单中已不存在的锁定项。所有包成功物化后才写入有变化的锁文件。
+- =install --frozen= 要求锁文件已存在且与清单一致。缺失依赖、约束不匹配或孤立条目均在安装前拒绝。空清单与已有空锁一致。
 
 * Registry 索引
 
@@ -83,12 +88,13 @@
 #+END_SRC
 
 - =source= 模板含 ={archive}= 占位；本地目录源可省略（归档按文件名直接查）。
+- 仓库里尚未发布任何 pack 时，提交的索引是带 =:template true= 的作者模板，=packs= 为空且校验器按模板放行（打印 =template: no published packs yet=）。模板不是发布索引：=tools/build-registry-packs.sh= 生成的索引必须至少携带一个 pack，且拒绝 =:template= 键；release 流程注入 =source= 后发布的就是这样的索引。
 - 版本条目二选一：=universal=（纯 zio 源包，平台无关）或 =targets=（二进制包，按 rust 目标三元组；无命中且无 universal 即明确报错）。
 - 不建中央服务（WP-08 边界）：registry 是一个文件；CI（release 流程）校验索引中的 sha256 与实际产物一致。
 
 * 归档与缓存
 
-归档 =tar.gz=，由 =zio pkg pack DIR -o ARCHIVE= 产出；DIR 内含 =PACK.zio= 与包内容：
+归档 =tar.gz=，由 =zio pkg pack DIR -o ARCHIVE= 产出。归档首先写入一份 =PACK.zio=，其余路径按顺序写入。时间和所有者固定，普通文件的读写权限归一化，保留文件是否可执行。DIR 内含 =PACK.zio= 与包内容：
 
 #+BEGIN_SRC text
 PACK.zio            {:name "rill" :version "0.5.0" :capabilities [] :description "…"}
@@ -96,13 +102,27 @@ rill/cli.zio        模块文件：<name>/ 下，require 命名空间的根
 bin/zio-mcp         二进制包才有；PACK.zio 可声明 :bin "bin/zio-mcp"
 #+END_SRC
 
+- =DIR= 只有 =package.zio= 时（ADR-055 作者清单），=PACK.zio= 由 =pack= 从声明生成，不再手写：=:name= 与 =:version= 取自 =(package …)= 与 =(version …)=，其余分发字段为空。模块按声明名落到包命名空间下——=(module rill.cli)= 在包 =zio/rill= 中写作 =zio/rill/cli.zio=，安装后 =(require :zio.rill.cli)= 直接解析。=package.zio= 是作者输入，不进归档。声明的 =source= 必须存在，否则打包在创建输出文件之前失败。
+
+#+BEGIN_SRC text
+package.zio          (package zio/rill (version "0.5.0") (module rill.cli (source "cli.zio")))
+PACK.zio             {:capabilities [] :name "zio/rill" :version "0.5.0"}   ← 生成
+zio/rill/cli.zio     模块文件：包命名空间 + 模块名去掉包短名后的路径
+#+END_SRC
+
 缓存与安装布局（=ZIO_HOME= 覆盖，缺省 =~/.zio=​）：
 
 #+BEGIN_SRC text
-$ZIO_HOME/packs/<name>/<version>/PACK.zio
-$ZIO_HOME/packs/<name>/<version>/<name>/*.zio    ← 模块授权根的上一层
-$ZIO_HOME/packs/<name>/<version>/bin/*           ← 二进制
+$ZIO_HOME/packs/<name>/<version>/PACK.zio              ← 提取的包清单
+$ZIO_HOME/packs/<name>/<version>/<name>/*.zio          ← 模块授权根的上一层
+$ZIO_HOME/packs/<name>/<version>/bin/*                 ← 二进制
+$ZIO_HOME/packs/<name>/<version>/.zio-integrity.zio    ← 提取时写入的完整性清单
+$ZIO_HOME/archives/<name>/<version>/<sha256>.tar.gz    ← 安装时保留的已校验归档
 #+END_SRC
+
+- =.zio-integrity.zio= 与树一起在暂存目录生成、同一 rename 发布：记录包内每个文件的 sha256 与执行位、目录形状，并绑定其来源归档的 sha256。提取白名单不含该文件名，归档无法伪造它。
+- =archives/= 保留每次安装通过校验闸门的归档字节，是 =pkg verify= 的权威锚。路径以内容 sha 为键，同版本不同字节是两个不同的权威而不是同一个文件名的竞态；以暂存→rename 发布，同 sha 并发收敛到同一份字节。=pkg verify= 先核对该归档的 sha256 是否等于锁文件所钉的值，再把它解出与缓存逐文件对比——缓存、sidecar 与归档三者同伪也过不了锁。并发安装以暂存→旧目录让位→换入的顺序发布，失败的提取不动已有健康缓存。
+- 命中判据是 =cache_mismatch=（sidecar 完整、绑定归档 sha、逐文件一致、无多余条目、无 symlink、目录形状一致），不是「=PACK.zio= 存在」。不合格缓存在线重装（迁移即修复），离线明确拒绝。运行期模块根加载仍只做存在性检查，不做逐文件哈希。
 
 =require :rill.cli= 由"锁文件项目"获得授权根 =$ZIO_HOME/packs/rill/0.5.0=​：解析落在 =<root>/rill/cli.zio=。逃逸与 symlink 拒绝沿用 [[plugins.org]] 的 ModuleRoots 语义，pack 根不是新机制。
 
@@ -113,7 +133,9 @@ zio pkg init                    写 zio.pkg 骨架（已存在则拒绝）
 zio pkg add NAME[@CONSTRAINT]   解析 → 下载 → 校验 → 装缓存 → 更新 zio.pkg + zio.lock
 zio pkg remove NAME             从 zio.pkg 与 zio.lock 移除（缓存保留：内容寻址，无 GC）
 zio pkg update                  对全部 deps 重新解析，刷新锁
-zio pkg install [--offline] [--frozen]   按锁物化；offline 只命中缓存；frozen 拒绝改锁
+zio pkg install [--offline] [--frozen]   按锁物化并对账；命中走完整性闸门；offline 拒绝缺失或损坏的缓存；frozen 拒绝改锁
+zio pkg verify [--offline]      按锁审计缓存：sidecar + 保留归档 sha 对锁 + 重提取逐文件对比；离线，默认
+zio pkg check [PATH]            清单/锁对账
 zio pkg list                    deps × 锁 × 缓存 三态表
 zio pkg pack DIR -o ARCHIVE     打包并打印 sha256（release 与测试共用）
 zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直通）；缺包提示 add
@@ -129,8 +151,8 @@ zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直
 * 网络与完整性
 
 - 下载器是 *CLI 基础设施网络*（自有 ureq agent，重定向 ≤5、超时、无环境代理），与语言能力面（=host/http-request= 的零重定向合同）**分开**——包管理是可信工具链，不是沙箱代码。
-- 完整性三道闸：registry 声明 sha256 → 下载后逐字节校验（不符即弃并明确报错）→ 锁文件复装再校验。
-- 解包拒绝：​=..=​ 路径分量、绝对路径、symlink 条目、顶层目录名与 pack 名不符、PACK.zio 的 name/version 与请求不符。
+- 完整性三道闸：registry 声明 sha256 → 下载后逐字节校验（不符即弃并明确报错）→ 锁文件复装再校验。物化后的缓存由完整性闸门（sidecar 对账）与 =pkg verify=（保留归档权威对比）继续看护；sidecar 在可写缓存内、不能自证，真正的锚是锁 sha 与保留的已校验归档。
+- 解包拒绝：​=..=​ 路径分量、绝对路径、symlink 条目、顶层目录名与 pack 名不符、PACK.zio 的 name/version 与请求不符；缓存审计同样拒绝 symlink 与归档未携带的多余条目。
 
 * 明确不做（WP-08 边界）
 
@@ -141,4 +163,4 @@ zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直
 
 * 合同验收（WP-08）
 
-=langs/cli/tests/package_manager_contract.rs= 在临时项目、临时 HOME 与真实本地包源上运行最终 CLI（非测试 helper）：锁文件重装字节一致；断网（offline）命中缓存成功；缺包／校验失败／版本冲突明确失败；路径逃逸与 symlink 拒绝；安装一个真实 Zio 库（=libs/rill=）并运行其函数；测试输出记录最终命令与锁文件 hash。
+=langs/cli/tests/package_manager_contract.rs= 在临时项目、临时 HOME 与真实本地包源上运行最终 CLI（非测试 helper）：锁文件重装字节一致；断网（offline）命中缓存成功；缺包／校验失败／版本冲突明确失败；路径逃逸与 symlink 拒绝；损坏缓存、外来条目与伪造 sidecar 被完整性闸门与 =pkg verify= 抓出并修复；安装一个真实 Zio 库（=libs/rill=）并运行其函数；测试输出记录最终命令与锁文件 hash。

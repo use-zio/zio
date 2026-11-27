@@ -2,7 +2,7 @@
 set -euo pipefail
 # Record the default-CLI baseline: the production per-form compile→VM path
 # (ADR-021). The historical AST evaluator snapshot stays in
-# benchmarks/ast-baseline.json and is not comparable to this one —
+# benchmarks/history/ast-baseline.json and is not comparable to this one —
 # different execution surface, so the engine field says "vm".
 
 if [[ "$#" -ne 2 || "$1" != "--output" || -z "$2" ]]; then
@@ -46,8 +46,12 @@ expected_for() {
   esac
 }
 
-cargo build --release --bin zio-cli
-binary="${ZIO_VM_BASELINE_BINARY:-$root/target/release/zio-cli}"
+if [[ -n "${ZIO_VM_BASELINE_BINARY:-}" ]]; then
+  binary="$ZIO_VM_BASELINE_BINARY"
+else
+  cargo build --locked --release --bin zio-cli
+  binary="$root/target/release/zio-cli"
+fi
 samples=3
 
 verify() {
@@ -89,11 +93,14 @@ measure_samples() {
   printf '%s\n' "${values[@]}"
 }
 
-mkdir -p "$(dirname "$output")"
 for name in sum-loop function-call map-loop; do
   verify "$name" "$work_dir/$name.zio"
 done
+for name in sum-loop function-call map-loop; do
+  measure_samples "$name" "$work_dir/$name.zio" > "$work_dir/$name.samples"
+done
 
+mkdir -p "$(dirname "$output")"
 exec > "$output"
 printf '{\n'
 printf '  "engine": "vm",\n'
@@ -108,7 +115,7 @@ printf '  "verified_results": {"sum-loop": "%s", "function-call": "%s", "map-loo
   "$(expected_for sum-loop)" "$(expected_for function-call)" "$(expected_for map-loop)"
 printf '  "benchmarks": {\n'
 for name in sum-loop function-call map-loop; do
-  local_samples="$(measure_samples "$name" "$work_dir/$name.zio")"
+  local_samples="$(< "$work_dir/$name.samples")"
   median="$(printf '%s\n' "$local_samples" | sort -g | awk '{a[NR]=$1} END {print (NR%2) ? a[(NR+1)/2] : (a[NR/2]+a[NR/2+1])/2}')"
   printf '    "%s": {"samples": [%s], "median": %s}%s\n' \
     "$name" \

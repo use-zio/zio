@@ -2,7 +2,13 @@
 
 本目录保存文档职责重整前的设计、实现教程、规划和验收原文。原文中的“当前”“本轮”“已实现”等均属于原记录的时间语境，不是今天的规范或新验证。链接随新目录迁移；源文中的决定和数字不因归档而被改成新证据。
 
-当前入口：[语言设计](../../docs/README.md) · [实现计划](../README.md) · [ADR来源映射](../adr-migration.md)。
+当前入口见[语言设计](../../design/index.org)与[实现计划](../README.md)。旧决策编号见 [ADR 来源映射](adr-migration.md)。
+
+## 架构复位前的实施材料
+
+- [0.3 发行切片](release-0.3.md)、[0.4 战役](0.4-campaign.md)、[0.7 候选交付](next-release-zioge-live-site.md)与 [CL／多值工作线](language-semantics-track.md)。
+- [原实现基线](implementation-baseline-2026-11.md)、[原实施路线图](roadmap-2026-11.md)、[WP 工作包](work-packages-wp-series.md)与[原特性矩阵和历次验收](feature-matrix-before-architecture-reset.md)。
+- [SICP 审核整改](audit-remediation.md)、[原文档重整验收](documentation-reorganization.md)与[原静态站部署说明](deployment-static-site.md)、[旧发行说明](release-before-architecture-reset.md)。
 
 ## 材料类别
 

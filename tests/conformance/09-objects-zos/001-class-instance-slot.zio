@@ -1,0 +1,3 @@
+;; 钉 defclass 3 参、make-instance、slot-value（R-ZOS-01/02）
+(defclass Point () ((x) (y)))
+(slot-value (make-instance Point :x 1 :y 2) :x)

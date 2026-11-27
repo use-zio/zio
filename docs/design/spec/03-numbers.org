@@ -1,0 +1,226 @@
+#+TITLE: Zio 语言规范 · 03 数值塔与算术
+#+DESCRIPTION: 数值类型塔、精确算术与除法、整数溢出、混合算术边界、浮点域错误与 Inf/NaN、相等与有序比较、取整族、mod/rem、sqrt/abs、位运算与数值转换。
+#+ORDER: 13
+
+* 本章范围
+
+本章规定数值类型的塔结构、算术与比较语义。实现锚点：
+langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
+表示）。字面量*语法*在 [[01-notation.org]]；值表示与相等在 [[02-values.org]]。
+
+决定性 ADR：[[../adrs.org][ADR-028]]（机器整数与浮点边界）、[[../adrs.org][ADR-036]]
+（位运算）、[[../adrs.org][ADR-053]] 决定 2/3（数值塔、精确除法、取整族——
+取代旧「整数除法向零截断」表述）。
+
+* 塔
+
+*** R-NUM-01 数值子类型与谓词
+
+- 级别：必须
+- 正文：number 细分为 Integer（机器 64 位有符号整数）、BigInt（精确）、
+  Rational（精确，分子分母为 BigInt，约简、分母为正、整值吸收为
+  Integer/BigInt）、Float（IEEE 754 双精度）、Complex（实部+虚部均为实数）
+  五个子类型。=rational?= 对 Integer/BigInt/Rational 为真；=complex?= 仅对
+  Complex 为真（实数不是 complex）；=number?= 对五者全真。
+- 适用：core，全版本（0.7.0 起含 Rational/Complex）
+- 实现锚点：langs/core/src/builtins/numeric.rs:1218-1240（rational_p/complex_p）、:58-77（rat_value/big_value 吸收）
+- 合同测试：numeric_tower_contract.rs::tower_predicates、::rational_literals_are_exact_and_reduced
+- 验证用例：tests/conformance/01-notation/002-rational-literal.zio（=1/2= 是 Rational）
+- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+
+*** R-NUM-02 复数规范化
+
+- 级别：必须
+- 正文：Complex 的实部与虚部*必须*同为精确或同为浮点；恰好为零的整数虚部
+  被剥离（=#c(3 0)= 即 =3=），浮点 =0.0= 虚部保留（=#c(3 0.0)= 是 Complex）。
+  任一部分为浮点时双方浮点化。
+- 适用：core，全版本（0.7.0 起）
+- 实现锚点：langs/core/src/value.rs:534-544（Value::complex）、:378-383（变体注释）
+- 合同测试：numeric_tower_contract.rs::complex_literals_normalize
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+
+* 算术
+
+*** R-NUM-03 整数溢出是类型化错误
+
+- 级别：必须
+- 正文：Integer×Integer 运算溢出 64 位时*必须*报类型化错误（文案含
+  =outside the 64-bit integer range=），*必须不*静默回绕，*必须不*静默加宽
+  为 BigInt（ADR-028 细则）。字面量层面超出 i64 的整数则读为精确 BigInt
+  （R-NOTA-09），两条边界互不混淆：运算不自动上塔，字面量直接精确。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:193-197（int_overflow）、:215-259（num_add/mul/sub checked）、:287-298（num_neg）
+- 合同测试：numeric_boundary_contract.rs::checked_overflow_is_a_reported_error_not_wraparound、::integers（端点精确读回）
+- 验证用例：tests/conformance/03-numbers/003-integer-overflow.zio（=(+ 9223372036854775807 1)= 报错）
+- 相关决定：[[../adrs.org][ADR-028]]
+
+*** R-NUM-04 精确除法
+
+- 级别：必须
+- 正文：精确数（Integer/BigInt/Rational）之间的 =/= *必须*产出精确结果：
+  不可整除时产出约简 Rational（=(/ 7 2)= → =7/2=），可整除时吸收回整数
+  （=(/ 6 3)= → =2=）。单参 =( / x)= 为倒数（=(/ 2)= → =1/2=，=(/ 1)= → =1=）。
+  精确除以零是类型化错误（=division by zero=）。本条取代一切旧「向零截断」
+  表述（ADR-053 决定 2，0.7.0 破坏性）。
+- 适用：core，全版本（0.7.0 起）
+- 实现锚点：langs/core/src/builtins/numeric.rs:261-284（num_div）、:508-538（div 入口）
+- 合同测试：numeric_tower_contract.rs::division_is_exact；numeric_boundary_contract.rs::exact_division_and_floor_remainder_hold；runtime_contract.rs::integer_division_contract_is_exact
+- 验证用例：tests/conformance/03-numbers/001-exact-division.zio（=7/2=）、tests/conformance/03-numbers/002-exact-division-reduces.zio（=2=）
+- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+
+*** R-NUM-05 混合算术边界
+
+- 级别：必须
+- 正文：任一操作数为 Float 时，运算走双精度浮点（Rational×Float 亦然，
+  经精确比值转浮点）；BigInt×Float 混合*必须*类型化拒绝（ADR-028 边界，
+  ADR-053 未开放）。精确×精确运算*必须不*引入浮点中间值。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:208-213（mix_refusal）、:215-284（Num 分派）
+- 合同测试：numeric_tower_contract.rs::exact_arithmetic_stays_exact
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-028]]、[[../adrs.org][ADR-053]] 决定 2
+
+*** R-NUM-06 浮点域与 Inf/NaN
+
+- 级别：必须
+- 正文：二二元浮点除以零（=(/ 0.0 0.0)=）报 =division by zero=；单参
+  =(/ 0.0)= 是浮点倒数，产出 +Inf 而不报错（现行合同）。非有限浮点*必须不*
+  参与有序比较（=<= 等报错），*必须不*进入 sqrt 等要求有限的域函数；=inf=
+  与 =NaN= 不是 zio 数值字面量（R-NOTA-02），=string->number= 对它们拒绝
+  （R-NUM-13）。Float×Float 按 IEEE 位型相等：NaN 自等，=0.0= 与 =-0.0=
+  不等（R-NUM-07）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:261-284（除零）、:483-538（单参 div 注释）、:936-1044（compare/numeric_eq 非有限分支）
+- 合同测试：runtime_contract.rs::float_ordering_rejects_non_finite_operands；numeric_boundary_contract.rs（=(/ 0.0 0.0)= 除零行）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-028]]；单参 =(/ 0.0)= 行为无 ADR（现行合同，见待核实）
+
+* 比较
+
+*** R-NUM-07 数值相等 =（跨型）
+
+- 级别：必须
+- 正文：=*= 为跨型数值相等（ADR-053 决定 2，相对 ADR-028 翻转）：精确数之间
+  跨宽度/跨子类型按数值相等（=(= 1 1n)=、=(= 1 1/1)= 真）；Float 与精确数按
+  浮点→精确比值相等（=(= 1/2 0.5)= 真，=(= 1/3 0.333…)= 假；非有限一律假）；
+  Float×Float 按位型；Complex 逐部（虚部为精确零的复数等于其实数）。
+  =*= 与 =not== 为 N 元；少于 2 参时 =*= 为真。
+- 适用：core，全版本（跨型语义 0.7.0 起）
+- 实现锚点：langs/core/src/builtins/numeric.rs:1046-1101（numeric_eq）、:1090-1103（eq/not=）
+- 合同测试：numeric_tower_contract.rs::equality_is_numeric_across_levels
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 2（翻转 ADR-028）
+
+*** R-NUM-08 有序比较限定实数
+
+- 级别：必须
+- 正文：=< <= > >= min max= 只接受实数：Complex 一律类型化拒绝；跨宽度与
+  跨子类型比较按精确值（Integer×Float 经 i128 与 2^53 特判，Rational×Float
+  经精确比值）；BigInt×Float 拒绝（R-NUM-05）；非有限浮点拒绝（R-NUM-06）。
+  =min=/=max= 并列时保留首个实参（ADR-035）。非数值进入比较是类型化错误
+  （字符串不是有序类型）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:936-1044（compare）、:1105-1134（cmp/lt/gt/le/ge）、:1136-1165（min/max）
+- 合同测试：numeric_tower_contract.rs::ordering_stays_real；runtime_contract.rs::non_numeric_ordering_is_a_type_error；stdlib_surface_contract.rs::min_and_max_pick_by_the_existing_numeric_ordering
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-035]]（min/max）
+
+* 取整与余数
+
+*** R-NUM-09 取整族
+
+- 级别：必须
+- 正文：=floor=、=ceiling=、=truncate=、=round= 对 Integer/BigInt 恒等返回；
+  对 Float 返回同类型浮点（=round= 半到偶）；对 Rational 返回精确整数
+  （类型升为 Integer/BigInt）；对 Complex 拒绝。=round= 采用半到偶
+  （ties-to-even）规则。
+- 适用：core，全版本（0.7.0 起）
+- 实现锚点：langs/core/src/builtins/numeric.rs:757-858（RoundingMode/rounding/round_ratio_ties_even）、:1919-1941（注册）
+- 合同测试：numeric_tower_contract.rs::rounding_family
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 3
+
+*** R-NUM-10 mod 与 rem
+
+- 级别：必须
+- 正文：=mod= 取 floor 余（结果符号随除数）；=rem= 取 truncated 余（符号随
+  被除数）。均为二元；精确对按 r = a − b·q 计算；浮点对先按 Rust =%= 再按
+  各自规则修正符号；除以零报 =division by zero=；BigInt×Float 拒绝。
+  =(mod i64-min -1)= 是 0（除尽）。
+- 适用：core，全版本（=mod= 的 floor 语义 0.7.0 起；=rem= 保留旧 =mod= 行为）
+- 实现锚点：langs/core/src/builtins/numeric.rs:694-755（remainder 共享核心、mod_fn/rem_fn）
+- 合同测试：numeric_tower_contract.rs::mod_is_floor_and_rem_is_truncated；numeric_boundary_contract.rs::exact_division_and_floor_remainder_hold（i64-min mod -1）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]] 决定 3
+
+* 函数与转换
+
+*** R-NUM-11 sqrt 与 abs 的塔爬升
+
+- 级别：必须
+- 正文：=sqrt= 对负精确实数产出复数：模为完全平方时精确（=(sqrt -1)= →
+  =#c(0 1)=），否则浮点主值（=#c(0.0 f)=）；对非负 Integer 产出 f64 浮点；
+  对非有限浮点拒绝。=abs= 对 Integer 溢出拒绝（=i64-min=）；对 Complex
+  在精确平方和为完全平方时产出精确值（=(abs #c(3 4))= → =5=），否则 f64
+  hypot。
+- 适用：core，全版本（0.7.0 起）
+- 实现锚点：langs/core/src/builtins/numeric.rs:544-681（isqrt/perfect_square_ratio/sqrt_negative_exact/sqrt）、:1167-1206（abs）
+- 合同测试：numeric_tower_contract.rs::abs_and_sqrt_climb_the_tower
+- 验证用例：tests/conformance/03-numbers/004-sqrt-negative-complex.zio（=(sqrt -1)= → =#c(0 1)=）
+- 相关决定：[[../adrs.org][ADR-053]] 决定 2
+
+*** R-NUM-12 位运算限定机器整数
+
+- 级别：必须
+- 正文：=bit-and=、=bit-or=、=bit-xor=、=bit-not=、=bit-shift-left=、
+  =bit-shift-right= 仅接受 Integer；BigInt 与 Float 一律类型化拒绝。位移量
+  必须*在 0..=63*（越界类型化拒绝）；左移丢弃溢出位（不升 BigInt），右移
+  为算术移位（ADR-036）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:1310-1393（int_operand/shifted/bit 系列）
+- 合同测试：stdlib_surface_contract.rs（bit 系列注册与行为面）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-036]]
+
+*** R-NUM-13 number->string 与 string->number
+
+- 级别：必须
+- 正文：=number->string= 支持 base 2..=36（Float 仅 base 10）。=string->number=
+  只接受数值字面量（Integer→BigInt→有限 Float 链）；非字面量类型化拒绝；
+  =inf= 与 =NaN= 不是 zio 数，不接受。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:1242-1308
+- 合同测试：stdlib_surface_contract.rs::number_and_string_convert_round_trip
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-053]]（字面量族）
+
+*** R-NUM-14 随机序列为实现自由
+
+- 级别：可以
+- 正文：=rand= 与 =rand-int= 返回值的*具体序列*是实现自由（现行实现：
+  xorshift64*，系统时钟播种），程序*必须不*依赖特定序列或跨进程重现性；
+  =rand= 域与参数拒绝（bound≤0）按现行实现为类型化错误。需要可复现随机的
+  程序应显式自带发生器。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/builtins/numeric.rs:1395-1455（next_u64/rand/rand_int）
+- 合同测试：（暂缺，见待办——序列不可复现，合同只钉参数拒绝）
+- 验证用例：待补用例
+- 相关决定：无
+
+* 待裁决与待核实
+
+- *待裁决 OPEN-NUM-A（非有限浮点的打印与字面量）*：非有限浮点可以由
+  =(/ 0.0)= 产生，但其打印形态（Rust ={f}= 的 =inf=/=NaN=）不是 zio 读法
+  （=inf= 读作符号），往返断裂；是否为非有限浮点引入读法或改打印形式，
+  见 [[02-values.org]] OPEN-VAL-A。
+- *待裁决 OPEN-NUM-B（除零策略统一）*：现行合同下二元浮点除零报错、单参
+  =(/ 0.0)= 产出 +Inf、精确除零报错——三处不对称是历史演化结果。选项：
+  A. 定版现状（单参倒数视作乘法逆而非除法）；B. 全部报错（破坏 =(/ 0.0)=
+  现行合同）；C. 全部产 Inf（破坏精确域）。裁决须走 ADR。
+- *待核实 VERIFY-NUM-1*：R-NUM-06 单参 =(/ 0.0)= → +Inf 由
+  runtime_contract.rs:85-90 注释钉住，但无独立 ADR；本条按「现行合同」
+  冻结，裁决走 OPEN-NUM-B。
+- *待补用例*：R-NUM-02（复数规范化）、R-NUM-05（BigInt×Float 拒绝）、
+  R-NUM-06（除零不对称）、R-NUM-07（= 跨型）、R-NUM-08（complex 拒绝排序）、
+  R-NUM-09/10（取整与 mod/rem）、R-NUM-12（位运算）、R-NUM-13（转换）。

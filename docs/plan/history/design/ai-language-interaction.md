@@ -1,14 +1,14 @@
 # Zio 的 AI 交互设计：查询、实验、恢复与 MCP
 
-更新：2026-10-17。本文保留 AI 交互的设计方向；当前交付范围以 [0.2.2 alpha 发布说明](../../release.md)与[特性矩阵](../../feature-matrix.md)为准，不将后续方案写成已实现。
+更新：2026-10-17。本文保留 AI 交互的设计方向；当前交付范围以 [0.2.2 alpha 发布说明](../release-before-architecture-reset.md#v022--alpha-preview-release)与[特性矩阵](../../feature-matrix.md)为准，不将后续方案写成已实现。
 
 查询合同已采纳并实现；[condition/restart 合同](../specs/2026-10-16-zio-condition-restart-contract.md)与[执行 harness 合同](../specs/2026-10-16-zio-execution-harness-contract.md)已形成，但本地 restart 和远程恢复尚未交付。语言执行 harness 有部分实现；`langs/mcp/` 已实现标准 stdio MCP 生命周期（`initialize`、`notifications/initialized`、`tools/list`、`tools/call`，有契约测试覆盖），但仍是独立 `zio-mcp` 进程而非统一 `zio mcp` 入口，真实客户端端到端验收与长会话可靠性未完成。
 
-关联：[关键决策 D09/D19–D21](../language-design-decisions.md) · [生态路线图](../ecosystem-roadmap.md) · [编译器/VM/GC 入门](../../../blog/05-compiler-vm-gc.md) · [condition/restart 与 AI 博客](../../../blog/06-restarts-help-harness-mcp.md)。
+关联：[关键决策 D09/D19–D21](../language-design-decisions.md) · [生态路线图](../ecosystem-roadmap.md) · [编译器/VM/GC 入门](../../../blog/05-compiler-vm-gc.org) · [condition/restart 与 AI 博客](../../../blog/06-restarts-help-harness-mcp.org)。
 
-用户进一步明确持续运行、自行优化代码、训练模型与组装脚手架；对照 Groiz 后的[持续演化补充](../../../blog/continuous-evolution-design.md)新增 D22～D26 与 EVO-01～07。本文解决 AI 如何进入语言运行时；持续演化还需要持久任务、联合版本、训练后端和采用策略，不能仅用 MCP/restart 代表全部能力。
+用户进一步明确持续运行、自行优化代码、训练模型与组装脚手架；对照 Groiz 后的[持续演化补充](../../../blog/continuous-evolution-design.org)新增 D22～D26 与 EVO-01～07。本文解决 AI 如何进入语言运行时；持续演化还需要持久任务、联合版本、训练后端和采用策略，不能仅用 MCP/restart 代表全部能力。
 
-多实例联结、分工和讨论见[群体协作补充](../../../blog/collective-intelligence-design.md)。MCP/会话适配提供访问表面，协作组还需实例身份、委派、消息去重、讨论/决策和跨实例预算合同。其他实例可以提供恢复建议，原 run 的 owner 仍校验 restart；远程句柄不因加入协作组而可随意转移。
+多实例联结、分工和讨论见[群体协作补充](../../../blog/collective-intelligence-design.org)。MCP/会话适配提供访问表面，协作组还需实例身份、委派、消息去重、讨论/决策和跨实例预算合同。其他实例可以提供恢复建议，原 run 的 owner 仍校验 restart；远程句柄不因加入协作组而可随意转移。
 
 ## 1. 核心目标与现有基础
 

@@ -170,19 +170,20 @@ fn vm_face_catch_shapes() {
         r#"(try (+ 1 "x") (catch type-error *error*))"#,
     );
     assert!(r.error.is_none(), "{:?}", r.error);
-    // Known boundary (0.3 L5, declared): the three-element shape binds `e`
-    // in the Rust special form only — the compiled handler tables would
-    // need zc-try support (a compiler-asset change, out of this slice's
-    // bounds). The handler body sees an unbound `e` and the failure is
-    // loud, not silent.
+    // Three-element shape on the compiled path (FIX-CATCH-BIND): the
+    // dispatch binds `e` to the error object — a map with the condition
+    // category and the rendered message, field-identical to the Rust
+    // special form (zos_forms.rs error_object).
     let r = s.eval(
         "vm-catch3-boundary",
         r#"(try (error "boom") (catch error e (get e :message)))"#,
     );
-    let message = format!("{}", r.error.expect("declared vm boundary"));
-    assert!(
-        message.contains("symbol not found: e"),
-        "the vm boundary fails loudly on the binding symbol: {message}"
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.value,
+        Some(Value::String("\"boom\" at line 1, col 6".into())),
+        "the compiled handler binds e to the error object: {:?}",
+        r.value
     );
 }
 

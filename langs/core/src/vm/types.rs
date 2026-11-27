@@ -502,7 +502,10 @@ pub enum Instruction {
     QuasiList,
     /// Protect a stack region. Targets are tested in the compiler's order,
     /// matching AST catch precedence; the catch gets a child `*error*` binding.
-    Handler(Vec<(String, usize)>),
+    /// Each entry optionally names the three-element catch binding — when
+    /// present, the dispatch binds it to the error object exactly like the
+    /// Rust special form does (FIX-CATCH-BIND).
+    Handler(Vec<(String, usize, Option<String>)>),
     Unhandler,
     ClearError,
     /// `(with-handlers ((name handler-fn) ...) body ...)` — dynamic handler

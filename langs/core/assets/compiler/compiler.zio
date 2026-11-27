@@ -106,6 +106,10 @@
     (zc-emit (first r) [:const (second r)])))
 (defun zc-patch [s i instruction] (put s :code (zc-vset (get s :code) i instruction)))
 (defun zc-sequence [s forms tail]
+  ;; Two-tail wrapper: sequences inherit one delivery verdict for both
+  ;; roles unless a loop body (zc-let) splits them explicitly.
+  (zc-zsequence s forms tail tail))
+(defun zc-zsequence [s forms tail call-tail]
   (if (= (count forms) 0) (zc-constant s nil)
     (loop [i 0 state (zc-reserve-forms s forms)]
       (let* [last (= (+ i 1) (count forms))
@@ -115,7 +119,7 @@
              ;; the sequence's consumer). Intermediate forms are
              ;; discarded values → sealed (ADR-050 §3).
              next (if last
-                    (zc-expr state (get forms i) tail)
+                    (zc-expr* state (get forms i) tail call-tail)
                     (zc-consume (zc-expr state (get forms i) false)))]
         (if last next (recur (+ i 1) (zc-emit next [:pop])))))))
 ;; ADR-050 §3: a values delivery consumed OUTSIDE a multiple-value
@@ -484,24 +488,28 @@
     (else (zc-function-mode s nil raw body 1))))
 (defun zc-named-function [s name raw body] (zc-function-mode s name raw body 1))
 (defun zc-if [s args tail]
+  (zc-zif s args tail tail))
+(defun zc-zif [s args tail call-tail]
   (zc-check s (if (= (count args) 2) true (= (count args) 3)) "if requires two or three arguments")
   (let* [test (zc-expr s (get args 0) false)
          false-index (count (get test :code))
-         yes (zc-expr (zc-emit test [:jump-false 0]) (get args 1) tail)
+         yes (zc-expr* (zc-emit test [:jump-false 0]) (get args 1) tail call-tail)
          end-index (count (get yes :code))
          before-no (zc-emit yes [:jump 0])
          no-index (count (get before-no :code))
-         no (zc-expr before-no (zc-get args 2) tail)]
+         no (zc-expr* before-no (zc-get args 2) tail call-tail)]
     (zc-patch (zc-patch no false-index [:jump-false no-index]) end-index [:jump (count (get no :code))])))
-(defun zc-short [s args tail mode]
+(defun zc-short [s args tail mode] (zc-zshort s args tail tail mode))
+(defun zc-zshort [s args tail call-tail mode]
   (if (= (count args) 0) (zc-constant s (if (= mode 'and) true nil))
-    (if (= (count args) 1) (zc-expr s (get args 0) tail)
+    (if (= (count args) 1) (zc-expr* s (get args 0) tail call-tail)
       (let* [first (zc-emit (zc-consume (zc-expr s (get args 0) false)) [:dup])
              index (count (get first :code))
              branch (if (= mode 'and) :jump-false :jump-true)
-             next (zc-short (zc-emit (zc-emit first [branch 0]) [:pop]) (zc-tail args 1) tail mode)]
+             next (zc-zshort (zc-emit (zc-emit first [branch 0]) [:pop]) (zc-tail args 1) tail call-tail mode)]
         (zc-patch next index [branch (count (get next :code))])))))
-(defun zc-cond [s args tail]
+(defun zc-cond [s args tail] (zc-zcond s args tail tail))
+(defun zc-zcond [s args tail call-tail]
   ;; Lower clauses iteratively: rebuilding nested cond/if forms makes the
   ;; bootstrap compiler consume the Rust stack in proportion to clause count.
   (loop [i 0 state s exits []]
@@ -512,17 +520,18 @@
         (zc-check state (if (list? clause) (> (count clause) 0) false)
           "cond clause must be a nonempty list")
         (if (= (compiler/form (get clause 0)) 'else)
-          (let* [finished (zc-sequence state (zc-tail clause 1) tail)
+          (let* [finished (zc-zsequence state (zc-tail clause 1) tail call-tail)
                  end (count (get finished :code))]
             (reduce (fn [out jump] (zc-patch out jump [:jump end])) finished exits))
           (let* [tested (zc-expr state (get clause 0) false)
                  false-index (count (get tested :code))
-                 selected (zc-sequence (zc-emit tested [:jump-false 0]) (zc-tail clause 1) tail)
+                 selected (zc-zsequence (zc-emit tested [:jump-false 0]) (zc-tail clause 1) tail call-tail)
                  exit-index (count (get selected :code))
                  next (zc-emit selected [:jump 0])
                  patched (zc-patch next false-index [:jump-false (count (get next :code))])]
             (recur (+ i 1) patched (vector-conj exits exit-index))))))))
-(defun zc-let [s args tail mode]
+(defun zc-let [s args tail mode] (zc-zlet s args tail tail mode))
+(defun zc-zlet [s args tail call-tail mode]
   (zc-check s (> (count args) 1) "let/loop requires bindings and body")
   ;; Loop bodies are a single expression on the AST faces (letloop.rs,
   ;; evaluator.zio); the compiled path honors the same contract, so the
@@ -553,7 +562,15 @@
          loop-frame {:start start :slots slots :catch-depth (get s :catch-depth 0)
                      :dyn-count (count (get s :dyn []))}
          inner (put state :loop (if (= mode 'loop) loop-frame (get s :loop)))
-         compiled (zc-sequence inner (zc-tail args 1) (if (= mode 'loop) true tail))]
+         ;; The loop body keeps recur-tail=true (recur legality) but its
+         ;; VALUE is delivered with the enclosing call-tail verdict — a
+         ;; tail call here would replace the whole function frame and
+         ;; skip every form after a loop in a non-tail position
+         ;; (contract let_loop_tail_contract.rs). let/let* pass both
+         ;; flags through unchanged.
+         compiled (zc-zsequence inner (zc-tail args 1)
+                                (if (= mode 'loop) true tail)
+                                (if (= mode 'loop) call-tail call-tail))]
     (zc-scope compiled s)))
 (defun zc-recur [s args tail]
   (let [frame (zc-recur-frame s tail)]
@@ -614,6 +631,21 @@
                        :constants (get compiled :constants)}]
         (compiler/install-macro name artifact)
         (zc-emit compiled [:macro (str name)])))))
+;; Catch categories the compiled face accepts — the zio-side mirror of
+;; the Rust whitelist CATCH_CONDITION_TYPES (langs/core/src/special/
+;; zos_forms.rs:515, single sync point). The two lists must stay
+;; identical: a category only Rust knows would compile into a handler
+;; clause extract_error_type can never match (dead code, uncaught
+;; errors), and one only this list knows would be rejected here while
+;; the AST face accepts it. The contract
+;; tests/try_catch_category_contract.rs walks every category on every
+;; face and turns any drift red. (The meta face keeps its own copy in
+;; assets/interpreter/evaluator.zio zi-e-try — same sync rule.)
+(def zc-catch-condition-types ["any" "error" "symbol-not-found" "type-error" "wrong-arg-count" "division-by-zero"])
+(defun zc-known-condition-type? [name]
+  (loop [i 0]
+    (if (= i (count zc-catch-condition-types)) false
+      (if (= name (get zc-catch-condition-types i)) true (recur (+ i 1))))))
 (defun zc-try [s args tail]
   (zc-check s (> (count args) 0) "try requires a body")
   (let* [split (loop [i (count args)]
@@ -632,18 +664,42 @@
                     (if (< i 0) [state targets exits]
                       (let* [clause (compiler/form (get catches i))
                              kind (compiler/datum (zc-get clause 1))
-                             type-name (if (if (symbol? kind) true (keyword? kind)) (compiler/name kind) "any")
+                             ;; Validate the category exactly like the
+                             ;; AST face (parse_catch_clause): a
+                             ;; non-symbol/keyword or an unknown name
+                             ;; is a compile error, not a dead handler
+                             ;; (contract try_catch_category_contract.rs).
+                             type-name (if (if (symbol? kind) true (keyword? kind)) (compiler/name kind) nil)
+                             _ (if (= type-name nil)
+                                 (zc-fail s (str "catch condition type must be a symbol or keyword, got " (str kind)))
+                                 (if (zc-known-condition-type? type-name) nil
+                                   (zc-fail s (str "unknown condition type `" type-name "` in catch — known types: "
+                                                   "any, error, symbol-not-found, type-error, wrong-arg-count, division-by-zero"
+                                                   "; to bind the error object write (catch <type> <binding> body...)"))))
+                             ;; Three-element shape mirrors parse_catch_clause:
+                             ;; a known type, a plain symbol in the binding
+                             ;; position, and at least one body form after it.
+                             ;; The dispatch binds that symbol to the error
+                             ;; object ({:type :message}), same as the Rust
+                             ;; special form (FIX-CATCH-BIND; contract
+                             ;; semantic_contract.rs vm_face_catch_shapes).
+                             ;; NOTE: clause elements are reader nodes —
+                             ;; symbol?/compiler/name need the datum.
+                             binding (if (if (> (count clause) 3)
+                                       (symbol? (compiler/datum (zc-get clause 2))) false)
+                                   (compiler/name (compiler/datum (zc-get clause 2))) nil)
+                             body-from (if (= binding nil) 2 3)
                              target (count (get state :code))
                              scope (put (put (put (put (put state :env (zc-visible state))
                                        :owned {}) :forward {}) :depth (+ (get s :depth) 1))
                                        :catch-depth (+ (get s :catch-depth 0) 1))
                              handled (zc-emit
                                        (put (zc-scope
-                                         (zc-sequence scope (if (> (count clause) 2) (zc-tail clause 2) []) tail) state)
+                                         (zc-sequence scope (if (> (count clause) body-from) (zc-tail clause body-from) []) tail) state)
                                          :catch-depth (get s :catch-depth 0)) [:clear-error])
                              exit (count (get handled :code))]
                         (recur (- i 1) (zc-emit handled [:jump 0])
-                          (vector-conj targets [type-name target]) (vector-conj exits exit)))))
+                          (vector-conj targets [type-name target binding]) (vector-conj exits exit)))))
          result (get handlers 0) end (count (get result :code))
          patched (reduce (fn [state i] (zc-patch state i [:jump end])) result (get handlers 2))]
     (zc-patch (zc-patch patched handler-index [:handler (get handlers 1)]) jump-index [:jump end])))
@@ -663,8 +719,16 @@
 ;; popped by End* instructions emitted after the call, and a tail call
 ;; would skip them, leaking the frames past this function's return. The
 ;; value is equivalent either way; only frame reuse differs.
-(defun zc-call-op [s tail]
-  (if (if tail (= (count (get s :dyn [])) 0) false) :tail-call :call))
+;;
+;; Second gate — loops (contract let_loop_tail_contract.rs): zc-let
+;; compiles a loop BODY with recur-tail=true so its recur stays legal,
+;; but a :tail-call replaces the ENCLOSING function frame, so a body
+;; tail call may only reuse the frame when the loop itself sits in the
+;; enclosing call-tail position (a loop in a let initializer / def /
+;; argument would otherwise skip every form after it). The verdict is
+;; the call-tail parameter threaded through zc-expr* — never state.
+(defun zc-call-op [s tail call-tail]
+  (if (if (if tail call-tail false) (= (count (get s :dyn [])) 0) false) :tail-call :call))
 
 (defun zc-signal [s args]
   (zc-check s (> (count args) 0) "condition name required: (signal-condition! <name> <payload>...)")
@@ -1317,6 +1381,14 @@
       (let [next (zc-expand-once current)]
         (if (= next current) current (recur next (+ n 1)))))))
 (defun zc-expr [s raw tail]
+  ;; Two-tail entry (contract let_loop_tail_contract.rs): tail keeps its
+  ;; original meaning — this expression is the enclosing FUNCTION's tail
+  ;; (recur legality + frame reuse) — and call-tail is threaded separately
+  ;; so a loop body can keep recur legality while its VALUE is delivered
+  ;; with an ordinary call (a tail call would replace the enclosing frame
+  ;; and skip every form after a non-tail-position loop).
+  (zc-expr* s raw tail tail))
+(defun zc-expr* [s raw tail call-tail]
   (let* [position (zc-position raw)
          located (if position (put s :position position) s)
          form (compiler/form raw)
@@ -1333,8 +1405,8 @@
             (cond
               ((= op 'quote) (do (zc-check located (= (count args) 1) "quote requires one argument") (zc-constant located (compiler/datum (get args 0)))))
               ((= op 'quasiquote) (do (zc-check located (= (count args) 1) "quasiquote requires one argument") (zc-quasi located (get args 0) 1)))
-              ((= op 'if) (zc-if located args tail))
-              ((= op 'do) (zc-sequence located args tail))
+              ((= op 'if) (zc-zif located args tail call-tail))
+              ((= op 'do) (zc-zsequence located args tail call-tail))
               ((or (= op 'fn) (= op 'lambda)) (zc-function located (get args 0) (zc-tail args 1)))
               ;; ADR-050 Multiple Values: the return-protocol forms.
               ((= op 'values)
@@ -1411,13 +1483,13 @@
                     (put (zc-flet-labels located specs (zc-tail args 1) true tail) :position (get located :position)))))
               ((= op 'function) (zc-function-form located args))
               ((= op 'set!) (zc-set located args))
-              ((= op 'let) (zc-let located args tail op))
-              ((= op 'let*) (zc-let located args tail op))
-              ((= op 'loop) (zc-let located args tail op))
+              ((= op 'let) (zc-zlet located args tail call-tail op))
+              ((= op 'let*) (zc-zlet located args tail call-tail op))
+              ((= op 'loop) (zc-zlet located args tail call-tail op))
               ((= op 'recur) (zc-recur located args tail))
-              ((= op 'and) (zc-short located args tail op))
-              ((= op 'or) (zc-short located args tail op))
-              ((= op 'cond) (zc-cond located args tail))
+              ((= op 'and) (zc-zshort located args tail call-tail op))
+              ((= op 'or) (zc-zshort located args tail call-tail op))
+              ((= op 'cond) (zc-zcond located args tail call-tail))
               ((= op 'defmacro) (zc-macro located args))
               ((= op 'try) (zc-try located args tail))
               ((= op 'with-handlers) (zc-with-handlers located args tail))
@@ -1444,8 +1516,8 @@
               ((= op 'defgeneric) (zc-metadata located :generic args))
               ((= op 'defclass) (zc-class located args))
               ((= op 'defmethod) (zc-method located args))
-              ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))
-              (else (zc-emit (put (zc-many (zc-head located (get x 0)) args) :position (get located :position)) [(zc-call-op located tail) (count args)]))))))
+              ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail call-tail) (count args)]))
+              (else (zc-emit (put (zc-many (zc-head located (get x 0)) args) :position (get located :position)) [(zc-call-op located tail call-tail) (count args)]))))))
       ;; ADR-053: a dotted pair is data. In form position it is a typed
       ;; refusal — never a silently-folded constant.
       ((and (list-parts x) (not (nil? (get (list-parts x) 1))))

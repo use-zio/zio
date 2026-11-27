@@ -1,0 +1,132 @@
+#+TITLE: Zio 语言规范 · 08 并发
+#+DESCRIPTION: future/promise、通道、协作调度器、作用域与取消的现行合同；FIX-CONC-1 同步占位缺陷。本章按 ADR-012 同步占位现状冻结，并发化后多数条款要重写。
+#+ORDER: 18
+
+* 本章范围
+
+本章规定并发与调度面的现行行为。*整个并发面处于 ADR-012 的同步占
+位阶段*：EvalContext 不是 =Send=，同一时刻只有一条执行线；本章写的是
+这个占位实现已可观察的合同，不承诺未来并发执行形态。
+
+* future 与 promise
+
+*** R-CONC-01 promise / deliver / deref
+
+- 级别：必须
+- 正文：=(promise)= 创建未交付的 promise（回显 =#<future>=）；
+  =(deliver p v)= 首次交付生效（重复交付以首次为准，返回该
+  future）；=(deref f)= 取回已交付值（实测 =(deref (deliver
+  (promise) 7))= → =7=）。未交付的 promise 被 =deref= 时不阻塞、报
+  类型化错误 =deref: promise not delivered (sync runtime cannot
+  block)=；非 future/promise 实参报 =expected future or promise=
+  类错误。
+- 适用：core，全版本（同步占位面）
+- 实现锚点：langs/core/src/builtins/concurrency.rs:133-137（promise_fn）、:139-158（deliver_fn）、:160-185（deref_fn）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-012]]（同步占位）
+
+*** R-CONC-02 future-call：已知缺陷 FIX-CONC-1
+
+- 级别：未定义（现状记录 + 已知缺陷）
+- 正文：*现状*：=(future-call f)= 返回 =#<future>= 对象。*已知缺陷
+  FIX-CONC-1*：thunk 并未执行——=(deref (future-call (fn [] 42)))=
+  返回 nil 而不是 42（release CLI 复现）；thunk 内抛错同样被吞成
+  nil（=(deref (future-call (fn [] (error "boom"))))= → nil）。根因
+  是同步运行时用 =eval_expr(&func.body)= 重求值函数体，而编译期函数
+  对象只有编译产物有效（concurrency.rs:113-131）。内建 docstring
+  声称「deref 得到 42」与实测矛盾，以实测为准。future-call 的最终
+  语义（立即执行？并发执行？交付错误还是吞掉？）待正式化裁决
+  （[[00-conventions.org][OPEN-7]]）；缺陷修复后本条升级为必须级。
+- 适用：core 0.7.x（同步占位）
+- 实现锚点：langs/core/src/builtins/concurrency.rs:113-131（future_call_fn）、:24-34（与实现矛盾的 doc）
+- 合同测试：待补合同（修复时应钉 (deref (future-call (fn [] 42))) ⇒ 42）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-012]]；[[00-conventions.org][OPEN-7]]
+
+* 通道
+
+*** R-CONC-03 chan / send! / recv!
+
+- 级别：必须（现状合同）
+- 正文：=(chan)= 或 =(chan n)=（n 为正整数容量）创建通道。同步占位
+  实现的两条可观察边界：缓冲满时 =send!= 报错（=send! error: …=）、
+  空时 =recv!= 返回 nil（不阻塞）。成功 =(send! c v)= 返回 nil。
+  未来并发化后「满/空」语义（阻塞、背压、关闭协议）另定；当前
+  没有通道关闭原语。
+- 适用：core 0.7.x（同步占位）
+- 实现锚点：langs/core/src/builtins/concurrency.rs:187-201（chan_fn）、:203-216（send_fn）、:218-228（recv_fn）、:1-20（头注释两差异）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-012]]
+
+* 调度器
+
+*** R-CONC-04 协作调度器与纤程
+
+- 级别：必须（现状合同）
+- 正文：=(scheduler-new)= 创建调度器（返回整数句柄，句柄只在本线程
+  注册表内有效）；=(scheduler-spawn! s f)= 把函数或续体挂成就绪纤
+  程、返回 token（f 在 =run!= 驱动时才执行）；=(scheduler-run! s)=
+  协作驱动到静止：就绪队列 FIFO（spawn 序，yield 的纤程回队尾）、
+  返回完成次数（实测空调度器 =0=、一个纤程 =1=）。*无抢占*：run!
+  之间纤程不动；run! 内部没有 fuel/步数上限，死循环纤程会挂死
+  run!，只能靠外层 =--timeout-ms=／=--step-limit= 兜底。
+- 适用：core，全版本（同步占位面）
+- 实现锚点：langs/core/src/builtins/scheduler.rs:219-229（scheduler_run）；langs/core/src/vm/scheduler.rs:247-340（run_quiescent：FIFO/park 回队/无上限）；langs/core/src/builtins/scheduler.rs:51-56（doc「协作式，无抢占」）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-032]]（纤程/暂停）、[[../adrs.org][ADR-014]]（句柄本线程有效）
+
+*** R-CONC-05 取消
+
+- 级别：必须（现状合同）
+- 正文：=(scheduler-cancel! s token)= 取消未运行的纤程（返回 nil）；
+  =(scheduler-cancelled? s token)= 查询取消态（实测取消后 =true=）。
+  已被取消的纤程不再被 run! 执行（实测 cancel 后 run! 完成 =0=）。
+  取消只对「尚未开始/未恢复」的纤程可观察——正在运行的纤程段内无
+  抢占点（无抢占的直接后果）。作用域族 =(scope-new)=/
+  =(scope-enter! s id)=/=scope-exit!=／=(scope-cancel! s id)=/
+  =(scope-cancelled? s id)= 提供按 id 的作用域取消
+  （=scope-enter!=／=scope-exit!= 恰 2 参：句柄+整数 id）。
+- 适用：core，全版本（同步占位面）
+- 实现锚点：langs/core/src/builtins/scheduler.rs:243-256（scheduler_cancel）、:317-331（scope_enter）、注册 :357-399
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-032]]
+
+*** R-CONC-06 纤程内的错误传播
+
+- 级别：未定义（现状记录，等并发化裁决）
+- 正文：*现状*：纤程内未捕获错误会终止整个进程而不是只失败该纤程
+  （实测 =(scheduler-spawn! s (fn [] (error "in-fiber")))= 后 run!
+  直接以 =Error: "in-fiber"= 退出）。并发化后纤程级错误隔离、取消与
+  清理的优先级（[[00-conventions.org][OPEN-4]]）另行裁决；程序不
+  得依赖「run! 会兜住纤程错误」。
+- 适用：core 0.7.x（现状）
+- 实现锚点：langs/core/src/builtins/scheduler.rs:227（run_quiescent 直接 ? 透传错误）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：[[00-conventions.org][OPEN-4]]（预算/清理优先级）、[[00-conventions.org][OPEN-5]]（续体跨宿主）
+
+* 资源上限
+
+*** R-CONC-07 预算与外层兜底
+
+- 级别：应当
+- 正文：调度器与通道内建*没有*内部 fuel/步数预算；无界计算由宿主
+  层兜底：CLI 提供 =--timeout-ms=（默认 30000）、=--step-limit=
+  （默认 100000）、=--depth-limit=（默认 100000），超限报
+  =execution stopped: …= 并以非零退出。并发正式化后 fuel、deadline、
+  递归深度必须分别记账（执行外架合同 §8/§9），不得相互替代。
+- 适用：core + CLI，全版本
+- 实现锚点：langs/cli/src/main.rs（--timeout-ms/--step-limit/--depth-limit 默认值）；langs/core/src/vm/scheduler.rs:247-340（无内部预算）
+- 合同测试：待补合同
+- 验证用例：待补用例
+- 相关决定：docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md §8/§9
+
+* 待核实
+
+- *待补用例*：R-CONC-01/02/03/04/05/06 各至少一条（目录建议
+  tests/conformance/08-concurrency/；FIX-CONC-1 修复前后断言不同，
+  修复前不写 =deref⇒42= 用例以免钉住缺陷行为）。

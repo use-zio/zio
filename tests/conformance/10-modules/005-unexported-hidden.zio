@@ -1,0 +1,3 @@
+(module :m.h (def hidden 9) (def shown 1) (export shown))
+(require :m.h)
+hidden

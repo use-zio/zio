@@ -1,4 +1,4 @@
-// 函数地图页脚本（原 functions.astro 内联脚本抽取；视图切换/搜索/列表渲染在本地完成，
+// 函数地图页脚本（视图切换/搜索/列表渲染在本地完成，
 // 图谱为手写 canvas 力导向增强层）。数据客户端 fetch /data/symbols.json。
     // 数据 URL 与引擎 URL 一样带构建戳,避免陈旧符号表。
     const bust = document.querySelector('.fm-page')?.dataset.commit ?? 'dev';
@@ -17,7 +17,7 @@
     import { symbolSlug, slugTable } from '../lib/symbol-slug.mjs';
 
     const SITE_BASE = '';
-    // 详情页 slug 表:与 [name].astro 的 getStaticPaths 共用 slugTable 实现,
+    // 详情页 slug 表:与符号参考页共用 slugTable 实现,
     // 链接才与生成页面一一对应。
     let slugLookup: Map<string, string> = new Map();
 
@@ -193,7 +193,7 @@
       apply();
     }
 
-    // initZioBlocks 从 zio-blocks.ts 导出后经 window 挂载(Base.astro)。
+    // initZioBlocks 从 zio-blocks.ts 导出后经 window 挂载(site-entry.js)。
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', boot, { once: true });
     } else {

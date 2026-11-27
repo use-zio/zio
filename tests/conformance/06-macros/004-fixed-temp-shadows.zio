@@ -1,0 +1,5 @@
+;; 钉宏卫生现状（R-MACR-06）：展开引入的固定临时名是调用点新词法绑定，
+;; 遮蔽调用点的同名绑定——取到宏的 :macro 而不是调用者的 :caller
+(defmacro using-tmp [body] (list 'let '[tmp :macro] body))
+(def tmp :caller)
+(using-tmp tmp)

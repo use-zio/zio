@@ -11,7 +11,7 @@
 
 * 获取源码并运行 CLI
 
-准备 Git、stable Rust 工具链与 Cargo；构建 CLI 还需 clang 与 libclang——=zio-js= 通过 rquickjs 的 bindgen 特性绑定 QuickJS，缺失会导致依赖构建脚本失败。站点开发另需 Bun。Astro 的 Node 运行需满足其版本要求；本机 Node 低于该要求时使用 =bun --bun run build= 显式由 Bun 执行。
+准备 Git、stable Rust 工具链与 Cargo；构建 CLI 还需 clang 与 libclang——=zio-js= 通过 rquickjs 的 bindgen 特性绑定 QuickJS，缺失会导致依赖构建脚本失败。站点资产构建另需 Bun（Node ≥ 22 亦可运行 =scripts/*.mjs= 管线）。
 
 #+BEGIN_SRC sh
 git clone https://github.com/use-zio/zio.git

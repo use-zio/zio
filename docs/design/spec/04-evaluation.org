@@ -1,0 +1,242 @@
+#+TITLE: Zio 语言规范 · 04 求值、特殊形式与绑定
+#+DESCRIPTION: 真值性、if/do/and/or/cond、let/let* 并行与顺序绑定、loop/recur、尾调用帧复用、def 族与命名空间、闭包与 flet/labels、宏展开边界。
+#+ORDER: 14
+
+* 本章范围
+
+本章规定求值顺序、真值性、特殊形式（special forms）与绑定语义。实现锚点：
+langs/core/src/special/mod.rs（分发注册表）、special/control.rs、
+special/letloop.rs、special/bindings.rs；编译面锚点
+langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
+等价谓词见 [[02-values.org]]。
+
+特殊形式由名字分发（special/mod.rs:65-146 的单一注册表），在求值前拦截，
+不进入普通调用。本章只冻结绑定与控制类特殊形式；宏的展开机制与卫生边界
+属于 06-macros.org（未出），本章只在 R-EVAL-14 划界。
+
+* 真值性与条件
+
+*** R-EVAL-01 真值性
+
+- 级别：必须
+- 正文：只有 =nil= 与 =false= 为假，其余一切值为真——包括 =0=、=0.0=、
+  =\"\"=、空表 =nil= 之外的空集合、空 vector。真值判定不区分类型。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/value.rs:1091-1093（is_truthy）
+- 合同测试：bindings_semantics_contract.rs；runtime_contract.rs
+- 验证用例：tests/conformance/04-evaluation/003-zero-is-truthy.zio（=0= 为真）
+- 相关决定：无单条 ADR；现行合同
+
+*** R-EVAL-02 if
+
+- 级别：必须
+- 正文：=(if test then else?)= 恰好 2 或 3 个操作数（否则 wrong-arg-count）；
+  =test= 求值后按 R-EVAL-01 判定；被取分支在调用者的尾位置求值；缺 =else=
+  且 test 为假时返回 =nil=。未取分支不求值、不产生观测。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/control.rs:11-48（do_if；分支观测 L26-40）
+- 合同测试：control.rs 内嵌 test_if_true/test_if_false/test_if_no_else；runtime_contract.rs
+- 验证用例：待补用例
+- 相关决定：无
+
+*** R-EVAL-03 do 序列
+
+- 级别：必须
+- 正文：=(do form…)= 顺序求值每个 form，返回最后一个的值；最后一个 form
+  继承 =do= 的尾位置。*begin 不是 zio 的序列形式*——=begin= 是普通符号，
+  =(begin 1 2)= 是对未绑定名的调用错误。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/control.rs:52-59（do_do → eval_last_body）；special/mod.rs（注册表无 "begin"）
+- 合同测试：control.rs 内嵌 test_do_sequence
+- 验证用例：待补用例
+- 相关决定：无
+
+*** R-EVAL-04 and / or / cond
+
+- 级别：必须
+- 正文：=and=、=or= 短路求值，仅最后一个操作数在尾位置；=(and)= 为
+  =true=、=(or)= 为 =nil=；=and= 返回第一个假值、=or= 返回第一个真值，
+  全真/全假时返回最后一个值。=cond= 顺序测试各子句，取第一个真子句的
+  body（最后一个 form 在尾位置）；=else= 子句无条件命中；无子句命中返回
+  =nil=；子句必须是至少一元素的非空 list。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/control.rs:63-109（and/or）、:113-146（cond）
+- 合同测试：control.rs 内嵌 test_and_short_circuit/test_or_short_circuit/test_cond
+- 验证用例：待补用例
+- 相关决定：无
+
+* 绑定
+
+*** R-EVAL-05 let 并行绑定
+
+- 级别：必须
+- 正文：=(let bindings body…)= 的全部 initializer 在*外层*环境求值
+  （Phase A），然后*一起*变为可见（Phase B）——后面的 initializer 引用
+  前面的绑定名看到的是外层绑定，未绑定则报 =symbol not found=。
+  bindings 形态 =​[name init …]= 或 =​((name init) …)=；绑定槽必须是符号或
+  解构 pattern。形态错误（绑定槽非符号/pattern、缺 bindings、缺 body）
+  在*任何* initializer 求值前拒绝。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/letloop.rs:12-90（do_let；Phase A :56-60、Phase B :62-88、形态先行 :33-54）
+- 合同测试：bindings_semantics_contract.rs::let_binds_in_parallel_seeing_the_outer_binding、::initializer_closures_capture_the_outer_environment
+- 验证用例：tests/conformance/04-evaluation/002-let-parallel-bindings.zio（=(let ((x 1) (y x)) y)= 报 symbol not found）
+- 相关决定：[[../adrs.org][ADR-051]]（并行绑定）
+
+*** R-EVAL-06 let* 顺序绑定
+
+- 级别：必须
+- 正文：=(let* bindings body…)= 逐个绑定：每个 initializer 在*已含前面
+  绑定*的子环境求值。解构 pattern 展开为符号绑定 + =%= 前缀临时提取
+  绑定，展开后仍走 =let*= 同一路径（编译面与 meta 面共享同一语义）。
+  仅符号绑定时零额外检查开销。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/letloop.rs:92-126（do_let_star；顺序注释 :98-104）
+- 合同测试：bindings_semantics_contract.rs::let_star_binds_sequentially、::destructuring_patterns_work_in_both_shapes、::grouped_shape_is_the_primary_surface
+- 验证用例：tests/conformance/04-evaluation/001-letstar-sequential.zio（=y= 看到 =x=）
+- 相关决定：[[../adrs.org][ADR-051]]
+
+*** R-EVAL-07 已知文档偏差：book 的绑定顺序表述
+
+- 级别：未定义
+- 正文：docs/book/syntax-reference.org:70 称 =let= 与 =let*= 「两者当前均
+  顺序绑定」，与实现（R-EVAL-05 并行）冲突。以本规范与 ADR-051 为准，
+  book 待修正；登记见 [[00-conventions.org]] 已知文档偏差 D1。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/letloop.rs:18-23、:56-66
+- 合同测试：bindings_semantics_contract.rs:73（let 并行）、:87（let* 顺序）
+- 验证用例：tests/conformance/04-evaluation/002-let-parallel-bindings.zio
+- 相关决定：[[../adrs.org][ADR-051]]
+
+*** R-EVAL-08 loop 与 recur
+
+- 级别：必须
+- 正文：=(loop bindings body)= 的绑定语义与 =let= 相同（并行入口，见
+  R-EVAL-05；grouped 括号形态接受）；body 恰好*一个*表达式（多表达式是
+  invalid form，用 =do= 包裹）。=(recur expr…)= 只允许出现在尾位置
+  （非尾位置报 =recur-not-tail=），参数个数必须等于 loop 绑定个数
+  （否则 wrong-arg-count），语义是把参数重新绑定为下一轮的绑定值并
+  继续循环。loop body 求值产生普通值时 loop 退出并返回该值。recur 的
+  参数表达式自身不在尾位置（recur 中再 recur 是 invalid form）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/letloop.rs:130-177（do_loop）、:179-196（do_recur）
+- 合同测试：bindings_semantics_contract.rs::loop_keeps_parallel_entry_and_the_strict_symbol_contract；let_loop_tail_contract.rs::loop_recur_still_iterates_after_the_fix
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-051]]（并行入口）
+
+* 尾调用与帧复用
+
+*** R-EVAL-09 尾调用帧复用
+
+- 级别：必须
+- 正文：=:tail-call=（尾调用帧复用）*只允许*发生在函数的尾位置——替换的
+  是*外层函数帧*。循环与特殊形式的*内部*尾位（如 loop body 对 =recur=
+  合法性的尾位）*不*构成外层函数的尾位置：loop 在非尾位置（=let=/=let*=
+  initializer、=def= 初始化器、实参位置）时，其 body 的退出调用*必须不*
+  发 =:tail-call=，否则 loop 之后的 form 被整段跳过。loop 自身是否在
+  函数尾位由 loop 帧记录（=:real-tail=）并在发尾调用前检查；非 loop
+  上下文默认为真，行为不变。三语义面（bootstrap/interpreter/bytecode）
+  必须一致。
+- 适用：core，全版本（编译面修复随 let_loop_tail_contract 引入）
+- 实现锚点：langs/core/assets/compiler/compiler.zio:525-570（zc-let 记录 :real-tail）、:681-693（zc-call-op 第二道门）
+- 合同测试：let_loop_tail_contract.rs（全套：2/3/4/5 绑定、let/let*、def 初始化器、实参位置、多表达式 body、recur 迭代保真；::let_binding_value_with_three_variable_loop_keeps_subsequent_body 为最小复现）
+- 验证用例：tests/conformance/04-evaluation/004-loop-in-let-initializer.zio（由 conformance 维护方登记）
+- 相关决定：[[../adrs.org][ADR-021]]（VM 权威面）；缺陷修复记录见本章末「已知偏差」
+
+* 定义与命名空间
+
+*** R-EVAL-10 def 与 defvar 族
+
+- 级别：必须
+- 正文：=(def name expr)= 求值并在当前环境绑定（返回值）。=(defvar name
+  expr?)=：已绑定名*保持原值不重求值*，新名字才绑定，缺 init 时绑定为
+  =nil=（CL 语义）。=(defparameter name expr)= 总是求值并重绑定。
+  =(defconstant name expr)= 绑定后重定义*为不同值*是类型化拒绝，相同值
+  幂等。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:14-34（do_def）、:411-441（defvar）、:444-465（defparameter）、:470-499（defconstant）
+- 合同测试：bindings_semantics_contract.rs（def 面）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（B4 动态变量族）
+
+*** R-EVAL-11 fn / lambda 闭包
+
+- 级别：必须
+- 正文：=(fn [params] body…)= 产出闭包，捕获*定义处*环境；=lambda= 是
+  =fn= 的别名（ADR-044 L1 增补注）。参数表可以是向量（zio 形态）或
+  CL lambda-list 括号形态（=&optional= / =&rest= / =&key=，经展开共享
+  同一参数机制）。多 arity 子句形态 =(fn ([x] …) ([x y] …))= 产出
+  分派函数。=(fn [])= 允许无 body（返回 =nil=）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:80-112（do_fn；lambda-list 展开 :94-97）
+- 合同测试：bindings_semantics_contract.rs::initializer_closures_capture_the_outer_environment；lambda_list_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（L1 增补注）
+
+*** R-EVAL-12 defn 与 defun 的命名空间
+
+- 级别：必须
+- 正文：=(defn name params body…)= 绑定*值槽*（名称既可作为值也可在头位
+  调用）；=(defun name lambda-list body…)= 绑定*函数槽*——其值不在值
+  命名空间，必须以 =#'name= / =(function name)= 读取（ADR-044 Lisp-2）。
+  两者都接受多 arity 子句与两种参数表形态。头位调用解析见 R-EVAL-14。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:38-76（defn → env.set）、:190-230（defun → env.set_fn）
+- 合同测试：lisp2_contract.rs；lambda_list_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（Lisp-2）；[[../adrs.org][ADR-059]]（统一待迁移）
+
+*** R-EVAL-13 function / #' 解析顺序
+
+- 级别：必须
+- 正文：=(function x)=（读作 =#'x=）按序解析：词法函数槽链 → 词法值槽
+  （defn 名保持可引用）→ 限定模块名 → 引擎根环境。全部未中：若 x 是
+  特殊形式名则给出带内省提示的 =symbol-not-found= 类错误（特殊形式不在
+  槽中，没有函数值）；其余解析未中是 =symbol-not-found= 类错误（文案
+  统一 "symbol not found"）。=(function (fn …))= 求值该 lambda；
+  =function= 作用于其他 list 形态是 invalid form。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:238-292（do_function；特殊形式提示 :261-267、统一文案 :268-270）
+- 合同测试：lisp2_contract.rs；reader_dispatch_contract.rs::known_dispatch_still_reads（#' 读法）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]；[[../adrs.org][ADR-059]]（调用回退待裁决）
+
+*** R-EVAL-14 flet / labels 与求值边界
+
+- 级别：必须
+- 正文：=(flet ((name params body…) …) body…)= 把闭包绑入子作用域的
+  *函数槽*，闭包捕获*外层*作用域（兄弟与自身在 flet body 中不可见）；
+  =labels= 的闭包捕获 labels 自己的作用域（自身与相互递归可见）。
+  头位符号的求值边界：先查特殊形式注册表（special/mod.rs:65-146），
+  命中即特殊形式语义；未命中才进入调用/宏展开路径——宏机制与卫生边界
+  见 06-macros.org（未出）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/special/bindings.rs:388-405（flet/labels）、:302-383（do_flet_labels）；special/mod.rs:42-68（分发先于调用）
+- 合同测试：lisp2_contract.rs（flet/labels 函数槽面）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-044]]（B3.2）
+
+* 待裁决与待核实
+
+- *待裁决*：前向/未初始化绑定的可见性（顶层 =def= 互引用、未初始化槽的
+  读取时机）集中登记于 [[00-conventions.org]] OPEN-2，本章落条款时引用
+  其裁决结果；本规范写作不替用户选。
+- *待裁决*：=defn= 值槽与 =defun= 函数槽的统一（头位查不到函数时是否
+  回退值槽）是 [[../adrs.org][ADR-059]] 决定 2 的待裁决项（L01），R-EVAL-12/
+  R-EVAL-13 按现行实现冻结，裁决后由新 ADR 收编修订。
+- *待核实 VERIFY-EVAL-1*：R-EVAL-09 的一致性用例
+  tests/conformance/04-evaluation/004-loop-in-let-initializer.zio 由
+  conformance 维护方登记中；条款先行引用。
+- *待补用例*：R-EVAL-02（if 缺 else）、R-EVAL-03（do 序列）、R-EVAL-04
+  （and/or/cond 短路）、R-EVAL-08（recur 个数/尾位错误）、R-EVAL-10
+  （defvar 不重求值、defconstant 重定义拒绝）、R-EVAL-11（多 arity）、
+  R-EVAL-13（#' 特殊形式提示）。
+
+* 已知偏差
+
+- *FIX-EVAL-1（编译面尾调用丢 body，已修复）*：修复前，loop 位于非尾
+  位置且 loop body 以调用退出时，编译面把退出调用发为 =:tail-call=，替换
+  外层函数帧，导致 loop 之后的 form 整段不执行（最小复现：
+  =(let* [x (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o)))] [x 9])=
+  返回 =0= 而非 =[0 9]=）。修复：loop 帧记录 =:real-tail=，
+  =zc-call-op= 发 =:tail-call= 前检查（compiler.zio:565、:681-693）；
+  回归合同 let_loop_tail_contract.rs。AST/interpreter 面从未受影响。

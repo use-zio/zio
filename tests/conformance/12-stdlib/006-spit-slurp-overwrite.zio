@@ -1,0 +1,3 @@
+(spit "/tmp/zio-conf-spit.txt" "old")
+(spit "/tmp/zio-conf-spit.txt" "new")
+(println (slurp "/tmp/zio-conf-spit.txt"))

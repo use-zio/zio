@@ -3,11 +3,11 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use zio_core::context::EvalContext;
-use zio_core::value::{NativeFn, Value};
 use zio_core::error::EvalError;
+use zio_core::value::{NativeFn, Value};
 
 pub mod execution;
 pub mod experiments;

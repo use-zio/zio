@@ -370,7 +370,7 @@ body > header {
 }
 .drawer-scrim.on { opacity: 1; pointer-events: auto; }
 
-/* 主题切换按钮(Base.astro nav-actions) */
+/* 主题切换按钮(SSR 壳 nav-actions) */
 .theme-btn {
   width: 32px; height: 32px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -1224,26 +1224,6 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
 .doc-toc a[aria-current="page"] {
   background: var(--accent-subtle); color: var(--accent-primary); font-weight: 600;
 }
-.doc-search { margin-top: 18px; position: relative; }
-.doc-search .pagefind-ui__search-input {
-  width: 100%; height: 36px; padding: 0 52px 0 12px;
-  background: var(--bg-surface); border: 1px solid var(--border-default);
-  border-radius: var(--zt-radius-md); color: var(--text-primary);
-  font-family: var(--font-sans); font-size: 0.85rem;
-}
-.doc-search .pagefind-ui__search-input:focus { border-color: var(--accent-primary); outline: none; }
-.doc-search .pagefind-ui__results {
-  margin-top: 10px; padding: 0; list-style: none; font-size: 0.82rem;
-}
-.doc-search .pagefind-ui__result { padding: 8px 0; border-bottom: 1px solid var(--border-default); }
-.doc-search .pagefind-ui__result-title a { color: var(--accent-primary); }
-.doc-search .pagefind-ui__result-excerpt { color: var(--text-tertiary); }
-.doc-search .pagefind-ui__message { color: var(--text-tertiary); font-size: 0.78rem; }
-.doc-search .pagefind-ui__search-clear {
-  background: none; border: none; color: var(--text-tertiary); cursor: pointer;
-  position: absolute; top: 8px; right: 12px;   /* 收进输入框右侧,不再孤行 */
-}
-
 .doc-body { min-width: 0; padding-top: 4px; }
 .doc-body h1 {
   font-family: var(--zt-font-editorial); font-size: 2.25rem;
@@ -1370,7 +1350,6 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
     border-bottom: 1px solid var(--border-default);
   }
   .doc-toc-title { font-weight: 650; font-size: 0.95rem; color: var(--text-primary); }
-  .doc-toc .doc-search { margin-top: 12px; }
   .doc-drawer-btn {
     display: inline-flex; align-items: center; gap: 8px;
     order: -2;
@@ -1382,7 +1361,7 @@ a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visib
   }
   .doc-drawer-btn:hover { border-color: var(--border-strong); background: var(--bg-subtle); }
 
-  /* 右栏锚点 → 「本页目录」可折叠面板(details 由 Base.astro 内联脚本
+  /* 右栏锚点 → 「本页目录」可折叠面板(details 由 SSR 壳内联脚本
      仅在窄视口生成;order 让它排在正文之前,内联 padding-left 保留层级缩进) */
   .doc-anchors { order: -1; position: static; padding-top: 0; font-size: 0.85rem; }
   .doc-anchors-panel {

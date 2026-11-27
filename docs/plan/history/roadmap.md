@@ -1,6 +1,6 @@
 # Zio 路线图 — v0.2 → v1.0
 
-当前发布为 [0.2.2 alpha](../release.md)：语言与开发工具预览，不是下述全部里程碑的完成声明。能力与发布验收见[特性矩阵](../feature-matrix.md)，任务状态与排期以 paca 为准。
+当前发布为 [0.2.2 alpha](release-before-architecture-reset.md#v022--alpha-preview-release)：语言与开发工具预览，不是下述全部里程碑的完成声明。能力与发布验收见[特性矩阵](../feature-matrix.md)，任务状态与排期以 paca 为准。
 
 2026-10-20 已采纳[发行、产物、嵌入与目标平台合同](specs/2026-10-20-zio-distribution-targets-embedding.md)。
 站点[可视化路线图与特性探索](/roadmap/)区分已有、部分和规划；任务逻辑编号扩至

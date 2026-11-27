@@ -317,11 +317,31 @@ pub fn do_load(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
     let forms = crate::reader::reader::read_program_with_source(&source, source_id)
         .map_err(|e| EvalError::custom(format!("parse error in {}: {e}", resolved.display())))?;
     let env = engine.env();
+    // While this file is being evaluated, its own directory is where its
+    // nested `(load "sibling.zio")` calls resolve — the same relocation
+    // rule module evaluation already applies (bootstrap source_dir).
+    // set_source_dir swaps the directory for the body below and restores
+    // the previous one when evaluation returns or errors, so an outer
+    // script keeps resolving against wherever it was loading from; the
+    // CWD fallback in resolve_builtin_path is untouched.
+    let prev_source_dir = engine.source_dir();
+    // Swap to the loaded file's directory for the body below; engines
+    // that keep no source directory no-op here (default impl), which
+    // preserves the pre-existing resolution behavior for external
+    // engines. Restored on success and on error alike. If evaluation
+    // unwinds (panic), the swap leaks for the process lifetime — same
+    // exposure as any RefCell field mutation during a panic; the loader
+    // does not catch-and-continue across load boundaries.
+    engine.set_source_dir(resolved.parent().map(|dir| dir.to_path_buf()));
     let mut last = Value::Nil;
-    for sexp in forms {
-        last = engine.eval_expr(&sexp, env, false)?.into_value();
-    }
-    Ok(last)
+    let result = (|| {
+        for sexp in forms {
+            last = engine.eval_expr(&sexp, env, false)?.into_value();
+        }
+        Ok(last)
+    })();
+    engine.set_source_dir(prev_source_dir);
+    result
 }
 
 // ── File I/O ──────────────────────────────────────────────────────

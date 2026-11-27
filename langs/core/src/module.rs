@@ -129,7 +129,7 @@ impl ModuleTable {
         self.modules.iter().find(|m| m.name == name)
     }
 
-    #[allow(dead_code)]
+    /// Find a mutable module by name.
     pub fn find_mut(&mut self, name: &[String]) -> Option<&mut Module> {
         self.modules.iter_mut().find(|m| m.name == name)
     }

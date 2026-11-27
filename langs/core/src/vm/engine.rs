@@ -85,7 +85,7 @@ pub fn call_value(
 /// A protected operand-stack region and its lexical environment.
 #[derive(Debug, Clone)]
 pub(crate) struct HandlerFrame {
-    table: Vec<(String, usize)>,
+    table: Vec<(String, usize, Option<String>)>,
     stack_len: usize,
     env: Gc<Env>,
     error_depth: usize,
@@ -365,9 +365,8 @@ pub(crate) enum DynFrame {
     /// Clauses map op symbol → clause closure (the closure receives the
     /// pattern arguments plus the resume continuation). `owner` is the
     /// capturing call depth: the delimited continuation captured at
-    /// `Perform` ends at this boundary. The remaining fields mirror
-    /// `HandlerFrame` so unwinding restores the pre-handle stack/env
-    /// exactly as with-handlers does.
+    /// `Perform` ends at this boundary. The exit continuation captures
+    /// the state restored when the handler returns.
     EffectHandler {
         clauses: Vec<(String, Value)>,
         owner: usize,
@@ -379,10 +378,7 @@ pub(crate) enum DynFrame {
         /// the handle form stays live and is captured in the pending
         /// handle-exit continuation instead).
         body_depth: usize,
-        stack_len: usize,
         env: Gc<Env>,
-        error_depth: usize,
-        handler_depth: usize,
         /// The handle-exit continuation, captured at the FIRST perform of
         /// this handler instance (the holder frame is live in `calls`
         /// then) and reused by every later perform of the same instance —
@@ -935,11 +931,13 @@ fn exec_stack_ops<'a>(
         }
         Instruction::Jump(target) => state.pc = *target,
         Instruction::JumpFalse(target) => {
+            crate::mvalues::clear();
             if !crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
                 state.pc = *target;
             }
         }
         Instruction::JumpTrue(target) => {
+            crate::mvalues::clear();
             if crate::value::is_truthy(&pop_stack(&mut state.stack)?) {
                 state.pc = *target;
             }
@@ -1515,10 +1513,7 @@ fn exec_dynamic<'a>(
                     clauses,
                     owner: state.calls.len(),
                     body_depth: state.calls.len() + 1,
-                    stack_len: state.stack.len(),
                     env: state.env.clone(),
-                    error_depth: state.error_envs.len(),
-                    handler_depth: state.handlers.len(),
                     exit: None,
                 });
         }
@@ -1956,10 +1951,7 @@ fn exec_dynamic<'a>(
                 Value::Vector(v) => v.iter().cloned().collect(),
                 Value::List(l, _) => l.iter().cloned().collect(),
                 _ => {
-                    return Err(EvalError::type_error(
-                        "sequential",
-                        args_value.value_type(),
-                    ));
+                    return Err(EvalError::type_error("sequential", args_value.value_type()));
                 }
             };
             crate::mvalues::clear();
@@ -2236,7 +2228,7 @@ fn exec_module_meta<'a>(
 /// per-instruction point), and cancel/deadline are honoured inside the
 /// same charge, so their latency is bounded by one block too. The pause
 /// poll is NOT block-batched — it stays per-instruction (ADR-032 freeze
-/// semantics). Contract revision: docs/plan/audit-remediation.md P-4.
+/// semantics). Contract revision: docs/plan/history/audit-remediation.md P-4.
 pub const FUEL_BLOCK: u64 = 16;
 
 pub(crate) fn run_loop<'a>(
@@ -2455,7 +2447,7 @@ pub(crate) fn run_loop<'a>(
     // meter exactly — the outermost return and the pause capture — so run
     // boundaries and pause time read the executed count, not a block-lagged
     // one; error unwinds keep whole blocks. Contract revision:
-    // docs/plan/audit-remediation.md P-4.
+    // docs/plan/history/audit-remediation.md P-4.
     let mut fuel_block: u64 = 0;
     loop {
         state.fault_pc = state.pc;
@@ -2747,9 +2739,6 @@ pub(crate) fn run_loop<'a>(
                                                 DynFrame::WithHandlers { .. } => {
                                                     Some(DynStep::Continue)
                                                 }
-                                                DynFrame::WithHandlers { .. } => {
-                                                    Some(DynStep::Continue)
-                                                }
                                                 DynFrame::EffectHandler { .. } => {
                                                     // The handle scope is
                                                     // abandoned by the unwind;
@@ -2990,9 +2979,16 @@ pub(crate) fn run_loop<'a>(
                         if let Some(target) = handler
                             .table
                             .iter()
-                            .find(|(name, _)| *name == kind || *name == "any")
-                            .map(|(_, target)| *target)
+                            .find(|(name, _, _)| *name == kind || *name == "any")
+                            .map(|(_, target, _)| *target)
                         {
+                            // The winning clause's optional binding name:
+                            // three-element catch shape (FIX-CATCH-BIND).
+                            let binding = handler
+                                .table
+                                .iter()
+                                .find(|(name, _, _)| *name == kind || *name == "any")
+                                .and_then(|(_, _, binding)| binding.clone());
                             let handler = state.handlers.pop().unwrap();
                             state.stack.truncate(handler.stack_len);
                             state.error_envs.truncate(handler.error_depth);
@@ -3001,6 +2997,15 @@ pub(crate) fn run_loop<'a>(
                             state
                                 .env
                                 .set("*error*".into(), Value::String(error.to_string()));
+                            // Bind `e` to the error object exactly like the
+                            // Rust special form (zos_forms.rs error_object):
+                            // a map {:type <category> :message <rendered>}.
+                            if let Some(name) = binding {
+                                state.env.set(
+                                    name.into(),
+                                    crate::special::zos_forms::error_object(&error),
+                                );
+                            }
                             state.pc = target;
                             caught = true;
                             break;
@@ -3045,7 +3050,6 @@ fn resume_continuation<'a>(
         if let DynFrame::Wind { id, before, .. } = frame {
             if !skip_before.contains(id) {
                 call_value(before.clone(), Vec::new(), engine)?;
-            } else {
             }
         }
         dyn_frames.frames.borrow_mut().push(frame.clone());

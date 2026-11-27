@@ -1,0 +1,116 @@
+#+TITLE: Zio 语言规范 · 14 运行 profile 与预算
+#+DESCRIPTION: CapabilitySet 与四类预算、CLI 限额旗标、native/browser/wasm-wasi 三构建目标的语言面差异、profile 可探查性。
+#+ORDER: 24
+
+* 本章范围
+
+本章规定「同一语言、不同 profile」的现行差异面：能力集（harness）、
+执行预算、=zio build --target= 三种发行形态各自的语言面，以及
+profile 差异必须可探查。profile 定义见 [[../glossary.org]]；嵌入方
+不经 CLI 的授权见 [[13-ffi-embed.org][R-FFI-05]]。
+
+* 能力与预算
+
+*** R-PROF-01 CapabilitySet 与 Session 预算
+
+- 级别：必须（harness 嵌入面）
+- 正文：harness =Session= 持*不可变* CapabilitySet（u64 位集，五个
+  能力位：=FileRead=0=／=FileWrite=1=／=Network=2=／=ProcessSpawn=3=
+  ／=JsEngine=4=）；=union= 只组合调用方给的集合，*harness 永不自
+  行授权*。预算四类分别记账、不得互相替代：=fuel=（步数，None=求值
+  器默认）、=max_duration=（墙钟，超限返回类型化 =TimedOut=）、
+  =max_output_bytes=（每流输出上限）、=depth=（解释调用帧，
+  None==DEFAULT_RUN_DEPTH= = 100000；尾循环不耗深度；reader 另拒
+  4096 层源码嵌套 =NestingTooDeep=）。暂停的 run 经 resume handle
+  恢复（ADR-032），pause_ttl 默认 5 分钟。
+- 适用：harness 嵌入面（native/wasm 同源）
+- 实现锚点：langs/core/src/harness.rs:45-96（CapabilitySet/Capability）、:163-175（SessionDefaults）、:391/427（compile/eval）、:459-464（fuel/deadline 检查点）
+- 合同测试：langs/core/tests/harness_contract.rs（16 contracts）、langs/core/tests/bounded_execution.rs（9 深度合同）
+- 验证用例：待补用例
+- 相关决定：docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md §8/§9；[[../adrs.org][ADR-032]]
+
+*** R-PROF-02 CLI 限额旗标
+
+- 级别：必须
+- 正文：脚本面无 harness 信封，由 CLI 旗标兜底：=--step-limit=
+  （默认 100000）、=--timeout-ms=（默认 30000）、=--depth-limit=
+  （默认 100000）。超限报 =execution stopped: …=（如
+  =execution stopped: step ceiling reached at …=）并以非零退出。
+  这些是进程兜底不是语言语义：嵌入方必须用自己的 IoHost/预算实现
+  等价兜底（[[13-ffi-embed.org][R-FFI-05]]）。
+- 适用：CLI（native）
+- 实现锚点：langs/cli/src/main.rs（旗标默认值与超限文案）
+- 合同测试：待补合同
+- 验证用例：tests/conformance/03-numbers/（无界循环用例属宿主职责，不在语言合同内钉）
+- 相关决定：[[../adrs.org][ADR-040]]
+
+* 构建目标
+
+*** R-PROF-03 zio build --target 三形态
+
+- 级别：必须
+- 正文：=--target= 只接受 =native=／=browser=／=wasm-wasi=（其余
+  invalid_form 拒绝）。=native=：runtime=当前二进制去 payload，产
+  单可执行（runtime+JSON payload+校验 footer）；=browser=：单 HTML
+  （glue+inline payload），wasm 引擎执行；=wasm-wasi=：payload 编译
+  进模块=单 .wasm 无 sidecar（WASI 模块无法读自身文件）。三者共享
+  同一语言核心；差异见 R-PROF-04。
+- 适用：CLI build 面
+- 实现锚点：langs/cli/src/bundle.rs:177-181（target 校验与文案）、:289-302（native）、:303-315（browser）、:316-318（wasm-wasi）
+- 合同测试：langs/cli/tests/bundle_contract.rs（A00/A01/A02 验收行见 docs/plan/feature-matrix.md）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-049]]（构建携带真实 git 信息）
+
+*** R-PROF-04 profile 差异（哪些面在哪个 target 存在）
+
+- 级别：必须（缺席/存在的现行事实）
+- 正文：*browser*：=js/= wasm 浏览器族存在（globalThis 直通）、DOM
+  面可用；=host/=、=py/=、=rs/= 缺席。*wasm-wasi*：WASI-imports-only
+  ——不开 browser =wasm= feature，js-sys/globalThis 不进模块；
+  browser-only 头符号（=js/eval=、=js/global=、=js/prop=、
+  =js/require=、=globalThis=）*构建期拒绝*；文件访问需 preopen
+  *且* =--grant=。*native*：全面（=host/=、=py/=、=rs/=、QuickJS
+  =js/= 族按授权臂展）。核心语言（reader/求值/值域/错误）三面同
+  源同合同。
+- 适用：三 target
+- 实现锚点：langs/wasi/src/main.rs:1-5（WASI-only 注释）；langs/cli/src/bundle.rs:325-360（refuse_browser_only）；docs/plan/feature-matrix.md（A00-A02 行、35 行 js 族、39 行 browser）
+- 合同测试：langs/cli/tests/bundle_contract.rs
+- 验证用例：待补用例
+- 相关决定：[[../ffi.org]]（js/ 两家族表）
+
+*** R-PROF-05 profile 差异必须可探查
+
+- 级别：必须
+- 正文：程序与运维不得靠「试错」发现 profile 差异：缺席面必须以类
+  型化错误呈现（未绑定名走统一的 =symbol not found= + 函数提示，
+  见 [[04-evaluation.org][R-EVAL-14]]；能力不足走
+  =capability denied:/capability-denied:=，见
+  [[13-ffi-embed.org][R-FFI-06]]）；构建期可判的差异（browser-only
+  依赖进 WASI）在构建期拒绝而不是运行期爆炸。=query capabilities=
+  元数据面（describe/help/apropos/module-exports/capabilities）是
+  现行的内省入口。profile 之间不得出现「同名不同义」未标注的漂移
+  ——新增差异必须进 feature-matrix 与本规范。
+- 适用：三 target + 嵌入面
+- 实现锚点：langs/core/src/builtins/query_metadata.rs（capabilities 面）；langs/cli/src/bundle.rs:325-360
+- 合同测试：langs/core/tests/query_contract.rs（11 contracts，含 AST/meta/VM 三面）
+- 验证用例：待补用例
+- 相关决定：docs/plan/feature-matrix.md（Stable/Experimental/Planned 语义）
+
+*** R-PROF-06 非目标（ESP32/MCU）
+
+- 级别：未定义（计划口径，禁止宣称）
+- 正文：ESP32/MCU 固件是 *Planned / feasibility unproven*
+  （ZIO-033）：交叉编译依赖图可过但 std/no_std 可行性未建立、无板
+  载运行时验证、无 hard-real-time 主张——*不是现行 alpha 门*。本规
+  范不冻结任何 MCU profile；在它通过实跑验收之前，任何文档或实现
+  不得把 ESP32 写成已支持 target。
+- 适用：—
+- 实现锚点：docs/plan/feature-matrix.md:55（Planned 行）；docs/plan/v0.8-program.md:16（⑥ 线现状）
+- 合同测试：无
+- 验证用例：无
+- 相关决定：docs/plan/v0.8-program.md（ZIO-033）
+
+* 待核实
+
+- *待补用例*：R-PROF-01..03/05 各至少一条（build 三 target 各一条
+  冒烟属发行验收域，建议引 bundle_contract 而非新增 conformance）。

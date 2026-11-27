@@ -9,7 +9,7 @@
 | 文档 | 职责 |
 |---+---|
 | [[language-map.org][语言地图]] | 定位、能力结构、概念依赖和学习分支 |
-| [[language-standard.org][语言标准与构想]] | 规范模块、待裁决问题、发行产物与构想节点的组织方式 |
+| [[language-standard.org][语言标准与构想]] | 规范入口：spec/ 分章条款索引、待裁决问题登记，附构想总图与发行产物构建 |
 | [[language-design-review.org][从一段 Zio 程序到一个可交付应用]] | 用产物报告串起语言设计、编译、运行时与发行的十四章 |
 | [[language-runtime-features.org][运行时特性]] | 字节码 VM、数值模型、堆与 GC、I/O 模型的语义、机制与实验 |
 | [[zio-architecture.org][架构]] | 语言语义、模块化运行时、库与宿主之间的抽象边界 |
@@ -21,6 +21,8 @@
 | [[exploration.org][统一探索协议]] | 人／Agent 共用操作面、MCP 适配、llms.txt 与站点边界 |
 | [[site-star-map.org][官网星图与探索界面]] | 星图首页、三栏联动、节点面板和发行切换 |
 | [[plugins.org][能力包（插件）]] | require 按需装载、manifest 内省与 fail-closed 授权边界 |
+| [[packages.org][包管理]] | zio.pkg/zio.lock、registry 索引与归档合同 |
+| [[registry.org][Registry 只读托管]] | zioge 上 /registry 路径族：托管同一个 packs.zio，读取端零改动 |
 | [[ffi.org][外语前缀与反向嵌入]] | js//py//rs/ 三族前缀的真实语义与三向反向嵌入 |
 | [[libdoc-convention.org][文档元数据约定]] | 语言内可达的文档与示例如何描述 |
 | [[glossary.org][术语]] | Package、模块、发行包、runtime、profile 等概念 |
@@ -36,7 +38,8 @@
 
 - *怎样写程序*​：[[../book/index.org][语法手册]]。
 - *为什么这样设计*​：[[../blog/index.org][关键设计阐述]]。
-- *实现、排期和验证*​：[[../../plan/README.md][实施入口]]。
-- *旧设计与验收*​：[[../../plan/history/README.md][历史材料]]。历史材料提供来源，不与本目录争夺当前规范权威。
+- *实现、排期和验证*​：[[../plan/README.md][实施入口]]。
+- *主题所有者*​：[[../plan/architecture-reset.md#512-文档所有权][文档所有权矩阵]]。
+- *旧设计与验收*​：[[../plan/history/README.md][历史材料]]。
 
 更新本目录时不加入“已实现/未实现”、测试数量、阶段完成或发行支持表；这些进入 =plan/=​。语法示例进入 =book/=​，长篇动机和论证进入 =blog/=​。

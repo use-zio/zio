@@ -11,7 +11,8 @@
 // - build_time 的四级来源优先级：ZIO_BUILD_TIME → SOURCE_DATE_EPOCH →
 //   提交自身时间 → 墙钟
 // - ZIO_BUILD_COMMIT 注入非法值时 commit 是 null（不伪造）
-// - 页脚读的是 ref 而不是旧的 branch 键
+// - 页脚（apps/server/html.zio）读的是 ref 而不是旧的 branch 键，且
+//   ref/commit/build_time 都显式排除占位串 "dev"（占位串是真值）
 //
 // 用法：node apps/site/scripts/check-build-info.mjs（退出码非 0 即未通过）。
 import assert from 'node:assert/strict';
@@ -22,7 +23,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getBuildInfo, UNKNOWN } from '../src/lib/build-info.mjs';
 
-const siteRoot = fileURLToPath(new URL('../', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 // 合同字段：站点与 npm 包（contribs/node/zio-core/build-info.json）共用。
@@ -107,7 +107,7 @@ check('身份字段齐全且类型正确', () => {
 
 check('version 等于 Cargo.toml 的 workspace version', () => {
   assert.equal(live.version, workspaceVersion(repoRoot));
-  assert.equal(live.version, '0.7.1');
+  assert.equal(live.version, '0.7.3');
 });
 
 check('build_time 是秒精度的 UTC ISO-8601', () => {
@@ -183,25 +183,39 @@ check('判不出脏不脏时是占位串而不是 false', () => {
   }
 });
 
+// 页脚合同的目标是真正渲染页脚的代码：apps/server/html.zio（Base.astro 已随
+// Astro 构建期退役删除，SSR 壳 html--site-page 与它逐字同形）。Zio 源里占位
+// 串写作 (get info "ref" "dev")，显式排除是 (not (= ref "dev"))。
+const serverShell = () => readFileSync(join(repoRoot, 'apps/server/html.zio'), 'utf8');
+
 check('页脚读的是 ref 而不是旧的 branch 键', () => {
-  const layout = readFileSync(join(siteRoot, 'src/layouts/Base.astro'), 'utf8');
-  assert.ok(layout.includes('buildInfo.ref'), '页脚没有读 buildInfo.ref');
-  assert.ok(!layout.includes('buildInfo.branch'), '页脚仍在读旧的 buildInfo.branch');
+  const shell = serverShell();
+  assert.ok(shell.includes('(get info "ref" "dev")'), '页脚没有读 ref（get info "ref" "dev"）');
+  assert.ok(!shell.includes('"branch"'), '页脚仍在读旧的 branch 键');
   assert.ok(
-    layout.includes("buildInfo.ref !== 'dev'"),
+    shell.includes('(not (= ref "dev"))'),
     '页脚没有显式排除占位串 "dev"（它是真值，会被显示出来）',
   );
 });
 
-check('页脚用显式的 !== \"dev\" 判断，而不是真值判断', () => {
-  const layout = readFileSync(join(siteRoot, 'src/layouts/Base.astro'), 'utf8');
-  // 占位串 "dev" 是真值：拿真值判断（{buildInfo.commit ? ... }）会把占位串印
-  // 给读者。每一行都要显式比较。
-  assert.ok(layout.includes("buildInfo.commit !== 'dev'"), 'commit 行没有显式排除占位串');
-  assert.ok(layout.includes("buildInfo.build_time !== 'dev'"), '构建时间行没有显式排除占位串');
-  assert.ok(!/buildInfo\.commit\s*\?/.test(layout), 'commit 行仍在用真值判断');
-  assert.ok(!/buildInfo\.build_time\s*\?/.test(layout), '构建时间行仍在用真值判断');
-  assert.ok(!/buildInfo\.ref\s*\?/.test(layout), 'ref 行仍在用真值判断');
+check('页脚用显式的 (= x "dev") 比较，而不是真值判断', () => {
+  const shell = serverShell();
+  // 占位串 "dev" 是真值：拿真值判断（(if commit …)）会把占位串印给读者。
+  // ref/commit/build_time 每一处都要显式与 "dev" 比较。
+  assert.ok(shell.includes('(not (= commit "dev"))'), 'commit 行没有显式排除占位串');
+  assert.ok(shell.includes('(not (= build-time "dev"))'), '构建时间行没有显式排除占位串');
+  for (const key of ['ref', 'commit', 'build-time']) {
+    // 真值判断形态：(if commit …) / (if (nil? commit) …) —— 不与占位串比较
+    // 就拿它当条件。页脚对这三个键只允许比较式判断。
+    assert.ok(!new RegExp(`\\(if ${key} `).test(shell), `${key} 行仍在用真值判断`);
+    assert.ok(!new RegExp(`\\(if \\(nil\\? ${key}\\)`).test(shell), `${key} 行仍在用真值判断`);
+  }
+  // 三处显式比较都必须落在页脚定义（html--provenance）里，而不是壳的别处。
+  const provenance = /;; 页脚构建溯源行[\s\S]*?\(defn html--site-page /.exec(shell)?.[0] ?? '';
+  assert.ok(provenance.length > 0, 'html.zio 里找不到页脚定义（html--provenance 到 html--site-page）');
+  assert.ok(provenance.includes('(not (= ref "dev"))'), 'html--provenance 里没有 ref 的显式排除');
+  assert.ok(provenance.includes('(not (= commit "dev"))'), 'html--provenance 里没有 commit 的显式排除');
+  assert.ok(provenance.includes('(not (= build-time "dev"))'), 'html--provenance 里没有构建时间的显式排除');
 });
 
 if (failures.length > 0) {

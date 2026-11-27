@@ -152,9 +152,9 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
             }
             "--resource" => {
                 index += 1;
-                let spec = argv
-                    .get(index)
-                    .ok_or_else(|| EvalError::invalid_form("image save: --resource needs NAME=PATH"))?;
+                let spec = argv.get(index).ok_or_else(|| {
+                    EvalError::invalid_form("image save: --resource needs NAME=PATH")
+                })?;
                 let (name, path) = spec.split_once('=').ok_or_else(|| {
                     EvalError::invalid_form(format!(
                         "image save: --resource must be NAME=PATH, got {spec:?}"
@@ -240,7 +240,9 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
             image.roots.len(),
             image.nodes.len()
         );
-        println!("note: .zio-image is the legacy conversion boundary; convert once with `zio image convert` to run it");
+        println!(
+            "note: .zio-image is the legacy conversion boundary; convert once with `zio image convert` to run it"
+        );
         return Ok(());
     }
     let mut extra_entries = Vec::new();
@@ -254,7 +256,7 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         extra_entries.push(zio_core::archive::ArchiveEntry::new(name.clone(), bytes));
     }
     let spec = zioge::SaveSpec {
-        kind: args.kind.clone(),
+        kind: args.kind,
         entry: args.entry.clone(),
         features: Vec::new(),
         target: None,
@@ -288,9 +290,9 @@ fn convert_command(argv: &[String]) -> Result<(), EvalError> {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-o" => {
-                let value = iter.next().ok_or_else(|| {
-                    EvalError::invalid_form("image convert: -o requires a path")
-                })?;
+                let value = iter
+                    .next()
+                    .ok_or_else(|| EvalError::invalid_form("image convert: -o requires a path"))?;
                 output = Some(std::path::PathBuf::from(value));
             }
             other if input.is_none() && !other.starts_with('-') => {
@@ -341,7 +343,14 @@ fn inspect_command(argv: &[String]) -> Result<(), EvalError> {
             .map_err(|error| EvalError::custom(format!("image inspect: {error}")))?;
         let manifest = &product.manifest;
         println!("format: {} v{}", zioge::ZIOGE_FORMAT, zioge::ZIOGE_VERSION);
-        println!("kind: {}", if manifest.kind == zioge::ImageKind::Env { "env" } else { "app" });
+        println!(
+            "kind: {}",
+            if manifest.kind == zioge::ImageKind::Env {
+                "env"
+            } else {
+                "app"
+            }
+        );
         if let Some(entry) = &manifest.entry {
             println!("entry: {entry}");
         }

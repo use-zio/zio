@@ -1,0 +1,258 @@
+#+TITLE: Zio 语言规范 · 00 约定与读法
+#+DESCRIPTION: 语言规范正文的存放结构、规则 ID 与级别定义、条款与 ADR 的关系、版本与 profile 的适用方式、实现偏差与待裁决条目的标注方式。
+#+ORDER: 10
+
+* 这套规范怎么读
+
+规范正文按主题分章，一章一个文件，位于 =docs/design/spec/=：
+
+| 文件 | 主题 | 章缩写 | 状态 |
+|---|---|---|---|
+| [[00-conventions.org][00 约定与读法]] | 规则 ID、级别、条款结构、标注约定 | =CONV= | 本文件 |
+| [[01-notation.org][01 记法与 reader]] | token、字面量、引用、注释、span | =NOTA= | 草案 |
+| [[02-values.org][02 值域与相等]] | 类型集合、等价谓词、不变性、identity | =VAL= | 草案 |
+| [[03-numbers.org][03 数值塔与算术]] | 类型塔、精确算术、比较、取整、域错误 | =NUM= | 草案 |
+| [[04-evaluation.org][04 求值、特殊形式与绑定]] | 真值性、if/do、let/let*、loop/recur、尾调用、def 族与闭包 | =EVAL= | 草案 |
+| [[05-callables.org][05 可调用与调用]] | 函数值、funcall/apply、参数绑定三形态、case-lambda、多值协议 | =CALL= | 草案 |
+| [[06-macros.org][06 宏]] | defmacro、macroexpand(-1)、quasiquote、展开时机、卫生现状与展开深度风险 | =MACR= | 草案 |
+| [[07-control.org][07 控制流]] | do/序列、if/cond/and/or、loop/recur 引用、call-cc/dynamic-wind/perform 现状、提前退出 | =CTRL= | 草案 |
+| [[08-concurrency.org][08 并发]] | future/promise、通道、协作调度器、取消与预算兜底；FIX-CONC-1 | =CONC= | 草案 |
+| [[09-objects-zos.org][09 对象与 ZOS]] | defclass/槽/defgeneric/defmethod、C3 继承、反射面现状 | =ZOS= | 草案 |
+| [[10-modules.org][10 模块]] | module/require/export、导入冲突、限定名、循环依赖、模块根序、load 分工、defpackage、脚本授权面 | =MOD= | 草案 |
+| [[11-errors.org][11 错误与条件]] | 错误形态与 span、try/catch 类别、条件/restart/清理 | =ERR= | 草案 |
+| [[12-stdlib.org][12 标准库]] | 来源分层与遮蔽、集合/序列/字符串、IO、JSON、时间与随机 | =LIB= | 草案 |
+| [[13-ffi-embed.org][13 外语前缀与反向嵌入]] | rs//host//py//js/ 四族、嵌入入口、跨界值语义、capability-denied | =FFI= | 草案 |
+| [[14-profiles.org][14 运行 profile 与预算]] | CapabilitySet、四类预算、--target 三形态差异、可探查性 | =PROF= | 草案 |
+| [[15-conformance.org][15 一致性套件]] | 目录组织、manifest 三列制、三面跑法现状（缺口）、用例流程 | =CONF= | 草案 |
+
+**S1 正文到此完整：00-15 共 16 章。** 后续章节按上表编号追加，编号
+只增不改；一致性用例目录与章号同名
+（tests/conformance/01-notation/ 对应 01 章）。某一章要重排或拆分时，
+通过新 ADR 记录，不静默改号。
+
+每条规范条款是一个编号、有级别、可核查的单元。条款的效力来源是本目录的正文；
+教程（docs/book）、构想页与实现注释不是规范。正文写法上是「实现跟随规范」，
+但在 L0 冻结范围内，每一条都附实现锚点，证明现行实现已满足它——即本规范
+当前描述的是已采纳且已实现的行为，不是许诺。
+
+* 规则 ID 与级别
+
+** 规则 ID
+
+格式：*=R-<章缩写>-<两位序号>=*，例如 =R-NUM-03=、=R-VAL-07=、=R-NOTA-12=。
+章缩写见上表；序号在章内从 01 递增，只增不改。改语义时不改 ID——同一条款的
+修订保留原 ID，废止的条款在正文中标 =已废止= 并指向替代条款，不删除不重用。
+
+ID 一旦出现在规范正文、ADR 或合同测试注释里即视为占用。新增条款前先确认
+未占用：~grep -rn "R-NUM-" docs/ langs/~。
+
+** 级别（RFC 2119 式）
+
+每条规则必须声明级别。级别关键词在其正文首句加粗使用，含义如下：
+
+- *必须（MUST）*——实现与程序都须满足；违反即为不合规范的错误。对应必须由
+  合同测试钉住的行为。
+- *必须不（MUST NOT）*——禁止行为，同上。
+- *应当（SHOULD）*——默认契约；偏离须有记录在案的正当理由（通常是某 profile
+  的宿主约束），且偏离处必须可以探查。
+- *可以（MAY）*——合法的实现自由度；两种选择都合规，程序不得依赖其中一种。
+- *未定义（UNDEFINED）*——语言此刻不作规定；程序依赖其具体表现即为不可移植。
+  「未定义」条款必须链接到对应 *待裁决* 条目或 ADR 的待裁决项。
+
+** 条款模板（可复制）
+
+#+BEGIN_EXAMPLE
+*** R-XXX-NN <一句话标题>
+
+- 级别：必须
+- 正文：<完整语义陈述；关键词加粗>
+- 适用：<core / 全 profile>（版本 ≤ 0.7.x 已实现；示例：本条随 ADR-053 于 0.7.0 起生效）
+- 实现锚点：langs/core/src/builtins/numeric.rs:261-284
+- 合同测试：numeric_tower_contract.rs::division_is_exact
+- 验证用例：tests/conformance/03-numbers/001-exact-division.zio（或：待补用例）
+- 相关决定：[[../adrs.org][ADR-053]] 决定 2（示例链接写法）
+#+END_EXAMPLE
+
+（模板里的 =R-XXX-NN=、锚点与测试均为*写法示例*，不是已占用的规则 ID；
+真实条款的 ID 从各章第一个条款起按序分配。）
+
+七个字段全为必填；没有合同测试的新条款写 =(暂缺，见待办)=，没有一致性用例的
+写 =待补用例= 并在交付报告里登记，不允许留空。
+
+** 已知偏差与待裁决的写法
+
+- *待裁决（OPEN）*——语义方向尚未经 ADR 决定。正文如实列出候选选项
+  （A/B/C…）与各方依据，/不替读者选择/。裁决后由新 ADR 收编为普通条款。
+  来源是 [[../adrs.org]]、[[../eval-pipeline.org]] 等处已登记的开放问题。
+- *待核实（VERIFY）*——写条款时未能追到实现或决定的疑点，须给出验证途径。
+- *已知偏差（DEVIATION）*——规范语义与某实现面（如某个 profile 的宿主绑定）
+  的可容忍差异；必须写明差异内容、影响与收敛或永久化的去向。
+- 历史文档与规范冲突时，以规范为准，并在「已知文档偏差」一节登记待修的
+  文档位置；修正动作属于 book/design 文档维护，不属于规范裁决。
+
+* 条款与 ADR 的关系
+
+- [[../adrs.org]] 记录决定的动机、备选与状态（提议/已采纳/被替代）；本目录把
+  已采纳决定转写成可直接核查的条款。ADR 回答「为什么这样定」，条款回答
+  「具体是什么」。
+- 每条条款的「相关决定」字段指向 ADR；一个 ADR 的决定可以展开成多条条款。
+- ADR 被替代时，其条款由替代 ADR 的条款接管，原条款标 =已废止=。
+- 尚未形成 ADR 的语义问题只能以 *待裁决* 条款存在，不得写成普通必须/应当
+  条款；也不得以实现行为反推为已定语义。
+
+* 版本与 profile 的适用方式
+
+- 条款默认适用于 =core= profile 的全部版本；有生效版本拐点的（如随
+  ADR-053 于 0.7.0 生效的数值塔语义）在「适用」字段写明。
+- profile 的定义见 [[../glossary.org]]：一组明确的运行机制、宿主能力及目标约束，
+  同一语言可有不同 profile。条款按三种方式声明适用面：
+  - 全 profile（默认，不写＝core 与一切派生 profile）；
+  - 仅某 profile（如仅 wasm、仅嵌入式宿主），此时必须说明 core 条款在该
+    profile 下如何被收紧或放宽；
+  - 宿主相关（条款本身把决定权交给宿主合同，如进程隔离、fuel 计量细节）。
+- workspace 版本（Cargo.toml =version = "0.7.3"=）是发行序号，不是规范版本；
+  规范语义的变更以 ADR 为准，破坏性语义变化要求 minor 升版（见仓库合并纪律）。
+
+* 锚点与可核查性约定
+
+- 「实现锚点」写 =路径:行-行=，路径相对仓库根；行号随实现漂移，漂移后以
+  符号名可再定位为底线（锚点失效不算规范失效，但应尽快更新）。
+- 「合同测试」写 =文件名::测试函数名=，文件位于 =langs/core/tests/=；
+  同一行为在自举面（apps/server、wasm）另有钉住的，一并列出。
+- 「验证用例」指向一致性用例 =tests/conformance/<章节目录>/NNN-*.zio=（相对
+  仓库根路径），用例登记在 =tests/conformance/manifest.tsv=（每行
+  =case|kind|expected=），由 =langs/cli/tests/conformance_contract.rs= 驱动并
+  做登记完备性检查。规范章节目录与用例目录同名（=03-numbers= 对应本章系列
+  文件）。规范写作不新建用例文件；缺用例的条款写 =待补用例=，由用例维护方
+  按登记补齐。
+- 跨章引用用规范内相对链接（[[01-notation.org]] 等）；指向 ADR 用
+  [[../adrs.org]]；规范不复制 ADR 的论证正文。
+- 代码样例均以 reader 显示形式书写；可执行断言以合同测试为准，正文样例
+  只作示意，两者冲突时以合同测试与实现锚点为准并视为规范勘误待修。
+
+* 待裁决登记（本章收口的全局语义问题）
+
+以下问题已在不同设计文档登记为待裁决，规范在此集中列出并保持与来源一致；
+每条给出现实选项，/均未裁决/，裁决须走 ADR。
+
+** OPEN-1 宏卫生的精确边界
+
+现状：=defmacro= 展开重入调用点词法世界——展开里的固定临时名表现为调用点的
+新词法绑定（遮蔽而非覆盖），=gensym= 临时名完全避开，展开期与运行期错误
+span 指向调用点（[[../adrs.org][ADR-021]] 权威面；合同
+=macro_hygiene_contract.rs=）。卫生性的/完整/边界尚未定义：
+[[../eval-pipeline.org]] 明言「不因有 quote 或某种模式宏就推定完整卫生性」。
+
+- A. 现状定版：显式命名遮蔽 + =gensym= 逃生口，无隐式重命名；把现状写成
+  必须条款，卫生问题交由约定。
+- B. 显式卫生方案：引入语法抽象/卫生宏层（如 syntax 对象携带绑定上下文），
+  模式宏默认卫生，=defmacro= 保留为不卫生的显式出口。
+- C. 混合：默认不卫生，宏作者按标记声明某绑定须卫生，由 expander 落实。
+
+** OPEN-2 前向／未初始化绑定的可见性
+
+现状：=let= 并行、=let*= 顺序（[[../adrs.org][ADR-051]]；合同
+=bindings_semantics_contract.rs::let_binds_in_parallel_seeing_the_outer_binding=、
+=::let_star_binds_sequentially=），顶层 =def= / =defvar= 族语义见
+[[04-evaluation.org][04 章 R-EVAL-10]]。顶层前向引用、未初始化绑定的
+读法未成文。
+
+- A. 维持现状：未初始化即 =SymbolNotFound=；前向引用须显式声明（如 forward
+  声明形式或函数提升规则）。
+- B. 顶层提升：函数定义按块提升，块内前向引用合法，块间仍须先定义。
+- C. 引入「未初始化」一等状态：读到即类型化错误，赋值前可用性由编译器静态
+  检查（向编译期推进，依赖宏/编译器合同）。
+
+** OPEN-3 multi-shot 续体 × dynamic-wind
+
+现状：[[../eval-pipeline.org]] 把「完整 =call/cc= 的一等、可多次调用的续体」定为
+方向，同时明确 =dynamic-wind= 风格重入协议与一次性 =unwind-protect= 清理
+「不能未经定义就视为同一机制」；=dynamic_wind_contract.rs=、
+=continuation_contract.rs= 现有行为只覆盖单次逃逸路径。
+
+- A. Scheme 式：续体重入时 before/after 按进出配对重放，wind 桩随续体搬运。
+- B. 一次性清理式：=unwind-protect= 清理只跑一次，重入续体不再触发清理
+  （资源安全优先，程序须自行管理重入）。
+- C. 双机制并存：=dynamic-wind=（可重放）与 =unwind-protect=（一次性）作为
+  两个原语显式区分，编译器不合并其栈帧。
+
+** OPEN-4 预算耗尽 vs 清理失败的优先级
+
+现状：fuel/超时产生 =Cancelled{fuel_spent}=、=TimedOut{elapsed_ms,fuel_spent}=
+（langs/core/src/error.rs:141 起，harness §8/§9）；清理失败经
+=WithCleanupError{cause,cleanup}= 双报（condition §5）。预算终止与清理失败
+同时发生时谁优先、清理是否还有预算，未成文。
+
+- A. 清理优先：预算耗尽仍保证清理跑完（清理自身再给一小笔预算），终止信号
+  在清理完成后投递。
+- B. 终止优先：预算耗尽立即上抛，清理失败作为伴随信息并入
+  =WithCleanupError=（现状双报的自然延伸）。
+- C. 可配置：由宿主/profile 在创建执行上下文时声明策略，语言只定义两种
+  策略各自的合同。
+
+** OPEN-5 续体跨宿主 callback 边界
+
+现状：[[../eval-pipeline.org]] 规定「续体归属于明确的 VM／任务／会话；不能把
+外部句柄或 native 栈随意跨边界搬运。无法捕获或重入的外部调用边界必须明确
+拒绝」。哪些宿主 callback 场景允许捕获、拒绝的错误形态如何，未成文。
+
+- A. 白名单：仅宿主显式声明可重入的入口允许捕获续体，其余一律类型化拒绝。
+- B. 通用包装：所有跨边界回调经统一的 continuation barrier，barrier 内捕获
+  被拒绝为不可重入续体，宿主可按能力打开例外。
+- C. 会话级：续体可跨边界搬运当且仅当两端在同一会话且宿主承诺栈表示兼容
+  （镜像化续体方向，依赖 image/heap 合同）。
+
+** OPEN-6 多值在 funcall/apply 中的传播
+
+现状：多值返回协议已定（[[../adrs.org][ADR-050]]），=multiple_values_contract.rs=
+钉住产生与接收面。值作为 =funcall=/=apply= 的头位或参数如何传播（尾位置
+转发？隐式截断为单值？）未成文。
+
+- A. 截断：多值进入单值位置时取首值，其余丢弃（CL =values-list= 之外的世界）。
+- B. 转发：尾位置调用把多值原样向上转发，非尾位置截断（Scheme 惯例）。
+- C. 类型化拒绝：多值只能经显式接收形式（如 =multiple-value-bind=）消费，
+  隐式截断视为错误。
+
+** OPEN-7 future-call 的正式语义
+
+现状：=future-call= 是同步占位（ADR-012 方向）：在当前线程急切求值并把
+结果包成 future 返回，=deref= 永不阻塞
+（langs/core/src/builtins/concurrency.rs:3-8、:32-36）。真实并发执行何时
+引入、以何为界（线程池？fiber？宿主调度？）未裁决。
+
+- A. 定版为同步求值原语：改名或文档化「不并发」，future 仅作已决值的载体。
+- B. 升级为并发：接入 scheduler/fiber（ADR-032 调度合同），=deref= 语义
+  随 =pause_resume_contract.rs= 一并定义。
+- C. 宿主分级：core profile 保持同步，宿主 profile（node/native）由宿主
+  提供真实线程池实现，语言只定义 =deref= 的可观测合同。
+
+** OPEN-8 类重定义的迁移时点
+
+现状：[[../zos-spec.org]] 定了类重定义目标合同（逻辑身份与修订可区分、实例
+迁移协议、在途调用不得混用不兼容版本），「急切／惰性迁移、更新的原子范围
+和在途调用版本固定方式」明确标注为待裁决机制细节。
+
+- A. 急切迁移：重定义提交时同步迁移全部已知实例；简单可预测，大堆停顿。
+- B. 惰性迁移：实例按版本标记、首次触达时迁移；无停顿，读取路径带版本
+  检查，需定义跨版本共享引用的语义。
+- C. 事务化：重定义在显式 =update-class= 事务内完成，原子提交/回滚，在途
+  调用按进入时版本固定完成（与 zos-spec 现文最贴合，机制最重）。
+
+* 已知文档偏差（待修正，非本目录职责）
+
+以下文档表述与已采纳决定/实现不一致，修正属于 book/design 文档维护，
+此处登记以免规范读者被误导：
+
+- D1 绑定顺序：[[../../book/syntax-reference.org]] 称 =let= 与 =let*= 「两者
+  当前均顺序绑定」；实现是 =let= 并行、=let*= 顺序（ADR-051；
+  langs/core/src/special/letloop.rs:18-23、:56-58、:98）。规范按实现写
+  （[[04-evaluation.org][04 章 R-EVAL-05/06]]）。
+- D2 =set!= 未绑定名：[[../../book/syntax-reference.org]] 与
+  [[../../book/language-reference.org]] 称未绑定名会在当前作用域创建绑定；
+  实现报类型化错误 =cannot set! undefined variable: {name}=
+  （langs/core/src/special/data.rs:150-176，Scheme 语义）。
+- D3 除法：[[../language-runtime-features.org]] 旧表述「整数除法向零截断」
+  已被 ADR-053 取代（=(/ 7 2)= → =7/2=）；[[03-numbers.org]] 按现行合同写。
+- =defmacro= 准引用示例注释（langs/core/src/special/data.rs:26-28）仍用
+  已退役的 =~= 前缀（ADR-052 把 =~= 退役为普通符号字符），实现按逗号
+  读法，注释滞后。

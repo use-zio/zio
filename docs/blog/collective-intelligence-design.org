@@ -3,12 +3,12 @@
 #+ORDER: 10
 
 #+BEGIN_QUOTE
-阅读定位：本文完整保留群体协作的设计讨论，是应用层设计阐述，不是 Zio 语法规范或现行路线图。文中的日期、“本轮”、缺口和工作包属于原文语境；正式语言边界见[[../design/index.org][设计文档]]，实现安排以[[../../plan/README.md][计划]]为准。协作建议不构成已采纳的协议或自动采用授权。
+阅读定位：本文完整保留群体协作的设计讨论，是应用层设计阐述，不是 Zio 语法规范或现行路线图。文中的日期、“本轮”、缺口和工作包属于原文语境；正式语言边界见[[../design/index.org][设计文档]]，实现安排以[[../plan/README.md][计划]]为准。协作建议不构成已采纳的协议或自动采用授权。
 #+END_QUOTE
 
 日期：2026-10-15。状态：​*用户提出的架构方向，本文为待评审草案*​。没有实现联邦服务、启动多个实例或发送任何协作消息。
 
-关联：[[continuous-evolution-design.org][持续自我进化设计]] · [[../design/ai-language-interaction.org][AI 交互设计]] · [[../../plan/history/language-design-decisions.md][决策 D27～D30]] · [[../../plan/history/ecosystem-roadmap.md][路线图]] · [[08-collective-intelligence.org][入门博客]]。
+关联：[[continuous-evolution-design.org][持续自我进化设计]] · [[../design/ai-language-interaction.org][AI 交互设计]] · [[../plan/history/language-design-decisions.md][决策 D27～D30]] · [[../plan/history/ecosystem-roadmap.md][路线图]] · [[08-collective-intelligence.org][入门博客]]。
 
 * 1. 群体的基本单位是独立 Groiz 实例
 

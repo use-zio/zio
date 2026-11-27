@@ -19,7 +19,7 @@ pub const MAX_NESTING: usize = 4_096;
 pub fn read(input: &str) -> Result<Sexp, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
-    let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0)?;
+    let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0, false)?;
     if let Some(token) = tokens.peek() {
         return Err(
             ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
@@ -69,7 +69,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
 pub fn read_with_source(input: &str, source_id: SourceId) -> Result<Sexp, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
-    let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0)?;
+    let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0, false)?;
     if let Some(token) = tokens.peek() {
         return Err(
             ReaderError::UnexpectedToken(token.text.clone()).at(token_span(
@@ -89,7 +89,7 @@ pub fn read_program(input: &str) -> Result<Vec<Sexp>, ReaderError> {
     let mut tokens = tokens.into_iter().peekable();
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0)?;
+        let (sexp, _) = read_from_tokens(&mut tokens, SourceId::NONE, input, 0, false)?;
         results.push(strip_spans(sexp));
     }
     Ok(results)
@@ -101,14 +101,33 @@ pub fn read_program_with_source(
     input: &str,
     source_id: SourceId,
 ) -> Result<Vec<Sexp>, ReaderError> {
+    read_located_program(input, source_id, false)
+}
+
+/// Read manifest syntax with the package-reference dispatch enabled.
+pub fn read_package_manifest(input: &str, source_id: SourceId) -> Result<Vec<Sexp>, ReaderError> {
+    read_located_program(input, source_id, true)
+}
+
+fn read_located_program(
+    input: &str,
+    source_id: SourceId,
+    package_refs: bool,
+) -> Result<Vec<Sexp>, ReaderError> {
     let tokens = tokenize(input);
     let mut tokens = tokens.into_iter().peekable();
     let mut results = Vec::new();
     while tokens.peek().is_some() {
-        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0)?;
+        let (sexp, _) = read_from_tokens(&mut tokens, source_id, input, 0, package_refs)?;
         results.push(sexp);
     }
     Ok(results)
+}
+
+fn is_package_reference(token: &str) -> bool {
+    ["#js/", "#js@", "#py/", "#rust/", "#zig/"]
+        .iter()
+        .any(|prefix| token.starts_with(prefix))
 }
 
 fn token_span(input: &str, source_id: SourceId, start: BytePos, end: BytePos) -> Span {
@@ -160,6 +179,7 @@ fn read_from_tokens(
     source_id: SourceId,
     input: &str,
     depth: usize,
+    package_refs: bool,
 ) -> Result<(Sexp, bool), ReaderError> {
     if depth > MAX_NESTING {
         return Err(ReaderError::NestingTooDeep(MAX_NESTING));
@@ -193,7 +213,7 @@ fn read_from_tokens(
                     return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                 }
                 // Reader macro: 'x → (quote x)
-                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
+                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
@@ -219,7 +239,7 @@ fn read_from_tokens(
                     "," => "unquote",
                     _ => "unquote-splicing",
                 };
-                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
+                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol(form.into(), Some(span_of(start, start)));
@@ -254,7 +274,7 @@ fn read_from_tokens(
                                 }
                                 _ => {
                                     let (inner, _) =
-                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
+                                        read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -285,7 +305,7 @@ fn read_from_tokens(
                                 }
                                 _ => {
                                     let (inner, _) =
-                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
+                                        read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -307,7 +327,7 @@ fn read_from_tokens(
                         {
                             return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                         }
-                        let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1)?;
+                        let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                         let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                         let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                         // ADR-044: #' reads as (function expr) — the
@@ -377,7 +397,7 @@ fn read_from_tokens(
                                         .at(span_of(start, end)));
                                     }
                                     let (inner, _) =
-                                        read_from_tokens(tokens, source_id, input, depth + 1)?;
+                                        read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                                     if !matches!(
                                         inner,
                                         Sexp::Integer(_, _)
@@ -506,7 +526,7 @@ fn read_from_tokens(
                     return Err(ReaderError::UnterminatedBlockComment
                         .at(span_of(start, BytePos(input.len()))));
                 }
-                if token.text.starts_with('#') {
+                if token.text.starts_with('#') && !(package_refs && is_package_reference(&token.text)) {
                     // ADR-034: only a known dispatch may start with `#`;
                     // the lexer atomized this token, so it is an unknown
                     // dispatch (`#car`, `#1`, …).

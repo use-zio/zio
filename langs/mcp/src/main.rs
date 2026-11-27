@@ -1006,7 +1006,7 @@ impl Server {
                 "dead": entry.runner.is_dead(),
                 "initial_environment": entry.initial_environment,
                 "budgets": serde_json::to_value(&entry.budgets).unwrap_or(Json::Null),
-                "capabilities": serde_json::to_value(&entry.capabilities).unwrap_or(Json::Null),
+                "capabilities": serde_json::to_value(entry.capabilities).unwrap_or(Json::Null),
                 "execution": "restricted subprocess (process group + rlimits + cleared environment)",
             }),
         )

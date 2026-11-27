@@ -89,7 +89,7 @@ impl Sandbox {
         // the contract would compare against nothing.
         command.stdout(std::process::Stdio::piped());
         command.stderr(std::process::Stdio::piped());
-        let mut child = command.spawn().expect("run zio-cli");
+        let child = command.spawn().expect("run zio-cli");
         let pid = child.id();
         let output = child.wait_with_output().expect("zio-cli exits");
         (output, pid)

@@ -232,7 +232,7 @@
       ((= head "concepts")
         (cond
           ((= m 1) (router--list-page ctx request ver lang cache))
-          ;; 旧 Astro 站点路由迁移：/concepts/version-maps 是站点文档页；
+          ;; 旧静态站线路由迁移：/concepts/version-maps 是站点文档页；
           ;; /concepts/<ver>/<lang>/[<id>]（段位在版本/语言目录里）302 到
           ;; 版本化路由——URL 迁移不保留兼容页，只留重定向（AGENTS.md）。
           ((and (= m 2) (= (get rest 1 nil) "version-maps"))
@@ -344,7 +344,7 @@
               id (get parts 0 nil)
               method (get request :method "GET")]
           (cond
-            ;; 旧 Astro 实验路由 /experiments/<lang>/<id> → 版本化实验页
+            ;; 旧静态站线实验路由 /experiments/<lang>/<id> → 版本化实验页
             ;; （语言段限 en/zh——会话 id 是随机串，永不冲突）
             ((and (= k 2) (= method "GET")
                   (site--vec-contains ["en" "zh"] (get parts 0 nil)))

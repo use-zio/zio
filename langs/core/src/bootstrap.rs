@@ -199,6 +199,7 @@ impl LoadProfile {
                         profile.modules.clone(),
                         profile.compiler_env.clone(),
                     );
+                    *ctx.source_dir.borrow_mut() = path.parent().map(|dir| dir.to_path_buf());
                     ctx.push_module_exports();
                     let evaluation = if profile.meta_scope.get() != 0 {
                         crate::interpreter::register_with_scope(&ctx, profile.meta_scope.clone());

@@ -1,8 +1,11 @@
 ;; ── zio.numa.numeric — pure numerical policy ───────────────────
 ;; Pure numerical policy over coordinate vectors and row-major matrices.
 ;; Tensor kernels live behind the separate generic tensor host interface.
-(load "libs/numa/vector.zio")
-
+;; Pack-relative load: resolves against this file's own directory, so
+;; it works in the checkout (libs/numa/vector.zio) and inside an
+;; installed pack (…/zio/numa/vector.zio), where repo-root paths do
+;; not exist (WP-08 / P03).
+(load "vector.zio")
 ;; (numa-abs x) — absolute value of finite x as a float; rejects NaN/inf.
 (defn numa-abs [x]
   (vector--finite x)
@@ -87,3 +90,11 @@
     (let* [columns (numa-matrix-transpose b)]
       (apply vector (map (fn [row]
                            (apply vector (map (fn [column] (vector--dot row column)) columns))) a)))))
+
+;; Public surface of the numeric module. The vector-- helpers stay
+;; private to the pack: consumers require the numa-* policy functions
+;; only (module exports must be owned bindings).
+(export numa-abs numa-sum numa-mean numa-vector-add numa-vector-sub
+        numa-vector-scale numa-vector-dot numa-vector-length
+        numa-vector-normalize numa-matrix-shape numa-matrix-transpose
+        numa-matmul)

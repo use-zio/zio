@@ -19,6 +19,7 @@
 #                    It never silently installs the host binary in its
 #                    place: an x86_64 macOS archive that carries an arm64
 #                    binary is a wrong answer that looks like success.
+#   ZIO_BUILD_COMMIT commit stamped in the binary and manifest.json
 #   ZIO_BUILD_REF    provenance recorded in manifest.json (the release
 #                    pipeline sets it to the published tag)
 #   ZIO_BUILD_TIME   provenance recorded in manifest.json (ISO timestamp
@@ -70,10 +71,13 @@ checksum() {
 write_manifest() {
   local version commit ref build_time
   version="$(awk -F'"' '/^version/ {print $2; exit}' "$ROOT/Cargo.toml")"
-  if [ -d "$ROOT/.git" ]; then
-    commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-  else
-    commit="unknown"
+  commit="${ZIO_BUILD_COMMIT:-}"
+  if [ -z "$commit" ]; then
+    if [ -e "$ROOT/.git" ]; then
+      commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+    else
+      commit="unknown"
+    fi
   fi
   ref="${ZIO_BUILD_REF:-unknown}"
   build_time="${ZIO_BUILD_TIME:-unknown}"
@@ -120,7 +124,7 @@ echo "==> building (profile: $PROFILE, target: ${TRIPLE:-host})"
 # zio-mcp ships with the CLI pair: the archive is the distribution, and an
 # MCP service the tree never carried would be a capability the installed
 # language does not actually have.
-cargo build -p zio-cli -p zio-lsp -p zio-mcp ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+cargo build --locked -p zio-cli -p zio-lsp -p zio-mcp ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 # When a triple is named, the binaries live under target/<triple>/…;
 # otherwise they are the host build's target/<profile>/….

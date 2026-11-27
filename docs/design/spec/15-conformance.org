@@ -1,0 +1,101 @@
+#+TITLE: Zio 语言规范 · 15 一致性套件
+#+DESCRIPTION: conformance 目录组织、manifest 三列制、用例写法、三面跑法现状（诚实缺口）与新增用例流程。
+#+ORDER: 25
+
+* 本章范围
+
+本章规定语言规范的一致性套件：用例放哪、怎么写、怎么跑、三面一致性
+现状到哪一步。runner 本体在仓库
+=langs/cli/tests/conformance_contract.rs=；本章冻结其*现行*合同。
+
+* 组织
+
+*** R-CONF-01 目录组织与命名
+
+- 级别：必须
+- 正文：一致性用例放 =tests/conformance/<章节目录>/NNN-<kebab 案名
+  >.zio=，章节目录与规范章对应（=01-notation=↔
+  [[01-notation.org]]、=03-numbers=↔[[03-numbers.org]]、
+  =04-evaluation=、=05-callables=、=06-macros=、=07-control=、
+  =08-concurrency=、=09-objects-zos=、=10-modules=、=12-stdlib=，
+  以此类推）。每例 =.zio= 文件只产生*一行可观察输出*（打印或错误）
+  ——CLI 只回显最后一个顶层 form 的值，多行断言要么拆例、要么用
+  =println= 自定形状并整段对齐。
+- 适用：tests/conformance/**
+- 实现锚点：tests/conformance/（现行 47+ 例）；langs/cli/tests/conformance_contract.rs（runner）
+- 合同测试：conformance_contract.rs::every_case_file_is_manifested（manifest 完备性）
+- 验证用例：本套件自身
+- 相关决定：[[../language-standard.org]]（规范入口）
+
+*** R-CONF-02 manifest 三列制
+
+- 级别：必须
+- 正文：=tests/conformance/manifest.tsv= 每行三列
+  =case|kind|expected=（=|= 分隔）：=case= 是相对
+  =tests/conformance/= 的用例路径；=kind= 只允许 =output=（进程退
+  出 0 且 stdout 去尾空白后*逐字等于* expected）或 =error=（进程退
+  出非 0 且 stderr *包含* expected）；expected 含竖线或换行的用例
+  不写（拆例）。行保持章节序（runner 不强校验顺序，但人工维护按排
+  序走）；=every_case_file_is_manifested= 钉住「文件必须登记」，
+  缺登记即红。=kind= 未知值由 manifest 自检用例（should_panic）钉
+  住。
+- 适用：tests/conformance/manifest.tsv
+- 实现锚点：langs/cli/tests/conformance_contract.rs（parse_manifest/run_case：output=success+逐字、error=非 0+包含）
+- 合同测试：conformance_contract.rs::manifest_rejects_short_row、::manifest_rejects_unknown_kind（自检）
+- 验证用例：本套件自身
+- 相关决定：无（现行合同）
+
+* 三面跑法（诚实现状）
+
+*** R-CONF-03 runner 现状：单面 + 三面合同未统一
+
+- 级别：未定义（现状记录 + 已知缺口）
+- 正文：*现状*：conformance runner 只跑 =CLI/VM 权威面=
+  （=target/release/zio-cli= 执行用例）。AST 元解释器面与 meta 面
+  的三面一致性目前由 =langs/core/tests/*_contract.rs= 里的三面
+  helper 覆盖（如 let_loop_tail_contract.rs::eval_on_faces 对
+  bootstrap/interpreter/bytecode 三面跑同一源码断言同值）；*两面尚
+  未统一进同一 runner*——即 conformance 目录里的用例今天只保证
+  VM 面行为。这是缺口不是已完成：三面统一跑法（一个 runner、三种
+  执行后端）是后续工作，统一前本章不声称 conformance 用例三面绿。
+- 适用：runner
+- 实现锚点：langs/cli/tests/conformance_contract.rs（单面 run_case）；langs/core/tests/let_loop_tail_contract.rs:40-46（eval_on_faces 三面 helper 的现行样例）
+- 合同测试：待补合同（统一 runner 时钉住三面同跑）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-021]]（VM 权威面）
+
+* 用例写法
+
+*** R-CONF-04 用例写法守则
+
+- 级别：必须
+- 正文：①*必须实跑核对*：每个用例写盘后先经
+  =target/release/zio-cli <case>= 实跑，输出与期望吻合才登记
+  manifest——凭推断登记的期望值一律是伪造。②顺序不稳定的集合*不
+  直接断言*：map/set 的遍历顺序未定义（[[12-stdlib.org][R-LIB-03]]
+  ），涉及时先数值化或 =sort= 再断言。③*先红后绿*：修缺陷时先写
+  钉住错误行为的用例（红），修复后翻转断言（绿）。④*缺陷用例不钉
+  缺陷*：对应条款是「未定义级/已知缺陷」的行为（如
+  FIX-CONC-1 的 =deref⇒nil=），在修复前不得写进 manifest——修好后
+  再补绿用例并升级条款级别（[[08-concurrency.org][R-CONC-02]]）。
+  ⑤未定义级行为要钉现状时，用例注释必须写明「钉现状，不是承诺」
+  （如 07-control/003-call-cc-vm-surface）。
+- 适用：tests/conformance/**
+- 实现锚点：tests/conformance/07-control/003-call-cc-vm-surface.zio（注释样例）；tests/conformance/manifest.tsv
+- 合同测试：conformance_contract.rs::conformance_cases_observe_their_expected_behavior
+- 验证用例：本套件自身
+- 相关决定：[[00-conventions.org]]（待核实/已知偏差标注法）
+
+*** R-CONF-05 新增用例流程
+
+- 级别：应当
+- 正文：新增用例按固定流程：确定条款（规则 ID）→ 写单输出用例 →
+  release CLI 实跑核对 → 登记 manifest（保持章节序）→ 跑
+  =cargo test --locked -p zio-cli --test conformance_contract= 全绿
+  → 在对应规范条款的「验证用例」字段回填路径。跳过实跑、或先登记
+  后跑，都按 R-CONF-04 ①处理。
+- 适用：tests/conformance/**
+- 实现锚点：langs/cli/tests/conformance_contract.rs
+- 合同测试：conformance_contract.rs（四测试全绿为收口条件）
+- 验证用例：待补用例
+- 相关决定：[[00-conventions.org]]

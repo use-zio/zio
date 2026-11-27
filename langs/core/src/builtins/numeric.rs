@@ -110,11 +110,7 @@ pub(crate) fn float_to_ratio(f: f64) -> Ratio<BigInt> {
     } else {
         Ratio::new(BigInt::from(m), BigInt::from(1u8) << ((-e) as u64))
     };
-    if negative {
-        -magnitude
-    } else {
-        magnitude
-    }
+    if negative { -magnitude } else { magnitude }
 }
 
 /// Exact value of a REAL as a ratio. Floats contribute their exact
@@ -376,14 +372,6 @@ fn part_f64(v: &Value) -> Result<f64, EvalError> {
     }
 }
 
-fn exact_zero(v: &Value) -> bool {
-    match v {
-        Value::Integer(i) => *i == 0,
-        Value::BigInt(b) => b.is_zero(),
-        _ => false,
-    }
-}
-
 /// The complex construction point (ADR-053 决定 2): halves must be REAL;
 /// a float half floats both (CL upcasting); an exact-integer-zero
 /// imaginary half is stripped to the real half (a float 0.0 half is
@@ -424,17 +412,11 @@ fn value_is_zero(v: &Value) -> bool {
 type Combiner = fn(Value, Value, Value, Value) -> Result<(Value, Value), EvalError>;
 
 fn complex_add_parts(a: Value, b: Value, c: Value, d: Value) -> Result<(Value, Value), EvalError> {
-    Ok((
-        value_op(&a, &c, num_add)?,
-        value_op(&b, &d, num_add)?,
-    ))
+    Ok((value_op(&a, &c, num_add)?, value_op(&b, &d, num_add)?))
 }
 
 fn complex_sub_parts(a: Value, b: Value, c: Value, d: Value) -> Result<(Value, Value), EvalError> {
-    Ok((
-        value_op(&a, &c, num_sub)?,
-        value_op(&b, &d, num_sub)?,
-    ))
+    Ok((value_op(&a, &c, num_sub)?, value_op(&b, &d, num_sub)?))
 }
 
 /// (a+bi)(c+di) = (ac − bd) + (ad + bc)i — the halves go through the
@@ -445,10 +427,7 @@ fn complex_mul_parts(a: Value, b: Value, c: Value, d: Value) -> Result<(Value, V
     let bd = value_op(&b, &d, num_mul)?;
     let ad = value_op(&a, &d, num_mul)?;
     let bc = value_op(&b, &c, num_mul)?;
-    Ok((
-        value_op(&ac, &bd, num_sub)?,
-        value_op(&ad, &bc, num_add)?,
-    ))
+    Ok((value_op(&ac, &bd, num_sub)?, value_op(&ad, &bc, num_add)?))
 }
 
 /// (a+bi)/(c+di) = ((ac + bd) + (bc − ad)i) / (c² + d²) — the conjugate
@@ -553,7 +532,7 @@ fn isqrt(n: &BigInt) -> BigInt {
     if n.is_zero() {
         return BigInt::zero();
     }
-    let mut x = BigInt::from(1u8) << (((n.bits() + 1) / 2) as usize);
+    let mut x = BigInt::from(1u8) << (n.bits().div_ceil(2) as usize);
     loop {
         let next = (&x + &(n / &x)) >> 1usize;
         if next >= x {
@@ -602,8 +581,7 @@ fn sqrt_negative_exact(magnitude: Ratio<BigInt>) -> Result<Value, EvalError> {
 /// and falls to the float halves via Smith's algorithm, which is stable
 /// across the branch cut; non-finite halves are refused.
 fn complex_sqrt(real: &Value, imag: &Value) -> Result<Value, EvalError> {
-    let float_involved =
-        matches!(real, Value::Float(_)) || matches!(imag, Value::Float(_));
+    let float_involved = matches!(real, Value::Float(_)) || matches!(imag, Value::Float(_));
     if !float_involved {
         let a = to_ratio(&Num::of(real)?);
         let b = to_ratio(&Num::of(imag)?);
@@ -631,10 +609,13 @@ fn complex_sqrt(real: &Value, imag: &Value) -> Result<Value, EvalError> {
         let im = if w == 0.0 { 0.0 } else { y / (2.0 * w) };
         (w, im)
     } else {
-        // x < 0 forces w > 0, so the division below is safe.
+        // x < 0 forces w > 0, so the division below is safe. The real
+        // part must be |y|/(2w): y/(2w) would flip the sign for y < 0 and
+        // return the root of the conjugate instead of the principal root
+        // (Re(sqrt z) >= 0 always).
         let w = ((t - x) / 2.0).sqrt();
         let im = w.copysign(y);
-        (y / (2.0 * w), im)
+        (y.abs() / (2.0 * w), im)
     };
     make_complex(Value::Float(re), Value::Float(im))
 }
@@ -686,6 +667,479 @@ pub fn sqrt(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
         }
         other => Err(EvalError::type_error("number", other.value_type())),
     }
+}
+
+// ── Transcendental functions ───────────────────────────────────────
+//
+// Real arguments keep the sqrt contract (ADR-053 决定 2): the result is
+// declared inexact by nature, so the float widening is the ordinary
+// tower upcast — every REAL (integer, bigint, rational, float) widens
+// through `trans_f64` and the answer is a Float. Negative real results
+// of a real-valued domain (asin/acos/atan of |x|>1, log/log10 of a
+// negative real, a negative base in pow) produce the COMPLEX principal
+// value instead of an error or a silent NaN, matching the sqrt
+// convention (`(sqrt -1)` → `#c(0 1)`). Complex arguments get the
+// principal value via the logarithmic forms. Non-finite inputs are
+// refused outright, like sqrt.
+
+/// f64 widening for a transcendental argument: every REAL participates,
+/// bigints included — the result is inexact by nature, so no digit
+/// claim is being made and `part_f64`'s signed-infinity guard is the
+/// right widening. `name` lands in the refusal, in the shape sqrt uses.
+fn trans_f64(v: &Value, name: &str) -> Result<f64, EvalError> {
+    let f = part_f64(v)?;
+    if !f.is_finite() {
+        return Err(EvalError::custom(format!(
+            "{name} requires a finite number"
+        )));
+    }
+    Ok(f)
+}
+
+/// The two float halves of a complex argument, finite or refused.
+fn trans_parts(arg: &Value, name: &str) -> Result<(f64, f64), EvalError> {
+    match arg {
+        Value::Complex(c) => {
+            let x = part_f64(&c.0)?;
+            let y = part_f64(&c.1)?;
+            if !x.is_finite() || !y.is_finite() {
+                return Err(EvalError::custom(format!(
+                    "{name} requires a finite number"
+                )));
+            }
+            Ok((x, y))
+        }
+        other => Err(EvalError::type_error("number", other.value_type())),
+    }
+}
+
+/// The principal branch of log on the complex plane: (ln r, θ) with
+/// θ = atan2(y, x) in (−π, π]. The zero point has no logarithm.
+fn complex_log_parts(x: f64, y: f64) -> (f64, f64) {
+    (x.hypot(y).ln(), y.atan2(x))
+}
+
+/// Principal square root of a float complex (Smith's algorithm across
+/// the branch cut). The x < 0 arm keeps the real half non-negative via
+/// |y|: the real part of √z is never negative, so y/(2w) with a
+/// negative y would quietly return the root of the conjugate.
+fn trans_csqrt(x: f64, y: f64) -> (f64, f64) {
+    if x >= 0.0 {
+        let t = x.hypot(y);
+        let w = ((t + x) / 2.0).sqrt();
+        let im = if w == 0.0 { 0.0 } else { y / (2.0 * w) };
+        (w, im)
+    } else {
+        let t = x.hypot(y);
+        let w = ((t - x) / 2.0).sqrt();
+        (y.abs() / (2.0 * w), w.copysign(y))
+    }
+}
+
+/// Principal asin of a+bi: ±i·log(iz + √(1−z²)), with the square-root
+/// sign picked so the result lands in C99's strip (Re ∈ (−π/2, π/2]);
+/// ties (both candidates inside — the real axis, including signed
+/// zeros) put the imaginary part on the sign of y.
+fn trans_casin(x: f64, y: f64) -> (f64, f64) {
+    let s = trans_csqrt(1.0 - x * x + y * y, -2.0 * x * y);
+    let (u1, v1) = complex_log_parts(-y + s.0, x + s.1);
+    let (u2, v2) = complex_log_parts(-y - s.0, x - s.1);
+    // −i·(u+iv) is (v, −u).
+    let (r1, i1) = (v1, -u1);
+    let (r2, i2) = (v2, -u2);
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let in1 = -half_pi < r1 && r1 < half_pi;
+    let in2 = -half_pi < r2 && r2 < half_pi;
+    if in1 != in2 {
+        return if in1 { (r1, i1) } else { (r2, i2) };
+    }
+    // Both candidates land inside (or both outside): the imaginary part
+    // follows the sign of y, signed zero included (C99's asin(conj z) =
+    // conj(asin z)).
+    let y_positive = y > 0.0 || (y == 0.0 && y.is_sign_positive());
+    if y_positive == (i1 >= i2) {
+        (r1, i1)
+    } else {
+        (r2, i2)
+    }
+}
+
+/// Principal acos via π/2 − asin(z) (C99's recommended form; conjugation
+/// symmetry survives both halves).
+fn trans_cacos(x: f64, y: f64) -> (f64, f64) {
+    let (r, i) = trans_casin(x, y);
+    (std::f64::consts::FRAC_PI_2 - r, -i)
+}
+
+/// Principal atan of a+bi: (log(1+iz) − log(1−iz)) / 2i. The branch
+/// points z = ±i have no finite value; C99 pins them to ±i∞.
+fn trans_catan(x: f64, y: f64) -> (f64, f64) {
+    if x == 0.0 && (y == 1.0 || y == -1.0) {
+        return (
+            0.0,
+            if y > 0.0 {
+                f64::INFINITY
+            } else {
+                f64::NEG_INFINITY
+            },
+        );
+    }
+    let (up, vp) = complex_log_parts(1.0 - y, x);
+    let (um, vm) = complex_log_parts(1.0 + y, -x);
+    ((vp - vm) / 2.0, -(up - um) / 2.0)
+}
+
+/// sin z = sin x cosh y + i cos x sinh y.
+fn trans_csin(x: f64, y: f64) -> (f64, f64) {
+    (x.sin() * y.cosh(), x.cos() * y.sinh())
+}
+
+/// cos z = cos x cosh y − i sin x sinh y.
+fn trans_ccos(x: f64, y: f64) -> (f64, f64) {
+    (x.cos() * y.cosh(), -(x.sin() * y.sinh()))
+}
+
+/// tan z = (sin 2x + i sinh 2y) / (cos 2x + cosh 2y) — stable where the
+/// naive sin/cos quotient is not. A vanished denominator (Im z = 0 with
+/// cos 2x = −1 exactly) falls back to the naive quotient, which still
+/// yields the large finite value the pole approaches.
+fn trans_ctan(x: f64, y: f64) -> (f64, f64) {
+    let denom = (2.0 * x).cos() + (2.0 * y).cosh();
+    if denom == 0.0 {
+        let (sr, si) = trans_csin(x, y);
+        let (cr, ci) = trans_ccos(x, y);
+        let abs2 = cr * cr + ci * ci;
+        return ((sr * cr + si * ci) / abs2, (si * cr - sr * ci) / abs2);
+    }
+    ((2.0 * x).sin() / denom, (2.0 * y).sinh() / denom)
+}
+
+/// e^z = e^x (cos y + i sin y).
+fn trans_cexp(x: f64, y: f64) -> (f64, f64) {
+    let e = x.exp();
+    (e * y.cos(), e * y.sin())
+}
+
+/// sinh z = sinh x cos y + i cosh x sin y.
+fn trans_csinh(x: f64, y: f64) -> (f64, f64) {
+    (x.sinh() * y.cos(), x.cosh() * y.sin())
+}
+
+/// cosh z = cosh x cos y + i sinh x sin y.
+fn trans_ccosh(x: f64, y: f64) -> (f64, f64) {
+    (x.cosh() * y.cos(), x.sinh() * y.sin())
+}
+
+/// tanh z = (sinh 2x + i sin 2y) / (cosh 2x + cos 2y).
+fn trans_ctanh(x: f64, y: f64) -> (f64, f64) {
+    let denom = (2.0 * x).cosh() + (2.0 * y).cos();
+    ((2.0 * x).sinh() / denom, (2.0 * y).sin() / denom)
+}
+
+/// The result of a transcendental whose complex extension is whole-line
+/// (sin/cos/tan/exp and the hyperbolic family): a REAL widens and takes
+/// the real function; a complex takes the two-part principal form. Both
+/// routes share the arity/type/finite contracts.
+fn trans_whole_line(
+    args: &[Value],
+    name: &str,
+    real: fn(f64) -> f64,
+    complex_route: fn(f64, f64) -> (f64, f64),
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Complex(_) => {
+            let (x, y) = trans_parts(&args[0], name)?;
+            let (r, i) = complex_route(x, y);
+            make_complex(Value::Float(r), Value::Float(i))
+        }
+        real_arg => {
+            let x = trans_f64(real_arg, name)?;
+            Ok(Value::Float(real(x)))
+        }
+    }
+}
+
+/// The result of a REAL transcendental whose real-line domain is
+/// restricted (asin/acos of |x|>1, log of a negative real): inside the
+/// domain the float answer; outside it the complex principal value,
+/// matching the sqrt convention. Complex arguments always take the
+/// complex route.
+fn trans_real_or_complex(
+    args: &[Value],
+    name: &str,
+    real: fn(f64) -> Option<f64>,
+    complex_route: fn(f64, f64) -> (f64, f64),
+) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    match &args[0] {
+        Value::Complex(_) => {
+            let (x, y) = trans_parts(&args[0], name)?;
+            let (r, i) = complex_route(x, y);
+            make_complex(Value::Float(r), Value::Float(i))
+        }
+        real_arg => {
+            let x = trans_f64(real_arg, name)?;
+            match real(x) {
+                Some(v) => Ok(Value::Float(v)),
+                // Off the real branch: the complex principal value.
+                None => {
+                    let (r, i) = complex_route(x, 0.0);
+                    make_complex(Value::Float(r), Value::Float(i))
+                }
+            }
+        }
+    }
+}
+
+/// (sin x) — the sine of x, radians (C99 sin). Complex arguments get
+/// the principal value sin z = sin x cosh y + i cos x sinh y; non-finite
+/// inputs are refused.
+pub fn sin(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "sin", f64::sin, trans_csin)
+}
+
+/// (cos x) — the cosine of x, radians (C99 cos). Complex arguments get
+/// the principal value cos z = cos x cosh y − i sin x sinh y; non-finite
+/// inputs are refused.
+pub fn cos(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "cos", f64::cos, trans_ccos)
+}
+
+/// (tan x) — the tangent of x, radians (C99 tan). Complex arguments get
+/// the stable two-part form; non-finite inputs are refused.
+pub fn tan(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "tan", f64::tan, trans_ctan)
+}
+
+/// (asin x) — the arc sine. |x| ≤ 1 returns the float angle; |x| > 1
+/// returns the complex principal value (the sqrt convention); ±1 pins
+/// to ±π/2 with a signed-zero imaginary half. Complex arguments get the
+/// principal strip value.
+pub fn asin(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_real_or_complex(
+        args,
+        "asin",
+        |x| if x.abs() <= 1.0 { Some(x.asin()) } else { None },
+        trans_casin,
+    )
+}
+
+/// (acos x) — the arc cosine. |x| ≤ 1 returns the float angle; |x| > 1
+/// returns the complex principal value (the sqrt convention); 1 pins to
+/// the float 0. Complex arguments get the principal value.
+pub fn acos(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_real_or_complex(
+        args,
+        "acos",
+        |x| if x.abs() <= 1.0 { Some(x.acos()) } else { None },
+        trans_cacos,
+    )
+}
+
+/// (atan x) — the arc tangent. Every finite real is in domain
+/// (C99 atan); complex arguments get the principal value with the
+/// branch points z = ±i pinned to ±i∞ per C99.
+pub fn atan(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_real_or_complex(args, "atan", |x| Some(x.atan()), trans_catan)
+}
+
+/// (atan2 y x) — the two-argument arc tangent: the angle of the point
+/// (x, y) in (−π, π]. The origin has no angle and is refused; ±0 signs
+/// pick the quadrant like C99's atan2. Reals only — the tower has no
+/// complex atan2.
+pub fn atan2_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    for arg in args {
+        if matches!(arg, Value::Complex(_)) {
+            return Err(EvalError::type_error("real number", "complex"));
+        }
+    }
+    let y = trans_f64(&args[0], "atan2")?;
+    let x = trans_f64(&args[1], "atan2")?;
+    if y == 0.0 && x == 0.0 {
+        return Err(EvalError::custom("atan2 is undefined at the origin (0, 0)"));
+    }
+    Ok(Value::Float(y.atan2(x)))
+}
+
+/// (exp x) — e raised to x (C99 exp). Complex arguments get
+/// e^z = e^x (cos y + i sin y).
+pub fn exp(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "exp", f64::exp, trans_cexp)
+}
+
+/// (log x) — the natural logarithm. Positive x returns the float; a
+/// negative real returns the complex principal value ln|x| + iπ (the
+/// sqrt convention); 0 has no logarithm and is refused. Complex
+/// arguments get the principal branch (−π, π].
+pub fn log(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    log_common(args, "log", false)
+}
+
+/// (log10 x) — the base-10 logarithm. Same contract as log with a
+/// π/ln10 imaginary half on the negative-real branch.
+pub fn log10(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    log_common(args, "log10", true)
+}
+
+/// The shared log/log10 core: a non-complex argument goes through the
+/// real arm (positive line → float, otherwise the principal branch);
+/// complexes go through the principal branch scaled by 1/ln 10 for the
+/// base-10 form.
+fn log_common(args: &[Value], name: &str, base10: bool) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let scale = |(r, theta): (f64, f64)| {
+        if base10 {
+            (r / std::f64::consts::LN_10, theta / std::f64::consts::LN_10)
+        } else {
+            (r, theta)
+        }
+    };
+    match &args[0] {
+        Value::Complex(_) => {
+            let (x, y) = trans_parts(&args[0], name)?;
+            let (r, theta) = scale(complex_log_parts(x, y));
+            make_complex(Value::Float(r), Value::Float(theta))
+        }
+        real_arg => {
+            let x = trans_f64(real_arg, name)?;
+            if x > 0.0 {
+                return Ok(Value::Float(if base10 { x.log10() } else { x.ln() }));
+            }
+            if x == 0.0 {
+                return Err(EvalError::custom(format!(
+                    "{name} of zero has no logarithm"
+                )));
+            }
+            // A negative real: ln|x| + iπ (or the π/ln10 form), the
+            // principal value on the branch cut — the sqrt convention.
+            let (r, theta) = scale(complex_log_parts(x, 0.0));
+            make_complex(Value::Float(r), Value::Float(theta))
+        }
+    }
+}
+
+/// (pow base exponent) — base raised to exponent as floats (C99 pow).
+/// An integer base with a non-negative integer exponent is computed
+/// exactly: `(pow 2 10)` is exactly 1024.0, not the powf rounding.
+/// Other reals take f64::powf; a negative base with a non-integral
+/// exponent returns the complex principal value (the sqrt convention);
+/// `0^0` is 1.0, `0` to a negative power is the typed division by
+/// zero. Complex arguments (either side) go through the exponential
+/// form e^(w log z).
+pub fn pow(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    if matches!(args[0], Value::Complex(_)) || matches!(args[1], Value::Complex(_)) {
+        let (br, bi, er, ei) = match (&args[0], &args[1]) {
+            (Value::Complex(_), other) => {
+                let (x, y) = trans_parts(&args[0], "pow")?;
+                let e = trans_f64(other, "pow")?;
+                (x, y, e, 0.0)
+            }
+            (other, Value::Complex(_)) => {
+                let b = trans_f64(other, "pow")?;
+                let (x, y) = trans_parts(&args[1], "pow")?;
+                (b, 0.0, x, y)
+            }
+            _ => unreachable!("complex check above"),
+        };
+        if br == 0.0 && bi == 0.0 && (er < 0.0 || (er == 0.0 && ei == 0.0)) {
+            return Err(EvalError::division_by_zero());
+        }
+        let (lr, la) = complex_log_parts(br, bi);
+        let pr = er * lr - ei * la;
+        let pim = er * la + ei * lr;
+        let e = pr.exp();
+        return make_complex(Value::Float(e * pim.cos()), Value::Float(e * pim.sin()));
+    }
+    let base = trans_f64(&args[0], "pow")?;
+    let exponent = trans_f64(&args[1], "pow")?;
+    // Exact integer powers: the contract pins (pow 2 10) = 1024.0, and
+    // f64::powf already returns exactly that; big integer exponents are
+    // where powf drifts, so exact repeated squaring covers them. The
+    // base must fit i64 (beyond that the float already has no exact
+    // units digit to preserve) and the exponent u64.
+    if base.fract() == 0.0
+        && exponent.fract() == 0.0
+        && exponent.abs() <= 9.007_199_254_740_992e15
+        && base.abs() <= 9.007_199_254_740_992e15
+    {
+        let b = base as i64;
+        let e = exponent as i64;
+        if e >= 0 {
+            let mut acc = 1.0f64;
+            let mut squared = b as f64;
+            let mut remaining = e as u64;
+            while remaining > 0 {
+                if remaining & 1 == 1 {
+                    acc *= squared;
+                }
+                squared *= squared;
+                remaining >>= 1;
+            }
+            return Ok(Value::Float(acc));
+        }
+    }
+    if base < 0.0 && exponent.fract() != 0.0 {
+        // The real branch is empty; the complex principal value.
+        let (lr, la) = complex_log_parts(base, 0.0);
+        let pr = exponent * lr;
+        let pim = exponent * la;
+        let e = pr.exp();
+        return make_complex(Value::Float(e * pim.cos()), Value::Float(e * pim.sin()));
+    }
+    if base == 0.0 && exponent < 0.0 {
+        return Err(EvalError::division_by_zero());
+    }
+    Ok(Value::Float(base.powf(exponent)))
+}
+
+/// (pi) — the circle constant π as a float. Zero-argument native
+/// (the `(rand)`/`(now-ms)` convention); a supplied argument is an
+/// arity error.
+pub fn pi(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if !args.is_empty() {
+        return Err(EvalError::wrong_arg_count(0, args.len()));
+    }
+    Ok(Value::Float(std::f64::consts::PI))
+}
+
+/// (e) — Euler's number as a float. Zero-argument native, same
+/// convention as (pi).
+pub fn e(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if !args.is_empty() {
+        return Err(EvalError::wrong_arg_count(0, args.len()));
+    }
+    Ok(Value::Float(std::f64::consts::E))
+}
+
+/// (sinh x) — the hyperbolic sine (C99 sinh). Complex arguments get
+/// sinh z = sinh x cos y + i cosh x sin y.
+pub fn sinh(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "sinh", f64::sinh, trans_csinh)
+}
+
+/// (cosh x) — the hyperbolic cosine (C99 cosh). Complex arguments get
+/// cosh z = cosh x cos y + i sinh x sin y.
+pub fn cosh(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "cosh", f64::cosh, trans_ccosh)
+}
+
+/// (tanh x) — the hyperbolic tangent (C99 tanh). Complex arguments get
+/// tanh z = (sinh 2x + i sin 2y) / (cosh 2x + cos 2y).
+pub fn tanh(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    trans_whole_line(args, "tanh", f64::tanh, trans_ctanh)
 }
 
 // ── mod / rem (ADR-053 决定 3) ─────────────────────────────────────
@@ -743,8 +1197,12 @@ fn remainder(args: &[Value], floor: bool, name: &str) -> Result<Value, EvalError
             }
             // The ratio form has no machine edge: i64::MIN mod -1
             // reduces to 0 through the bigint instead of panicking.
-            let quotient = (ar.clone() / br.clone());
-            let q = if floor { quotient.floor() } else { quotient.trunc() };
+            let quotient = &ar / &br;
+            let q = if floor {
+                quotient.floor()
+            } else {
+                quotient.trunc()
+            };
             let r = ar - br * Ratio::from(q);
             Ok(rat_value(r))
         }
@@ -827,11 +1285,7 @@ fn round_ratio_ties_even(r: &Ratio<BigInt>) -> BigInt {
             }
         }
     };
-    if negative {
-        -magnitude
-    } else {
-        magnitude
-    }
+    if negative { -magnitude } else { magnitude }
 }
 
 /// The single-value rounding family: integers keep themselves, rationals
@@ -1000,12 +1454,8 @@ fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
             Ok(Order::from_cmp(*x, *y))
         }
         // Exact integers order numerically across widths (ADR-028 细则).
-        (Value::Integer(x), Value::BigInt(y)) => {
-            Ok(order_of(BigInt::from(*x).cmp(y)))
-        }
-        (Value::BigInt(x), Value::Integer(y)) => {
-            Ok(order_of((**x).cmp(&BigInt::from(*y))))
-        }
+        (Value::Integer(x), Value::BigInt(y)) => Ok(order_of(BigInt::from(*x).cmp(y))),
+        (Value::BigInt(x), Value::Integer(y)) => Ok(order_of((**x).cmp(&BigInt::from(*y)))),
         (Value::BigInt(x), Value::BigInt(y)) => Ok(order_of((**x).cmp(y))),
         // Rationals join the exact order (ADR-053 决定 2).
         (Value::Rational(x), Value::Rational(y)) => Ok(order_of((**x).cmp(&**y))),
@@ -1015,8 +1465,12 @@ fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
         (Value::Integer(x), Value::Rational(y)) => {
             Ok(order_of(Ratio::from(BigInt::from(*x)).cmp(&**y)))
         }
-        (Value::Rational(x), Value::BigInt(y)) => Ok(order_of((**x).cmp(&Ratio::from((**y).clone())))),
-        (Value::BigInt(x), Value::Rational(y)) => Ok(order_of(Ratio::from((**x).clone()).cmp(&**y))),
+        (Value::Rational(x), Value::BigInt(y)) => {
+            Ok(order_of((**x).cmp(&Ratio::from((**y).clone()))))
+        }
+        (Value::BigInt(x), Value::Rational(y)) => {
+            Ok(order_of(Ratio::from((**x).clone()).cmp(&**y)))
+        }
         // Exact vs float through the float's exact binary expansion —
         // the same rule `=` uses; non-finite floats still refuse to
         // order (they are not values on a line).
@@ -1688,6 +2142,208 @@ const SQRT_META: NativeMetadata = NativeMetadata {
   ;; => #c(0 1)",
 };
 
+const SIN_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(sin x) — 返回 x 的正弦（弧度制）。
+实数返回浮点；复数返回主值 sin z = sin x cosh y + i cos x sinh y；非有限数拒绝。
+  (sin 0)
+  ;; => 0.0
+
+  (sin (/ (pi) 2))
+  ;; => 1.0",
+};
+
+const COS_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(cos x) — 返回 x 的余弦（弧度制）。
+实数返回浮点；复数返回主值 cos z = cos x cosh y − i sin x sinh y；非有限数拒绝。
+  (cos 0)
+  ;; => 1.0
+
+  (cos (pi))
+  ;; => -1.0",
+};
+
+const TAN_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(tan x) — 返回 x 的正切（弧度制）。
+实数返回浮点；复数取稳定式 (sin 2x + i sinh 2y) / (cos 2x + cosh 2y)；非有限数拒绝。
+  (tan 0)
+  ;; => 0.0
+
+  (tan (/ (pi) 4))
+  ;; => 0.9999999999999999",
+};
+
+const ASIN_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(asin x) — 返回 x 的反正弦主值。
+|x| ≤ 1 返回浮点角；|x| > 1 返回复数主值（与 sqrt 的负实数约定一致，(asin 2) → #c(π/2 1.3169...)）；复数返回 C99 主条带内的值；非有限数拒绝。
+  (asin 1)
+  ;; => 1.5707963267948966
+
+  (asin 2)
+  ;; => #c(1.5707963267948966 1.3169578969248166)",
+};
+
+const ACOS_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(acos x) — 返回 x 的反余弦主值。
+|x| ≤ 1 返回浮点角；|x| > 1 返回复数主值（与 sqrt 的负实数约定一致）；复数返回主值；非有限数拒绝。
+  (acos 1)
+  ;; => 0.0
+
+  (acos -1)
+  ;; => 3.141592653589793",
+};
+
+const ATAN_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(atan x) — 返回 x 的反正切主值。
+一切有限实数都在定义域内，返回浮点；复数返回主值（枝点 z = ±i 按 C99 钉在 ±i∞）；非有限数拒绝。
+  (atan 1)
+  ;; => 0.7853981633974483
+
+  (atan 0)
+  ;; => 0.0",
+};
+
+const ATAN2_META: NativeMetadata = NativeMetadata {
+    params: &["y", "x"],
+    rest: None,
+    category: "numeric",
+    doc: "(atan2 y x) — 返回点 (x, y) 的辐角，范围 (−π, π]。
+两参数弧度制反正切（C99 atan2）：±0 的符号参与象限判定；原点 (0, 0) 无辐角，是错误；只收实数，复数拒绝；非有限数拒绝。
+  (atan2 1 1)
+  ;; => 0.7853981633974483
+
+  (atan2 0 -1)
+  ;; => 3.141592653589793",
+};
+
+const EXP_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(exp x) — 返回 e 的 x 次幂。
+实数返回浮点；复数按 e^z = e^x (cos y + i sin y)；非有限数拒绝。
+  (exp 0)
+  ;; => 1.0
+
+  (exp 1)
+  ;; => 2.718281828459045",
+};
+
+const LOG_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(log x) — 返回 x 的自然对数（主值）。
+正实数返回浮点；负实数返回复数主值 ln|x| + iπ（与 sqrt 的负实数约定一致）；0 没有对数，是错误；复数取 (−π, π] 主枝；非有限数拒绝。
+  (log (exp 2))
+  ;; => 2.0
+
+  (log -1)
+  ;; => #c(0 3.141592653589793)",
+};
+
+const LOG10_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(log10 x) — 返回 x 的以 10 为底的对数（主值）。
+与 log 同一约定，负实数虚部是 π/ln10；0 没有对数，是错误；非有限数拒绝。
+  (log10 1000)
+  ;; => 3.0
+
+  (log10 -100)
+  ;; => #c(2 1.3643763538418412)",
+};
+
+const POW_META: NativeMetadata = NativeMetadata {
+    params: &["base", "exponent"],
+    rest: None,
+    category: "numeric",
+    doc: "(pow base exponent) — 返回 base 的 exponent 次幂（浮点）。
+整数底与非负整数指数走精确的快速幂，(pow 2 10) 精确等于 1024.0；其余实数走 C99 powf；负底的非整数指数返回复数主值（与 sqrt 的负实数约定一致）；0 的 0 次幂是 1.0，0 的负次幂是除零错误；任一侧为复数时按 e^(w log z) 计算主值；非有限数拒绝。
+  (pow 2 10)
+  ;; => 1024.0
+
+  (pow 2 0.5)
+  ;; => 1.4142135623730951",
+};
+
+const PI_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: None,
+    category: "numeric",
+    doc: "(pi) — 圆周率 π 的浮点值。
+零参原生（与 (rand)、(now-ms) 同一约定）；不接受参数。
+  (pi)
+  ;; => 3.141592653589793",
+};
+
+const E_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: None,
+    category: "numeric",
+    doc: "(e) — 自然对数的底 e 的浮点值。
+零参原生（与 (pi) 同一约定）；不接受参数。
+  (e)
+  ;; => 2.718281828459045",
+};
+
+const SINH_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(sinh x) — 返回 x 的双曲正弦。
+实数返回浮点；复数按 sinh z = sinh x cos y + i cosh x sin y；非有限数拒绝。
+  (sinh 0)
+  ;; => 0.0
+
+  (sinh 1)
+  ;; => 1.1752011936438014",
+};
+
+const COSH_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(cosh x) — 返回 x 的双曲余弦。
+实数返回浮点；复数按 cosh z = cosh x cos y + i sinh x sin y；非有限数拒绝。
+  (cosh 0)
+  ;; => 1.0
+
+  (cosh 1)
+  ;; => 1.5430806348152437",
+};
+
+const TANH_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "numeric",
+    doc: "(tanh x) — 返回 x 的双曲正切。
+实数返回浮点；复数按 (sinh 2x + i sin 2y) / (cosh 2x + cos 2y)；非有限数拒绝。
+  (tanh 0)
+  ;; => 0.0
+
+  (tanh 1)
+  ;; => 0.7615941559557649",
+};
+
 const ABS_META: NativeMetadata = NativeMetadata {
     params: &["x"],
     rest: None,
@@ -1963,6 +2619,86 @@ pub fn register(env: &Gc<Env>) {
         "sqrt".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("sqrt", sqrt).with_metadata(&SQRT_META),
+        )),
+    );
+    env.set(
+        "sin".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("sin", sin).with_metadata(&SIN_META))),
+    );
+    env.set(
+        "cos".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("cos", cos).with_metadata(&COS_META))),
+    );
+    env.set(
+        "tan".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("tan", tan).with_metadata(&TAN_META))),
+    );
+    env.set(
+        "asin".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("asin", asin).with_metadata(&ASIN_META),
+        )),
+    );
+    env.set(
+        "acos".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("acos", acos).with_metadata(&ACOS_META),
+        )),
+    );
+    env.set(
+        "atan".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("atan", atan).with_metadata(&ATAN_META),
+        )),
+    );
+    env.set(
+        "atan2".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("atan2", atan2_fn).with_metadata(&ATAN2_META),
+        )),
+    );
+    env.set(
+        "exp".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("exp", exp).with_metadata(&EXP_META))),
+    );
+    env.set(
+        "log".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("log", log).with_metadata(&LOG_META))),
+    );
+    env.set(
+        "log10".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("log10", log10).with_metadata(&LOG10_META),
+        )),
+    );
+    env.set(
+        "pow".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("pow", pow).with_metadata(&POW_META))),
+    );
+    env.set(
+        "pi".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("pi", pi).with_metadata(&PI_META))),
+    );
+    env.set(
+        "e".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("e", e).with_metadata(&E_META))),
+    );
+    env.set(
+        "sinh".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("sinh", sinh).with_metadata(&SINH_META),
+        )),
+    );
+    env.set(
+        "cosh".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("cosh", cosh).with_metadata(&COSH_META),
+        )),
+    );
+    env.set(
+        "tanh".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("tanh", tanh).with_metadata(&TANH_META),
         )),
     );
     env.set(
