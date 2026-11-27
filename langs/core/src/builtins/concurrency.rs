@@ -23,6 +23,9 @@ use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{FutureCell, NativeFn, NativeMetadata, Value};
 
+// future-call 经 crate::vm::engine::call_value 统一调函数值（FIX-CONC-1）：
+// 编译面函数 body 是 Sexp::Nil，只有 compiled 产物有效，手工 eval_expr 会静默求值 nil。
+
 // ── Registration metadata (L7 第二批) ───────────────────────────────
 // doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
 // 约定见 docs/libdoc-convention.md。本域全部是同步占位语义（ADR-012）：
@@ -122,11 +125,16 @@ pub fn future_call_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
         other => return Err(EvalError::type_error("function", other.value_type())),
     };
 
-    let pair = Gc::new(FutureCell::new());
-    let env = Env::bind(&func.env, &func.params, &[])?;
+    // FIX-CONC-1: invoke through the shared call entry instead of
+    // `eval_expr(&func.body)` — a compiled function's `body` is `Sexp::Nil`
+    // (only its `compiled` artifact is valid), so the old path evaluated
+    // nothing and deref saw nil. `call_value` dispatches compiled functions
+    // to the VM, interpreted ones through `eval::apply`, and trampolines
+    // tail calls (the old `.into_value()` would have panicked on TailCall).
     // Synchronous placeholder (ADR-012): f runs on this thread right now, so
     // an eval error IS this call's error — swallow-to-nil would hide it.
-    let val = engine.eval_expr(&func.body, &env, false)?.into_value();
+    let val = crate::vm::engine::call_value(Value::Function(func), Vec::new(), engine)?;
+    let pair = Gc::new(FutureCell::new());
     pair.deliver(val);
     Ok(Value::Future(pair))
 }

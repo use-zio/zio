@@ -120,8 +120,11 @@
 
 * 待核实
 
-- *VERIFY-ZOS-1（find-class doc 错误）*：zos_access.rs 多处
-  docstring 用 =(find-class 'Point)= 作示例，但该名字未注册——文档
-  错误，待内建 doc 修正（本规范按实测写）。
+- *VERIFY-ZOS-1（find-class doc 错误）→ 已修（2026-11-27）*：
+  zos_access.rs 四处 docstring（class-direct-superclasses /
+  class-precedence-list / class-slots / slot-definitions）原用
+  =(find-class 'Point)= 作示例，但该名字未注册。已改为直接用
+  =defclass= 绑定的类名（=(class-slots Point)= → =(x y)=，实测过）；
+  类对象经 =defclass= 的名字绑定获得，无独立 find-class 入口。
 - *待补用例*：R-ZOS-01/02/03/04/06 各至少一条（目录建议
   tests/conformance/09-objects-zos/）。

@@ -173,6 +173,11 @@ pub fn line_col_of(source: &str, line_starts: &[BytePos], offset: usize) -> (usi
 pub struct SourceMap {
     files: Mutex<Vec<Option<SourceFile>>>,
     next_id: AtomicUsize,
+    /// Sources registered as engine-shipped stdlib (FIX-LIB-2). Errors
+    /// escaping a stdlib body re-attribute to the caller's frame, so
+    /// span decoration must skip these files and let the error surface
+    /// at the first non-stdlib frame instead.
+    stdlib_ids: Mutex<Vec<usize>>,
 }
 
 impl SourceMap {
@@ -183,6 +188,7 @@ impl SourceMap {
         SourceMap {
             files: Mutex::new(files),
             next_id: AtomicUsize::new(1),
+            stdlib_ids: Mutex::new(Vec::new()),
         }
     }
 
@@ -196,6 +202,20 @@ impl SourceMap {
         }
         files[id.0] = Some(file);
         id
+    }
+
+    /// Register a source as engine-shipped stdlib. Only the bootstrap
+    /// (`core.zio`) uses this — file modules, even standard ones, are
+    /// ordinary sources and keep their own spans (FIX-LIB-2).
+    pub fn register_stdlib(&self, name: String, source: String) -> SourceId {
+        let id = self.register(name, source);
+        self.stdlib_ids.lock().push(id.0);
+        id
+    }
+
+    /// Whether this source was registered as engine-shipped stdlib.
+    pub fn is_stdlib(&self, id: SourceId) -> bool {
+        self.stdlib_ids.lock().contains(&id.0)
     }
 
     /// Validate a source-backed span without copying its registered source.

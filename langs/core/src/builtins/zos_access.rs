@@ -72,7 +72,7 @@ static CLASS_DIRECT_SUPERCLASSES_META: NativeMetadata = NativeMetadata {
     doc: "(class-direct-superclasses class) — 返回 class 的直接超类名列表。
 class 必须是类对象；返回的是名字符号组成的列表。
 
-  (class-direct-superclasses (find-class 'Point))
+  (class-direct-superclasses Point)
   ;; => (Object)（示例）",
     category: "zos-access",
 };
@@ -83,7 +83,7 @@ static CLASS_PRECEDENCE_LIST_META: NativeMetadata = NativeMetadata {
     doc: "(class-precedence-list class) — 返回 class 的类优先级列表（CPL）。
 class 必须是类对象；按从近到远的顺序返回名字符号组成的列表。
 
-  (class-precedence-list (find-class 'Point))
+  (class-precedence-list Point)
   ;; => (Point Object)（示例）",
     category: "zos-access",
 };
@@ -94,7 +94,7 @@ static CLASS_SLOTS_META: NativeMetadata = NativeMetadata {
     doc: "(class-slots class) — 返回 class 定义的槽名列表。
 class 必须是类对象；返回槽名符号组成的列表。
 
-  (class-slots (find-class 'Point))
+  (class-slots Point)
   ;; => (x y)（示例）",
     category: "zos-access",
 };
@@ -106,7 +106,7 @@ static SLOT_DEFINITIONS_META: NativeMetadata = NativeMetadata {
 与 class-slots 相同的反射入口，按槽定义视角命名的别名；
 class 必须是类对象。
 
-  (slot-definitions (find-class 'Point))
+  (slot-definitions Point)
   ;; => (x y)（示例）",
     category: "zos-access",
 };

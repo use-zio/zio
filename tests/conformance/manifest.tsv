@@ -59,3 +59,4 @@
 12-stdlib/006-spit-slurp-overwrite.zio|output|new
 12-stdlib/007-get-default.zio|output|:dflt
 12-stdlib/008-nth-out-of-bounds.zio|error|index out of bounds: index 5 but length is 2
+08-concurrency/006-future-call-deref.zio|output|42

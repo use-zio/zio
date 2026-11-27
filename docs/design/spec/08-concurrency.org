@@ -21,27 +21,32 @@
   block)=；非 future/promise 实参报 =expected future or promise=
   类错误。
 - 适用：core，全版本（同步占位面）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:133-137（promise_fn）、:139-158（deliver_fn）、:160-185（deref_fn）
+- 实现锚点：langs/core/src/builtins/concurrency.rs:142-145（promise_fn）、:147-163（deliver_fn）、:165-187（deref_fn）
 - 合同测试：待补合同
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-012]]（同步占位）
 
-*** R-CONC-02 future-call：已知缺陷 FIX-CONC-1
+*** R-CONC-02 future-call（FIX-CONC-1 已修，2026-11-27）
 
-- 级别：未定义（现状记录 + 已知缺陷）
-- 正文：*现状*：=(future-call f)= 返回 =#<future>= 对象。*已知缺陷
-  FIX-CONC-1*：thunk 并未执行——=(deref (future-call (fn [] 42)))=
-  返回 nil 而不是 42（release CLI 复现）；thunk 内抛错同样被吞成
-  nil（=(deref (future-call (fn [] (error "boom"))))= → nil）。根因
-  是同步运行时用 =eval_expr(&func.body)= 重求值函数体，而编译期函数
-  对象只有编译产物有效（concurrency.rs:113-131）。内建 docstring
-  声称「deref 得到 42」与实测矛盾，以实测为准。future-call 的最终
-  语义（立即执行？并发执行？交付错误还是吞掉？）待正式化裁决
-  （[[00-conventions.org][OPEN-7]]）；缺陷修复后本条升级为必须级。
+- 级别：必须（同步占位面）
+- 正文：=(future-call f)= 立即在当前线程上求值 thunk f 并把结果包成
+  =#<future>= 返回（同步占位，ADR-012；没有后台线程）。*已修缺陷
+  FIX-CONC-1*（2026-11-27）：旧实现用 =eval_expr(&func.body)= 手工重
+  求值函数体，而编译期函数对象的 =body= 恒为 =Sexp::Nil=（只有
+  =compiled= 产物有效），导致 =(deref (future-call (fn [] 42)))= 吞
+  成 nil、thunk 内错误同样被吞。现经统一调用入口 =call_value= 分派
+  （编译面走 VM、解释面走 =eval::apply=、尾部调用有 trampoline）：
+  =(deref (future-call (fn [] 42)))= ⇒ =42=；thunk 求值错误就是本次
+  调用的错误（不吞、不重抛——同步占位下两者对单线程观察者等价）；
+  带参 thunk 按 arity 如实拒绝。future-call 的最终并发语义（真并发
+  执行？错误存槽重抛？）仍待正式化裁决（[[00-conventions.org][OPEN-7]]）。
 - 适用：core 0.7.x（同步占位）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:113-131（future_call_fn）、:24-34（与实现矛盾的 doc）
-- 合同测试：待补合同（修复时应钉 (deref (future-call (fn [] 42))) ⇒ 42）
-- 验证用例：待补用例
+- 实现锚点：langs/core/src/builtins/concurrency.rs:118-141（future_call_fn，call_value 分派）
+- 合同测试：langs/core/tests/concurrency_contract.rs（6 测试：三面
+  deref⇒42、def 过的编译面 thunk、错误即调用错误、带参 arity、
+  promise/deliver/deref 不回退、未交付报错）
+- 验证用例：tests/conformance/08-concurrency/006-future-call-deref.zio
+  （manifest 同步登记）
 - 相关决定：[[../adrs.org][ADR-012]]；[[00-conventions.org][OPEN-7]]
 
 * 通道
@@ -55,7 +60,7 @@
   未来并发化后「满/空」语义（阻塞、背压、关闭协议）另定；当前
   没有通道关闭原语。
 - 适用：core 0.7.x（同步占位）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:187-201（chan_fn）、:203-216（send_fn）、:218-228（recv_fn）、:1-20（头注释两差异）
+- 实现锚点：langs/core/src/builtins/concurrency.rs:189-205（chan_fn）、:207-219（send_fn）、:221-230（recv_fn）、:1-20（头注释两差异）
 - 合同测试：待补合同
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-012]]

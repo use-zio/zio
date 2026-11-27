@@ -7,6 +7,12 @@
 
 - 对齐 Rust workspace、npm 包与站点的构建身份。
 - 架构复位的实施顺序与验收记录见[当前计划](docs/plan/architecture-reset.md)。
+- 修 FIX-CONC-1：`(deref (future-call (fn [] 42)))` 不再吞成 nil——future-call 经统一调用入口分派（编译函数上 VM），thunk 求值错误作为本次调用的错误抛出（R-CONC-02 升级为必须级）。
+- 修 FIX-MOD-1：文件模块的 `(module :name :export […] …)` 包裹形态与内联一致——装载器复用文件自身注册的模块，不再被空导出合成模块覆盖（R-MOD-03 升级为两形态必须级）。
+- 修 VERIFY-LIB-2：stdlib（core.zio）内部引发的错误 span 穿出到用户调用位，不再指向 stdlib 内部行（两面过滤，错误 span 归属升级为必须级）。
+- 修 VERIFY-ZOS-1：`class-slots` 等四处内建 docstring 改用 `defclass` 绑定的类名，不再教不存在的 `find-class` 入口。
+- 三面统一 conformance runner 落地：58 例 × 3 后端逐例跑，VM 权威面零例外，AST/meta 分歧走台账双向强制（R-CONF-03）；meta 面补齐 `apply` 尾集合展开、`sort` 一参默认 `<`、`map` 多集合 zip-shortest。
+- 13 章 FFI 用例补齐：宿主面 `ffi_contract.rs`（rs/ 别名同一性、policy 臂展、跨界拒绝形态）与嵌入面 `ffi_embed_contract.rs`（三入口）。
 
 ## 0.7.1 — 2026-11-25
 

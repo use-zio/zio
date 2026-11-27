@@ -299,7 +299,16 @@ fn eval_inner(
         return Err(EvalError::step_limit_exhausted(observation.fuel_spent()));
     }
     let result = eval_inner_observed(expr, env, tail, engine);
-    let result = result.map_err(|error| error.with_fallback_span(expr.span()));
+    // FIX-LIB-2: a form inside engine-shipped stdlib source does not claim
+    // the error — the span stays unset so the error surfaces at the first
+    // non-stdlib frame (the user's call site), matching R-ERR-02's
+    // call-site attribution for code the user did not write.
+    let result = result.map_err(|error| {
+        let span = expr
+            .span()
+            .filter(|span| !engine.source_map().is_stdlib(span.source_id));
+        error.with_fallback_span(span)
+    });
     if observation.is_active() {
         if let Err(error) = &result {
             let message = error.to_string();

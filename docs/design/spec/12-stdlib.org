@@ -246,9 +246,18 @@
   map/set，与读法 #{…} 的 set 语义不连贯，属要修的缺陷。修复后 conj
   对 map/set 的行为升级为必须级条款（锚点 collections.rs 注册面；
   持久化 set 的 conj/disj 在 libs/std/persistent.zio 另有版本）。
-- *VERIFY-LIB-2（stdlib 错误的 span 归属）→ 已知缺陷 FIX-LIB-2*：
-  实测 =(nth [1 2] 5)= 错误 span 指 core.zio 内部（=at line 227, col
-  11=，nth 的 get 调用位），不是用户脚本行——stdlib 包装层调用丢失
-  用户调用点 span，属要修的缺陷（对照 [[11-errors.org][R-ERR-02]] 的
-  span 归属）。修复后错误 span 归属升级为必须级。
+- *VERIFY-LIB-2（stdlib 错误的 span 归属）→ 已修 FIX-LIB-2
+  （2026-11-27）*：实测 =(nth [1 2] 5)= 错误 span 曾指 core.zio 内部
+  （=at line 227, col 11=，nth 的 =error= 调用位），不是用户脚本行。
+  修复规则与 [[11-errors.org][R-ERR-02]] 的宏展开归点一致：bootstrap
+  注册 =core.zio= 时打 stdlib 旗标（span.rs =register_stdlib/=is_stdlib），
+  两执行面在盖 span 时跳过 stdlib 源（AST 面 eval.rs 的 fallback
+  过滤、VM 面 engine.rs unwind 循环逐帧过滤），错误穿出到第一个非
+  stdlib 帧落位——=at line 1, col 10= 即用户调用位；VM 权威面对用户
+  函数体内的调用可精确到调用行（用户回调经 map 的案例 → 回调体内
+  调用位），bootstrap 面惰性编译体无源身份时归外层用户调用位。两面
+  都不再指回 stdlib 内部。*错误 span 归属自此为必须级*：stdlib 内部
+  引发的错误必须归属用户侧（合同测试 stdlib_span_contract.rs 五例）。
+  用户自己的 =(error …)= 归点不受影响；bootstrap 自身（无用户帧）的
+  错误按 R-ERR-02「无源码位置省略位置后缀」落空。
 - *待补用例*：R-LIB-01..14 各至少一条（目录 tests/conformance/12-stdlib/）。

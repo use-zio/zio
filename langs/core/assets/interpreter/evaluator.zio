@@ -781,34 +781,83 @@
   (put (put (put (put (dissoc s :descriptor) :mode :apply) :callable callable)
     :args args) :callback true))
 (defun zi-e-hof-next [s frame]
-  (let [items (get frame :items) index (get frame :index) kind (get frame :kind)]
-    (if (= index (count items))
-      (zi-e-value s (if (= kind :reduce) (get frame :acc) (zi-e-list (get frame :out))))
-      (zi-e-callback (zi-e-push s frame) (get frame :callable)
-        (if (= kind :reduce) [(get frame :acc) (get items index)] [(get items index)])))))
+  (let [items (get frame :items nil) index (get frame :index) kind (get frame :kind)]
+    (if (get frame :colls nil)
+      ;; map 多集合：zip-shortest（与原生面一致），:len 为最短集合长度
+      (if (= index (get frame :len))
+        (zi-e-value s (zi-e-list (get frame :out)))
+        (zi-e-callback (zi-e-push s frame) (get frame :callable)
+          (zi-e-hof-row (get frame :colls) index 0 [])))
+      (if (= index (count items))
+        (zi-e-value s (if (= kind :reduce) (get frame :acc) (zi-e-list (get frame :out))))
+        (zi-e-callback (zi-e-push s frame) (get frame :callable)
+          (if (= kind :reduce) [(get frame :acc) (get items index)] [(get items index)]))))))
+;; 多集合 map 的行向量 [c1[i] c2[i] …]，逐列收集的小递归（参数个数级）。
+(defun zi-e-hof-row [colls index i acc]
+  (if (>= i (count colls)) acc
+    (zi-e-hof-row colls index (+ i 1) (vector-conj acc (nth (get colls i) index)))))
+;; 逐个校验多集合的每个 collection 都是 sequential。
+(defun zi-e-hof-check [s colls i]
+  (if (>= i (count colls)) true
+    (do (if (or (list? (get colls i)) (vector? (get colls i))) true
+          (zi-e-type s "sequential" (zi-e-value-type (get colls i))))
+      (zi-e-hof-check s colls (+ i 1)))))
+;; 最短集合长度（zip-shortest 的截断点），以首个集合长度为初值。
+(defun zi-e-hof-minlen [colls i acc]
+  (if (>= i (count colls)) acc
+    (zi-e-hof-minlen colls (+ i 1)
+      (if (< (count (get colls i)) acc) (count (get colls i)) acc))))
 (defun zi-e-hof [s name args]
-  (zi-e-arity s (if (= name "reduce") 3 2) (count args))
-  (let [items (get args (if (= name "reduce") 2 1))]
-    (if (or (list? items) (vector? items)) true
-      (zi-e-type s "sequential" (zi-e-value-type items)))
-    (zi-e-hof-next s
-      (put (put (put (put (put (put (zi-e-frame s :hof)
-        :kind (interpreter/scalar :keyword name)) :callable (get args 0))
-        :items items) :index 0) :out []) :acc (if (= name "reduce") (get args 1) nil)))))
+  (cond ((= name "reduce") (zi-e-arity s 3 (count args)))
+        ((= name "filter") (zi-e-arity s 2 (count args)))
+        ;; map 收 1 个或 N 个集合（N≥1，多集合 zip-shortest）
+        ((>= (count args) 2) true)
+        (else (zi-e-fail s :range-arity [2 2 (count args)])))
+  (if (and (= name "map") (>= (count args) 3))
+    ;; 多集合：colls = args[1..)，行向量逐个回调（R-LIB map 语义）
+    (let [colls (zi-e-apply-leading args (count args) 1 [])]
+      (zi-e-hof-check s colls 0)
+      (zi-e-hof-next s
+        (put (put (put (put (put (put (zi-e-frame s :hof)
+          :kind (interpreter/scalar :keyword name)) :callable (get args 0))
+          :colls colls) :len (zi-e-hof-minlen colls 0 (count (get colls 0))))
+          :index 0) :out [])))
+    (let [items (get args (if (= name "reduce") 2 1))]
+      (if (or (list? items) (vector? items)) true
+        (zi-e-type s "sequential" (zi-e-value-type items)))
+      (zi-e-hof-next s
+        (put (put (put (put (put (put (zi-e-frame s :hof)
+          :kind (interpreter/scalar :keyword name)) :callable (get args 0))
+          :items items) :index 0) :out []) :acc (if (= name "reduce") (get args 1) nil))))))
+;; (apply f a b coll) 的前导参收集：args[1..limit) 逐个保留（末集合
+;; 由调用方展开），参数个数级的小递归，不进 step 机。
+(defun zi-e-apply-leading [args limit index acc]
+  (if (>= index limit) acc
+    (zi-e-apply-leading args limit (+ index 1) (vector-conj acc (get args index)))))
 (defun zi-e-sort-next [s frame]
   (let [items (get frame :items) index (get frame :index) at (get frame :at)]
     (if (>= index (count items)) (zi-e-value s items)
       (if (= at 0) (zi-e-sort-next s (put (put frame :index (+ index 1)) :at (+ index 1)))
-        (zi-e-callback (zi-e-push s frame) (get frame :callable)
-          [(get items at) (get items (- at 1))])))))
+        (if (get frame :callable nil)
+          (zi-e-callback (zi-e-push s frame) (get frame :callable)
+            [(get items at) (get items (- at 1))])
+          ;; (sort coll) 的默认 < 数值升序（与原生面一致）：无比较器可回调，
+          ;; 直接内联比较并走同一套 swap/advance 推进。meta 面是 stage-0
+          ;; 执行面（ADR-021），conformance 量级的序列不走深递归边界。
+          (if (< (get items at) (get items (- at 1)))
+            (zi-e-sort-next s (put (put frame :items (interpreter/vector-swap items at (- at 1))) :at (- at 1)))
+            (zi-e-sort-next s (put (put frame :index (+ index 1)) :at (+ index 1)))))))))
 (defun zi-e-sort [s args]
-  (zi-e-arity s 2 (count args))
-  (let [items (get args 1)]
+  ;; 原生约定：(sort coll) 默认 <，(sort cmp coll) 显式比较器（ADR-036
+  ;; 按rest数分派）——meta 面同一约定，一参/两参都收。
+  (if (or (= (count args) 1) (= (count args) 2)) true
+    (zi-e-fail s :range-arity [1 2 (count args)]))
+  (let [items (get args (- (count args) 1))]
     (if (or (list? items) (vector? items)) true
       (zi-e-type s "sequential" (zi-e-value-type items)))
     (zi-e-sort-next s
       (put (put (put (put (zi-e-frame s :sort) :items (reduce vector-conj [] items))
-        :callable (get args 0)) :index 1) :at 1))))
+        :callable (if (= (count args) 2) (get args 0) nil)) :index 1) :at 1))))
 (defun zi-e-future [s args]
   (zi-e-arity s 1 (count args))
   (let [callable (get args 0)]
@@ -1593,9 +1642,11 @@
       ((= name "sort") (zi-e-sort s args))
       ((= name "future-call") (zi-e-future s args))
       ((= name "apply")
-        (if (and (>= (count args) 1) (<= (count args) 2)) true
+        ;; R-CALL-04 尾集合展开全形：(apply f)、(apply f coll)、
+        ;; (apply f a b coll)——前导参逐个保留，末集合展开成尾参。
+        (if (>= (count args) 1) true
           (zi-e-fail s :range-arity [1 2 (count args)]))
-        (let [values (if (= (count args) 1) [] (get args 1))]
+        (let [values (if (= (count args) 1) [] (get args (- (count args) 1)))]
           ;; ADR-053: nil is the empty list, so it is an empty argument
           ;; sequence; a dotted list spreads its tail.
           (if (or (list? values) (vector? values) (nil? values) (zi-e-dotted? values)) true
@@ -1603,7 +1654,8 @@
           ;; ADR-053: a dotted argument list spreads its tail as the last
           ;; argument.
           (zi-e-callback s (get args 0)
-            (reduce vector-conj [] (cond ((zi-e-dotted? values) (zi-e-dotted-args values))
+            (reduce vector-conj (zi-e-apply-leading args (- (count args) 1) 1 [])
+              (cond ((zi-e-dotted? values) (zi-e-dotted-args values))
                                            ((nil? values) [])
                                            (else values))))))
       (else nil))))

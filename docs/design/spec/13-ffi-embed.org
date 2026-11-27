@@ -25,9 +25,9 @@
   、=rs/remove=、=rs/getenv=、=rs/tensor-*×3=）。别名不新增能力。
 - 适用：native 宿主（contribs/native/host）；其他 profile 无 =host/=
   面时 =rs/= 同样缺席
-- 实现锚点：contribs/native/host/src/lib.rs:270-296（install_rs_aliases）、:250-266（install）
-- 合同测试：待补合同
-- 验证用例：待补用例
+- 实现锚点：contribs/native/host/src/lib.rs:277-299（install_rs_aliases）、:250-268（install）
+- 合同测试：contribs/native/host/tests/ffi_contract.rs::rs_aliases_rebind_the_same_native_as_host_names（15 对别名 Arc 同一性）、::rs_alias_adds_no_capability（别名不新增能力，根外拒绝同形）
+- 验证用例：同上合同测试（宿主面 fixture，无需 conformance 用例）
 - 相关决定：[[../ffi.org]]（rs/ 节）；[[../adrs.org][ADR-046]]
 
 *** R-FFI-02 host/ —— 授权原语与 policy
@@ -43,9 +43,9 @@
   （=host/evaluate-isolated=，其职责就是以零能力跑代码）。policy 根
   做 canonicalize，symlink 解析不得替换授权根。
 - 适用：native 宿主
-- 实现锚点：contribs/native/host/src/lib.rs:250-266（install 各 arm 注释）、:26-46（HostPolicy 字段）、:133-136（symlink 保留授权拼写）
-- 合同测试：待补合同
-- 验证用例：待补用例
+- 实现锚点：contribs/native/host/src/lib.rs:250-268（install 各 arm 注释）、:26-47（HostPolicy 字段）、:131-140（symlink 保留授权拼写）
+- 合同测试：contribs/native/host/tests/ffi_contract.rs::experiment_refuses_without_grant_and_execution_always_installs（缺授权 fail-closed 拒绝 + execution 无条件装）；experiment 面运行行为另见 experiment_native_contract.rs
+- 验证用例：同上合同测试（宿主面 fixture）
 - 相关决定：[[../adrs.org][ADR-048]]（决定 5，experiment 面）
 
 *** R-FFI-03 py/ —— launcher 授权的 sidecar
@@ -59,8 +59,8 @@
   会话单例同线程（ADR-014）、=py/close= 幂等。
 - 适用：native 宿主（--app 面）
 - 实现锚点：contribs/native/py/（zio-py crate，NDJSON 桥）；docs/design/ffi.org（py/ 节）
-- 合同测试：待补合同
-- 验证用例：待补用例
+- 合同测试：contribs/native/py/tests/py_probe.rs（NDJSON 桥六测）；contribs/native/host/tests/sidecar_probe.rs（sidecar spawn 帧协议端到端；本机门口径跳过 py_sidecar_…，全量门跑）
+- 验证用例：同上合同测试（需真实 python3 的用例按门口径排除/全量跑）
 - 相关决定：[[../adrs.org][ADR-014]]（句柄本线程）；[[../ffi.org]]
 
 *** R-FFI-04 js/ —— 两个家族
@@ -78,9 +78,9 @@
   头符号（=js/eval=、=js/global=、=js/prop=、=js/require=、
   =globalThis=）。
 - 适用：wasm 浏览器 / native（QuickJS）；WASI 构建期拒绝 browser-only
-- 实现锚点：langs/core/src/wasm.rs（浏览器族）；contribs/native/js/（QuickJS 族）；langs/cli/src/bundle.rs:325-360（refuse_browser_only）
-- 合同测试：待补合同
-- 验证用例：待补用例
+- 实现锚点：langs/core/src/wasm.rs（浏览器族）；contribs/native/js/（QuickJS 族）；langs/cli/src/bundle.rs:326-360（refuse_browser_only）
+- 合同测试：contribs/native/js/tests/js_contract.rs + interop_contract.rs（QuickJS 族：句柄制、eval/call/get/set、i64/BigInt 精确）；langs/cli/tests/bundle_contract.rs::browser_only_dependencies_cannot_become_wasi_apps（WASI 构建期拒绝 browser-only 头符号）；wasm 浏览器族按 wasm feature 面、由站点 wasm 探针覆盖（见 docs/plan/v0.8-program.md 的 wasm 重编纪律）
+- 验证用例：同上合同测试
 - 相关决定：[[../ffi.org]]（js/ 节，两族统一=ZIO-030/031 挂账）
 
 * 反向嵌入
@@ -101,9 +101,9 @@
   此脚本授权面（[[10-modules.org][R-MOD-11]]）不适用——授权完全由
   嵌入者传入的 IoHost/Policy/CapabilitySet 决定。
 - 适用：Rust 嵌入
-- 实现锚点：langs/core/src/bootstrap.rs:285-306（language_context_with_io）、:309-318（eval_source）；langs/core/src/harness.rs:286/391/427（Session::new/compile/eval）；langs/core/src/vm/engine.rs:38（call_value）；langs/wasi/src/main.rs:63-117（IoHost impl）、:119-154（main）
-- 合同测试：待补合同
-- 验证用例：待补用例
+- 实现锚点：langs/core/src/bootstrap.rs（language_context_with_io、eval_source）；langs/core/src/harness.rs:286/391/427（Session::new/compile/eval）；langs/core/src/vm/engine.rs:38（call_value，经 bytecode.rs 的 pub use 以 =bytecode::call_value= 公开）；langs/wasi/src/main.rs:63-117（IoHost impl）、:119-154（main）
+- 合同测试：langs/core/tests/ffi_embed_contract.rs（三入口各一条：eval_source 跑文本 + IoHost 捕获、Session compile/eval 信封、call_value 直调解释/编译函数值）
+- 验证用例：同上合同测试
 - 相关决定：[[../ffi.org]]（反向嵌入表）
 
 *** R-FFI-06 跨界值语义与能力拒绝
@@ -120,15 +120,19 @@
   （WP-09）与统一嵌入合同（ZIO-030）是挂账，Function/Future/Channel
   等宿主不透明类型的跨界语义未定。
 - 适用：全部 FFI 面
-- 实现锚点：langs/core/src/error.rs:233/450-453/672-675（CapabilityDenied）；contribs/native/host/src/storage.rs:57/527/619（capability-denied 文案）；contribs/native/host/src/values.rs:8-36（arity/string/integer/get 助手）；langs/wasi/src/main.rs:47-53（check 拒绝文案）
-- 合同测试：待补合同
-- 验证用例：待补用例
+- 实现锚点：langs/core/src/error.rs（CapabilityDenied Display）；contribs/native/host/src/storage.rs:619（capability-denied: environment 文案）；contribs/native/host/src/values.rs:8-36（arity/string/integer/get 助手）；langs/wasi/src/main.rs:47-53（check 拒绝文案）
+- 合同测试：contribs/native/host/tests/ffi_contract.rs::cross_boundary_refusals_keep_the_frozen_shapes（环境白名单外 capability-denied: environment {name}、白名单内可读、type 不符类型化拒绝）；根外读拒绝同形态见 ::rs_alias_adds_no_capability
+- 验证用例：同上合同测试
 - 相关决定：[[../ffi.org]]（WP-09 挂账）
 
 * 待核实
 
-- *待补用例*：R-FFI-01..06 各至少一条（多需宿主面 fixture，建议放
-  tests/conformance/13-ffi-embed/ 或宿主合同测试）。
+- *待补用例 → 已补（2026-11-27）*：R-FFI-01/02/06 由
+  contribs/native/host/tests/ffi_contract.rs（4 测）、R-FFI-05 由
+  langs/core/tests/ffi_embed_contract.rs（3 测）、R-FFI-03/04 由既有
+  py_probe.rs / js_contract.rs / interop_contract.rs /
+  bundle_contract.rs 锚定（锚点见各条「合同测试」行）。按宿主面
+  fixture 形态落合同测试，不进 conformance 目录。
 - WASI 单文件应用（payload 编译进模块、--grant 边界）已在
   docs/plan/feature-matrix.md A02 行实跑验收（wasmtime 49/50）；
   本章按其结果引用，不重复验收。

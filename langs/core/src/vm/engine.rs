@@ -2673,12 +2673,22 @@ pub(crate) fn run_loop<'a>(
                 // handle×dynamic-wind 在 resume 时 before 重跑).
                 let mut winds_popped: Vec<u64> = Vec::new();
                 loop {
+                    // FIX-LIB-2: frames in engine-shipped stdlib source do
+                    // not claim the error's span — the span stays unset
+                    // while unwinding through stdlib and is stamped at the
+                    // first non-stdlib frame (the user's call site),
+                    // matching the interpreted face's fallback filter.
+                    // Recomputed per iteration: `state.source_id` tracks
+                    // the frame the unwind is currently passing through.
+                    let frame_source = state
+                        .source_id
+                        .filter(|id| !engine.source_map().is_stdlib(*id));
                     error = attach_instruction_span(
                         error,
                         &state.module,
                         state.fn_index,
                         error_pc,
-                        state.source_id,
+                        frame_source,
                     );
                     // ADR-043 S2: a park is a FREEZE (ADR-032 shape) — no
                     // condition dispatch, no cleanups, no wind thunks. The

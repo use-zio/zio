@@ -165,6 +165,71 @@ fn require_refer_may_shadow_frontend_globals_and_user_calls_use_user_binding() {
     );
 }
 
+// ── FIX-MOD-1: 文件模块的 :export 包裹形态与内联一致 ─────────────────
+// 缺陷回顾：文件顶层 `(module :name :export [...] …)` 在文件求值期间已
+// 注册了真模块（自有子 env + 导出面），但装载器随后用「只含顶层
+// (export …) 调用」的空导出合成模块同名覆盖了它，require 后引用报
+// does not export owned binding。修复后装载器复用文件自身注册的模块。
+
+#[test]
+fn file_module_wrapped_export_form_exports_like_inline() {
+    let io = Arc::new(BufferIoHost::with_files(vec![
+        (
+            "/contracts/wrapped.zio".into(),
+            "(module :wrapped :export [double]\n  (defn double [x] (* 2 x)))".into(),
+        ),
+        (
+            "/contracts/export-call.zio".into(),
+            "(module :export-call\n  (defn triple [x] (* 3 x))\n  (export triple))".into(),
+        ),
+    ]));
+    let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
+        .expect("virtual module root");
+    let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
+
+    let run = |unit: &str, src: &str| -> Value {
+        bytecode::compile_source(&ctx, unit, src)
+            .and_then(|m| bytecode::execute_module(&ctx, &m))
+            .unwrap_or_else(|e| panic!("{unit}: {e:?}"))
+    };
+
+    // :refer 路径（缺陷报错形态是 does not export owned binding double）。
+    let value = run("use-wrapped-refer", "(require :wrapped :refer [double]) (double 21)");
+    assert_eq!(value, Value::Integer(42));
+    // 限定名路径。
+    let value = run("use-wrapped-qualified", "(require :wrapped) (wrapped/double 21)");
+    assert_eq!(value, Value::Integer(42));
+    // 包裹体内 (export …) 调用收集的导出同样有效（R-MOD-02 并集）。
+    let value = run("use-export-call", "(require :export-call :refer [triple]) (triple 7)");
+    assert_eq!(value, Value::Integer(21));
+    // :as 别名 map 路径。
+    let value = run("use-wrapped-as", "(require :wrapped :as w) ((get w :double) 21)");
+    assert_eq!(value, Value::Integer(42));
+    // 重复 require 幂等，仍取缓存模块。
+    let value = run(
+        "require-twice",
+        "(require :wrapped) (require :wrapped :refer [double]) (double 10)",
+    );
+    assert_eq!(value, Value::Integer(20));
+}
+
+#[test]
+fn plain_file_top_level_export_convention_still_works() {
+    // 无包裹形态的普通文件（顶层定义 + (export …)）走装载器合成路径，
+    // 修复不得影响这条既有约定（宏经文件模块共享依赖它）。
+    let io = Arc::new(BufferIoHost::with_files(vec![(
+        "/contracts/plain.zio".into(),
+        "(defn quad [x] (* 4 x)) (export quad)".into(),
+    )]));
+    let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
+        .expect("virtual module root");
+    let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
+    let value = bytecode::compile_source(&ctx, "use-plain", "(require :plain :refer [quad]) (quad 3)")
+        .and_then(|m| bytecode::execute_module(&ctx, &m))
+        .unwrap_or_else(|e| panic!("plain file export refused: {e:?}"));
+    assert_eq!(value, Value::Integer(12));
+}
+
 #[test]
 fn top_level_def_of_a_frontend_global_keeps_later_units_compiling() {
     let (ctx, _io) = context();

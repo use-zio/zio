@@ -45,24 +45,26 @@
 - 验证用例：待补用例（未导出名 (module :m.h (def hidden 9) (export shown)) → symbol not found: hidden）
 - 相关决定：无（现行合同）
 
-*** R-MOD-03 文件模块的导出形态（已知缺陷 FIX-MOD-1）
+*** R-MOD-03 文件模块的导出形态（FIX-MOD-1 已修，2026-11-27）
 
-- 级别：必须（以顶层 =(export …)= 为准；=:export= 包裹形态见缺陷登记）
-- 正文：经模块装载器加载的文件里，顶层 =(export name …)= 调用是导出
-  记法（实测 =(defn triple [x] (* 3 x))= + =(export triple)= 后
-  =(triple 7)= → =21=）。*已知缺陷 FIX-MOD-1*：文件内 =(module
-  :demo.util :export [double] …)= 包裹形态经 loader 加载后导出面为
-  空——require 后引用报 =module demo.util does not export owned
-  binding double=（:refer/别名/限定名均失败），而内联 =module= 的
-  同形态正常（=(demo.util/double 21)= → =42=）：=:export= 子句只有内联
-  do_module 收集（module_forms.rs:39-73），loader 面只消费 =(export …)=
-  调用。此为要修的缺陷，待装载器统一两形态后，本条升级为对 =:export=
-  包裹形态同样必须级。在修复落地前，文件模块一律用顶层 =(export …)=。
+- 级别：必须（两形态同必须）
+- 正文：经模块装载器加载的文件支持两种等价导出形态：①普通文件
+  （无包裹 =module= 形态）顶层 =(export name …)= 调用声明导出面；
+  ②文件内 =(module :demo.util :export [double] …)= 包裹形态，导出面
+  为 =:export= 子句与体内 =(export …)= 调用的并集，与内联 =module=
+  完全一致（=(demo.util/double 21)= → =42=）。*已修缺陷 FIX-MOD-1*
+  （2026-11-27）：包裹形态曾被装载器用「只含顶层 =(export …)= 调用」
+  的空导出合成模块同名覆盖（=ModuleTable::register= 是 remove+push），
+  require 后引用报 =module demo.util does not export owned binding
+  double=。修复后装载器在文件求值结束、构造合成模块之前先查共享模
+  块表：文件自身已注册同名模块（包裹形态路径）则直接复用，不再覆盖；
+  其自有子 env 拥有导出绑定、导出面已被包裹形态校验。:refer/别名
+  map/限定名三路引用均可用。
 - 适用：core 0.7.x
-- 实现锚点：langs/core/src/bootstrap.rs:179-235（loader 求值与注册）；langs/core/src/special/module_forms.rs:39-73（仅内联收集 :export）
-- 合同测试：待补合同（建议钉住：文件模块顶层 (export …) 有效）
-- 验证用例：待补用例（修复后：文件 (module … :export …) 与内联一致）
-- 相关决定：无（缺陷跟踪 FIX-MOD-1）
+- 实现锚点：langs/core/src/bootstrap.rs:210-228（loader 复用文件自注册模块）；langs/core/src/special/module_forms.rs:39-73（:export 子句收集）
+- 合同测试：langs/core/tests/vm_loader_contract.rs::file_module_wrapped_export_form_exports_like_inline（:refer/限定名/体内 export/:as/重复 require 五路）；::plain_file_top_level_export_convention_still_works（普通文件形态不回退）
+- 验证用例：待补用例（目录 tests/conformance/10-modules/ 现有用例均为单文件内联；跨文件 require 以合同测试为准）
+- 相关决定：无（缺陷跟踪 FIX-MOD-1 已关闭）
 
 * 导入
 
@@ -193,8 +195,6 @@
 
 * 已知缺陷
 
-- *FIX-MOD-1（文件模块 =:export= 包裹形态导出面为空）*：R-MOD-03 记录；
-  loader 面与内联面对 =:export= 子句处理不一致，属要修的缺陷。修复后
-  R-MOD-03 升级为两形态必须级，本条删除。
 - *待补用例*：R-MOD-01/02/04/05/06/07/08/09 各至少一条（目录
   tests/conformance/10-modules/；R-MOD-03/11 按现状钉住）。
+  （FIX-MOD-1 已于 2026-11-27 修复关闭，见 R-MOD-03。）

@@ -45,21 +45,25 @@
 - 验证用例：本套件自身
 - 相关决定：无（现行合同）
 
-* 三面跑法（诚实现状）
+* 三面跑法
 
-*** R-CONF-03 runner 现状：单面 + 三面合同未统一
+*** R-CONF-03 runner 现状：三面统一 runner 已落地，分歧按台账登记
 
-- 级别：未定义（现状记录 + 已知缺口）
-- 正文：*现状*：conformance runner 只跑 =CLI/VM 权威面=
-  （=target/release/zio-cli= 执行用例）。AST 元解释器面与 meta 面
-  的三面一致性目前由 =langs/core/tests/*_contract.rs= 里的三面
-  helper 覆盖（如 let_loop_tail_contract.rs::eval_on_faces 对
-  bootstrap/interpreter/bytecode 三面跑同一源码断言同值）；*两面尚
-  未统一进同一 runner*——即 conformance 目录里的用例今天只保证
-  VM 面行为。这是缺口不是已完成：三面统一跑法（一个 runner、三种
-  执行后端）是后续工作，统一前本章不声称 conformance 用例三面绿。
+- 级别：必须（VM 权威面零例外）/ 台账制（AST/meta 面分歧登记强制）
+- 正文：*三面统一 runner 已落地*（2026-11-27）：
+  =langs/core/tests/conformance_three_face_contract.rs= 对
+  =manifest.tsv= 的每个用例跑三种执行后端（bootstrap AST 求值 /
+  meta 元解释器 / bytecode VM），比对口径与 CLI 权威面 runner 相同
+  （output = stdout 去尾逐字 + ADR-050 §7 退出协议补行；error = 报错
+  文本包含）。*例外纪律*：VM 权威面零例外（ADR-021）；bootstrap 与
+  meta 面的分歧必须逐条登记进 runner 内 =FACE_GAPS= 台账（用例、面、
+  理由），登记表与实际失败集互为镜像——新分歧不登记即红，已闭合的
+  缺口不摘除也红。当前台账 4 条：call/cc ×2（按设计拒绝，ADR-021：
+  AST/meta 无帧链）、meta 面 require ×2（import conflict 检测与
+  定义中模块可见性，R-MOD-05/R-MOD-01 挂账）。随台账清零，本条
+  可升级为三面全绿必须级。CLI 侧单面 runner 保留（发布面口径）。
 - 适用：runner
-- 实现锚点：langs/cli/tests/conformance_contract.rs（单面 run_case）；langs/core/tests/let_loop_tail_contract.rs:40-46（eval_on_faces 三面 helper 的现行样例）
+- 实现锚点：langs/core/tests/conformance_three_face_contract.rs（三面 runner + FACE_GAPS 台账）；langs/cli/tests/conformance_contract.rs（CLI 权威面单面 runner）；langs/core/tests/let_loop_tail_contract.rs:40-46（eval_on_faces 三面 helper 的合同测试样例）
 - 合同测试：待补合同（统一 runner 时钉住三面同跑）
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-021]]（VM 权威面）

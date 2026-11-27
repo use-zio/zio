@@ -209,6 +209,21 @@ impl LoadProfile {
                     };
                     let exports = ctx.take_module_exports();
                     evaluation?;
+                    // FIX-MOD-1: the file may have defined itself through the
+                    // wrapped `(module :name :export [...] …)` form. That path
+                    // already registered the real module into the shared table
+                    // during evaluation (own child env owning the exported
+                    // bindings + merged export surface). Reuse it instead of
+                    // replacing it with the synthetic module below, whose
+                    // surface only knows top-level `(export …)` calls and
+                    // whose env is the file env — neither matches the wrapped
+                    // form's owned bindings. (Stray loader-frame exports from
+                    // outside the wrapper are dropped: they would fail
+                    // `validate_exports` here anyway, since the file env does
+                    // not own the module's bindings.)
+                    if let Some(module) = profile.modules.borrow().find(mod_name).cloned() {
+                        return Ok(module);
+                    }
                     let module = Module {
                         name: mod_name.to_vec(),
                         env: module_env,
@@ -243,7 +258,7 @@ pub fn base_env(ctx: &EvalContext) -> Gc<Env> {
 /// stdlib makes every later symbol resolution a guess.
 pub fn bootstrap(ctx: &EvalContext) -> Result<(), EvalError> {
     let base = base_env(ctx);
-    bootstrap_source_in(ctx, "core.zio", crate::stdlib_source(), &base)?;
+    bootstrap_source_in_kind(ctx, "core.zio", crate::stdlib_source(), &base, true)?;
     crate::syntax::register(&base);
     crate::bytecode::register(ctx);
     crate::bytecode::bootstrap_compiler(ctx)?;
@@ -261,7 +276,21 @@ pub fn bootstrap_source_in(
     source: &str,
     env: &Gc<Env>,
 ) -> Result<(), EvalError> {
-    let forms = parse_source(ctx, name, source)?;
+    bootstrap_source_in_kind(ctx, name, source, env, false)
+}
+
+/// [`bootstrap_source_in`] with a stdlib marker: `stdlib = true` flags the
+/// registered source so error spans raised inside it re-attribute to the
+/// caller's frame instead of the stdlib body (FIX-LIB-2). Only the
+/// bootstrap's own `core.zio` passes `true`.
+fn bootstrap_source_in_kind(
+    ctx: &EvalContext,
+    name: &str,
+    source: &str,
+    env: &Gc<Env>,
+    stdlib: bool,
+) -> Result<(), EvalError> {
+    let forms = parse_source_kind(ctx, name, source, stdlib)?;
     for sexp in forms {
         crate::eval::eval_in_env(&sexp, ctx, env)?;
     }
@@ -318,9 +347,25 @@ pub fn eval_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value,
 /// Parse `source` into forms without evaluating, registering the source.
 /// This is the compiler front end's reader boundary (T01).
 pub fn parse_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Vec<Sexp>, EvalError> {
-    let source_id = ctx
-        .source_map()
-        .register(name.to_string(), source.to_string());
+    parse_source_kind(ctx, name, source, false)
+}
+
+/// [`parse_source`] with a stdlib marker (FIX-LIB-2): the stdlib's own
+/// source is flagged so span decoration can skip it and re-attribute
+/// errors to the caller's frame.
+fn parse_source_kind(
+    ctx: &EvalContext,
+    name: &str,
+    source: &str,
+    stdlib: bool,
+) -> Result<Vec<Sexp>, EvalError> {
+    let source_id = if stdlib {
+        ctx.source_map()
+            .register_stdlib(name.to_string(), source.to_string())
+    } else {
+        ctx.source_map()
+            .register(name.to_string(), source.to_string())
+    };
     crate::reader::reader::read_program_with_source(source, source_id)
         .map_err(|e| e.into_eval(name))
 }
