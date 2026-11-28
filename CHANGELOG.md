@@ -5,6 +5,7 @@
 
 ## 0.7.3 — 未发布
 
+- 落地裁决批次一（提交 975e5fd，2026-11-28）：**ADR-070** 非有限浮点 `#f(inf)` 系 dispatch 读法严格往返（reader/打印/语法节点/meta 标量/wire-image 全链）；**ADR-071** 除零定版为正式合同（单参乘法逆 + 二元/精确除零报错）；**ADR-066** 多值传播——非尾消费封印（VM 编译器标记 + AST 消费点 + meta funcall 拦截）、尾转发三面一致、exit 显示不再泄漏；**ADR-063** unwind-protect 清理至多一次（重入放电 + 边界补执行）；**ADR-064** 终止优先合同（清理内预算耗尽单层折叠、终止直达宿主）；**ADR-073** 续体携带多值（`multiple-value-call` 重入全值投递，镜像边界保持单值）。新合同 nonfinite_float_contract（10 测）、termination_priority_contract（6 测）、multiple_values_contract 扩至 28 测、conformance 新增 6 例三面跑。实现期发现的两处预存在引擎缺口（逃逸通路 extent 钩子覆盖、restart 形状折叠收敛）按 ADR-074 决定 3 登记 00 章另行走账。
 - 对齐 Rust workspace、npm 包与站点的构建身份。
 - 架构复位的实施顺序与验收记录见[当前计划](docs/plan/architecture-reset.md)。
 - 修 FIX-CONC-1：`(deref (future-call (fn [] 42)))` 不再吞成 nil——future-call 经统一调用入口分派（编译函数上 VM），thunk 求值错误作为本次调用的错误抛出（R-CONC-02 升级为必须级）。
