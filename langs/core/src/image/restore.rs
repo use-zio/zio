@@ -323,6 +323,13 @@ impl Builder<'_> {
                 },
             },
             "float" => Value::Float(node.payload["value"].as_f64().unwrap_or_default()),
+            // ADR-070: the dispatch reading encoded as tagged text.
+            "nonfinite-float" => match node.payload["value"].as_str() {
+                Some("inf") => Value::Float(f64::INFINITY),
+                Some("-inf") => Value::Float(f64::NEG_INFINITY),
+                Some("-nan") => Value::Float(-f64::NAN),
+                _ => Value::Float(f64::NAN),
+            },
             "string" => Value::String(node.payload["value"].as_str().unwrap_or_default().into()),
             "symbol" => Value::Symbol(node.payload["value"].as_str().unwrap_or_default().into()),
             "keyword" => Value::Keyword(node.payload["value"].as_str().unwrap_or_default().into()),

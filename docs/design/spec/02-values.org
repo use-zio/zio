@@ -82,17 +82,19 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
 
 - 级别：应当
 - 正文：每个值的 Display 输出*应当*能被 reader 读回为相等的值（打印↔重读
-  往返）。已满足往返的类型：数（Rational a/b、Complex #c(a b)）、keyword、
+  往返）。已满足往返的类型：数（Rational a/b、Complex #c(a b)、非有限浮点
+  =#f(inf)= 系）、keyword、
   list（含点尾 =(a . t)=）、vector =[...]=、map ={k v ...}=（键值对以单个
   空格分隔——旧 =", "= 分隔已被修正为读语法兼容）、字符 =#\x=、布尔与 nil。
-  *已知偏差*：函数、宏、条件、包、对象、buffer、future、channel、continuation
-  打印为 =#<...>= 不可读形式（无读者语法，属实现自由）；浮点采用 Rust ={f}=
-  格式，非有限浮点（inf/NaN）不产生 zio 数值字面量（R-NOTA-02），其打印
-  往返*已裁决待落地*（[[../adrs.org][ADR-070]]：引入 =#f(inf)= 系 dispatch
-  读法实现严格往返；落地前按未定义对待，程序不得依赖）。
+  非有限浮点打印为 =#f(inf)=/=#f(-inf)=/=#f(nan)=/=#f(-nan)= dispatch 读法
+  并严格往返（[[../adrs.org][ADR-070]]，2026-11-28 落地：reader 接受该
+  dispatch 形式，wire/image 序列化携带同形态）；有限浮点仍用 Rust ={f}=
+  格式（其记法定稿另行小 ADR）。*已知偏差*：函数、宏、条件、包、对象、
+  buffer、future、channel、continuation 打印为 =#<...>= 不可读形式（无读者
+  语法，属实现自由）。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/value.rs:916-1005（Display 全量）、:959-973（map 单空格与读语法注释）
-- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip（原子往返）；numeric_tower_contract.rs::division_is_exact（3/2 显示）
+- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip（原子往返）；numeric_tower_contract.rs::division_is_exact（3/2 显示）；nonfinite_float_contract.rs（ADR-070 往返 + wire/image 全链）
 - 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（打印形态 =[1 2]=）、tests/conformance/03-numbers/001-exact-division.zio（=7/2=）
 - 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；[[../adrs.org][ADR-070]]（OPEN-VAL-A/NUM-A 判词：非有限浮点 dispatch 读法）
 
@@ -157,12 +159,13 @@ Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
 
 * 待裁决与待核实
 
-- *已裁决 OPEN-VAL-A（[[../adrs.org][ADR-070]]，2026-11-28）*：非有限
-  浮点采纳 =#f(...)= dispatch 读法（C 案）——打印 =#f(inf)=/=#f(-inf)=/
-  =#f(nan)= 产出可读回的浮点值，=inf=/=nan= 裸名仍读作符号；wire/image
-  同步携带形态。字面量实现落地前打印往返按未定义对待；有限浮点打印
-  格式另行小 ADR。历史选项（A 声明未定义 / B 读不回形式）备查：见
-  git 历史。
+- *已裁决·已落地 OPEN-VAL-A（[[../adrs.org][ADR-070]]，2026-11-28）*：
+  非有限浮点 =#f(...)= dispatch 读法已实现——打印 =#f(inf)=/=#f(-inf)=/
+  =#f(nan)=/=#f(-nan)= 严格读回（reader、语法节点通道、meta 标量通道、
+  wire/image 全链同口径），=inf=/=nan= 裸名仍读作符号；合同
+  nonfinite_float_contract.rs + 三面 conformance（01-notation/004、
+  02-values/004）。有限浮点打印格式另行小 ADR。历史选项（A 声明未定义 /
+  B 读不回形式）备查：见 git 历史。
 - *待核实 VERIFY-VAL-1*：字符串在 reader 层不 intern 的断言基于
   is_eq 代码路径；若未来引入符号表共享，R-VAL-07 须同步修订。
 - *待补用例*：R-VAL-01（type 全集）、R-VAL-02（'()=nil）、R-VAL-03

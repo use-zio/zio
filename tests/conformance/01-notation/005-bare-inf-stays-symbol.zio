@@ -1,0 +1,2 @@
+;; ADR-070 decision 2: a bare `inf`/`nan` name is a symbol, never a float.
+(def x inf)

@@ -730,6 +730,18 @@
 (defun zc-call-op [s tail call-tail]
   (if (if (if tail call-tail false) (= (count (get s :dyn [])) 0) false) :tail-call :call))
 
+(defun zc-call-site [s args tail call-tail]
+  ;; ADR-066: an ORDINARY (non-tail) call may deliver multiple values —
+  ;; mark the delivery so the consuming site seals the register unless a
+  ;; multiple-value context takes it first (zc-consume / mv forms). A
+  ;; tail call forwards to its own caller; no local seal. Before this
+  ;; clause only (values …) deliveries were sealed, so a multi-value
+  ;; result of funcall/apply leaked into a later top-level exit.
+  (let* [call-op (zc-call-op s tail call-tail)
+         emitted (zc-emit (put (zc-many s args) :position (get s :position))
+                   [call-op (count args)])]
+    (if (= call-op :tail-call) emitted (put emitted :mv-just-values true))))
+
 (defun zc-signal [s args]
   (zc-check s (> (count args) 0) "condition name required: (signal-condition! <name> <payload>...)")
   (zc-emit (put (zc-many s args) :position (zc-position (get args 0))) [:signal (- (count args) 1)]))
@@ -1516,8 +1528,8 @@
               ((= op 'defgeneric) (zc-metadata located :generic args))
               ((= op 'defclass) (zc-class located args))
               ((= op 'defmethod) (zc-method located args))
-              ((= op 'call-next-method) (zc-emit (put (zc-many (zc-emit located [:global "*next-method*"]) args) :position (get located :position)) [(zc-call-op located tail call-tail) (count args)]))
-              (else (zc-emit (put (zc-many (zc-head located (get x 0)) args) :position (get located :position)) [(zc-call-op located tail call-tail) (count args)]))))))
+              ((= op 'call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
+              (else (zc-call-site (zc-head located (get x 0)) args tail call-tail))))))
       ;; ADR-053: a dotted pair is data. In form position it is a typed
       ;; refusal — never a silently-folded constant.
       ((and (list-parts x) (not (nil? (get (list-parts x) 1))))

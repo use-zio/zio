@@ -1693,7 +1693,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-063：dynamic-wind 与 unwind-protect 双机制并存（OPEN-3 裁决）
 
-*状态：已采纳（语义裁决）；multi-shot 合同待实现，未落地前单次逃逸现行合同继续有效。裁决 OPEN-3。*
+*状态：已采纳·已落地（2026-11-28：unwind-protect 一次性合同落地——放电标记 + 重入边界补执行，dynamic_wind_contract 13 测含改判后的重入轨迹；dynamic-wind 重放为既有实现。发现逃逸通路 extent 钩子覆盖缺口 G1，见 00 章登记。裁决 OPEN-3。*
 
 *背景*：eval-pipeline 把「完整 =call/cc= 的一等、可多次调用的续体」定为方向，同时明确 =dynamic-wind= 风格重放协议与一次性 =unwind-protect= 清理「不能未经定义就视为同一机制」。=dynamic_wind_contract.rs=、=continuation_contract.rs= 现有行为只覆盖单次逃逸路径；multi-shot 重入时两种桩的语义若不显式区分，每个程序对重入的预期都不一样。
 
@@ -1709,7 +1709,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-064：预算耗尽与清理失败的优先级（OPEN-4 裁决）
 
-*状态：已采纳（语义裁决）；细则随现有 harness 合同落测试。裁决 OPEN-4。*
+*状态：已采纳·已落地（2026-11-28：termination_priority_contract.rs 六测——清理内预算耗尽折叠、终止直达宿主、无清理形态不变；结构上清理本就只耗剩余预算、无补发。裁决 OPEN-4。*
 
 *背景*：fuel/超时产生 =Cancelled{fuel_spent}=、=TimedOut{elapsed_ms,fuel_spent}=（error.rs:141 起，harness §8/§9）；清理失败经 =WithCleanupError{cause,cleanup}= 双报。预算终止与清理失败同时发生时谁优先、清理是否还有预算，未成文。fuel/超时是宿主资源合同（「预算是硬上限」）：若清理可再领预算（清理优先案），合同即破——清理可无限拖住终止，宿主的资源保证与最坏终止延迟都给不出。
 
@@ -1740,7 +1740,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-066：多值在 funcall/apply 中的传播（OPEN-6 裁决）
 
-*状态：已采纳（语义裁决）；补合同。裁决 OPEN-6。*
+*状态：已采纳·已落地（2026-11-28：VM 编译器对一切非尾调用打封印标记、AST 面消费点封印、meta 面 funcall 拦截闭合宿主调用发散；multiple_values_contract 28 测含 ADR-066 六测。裁决 OPEN-6。*
 
 *背景*：多值返回协议已定（ADR-050），=multiple_values_contract.rs= 钉住产生与接收面；但值作为 =funcall=/=apply= 的头位或参数、以及被调方返回多值时经调用通道如何传播，未成文——不定义的话多值穿过高阶函数就静默变单值，信息丢失发生在用户看不见的位置。
 
@@ -1805,7 +1805,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-070：非有限浮点的读法与打印（OPEN-VAL-A + OPEN-NUM-A 裁决）
 
-*状态：已采纳（语义裁决）；字面量实现排期。收编 02 章 OPEN-VAL-A、03 章 OPEN-NUM-A。*
+*状态：已采纳·已落地（2026-11-28：reader dispatch、Display、语法节点通道、meta 标量通道、wire/image 全链 + 合同 nonfinite_float_contract.rs + 三面 conformance）。收编 02 章 OPEN-VAL-A、03 章 OPEN-NUM-A。*
 
 *背景*：=(/ 0.0)= 可产出非有限浮点，其打印形态（Rust ={f}= 的 =inf=/=NaN=）不是 zio 读法（=inf= 读作符号）——打印与读回断裂，「值应该能写回去」的原则被打破。声明往返未定义（A 案）或打印成不可读形式（B 案）都把断裂留在语言里。
 
@@ -1820,7 +1820,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-071：除零策略定版（OPEN-NUM-B 裁决）
 
-*状态：已采纳（语义裁决，定版现状）；补独立合同。收编 03 章 OPEN-NUM-B 与 VERIFY-NUM-1。*
+*状态：已采纳·已落地（2026-11-28：正式合同 nonfinite_float_contract.rs + conformance 03 章 008/009/010）。收编 03 章 OPEN-NUM-B 与 VERIFY-NUM-1。*
 
 *背景*：现行合同三处不对称是历史演化结果：二元浮点除零报错、单参 =(/ 0.0)= 产出 +Inf、精确除零报错（runtime_contract.rs:85-90 注释钉住但无独立 ADR）。三处其实自洽：单参倒数是*乘法逆*而非除法，乘法逆在 IEEE 语义下天然产出 Inf；除法（二元、精确域）除零报错。
 
@@ -1849,7 +1849,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-073：续体携带多值（ADR-059 L03 裁决）
 
-*状态：已采纳（语义裁决）；VM 快照落实现排期。收编 ADR-059 决定 4。*
+*状态：已采纳·已落地（2026-11-28：VM 续体快照含 values 寄存器状态，=multiple-value-call= 重入通道投递全值，单值位置取主值；pause/restore 与 effect resume 镜像边界保持单值；合同 multiple_values_contract.rs ADR-073 两测。收编 ADR-059 决定 4。*
 
 *背景*：ADR-059 要求 ABI 实现前裁决 CL 非局部控制与 =call/cc= 的保值规则；CL 的 =throw=/=return-from= 可传递多值，续体是否携带多值影响恢复快照、重入与宿主返回约定。续体快照若不含 values 寄存器，=call/cc= 传递多值就成了特设限制，与 ADR-050 的多值协议不一致。
 

@@ -57,6 +57,8 @@ pub fn do_let(
     let mut values: Vec<Value> = Vec::with_capacity(groups.len());
     for (_, init) in &groups {
         values.push(engine.eval_expr(init, env, false)?.into_value());
+        // ADR-066: an initializer consumes a single value — seal.
+        crate::mvalues::clear();
     }
 
     // Phase B: bind together. Symbol slots bind their value directly;
@@ -75,6 +77,8 @@ pub fn do_let(
                 patterns::destructure(pattern, &temp, &mut pairs, &mut temps)?;
                 for (name, expr) in pairs {
                     let v = engine.eval_expr(&expr, &inner_env, false)?.into_value();
+                    // ADR-066: an initializer consumes a single value — seal.
+                    crate::mvalues::clear();
                     inner_env.set(name, v);
                 }
             }
@@ -120,6 +124,8 @@ pub fn do_let_star(
     let inner_env = Gc::new(Env::new(Some(env.clone())));
     for (i, name) in names.into_iter().enumerate() {
         let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
+        // ADR-066: an initializer consumes a single value — seal.
+        crate::mvalues::clear();
         inner_env.set(name, val);
     }
     eval_last_body(body_exprs, &inner_env, tail, engine)
@@ -145,6 +151,8 @@ pub fn do_loop(
     let mut values: Vec<Value> = Vec::new();
     for init in &inits {
         values.push(engine.eval_expr(init, env, false)?.into_value());
+        // ADR-066: an initializer consumes a single value — seal.
+        crate::mvalues::clear();
     }
 
     let body: &Sexp = if body_exprs.len() == 1 {

@@ -1,0 +1,2 @@
+;; ADR-071: the exact domain refuses a zero divisor.
+(println (/ 1 0))

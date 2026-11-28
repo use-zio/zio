@@ -120,19 +120,22 @@
 
 *** R-CALL-08 values 与单值上下文
 
-- 级别：必须
+- 级别：必须（ADR-066 已落地，2026-11-28）
 - 正文：=(values a b …)= 产生多值返回。每个函数调用默认恰返回一值；
   多值落入*单值上下文*时取主值（第一个值）：实测 =(+ 1 (values 10 20))=
   → =11=、=(funcall #'+ (values 1 2))= → =1=。REPL/CLI 顶层回显多值为
-  =1; 2= 空格分号形态。*尾位置转发*（ADR-066 判词）：被调方返回多值且
-  调用处于尾位置时，多值经 values 寄存器原样向上转发、不截断；本条的
-  截断规则只适用于单值（非尾）上下文——VM 尾转发合同补齐后升格为
-  双条必须级（转发一条、截断一条）。
+  =1; 2= 空格分号形态。*尾位置转发*：被调方返回多值且调用处于尾位置
+  时，多值经 values 寄存器原样向上转发、不截断（=funcall=/=apply= 各有
+  尾转发合同；meta 面 funcall 拦截已闭合原宿主调用发散）。*非尾消费
+  即封印*：调用结果被单值上下文消费时（def 值位、操作数位、let init、
+  do 中间式），VM 编译器打 =mv-seal=、AST 面在消费点清寄存器、meta 面
+  funcall 走机器内回调——消费后寄存器不得泄漏进后续顶层 exit 显示。
+  头位多值操作数截断到主值。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/mod.rs 注册表（values 特殊形式）
-- 合同测试：待补合同（截断现状 + ADR-066 尾转发）
+- 实现锚点：langs/core/src/special/mod.rs 注册表（values 特殊形式）；assets/compiler/compiler.zio（zc-call-site 封印标记）；assets/interpreter/evaluator.zio（funcall 拦截臂）+ src/interpreter.rs intrinsic_ids；src/eval.rs + src/special/*（AST 消费点封印）
+- 合同测试：multiple_values_contract.rs（ADR-066 六测：尾转发 funcall/apply、非尾截断、exit 封印、头位截断、组合子）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-050]]（多值返回协议）；[[../adrs.org][ADR-066]]（OPEN-6 判词：尾转发/非尾截断）
+- 相关决定：[[../adrs.org][ADR-050]]（多值返回协议）；[[../adrs.org][ADR-066]]（尾转发/非尾截断）；[[../adrs.org][ADR-073]]（续体多值衔接）
 
 *** R-CALL-09 多值接收形式
 

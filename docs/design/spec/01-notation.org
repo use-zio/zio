@@ -35,12 +35,13 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
 - 正文：以 =:= 开头的 token 读作 keyword（=:​= 读作空名 keyword）。裸 token
   =nil= 读作空值、=true=/=false= 读作布尔；=inf=、=nan=、=infinity=
   无论大小写组合*保持符号*，不是数值（浮点写法要求显式小数点或指数，
-  R-NOTA-09）。其余裸 token 进入数字字面量分类（R-NOTA-09），不成数字的
+  R-NOTA-09）——非有限浮点经 =#f(inf)= 系 dispatch 读法（R-NOTA-04b）。
+  其余裸 token 进入数字字面量分类（R-NOTA-09），不成数字的
   读作符号。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/reader/reader.rs:579-624（parse_atom）、:634、:782（inf/nan 保持符号）
-- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip
-- 相关决定：无单条 ADR；形态与 [[../adrs.org][ADR-053]] 数值塔配合
+- 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip；nonfinite_float_contract.rs::bare_inf_and_nan_names_stay_symbols
+- 相关决定：无单条 ADR；形态与 [[../adrs.org][ADR-053]] 数值塔配合；[[../adrs.org][ADR-070]]（裸名确认 + dispatch 读法）
 
 * 注释
 
@@ -70,6 +71,21 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   runtime_contract.rs::set_literal_is_a_map_backed_set_from_the_bootstrap
 - 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（=#(1 2)= 打印为 =[1 2]=）
 - 相关决定：[[../adrs.org][ADR-058]] 决定 1（现行合同；新数据模型与目标语法待裁决）
+
+*** R-NOTA-04b 非有限浮点 dispatch 读法
+
+- 级别：必须
+- 正文：=#f(inf)=、=#f(-inf)=、=#f(nan)=、=#f(-nan)= 读作对应非有限浮点值
+  （严格位型往返，[[../adrs.org][ADR-070]]）；括号内只接受这四个规范名，
+  其他内容是类型化 reader 错误；=#f= 后不跟 =(...)= 是未知 dispatch 错误
+  （与 =#C= 同一先例：字母仅在跟括号时进入 dispatch 集）。打印侧以完全
+  相同的形态输出（R-VAL-06）；wire/image 序列化携带同形态（canonical 文本，
+  非 JSON 数字）。=inf=/=nan= 裸名不因此成为浮点（R-NOTA-02）。
+- 适用：core，全版本
+- 实现锚点：langs/core/src/reader/reader.rs（#f dispatch 臂）、reader/lexer.rs（F/f 分词）、value.rs/sexp.rs（Display）、image/mod.rs + image/wire.rs（nonfinite-float 节点）、syntax.rs（节点通道）、interpreter.rs（meta 标量通道）
+- 合同测试：nonfinite_float_contract.rs（读回/打印/节点/wire/image 全链 + 拒绝形态）
+- 验证用例：tests/conformance/01-notation/004-nonfinite-float-dispatch.zio（三面 runner 跨面打印一致）
+- 相关决定：[[../adrs.org][ADR-070]]
 
 *** R-NOTA-05 嵌套上限
 

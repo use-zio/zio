@@ -925,6 +925,15 @@ impl std::fmt::Display for Value {
             Value::Boolean(b) => write!(f, "{b}"),
             Value::Integer(i) => write!(f, "{i}"),
             Value::BigInt(b) => write!(f, "{b}"),
+            // ADR-070: non-finite floats print in their dispatch reading
+            // so Display stays strict round trip; the finite format keeps
+            // Rust's {f} (its own notation is a separate small ADR).
+            Value::Float(fl) if fl.is_nan() => {
+                write!(f, "#f({}nan)", if fl.is_sign_negative() { "-" } else { "" })
+            }
+            Value::Float(fl) if fl.is_infinite() => {
+                write!(f, "#f({}inf)", if fl.is_sign_negative() { "-" } else { "" })
+            }
             Value::Float(fl) => write!(f, "{fl}"),
             Value::Rational(r) => write!(f, "{r}"),
             Value::Complex(c) => write!(f, "#c({} {})", c.0, c.1),

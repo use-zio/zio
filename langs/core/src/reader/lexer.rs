@@ -64,9 +64,12 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     // set — but only when a paren follows. An unknown
                     // dispatch like `#car` stays ONE token, so its error
                     // names the whole thing (ADR-034).
-                    Some('C') | Some('c') => {
+                    Some('C') | Some('c') | Some('F') | Some('f') => {
+                        // ADR-070: `#f(inf)` joins the known set the same
+                        // way `#C(` does — the letter splits only when a
+                        // paren follows; `#foo` still atomizes whole.
                         let mut lookahead = chars.clone();
-                        lookahead.next(); // the C/c
+                        lookahead.next(); // the C/c or F/f
                         let followed_by_paren =
                             lookahead.peek().map(|&(_, c)| c) == Some('(');
                         if followed_by_paren {

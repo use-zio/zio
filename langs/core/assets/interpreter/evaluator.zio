@@ -1641,6 +1641,13 @@
       ((or (= name "map") (= name "filter") (= name "reduce")) (zi-e-hof s name args))
       ((= name "sort") (zi-e-sort s args))
       ((= name "future-call") (zi-e-future s args))
+      ((= name "funcall")
+        ;; ADR-066: funcall stays inside THIS machine — the callee's
+        ;; values delivery rides the same :mv-pending channel as a
+        ;; direct head call, instead of dying in a nested host machine
+        ;; (the documented divergence is closed on the meta face too).
+        (zi-e-min s 1 (count args))
+        (zi-e-callback s (get args 0) (zi-e-tail args 1)))
       ((= name "apply")
         ;; R-CALL-04 尾集合展开全形：(apply f)、(apply f coll)、
         ;; (apply f a b coll)——前导参逐个保留，末集合展开成尾参。

@@ -39,6 +39,19 @@ pub fn set(values: Vector<Value>) {
 
 /// Consumer-side read-and-clear: `Some` when the last delivery carried
 /// multiple values, `None` for the single-value fast path.
+/// The live register content, without consuming it (ADR-073: the
+/// continuation snapshot carries this state; the live delivery stays
+/// on the register for the current run).
+pub fn peek() -> Option<Arc<Vector<Value>>> {
+    // Cell<Option<Arc<_>> is not Copy — take and put back.
+    let current = VALUES_PENDING.with(Cell::take);
+    if current.is_some() {
+        let restore = current.clone();
+        VALUES_PENDING.with(|cell| cell.set(restore));
+    }
+    current
+}
+
 pub fn take() -> Option<Arc<Vector<Value>>> {
     VALUES_PENDING.with(Cell::take)
 }

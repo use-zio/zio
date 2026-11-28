@@ -222,13 +222,23 @@ impl Encoder {
                 "value": inner.to_string(),
                 "kind": "bigint",
             }))),
+            // ADR-070: non-finite floats carry their dispatch reading as
+            // a tagged text form — JSON numbers cannot hold ±inf/NaN, so
+            // the form travels as its canonical name and restores bit
+            // exact.
             Value::Float(inner) => {
-                if inner.is_finite() {
-                    Ok(Encoded::Inline(serde_json::json!({ "value": inner })))
+                if inner.is_nan() {
+                    Ok(Encoded::Inline(serde_json::json!({
+                        "value": if inner.is_sign_negative() { "-nan" } else { "nan" },
+                        "kind": "nonfinite-float",
+                    })))
+                } else if inner.is_infinite() {
+                    Ok(Encoded::Inline(serde_json::json!({
+                        "value": if inner.is_sign_negative() { "-inf" } else { "inf" },
+                        "kind": "nonfinite-float",
+                    })))
                 } else {
-                    Err(EvalError::invalid_form(format!(
-                        "non-finite float cannot be encoded at {path}"
-                    )))
+                    Ok(Encoded::Inline(serde_json::json!({ "value": inner })))
                 }
             }
             Value::String(inner) => Ok(Encoded::Inline(serde_json::json!({
@@ -747,7 +757,16 @@ fn root_kind(value: &Value) -> &'static str {
         // exact decimal text, which the integer restore arm parses at
         // both widths (ADR-028 细则).
         Value::BigInt(_) => "integer",
-        Value::Float(_) => "float",
+        Value::Float(f) => {
+            if f.is_finite() {
+                "float"
+            } else {
+                // ADR-070: the non-finite dispatch reading is its own
+                // node kind — the payload is canonical text, not a JSON
+                // number (which cannot hold ±inf/NaN).
+                "nonfinite-float"
+            }
+        }
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",
         Value::Keyword(_) => "keyword",

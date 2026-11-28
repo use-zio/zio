@@ -1,0 +1,2 @@
+;; ADR-071: single-argument / is the multiplicative inverse.
+(println (list (/ 0.0) (/ -0.0) (/ 2.0) (/ -4.0)))

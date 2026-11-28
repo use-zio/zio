@@ -87,10 +87,11 @@
                     (if (nil? next) (+ i 1)
                       ;; ADR-053: the complex dispatch `#C(` joins the
                       ;; dispatch set — but ONLY when a paren follows.
-                      ;; An unknown dispatch like `#car` stays ONE
+                      ;; ADR-070: `#f(inf)` joins the same way. An
+                      ;; unknown dispatch like `#car` stays ONE
                       ;; token, so its error names the whole thing
                       ;; (ADR-034).
-                      (if (or (and (or (= next "C") (= next "c"))
+                      (if (or (and (or (= next "C") (= next "c") (= next "F") (= next "f"))
                                      (= (zi-r-char chars (+ i 2)) "("))
                               (str-contains? "({\\'\"" next))
                         (+ i 1)
@@ -326,6 +327,29 @@
                               ;; the parts and their closing paren are
                               ;; consumed here: continue after the ")".
                               (recur (+ after 4) (get delivered 0) (get delivered 1))))))
+                      ;; ADR-070: the non-finite float dispatch —
+                      ;; #f(inf) / #f(-inf) / #f(nan) / #f(-nan), one
+                      ;; canonical name inside the parens, delivered as
+                      ;; a :float node (the evaluator materializes the
+                      ;; text through the same scalar channel).
+                      ((or (= dispatch "F") (= dispatch "f"))
+                        (let [opened (get tokens after nil)]
+                          (if (or (nil? opened) (not= (get opened :text) "("))
+                            (interpreter/reader-error :dispatch "#f"
+                              (zi-r-span token source-id (get token :end)))
+                            (let* [name (get tokens (+ after 1) nil)
+                                   close (get tokens (+ after 2) nil)
+                                   name-text (if (nil? name) nil (get name :text))]
+                              (if (or (nil? name) (nil? close) (not= (get close :text) ")")
+                                      (not (or (= name-text "inf") (= name-text "-inf")
+                                               (= name-text "nan") (= name-text "-nan"))))
+                                (interpreter/reader-error :dispatch "#f"
+                                  (zi-r-span token source-id (get token :end)))
+                                (let* [node (zi-r-node :float (str "#f(" name-text ")") []
+                                             (zi-r-span token source-id (get token :end)))
+                                       delivered (zi-r-deliver node stack forms tokens next eof source-id)]
+                                  ;; name + closing paren consumed here.
+                                  (recur (+ after 3) (get delivered 0) (get delivered 1))))))))
                       ((str-starts-with? dispatch "\\")
                         (let [delivered (zi-r-deliver (zi-r-character token payload source-id)
                                           stack forms tokens after eof source-id)]

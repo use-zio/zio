@@ -84,17 +84,21 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 *** R-NUM-06 浮点域与 Inf/NaN
 
 - 级别：必须
-- 正文：二二元浮点除以零（=(/ 0.0 0.0)=）报 =division by zero=；单参
-  =(/ 0.0)= 是浮点倒数，产出 +Inf 而不报错（现行合同）。非有限浮点*必须不*
-  参与有序比较（=<= 等报错），*必须不*进入 sqrt 等要求有限的域函数；=inf=
-  与 =NaN= 不是 zio 数值字面量（R-NOTA-02），=string->number= 对它们拒绝
-  （R-NUM-13）。Float×Float 按 IEEE 位型相等：NaN 自等，=0.0= 与 =-0.0=
-  不等（R-NUM-07）。
+- 正文：单参 =(/ x)= 是*乘法逆*而非除法：浮点域按 IEEE 语义产出
+  =#f(inf)= 系（=(/ 0.0)= → =#f(inf)=、=(/ -0.0)= → =#f(-inf)=，打印经
+  [[../adrs.org][ADR-070]] dispatch 读法严格往返）——乘法逆在 IEEE 语义下
+  天然产出 Inf，这不是「除零不报错」的豁免；二元除法与精确域除零*报错*
+  （=division by zero=）。「单参倒数产 Inf、二元除零报错」的不对称由此
+  消解：它们是两条不同的运算（[[../adrs.org][ADR-071]] 定版）。非有限浮点
+  *必须不*参与有序比较（=<= 等报错），*必须不*进入 sqrt 等要求有限的域
+  函数；=inf= 与 =nan= 裸名不是 zio 数值字面量（R-NOTA-02，读作符号），
+  =string->number= 对它们拒绝（R-NUM-13）。Float×Float 按 IEEE 位型相等：
+  NaN 自等，=0.0= 与 =-0.0= 不等（R-NUM-07）。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/builtins/numeric.rs:261-284（除零）、:483-538（单参 div 注释）、:936-1044（compare/numeric_eq 非有限分支）
-- 合同测试：runtime_contract.rs::float_ordering_rejects_non_finite_operands；numeric_boundary_contract.rs（=(/ 0.0 0.0)= 除零行）
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-028]]；单参 =(/ 0.0)= 行为无 ADR（现行合同，见待核实）
+- 合同测试：runtime_contract.rs::float_ordering_rejects_non_finite_operands；numeric_boundary_contract.rs（=(/ 0.0 0.0)= 除零行）；nonfinite_float_contract.rs::single_argument_division_is_the_multiplicative_inverse 与 ::binary_and_exact_division_refuse_a_zero_divisor（ADR-071 正式合同）
+- 验证用例：tests/conformance/03-numbers/008-multiplicative-inverse.zio、009-binary-float-div-zero.zio、010-exact-div-zero.zio
+- 相关决定：[[../adrs.org][ADR-028]]；[[../adrs.org][ADR-071]]（除零定版）；[[../adrs.org][ADR-070]]（非有限浮点打印）
 
 * 比较
 
@@ -210,16 +214,17 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 
 * 待裁决与待核实
 
-- *已裁决 OPEN-NUM-A（[[../adrs.org][ADR-070]]，2026-11-28）*：非有限
-  浮点引入 =#f(inf)= 系 dispatch 读法实现严格往返（与 02 章 OPEN-VAL-A
-  同判）；实现落地前打印往返按未定义对待。
-- *已裁决 OPEN-NUM-B（[[../adrs.org][ADR-071]]，2026-11-28）*：定版现状
-  （A 案）——单参 =(/ x)= 定义为*乘法逆*（浮点域按 IEEE 产出 Inf，衔接
-  ADR-070 读法），二元除法与精确域除零报错；乘法逆解释写进条款正文，
-  消除「不对称是缺陷」的误读。历史选项（B 全报错 / C 全 Inf）备查。
+- *已裁决·已落地 OPEN-NUM-A（[[../adrs.org][ADR-070]]，2026-11-28）*：
+  非有限浮点 =#f(inf)= 系 dispatch 读法已实现（reader、打印、wire/image、
+  meta 面全链一致）；合同 nonfinite_float_contract.rs + 三面 conformance
+  01-notation/004。
+- *已裁决·已落地 OPEN-NUM-B（[[../adrs.org][ADR-071]]，2026-11-28）*：
+  定版现状（A 案）——单参 =(/ x)= 定义为*乘法逆*（浮点域按 IEEE 产出 Inf，
+  衔接 ADR-070 读法），二元除法与精确域除零报错；乘法逆解释已写进 R-NUM-06
+  正文。独立合同 nonfinite_float_contract.rs + conformance 008/009/010 已钉。
 - *已核实 VERIFY-NUM-1*：R-NUM-06 单参 =(/ 0.0)= → +Inf 已由
-  [[../adrs.org][ADR-071]] 定版为「乘法逆」语义裁决，不再是「无 ADR 的
-  现行合同」；独立合同测试随 ADR-071 合同清单补齐。
+  [[../adrs.org][ADR-071]] 定版为「乘法逆」语义并落正式合同
+  （nonfinite_float_contract.rs）。
 - *待补用例*：R-NUM-02（复数规范化）、R-NUM-05（BigInt×Float 拒绝）、
   R-NUM-06（除零不对称）、R-NUM-07（= 跨型）、R-NUM-08（complex 拒绝排序）、
   R-NUM-09/10（取整与 mod/rem）、R-NUM-12（位运算）、R-NUM-13（转换）。

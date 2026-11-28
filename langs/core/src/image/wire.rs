@@ -194,8 +194,8 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
         )));
     };
     let field = match node.kind.as_str() {
-        "nil" | "boolean" | "integer" | "float" | "string" | "symbol" | "keyword" | "char"
-        | "cell" => "value",
+        "nil" | "boolean" | "integer" | "float" | "nonfinite-float" | "string" | "symbol"
+        | "keyword" | "char" | "cell" => "value",
         "list" | "vector" => "items",
         "map" => "entries",
         "env" => "bindings",
@@ -232,6 +232,12 @@ fn check_shape(node: &Node, path: &str) -> Result<(), EvalError> {
             }
         }
         "float" => value.is_number(),
+        // ADR-070: the non-finite dispatch reading travels as canonical
+        // text (`inf` / `-inf` / `nan` / `-nan`), never a JSON number.
+        "nonfinite-float" => matches!(
+            value.as_str(),
+            Some("inf") | Some("-inf") | Some("nan") | Some("-nan")
+        ),
         "string" | "symbol" | "keyword" => value.is_string(),
         "char" => value.is_string(),
         "native" | "class" | "generic-function" | "package" | "module" => value.is_string(),

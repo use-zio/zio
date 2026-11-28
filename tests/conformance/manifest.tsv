@@ -5,9 +5,12 @@
 01-notation/001-vector-dispatch.zio|output|[1 2]
 01-notation/002-rational-literal.zio|output|1/2
 01-notation/003-quote-list.zio|output|(1 2)
+01-notation/004-nonfinite-float-dispatch.zio|output|(#f(inf) #f(-inf) #f(nan) #f(-nan))
+01-notation/005-bare-inf-stays-symbol.zio|error|symbol not found: inf
 02-values/001-list-vector-unequal.zio|output|false
 02-values/002-symbol-identity.zio|output|true
 02-values/003-string-identity.zio|output|false
+02-values/004-nonfinite-eqv-bits.zio|output|(true false)
 03-numbers/001-exact-division.zio|output|7/2
 03-numbers/002-exact-division-reduces.zio|output|2
 03-numbers/003-integer-overflow.zio|error|outside the 64-bit integer range
@@ -15,6 +18,9 @@
 03-numbers/005-round-half-to-even.zio|output|(2 4 -2)
 03-numbers/006-signed-zero-unequal.zio|output|false
 03-numbers/007-rem-mod-signs.zio|output|(-1 1)
+03-numbers/008-multiplicative-inverse.zio|output|(#f(inf) #f(-inf) 0.5 -0.25)
+03-numbers/009-binary-float-div-zero.zio|error|division by zero
+03-numbers/010-exact-div-zero.zio|error|division by zero
 04-evaluation/001-letstar-sequential.zio|output|1
 04-evaluation/002-let-parallel-bindings.zio|error|symbol not found: x
 04-evaluation/003-zero-is-truthy.zio|output|1

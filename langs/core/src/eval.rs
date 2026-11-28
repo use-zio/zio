@@ -480,6 +480,8 @@ fn eval_list(
     let mut evaled_args = Vec::new();
     for item in list.iter().skip(1) {
         evaled_args.push(eval_inner(item, env, false, engine)?.into_value());
+        // ADR-066: each operand position consumes a single value — seal.
+        crate::mvalues::clear();
     }
     call_with_report(func_val, evaled_args, first, tail, engine)
 }
@@ -577,6 +579,8 @@ fn eval_arguments(
     let mut values = Vec::new();
     for item in items {
         values.push(eval_inner(item, env, false, engine)?.into_value());
+        // ADR-066: each operand position consumes a single value — seal.
+        crate::mvalues::clear();
     }
     Ok(values)
 }

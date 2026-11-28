@@ -81,6 +81,15 @@ impl std::fmt::Display for Sexp {
             Sexp::Integer(i, _) => write!(f, "{i}"),
             Sexp::BigInt(b, _) => write!(f, "{b}"),
             Sexp::Rational(r, _) => write!(f, "{r}"),
+            // ADR-070: same dispatch reading as Value::Float — macro
+            // expansion output and other Sexp-level displays stay strict
+            // round trip for non-finite floats.
+            Sexp::Float(fl, _) if fl.is_nan() => {
+                write!(f, "#f({}nan)", if fl.is_sign_negative() { "-" } else { "" })
+            }
+            Sexp::Float(fl, _) if fl.is_infinite() => {
+                write!(f, "#f({}inf)", if fl.is_sign_negative() { "-" } else { "" })
+            }
             Sexp::Float(fl, _) => write!(f, "{fl}"),
             Sexp::Complex(a, b, _) => write!(f, "#c({a} {b})"),
             Sexp::String(s, _) => write!(f, "{s:?}"),

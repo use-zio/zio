@@ -276,6 +276,31 @@ before/after 进出配对）与 =unwind-protect= 一次性（清理执行后即�
 重定义拒绝）、在途调用按解析时版本钉帧、实例迁移提交后惰性（原子性与
 停顿正交）；机制随 zos 实现排期。
 
+** 实现期新发现（2026-11-28，按 ADR-074 决定 3 另行走账，不混入本批次）
+
+落地 ADR-063/064 合同时在 VM 面探针实证的两个*预存在*引擎缺口
+（基线 16022a1 复现，非本批引入）：
+
+- *G1 逃逸通路的 extent 钩子覆盖不全*：=dynamic-wind= 的 after 桩在
+  ①无 handler 的 uncaught 条件逃逸、②zos =try= 捕获的逃逸、③handler
+  再抛的逃逸三种通路下*不执行*（=unwind-protect= 清理在同通路下会
+  执行；=with-handlers=+=restart-case= 合同形状下 after 正常执行——
+  =dynamic_wind_contract.rs::error_escape_runs_exit_hooks_innermost_first=
+  钉住的即该形状）。探针证据见本轮工作记录。与 ADR-063 决定 4
+  「按动态深度 unwind」、ADR-064 决定 1「清理在 unwind 路径上照常
+  执行」相悖的部分属未冻结缺口：修复方案（统一逃逸通路走 unwind
+  控制器）另立 ADR 后实施。
+- *G2 预算折叠双报的通路差异*：=unwind-protect= 形状下
+  =WithCleanupError={cause, cleanup} 双报可达宿主（已由
+  =termination_priority_contract.rs= 钉住）；restart 形状下 envelope
+  仅剩终止错误本身。同一根因家族（逃逸通路不一致），随 G1 一并裁决。
+
+** OPEN-2 判词补注（2026-11-28 实现排期）
+
+ADR-062 的编译器警告级静态诊断（决定 3）依赖警告通道基础设施，
+与运行期类型化错误（决定 1/2/4）分阶段验收：运行期部分随本战役
+落地，静态诊断随编译器诊断面排期。
+
 * 已知文档偏差（待修正，非本目录职责）
 
 以下文档表述与已采纳决定/实现不一致，修正属于 book/design 文档维护，

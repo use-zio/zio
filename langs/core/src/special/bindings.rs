@@ -29,6 +29,8 @@ pub fn do_def(
         }
     };
     let val = engine.eval_expr(&args[1], env, false)?.into_value();
+    // ADR-066: the def value position consumes a single value — seal.
+    crate::mvalues::clear();
     env.set(name, val.clone());
     Ok(TailResult::Value(val))
 }
@@ -436,6 +438,8 @@ pub fn do_defvar(
         return Ok(TailResult::Value(Value::Nil));
     }
     let value = crate::eval::eval_in_env(&args[1], engine, env)?;
+    // ADR-066: the defvar value position consumes a single value — seal.
+    crate::mvalues::clear();
     env.set(name, value.clone());
     Ok(TailResult::Value(value))
 }

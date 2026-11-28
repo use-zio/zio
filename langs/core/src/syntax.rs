@@ -375,7 +375,9 @@ impl SyntaxNode {
                 // machine range is not the syntax's range (ADR-028 细则).
                 Err(_) => Sexp::BigInt(text().parse().expect("validated bigint literal"), span),
             },
-            NodeKind::Float => Sexp::Float(text().parse().expect("validated float"), span),
+            // Validated above: plain float text or the ADR-070 dispatch
+            // reading for non-finite payloads.
+            NodeKind::Float => Sexp::Float(float_node_value(text()), span),
             NodeKind::String => Sexp::String(text().into(), span),
             NodeKind::Symbol => Sexp::Symbol(text().into(), span),
             NodeKind::Keyword => Sexp::Keyword(text().into(), span),
@@ -561,7 +563,12 @@ impl SyntaxNode {
                 NodeKind::Integer => {
                     text.parse::<i64>().is_ok() || text.parse::<num_bigint::BigInt>().is_ok()
                 }
-                NodeKind::Float => text.parse::<f64>().is_ok(),
+                // ADR-070: non-finite floats travel as their dispatch
+                // text (`#f(inf)` 系)，与 Rust 浮点文本一并合法。
+                NodeKind::Float => {
+                    text.parse::<f64>().is_ok()
+                        || crate::reader::parse_nonfinite_float_text(text).is_some()
+                }
                 NodeKind::Char => text.chars().count() == 1,
                 NodeKind::Symbol => !text.is_empty(),
                 NodeKind::Keyword | NodeKind::String => true,
@@ -589,6 +596,14 @@ impl SyntaxNode {
         }
         Ok(())
     }
+}
+
+/// ADR-070: materialize a validated float node payload — plain Rust
+/// float text or the non-finite dispatch reading, both accepted.
+fn float_node_value(text: &str) -> f64 {
+    text.parse::<f64>().unwrap_or_else(|_| {
+        crate::reader::parse_nonfinite_float_text(text).expect("validated float payload")
+    })
 }
 
 /// Parse and inspect a document using its own source registry. Never evaluates.

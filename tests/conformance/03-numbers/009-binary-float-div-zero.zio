@@ -1,0 +1,2 @@
+;; ADR-071: binary division refuses a zero divisor, float domain included.
+(println (/ 1.0 0.0))

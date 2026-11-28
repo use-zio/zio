@@ -170,6 +170,8 @@ pub fn do_set(
         }
     };
     let val = engine.eval_expr(&args[1], env, false)?.into_value();
+    // ADR-066: the set! value position consumes a single value — seal.
+    crate::mvalues::clear();
     if !env.set_global(&name, val.clone()) && !engine.env().set_global(&name, val.clone()) {
         return Err(EvalError::custom(format!(
             "cannot set! undefined variable: {name}"

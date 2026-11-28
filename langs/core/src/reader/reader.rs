@@ -436,6 +436,59 @@ fn read_from_tokens(
                             return Ok((complex, tokens.peek().is_some()));
                         }
                     }
+                    Some(tok) if tok.text == "F" || tok.text == "f" => {
+                        // ADR-070: #f(inf) / #f(-inf) / #f(nan) / #f(-nan)
+                        // — the non-finite float dispatch reading. The
+                        // name inside the parens is the only free choice:
+                        // anything else is a typed refusal, not a symbol
+                        // fallback (mirrors the #c part check).
+                        let f_start = start;
+                        match tokens.next() {
+                            Some(open) if open.text == "(" => {}
+                            Some(other) => {
+                                return Err(ReaderError::UnexpectedToken(other.text.clone())
+                                    .at(span_of(start, other.end())));
+                            }
+                            None => {
+                                return Err(ReaderError::UnexpectedEOF
+                                    .at(span_of(start, BytePos(input.len()))));
+                            }
+                        }
+                        let name = tokens.next().ok_or_else(|| {
+                            ReaderError::UnexpectedEOF
+                                .at(span_of(start, BytePos(input.len())))
+                        })?;
+                        let value = match name.text.as_str() {
+                            "inf" => f64::INFINITY,
+                            "-inf" => f64::NEG_INFINITY,
+                            "nan" => f64::NAN,
+                            "-nan" => -f64::NAN,
+                            other => {
+                                return Err(ReaderError::UnexpectedToken(format!(
+                                    "#f takes exactly one of inf, -inf, nan, -nan, got {other}"
+                                ))
+                                .at(span_of(start, end)));
+                            }
+                        };
+                        match tokens.next() {
+                            Some(close) if close.text == ")" => {}
+                            Some(other) => {
+                                return Err(ReaderError::UnexpectedToken(other.text.clone())
+                                    .at(span_of(start, other.end())));
+                            }
+                            None => {
+                                return Err(ReaderError::UnexpectedEOF
+                                    .at(span_of(start, BytePos(input.len()))));
+                            }
+                        }
+                        let float =
+                            Sexp::Float(value, Some(span_of(f_start, end)));
+                        if let Some(parent) = stack.last_mut() {
+                            push_form(parent, float)?;
+                        } else {
+                            return Ok((float, tokens.peek().is_some()));
+                        }
+                    }
                     Some(other) if other.text.starts_with('"') || other.text == "\\" => {
                         // `#"…"` keeps the existing string-dispatch
                         // rejection; a bare `\` keeps the character-
@@ -785,6 +838,20 @@ pub fn is_float_syntax(token: &str) -> bool {
         return false;
     }
     token.contains('.') || token.contains('e') || token.contains('E')
+}
+
+/// ADR-070: the non-finite float dispatch reading, as the text forms the
+/// value→text→value round trip uses. Display prints non-finite floats in
+/// exactly these shapes, and the syntax-node channel plus the meta-face
+/// scalar channel read the same shapes back — one notation, one parser.
+pub fn parse_nonfinite_float_text(text: &str) -> Option<f64> {
+    match text {
+        "#f(inf)" => Some(f64::INFINITY),
+        "#f(-inf)" => Some(f64::NEG_INFINITY),
+        "#f(nan)" => Some(f64::NAN),
+        "#f(-nan)" => Some(-f64::NAN),
+        _ => None,
+    }
 }
 
 /// ADR-037 integer-literal classification of a token.

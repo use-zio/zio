@@ -49,15 +49,16 @@ pub fn call_value(
         if let Value::Continuation(cont) = &func {
             // `(k v)` through a native/HOF callback is still a control
             // transfer: the unwind runs abandoned cleanups and the owning
-            // loop resumes (WP-06).
-            if args.len() > 1 {
-                return Err(EvalError::wrong_arg_count(1, args.len()));
-            }
+            // loop resumes (WP-06). ADR-073: extra values ride the same
+            // channel as exec_call — primary + register state.
+            let mut resumed = (**cont).clone();
             let delivered = args.first().cloned().unwrap_or(Value::Nil);
-            return Err(EvalError::continuation_transfer(
-                (**cont).clone(),
-                delivered,
-            ));
+            if args.len() > 1 {
+                // Full delivery rides the register (see exec_call).
+                resumed.values =
+                    Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
+            }
+            return Err(EvalError::continuation_transfer(resumed, delivered));
         }
         if let Value::Macro(m) = &func {
             if let Some(result) = engine.intercept_macro(m, &args) {
@@ -346,9 +347,14 @@ pub(crate) enum DynFrame {
     },
     /// `(unwind-protect ...)` — one zero-arg function record per cleanup
     /// form; closures are built lazily when the frame is exited.
+    /// ADR-063: `id` is the one-shot identity of THIS activation and
+    /// `discharged` records that the cleanup set has run — re-entry of a
+    /// captured chain reinstates the frame discharged, never re-armed.
     UnwindProtect {
         cleanup_fns: Vec<usize>,
         owner: usize,
+        id: u64,
+        discharged: bool,
     },
     /// `(dynamic-wind before thunk after)` — the extent's entry and exit
     /// hooks as evaluated function values (WP-06 slice 2). `id` identifies
@@ -461,6 +467,12 @@ pub struct Continuation {
     /// call site (call-style resume). Full `call-cc` captures leave this
     /// false and transfer exactly as WP-06 defined.
     delimited: bool,
+    /// ADR-073: the multiple-values register state at capture. Re-entry
+    /// restores it (mv forms take the full delivery; single-value
+    /// positions take the primary — ADR-066). Effect-handler resumes and
+    /// pause/restore deliveries stay single-value (mirror boundary,
+    /// ADR-050 §6/§7 unchanged).
+    values: Option<Arc<im::Vector<Value>>>,
 }
 
 impl Continuation {
@@ -577,6 +589,12 @@ impl Drop for LoopDepthGuard {
 #[derive(Default)]
 pub(crate) struct VmDynamicState {
     frames: RefCell<Vec<DynFrame>>,
+    /// ADR-063: unwind-protect activations whose cleanup set has run,
+    /// keyed by the frame's one-shot `id`. Lives across activations of
+    /// one executor so a multi-shot continuation re-entry can tell an
+    /// already-executed cleanup from one the reentry path bypassed
+    /// (which is compensated at the reentry boundary, exactly once).
+    discharged_unwind_protects: RefCell<std::collections::HashSet<u64>>,
     // A condition crossing nested VM calls is dispatched once, not at every
     // caller's unwind boundary. Identity is the condition's heap cell
     // address; the entry is cleared when the dynamic frames drain, so no
@@ -1110,6 +1128,7 @@ fn exec_call<'a>(
                                 },
                                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                                 delimited: false,
+                                values: crate::mvalues::peek(),
                             };
                             return Err(EvalError::ContinuationTransfer {
                                 continuation,
@@ -1265,12 +1284,22 @@ fn exec_call<'a>(
             if let Value::Continuation(cont) = &func {
                 // Multi-shot invoke is a control transfer, not a
                 // call: unwind to the owning loop and resume the
-                // snapshot with the delivered value. Arity: zero or
-                // one delivered value; more is a structured error.
-                if args.len() > 1 {
-                    return Err(EvalError::wrong_arg_count(1, args.len()));
-                }
+                // snapshot with the delivered value. ADR-073: the
+                // multi-value re-entry channel is
+                // `(multiple-value-call k …)` — the first value is the
+                // delivered primary, the rest become the register state
+                // at the resume point (mv forms take the full delivery,
+                // single-value positions take the primary — ADR-066).
+                let mut resumed = (**cont).clone();
                 let delivered = args.first().cloned().unwrap_or(Value::Nil);
+                if args.len() > 1 {
+                    // The carried register is the FULL delivery (primary
+                    // included): MvBind reads its slots from the register,
+                    // and the pushed primary answers single-value
+                    // positions (ADR-066).
+                    resumed.values =
+                        Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
+                }
                 if cont.delimited {
                     // ADR-043 S1 call-style resume: the caller's rest is
                     // captured as the pending target, so the slice's body
@@ -1295,17 +1324,13 @@ fn exec_call<'a>(
                         },
                         dyn_frames: state.dyn_frames.frames.borrow().clone(),
                         delimited: false,
+                        values: crate::mvalues::peek(),
                     };
                     return Err(EvalError::continuation_transfer_pending(
-                        (**cont).clone(),
-                        delivered,
-                        pending,
+                        resumed, delivered, pending,
                     ));
                 }
-                return Err(EvalError::continuation_transfer(
-                    (**cont).clone(),
-                    delivered,
-                ));
+                return Err(EvalError::continuation_transfer(resumed, delivered));
             }
             if tail {
                 return call_value(func, args, engine).map(Outcome::Return);
@@ -1348,6 +1373,7 @@ fn exec_call<'a>(
                 },
                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                 delimited: false,
+                values: crate::mvalues::peek(),
             };
             state.stack.push(pending_callee);
             state.stack.push(Value::Continuation(Gc::new(continuation)));
@@ -1648,6 +1674,11 @@ fn exec_dynamic<'a>(
                         },
                         dyn_frames: own_frames,
                         delimited: true,
+                        // Effect-machinery captures stay single-value: the
+                        // clause resume delivers its value through the
+                        // ordinary call channel (mirror boundary, ADR-073
+                        // decision 3).
+                        values: None,
                     };
                     state
                         .dyn_frames
@@ -1718,6 +1749,7 @@ fn exec_dynamic<'a>(
                         current: exit_current,
                         dyn_frames: exit_dyn,
                         delimited: false,
+                        values: None,
                     };
                     // Store BEFORE the slice capture, so the slice's dyn
                     // snapshot carries the exit for later reinstatements.
@@ -1772,6 +1804,9 @@ fn exec_dynamic<'a>(
                 },
                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                 delimited: true,
+                // Effect-machinery capture stays single-value (mirror
+                // boundary, ADR-073 decision 3).
+                values: None,
             };
             // 3. Invoke the clause closure: args = pattern args + resume.
             // The clause's caller is the live frame as-is (pc already on
@@ -1966,6 +2001,8 @@ fn exec_dynamic<'a>(
                 .push(DynFrame::UnwindProtect {
                     cleanup_fns: cleanup_fns.clone(),
                     owner: state.calls.len(),
+                    id: next_wind_id(),
+                    discharged: false,
                 });
         }
         Instruction::EndUnwindProtect => {
@@ -1977,8 +2014,10 @@ fn exec_dynamic<'a>(
                     "end-unwind-protect outside its scope",
                 ));
             }
-            let cleanup_fns = match frames.pop() {
-                Some(DynFrame::UnwindProtect { cleanup_fns, .. }) => cleanup_fns,
+            let (cleanup_fns, up_id, discharged) = match frames.pop() {
+                Some(DynFrame::UnwindProtect { cleanup_fns, id, discharged, .. }) => {
+                    (cleanup_fns, id, discharged)
+                }
                 other => {
                     return Err(EvalError::custom(format!(
                         "unbalanced end-unwind-protect (found {other:?})"
@@ -1986,15 +2025,27 @@ fn exec_dynamic<'a>(
                 }
             };
             drop(frames);
+            // ADR-063: the cleanup set runs at most once per activation.
+            // A frame reinstated by a continuation re-entry is already
+            // discharged — the normal exit pops it without re-running.
+            if discharged {
+                return Ok(Outcome::Continue);
+            }
             // Cleanups run on the normal-body exit too, all of
             // them; a failing cleanup never skips the rest.
-            if let Some(e) = run_cleanup_fns(
+            let result = run_cleanup_fns(
                 &state.module,
                 cleanup_fns,
                 &mut state.locals,
                 &state.env,
                 engine,
-            ) {
+            );
+            state
+                .dyn_frames
+                .discharged_unwind_protects
+                .borrow_mut()
+                .insert(up_id);
+            if let Some(e) = result {
                 return Err(e);
             }
         }
@@ -2501,6 +2552,7 @@ pub(crate) fn run_loop<'a>(
                     },
                     dyn_frames: state.dyn_frames.frames.borrow().clone(),
                     delimited: false,
+                    values: crate::mvalues::peek(),
                 };
                 state.dyn_frames.frames.borrow_mut().clear();
                 return Err(EvalError::paused(PausedRunState {
@@ -2759,8 +2811,35 @@ pub(crate) fn run_loop<'a>(
                                                     // or never (typed refusal).
                                                     Some(DynStep::Continue)
                                                 }
-                                                DynFrame::UnwindProtect { cleanup_fns, .. } => {
-                                                    Some(DynStep::RunCleanup(cleanup_fns))
+                                                DynFrame::UnwindProtect {
+                                                    cleanup_fns,
+                                                    id,
+                                                    discharged,
+                                                    ..
+                                                } => {
+                                                    if discharged {
+                                                        // ADR-063: the one-shot
+                                                        // cleanup already ran (a
+                                                        // re-entry reinstated this
+                                                        // frame discharged) — the
+                                                        // escape must not re-run it.
+                                                        Some(DynStep::Continue)
+                                                    } else {
+                                                        // The one-shot slot is
+                                                        // consumed by this unwind —
+                                                        // even if the budget stops the
+                                                        // cleanup mid-way, a later
+                                                        // re-entry must not re-run it
+                                                        // (ADR-063 × ADR-064).
+                                                        state
+                                                            .dyn_frames
+                                                            .discharged_unwind_protects
+                                                            .borrow_mut()
+                                                            .insert(id);
+                                                        Some(DynStep::RunCleanup(
+                                                            cleanup_fns.clone(),
+                                                        ))
+                                                    }
                                                 }
                                                 DynFrame::Wind { id, after, .. } => {
                                                     // An extent live at the
@@ -3057,10 +3136,60 @@ fn resume_continuation<'a>(
     // at the invoke site (`skip_before`).
     *dyn_frames.frames.borrow_mut() = Vec::new();
     for frame in continuation.dyn_frames.iter() {
-        if let DynFrame::Wind { id, before, .. } = frame {
-            if !skip_before.contains(id) {
-                call_value(before.clone(), Vec::new(), engine)?;
+        match frame {
+            DynFrame::Wind { id, before, .. } => {
+                if !skip_before.contains(id) {
+                    call_value(before.clone(), Vec::new(), engine)?;
+                }
             }
+            DynFrame::UnwindProtect {
+                cleanup_fns,
+                owner,
+                id,
+                discharged,
+            } => {
+                // ADR-063 clause 3: unwind-protect is one-shot. A cleanup
+                // that already executed (recorded on the frame after a
+                // re-entry, or in the executor's discharge set after an
+                // earlier escape) is reinstated discharged — a later
+                // unwind or normal exit pops it without re-running. A
+                // cleanup the reentry path BYPASSED is compensated at
+                // the reentry boundary, exactly once.
+                let already = *discharged
+                    || dyn_frames
+                        .discharged_unwind_protects
+                        .borrow()
+                        .contains(id);
+                if !already {
+                    let captured = continuation
+                        .frames
+                        .get(*owner)
+                        .unwrap_or(&continuation.current);
+                    let mut locals = captured.locals.clone();
+                    let failure = run_cleanup_fns(
+                        &captured.module,
+                        cleanup_fns.clone(),
+                        &mut locals,
+                        &captured.env,
+                        engine,
+                    );
+                    dyn_frames
+                        .discharged_unwind_protects
+                        .borrow_mut()
+                        .insert(*id);
+                    if let Some(e) = failure {
+                        return Err(e);
+                    }
+                }
+                dyn_frames.frames.borrow_mut().push(DynFrame::UnwindProtect {
+                    cleanup_fns: cleanup_fns.clone(),
+                    owner: *owner,
+                    id: *id,
+                    discharged: true,
+                });
+                continue;
+            }
+            _ => {}
         }
         dyn_frames.frames.borrow_mut().push(frame.clone());
     }
@@ -3094,6 +3223,15 @@ fn resume_continuation<'a>(
     }
     let mut current = continuation.current.clone();
     current.stack.push(value.clone());
+    // ADR-073: first-class re-entry restores the carried register state —
+    // multiple-value contexts take the full delivery, single-value
+    // positions take the primary (ADR-066). Mirror-boundary captures
+    // (pause/restore, effect resumes) carry None and keep the ADR-050
+    // single-value contract.
+    match continuation.values.as_ref() {
+        Some(values) if !values.is_empty() => crate::mvalues::set((**values).clone()),
+        _ => crate::mvalues::clear(),
+    }
     let guard = engine.observation().enter_depth().map_err(|()| {
         EvalError::stack_depth_exhausted(
             engine.observation().depth_reached(),

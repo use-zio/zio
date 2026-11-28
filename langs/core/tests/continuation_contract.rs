@@ -216,18 +216,17 @@ fn escape_cleanup_order() {
         Value::Vector(v) => v.clone(),
         other => panic!("expected vector, got {other}"),
     };
-    // Escape abandons the unwind-protect extent → its cleanup runs once,
-    // then the resume lands after the capture point — where the SAME
-    // unwind-protect's normal exit runs the cleanup again (re-entry into
-    // the extent is a fresh dynamic activation).
+    // ADR-063: escape abandons the unwind-protect extent → its one-shot
+    // cleanup runs once at the escape; the re-entry reinstates the
+    // extent DISCHARGED, so the resumed body's normal exit pops it
+    // without re-running.
     assert_eq!(
         items[0],
         Value::Vector(Arc::new(zio_core::im::vector![
             Value::Keyword("captured".into()),
             Value::Keyword("cleanup".into()),
-            Value::Keyword("cleanup".into()),
         ])),
-        "cleanup runs at escape and again at the resumed extent's exit: {out}"
+        "one-shot cleanup runs exactly once across escape and re-entry: {out}"
     );
     assert_eq!(items[1], Value::Keyword("escaped".into()));
 }

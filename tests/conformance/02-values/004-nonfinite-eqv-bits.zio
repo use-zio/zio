@@ -1,0 +1,2 @@
+;; ADR-070: non-finite floats compare by representation.
+(println (list (eqv? #f(nan) #f(nan)) (= #f(inf) #f(-inf))))

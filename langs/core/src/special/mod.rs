@@ -321,6 +321,10 @@ pub fn eval_last_body(
         if is_last {
             return Ok(result);
         }
+        // ADR-066: intermediate body forms are consumed for effect —
+        // their delivery must not leak into the body's exit (the VM's
+        // zc-zsequence seals them the same way).
+        crate::mvalues::clear();
     }
     // Empty body
     Ok(TailResult::Value(Value::Nil))

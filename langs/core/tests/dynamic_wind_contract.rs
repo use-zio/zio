@@ -267,6 +267,10 @@ fn unwind_protect_and_wind_re_establish_together() {
              (if (not resumed?) (do (set! resumed? true) (k :resumed)) nil)
              trace)"#,
     );
+    // ADR-063: the wind hooks replay on re-entry (replayable extents),
+    // but the unwind-protect cleanup does NOT re-run — the first pass
+    // executed it at its normal exit, so the re-entry reinstates the
+    // extent discharged and the resumed body's exit pops it silently.
     assert_eq!(
         out,
         Value::Vector(Arc::new(zio_core::im::vector![
@@ -275,9 +279,45 @@ fn unwind_protect_and_wind_re_establish_together() {
             Value::Keyword("cleanup".into()),
             Value::Keyword("wind-in".into()),
             Value::Keyword("wind-out".into()),
-            Value::Keyword("cleanup".into()),
         ])),
-        "wind and unwind-protect re-establish in dynamic order: {out}"
+        "wind re-establishes in dynamic order; unwind-protect stays one-shot: {out}"
+    );
+}
+
+/// ADR-063 clause 3: an unwind-protect cleanup runs AT MOST ONCE across
+/// escape, normal exit, and continuation re-entry. The escape ran it
+/// already; the re-entry reinstalls the extent discharged, and the
+/// resumed body's exit re-runs nothing.
+#[test]
+fn escaped_extent_reenters_with_its_cleanup_already_discharged() {
+    let s = session();
+    let out = eval(
+        &s,
+        "escape-once",
+        r#"(do
+             (def trace nil)
+             (def note (fn [x] (set! trace (conj trace x)) nil))
+             (def k nil)
+             (def stage 0)
+             (def r (unwind-protect
+                      (do (call-cc (fn [c] (set! k c))) (note :body-end))
+                      (note :cleanup)))
+             (set! stage (+ stage 1))
+             (if (= stage 1) (k :reentry) nil)
+             trace)"#,
+    );
+    // First pass: body ends (:body-end), extent exits normally, cleanup
+    // runs (:cleanup). The re-entry resumes INSIDE the body — :body-end
+    // records a second time, but the discharged extent never re-runs the
+    // cleanup.
+    assert_eq!(
+        out,
+        Value::Vector(Arc::new(zio_core::im::vector![
+            Value::Keyword("body-end".into()),
+            Value::Keyword("cleanup".into()),
+            Value::Keyword("body-end".into()),
+        ])),
+        "one-shot cleanup survives the re-entry without re-running: {out}"
     );
 }
 

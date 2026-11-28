@@ -252,6 +252,147 @@ fn meta_direct_calls_preserve_values() {
     assert!(format!("{value}").contains("(1 2)"), "meta direct: {value}");
 }
 
+// ── ADR-066: funcall/apply as a transmission channel ────────────────
+
+#[test]
+fn tail_position_funcall_and_apply_forward_the_register() {
+    // ADR-066 decision 1: a callee's values delivery crosses a call in
+    // TAIL position intact — the register is transparently forwarded,
+    // on every face. The tail property is what the wrapper proves: the
+    // wrapper body's last act IS the funcall/apply.
+    let probe_fn = "(do (defun two [] (values 1 2)) (defun tail-funcall [] (funcall #'two)) (multiple-value-bind (a b) (tail-funcall) (list a b)))";
+    let probe_apply = "(do (defun two [] (values 1 2)) (defun tail-apply [] (apply #'two [])) (multiple-value-bind (a b) (tail-apply) (list a b)))";
+    for (probe, name) in [(probe_fn, "funcall"), (probe_apply, "apply")] {
+        for (face, result) in faces(probe) {
+            let value = result.unwrap_or_else(|e| panic!("{face}: {name} tail failed: {e}"));
+            assert!(
+                format!("{value}").contains("(1 2)"),
+                "{face}: {name} tail forward must keep both values, got {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_tail_consumption_truncates_to_the_primary() {
+    // ADR-066 decision 2: the truncation is an explicit clause. Operand
+    // position and def value position take the primary; the secondary
+    // values end there.
+    let probe_list = "(do (defun two [] (values 1 2)) (list (funcall #'two)))";
+    for (face, result) in faces(probe_list) {
+        let value = result.unwrap_or_else(|e| panic!("{face}: operand truncation failed: {e}"));
+        assert!(
+            format!("{value}").contains("(1)"),
+            "{face}: non-tail operand must truncate to (1), got {value}"
+        );
+    }
+    let probe_def = "(do (defun two [] (values 1 2)) (def a (funcall #'two)) (+ 10 a))";
+    for (face, result) in faces(probe_def) {
+        let value = result.unwrap_or_else(|e| panic!("{face}: def truncation failed: {e}"));
+        assert!(
+            format!("{value}").contains("11"),
+            "{face}: non-tail def value must truncate to 1 (+10 = 11), got {value}"
+        );
+    }
+}
+
+#[test]
+fn non_tail_consumption_seals_the_register_for_exit_display() {
+    // The truncation must not merely drop secondaries on the floor —
+    // the register itself is sealed at the non-tail consumption, or a
+    // later top-level exit would render the stale delivery (the leak
+    // ADR-066 exists to prevent). Positive control: a TAIL delivery
+    // still reaches exit display (ADR-050 §7).
+    //
+    // exit_display CONSUMES the thread-local register (Cell::take), so
+    // each face runs in its own eval→display sequence — no other face's
+    // evaluation may intervene on the same thread.
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    let seal_probe = "(do (defun two [] (values 1 2)) (def a (funcall #'two)) a)";
+    let tail_probe = "(values 1 2)";
+    // VM face: the compiler seals every non-mv consumption (MvSeal).
+    {
+        let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+        let r = session.eval("mv-seal-vm", seal_probe);
+        let value = r.value.expect("vm seal probe value");
+        assert_eq!(
+            zio_core::mvalues::exit_display(&value),
+            "1",
+            "vm: non-tail consumption must seal the register"
+        );
+        let r = session.eval("mv-tail-vm", tail_probe);
+        let value = r.value.expect("vm tail delivery");
+        assert_eq!(
+            zio_core::mvalues::exit_display(&value),
+            "1; 2",
+            "vm: tail delivery must reach exit display"
+        );
+    }
+    // AST face: delivery sets the thread-local register directly.
+    {
+        let value = bootstrap::eval_source(&ctx, "mv-seal-ast", seal_probe).expect("ast seal");
+        assert_eq!(
+            zio_core::mvalues::exit_display(&value),
+            "1",
+            "ast: non-tail consumption must seal the register"
+        );
+        let value = bootstrap::eval_source(&ctx, "mv-tail-ast", tail_probe).expect("ast tail");
+        assert_eq!(
+            zio_core::mvalues::exit_display(&value),
+            "1; 2",
+            "ast: tail delivery must reach exit display"
+        );
+    }
+    // Meta face: the pending register rides the machine state, which the
+    // host return channel does not expose — exit renders the primary
+    // only. Pinned as the documented meta exit channel, not a leak: the
+    // non-tail case must still show exactly "1" (never stale secondaries).
+    {
+        let value =
+            interpreter::eval_source(&ctx, "mv-seal-meta", seal_probe).expect("meta seal");
+        assert_eq!(
+            zio_core::mvalues::exit_display(&value),
+            "1",
+            "meta: exit must not render stale secondaries"
+        );
+        let value =
+            interpreter::eval_source(&ctx, "mv-tail-meta", tail_probe).expect("meta tail");
+        assert_eq!(
+            zio_core::mvalues::exit_display(&value),
+            "1",
+            "meta: exit channel documents the primary (machine-state register is not exposed)"
+        );
+    }
+}
+
+#[test]
+fn head_position_operand_truncates_to_the_primary() {
+    // ADR-066 decision 2: a multi-value delivery in OPERAND position of
+    // the head is a single-value position — funcall sees the primary.
+    let probe = "(do (defun id [] 42) (funcall (values #'id :junk)))";
+    for (face, result) in faces(probe) {
+        let value = result.unwrap_or_else(|e| panic!("{face}: head truncation failed: {e}"));
+        assert!(
+            format!("{value}").contains("42"),
+            "{face}: head operand must truncate to the primary (42), got {value}"
+        );
+    }
+}
+
+#[test]
+fn values_survive_a_tail_combinator() {
+    // ADR-066 contract list: a higher-order combinator whose final act
+    // is a tail call keeps the producer's values end to end.
+    let probe = "(do (defn run-it [f] (funcall f)) (multiple-value-bind (a b) (run-it (fn [] (values 1 2))) (list a b)))";
+    for (face, result) in faces(probe) {
+        let value = result.unwrap_or_else(|e| panic!("{face}: combinator failed: {e}"));
+        assert!(
+            format!("{value}").contains("(1 2)"),
+            "{face}: tail combinator must keep both values, got {value}"
+        );
+    }
+}
+
 #[test]
 fn handle_and_perform_deliver_values_through_normal_returns() {
     // handle/perform are VM-only forms (ADR-043; the AST and meta faces
@@ -291,6 +432,45 @@ fn non_local_exits_do_not_preserve_values_typed_contract() {
     assert_eq!(
         r.value.expect("continuation returned a value").to_string(),
         "(:second :resumed nil)"
+    );
+}
+
+// ── ADR-073: continuations carry multiple values ────────────────────
+
+#[test]
+fn multi_value_reentry_via_multiple_value_call_delivers_the_full_set() {
+    // ADR-073 decision 1: the re-entry channel is
+    // `(multiple-value-call k …)` — the first value is the delivered
+    // primary, the rest ride the register into the resume point, where
+    // the multiple-value-bind takes the full delivery.
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let r = session.eval(
+        "mv-cc-mv",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (multiple-value-call (cell-get k) (values 8 9))) nil)) (cell-get out))",
+    );
+    assert!(r.error.is_none(), "vm mv-call re-entry failed: {:?}", r.error);
+    assert_eq!(
+        r.value.expect("mv re-entry produced a value").to_string(),
+        "(:second 8 9)",
+        "the resume point must receive the full multi-value delivery"
+    );
+}
+
+#[test]
+fn plain_invoke_argument_position_truncates_per_adr066() {
+    // The invoke argument is a single-value position (ADR-066 decision
+    // 2): `(k (values 8 9))` delivers the primary only — the multi-value
+    // channel is multiple-value-call, not the operand position.
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let r = session.eval(
+        "mv-cc-trunc",
+        "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) ((cell-get k) (values 8 9))) nil)) (cell-get out))",
+    );
+    assert!(r.error.is_none(), "vm truncating re-entry failed: {:?}", r.error);
+    assert_eq!(
+        r.value.expect("truncating re-entry produced a value").to_string(),
+        "(:second 8 nil)",
+        "the operand position must truncate to the primary"
     );
 }
 

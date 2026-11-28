@@ -71,7 +71,7 @@
 
 *** R-CTRL-05 call-cc / dynamic-wind / perform 的面差异
 
-- 级别：必须（现状记录）；multi-shot 交互已裁决·落地中（ADR-063）
+- 级别：必须（现状记录）；multi-shot 重入协议已落地（ADR-063，2026-11-28）、续体多值已落地（ADR-073）
 - 正文：=call-cc=、=dynamic-wind=、=perform= 只在指令 VM 面实现
   （ADR-021/WP-06/ADR-043）。*CLI 默认脚本面就是 VM 权威面*：实测
   =(call-cc (fn [k] 5))= → =5=、=(dynamic-wind before thunk after)=
@@ -94,14 +94,17 @@
 
 *** R-CTRL-06 dynamic-wind 与 unwind-protect
 
-- 级别：必须（现状记录）；重入协议已裁决·落地中（ADR-063）
+- 级别：必须（重入协议已落地，2026-11-28）
 - 正文：=dynamic-wind= 建立*动态 extent*（before 进、after 出，续体
   穿越时 extent 重入——细节属 VM 机制面）；=unwind-protect= 是*一次性
   清理*（body 正常/异常/重启转移都跑清理 form，清理失败时原错误优先
-  报告）。两者的重入协议已裁决（[[../adrs.org][ADR-063]]）：wind 桩
-  重放按进出配对、=unwind-protect= 清理至多一次、两者显式并存且编译器
-  不合并栈帧；multi-shot 合同落地前程序不得依赖重放细节。错误路径行为见
-  [[11-errors.org][R-ERR-07]]，本章不重复。
+  报告）。重入协议（[[../adrs.org][ADR-063]]）已落地：wind 桩重放按
+  进出配对（重入时 before 外先内后重放、同 extent 调用双桩都不跑）；
+  =unwind-protect= 清理*至多一次*——逃逸执行过即摘除，重入重装的 extent
+  带放电标记，后续 unwind/正常退出都不再触发；重入路径绕过原 unwind
+  点时在重入边界按一次性合同补执行一次。编译器不合并两栈帧。已知缺口
+  （逃逸通路 extent 钩子覆盖不全，G1）见 [[00-conventions.org]] 实现
+  期新发现登记。错误路径行为见 [[11-errors.org][R-ERR-07]]，本章不重复。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/vm/engine.rs:353（dynamic-wind doc）、:549-550（extent id）；langs/core/src/special/condition.rs:327-368（do_unwind_protect）
 - 合同测试：condition_restart_contract.rs row5/row6

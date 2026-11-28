@@ -461,6 +461,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
             "read-string",
             "load",
             "apply",
+            "funcall",
             "map",
             "filter",
             "reduce",
@@ -1249,6 +1250,17 @@ fn validate_span(span: Span, engine: &dyn EvalEngine) -> Result<(), EvalError> {
     Ok(())
 }
 
+/// ADR-070: float scalar materialization — accepts the non-finite
+/// dispatch forms (`#f(inf)`, `#f(-inf)`, `#f(nan)`, `#f(-nan)`) in
+/// addition to every text Rust's f64 parser takes, so the value→syntax
+/// round trip through Display text stays strict in the meta face.
+fn parse_float_scalar(text: &str) -> Value {
+    match crate::reader::parse_nonfinite_float_text(text) {
+        Some(f) => Value::Float(f),
+        None => text.parse::<f64>().map_or(Value::Nil, Value::Float),
+    }
+}
+
 fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
     Ok(match kind {
         "integer" => match text.parse::<i64>() {
@@ -1265,7 +1277,11 @@ fn scalar(kind: &str, text: &str) -> Result<Value, EvalError> {
                 }
             }
         },
-        "float" => text.parse::<f64>().map_or(Value::Nil, Value::Float),
+        // ADR-070: the float channel accepts the non-finite dispatch
+        // forms too — value→syntax回转 (macro expansion, Display) now
+        // emits `#f(inf)`-shaped text, and the same text must read back
+        // through the scalar channel in the meta face.
+        "float" => parse_float_scalar(text),
         "integer-text" => text
             .parse::<i64>()
             .map_or(Value::Nil, |value| Value::String(value.to_string())),

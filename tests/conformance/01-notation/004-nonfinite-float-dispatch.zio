@@ -1,0 +1,2 @@
+;; ADR-070: the non-finite dispatch reading prints and re-reads strictly.
+(println (list #f(inf) #f(-inf) #f(nan) #f(-nan)))
