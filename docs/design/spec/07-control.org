@@ -71,7 +71,7 @@
 
 *** R-CTRL-05 call-cc / dynamic-wind / perform 的面差异
 
-- 级别：未定义（现状记录，等 OPEN-3/4/5 裁决）
+- 级别：必须（现状记录）；multi-shot 交互已裁决·落地中（ADR-063）
 - 正文：=call-cc=、=dynamic-wind=、=perform= 只在指令 VM 面实现
   （ADR-021/WP-06/ADR-043）。*CLI 默认脚本面就是 VM 权威面*：实测
   =(call-cc (fn [k] 5))= → =5=、=(dynamic-wind before thunk after)=
@@ -80,9 +80,12 @@
   =call-cc requires the instruction VM (ADR-021); the AST evaluator is
   stage-0 mechanism only=（dynamic-wind 同、perform 引 ADR-043），
   合同 ast_surface_rejects_callcc_with_a_typed_error 钉住。两个面的
-  能力差异是现状记录：是否冻结 VM-only、AST 面是否永久拒绝、
-  multi-shot 续体与 dynamic-wind 的交互等，见
-  [[00-conventions.org][OPEN-3/4/5]]，裁决后本条升级改写。
+  能力差异是现状记录（VM-only 与 AST 面类型化拒绝保持不变）；
+  multi-shot 续体 × wind 桩的交互已裁决（[[../adrs.org][ADR-063]]：
+  =dynamic-wind= 可重放配对与 =unwind-protect= 一次性显式并存、wind 桩
+  链入续体快照、编译器不合并栈帧），落地后本条扩 multi-shot 合同；
+  预算/清理优先级见 [[../adrs.org][ADR-064]]（终止优先），续体跨宿主
+  边界见 [[../adrs.org][ADR-065]]（continuation barrier）。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/special/mod.rs:130-146（AST 面拒绝）；langs/core/src/vm/convert.rs:582/606-607/616-621（编译面）；langs/core/src/vm/engine.rs:1315（CallCC）、:1538（Perform）、:2004-2025（DynamicWind/End）
 - 合同测试：langs/core/tests/continuation_contract.rs::ast_surface_rejects_callcc_with_a_typed_error
@@ -91,18 +94,19 @@
 
 *** R-CTRL-06 dynamic-wind 与 unwind-protect
 
-- 级别：未定义（现状记录）
+- 级别：必须（现状记录）；重入协议已裁决·落地中（ADR-063）
 - 正文：=dynamic-wind= 建立*动态 extent*（before 进、after 出，续体
   穿越时 extent 重入——细节属 VM 机制面）；=unwind-protect= 是*一次性
   清理*（body 正常/异常/重启转移都跑清理 form，清理失败时原错误优先
-  报告）。两者的重入协议与交互（extent vs one-shot）未经裁决，见
-  [[00-conventions.org][OPEN-4]]。错误路径行为见
+  报告）。两者的重入协议已裁决（[[../adrs.org][ADR-063]]）：wind 桩
+  重放按进出配对、=unwind-protect= 清理至多一次、两者显式并存且编译器
+  不合并栈帧；multi-shot 合同落地前程序不得依赖重放细节。错误路径行为见
   [[11-errors.org][R-ERR-07]]，本章不重复。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/vm/engine.rs:353（dynamic-wind doc）、:549-550（extent id）；langs/core/src/special/condition.rs:327-368（do_unwind_protect）
 - 合同测试：condition_restart_contract.rs row5/row6
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-043]]、[[../adrs.org][ADR-059]]（L03）
+- 相关决定：[[../adrs.org][ADR-043]]、[[../adrs.org][ADR-063]]（OPEN-3 判词）
 
 * 提前退出
 

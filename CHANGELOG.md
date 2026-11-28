@@ -13,6 +13,7 @@
 - 修 VERIFY-ZOS-1：`class-slots` 等四处内建 docstring 改用 `defclass` 绑定的类名，不再教不存在的 `find-class` 入口。
 - 三面统一 conformance runner 落地：58 例 × 3 后端逐例跑，VM 权威面零例外，AST/meta 分歧走台账双向强制（R-CONF-03）；meta 面补齐 `apply` 尾集合展开、`sort` 一参默认 `<`、`map` 多集合 zip-shortest。
 - 13 章 FFI 用例补齐：宿主面 `ffi_contract.rs`（rs/ 别名同一性、policy 臂展、跨界拒绝形态）与嵌入面 `ffi_embed_contract.rs`（三入口）。
+- 裁决批次落地（2026-11-28）：12 条待裁决 + 3 项数值小项全部收编为 ADR-061..076——宏卫生层（ADR-061）、一等未初始化绑定（ADR-062）、dynamic-wind/unwind-protect 双机制（ADR-063）、预算终止优先（ADR-064）、续体跨宿主 barrier（ADR-065）、多值尾转发（ADR-066）、future-call 并发语义 + 宿主降级（ADR-067）、类重定义事务化 + 惰性迁移（ADR-068）、独立 Set 值类型与集合操作类型保持 + sort 同质全序（ADR-069，收编 ADR-058 L05 与 FIX-LIB-1）、非有限浮点 `#f(inf)` 系读法（ADR-070）、除零定版为乘法逆（ADR-071）、严格 Lisp-2（ADR-072，收编 ADR-059 L01）、续体携带多值（ADR-073，L03）、v0.8 冻结范围（ADR-074）、registry 只读第一版（ADR-075）、ESP32 双轨（ADR-076）。已裁决未落地条款按 ADR-074 标「已裁决·落地中」，现行合同继续有效直至实现落地。
 
 ## 0.7.1 — 2026-11-25
 

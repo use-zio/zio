@@ -88,12 +88,13 @@ langs/core/src/value.rs（值表示）、langs/core/src/builtins/predicates.rs�
   *已知偏差*：函数、宏、条件、包、对象、buffer、future、channel、continuation
   打印为 =#<...>= 不可读形式（无读者语法，属实现自由）；浮点采用 Rust ={f}=
   格式，非有限浮点（inf/NaN）不产生 zio 数值字面量（R-NOTA-02），其打印
-  往返*未定义*（OPEN-NUM-A 关联）。
+  往返*已裁决待落地*（[[../adrs.org][ADR-070]]：引入 =#f(inf)= 系 dispatch
+  读法实现严格往返；落地前按未定义对待，程序不得依赖）。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/value.rs:916-1005（Display 全量）、:959-973（map 单空格与读语法注释）
 - 合同测试：syntax_atom_contract.rs::reader_supported_nonfinite_numbers_and_empty_keyword_round_trip（原子往返）；numeric_tower_contract.rs::division_is_exact（3/2 显示）
 - 验证用例：tests/conformance/01-notation/001-vector-dispatch.zio（打印形态 =[1 2]=）、tests/conformance/03-numbers/001-exact-division.zio（=7/2=）
-- 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；浮点打印格式无 ADR（OPEN-NUM-A）
+- 相关决定：[[../adrs.org][ADR-058]]（集合打印形态）；[[../adrs.org][ADR-070]]（OPEN-VAL-A/NUM-A 判词：非有限浮点 dispatch 读法）
 
 * 等价谓词族
 
@@ -156,11 +157,12 @@ Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
 
 * 待裁决与待核实
 
-- *待裁决 OPEN-VAL-A（浮点打印格式）*：浮点 Display 用 Rust ={f}=
-  （langs/core/src/value.rs:928），非有限值打印形态与往返未定版（=inf=/=NaN=
-  读作符号，见 OPEN-NOTA-A）。选项：A. 保 ={:?}=/{f} 现状并在规范声明
-  非有限浮点打印往返未定义；B. 打印为带前缀的读不回形式（如 =#<float inf>=）
-  换取严格往返；C. 引入浮点字面量 =#f(...)= dispatch。裁决须走 ADR。
+- *已裁决 OPEN-VAL-A（[[../adrs.org][ADR-070]]，2026-11-28）*：非有限
+  浮点采纳 =#f(...)= dispatch 读法（C 案）——打印 =#f(inf)=/=#f(-inf)=/
+  =#f(nan)= 产出可读回的浮点值，=inf=/=nan= 裸名仍读作符号；wire/image
+  同步携带形态。字面量实现落地前打印往返按未定义对待；有限浮点打印
+  格式另行小 ADR。历史选项（A 声明未定义 / B 读不回形式）备查：见
+  git 历史。
 - *待核实 VERIFY-VAL-1*：字符串在 reader 层不 intern 的断言基于
   is_eq 代码路径；若未来引入符号表共享，R-VAL-07 须同步修订。
 - *待补用例*：R-VAL-01（type 全集）、R-VAL-02（'()=nil）、R-VAL-03

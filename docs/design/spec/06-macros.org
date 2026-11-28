@@ -5,9 +5,11 @@
 * 本章范围
 
 本章规定宏系统：=defmacro= 定义、=macroexpand(-1)= 观察、quasiquote
-记法、展开时机与递归展开的实际行为。宏的*卫生边界*是登记在案的未决
-问题（[[00-conventions.org][OPEN-1]]），本章按现状写、不裁决。宏值与
-函数值的区分见 [[05-callables.org][R-CALL-03]]。
+记法、展开时机与递归展开的实际行为。宏的*卫生边界*已裁决
+（[[../adrs.org][ADR-061]] 收编 OPEN-1）：现状为 L0 基线（显式遮蔽 +
+gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认卫生、
+=defmacro= 保留为显式不卫生出口，分三阶段落地；本章按现状写，目标
+语义以 ADR 为准。宏值与函数值的区分见 [[05-callables.org][R-CALL-03]]。
 
 * 定义与观察
 
@@ -96,7 +98,7 @@
 
 *** R-MACR-06 宏卫生的现状与未定义边界
 
-- 级别：未定义（等 OPEN-1 裁决）
+- 级别：必须（现状基线）；卫生层目标语义已裁决·落地中（ADR-061）
 - 正文：*现状*：宏展开在调用点的词法环境重入——展开里写死的临时名
   会与调用点新词法绑定互为 shadowing（不互相破坏），=gensym= 生成的
   临时名完全避开冲突，宏与运行期错误 span 都指向调用点
@@ -105,12 +107,14 @@
   datum 的区分如何进入展开协议）在 [[../eval-pipeline.org]] 已声明
   须由语言合同定义且当前未定（[[00-conventions.org][OPEN-1]]）——
   本规范不把现状抬升为卫生承诺，程序不得依赖「展开引入的名字一定
-  不被捕获」。
+  不被捕获」。*判词（ADR-061）*：卫生边界裁决为 syntax object 卫生层
+  ——模式宏默认卫生、=defmacro= 保留为显式不卫生出口；本条四项现状
+  行为升为必须级 L0 基线，卫生层落地后本章增设卫生宏条款。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/macros.rs（gensym 与展开重入）；langs/core/tests/macro_hygiene_contract.rs:1-24（合同头注释）
 - 合同测试：macro_hygiene_contract.rs::a_fixed_temp_in_the_expansion_shadows_without_colliding、::gensym_temps_avoid_the_shadow_entirely、::expansion_and_runtime_errors_carry_the_call_site_span
 - 验证用例：待补用例
-- 相关决定：[[00-conventions.org][OPEN-1]]
+- 相关决定：[[../adrs.org][ADR-061]]（OPEN-1 判词）
 
 * 待核实
 

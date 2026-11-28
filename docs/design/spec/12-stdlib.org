@@ -240,12 +240,16 @@
 
 * 已知缺陷
 
-- *VERIFY-LIB-1（conj 对 map/set 返回 pair vector）→ 已知缺陷
-  FIX-LIB-1*：实测 =(conj {:a 1} [:b 2])= → =[[:a 1] [:b 2]]=、
-  =(conj #{1 2} 3)= → =[[1 true] [2 true] 3]=——返回 pair 向量而非
-  map/set，与读法 #{…} 的 set 语义不连贯，属要修的缺陷。修复后 conj
-  对 map/set 的行为升级为必须级条款（锚点 collections.rs 注册面；
-  持久化 set 的 conj/disj 在 libs/std/persistent.zio 另有版本）。
+- *VERIFY-LIB-1（conj 对 map/set 返回 pair vector）→ 已裁决
+  FIX-LIB-1（ADR-069，2026-11-28）*：实测 =(conj {:a 1} [:b 2])= →
+  =[[:a 1] [:b 2]]=、=(conj #{1 2} 3)= → =[[1 true] [2 true] 3]]=——
+  返回 pair 向量而非 map/set，与读法 #{…} 的 set 语义不连贯。*判词*：
+  采纳独立 Set 值类型（ADR-058 L05 收编）+ =conj=/=into= 类型保持 +
+  补 =disj=/=set?= + 默认 =sort= 同质全序（数值/字符串/关键字各自内部
+  可排、混合类型化拒绝）；落地前现行合同（降级 pair vector）继续有效
+  且保留本条缺陷记录，落地后升级为必须级条款（锚点 collections.rs
+  注册面；持久化 set 的 conj/disj 在 libs/std/persistent.zio 收敛为
+  同一语义合同）。
 - *VERIFY-LIB-2（stdlib 错误的 span 归属）→ 已修 FIX-LIB-2
   （2026-11-27）*：实测 =(nth [1 2] 5)= 错误 span 曾指 core.zio 内部
   （=at line 227, col 11=，nth 的 =error= 调用位），不是用户脚本行。

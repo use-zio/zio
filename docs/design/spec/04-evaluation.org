@@ -217,12 +217,16 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 
 * 待裁决与待核实
 
-- *待裁决*：前向/未初始化绑定的可见性（顶层 =def= 互引用、未初始化槽的
-  读取时机）集中登记于 [[00-conventions.org]] OPEN-2，本章落条款时引用
-  其裁决结果；本规范写作不替用户选。
-- *待裁决*：=defn= 值槽与 =defun= 函数槽的统一（头位查不到函数时是否
-  回退值槽）是 [[../adrs.org][ADR-059]] 决定 2 的待裁决项（L01），R-EVAL-12/
-  R-EVAL-13 按现行实现冻结，裁决后由新 ADR 收编修订。
+- *已裁决（[[../adrs.org][ADR-062]]）*：前向/未初始化绑定采纳一等
+  「未初始化」状态——读未初始化绑定得到 =UninitializedBinding= 类型化
+  错误（与 =SymbolNotFound= 严格区分、带定义位置 span），函数体前向
+  引用天然合法，编译器加警告级「定义前读取」诊断；未落地前 R-EVAL-10
+  现行合同（未初始化 = SymbolNotFound）继续有效，落地时本条转必须级。
+- *已裁决（[[../adrs.org][ADR-072]]，ADR-059 L01）*：头位解析采纳严格
+  Lisp-2——头位只查函数命名空间，值槽中的函数值须 =funcall=/=apply=
+  显式调用，头位查不到函数时类型化报错并提示值槽同名值，不再静默回退；
+  迁移分三阶段（盘点→显式 =funcall= →摘回退），未完成前 R-EVAL-12/
+  R-EVAL-13 现行回退合同继续有效。
 - *待核实 VERIFY-EVAL-1*：R-EVAL-09 的一致性用例
   tests/conformance/04-evaluation/004-loop-in-let-initializer.zio 由
   conformance 维护方登记中；条款先行引用。

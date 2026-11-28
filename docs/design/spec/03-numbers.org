@@ -210,17 +210,16 @@ langs/core/src/builtins/numeric.rs、langs/core/src/value.rs（Rational/Complex
 
 * 待裁决与待核实
 
-- *待裁决 OPEN-NUM-A（非有限浮点的打印与字面量）*：非有限浮点可以由
-  =(/ 0.0)= 产生，但其打印形态（Rust ={f}= 的 =inf=/=NaN=）不是 zio 读法
-  （=inf= 读作符号），往返断裂；是否为非有限浮点引入读法或改打印形式，
-  见 [[02-values.org]] OPEN-VAL-A。
-- *待裁决 OPEN-NUM-B（除零策略统一）*：现行合同下二元浮点除零报错、单参
-  =(/ 0.0)= 产出 +Inf、精确除零报错——三处不对称是历史演化结果。选项：
-  A. 定版现状（单参倒数视作乘法逆而非除法）；B. 全部报错（破坏 =(/ 0.0)=
-  现行合同）；C. 全部产 Inf（破坏精确域）。裁决须走 ADR。
-- *待核实 VERIFY-NUM-1*：R-NUM-06 单参 =(/ 0.0)= → +Inf 由
-  runtime_contract.rs:85-90 注释钉住，但无独立 ADR；本条按「现行合同」
-  冻结，裁决走 OPEN-NUM-B。
+- *已裁决 OPEN-NUM-A（[[../adrs.org][ADR-070]]，2026-11-28）*：非有限
+  浮点引入 =#f(inf)= 系 dispatch 读法实现严格往返（与 02 章 OPEN-VAL-A
+  同判）；实现落地前打印往返按未定义对待。
+- *已裁决 OPEN-NUM-B（[[../adrs.org][ADR-071]]，2026-11-28）*：定版现状
+  （A 案）——单参 =(/ x)= 定义为*乘法逆*（浮点域按 IEEE 产出 Inf，衔接
+  ADR-070 读法），二元除法与精确域除零报错；乘法逆解释写进条款正文，
+  消除「不对称是缺陷」的误读。历史选项（B 全报错 / C 全 Inf）备查。
+- *已核实 VERIFY-NUM-1*：R-NUM-06 单参 =(/ 0.0)= → +Inf 已由
+  [[../adrs.org][ADR-071]] 定版为「乘法逆」语义裁决，不再是「无 ADR 的
+  现行合同」；独立合同测试随 ADR-071 合同清单补齐。
 - *待补用例*：R-NUM-02（复数规范化）、R-NUM-05（BigInt×Float 拒绝）、
   R-NUM-06（除零不对称）、R-NUM-07（= 跨型）、R-NUM-08（complex 拒绝排序）、
   R-NUM-09/10（取整与 mod/rem）、R-NUM-12（位运算）、R-NUM-13（转换）。

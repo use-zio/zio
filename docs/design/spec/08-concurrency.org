@@ -38,8 +38,13 @@
   （编译面走 VM、解释面走 =eval::apply=、尾部调用有 trampoline）：
   =(deref (future-call (fn [] 42)))= ⇒ =42=；thunk 求值错误就是本次
   调用的错误（不吞、不重抛——同步占位下两者对单线程观察者等价）；
-  带参 thunk 按 arity 如实拒绝。future-call 的最终并发语义（真并发
-  执行？错误存槽重抛？）仍待正式化裁决（[[00-conventions.org][OPEN-7]]）。
+  带参 thunk 按 arity 如实拒绝。*判词（[[../adrs.org][ADR-067]]，
+  OPEN-7）*：正式并发语义为交 ADR-032 调度器 fiber 执行、=deref= park、
+  错误存槽在 deref 处重抛（重抛的就是调用的错误）、自 deref 类型化
+  死锁；无调度器宿主降级为急切求值、可观测合同（交付值/重抛错误）
+  两面统一。调度器接入前本条同步占位合同 = 降级面基线，继续有效；
+  落地后错误浮现时机从调用点变为 deref 点（并发语义的固有变化），
+  本章同步改写。
 - 适用：core 0.7.x（同步占位）
 - 实现锚点：langs/core/src/builtins/concurrency.rs:118-141（future_call_fn，call_value 分派）
 - 合同测试：langs/core/tests/concurrency_contract.rs（6 测试：三面
@@ -47,7 +52,7 @@
   promise/deliver/deref 不回退、未交付报错）
 - 验证用例：tests/conformance/08-concurrency/006-future-call-deref.zio
   （manifest 同步登记）
-- 相关决定：[[../adrs.org][ADR-012]]；[[00-conventions.org][OPEN-7]]
+- 相关决定：[[../adrs.org][ADR-012]]；[[../adrs.org][ADR-067]]（OPEN-7 判词）
 
 * 通道
 
@@ -102,17 +107,19 @@
 
 *** R-CONC-06 纤程内的错误传播
 
-- 级别：未定义（现状记录，等并发化裁决）
+- 级别：必须（现状记录）；纤程错误隔离随 ADR-067 落地重审
 - 正文：*现状*：纤程内未捕获错误会终止整个进程而不是只失败该纤程
   （实测 =(scheduler-spawn! s (fn [] (error "in-fiber")))= 后 run!
-  直接以 =Error: "in-fiber"= 退出）。并发化后纤程级错误隔离、取消与
-  清理的优先级（[[00-conventions.org][OPEN-4]]）另行裁决；程序不
+  直接以 =Error: "in-fiber"= 退出）。并发化后纤程级错误隔离随
+  [[../adrs.org][ADR-067]] 落地重审；取消与清理的优先级已裁决
+  （[[../adrs.org][ADR-064]]：终止优先、清理耗剩余预算、失败并入
+  单层双报）；程序不
   得依赖「run! 会兜住纤程错误」。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/builtins/scheduler.rs:227（run_quiescent 直接 ? 透传错误）
 - 合同测试：待补合同
 - 验证用例：待补用例
-- 相关决定：[[00-conventions.org][OPEN-4]]（预算/清理优先级）、[[00-conventions.org][OPEN-5]]（续体跨宿主）
+- 相关决定：[[../adrs.org][ADR-064]]（预算/清理优先级判词）、[[../adrs.org][ADR-065]]（续体跨宿主 barrier）
 
 * 资源上限
 
