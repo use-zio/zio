@@ -9,7 +9,9 @@
 - **ADR-081 AMOP 开放点边界**（Wave C 第一项）：`defmethod` 目标解析两形态类型化——名字不存在报 `symbol-not-found`，绑定到非泛型函数报 `type-error` 并给出 `defgeneric` 指引；扩展是追加式、方法集全局共享、在途调用按进入时快照、歧义类型化拒绝保留、内建 GF 扩展点默认关闭。
 - **可观察差异（迁移提示）**：①**头位只查函数槽**——值槽里的函数、续体、泛型函数一律改用 `funcall`；②**类重定义不再就地改写**——槽结构增删或改类型须用 `update-class` 并给迁移函数 `(fn (old) new-value)`，缺迁移函数即拒绝并回滚；③**模块内不得裸头位调用模块本地值槽里的泛型函数**（用 `funcall`）。
 - 新合同 11 组（syntax_object_hygiene 13 / uninitialized_binding 14 / continuation_barrier 14 + js 3 + py 2 + wasm 4 / future 13 / update_class 10 / collections_set 15 / lisp2_strict_head 19 / docstring 14 / amop 6），全部三面跑。
-- 迭代期整包回归 **70 套件 / 979 测试 / 0 失败**（跳过 self-hosting 四条全量门用例）；合并前全量门结果见 `docs/plan/v0.8-program.md` 的「任务汇总与交接队列」。
+- 迭代期整包回归 **70 套件 / 979 测试 / 0 失败**（跳过 self-hosting 四条全量门用例）。
+- **合并前全量门绿**：`cargo test --locked --workspace --all-features --exclude zio-lang` → **121 套件 / 1472 测试 / 0 失败**（含 self-hosting 四条：编译器自举固定点、编译面编译程序、编译面与解释面行为一致、畸形可移植编译器输入被拒）；`cargo test --locked -p zio-lang` → **13 通过 / 0 失败**。
+- 门径修正：首轮全量门在 `zio-cli` 示例合同上抓出 `examples/basics.zio` 仍用 `(get <set> k)`（ADR-069 之后 Set 无关联值，`get` 是类型化错误）——**迭代期回归只跑 `zio-core` 是不够的**，`langs/cli`／`contribs/*`／`tools/zio`／`examples/` 都在 core 之外。
 
 ## 0.7.3 — 未发布（已并入 0.7.4，无独立发行）
 

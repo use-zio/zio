@@ -16,15 +16,15 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库路径 | `/Volumes/Data/Projects/zios/zio-v08`（本机）；**换机后从 `origin` 拉取即可** |
-| 分支 | `wip/v0.8-program-checkpoint` |
-| HEAD | `96f9283`（wasm 产物重建）；提交链：`40e2035` 代码与合同 → `b57e994` 文档同步 → `4681744` 版本 bump 0.7.3→0.7.4 → `4b4909a` ADR-080 三面缺口登记 → `96f9283` wasm 产物重建 |
+| 分支 | **成果已合并进 `main`**（fast-forward，无合并提交）；`wip/v0.8-program-checkpoint` 与 `main` 同点 |
+| HEAD | `main` 上的最后一个提交＝wasm 产物重建；提交链：`40e2035` 代码与合同 → `b57e994` 文档同步 → `4681744` 版本 bump 0.7.3→0.7.4 → `4b4909a` ADR-080 三面缺口登记 → `96f9283` wasm 产物重建 → `943698c` 修 examples 集合用法 → `842d7ee`/`869521a`/`45d8be8`/`02b59e8` 交接与门径记录 → `docs` 全量门记录 → `chore(wasm)` main 版产物 |
 | 改动规模 | 本轮共 **130 个文件**（108 改 + 22 新增），已落提交并推送 |
-| 提交状态 | **已按用户授权提交并推送**到 `origin/wip/v0.8-program-checkpoint`；版本 0.7.4；wasm 产物已重建并带 stamp |
-| 换机接续 | `git fetch origin && git checkout wip/v0.8-program-checkpoint && git pull` → 读本文件 → 按 §4 顺序继续 |
+| 提交状态 | **已按用户授权提交并推送到 `origin/main`**（fast-forward，18 个提交）；同时推送到 `origin/wip/v0.8-program-checkpoint`；版本 0.7.4；wasm 产物已重建并带 stamp（ref=main） |
+| 换机接续 | `git fetch origin && git checkout main && git pull` → 读本文件 → 按 §4 顺序继续（要另起分支就 `git checkout -b wip/<名字>`） |
 
-**换机后注意**：本轮成果全部在提交里，**不再有未提交工作树**。若你在换机后看到未提交改动，那是你自己新开的活，不是本轮的遗留。
+**换机后注意**：本轮成果全部在提交里并已进 `main`，**不再有未提交工作树**。若你在换机后看到未提交改动，那是你自己新开的活，不是本轮的遗留。
 
-**本轮提交与推送**（2026-11-30，用户明确授权「提交推送」；此前项目纪律是 push/PR 归用户所有，下一轮是否继续自行提交按新指令为准）：
+**本轮提交与推送**（2026-11-30，用户明确授权「整合到最新的分支 / 提交推送」；此前项目纪律是 push/PR 归用户所有，下一轮是否继续自行提交按新指令为准）：
 
 ```
 40e2035 feat(v0.8): 批次二语义内核十项 + Wave C 第一项 ADR-081 落地
@@ -32,7 +32,14 @@ b57e994 docs(v0.8): 规范/ADR/计划/书同步批次二与 ADR-081，补任务�
 4681744 chore(release): 版本 0.7.3 → 0.7.4（合并 main 前的版本账目）
 4b4909a docs(v0.8): 登记 ADR-080 docstring 的三面覆盖缺口（wasm 探针实测）
 96f9283 chore(wasm): 重建站点引擎产物——批次二语义内核 + ADR-081 + 0.7.4
+943698c fix(examples): basics 的集合成员判定改用 contains?（ADR-069 后 get 不再适用于 Set）
+869521a docs(handoff): 更正 fmt 债数字
+45d8be8 docs(handoff): 记 org/CJK 渲染测试的环境缺口
+02b59e8 docs(plan): 验证基线补整工作区快门结果与 fmt 门账目
+（其后）docs: 记全量门结果 ／ chore(wasm): main 版产物（ref=main）
 ```
+
+**合并 main 的门径记录**：合并前跑了 AGENTS.md 的两条门命令——`cargo test --locked --workspace --all-features --exclude zio-lang` → **121 套件 / 1472 测试 / 0 失败**（含 self-hosting 四条），`cargo test --locked -p zio-lang` → **13 通过 / 0 失败**。首轮门红过（`zio-cli` 示例合同），修 `examples/basics.zio` 后重跑全绿。合并是 fast-forward，无合并提交。
 
 本轮涉及的新增文件（**已在提交里**）：
 
@@ -107,7 +114,21 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
 - `docs/plan/status.md` 已用 `tools/project-status.sh` 重生成：Rust tests **1481** / 特殊形式 **59** / native 绑定 **192** / 示例 **14** / crates **10**。
 - ADR-068 之后额外跑过 `--features wasm` 编译 + barrier 4/4；js/host/cli crate 编译通过。
 - ADR-081 之后：`cargo check --workspace --all-targets` **通过（exit 0）**，只剩 3 条无害的 unused-import 警告（`contribs/native/host/tests/ffi_contract.rs:13`、`langs/core/tests/nonfinite_float_contract.rs:180`、以及 toolchain_contract 一条）——顺手清掉即可，不影响任何行为。
-- **未跑**：`--features wasm` 全量与 self-hosting 全量门（按纪律只在合并阶段跑）。
+
+**合并 main 前的全量门（已跑，2026-11-30 18:03）**：
+
+```
+RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features --exclude zio-lang
+# → 121 套件 ok / 1472 测试通过 / 0 失败
+#   含 self-hosting 四条：编译器自举固定点 / 编译面编译程序 /
+#   编译面与解释面行为一致 / 畸形可移植编译器输入被拒 —— 全部 ok
+RUST_MIN_STACK=134217728 cargo test --locked -p zio-lang
+# → 13 通过 / 0 失败
+```
+
+- **首轮门红过**：`zio-cli` 的示例合同抓出 `examples/basics.zio` 仍用 `(get <set> k)`（ADR-069 之后 Set 无关联值，`get` 是类型化错误）→ 改 `contains?` → 重跑全绿。
+- **fmt 门账目**：HEAD 上 **463 个预存在违规文件**（CI 有 `cargo fmt --all -- --check` 一关，本轮未动它们）；本批 **149 个触碰文件与违规清单交集为 0**，未新增违规。
+- **未跑**：`cargo test --locked -p zio-lang` 之外无遗漏；`--features wasm` 的**真机 wasm 目标**测试未跑（wasm 产物用 Node 探针验过，见 §7）。
 
 ---
 
