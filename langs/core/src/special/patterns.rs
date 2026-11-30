@@ -488,6 +488,7 @@ pub fn dispatcher_function(clauses: &[Sexp], env: &Gc<Env>) -> Result<Value, Eva
         body: list(cond_form),
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     })))
 }
 
@@ -530,11 +531,7 @@ pub fn has_pattern_bindings(binding_sexp: &Sexp) -> Result<bool, EvalError> {
 /// (whose head is `head` — `let` and `let*` keep their own binding
 /// semantics after the ADR-051 split); the expanded bindings are plain
 /// symbols, so this terminates.
-pub fn expand_let_form(
-    binding_sexp: &Sexp,
-    body: &[Sexp],
-    head: &str,
-) -> Result<Sexp, EvalError> {
+pub fn expand_let_form(binding_sexp: &Sexp, body: &[Sexp], head: &str) -> Result<Sexp, EvalError> {
     let pairs = super::binding_pairs(binding_sexp)?;
     let mut out: Pairs = Vec::new();
     let mut temps = Temps::new();
@@ -788,11 +785,7 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
                 Vector::from(vec![
                     sym("if"),
                     Sexp::List(
-                        Vector::from(vec![
-                            sym("="),
-                            sym("k"),
-                            Sexp::Keyword(name.clone(), None),
-                        ]),
+                        Vector::from(vec![sym("="), sym("k"), Sexp::Keyword(name.clone(), None)]),
                         None,
                     ),
                     Sexp::Nil,

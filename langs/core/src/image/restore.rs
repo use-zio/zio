@@ -128,6 +128,9 @@ pub fn restore_image(
             env,
             exports: record.exports.clone(),
             source,
+            doc: std::cell::RefCell::new(record.doc.clone().map(|text| {
+                crate::doc::Doc::new(text, crate::doc::DocFormat::Unknown)
+            })),
         });
     }
     // P1c (ADR-045): bind every restored artifact's provenance to this
@@ -258,6 +261,9 @@ impl Builder<'_> {
                     }
                     match map.get("seq").and_then(|s| s.as_str()) {
                         Some("vector") => Value::Vector(Arc::new(values)),
+                        // ADR-069: a set restores as a set, in the order
+                        // the image carried it.
+                        Some("set") => Value::set(values),
                         _ => Value::from_spine(Arc::new(values)),
                     }
                 } else if let Some(entries) = map.get("entries").and_then(|e| e.as_array()) {
@@ -438,6 +444,11 @@ impl Builder<'_> {
             None => None,
         };
         let env = Gc::new(Env::new(parent));
+        // ADR-072: restore the frame mark (absent = global tier, the
+        // pre-ADR-072 payload shape).
+        if node.payload.get("frame") == Some(&serde_json::Value::Bool(true)) {
+            env.mark_frame();
+        }
         self.envs.insert(id, env.clone());
         self.pending_envs.push(id);
         Ok(env)
@@ -454,6 +465,21 @@ impl Builder<'_> {
         for (name, encoded) in bindings {
             let value = self.payload_value(&encoded, &format!("{path}.{name}"))?;
             env.set(name, value);
+        }
+        // ADR-080: a binding's documentation rides the binding unit and
+        // travels with the module environment.
+        if let Some(docs) = node.payload["docs"].as_object() {
+            for (name, text) in docs {
+                if let Some(text) = text.as_str() {
+                    env.set_doc(
+                        name,
+                        Some(crate::doc::Doc::new(
+                            text.to_string(),
+                            crate::doc::DocFormat::Unknown,
+                        )),
+                    );
+                }
+            }
         }
         // ADR-044: function-slot bindings restore alongside values. The
         // env node keeps them in an optional "fns" map; absence means the
@@ -506,6 +532,7 @@ impl Builder<'_> {
                     fn_index: index,
                     captures,
                 })),
+                doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
             }
         } else {
             let body = self.payload_value(
@@ -519,6 +546,7 @@ impl Builder<'_> {
                 body: value_to_sexp(&body)?,
                 env: self.env(env_id)?,
                 compiled: None,
+                doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
             }
         };
         Ok(Value::Function(Gc::new(function)))
@@ -589,6 +617,7 @@ impl Builder<'_> {
                     fn_index: index,
                     captures,
                 })),
+                doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
             })))
         } else {
             let env_id = Self::ref_id(&node.payload["env"], &format!("{path}.env"))?;
@@ -603,6 +632,7 @@ impl Builder<'_> {
                 body: value_to_sexp(&body)?,
                 env: self.env(env_id)?,
                 compiled: None,
+                doc: Default::default(),
             })))
         }
     }
@@ -742,10 +772,14 @@ impl Builder<'_> {
                         .unwrap_or_default(),
                     initform,
                     accessor: def["accessor"].as_str().map(str::to_string),
+                    type_name: def["type"].as_str().map(str::to_string),
+                    doc: std::cell::RefCell::new(crate::doc::from_payload(&def["doc"])),
                 });
             }
         }
         let class = Gc::new(Class {
+            version: None,
+            doc: std::cell::RefCell::new(crate::doc::from_payload(&node.payload["doc"])),
             name: node.payload["name"].as_str().unwrap_or_default().into(),
             superclasses,
             slots,
@@ -794,6 +828,7 @@ impl Builder<'_> {
                 })
                 .unwrap_or_default(),
         );
+        *gf.doc.borrow_mut() = crate::doc::from_payload(&node.payload["doc"]);
         if let Some(methods) = node.payload["methods"].as_array() {
             for method in methods {
                 let body_id = Self::ref_id(&method["body"], &format!("{path}.methods.body"))?;
@@ -829,6 +864,7 @@ impl Builder<'_> {
                     specializers,
                     qualifier,
                     body,
+                    doc: std::cell::RefCell::new(crate::doc::from_payload(&method["doc"])),
                 }));
             }
         }

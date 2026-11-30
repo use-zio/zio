@@ -16,12 +16,14 @@ pub mod num {
 }
 pub mod archive;
 pub mod archive_tar;
+pub mod barrier;
 pub mod bindings;
 pub mod bootstrap;
 pub mod build;
 pub mod builtins;
 pub mod bundle;
 pub mod context;
+pub mod doc;
 pub mod env;
 pub mod error;
 pub mod eval;
@@ -29,6 +31,7 @@ pub mod experiment;
 pub mod fmt;
 pub mod gc;
 pub mod harness;
+pub mod hygiene;
 pub mod image;
 pub mod interpreter;
 pub mod io;

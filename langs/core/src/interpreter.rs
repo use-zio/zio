@@ -724,6 +724,7 @@ fn mechanism(
                     body,
                     env,
                     compiled: None,
+                    doc: Default::default(),
                 })))
             } else {
                 Ok(Value::Macro(Gc::new(Macro {
@@ -733,6 +734,7 @@ fn mechanism(
                     body,
                     env,
                     compiled: None,
+                    doc: Default::default(),
                 })))
             }
         }
@@ -845,14 +847,35 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         } else {
             Some(state.env(&args[1], engine)?)
         };
-        return Ok(state.retain_env(&Gc::new(Env::new(outer))));
+        let is_frame = outer.is_some();
+        let env = Gc::new(Env::new(outer));
+        // ADR-072: the meta evaluator's `:new` scopes are lexical binding
+        // frames (let / fn / loop frames), so head resolution treats their
+        // value slots as frame slots — never a silent head fallback.
+        // A `nil` outer creates a fresh root, which stays global-tier.
+        if is_frame {
+            env.mark_frame();
+        }
+        return Ok(state.retain_env(&env));
     }
     let env = state.env(&args[1], engine)?;
     match op {
+        "reserve-definitions" => {
+            arity(args, 3)?;
+            let nodes = vector_value(&args[2])?;
+            let mut forms = Vec::with_capacity(nodes.len());
+            for value in nodes {
+                let node = crate::syntax::SyntaxNode::from_value(value)
+                    .ok_or_else(|| EvalError::invalid_form("malformed definition syntax node"))?;
+                forms.push(node.to_sexp()?);
+            }
+            crate::special::reserve_local_definitions(&forms, &env);
+            Ok(Value::Nil)
+        }
         "get" => {
             arity(args, 3)?;
             let name = string(&args[2])?;
-            env.get(name)
+            env.get_checked(name)?
                 .or_else(|| crate::special::module_forms::resolve_qualified(engine, name))
                 .ok_or_else(|| {
                     // ADR-044 L1 增补注: the value-position hint matches the
@@ -870,7 +893,7 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         }
         "owned" => {
             arity(args, 3)?;
-            let value = env.get_owned(string(&args[2])?);
+            let value = env.get_owned_checked(string(&args[2])?)?;
             Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
@@ -880,7 +903,7 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             arity(args, 3)?;
             let name = string(&args[2])?;
             let value = env
-                .get(name)
+                .get_checked(name)?
                 .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
             Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
@@ -904,17 +927,24 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         // ADR-044: head-order lookup for the self-hosted faces — function
         // slots across the lexical chain, then the engine root's function
         // slot, then the value fallback (defn names), then engine root
-        // values, then qualified modules.
+        // values, then qualified modules. ADR-072: this op keeps the
+        // ADR-059 order (value fallback included) because it serves BOTH
+        // call heads (evaluator.zio :call-head) and `(function x)` reads;
+        // strict call heads use `get-head-callable` below.
         "lookup-callable" | "get-callable" => {
             arity(args, 3)?;
             let name = string(&args[2])?;
             let root = engine.env();
-            let value = env
-                .get_fn(name)
-                .or_else(|| root.get_fn(name))
-                .or_else(|| env.get(name))
-                .or_else(|| root.get(name))
-                .or_else(|| crate::special::module_forms::resolve_qualified(engine, name));
+            let mut value = env.get_fn(name).or_else(|| root.get_fn(name));
+            if value.is_none() {
+                value = env.get_checked(name)?;
+            }
+            if value.is_none() {
+                value = root.get_checked(name)?;
+            }
+            if value.is_none() {
+                value = crate::special::module_forms::resolve_qualified(engine, name);
+            }
             if op == "lookup-callable" {
                 Ok(Value::Vector(Arc::new(vector![
                     Value::Boolean(value.is_some()),
@@ -931,6 +961,57 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 }
                 value.ok_or_else(|| EvalError::symbol_not_found(name))
             }
+        }
+        // ADR-072 strict Lisp-2 head resolution for the self-hosted
+        // evaluator's call heads: function slots across the lexical chain,
+        // then the engine root's function slot, then the value namespaces
+        // STRICTLY tiered — a frame value binding (the meta evaluator's
+        // `:new` scopes) rejects with the funcall hint and never falls
+        // through; a global-tier value hit must be callable; qualified
+        // modules resolve as before. A bare miss keeps the WP-07 wording.
+        "get-head-callable" => {
+            arity(args, 3)?;
+            let name = string(&args[2])?;
+            let root = engine.env();
+            if let Some(value) = env.get_fn(name) {
+                return Ok(value);
+            }
+            if let Some(value) = root.get_fn(name) {
+                return Ok(value);
+            }
+            let mut global_hit: Option<Value> = None;
+            let mut cursor: Option<Gc<Env>> = Some(env.clone());
+            while let Some(scope) = cursor {
+                if let Some(value) = scope.get_owned_checked(name)? {
+                    if scope.is_frame() {
+                        return Err(EvalError::head_value_hint(name));
+                    }
+                    global_hit = Some(value);
+                    break;
+                }
+                cursor = scope.parent();
+            }
+            if global_hit.is_none() {
+                if let Some(value) = root.get_checked(name)? {
+                    global_hit = Some(value);
+                }
+            }
+            if let Some(value) = global_hit {
+                if crate::eval::is_head_callable(&value) {
+                    return Ok(value);
+                }
+                return Err(EvalError::head_value_hint(name));
+            }
+            if let Some(value) = crate::special::module_forms::resolve_qualified(engine, name) {
+                return Ok(value);
+            }
+            Err(EvalError::symbol_not_found(name))
+        }
+        "begin-define" => {
+            arity(args, 4)?;
+            let name = string(&args[2])?;
+            env.begin_definition(name.to_string(), span(&args[3], engine)?);
+            Ok(Value::Nil)
         }
         "set" | "update" => {
             arity(args, 4)?;
@@ -1060,6 +1141,7 @@ fn callable_info(
                 body: mac.body.clone(),
                 env: mac.env.clone(),
                 compiled: Some(compiled.clone()),
+                doc: Default::default(),
             }));
             let body = if matches!(mac.body, Sexp::Nil) {
                 Vector::new()
@@ -1455,6 +1537,7 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                 env,
                 exports,
                 source,
+                doc: std::cell::RefCell::new(None),
             };
             module.validate_exports()?;
             engine.register_module(module);
@@ -1516,64 +1599,32 @@ fn module_name(name: &str) -> Result<Vec<String>, EvalError> {
 
 fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
-    use crate::zos::object::{Class, ObjectFlags, SlotDefinition};
     minimum(args, 2)?;
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
         "class" => {
             arity(args, 5)?;
             let name = string(&args[2])?.to_string();
-            let mut parents = Vec::new();
-            for parent in strings(&args[3])? {
-                let class = match env.get(&parent) {
-                    Some(Value::Object(object)) if object.header().class.name == parent => {
-                        object.header().class.clone()
-                    }
-                    _ => Gc::new(Class {
-                        name: parent.clone(),
-                        superclasses: Vec::new(),
-                        slots: Vec::new(),
-                        cpl: vec![parent],
-                    }),
-                };
-                parents.push(class);
-            }
-            let mut slots = Vec::new();
-            for slot in vector_value(&args[4])? {
-                let fields = match slot {
-                    Value::Map(fields) if fields.len() == 3 => fields,
-                    _ => {
-                        return Err(EvalError::invalid_form(
-                            "malformed interpreter slot metadata",
-                        ));
-                    }
-                };
-                let field = |name| {
-                    fields.get(&keyword(name)).ok_or_else(|| {
-                        EvalError::invalid_form("malformed interpreter slot metadata")
-                    })
-                };
-                slots.push(SlotDefinition {
-                    name: string(field("name")?)?.into(),
-                    initargs: strings(field("initargs")?)?.into_iter().collect(),
-                    accessor: optional_string(field("accessor")?)?,
-                    initform: None,
-                });
-            }
-            let cpl = crate::zos::class::c3_linearize(&name, &parents)
-                .map_err(EvalError::custom)?;
-            let class = Gc::new(Class {
-                name: name.clone(),
-                superclasses: parents,
-                slots,
-                cpl,
-            });
-            let mut instance = crate::value::ZosInstance::new(class.clone());
-            instance.header.flags = ObjectFlags::MUTABLE;
-            instance
-                .slots
-                .insert("__class_name__".into(), Value::Symbol(name.clone()));
-            env.set(name, Value::object(Box::new(instance)));
+            let parent_names = strings(&args[3])?;
+            let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
+            let slots = interpreter_slots(&args[4])?;
+            // The class identity, the revision chain and the transaction
+            // live in the ZOS layer (ADR-068) — the meta face shares them
+            // with the AST and instruction faces.
+            let class = crate::zos::class::define_class(&env, &name, parents, slots, None)?;
+            Ok(Value::object(Box::new(crate::value::ZosInstance::new(
+                class,
+            ))))
+        }
+        "update-class" => {
+            arity(args, 6)?;
+            let name = string(&args[2])?.to_string();
+            let parent_names = strings(&args[3])?;
+            let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
+            let slots = interpreter_slots(&args[4])?;
+            let migrations = crate::special::zos_forms::migration_map_from_value(&args[5])?;
+            let class =
+                crate::zos::class::update_class(&env, &name, parents, slots, migrations, None)?;
             Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
             ))))
@@ -1613,6 +1664,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                 ));
             }
             let method = Gc::new(Method {
+                doc: Default::default(),
                 specializers,
                 qualifier,
                 body: Gc::new(Function {
@@ -1621,22 +1673,14 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                     body: stored_body(&args[6], engine)?,
                     env: env.clone(),
                     compiled: None,
+                    doc: Default::default(),
                 }),
             });
-            let generic = env
-                .get(name)
-                .ok_or_else(|| EvalError::custom(format!("generic function not found: {name}")))?;
-            if let Value::Object(object) = &generic {
-                if let Some(generic) = crate::zos::gf::gf_shared(object.inner()) {
-                    generic.add_method(method);
-                    return Ok(Value::Nil);
-                }
-                return Err(EvalError::type_error("GenericFunction", "non-GF object"));
-            }
-            Err(EvalError::type_error(
-                "GenericFunction",
-                generic.value_type(),
-            ))
+            // ADR-081 决定 7: the same typed target failures as the AST
+            // and instruction faces.
+            let generic = crate::zos::gf::resolve_method_target(&env, name)?;
+            generic.add_method(method);
+            Ok(Value::Nil)
         }
         "next" => {
             arity(args, 2)?;
@@ -1940,8 +1984,10 @@ fn finish(mut result: TailResult, engine: &dyn EvalEngine) -> Result<Value, Eval
 fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
     match error {
         EvalError::SymbolNotFound(_, context)
+        | EvalError::GenericFunctionNotFound(_, context)
         | EvalError::UndefinedFunction(_, context)
         | EvalError::FunctionHint(_, context)
+        | EvalError::HeadValueHint(_, context)
         | EvalError::SpecialFormHint(_, context)
         | EvalError::UnhandledEffect(_, context)
         | EvalError::InvalidForm(_, context)
@@ -1962,6 +2008,7 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::RecurWithoutLoop { span }
         | EvalError::Cancelled { span, .. }
         | EvalError::CapabilityDenied { span, .. }
+        | EvalError::ContinuationBarrier { span, .. }
         | EvalError::TimedOut { span, .. }
         | EvalError::LoadError(_, span)
         | EvalError::Condition { span, .. }
@@ -1970,6 +2017,9 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::ReadOnlyPath { span, .. }
         | EvalError::QuotaExceeded { span, .. }
         | EvalError::EncodingError { span, .. } => span,
+        EvalError::UninitializedBinding { span, .. } => span,
+        EvalError::NotAGenericFunction { span, .. } => span,
+        EvalError::FuturePark { span, .. } | EvalError::FutureDeadlock { span, .. } => span,
     }
 }
 
@@ -2015,6 +2065,41 @@ fn vector_value(value: &Value) -> Result<&Vector<Value>, EvalError> {
         Value::Vector(values) => Ok(values),
         _ => Err(EvalError::type_error("vector", value.value_type())),
     }
+}
+
+/// Slot definitions carried by the meta face's slot metadata: a vector
+/// of maps with `name`, `initargs` and `accessor` (and an optional
+/// `type` — ADR-068's declared slot type).
+fn interpreter_slots(value: &Value) -> Result<Vec<crate::zos::object::SlotDefinition>, EvalError> {
+    let mut slots = Vec::new();
+    for slot in vector_value(value)? {
+        let fields = match slot {
+            Value::Map(fields) if fields.len() >= 3 => fields,
+            _ => {
+                return Err(EvalError::invalid_form(
+                    "malformed interpreter slot metadata",
+                ));
+            }
+        };
+        let field = |name| {
+            fields
+                .get(&keyword(name))
+                .ok_or_else(|| EvalError::invalid_form("malformed interpreter slot metadata"))
+        };
+        let type_name = match fields.get(&keyword("type")) {
+            Some(value) => optional_string(value)?,
+            None => None,
+        };
+        slots.push(crate::zos::object::SlotDefinition {
+            doc: Default::default(),
+            name: string(field("name")?)?.into(),
+            initargs: strings(field("initargs")?)?.into_iter().collect(),
+            accessor: optional_string(field("accessor")?)?,
+            type_name,
+            initform: None,
+        });
+    }
+    Ok(slots)
 }
 fn strings(value: &Value) -> Result<Vector<String>, EvalError> {
     vector_value(value)?

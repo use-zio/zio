@@ -147,11 +147,13 @@ impl ExperimentHandle {
     fn new(id: u64, runner: &ExperimentRunner, registry: Arc<ExperimentRegistry>) -> Self {
         let class_name = format!("experiment {id}");
         let class = Gc::new(Class {
+            version: None,
             name: class_name.clone(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
-        });
+        
+            doc: Default::default(),});
         ExperimentHandle {
             header: ObjectHeader {
                 class,

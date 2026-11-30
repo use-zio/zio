@@ -15,7 +15,7 @@ use crate::context::EvalEngine;
 use crate::error::EvalError;
 use crate::im::{HashMap, Vector};
 use crate::sexp::Sexp;
-use crate::span::{BytePos, SourceFile, SourceId, Span, line_starts_of};
+use crate::span::{SourceFile, SourceId, Span, line_starts_of};
 use crate::value::{NativeFn, Value, ZosInstance};
 use crate::zos::gf::GFObject;
 use crate::zos::object::ZosObject;
@@ -84,7 +84,8 @@ pub(super) fn describe_value(
                 Some(closure) => compiled_source(closure, engine),
                 None => ast_source(&function.body, engine, None),
             };
-            fill_source_docs(&mut map, info)?;
+            let carried = function.doc.borrow().clone();
+            fill_docs(&mut map, info, carried.as_ref())?;
             Ok(map)
         }
         Value::Macro(mac) => {
@@ -93,7 +94,8 @@ pub(super) fn describe_value(
                 Some(closure) => compiled_source(closure, engine),
                 None => ast_source(&mac.body, engine, Some(&mac.name)),
             };
-            fill_source_docs(&mut map, info)?;
+            let carried = mac.doc.borrow().clone();
+            fill_docs(&mut map, info, carried.as_ref())?;
             Ok(map)
         }
         Value::NativeFunction(native) => Ok(native_metadata(native)),
@@ -141,7 +143,7 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
                     .unwrap_or(Value::Nil),
             );
             let (doc_text, examples) =
-                doc_and_examples(meta.doc.lines().map(str::to_string).collect());
+                crate::reader::doc::doc_and_examples(meta.doc.lines().map(str::to_string).collect());
             if doc_text.trim().is_empty() {
                 map.insert(keyword("doc"), Value::Nil);
                 map.insert(keyword("documentation"), keyword("missing"));
@@ -180,7 +182,12 @@ fn object_metadata(object: &dyn ZosObject) -> HashMap<Value, Value> {
     let (kind, origin) = if object.as_any().downcast_ref::<GFObject>().is_some() {
         ("generic-function", "zos")
     } else if object.as_any().downcast_ref::<ZosInstance>().is_some_and(|instance| {
-        instance.header.flags.bits() == crate::zos::object::ObjectFlags::MUTABLE.bits()
+        // ADR-068: the class object carries its own marker flag, so the
+        // kind does not depend on the exact flag word.
+        instance
+            .header
+            .flags
+            .contains(crate::zos::object::ObjectFlags::CLASS_OBJECT)
             && matches!(instance.slots.get("__class_name__"), Some(Value::Symbol(name)) if name == &instance.header.class.name)
     }) {
         ("class", "zos")
@@ -189,7 +196,85 @@ fn object_metadata(object: &dyn ZosObject) -> HashMap<Value, Value> {
     };
     map.insert(keyword("kind"), keyword(kind));
     map.insert(keyword("origin"), keyword(origin));
+    // ADR-080: the generic-function and class faces carry the same doc
+    // fields as the function and macro faces — the value's own
+    // documentation first, the source-backed extraction as the
+    // fallback.
+    if let Some(gf) = crate::zos::gf::gf_shared(object) {
+        let carried = gf.doc.borrow().clone();
+        fill_object_doc(&mut map, carried.as_ref());
+        let mut methods = Vec::new();
+        for method in gf.methods() {
+            let carried = method.doc.borrow().clone();
+            let mut entry = HashMap::new();
+            fill_object_doc(&mut entry, carried.as_ref());
+            entry.insert(
+                keyword("qualifier"),
+                keyword(match method.qualifier {
+                    crate::zos::gf::MethodQualifier::Primary => "primary",
+                    crate::zos::gf::MethodQualifier::Before => "before",
+                    crate::zos::gf::MethodQualifier::After => "after",
+                    crate::zos::gf::MethodQualifier::Around => "around",
+                }),
+            );
+            methods.push(Value::Map(entry));
+        }
+        map.insert(
+            keyword("methods"),
+            Value::Vector(Arc::new(Vector::from_iter(methods))),
+        );
+    } else if let Some(instance) = object.as_any().downcast_ref::<ZosInstance>() {
+        let carried = instance.header.class.doc.borrow().clone();
+        fill_object_doc(&mut map, carried.as_ref());
+        let mut slots = Vec::new();
+        for slot in &instance.header.class.slots {
+            let carried = slot.doc.borrow().clone();
+            let mut entry = HashMap::new();
+            entry.insert(keyword("name"), Value::String(slot.name.clone()));
+            fill_object_doc(&mut entry, carried.as_ref());
+            slots.push(Value::Map(entry));
+        }
+        map.insert(
+            keyword("slots"),
+            Value::Vector(Arc::new(Vector::from_iter(slots))),
+        );
+    }
     map
+}
+
+/// Fill the doc fields of a described value from the documentation the
+/// value itself carries (ADR-080).
+///
+/// A value that carries no documentation keeps the unknown shape: the
+/// doc was never set, which is not the same fact as "the doc was
+/// stripped" (`:missing`).
+fn fill_object_doc(map: &mut HashMap<Value, Value>, carried: Option<&crate::doc::Doc>) {
+    let Some(doc) = carried else {
+        return;
+    };
+    let (doc_text, examples) = crate::reader::doc::split_body(doc.as_str());
+    map.insert(
+        keyword("doc-format"),
+        doc.format.keyword().map(keyword).unwrap_or(Value::Nil),
+    );
+    // The summary convention (ADR-080 §4): the first non-empty line of
+    // the body is the summary. A convention, not a parse.
+    map.insert(keyword("summary"), Value::String(doc.summary().to_string()));
+    if doc.as_str().trim().is_empty() {
+        // The documentation was stripped from an artifact (ADR-080
+        // `--strip-doc`): the slot survived, the text did not.
+        map.insert(keyword("documentation"), keyword("missing"));
+        map.insert(keyword("doc"), Value::Nil);
+    } else {
+        map.insert(keyword("documentation"), keyword("available"));
+        map.insert(keyword("doc"), Value::String(doc_text.trim_end().to_string()));
+    }
+    map.insert(
+        keyword("examples"),
+        Value::Vector(Arc::new(
+            examples.iter().map(|block| example_map(block, Value::Nil)).collect(),
+        )),
+    );
 }
 
 // ── Source-backed documentation ───────────────────────────────────
@@ -361,226 +446,19 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
 
 // ── Doc blocks and examples ───────────────────────────────────────
 
-/// ADR-047: document body format. Files default to Org; a `#+DOC_FORMAT:`
-/// header in the module comment declares the file default, and a header
-/// on a definition doc comment's first line overrides it per block. The
-/// format is declared, never guessed: unknown values are a typed error.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DocFormat {
-    Org,
-    Markdown,
-}
-
-impl DocFormat {
-    fn parse(value: &str) -> Option<DocFormat> {
-        match value {
-            "org" => Some(DocFormat::Org),
-            "markdown" => Some(DocFormat::Markdown),
-            _ => None,
-        }
-    }
-
-    fn keyword(self) -> Value {
-        keyword(match self {
-            DocFormat::Org => "org",
-            DocFormat::Markdown => "markdown",
-        })
-    }
-}
-
-/// The `expected` half of the typed error for an unknown format value.
-const DOC_FORMAT_EXPECTED: &str = "document format org or markdown";
-
-/// The declared value of a `#+DOC_FORMAT:` header line, if this line is
-/// one at all (`Some("rst")` for `;; #+DOC_FORMAT: rst`, `None` otherwise).
-fn doc_format_header_value(content: &str) -> Option<&str> {
-    content
-        .trim_start()
-        .strip_prefix("#+DOC_FORMAT:")
-        .map(|rest| rest.trim())
-}
-
-/// A typed, positioned error for an unknown `#+DOC_FORMAT:` value.
-fn unknown_doc_format_error(value: &str, span: Span) -> EvalError {
-    EvalError::type_error(DOC_FORMAT_EXPECTED, format!("#+DOC_FORMAT: {value}")).with_span(span)
-}
-
-/// The 1-based source line's own span (trimmed end), for errors that must
-/// point at the offending header line.
-fn line_span(source: &str, starts: &[BytePos], line_no: usize, source_id: SourceId) -> Option<Span> {
-    let line_start = starts.get(line_no.checked_sub(1)?)?.0;
-    let line_end = starts.get(line_no).map(|p| p.0).unwrap_or(source.len());
-    let text = &source[line_start..line_end];
-    let trimmed = text.trim_end();
-    let col = (trimmed.len() - trimmed.trim_start().len()) + 1;
-    Some(Span::new(
-        source_id,
-        BytePos(line_start + col - 1),
-        BytePos(line_start + trimmed.len()),
-        line_no,
-        col,
-    ))
-}
-
-/// The file-level `#+DOC_FORMAT:` default declared in the module comment
-/// (the contiguous `;;` block at the top of the file). `None` = default
-/// Org. Unknown values are a typed error at the offending line.
-fn file_doc_format(file: &SourceFile) -> Result<Option<DocFormat>, EvalError> {
-    let source = &file.source;
-    let starts = line_starts_of(source);
-    let mut declared: Option<DocFormat> = None;
-    let mut line_no = 1usize;
-    while let Some(&line_start) = starts.get(line_no - 1) {
-        let line_end = starts.get(line_no).map(|p| p.0).unwrap_or(source.len());
-        let line = &source[line_start.0..line_end];
-        if !line.trim_start().starts_with(";;") {
-            break;
-        }
-        let content = line.trim_start().strip_prefix(";;").unwrap();
-        let content = content.strip_prefix(' ').unwrap_or(content);
-        if let Some(value) = doc_format_header_value(content) {
-            let format = DocFormat::parse(value).ok_or_else(|| {
-                unknown_doc_format_error(
-                    value,
-                    line_span(source, &starts, line_no, file.id)
-                        .expect("scanned lines are source lines"),
-                )
-            })?;
-            if declared.is_none() {
-                declared = Some(format);
-            }
-        }
-        line_no += 1;
-    }
-    Ok(declared)
-}
-
-struct DocBlock {
-    doc_text: String,
-    examples: Vec<Vec<String>>,
-    has_doc_marker: bool,
-    /// A `#+DOC_FORMAT:` header on the block's first line overrides the
-    /// file default for this definition (ADR-047).
-    format: Option<DocFormat>,
-}
-
-/// Adjacent symbol comments follow the ADR-047 convention: `;;` and the
-/// retired `doc:`-prefixed spelling are synonyms (the prefix is stripped,
-/// no force-include difference remains); file headers and banners are not
-/// docs. A definition inside another expression cannot inherit that
-/// line's docs. Fails typed on an unknown `#+DOC_FORMAT:` value.
-fn doc_block(source: &str, definition: Span, source_id: SourceId) -> Result<DocBlock, EvalError> {
-    let prefix = &source[..definition.start.0];
-    let line_start = prefix.rfind('\n').map_or(0, |offset| offset + 1);
-    if !prefix[line_start..].trim().is_empty() {
-        return Ok(DocBlock {
-            doc_text: String::new(),
-            examples: Vec::new(),
-            has_doc_marker: false,
-            format: None,
-        });
-    }
-    let prefix = &prefix[..line_start];
-    let above = prefix.lines().count();
-    let mut block: Vec<&str> = prefix
-        .lines()
-        .rev()
-        .take_while(|line| line.trim_start().starts_with(";;"))
-        .collect();
-    block.reverse();
-    let begins_file = block.len() == above;
-    let mut include = !begins_file;
-    let mut lines = Vec::new();
-    let mut block_format: Option<DocFormat> = None;
-    let starts = line_starts_of(source);
-    for (index, raw) in block.iter().enumerate() {
-        let content = raw.trim_start().strip_prefix(";;").unwrap();
-        let content = content.strip_prefix(' ').unwrap_or(content);
-        if content.trim_start().starts_with('─') {
-            lines.clear();
-            include = true;
-            continue;
-        }
-        // ADR-047: `doc:` is a retired spelling of a plain `;;` line —
-        // the prefix is stripped with no force-include difference left.
-        let content = content
-            .strip_prefix("doc:")
-            .map(|doc| doc.strip_prefix(' ').unwrap_or(doc))
-            .unwrap_or(content);
-        // A `#+DOC_FORMAT:` header on the block's first line overrides the
-        // file default; anywhere else in the block it is stripped from the
-        // text. Unknown values are a typed error at that line.
-        if let Some(value) = doc_format_header_value(content) {
-            let line_no = above - block.len() + index + 1;
-            let format = DocFormat::parse(value).ok_or_else(|| {
-                unknown_doc_format_error(
-                    value,
-                    line_span(source, &starts, line_no, source_id)
-                        .expect("block lines are source lines"),
-                )
-            })?;
-            if index == 0 && block_format.is_none() {
-                block_format = Some(format);
-            }
-            continue;
-        }
-        if include {
-            lines.push(content.to_string());
-        }
-    }
-    let (doc_text, examples) = doc_and_examples(lines);
-    let has_doc_marker = !doc_text.trim().is_empty() || !examples.is_empty();
-    Ok(DocBlock {
-        doc_text,
-        examples,
-        has_doc_marker,
-        format: block_format,
-    })
-}
+/// The source-backed documentation path (ADR-047), now the *fallback*:
+/// the primary source is the documentation a value carries (ADR-080).
+/// The attachment rules live in the reader layer
+/// ([`crate::reader::doc`]) — one implementation, so the fallback and
+/// the attachment can never drift apart.
 
 /// Join an example block, dedenting by its minimum indentation so nested
 /// code keeps its shape.
-fn dedent(lines: &[String]) -> String {
-    let min_indent = lines
-        .iter()
-        .map(|line| line.len() - line.trim_start().len())
-        .min()
-        .unwrap_or(0);
-    lines
-        .iter()
-        .map(|line| line[min_indent.min(line.len())..].to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn example_map(block: &[String], source: Value) -> Value {
     let mut map = HashMap::new();
-    map.insert(keyword("text"), Value::String(dedent(block)));
+    map.insert(keyword("text"), Value::String(crate::reader::doc::dedent(block)));
     map.insert(keyword("source"), source);
     Value::Map(map)
-}
-
-/// Split plain text (a native doc string) into doc text and example
-/// blocks under the same indentation rule.
-fn doc_and_examples(lines: Vec<String>) -> (String, Vec<Vec<String>>) {
-    let mut doc_lines: Vec<String> = Vec::new();
-    let mut examples: Vec<Vec<String>> = Vec::new();
-    let mut pending: Vec<String> = Vec::new();
-    for content in lines {
-        let indent = content.len() - content.trim_start().len();
-        if indent >= 2 && !content.trim().is_empty() {
-            pending.push(content);
-        } else {
-            if !pending.is_empty() {
-                examples.push(std::mem::take(&mut pending));
-            }
-            doc_lines.push(content);
-        }
-    }
-    if !pending.is_empty() {
-        examples.push(pending);
-    }
-    (doc_lines.join("\n"), examples)
 }
 
 fn fill_source_docs(
@@ -596,29 +474,19 @@ fn fill_source_docs(
         return Ok(());
     };
 
-    let mut source_map = HashMap::new();
-    source_map.insert(keyword("name"), Value::String(info.file.name.clone()));
-    source_map.insert(keyword("revision"), Value::Integer(info.revision as i64));
-    source_map.insert(
-        keyword("start"),
-        Value::Integer(info.definition.start.0 as i64),
-    );
-    source_map.insert(keyword("end"), Value::Integer(info.definition.end.0 as i64));
-    source_map.insert(keyword("line"), Value::Integer(info.definition.line as i64));
-    source_map.insert(
-        keyword("column"),
-        Value::Integer(info.definition.col as i64),
-    );
-    let source_value = Value::Map(source_map);
+    let source_value = source_value(&info);
 
-    let block = doc_block(&info.file.source, info.definition, info.file.id)?;
+    let block = crate::reader::doc::scan_block(&info.file.source, info.file.id, info.definition)?;
     // Body format (ADR-047): a block header wins over the file default,
     // which itself defaults to Org.
     let doc_format = block
         .format
-        .or(file_doc_format(&info.file)?)
-        .unwrap_or(DocFormat::Org);
-    map.insert(keyword("doc-format"), doc_format.keyword());
+        .or(crate::reader::doc::file_doc_format(&info.file.source, info.file.id)?)
+        .unwrap_or(crate::doc::DocFormat::Org);
+    map.insert(
+        keyword("doc-format"),
+        doc_format.keyword().map(keyword).unwrap_or(Value::Nil),
+    );
     if block.has_doc_marker {
         map.insert(keyword("documentation"), keyword("available"));
         map.insert(
@@ -644,5 +512,72 @@ fn fill_source_docs(
         )),
     );
     map.insert(keyword("source"), source_value);
+    Ok(())
+}
+
+/// The source location map of a described value.
+fn source_value(info: &SourceInfo) -> Value {
+    let mut source_map = HashMap::new();
+    source_map.insert(keyword("name"), Value::String(info.file.name.clone()));
+    source_map.insert(keyword("revision"), Value::Integer(info.revision as i64));
+    source_map.insert(
+        keyword("start"),
+        Value::Integer(info.definition.start.0 as i64),
+    );
+    source_map.insert(keyword("end"), Value::Integer(info.definition.end.0 as i64));
+    source_map.insert(keyword("line"), Value::Integer(info.definition.line as i64));
+    source_map.insert(
+        keyword("column"),
+        Value::Integer(info.definition.col as i64),
+    );
+    Value::Map(source_map)
+}
+
+/// Fill the doc fields of a described value.
+///
+/// ADR-080: the documentation a value carries is the *primary* source —
+/// the query no longer needs the source text in reach. The
+/// source-backed extraction stays as the fallback for values that carry
+/// none (an older artifact, a value built by the instruction runtime).
+fn fill_docs(
+    map: &mut HashMap<Value, Value>,
+    info: Option<SourceInfo>,
+    carried: Option<&crate::doc::Doc>,
+) -> Result<(), EvalError> {
+    let Some(doc) = carried else {
+        return fill_source_docs(map, info);
+    };
+    let source = match &info {
+        Some(info) => source_value(info),
+        None => Value::Nil,
+    };
+    let (doc_text, examples) = crate::reader::doc::split_body(doc.as_str());
+    map.insert(
+        keyword("doc-format"),
+        doc.format.keyword().map(keyword).unwrap_or(Value::Nil),
+    );
+    // The summary convention (ADR-080 §4): the first non-empty line of
+    // the body is the summary. A convention, not a parse.
+    map.insert(keyword("summary"), Value::String(doc.summary().to_string()));
+    if doc.as_str().trim().is_empty() {
+        // The documentation was stripped from an artifact (ADR-080
+        // `--strip-doc`): the slot survived, the text did not. `:missing`
+        // says exactly that, and is not `:unknown`.
+        map.insert(keyword("documentation"), keyword("missing"));
+        map.insert(keyword("doc"), Value::Nil);
+    } else {
+        map.insert(keyword("documentation"), keyword("available"));
+        map.insert(keyword("doc"), Value::String(doc_text.trim_end().to_string()));
+    }
+    map.insert(
+        keyword("examples"),
+        Value::Vector(Arc::new(
+            examples
+                .iter()
+                .map(|block| example_map(block, source.clone()))
+                .collect(),
+        )),
+    );
+    map.insert(keyword("source"), source);
     Ok(())
 }

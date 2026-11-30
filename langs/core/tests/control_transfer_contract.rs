@@ -87,7 +87,7 @@ const SKELETON: &str = "\
 (defn probe-with [body]
   (dynamic-wind
     (fn [] (note :enter))
-    (fn [] (note :body) (body))
+    (fn [] (note :body) (funcall body))
     (fn [] (note :exit))))
 ";
 
@@ -381,7 +381,7 @@ fn events_name_the_mechanism_for_each_transfer_and_stats_record_the_run() {
              (defn probe7 [body]
                (dynamic-wind
                  (fn [] (note7 :enter))
-                 (fn [] (note7 :body) (body) nil)
+                 (fn [] (note7 :body) (funcall body) nil)
                  (fn [] (note7 :exit)))
                nil)
              (defn transfer-by-restart [] (invoke-restart 'use-default 42))

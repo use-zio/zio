@@ -8,7 +8,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
 use crate::sexp::Sexp;
-use im::{HashMap, Vector};
+use im::{HashMap, HashSet, Vector};
 use num_rational::Ratio;
 
 /// User-defined function.
@@ -20,6 +20,13 @@ pub struct Function {
     pub env: Gc<Env>,
     /// Present only for instruction-runtime functions. `body` is never evaluated.
     pub compiled: Option<Arc<crate::bytecode::Closure>>,
+    /// The documentation attached to this definition (ADR-080). The doc
+    /// belongs to the *value*, not to the name: aliases share one
+    /// payload, and a redefinition starts a fresh one. Interior
+    /// mutability so `(set-documentation x doc)` can write it; the
+    /// payload itself is a heap record (`Arc<String>`), never inline in
+    /// `sizeof(Value)`.
+    pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
 }
 
 /// Static metadata bound to a native function at its registration site
@@ -142,6 +149,9 @@ pub struct Macro {
     pub env: Gc<Env>,
     /// Procedural macros use the same compiled callable representation.
     pub compiled: Option<Arc<crate::bytecode::Closure>>,
+    /// The documentation attached to this definition (ADR-080). Same
+    /// value-borne contract as [`Function::doc`].
+    pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
 }
 
 /// A ZOS instance — the most common heap object.
@@ -150,6 +160,10 @@ pub struct Macro {
 pub struct ZosInstance {
     pub header: crate::zos::object::ObjectHeader,
     pub slots: std::collections::HashMap<String, Value>,
+    /// ADR-068: the upgraded view of this instance. `None` until the
+    /// first touch after its class was committed to a new revision; the
+    /// upgrade is computed once and cached here.
+    pub migrated: std::cell::RefCell<Option<crate::zos::object::InstanceView>>,
 }
 
 impl ZosInstance {
@@ -162,6 +176,7 @@ impl ZosInstance {
         ZosInstance {
             header,
             slots: std::collections::HashMap::new(),
+            migrated: std::cell::RefCell::new(None),
         }
     }
 }
@@ -178,6 +193,9 @@ impl crate::zos::object::ZosObject for ZosInstance {
     }
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         self.slots.trace(visit);
+        if let Some(view) = &*self.migrated.borrow() {
+            view.trace(visit);
+        }
     }
 }
 
@@ -268,33 +286,160 @@ impl Hash for ObjectCell {
     }
 }
 
+/// ADR-067: the delivery state of a future cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FutureStatus {
+    /// Nothing delivered yet — the computation (if any) is still running.
+    Pending,
+    /// A value was delivered; the deref hands it out.
+    Delivered,
+    /// The computation failed. The error rides the slot and is rethrown
+    /// at the deref (ADR-067: the error is the call's error, stored and
+    /// rethrown where the value would have been delivered).
+    Failed,
+    /// The computation was cancelled — ADR-067: cancellation propagates
+    /// to the thunk's fiber, and the deref reports the cancellation
+    /// instead of waiting for a delivery that will never come.
+    Cancelled,
+}
+
+/// ADR-067: the owner of a computed future — the fiber that will deliver
+/// into the cell, and the scheduler that fiber runs in. A bare promise
+/// has no owner: it is delivered by hand, and its deref never parks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FutureOwner {
+    /// The thunk's fiber id (the scheduler's token space).
+    pub fiber: u64,
+    /// The scheduler instance that runs the thunk's fiber.
+    pub scheduler: u64,
+}
+
+/// The delivery slot of a future cell: the status, the delivered value,
+/// the stored failure and the owner.
+struct FutureSlot {
+    status: FutureStatus,
+    value: Option<Value>,
+    error: Option<crate::error::EvalError>,
+    owner: Option<FutureOwner>,
+}
+
+thread_local! {
+    /// ADR-067: the future id counter — the id the typed deadlock error
+    /// names (`{:type :deadlock :future <id>}`).
+    static NEXT_FUTURE_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
 /// A delivered-or-pending future cell. The stored value participates in
 /// tracing; delivery writes through the mutex exactly as before.
+///
+/// ADR-067 extends the cell with the concurrency contract's three extra
+/// pieces of state: the status (pending / delivered / failed /
+/// cancelled), the error slot (the thunk's error, rethrown at the
+/// deref) and the owner (the thunk's fiber, for the self-deref
+/// deadlock check and the cancellation propagation). The waiters list
+/// holds the fibers parked on this cell by a deref.
 pub struct FutureCell {
-    slot: parking_lot::Mutex<Option<Value>>,
+    slot: parking_lot::Mutex<FutureSlot>,
+    waiters: parking_lot::Mutex<Vec<u64>>,
     done: parking_lot::Condvar,
+    /// ADR-067: the future's id — the handle the typed deadlock error
+    /// names.
+    id: u64,
 }
 
 impl FutureCell {
     pub fn new() -> Self {
+        let id = NEXT_FUTURE_ID.with(|counter| {
+            let id = counter.get();
+            counter.set(id + 1);
+            id
+        });
         FutureCell {
-            slot: parking_lot::Mutex::new(None),
+            slot: parking_lot::Mutex::new(FutureSlot {
+                status: FutureStatus::Pending,
+                value: None,
+                error: None,
+                owner: None,
+            }),
+            waiters: parking_lot::Mutex::new(Vec::new()),
             done: parking_lot::Condvar::new(),
+            id,
         }
+    }
+
+    /// ADR-067: the future's id (the handle in the typed deadlock error).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Deliver a value; the first delivery wins, later ones are no-ops.
     pub fn deliver(&self, value: Value) {
         let mut guard = self.slot.lock();
-        if guard.is_none() {
-            *guard = Some(value);
+        if guard.status == FutureStatus::Pending {
+            guard.status = FutureStatus::Delivered;
+            guard.value = Some(value);
             self.done.notify_all();
         }
     }
 
     /// The delivered value, if any.
     pub fn value(&self) -> Option<Value> {
-        self.slot.lock().clone()
+        self.slot.lock().value.clone()
+    }
+
+    /// ADR-067: the delivery status.
+    pub fn status(&self) -> FutureStatus {
+        self.slot.lock().status
+    }
+
+    /// ADR-067: the stored failure — the thunk's error, rethrown at the
+    /// deref. `None` unless the cell failed.
+    pub fn failure(&self) -> Option<crate::error::EvalError> {
+        self.slot.lock().error.clone()
+    }
+
+    /// ADR-067: the owner (the thunk's fiber and its scheduler). `None`
+    /// for a bare promise and for a future whose owner is not known.
+    pub fn owner(&self) -> Option<FutureOwner> {
+        self.slot.lock().owner
+    }
+
+    /// ADR-067: record the owner of a computed future.
+    pub fn set_owner(&self, owner: FutureOwner) {
+        self.slot.lock().owner = Some(owner);
+    }
+
+    /// ADR-067: store the thunk's error. The first failure wins.
+    pub fn fail(&self, error: crate::error::EvalError) {
+        let mut guard = self.slot.lock();
+        if guard.status == FutureStatus::Pending {
+            guard.status = FutureStatus::Failed;
+            guard.error = Some(error);
+            self.done.notify_all();
+        }
+    }
+
+    /// ADR-067: mark the computation cancelled. The first terminal state
+    /// wins; returns true when this call is the one that cancelled it.
+    pub fn cancel(&self) -> bool {
+        let mut guard = self.slot.lock();
+        if guard.status == FutureStatus::Pending {
+            guard.status = FutureStatus::Cancelled;
+            self.done.notify_all();
+            return true;
+        }
+        false
+    }
+
+    /// ADR-067: register a fiber parked on this cell (a deref park).
+    pub fn add_waiter(&self, fiber: u64) {
+        self.waiters.lock().push(fiber);
+    }
+
+    /// ADR-067: take the parked waiters — the delivery (or the
+    /// cancellation) wakes them.
+    pub fn take_waiters(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.waiters.lock())
     }
 }
 
@@ -310,12 +455,146 @@ impl std::fmt::Debug for FutureCell {
     }
 }
 
+/// A persistent set (ADR-069).
+///
+/// Two structures, one value: `items` keeps the members in the order
+/// they were added — the order the `#{…}` literal had — and `index`
+/// answers membership in O(log₃₂ n). Both are persistent, so `conj`
+/// and `disj` share structure with the set they came from and never
+/// mutate it.
+///
+/// The order is a *printing* contract, not an algebra one: two sets
+/// with the same members are equal whatever order they were built in
+/// (see the `PartialEq` impl below), and the hash folds the members
+/// without regard to order. Keeping the order buys the literal round
+/// trip — `#{1 2 3}` prints back as `#{1 2 3}` — for every member
+/// type, without inventing a total order over all values.
+#[derive(Clone, Debug)]
+pub struct SetValue {
+    items: Vector<Value>,
+    index: HashSet<Value>,
+}
+
+impl SetValue {
+    /// The empty set.
+    pub fn empty() -> Self {
+        SetValue {
+            items: Vector::new(),
+            index: HashSet::new(),
+        }
+    }
+
+    /// A set holding `values`, in order, without duplicates.
+    pub fn from_values(values: impl IntoIterator<Item = Value>) -> Self {
+        let mut set = SetValue::empty();
+        for value in values {
+            set = set.insert(value);
+        }
+        set
+    }
+
+    /// The members, in insertion order.
+    pub fn items(&self) -> &Vector<Value> {
+        &self.items
+    }
+
+    /// How many members the set holds.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// True when the set holds no members.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// True when `value` is a member.
+    pub fn contains(&self, value: &Value) -> bool {
+        self.index.contains(value)
+    }
+
+    /// The set with `value` added. Adding a member that is already
+    /// there is a no-op: the member keeps its place and the set comes
+    /// back equal to the one it came from.
+    pub fn insert(&self, value: Value) -> Self {
+        if self.index.contains(&value) {
+            return self.clone();
+        }
+        SetValue {
+            items: {
+                let mut items = self.items.clone();
+                items.push_back(value.clone());
+                items
+            },
+            index: self.index.update(value),
+        }
+    }
+
+    /// The set with `value` removed. Removing a member that is not
+    /// there is a no-op — the absent key is idempotent (ADR-069).
+    pub fn remove(&self, value: &Value) -> Self {
+        if !self.index.contains(value) {
+            return self.clone();
+        }
+        let items = self
+            .items
+            .iter()
+            .filter(|item| *item != value)
+            .cloned()
+            .collect::<Vector<Value>>();
+        SetValue {
+            items,
+            index: self.index.without(value),
+        }
+    }
+}
+
+impl PartialEq for SetValue {
+    /// Set equality is membership equality: the same members in
+    /// whatever order. The insertion order is a printing contract, not
+    /// part of the value's identity.
+    fn eq(&self, other: &Self) -> bool {
+        self.items.len() == other.items.len()
+            && self.items.iter().all(|item| other.index.contains(item))
+    }
+}
+
+impl Eq for SetValue {}
+
+impl Hash for SetValue {
+    /// Order-independent, so equal sets hash equal: the members'
+    /// hashes are summed (a commutative fold), so the order they were
+    /// added in cannot change the result. Equal members hash equal
+    /// (the `Value` impl below), which is what makes the sum agree
+    /// with the membership equality above.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let mut acc: u64 = 0;
+        for item in self.items.iter() {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            item.hash(&mut hasher);
+            acc = acc.wrapping_add(hasher.finish());
+        }
+        acc.hash(state);
+    }
+}
+
+unsafe impl Trace for SetValue {
+    /// The members are the only thing worth visiting: the index holds
+    /// the same values, so tracing the ordered members reaches every
+    /// child exactly once.
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        for item in self.items.iter() {
+            item.trace(visit);
+        }
+    }
+}
+
 /// Runtime value — the output of evaluation.
 ///
 /// Representation contract (ADR-040): immediate values stay inline; the
 /// measured-large payloads are pointer handles. `im::Vector<Value>` was
-/// 64 bytes inline (72-byte `Value` memmoves on every stack push/pop and
-/// clone), so `List`/`Vector` are `Arc`-boxed; `NativeFn` (56 bytes
+/// 64 bytes inline (72-byte `Value` memmoves on every stack push/pop
+/// and clone), so `List`/`Vector` are `Arc`-boxed; `NativeFn` (56 bytes
 /// inline) is `Arc`-boxed for the same reason. `im::HashMap` is
 /// pointer-level already (Arc root, O(1) clone) and stays inline at 24
 /// bytes, as do strings/symbols/keywords (ADR-031). The const assertion
@@ -345,6 +624,12 @@ pub enum Value {
     /// Boxed (ADR-040), same contract as `List`.
     Vector(Arc<Vector<Value>>),
     Map(HashMap<Value, Value>),
+    /// A persistent set (ADR-069): the value type the `#{…}` literal
+    /// reads. Boxed behind an `Arc` handle like `List`/`Vector`, so
+    /// the enum keeps its 32-byte budget; the handle is immutable
+    /// shared structure (ADR-077's 不可变结构共享 class), never a
+    /// write-barrier carrier (ADR-078).
+    Set(Arc<SetValue>),
     Function(Gc<Function>),
     /// Boxed (ADR-040): `NativeFn` was 56B inline. Identity is the `id`
     /// counter (unchanged), so an `Arc` clone is the same native.
@@ -422,6 +707,7 @@ impl Clone for Value {
                 Value::List(l, t) => Value::List(l.clone(), t.clone()),
                 Value::Vector(v) => Value::Vector(v.clone()),
                 Value::Map(m) => Value::Map(m.clone()),
+                Value::Set(s) => Value::Set(s.clone()),
                 Value::Function(f) => Value::Function(f.clone()),
                 Value::NativeFunction(n) => Value::NativeFunction(n.clone()),
                 Value::Macro(m) => Value::Macro(m.clone()),
@@ -467,6 +753,21 @@ impl Value {
             Value::Nil
         } else {
             Value::List(items, None)
+        }
+    }
+
+    /// A set holding `values` (ADR-069): the value type the `#{…}`
+    /// literal reads and the value `conj`/`into` keep when the
+    /// collection is a set.
+    pub fn set(values: impl IntoIterator<Item = Value>) -> Value {
+        Value::Set(Arc::new(SetValue::from_values(values)))
+    }
+
+    /// The set payload, when this value is a set.
+    pub fn as_set(&self) -> Option<&SetValue> {
+        match self {
+            Value::Set(set) => Some(set),
+            _ => None,
         }
     }
 
@@ -657,6 +958,9 @@ impl PartialEq for Value {
             (Value::Complex(a), Value::Complex(b)) => a.0 == b.0 && a.1 == b.1,
             (Value::Vector(a), Value::Vector(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
+            // ADR-069: set equality is membership equality — the same
+            // members in any order are the same set.
+            (Value::Set(a), Value::Set(b)) => a == b,
             (Value::Function(a), Value::Function(b)) => crate::gc::ptr_eq(a, b),
             (Value::Macro(a), Value::Macro(b)) => crate::gc::ptr_eq(a, b),
             (Value::Char(a), Value::Char(b)) => a == b,
@@ -743,6 +1047,12 @@ impl Hash for Value {
             }
             Value::Vector(v) => v.hash(state),
             Value::Map(m) => m.hash(state),
+            // ADR-069: the set's own hash folds its members without
+            // regard to order, so equal sets hash equal.
+            Value::Set(s) => {
+                std::mem::discriminant(self).hash(state);
+                s.hash(state);
+            }
             Value::Function(f) => f.cell_id().hash(state),
             Value::Macro(m) => m.cell_id().hash(state),
             Value::NativeFunction(nf) => nf.hash(state),
@@ -787,6 +1097,7 @@ unsafe impl Trace for Value {
             }
             Value::Vector(v) => v.trace(visit),
             Value::Map(m) => m.trace(visit),
+            Value::Set(s) => s.trace(visit),
             Value::Function(f) => f.trace(visit),
             Value::Macro(m) => m.trace(visit),
             Value::Condition(c) => c.trace(visit),
@@ -835,7 +1146,20 @@ unsafe impl Trace for ObjectCell {
 
 unsafe impl Trace for FutureCell {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
-        self.slot.trace(visit);
+        let guard = self.slot.lock();
+        // The delivered value is traced content.
+        if let Some(value) = &guard.value {
+            value.trace(visit);
+        }
+        // ADR-067: the failure rides the slot until the deref rethrows
+        // it. A condition error carries a language value as its payload,
+        // so that payload is traced content too — the cell is a traced
+        // heap unit and the error lives inside it. The other error
+        // variants hold no language value (names, messages, spans), and
+        // the owner is a scheduler-local id.
+        if let Some(crate::error::EvalError::Condition { condition, .. }) = &guard.error {
+            condition.trace(visit);
+        }
     }
 }
 
@@ -859,6 +1183,9 @@ impl Value {
             Value::List(_, _) => "list",
             Value::Vector(_) => "vector",
             Value::Map(_) => "map",
+            // ADR-069: the set has its own type name — `set?` and the
+            // error messages call it "set", never "map".
+            Value::Set(_) => "set",
             Value::Function(_) => "function",
             Value::NativeFunction(_) => "native-function",
             Value::Macro(_) => "macro",
@@ -981,6 +1308,20 @@ impl std::fmt::Display for Value {
                 }
                 write!(f, "}}")
             }
+            Value::Set(s) => {
+                // ADR-069: the printed form is the reading form —
+                // `#{…}` — so a set reads back as the set it came
+                // from. The members print in the order they were
+                // added, which is the order the literal had.
+                write!(f, "#{{")?;
+                for (i, val) in s.items().iter().enumerate() {
+                    if i > 0 {
+                        write!(f, " ")?;
+                    }
+                    write!(f, "{val}")?;
+                }
+                write!(f, "}}")
+            }
             Value::Function(fun) => {
                 let mut parts: Vec<&str> = fun.params.iter().map(|p| p.as_str()).collect();
                 if let Some(ref rest) = fun.rest_param {
@@ -1041,6 +1382,31 @@ impl Value {
                         k.pretty_print(f, indent + 2)?;
                         write!(f, " ")?;
                         v.pretty_print(f, indent + 2)?;
+                        writeln!(f)?;
+                    }
+                    write!(f, "{:indent$}}}", "", indent = indent)
+                }
+            }
+            // ADR-069: a set pretty-prints like the map branch, with
+            // the set's own brackets — `#{…}`.
+            Value::Set(s) => {
+                let items = s.items();
+                if items.is_empty() {
+                    write!(f, "#{{}}")
+                } else if items.len() <= 3 {
+                    write!(f, "#{{")?;
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, " ")?;
+                        }
+                        item.pretty_print(f, indent + 1)?;
+                    }
+                    write!(f, "}}")
+                } else {
+                    writeln!(f, "#{{")?;
+                    for item in items.iter() {
+                        write!(f, "{:indent$}", "", indent = indent + 2)?;
+                        item.pretty_print(f, indent + 2)?;
                         writeln!(f)?;
                     }
                     write!(f, "{:indent$}}}", "", indent = indent)
@@ -1253,10 +1619,12 @@ mod tests {
     #[test]
     fn test_object_clone_deep_copies_anonymous_instances() {
         let class = Gc::new(crate::zos::object::Class {
-            name: "point".into(),
+version: None,
+name: "point".into(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec!["point".into()],
+            doc: Default::default(),
         });
         let mut instance = ZosInstance::new(class);
         instance.slots.insert("x".into(), Value::Integer(1));

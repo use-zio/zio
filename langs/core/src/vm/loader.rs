@@ -495,6 +495,31 @@ pub fn serialize_module(module: &Value) -> Result<String, EvalError> {
     serde_json::to_string(&wire).map_err(|e| EvalError::custom(format!("serialize: {e}")))
 }
 
+/// ADR-080 `--strip-doc`: remove the documentation text from a wire
+/// artifact.
+///
+/// The documentation *slots* stay (as empty strings), so a restored
+/// definition reports `:missing` (the doc was removed on purpose) and
+/// never `:unknown` (there was never a doc). The symbol identity and
+/// the signature are untouched.
+pub fn strip_wire_docs(text: &str) -> Result<String, EvalError> {
+    let mut wire: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| EvalError::custom(format!("wire: {error}")))?;
+    if let Some(functions) = wire
+        .get_mut("functions")
+        .and_then(|value| value.as_array_mut())
+    {
+        for function in functions.iter_mut() {
+            if let Some(record) = function.as_object_mut()
+                && record.contains_key("doc")
+            {
+                record.insert("doc".into(), serde_json::Value::String(String::new()));
+            }
+        }
+    }
+    serde_json::to_string(&wire).map_err(|error| EvalError::custom(format!("wire: {error}")))
+}
+
 /// Reconstruct a module value from a wire JSON string. Performs bounded
 /// validation: constant kind whitelist, max constant count, max code length,
 /// max function count, max instruction arity. Anything malformed fails closed.

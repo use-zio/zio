@@ -47,6 +47,10 @@ pub fn call_value(
     let mut args = args;
     loop {
         if let Value::Continuation(cont) = &func {
+            // ADR-065 / ADR-079 §9.2 (gate 2): the invoke-point refusal
+            // runs FIRST — before the multiple-values register is read or
+            // delivered (§9.5), so a refusal produces no delivery face.
+            barrier_invoke_check(cont)?;
             // `(k v)` through a native/HOF callback is still a control
             // transfer: the unwind runs abandoned cleanups and the owning
             // loop resumes (WP-06). ADR-073: extra values ride the same
@@ -55,8 +59,7 @@ pub fn call_value(
             let delivered = args.first().cloned().unwrap_or(Value::Nil);
             if args.len() > 1 {
                 // Full delivery rides the register (see exec_call).
-                resumed.values =
-                    Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
+                resumed.values = Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
             }
             return Err(EvalError::continuation_transfer(resumed, delivered));
         }
@@ -79,6 +82,58 @@ pub fn call_value(
             TailResult::Recur(_) => return Err(EvalError::recur_without_loop()),
         }
     }
+}
+
+// ─── Continuation barrier (ADR-065; ADR-079 §9) ──────────────────────────
+
+/// ADR-065 / ADR-079 §9.1 (gate 1): the barrier mark for a capture that
+/// happened inside a host call domain. `None` when no domain is open —
+/// the capture is outside every host boundary, and the gate-2 refusal is
+/// vacuous for it (only gate 3, the run-token ownership check, applies).
+fn capture_boundary_mark(
+    module: &ModuleArtifact,
+    fn_index: usize,
+    pc: usize,
+    source_id: Option<crate::span::SourceId>,
+) -> Option<crate::barrier::BoundaryMark> {
+    crate::barrier::current().map(|domain| crate::barrier::BoundaryMark {
+        boundary: domain.boundary,
+        domain: domain.id,
+        // The rejection lands on the CAPTURE point (ADR-079 §9.3,
+        // R-ERR-02), so the mark carries it.
+        span: crate::error::SpanContext::new(span_at(module, fn_index, pc, source_id)),
+    })
+}
+
+/// ADR-065 / ADR-079 §9.2 (gate 2): the invoke-point refusal. A
+/// continuation captured inside a barrier domain may be invoked while
+/// that domain is still open — the in-domain transfer, including one
+/// made from inside the callback body, stays legal and the `call_value`
+/// transfer channel is unchanged. Invoking it after the domain exited is
+/// the ONE action the barrier refuses, unless the session holds the
+/// `ContinuationEscape` capability (ADR-079 §9.4) — and that exception
+/// lifts gate 2 only; gate 3 (run-token ownership) stays independent.
+///
+/// The refusal happens at the FRONT of the invoke dispatch, before the
+/// multiple-values register is read or delivered (§9.5): the rejection
+/// produces no delivery face, and the register is left clean.
+fn barrier_invoke_check(cont: &Continuation) -> Result<(), EvalError> {
+    let Some(mark) = cont.boundary.as_ref() else {
+        return Ok(());
+    };
+    if crate::barrier::is_active(mark.domain) {
+        return Ok(());
+    }
+    if crate::barrier::escape_allowed() {
+        return Ok(());
+    }
+    // A refusal must not leave a stale delivery behind for the next
+    // consumer of the register (ADR-079 §9.5).
+    crate::mvalues::clear();
+    Err(EvalError::continuation_barrier(
+        mark.boundary.keyword(),
+        mark.span.clone(),
+    ))
 }
 
 // ─── VM core ────────────────────────────────────────────────────────────
@@ -110,6 +165,7 @@ pub enum BindingCell {
     Unbound {
         name: String,
         fallback: Option<BindingFallback>,
+        definition_site: Option<crate::span::Span>,
     },
 }
 
@@ -141,11 +197,20 @@ impl BindingCell {
     fn read(&self, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
         match self {
             Self::Bound(value) => Ok(value.clone()),
-            Self::Unbound { name, fallback } => match fallback {
-                Some(BindingFallback::Cell(cell)) => cell.borrow().read(engine),
-                Some(BindingFallback::Global(name, env)) => lookup_global(engine, name, env),
-                None => Err(EvalError::symbol_not_found(name)),
-            },
+            Self::Unbound {
+                name,
+                fallback,
+                definition_site,
+            } => {
+                if fallback.is_none() || definition_site.is_some() {
+                    return Err(EvalError::uninitialized_binding(name, *definition_site));
+                }
+                match fallback {
+                    Some(BindingFallback::Cell(cell)) => cell.borrow().read(engine),
+                    Some(BindingFallback::Global(name, env)) => lookup_global(engine, name, env),
+                    None => unreachable!("unbound reservations are uninitialized"),
+                }
+            }
         }
     }
 
@@ -155,13 +220,25 @@ impl BindingCell {
                 *slot = value;
                 Ok(())
             }
-            Self::Unbound { name, fallback } => match fallback {
-                Some(BindingFallback::Cell(cell)) => {
-                    cell.borrow_mut().assign_capture(value, engine)
+            Self::Unbound {
+                fallback,
+                definition_site,
+                ..
+            } => {
+                if fallback.is_none() || definition_site.is_some() {
+                    *self = Self::Bound(value);
+                    return Ok(());
                 }
-                Some(BindingFallback::Global(name, env)) => set_global(engine, name, value, env),
-                None => Err(EvalError::symbol_not_found(name.as_str())),
-            },
+                match fallback {
+                    Some(BindingFallback::Cell(cell)) => {
+                        cell.borrow_mut().assign_capture(value, engine)
+                    }
+                    Some(BindingFallback::Global(name, env)) => {
+                        set_global(engine, name, value, env)
+                    }
+                    None => unreachable!("unbound reservations are uninitialized"),
+                }
+            }
         }
     }
 }
@@ -184,6 +261,18 @@ impl LocalSlot {
         match self {
             Self::Inline(binding) => *binding = BindingCell::Bound(value),
             Self::Shared(cell) => *cell.borrow_mut() = BindingCell::Bound(value),
+        }
+    }
+
+    fn begin_definition(&mut self, name: String, definition_site: Option<crate::span::Span>) {
+        let pending = BindingCell::Unbound {
+            name,
+            fallback: None,
+            definition_site,
+        };
+        match self {
+            Self::Inline(binding) => *binding = pending,
+            Self::Shared(cell) => *cell.borrow_mut() = pending,
         }
     }
 
@@ -473,6 +562,13 @@ pub struct Continuation {
     /// pause/restore deliveries stay single-value (mirror boundary,
     /// ADR-050 §6/§7 unchanged).
     values: Option<Arc<im::Vector<Value>>>,
+    /// ADR-065 / ADR-079 §9.1 (gate 1): the barrier domain that captured
+    /// this continuation, when the capture happened inside a host call
+    /// domain. `None` = the capture happened outside every host
+    /// boundary, so the gate-2 refusal is vacuous for this value.
+    /// Invoking a marked continuation after its domain exited is the one
+    /// action the barrier refuses (`:continuation-barrier`).
+    boundary: Option<crate::barrier::BoundaryMark>,
 }
 
 impl Continuation {
@@ -578,11 +674,47 @@ thread_local! {
     static RUN_LOOP_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-struct LoopDepthGuard;
+struct LoopDepthGuard(Rc<VmDynamicState>);
 
 impl Drop for LoopDepthGuard {
     fn drop(&mut self) {
-        RUN_LOOP_DEPTH.with(|d| d.set(d.get() - 1));
+        let outermost = RUN_LOOP_DEPTH.with(|d| {
+            let depth = d.get();
+            d.set(depth - 1);
+            depth == 1
+        });
+        if outermost {
+            // The dispatch marker only suppresses a second handler pass
+            // while one condition is crossing nested run loops. The chain
+            // outlives a top-level module execution, but condition cells do
+            // not; clear the address before the allocator can reuse it in a
+            // later run on the same EvalContext.
+            self.0.dispatched.borrow_mut().take();
+        }
+    }
+}
+
+#[cfg(test)]
+mod loop_depth_tests {
+    use super::*;
+
+    #[test]
+    fn outermost_loop_exit_clears_the_condition_dispatch_marker() {
+        RUN_LOOP_DEPTH.with(|depth| {
+            assert_eq!(depth.get(), 0);
+            depth.set(1);
+        });
+        let state = Rc::new(VmDynamicState::new_token());
+        *state.dispatched.borrow_mut() = Some(Gc::new(crate::value::Condition::new(
+            "boom",
+            im::Vector::new(),
+            None,
+        )));
+
+        drop(LoopDepthGuard(Rc::clone(&state)));
+
+        assert_eq!(RUN_LOOP_DEPTH.with(Cell::get), 0);
+        assert!(state.dispatched.borrow().is_none());
     }
 }
 
@@ -596,10 +728,10 @@ pub(crate) struct VmDynamicState {
     /// (which is compensated at the reentry boundary, exactly once).
     discharged_unwind_protects: RefCell<std::collections::HashSet<u64>>,
     // A condition crossing nested VM calls is dispatched once, not at every
-    // caller's unwind boundary. Identity is the condition's heap cell
-    // address; the entry is cleared when the dynamic frames drain, so no
-    // condition is retained across runs.
-    dispatched: RefCell<Option<usize>>,
+    // caller's unwind boundary. Keep its cell alive while the marker is
+    // active so allocator address reuse cannot impersonate the same condition;
+    // the outermost run-loop guard clears it before the chain is reused.
+    dispatched: RefCell<Option<Gc<crate::value::Condition>>>,
     /// Identity of the run that created this chain. Shared by every nested
     /// loop of the same run; a continuation captured under this token can
     /// only be resumed by the chain-owning loop (WP-06).
@@ -628,11 +760,12 @@ impl VmDynamicState {
             if self
                 .dispatched
                 .borrow()
-                .is_some_and(|previous| previous == condition.cell_id())
+                .as_ref()
+                .is_some_and(|previous| previous.cell_id() == condition.cell_id())
             {
                 return error;
             }
-            *self.dispatched.borrow_mut() = Some(condition.cell_id());
+            *self.dispatched.borrow_mut() = Some(condition.clone());
             let mut handlers = Vec::new();
             for (frame, entry) in self.frames.borrow().iter().enumerate().rev() {
                 if let DynFrame::WithHandlers { clauses, .. } = entry {
@@ -657,7 +790,7 @@ impl VmDynamicState {
                 }
                 match result {
                     Ok(_) => {
-                        *self.dispatched.borrow_mut() = Some(condition.cell_id());
+                        *self.dispatched.borrow_mut() = Some(condition.clone());
                     }
                     Err(next) => {
                         error = next;
@@ -865,6 +998,16 @@ fn exec_stack_ops<'a>(
                 LocalSlot::Inline(BindingCell::Bound(value));
         }
         Instruction::Declare(i, name, fallback) => {
+            let definition_site = if fallback.is_none() {
+                instruction_source_span(
+                    &state.module,
+                    state.fn_index,
+                    state.fault_pc,
+                    state.source_id,
+                )
+            } else {
+                None
+            };
             let fallback = match fallback {
                 Some(BindingSource::Local(index) | BindingSource::Capture(index)) => {
                     if index == i {
@@ -894,6 +1037,7 @@ fn exec_stack_ops<'a>(
                 LocalSlot::Inline(BindingCell::Unbound {
                     name: name.clone(),
                     fallback,
+                    definition_site,
                 });
         }
         Instruction::Global(slot_index) => {
@@ -911,6 +1055,46 @@ fn exec_stack_ops<'a>(
                 .cloned()
                 .ok_or_else(|| EvalError::custom("set-global on empty stack"))?;
             set_global(engine, name, value, &state.env)?;
+        }
+        Instruction::DefineBegin(name) => {
+            let definition_site = instruction_source_span(
+                &state.module,
+                state.fn_index,
+                state.fault_pc,
+                state.source_id,
+            );
+            state.env.begin_definition(name.clone(), definition_site);
+        }
+        Instruction::DefineBeginLocal(index, name) => {
+            let definition_site = instruction_source_span(
+                &state.module,
+                state.fn_index,
+                state.fault_pc,
+                state.source_id,
+            );
+            state
+                .locals
+                .get_mut(*index)
+                .ok_or_else(|| EvalError::invalid_form("local definition index out of range"))?
+                .begin_definition(name.clone(), definition_site);
+        }
+        Instruction::DefineIfUnboundBegin(name, target) => {
+            let current = match state.env.get_checked(name)? {
+                Some(value) => Some(value),
+                None => engine.env().get_checked(name)?,
+            };
+            if let Some(value) = current {
+                state.stack.push(value);
+                state.pc = *target;
+            } else {
+                let definition_site = instruction_source_span(
+                    &state.module,
+                    state.fn_index,
+                    state.fault_pc,
+                    state.source_id,
+                );
+                state.env.begin_definition(name.clone(), definition_site);
+            }
         }
         Instruction::Define(name) => {
             let value = state
@@ -930,12 +1114,20 @@ fn exec_stack_ops<'a>(
         }
         Instruction::DefineIfUnbound(name) => {
             let value = pop_stack(&mut state.stack)?;
-            let current = state.env.get(&name).or_else(|| engine.env().get(&name));
-            match current {
-                Some(existing) => state.stack.push(existing),
-                None => {
-                    state.env.set(name.clone(), value.clone());
-                    state.stack.push(value);
+            if state.env.is_pending_owned(&name) {
+                state.env.set(name.clone(), value.clone());
+                state.stack.push(value);
+            } else {
+                let current = match state.env.get_checked(&name)? {
+                    Some(value) => Some(value),
+                    None => engine.env().get_checked(&name)?,
+                };
+                match current {
+                    Some(existing) => state.stack.push(existing),
+                    None => {
+                        state.env.set(name.clone(), value.clone());
+                        state.stack.push(value);
+                    }
                 }
             }
         }
@@ -946,6 +1138,39 @@ fn exec_stack_ops<'a>(
                 .get(*slot_index as usize)
                 .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
             state.stack.push(slot.resolve(&state.env, engine)?);
+        }
+        Instruction::GlobalCall(slot_index) => {
+            // ADR-072 strict call head: same slot mechanism as GlobalFn;
+            // the slot's Call namespace resolves strictly (see
+            // resolve_slot_target).
+            let slot = state
+                .module
+                .slots
+                .get(*slot_index as usize)
+                .ok_or_else(|| EvalError::custom("global slot index out of range"))?;
+            state.stack.push(slot.resolve(&state.env, engine)?);
+        }
+        Instruction::HeadNotFunction(name) => {
+            // Legacy strict-head artifact: preserve its typed rejection.
+            return Err(EvalError::head_value_hint(name.clone()));
+        }
+        Instruction::HeadNotFunctionBinding(source, name) => {
+            // The lexical slot may be pending (ADR-062) before it becomes a
+            // non-callable value (ADR-072). Read it first so all faces report
+            // UninitializedBinding during that interval.
+            match source {
+                BindingSource::Local(index) | BindingSource::Capture(index) => {
+                    state
+                        .locals
+                        .get(*index)
+                        .ok_or_else(|| EvalError::invalid_form("head binding index out of range"))?
+                        .read(engine)?;
+                }
+                BindingSource::Global(name) => {
+                    lookup_global(engine, name, &state.env)?;
+                }
+            }
+            return Err(EvalError::head_value_hint(name.clone()));
         }
         Instruction::Jump(target) => state.pc = *target,
         Instruction::JumpFalse(target) => {
@@ -977,6 +1202,7 @@ fn exec_stack_ops<'a>(
                     fn_index: *index,
                     captures,
                 })),
+                doc: Default::default(),
             })));
         }
         Instruction::VectorN(n) => {
@@ -1097,6 +1323,13 @@ fn exec_call<'a>(
                     // its pending delivery in its own state map, so the
                     // VM's clears never touch it.
                     crate::mvalues::clear();
+                    // ADR-065 / ADR-079 §9.1: the native-function
+                    // callback face is the rs host's cross-host
+                    // boundary. The dynamic range of this call — entry to
+                    // return — is a barrier domain: a continuation
+                    // captured inside it is marked (gate 1) and may not
+                    // be invoked after the domain exits (gate 2).
+                    let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
                     let result = match nf.call(&state.stack[start..], engine) {
                         Ok(result) => result,
                         Err(EvalError::ContinuationTransfer {
@@ -1129,6 +1362,7 @@ fn exec_call<'a>(
                                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                                 delimited: false,
                                 values: crate::mvalues::peek(),
+                                boundary: None,
                             };
                             return Err(EvalError::ContinuationTransfer {
                                 continuation,
@@ -1136,6 +1370,20 @@ fn exec_call<'a>(
                                 pending: Some(Box::new(pending)),
                                 span,
                             });
+                        }
+                        Err(EvalError::FuturePark { future, .. }) => {
+                            // ADR-067: a `deref` park request — the
+                            // calling fiber waits for the future's
+                            // delivery. The park slice is captured HERE,
+                            // at the native call site, with the ADR-079
+                            // park shape: the fiber's own frame chain,
+                            // the own dynamic frames drained to
+                            // `dyn_base`, values `None`, freeze (no
+                            // hooks, no collection). The captured call
+                            // site stays intact: the resume re-executes
+                            // the native, which re-reads the future's
+                            // state (delivered / failed / cancelled).
+                            return Err(capture_future_park(state, *future));
                         }
                         Err(error) => return Err(error),
                     };
@@ -1282,6 +1530,10 @@ fn exec_call<'a>(
             };
             let func = pop_stack(&mut state.stack)?;
             if let Value::Continuation(cont) = &func {
+                // ADR-065 / ADR-079 §9.2 (gate 2): the compiled call face
+                // is an invoke point — the refusal runs FIRST, before the
+                // multiple-values register is read or delivered (§9.5).
+                barrier_invoke_check(cont)?;
                 // Multi-shot invoke is a control transfer, not a
                 // call: unwind to the owning loop and resume the
                 // snapshot with the delivered value. ADR-073: the
@@ -1297,8 +1549,7 @@ fn exec_call<'a>(
                     // included): MvBind reads its slots from the register,
                     // and the pushed primary answers single-value
                     // positions (ADR-066).
-                    resumed.values =
-                        Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
+                    resumed.values = Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
                 }
                 if cont.delimited {
                     // ADR-043 S1 call-style resume: the caller's rest is
@@ -1325,6 +1576,7 @@ fn exec_call<'a>(
                         dyn_frames: state.dyn_frames.frames.borrow().clone(),
                         delimited: false,
                         values: crate::mvalues::peek(),
+                        boundary: None,
                     };
                     return Err(EvalError::continuation_transfer_pending(
                         resumed, delivered, pending,
@@ -1374,6 +1626,14 @@ fn exec_call<'a>(
                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                 delimited: false,
                 values: crate::mvalues::peek(),
+                // ADR-065 / ADR-079 §9.1 (gate 1): a capture inside a
+                // host call domain is marked with that domain.
+                boundary: capture_boundary_mark(
+                    &state.module,
+                    state.fn_index,
+                    state.fault_pc,
+                    state.source_id,
+                ),
             };
             state.stack.push(pending_callee);
             state.stack.push(Value::Continuation(Gc::new(continuation)));
@@ -1409,6 +1669,72 @@ fn exec_call<'a>(
         _ => unreachable!("instruction routed to the wrong family"),
     }
     Ok(Outcome::Continue)
+}
+
+/// ADR-067: capture the `deref` park at a native call site.
+///
+/// The park row of the ADR-079 three-form table: the snapshot covers the
+/// fiber's own frames (the whole `calls` chain plus the current frame),
+/// the own dynamic frames are drained to `dyn_base` (the frozen extent
+/// rides in the snapshot), the values register is `None` (the mirror
+/// boundary stays single-value), and the freeze runs no hook and
+/// triggers no collection.
+///
+/// The captured call site stays intact: the stack still holds the callee
+/// and the arguments and the pc points at the call instruction, so the
+/// resume re-executes the native — which re-reads the future's state
+/// (delivered / failed / cancelled) instead of receiving a pushed value.
+///
+/// ADR-065 (gate 1): this snapshot is NOT a user capture — only the
+/// user's `call-cc` capture is marked with a barrier domain. When this
+/// lands next to the barrier contract, the snapshot's `boundary` field
+/// must be `None` (like the perform and pause snapshots), so the deref
+/// park's resume is never refused by the invoke-point gate.
+fn capture_future_park(state: &mut RunState<'_>, future: Value) -> EvalError {
+    let own_frames: Vec<DynFrame> = state
+        .dyn_frames
+        .frames
+        .borrow()
+        .iter()
+        .skip(state.dyn_base)
+        .cloned()
+        .collect();
+    let slice = Continuation {
+        run_token: state.dyn_frames.run_token.get(),
+        frames: state.calls.iter().map(CapturedFrame::of).collect(),
+        current: CapturedFrame {
+            module: state.module.clone(),
+            fn_index: state.fn_index,
+            locals: state.locals.clone(),
+            env: state.env.clone(),
+            stack: state.stack.clone(),
+            handlers: state.handlers.clone(),
+            error_envs: state.error_envs.clone(),
+            source_id: state.source_id,
+            // Re-execute the call site (the pause capture uses the same
+            // discipline: the interrupted instruction runs again).
+            pc: state.fault_pc,
+            call_pc: state.fault_pc,
+        },
+        dyn_frames: own_frames,
+        delimited: true,
+        values: None,
+        // ADR-065: a park slice is not a user `call-cc` capture, so it
+        // carries no barrier mark — the invoke-point gate must not
+        // refuse a park resume (deref park included).
+        boundary: None,
+    };
+    state
+        .dyn_frames
+        .frames
+        .borrow_mut()
+        .truncate(state.dyn_base);
+    EvalError::park_effect(
+        slice,
+        crate::vm::scheduler::FUTURE_DEREF_OP.to_string(),
+        None,
+        vector![future],
+    )
 }
 
 /// Legacy try/catch tables and the condition system's dynamic extents:
@@ -1679,6 +2005,7 @@ fn exec_dynamic<'a>(
                         // ordinary call channel (mirror boundary, ADR-073
                         // decision 3).
                         values: None,
+                        boundary: None,
                     };
                     state
                         .dyn_frames
@@ -1750,6 +2077,7 @@ fn exec_dynamic<'a>(
                         dyn_frames: exit_dyn,
                         delimited: false,
                         values: None,
+                        boundary: None,
                     };
                     // Store BEFORE the slice capture, so the slice's dyn
                     // snapshot carries the exit for later reinstatements.
@@ -1807,6 +2135,7 @@ fn exec_dynamic<'a>(
                 // Effect-machinery capture stays single-value (mirror
                 // boundary, ADR-073 decision 3).
                 values: None,
+                boundary: None,
             };
             // 3. Invoke the clause closure: args = pattern args + resume.
             // The clause's caller is the live frame as-is (pc already on
@@ -2015,9 +2344,12 @@ fn exec_dynamic<'a>(
                 ));
             }
             let (cleanup_fns, up_id, discharged) = match frames.pop() {
-                Some(DynFrame::UnwindProtect { cleanup_fns, id, discharged, .. }) => {
-                    (cleanup_fns, id, discharged)
-                }
+                Some(DynFrame::UnwindProtect {
+                    cleanup_fns,
+                    id,
+                    discharged,
+                    ..
+                }) => (cleanup_fns, id, discharged),
                 other => {
                     return Err(EvalError::custom(format!(
                         "unbalanced end-unwind-protect (found {other:?})"
@@ -2256,14 +2588,29 @@ fn exec_module_meta<'a>(
         }
         Instruction::Class(n) => {
             let forms = metadata_forms(pop_stack(&mut state.stack)?)?;
-            if *n != 0 {
+            if *n == 0 {
+                state.stack.push(
+                    crate::special::zos_forms::do_defclass(&forms, &None, &state.env, engine)?
+                        .into_value(),
+                );
+            } else if *n == 1 {
+                // ADR-068: the transactional redefinition. The compiler
+                // pushed the evaluated migration map before the class
+                // constant, so the map is under the constant on the stack.
+                let migrations_value = pop_stack(&mut state.stack)?;
+                let migrations =
+                    crate::special::zos_forms::migration_map_from_value(&migrations_value)?;
+                state.stack.push(
+                    crate::special::zos_forms::do_update_class_with_migrations(
+                        &forms, migrations, &None, &state.env, engine,
+                    )?
+                    .into_value(),
+                );
+            } else {
                 return Err(EvalError::invalid_form(
                     "compiled class initializers are not supported",
                 ));
             }
-            state.stack.push(
-                crate::special::zos_forms::do_defclass(&forms, &state.env, engine)?.into_value(),
-            );
         }
         // See exec_stack_ops: the controller routes by family.
         _ => unreachable!("instruction routed to the wrong family"),
@@ -2380,7 +2727,7 @@ pub(crate) fn run_loop<'a>(
         dyn_frames.run_token.set(token);
     }
     RUN_LOOP_DEPTH.with(|d| d.set(d.get() + 1));
-    let _loop_depth = LoopDepthGuard;
+    let _loop_depth = LoopDepthGuard(Rc::clone(&dyn_frames));
     // A resumed snapshot (WP-06 slice 3 / ADR-032 / ADR-043 S2) reinstates
     // its dynamic frames ABOVE this loop's unwind boundary: they were
     // captured at the snapshot point and are pushed below, so an
@@ -2553,6 +2900,7 @@ pub(crate) fn run_loop<'a>(
                     dyn_frames: state.dyn_frames.frames.borrow().clone(),
                     delimited: false,
                     values: crate::mvalues::peek(),
+                    boundary: None,
                 };
                 state.dyn_frames.frames.borrow_mut().clear();
                 return Err(EvalError::paused(PausedRunState {
@@ -2585,7 +2933,13 @@ pub(crate) fn run_loop<'a>(
                 | Instruction::Declare(_, _, _)
                 | Instruction::Global(_)
                 | Instruction::GlobalFn(_)
+                | Instruction::GlobalCall(_)
+                | Instruction::HeadNotFunction(_)
+                | Instruction::HeadNotFunctionBinding(_, _)
                 | Instruction::SetGlobal(_)
+                | Instruction::DefineBegin(_)
+                | Instruction::DefineBeginLocal(_, _)
+                | Instruction::DefineIfUnboundBegin(_, _)
                 | Instruction::Define(_)
                 | Instruction::DefineFn(_)
                 | Instruction::DefineIfUnbound(_)
@@ -2724,6 +3078,11 @@ pub(crate) fn run_loop<'a>(
                 // their `before` hooks — 实测：函数层内的
                 // handle×dynamic-wind 在 resume 时 before 重跑).
                 let mut winds_popped: Vec<u64> = Vec::new();
+                // ADR-064 decision 3 / ADR-079 clause 10 (G2): preserve the
+                // error that began this unwind episode. A handler may replace
+                // it with a restart request, which is a control transfer rather
+                // than the program's original error.
+                let mut episode_origin: Option<EvalError> = None;
                 loop {
                     // FIX-LIB-2: frames in engine-shipped stdlib source do
                     // not claim the error's span — the span stays unset
@@ -2742,6 +3101,9 @@ pub(crate) fn run_loop<'a>(
                         error_pc,
                         frame_source,
                     );
+                    if episode_origin.is_none() {
+                        episode_origin = Some(error.clone());
+                    }
                     // ADR-043 S2: a park is a FREEZE (ADR-032 shape) — no
                     // condition dispatch, no cleanups, no wind thunks. The
                     // fiber's whole resumable state rides in the error's
@@ -2930,12 +3292,20 @@ pub(crate) fn run_loop<'a>(
                                         &state.env,
                                         engine,
                                     );
-                                    error = combine_cleanup_failure(error, first_failure);
+                                    error = combine_cleanup_failure(
+                                        error,
+                                        first_failure,
+                                        episode_origin.as_ref(),
+                                    );
                                 }
                                 DynStep::RunThunk(after) => {
                                     let cleanup_failure =
                                         call_value(after, Vec::new(), engine).err();
-                                    error = combine_cleanup_failure(error, cleanup_failure);
+                                    error = combine_cleanup_failure(
+                                        error,
+                                        cleanup_failure,
+                                        episode_origin.as_ref(),
+                                    );
                                 }
                                 DynStep::Transfer {
                                     target,
@@ -3155,11 +3525,8 @@ fn resume_continuation<'a>(
                 // unwind or normal exit pops it without re-running. A
                 // cleanup the reentry path BYPASSED is compensated at
                 // the reentry boundary, exactly once.
-                let already = *discharged
-                    || dyn_frames
-                        .discharged_unwind_protects
-                        .borrow()
-                        .contains(id);
+                let already =
+                    *discharged || dyn_frames.discharged_unwind_protects.borrow().contains(id);
                 if !already {
                     let captured = continuation
                         .frames
@@ -3181,12 +3548,15 @@ fn resume_continuation<'a>(
                         return Err(e);
                     }
                 }
-                dyn_frames.frames.borrow_mut().push(DynFrame::UnwindProtect {
-                    cleanup_fns: cleanup_fns.clone(),
-                    owner: *owner,
-                    id: *id,
-                    discharged: true,
-                });
+                dyn_frames
+                    .frames
+                    .borrow_mut()
+                    .push(DynFrame::UnwindProtect {
+                        cleanup_fns: cleanup_fns.clone(),
+                        owner: *owner,
+                        id: *id,
+                        discharged: true,
+                    });
                 continue;
             }
             _ => {}
@@ -3301,6 +3671,13 @@ pub(crate) fn make_function_value(
             fn_index,
             captures,
         })),
+        // ADR-080: the artifact's documentation rides the function value.
+        doc: std::cell::RefCell::new(
+            target
+                .doc
+                .clone()
+                .map(|text| crate::doc::Doc::new(text, crate::doc::DocFormat::Unknown)),
+        ),
     })))
 }
 
@@ -3331,13 +3708,18 @@ fn run_cleanup_fns(
     first_failure
 }
 
-/// Merge a cleanup failure under its cause (R2): the cause stays the
-/// primary error, the cleanup failure rides along in `WithCleanupError`
-/// so handlers can still observe both.
-fn combine_cleanup_failure(cause: EvalError, cleanup: Option<EvalError>) -> EvalError {
+/// Merge a cleanup failure under the error that caused this unwind episode
+/// (R2): the cause stays primary and the cleanup failure rides along in
+/// `WithCleanupError` so handlers can observe both.
+fn combine_cleanup_failure(
+    cause: EvalError,
+    cleanup: Option<EvalError>,
+    origin: Option<&EvalError>,
+) -> EvalError {
     match cleanup {
         None => cause,
         Some(cleanup) => {
+            let cause = fold_cause(&cause, origin);
             let span = cause.span_context().clone();
             EvalError::WithCleanupError {
                 cause: Box::new(cause),
@@ -3345,6 +3727,17 @@ fn combine_cleanup_failure(cause: EvalError, cleanup: Option<EvalError>) -> Eval
                 span,
             }
         }
+    }
+}
+
+/// A restart request is a handler's control transfer, not the error the
+/// program signalled. If cleanup also fails during that transfer, report the
+/// original episode error as the cause so restart and unwind-protect shapes
+/// have the same double-report contract (ADR-064/ADR-079 G2).
+fn fold_cause(error: &EvalError, origin: Option<&EvalError>) -> EvalError {
+    match error {
+        EvalError::RestartRequested { .. } => origin.cloned().unwrap_or_else(|| error.clone()),
+        _ => error.clone(),
     }
 }
 
@@ -3483,7 +3876,7 @@ pub(crate) fn handle_metadata(
         "require" => crate::special::module_forms::do_require(&forms, env, engine),
         "export" => crate::special::module_forms::do_export(&forms, env, engine),
         "package" => crate::special::zos_forms::do_defpackage(&forms, env, engine),
-        "generic" => crate::special::zos_forms::do_defgeneric(&forms, env, engine),
+        "generic" => crate::special::zos_forms::do_defgeneric(&forms, &None, env, engine),
         other => return Err(EvalError::custom(format!("unknown metadata op: {other}"))),
     }?;
     Ok(result.into_value())
@@ -3537,6 +3930,7 @@ pub(crate) fn install_macro_function(
         body: function.body.clone(),
         env: function.env.clone(),
         compiled: function.compiled.clone(),
+        doc: Default::default(),
     }));
     // ADR-044: macros dual-install (function slot for head order, value
     // slot for the legacy compile-time :lookup channel).
@@ -3594,6 +3988,7 @@ pub(crate) fn install_module(
         env: module_env,
         exports: names,
         source: None,
+        doc: std::cell::RefCell::new(None),
     };
     module.validate_exports()?;
     engine.register_module(module);
@@ -3638,20 +4033,32 @@ pub(crate) fn install_method(
     let Value::Function(body) = body else {
         return Err(EvalError::type_error("function", body.value_type()));
     };
-    let gf = env
-        .get(name)
-        .ok_or_else(|| EvalError::custom(format!("generic function not found: {name}")))?;
-    let Value::Object(object) = &gf else {
-        return Err(EvalError::type_error("GenericFunction", gf.value_type()));
-    };
-    let gf = crate::zos::gf::gf_shared(object.inner())
-        .ok_or_else(|| EvalError::type_error("GenericFunction", "non-GF object"))?;
+    // ADR-081 决定 7: the same typed target failures as the AST and
+    // meta faces.
+    let gf = crate::zos::gf::resolve_method_target(env, name)?;
     gf.add_method(Gc::new(Method {
         specializers,
         qualifier,
         body,
+        doc: Default::default(),
     }));
     Ok(Value::Nil)
+}
+
+fn instruction_source_span(
+    module: &ModuleArtifact,
+    fn_index: usize,
+    pc: usize,
+    source_id: Option<crate::span::SourceId>,
+) -> Option<crate::span::Span> {
+    let Some(Some((line, col))) = module.functions.get(fn_index).and_then(|f| f.debug.get(pc))
+    else {
+        return None;
+    };
+    let source_id = source_id?;
+    let mut span = *module.source.as_ref()?.spans.get()?.get(&(*line, *col))?;
+    span.source_id = source_id;
+    Some(span)
 }
 
 pub(crate) fn attach_instruction_span(
@@ -3663,14 +4070,19 @@ pub(crate) fn attach_instruction_span(
 ) -> EvalError {
     let context = match &error {
         EvalError::SymbolNotFound(_, span)
+        | EvalError::GenericFunctionNotFound(_, span)
         | EvalError::UndefinedFunction(_, span)
         | EvalError::FunctionHint(_, span)
+        | EvalError::HeadValueHint(_, span)
         | EvalError::SpecialFormHint(_, span)
         | EvalError::UnhandledEffect(_, span)
         | EvalError::InvalidForm(_, span)
         | EvalError::MacroError(_, span)
         | EvalError::Custom(_, span) => span,
+        EvalError::UninitializedBinding { span, .. } => span,
+        EvalError::NotAGenericFunction { span, .. } => span,
         EvalError::ParkEffect(p) => &p.span,
+        EvalError::FuturePark { span, .. } | EvalError::FutureDeadlock { span, .. } => span,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }
         | EvalError::WrongArgCountMin { span, .. }
@@ -3683,6 +4095,7 @@ pub(crate) fn attach_instruction_span(
         | EvalError::RecurWithoutLoop { span }
         | EvalError::Cancelled { span, .. }
         | EvalError::CapabilityDenied { span, .. }
+        | EvalError::ContinuationBarrier { span, .. }
         | EvalError::TimedOut { span, .. }
         | EvalError::LoadError(_, span)
         | EvalError::Condition { span, .. }
@@ -3714,10 +4127,10 @@ pub(crate) fn lookup_global(
     name: &str,
     lexical_env: &Gc<Env>,
 ) -> Result<Value, EvalError> {
-    if let Some(v) = lexical_env.get(name) {
+    if let Some(v) = lexical_env.get_checked(name)? {
         return Ok(v);
     }
-    if let Some(v) = engine.env().get(name) {
+    if let Some(v) = engine.env().get_checked(name)? {
         return Ok(v);
     }
     if let Some(v) = crate::special::module_forms::resolve_qualified(engine, name) {
@@ -3769,7 +4182,7 @@ fn resolve_slot_target(
     // capture, no set_fn happened anywhere — the fns walks cannot newly
     // hit and are skipped (the value walk below covers the fallback that
     // makes defn names callable in head position).
-    let walk_fns = ns == SlotNs::Fn && !skip_fns_walk;
+    let walk_fns = (ns == SlotNs::Fn || ns == SlotNs::Call) && !skip_fns_walk;
     // The evidence path must cover every env the resolution walked. When
     // the fns walk ran it pushed the chain; when it was skipped (epoch
     // unchanged), the value walk must push instead — otherwise the path
@@ -3804,14 +4217,29 @@ fn resolve_slot_target(
             ));
         }
     }
-    // Value fallback (both namespaces reach here; Fn only after the
-    // function-slot walks missed).
+    // Value fallback (all namespaces reach here; Fn/Call only after the
+    // function-slot walks missed). ADR-072: a Call slot resolves strictly —
+    // frame value slots reject outright, and a global-tier value hit is
+    // accepted only when it is callable (see is_head_callable); everything
+    // else is the typed HeadValueHint rejection, never a silent fallback.
+    // The strict walk reads each scope's OWN slot (get_owned) so the
+    // frame/global tier decision lands on the env that actually holds the
+    // binding; the lenient walks keep the inherited `get`.
+    let strict = ns == SlotNs::Call;
     let mut cursor: Option<&Gc<Env>> = Some(env);
     while let Some(scope) = cursor {
         if push_value_path {
             path.push((scope.id(), scope.generation()));
         }
-        if let Some(value) = scope.get(name) {
+        let hit = if strict {
+            scope.get_owned_checked(name)?
+        } else {
+            scope.get_checked(name)?
+        };
+        if let Some(value) = hit {
+            if strict && !accept_head_value(&value, scope) {
+                return Err(EvalError::head_value_hint(name));
+            }
             return Ok((
                 SlotTarget::Chain {
                     capture: scope.clone(),
@@ -3822,7 +4250,10 @@ fn resolve_slot_target(
         }
         cursor = scope.parent_handle();
     }
-    if let Some(value) = root.get(name) {
+    if let Some(value) = root.get_checked(name)? {
+        if strict && !crate::eval::is_head_callable(&value) {
+            return Err(EvalError::head_value_hint(name));
+        }
         return Ok((
             SlotTarget::Root {
                 root: (root.id(), root.generation()),
@@ -3862,7 +4293,25 @@ fn resolve_slot_target(
                 Err(EvalError::symbol_not_found(name))
             }
         }
+        // ADR-072: a strict call head that found nothing in any namespace
+        // keeps the WP-07 miss (matching the AST face's eval_head, where
+        // special forms never reach the head walk because eval_list
+        // dispatches them first).
+        SlotNs::Call => Err(EvalError::symbol_not_found(name)),
     }
+}
+
+/// ADR-072 strict call-head acceptance for a value hit inside the runtime
+/// env chain. VM runtime envs are global-tier chains (lexical locals live
+/// in frame slots, invisible to this walk), so a hit is accepted when it
+/// is callable; a lexical FRAME env that somehow appears on the chain
+/// (restored images, host-built chains) rejects outright, matching the
+/// AST face's tier rule.
+fn accept_head_value(value: &Value, scope: &Env) -> bool {
+    if scope.is_frame() {
+        return false;
+    }
+    crate::eval::is_head_callable(value)
 }
 
 impl SlotEvidence {

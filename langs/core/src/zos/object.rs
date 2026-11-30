@@ -10,6 +10,10 @@ pub struct ObjectFlags(u8);
 impl ObjectFlags {
     pub const NONE: ObjectFlags = ObjectFlags(0);
     pub const MUTABLE: ObjectFlags = ObjectFlags(1);
+    /// ADR-068: the object is a CLASS object (the value bound to a class
+    /// name), not an instance of a user class. Class objects carry the
+    /// class they name; they are not instances of it and never migrate.
+    pub const CLASS_OBJECT: ObjectFlags = ObjectFlags(2);
 
     /// Raw bits for image encoding; `from_bits` rebuilds them.
     pub(crate) fn bits(self) -> u8 {
@@ -18,6 +22,16 @@ impl ObjectFlags {
 
     pub(crate) fn from_bits(bits: u8) -> Self {
         ObjectFlags(bits)
+    }
+
+    /// Is this flag set?
+    pub fn contains(self, other: ObjectFlags) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Add a flag.
+    pub fn with(self, other: ObjectFlags) -> ObjectFlags {
+        ObjectFlags(self.0 | other.0)
     }
 }
 
@@ -83,6 +97,14 @@ pub struct Class {
     pub slots: Vec<SlotDefinition>,
     /// C3 linearized class precedence list (computed at defclass time).
     pub cpl: Vec<String>,
+    /// The documentation attached to this class (ADR-080). The doc
+    /// belongs to the class value, so every alias of the class shares
+    /// one payload.
+    pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
+    /// ADR-068: the versioned identity of this class. `None` for the
+    /// synthetic classes (built-in types, dispatch fallbacks) — they are
+    /// never redefined, so they carry no revision.
+    pub version: Option<ClassVersion>,
 }
 
 unsafe impl Trace for Class {
@@ -93,6 +115,126 @@ unsafe impl Trace for Class {
         for slot in &self.slots {
             slot.initform.trace(visit);
         }
+        if let Some(version) = &self.version {
+            version.trace(visit);
+        }
+    }
+}
+
+/// The logical identity of a class (ADR-068).
+///
+/// A class *name* denotes one logical class; every redefinition of that
+/// name produces a new *revision* of the same identity. The identity
+/// owns the current-revision pointer — the single atomic switch an
+/// `update-class` transaction performs.
+#[derive(Debug)]
+pub struct ClassIdentity {
+    pub name: String,
+    /// The committed revision. Committing a transaction swaps this
+    /// pointer in one step (ADR-068 决定 1); a rejected transaction
+    /// leaves it exactly as it was (回滚：旧版本原样生效).
+    pub current: std::cell::RefCell<Option<ClassRef>>,
+    /// The next revision number to hand out.
+    pub next_number: std::cell::Cell<u64>,
+}
+
+impl ClassIdentity {
+    /// The committed revision. Every identity has one — the identity is
+    /// created together with its first revision.
+    pub fn current(&self) -> ClassRef {
+        self.current
+            .borrow()
+            .clone()
+            .expect("a class identity always has a current revision")
+    }
+}
+
+unsafe impl Trace for ClassIdentity {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        // The current pointer is swapped by a commit; a trace that runs
+        // while the swap is in flight must not panic on the borrow.
+        if let Ok(current) = self.current.try_borrow() {
+            current.trace(visit);
+        }
+    }
+}
+
+/// A reference to a class identity (shared across all its revisions).
+pub type ClassIdentityRef = Gc<ClassIdentity>;
+
+/// The migration plan that upgrades an instance from the previous
+/// revision into this one (ADR-068 决定 3).
+///
+/// One function per changed slot. The function takes the OLD slot map
+/// (keyword keys) and returns the slot's new value; a function
+/// registered for a slot the new revision does not have is the
+/// acknowledgement of that removal (its result is discarded).
+#[derive(Debug, Clone)]
+pub struct MigrationPlan {
+    pub functions: Vec<(String, Value)>,
+}
+
+impl MigrationPlan {
+    /// The migration function for a slot, if the plan has one.
+    pub fn function(&self, slot: &str) -> Option<&Value> {
+        self.functions
+            .iter()
+            .find(|(name, _)| name == slot)
+            .map(|(_, f)| f)
+    }
+}
+
+unsafe impl Trace for MigrationPlan {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        for (_, function) in &self.functions {
+            function.trace(visit);
+        }
+    }
+}
+
+/// The revision stamp of a class (ADR-068).
+#[derive(Debug, Clone)]
+pub struct ClassVersion {
+    /// The logical identity this revision belongs to.
+    pub identity: ClassIdentityRef,
+    /// The revision number (1 for the first definition).
+    pub number: u64,
+    /// The revision this one replaced — the migration source.
+    pub previous: Option<ClassRef>,
+    /// The plan that migrates an instance from `previous` to this
+    /// revision.
+    pub migration: Option<Box<MigrationPlan>>,
+}
+
+unsafe impl Trace for ClassVersion {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.identity.trace(visit);
+        self.previous.trace(visit);
+        if let Some(migration) = &self.migration {
+            migration.trace(visit);
+        }
+    }
+}
+
+/// The lazily-migrated view of an instance (ADR-068 决定 3).
+///
+/// An instance carries the revision it was born with. After a class
+/// commit it is upgraded on its first touch — the view is the upgraded
+/// revision and its slot values, computed once and cached.
+#[derive(Debug, Clone)]
+pub struct InstanceView {
+    /// The revision the instance presents after the migration.
+    pub class: ClassRef,
+    /// The revision number of that revision.
+    pub number: u64,
+    /// The slot values after the migration.
+    pub slots: std::collections::HashMap<String, Value>,
+}
+
+unsafe impl Trace for InstanceView {
+    fn trace(&self, visit: &mut dyn FnMut(usize)) {
+        self.class.trace(visit);
+        self.slots.trace(visit);
     }
 }
 
@@ -103,6 +245,16 @@ pub struct SlotDefinition {
     pub initargs: Vec<String>,
     pub initform: Option<Value>,
     pub accessor: Option<String>,
+    /// The declared type of the slot, when the definition gives one
+    /// (`:type Integer`). The declaration is advisory — Zio has no
+    /// static type system — but it is part of the class's contract, so
+    /// a redefinition that changes it is an incompatible change
+    /// (ADR-068 决定 1: 槽增/删/类型变).
+    pub type_name: Option<String>,
+    /// The documentation attached to this slot (ADR-080): the `;;` block
+    /// written immediately above the slot form inside the class's slot
+    /// list.
+    pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
 }
 
 /// Convert a Value to a displayable string for debugging.
@@ -126,16 +278,20 @@ mod tests {
     fn class_superclass_chain_traces() {
         // Sanity: Trace for Class compiles and runs over a small chain.
         let base = Gc::new(Class {
+            version: None,
             name: "base".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["base".into()],
+            doc: Default::default(),
         });
         let sub = Gc::new(Class {
+            version: None,
             name: "sub".into(),
             superclasses: vec![base.clone()],
             slots: vec![],
             cpl: vec!["sub".into(), "base".into()],
+            doc: Default::default(),
         });
         let mut seen = 0usize;
         sub.trace(&mut |_| seen += 1);

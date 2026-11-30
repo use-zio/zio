@@ -53,3 +53,9 @@ criterion = { version = "0.5", features = ["html_reports"] }
 [[bench]]
 name = "zio_bench"
 harness = false
+
+# ADR-079 条文 2 capture anchors + depth scan. Run explicitly:
+# `cargo bench -p zio-core --bench capture_bench`.
+[[bench]]
+name = "capture_bench"
+harness = false

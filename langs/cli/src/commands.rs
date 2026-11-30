@@ -100,6 +100,10 @@ struct SaveArgs {
     /// `--resource NAME=PATH` rides the file into the container's
     /// application-resource region (name rules per archive).
     resources: Vec<(String, PathBuf)>,
+    /// ADR-080 `--strip-doc`: drop the documentation text from the
+    /// artifact. The documentation slots stay, so a restored definition
+    /// reports `:missing` (stripped) and never `:unknown`.
+    strip_doc: bool,
 }
 
 fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
@@ -109,6 +113,7 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
     let mut kind_flag: Option<zioge::ImageKind> = None;
     let mut entry_flag: Option<String> = None;
     let mut resources: Vec<(String, PathBuf)> = Vec::new();
+    let mut strip_doc = false;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -149,6 +154,9 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
                         .ok_or_else(|| EvalError::invalid_form("image save: --entry needs a name"))?
                         .clone(),
                 );
+            }
+            "--strip-doc" => {
+                strip_doc = true;
             }
             "--resource" => {
                 index += 1;
@@ -196,6 +204,7 @@ fn parse_save(argv: &[String]) -> Result<SaveArgs, EvalError> {
         kind: Some(kind),
         entry,
         resources,
+        strip_doc,
     })
 }
 
@@ -228,7 +237,12 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
     if is_legacy {
         // The old extension remains writable only as the conversion
         // boundary: the graph is exactly what `zio image convert` reads.
-        let image = save::save_named_image(&ctx, &roots, &ImageLimits::default())?;
+        let image = save::save_named_image_with(
+            &ctx,
+            &roots,
+            &ImageLimits::default(),
+            args.strip_doc,
+        )?;
         let canonical = image.canonical()?;
         std::fs::write(&args.output, canonical.as_bytes()).map_err(|error| {
             EvalError::custom(format!("cannot write {}: {error}", args.output.display()))
@@ -264,6 +278,9 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
         external: Vec::new(),
         hooks: Vec::new(),
         extra_entries,
+        // ADR-080 `--strip-doc`: the artifact keeps the documentation
+        // slots but not their text.
+        strip_doc: args.strip_doc,
     };
     let bytes = zioge::save_zioge(&ctx, &roots, &ImageLimits::default(), &spec)?;
     std::fs::write(&args.output, &bytes).map_err(|error| {

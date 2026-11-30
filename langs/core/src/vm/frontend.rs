@@ -248,7 +248,14 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
     let Value::Symbol(name) = name_val else {
         return Err(EvalError::type_error("symbol", name_val.value_type()));
     };
-    let body_sexp = macros::value_to_sexp(body_val)?;
+    // ADR-061: the defsyntax install path passes the rules as a syntax
+    // node so the definition span rides the head symbol into the stored
+    // body; plain datum rules (the legacy defmacro path) keep the old
+    // conversion.
+    let body_sexp = match crate::syntax::SyntaxNode::from_value(body_val) {
+        Some(node) => node.to_sexp()?,
+        None => macros::value_to_sexp(body_val)?,
+    };
     let macro_val = Value::Macro(Gc::new(Macro {
         name: name.clone(),
         params: vector![],
@@ -256,6 +263,7 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
         body: body_sexp,
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     }));
     env.set(name.clone(), macro_val);
     Ok(())

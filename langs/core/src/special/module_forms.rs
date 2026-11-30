@@ -3,7 +3,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
-use crate::special::{TailResult, eval_last_body};
+use crate::special::{FormDoc, TailResult, eval_last_body};
 use crate::value::Value;
 
 // ── module ────────────────────────────────────────────────────────
@@ -13,6 +13,7 @@ use crate::value::Value;
 /// (module :zio.math (:export :pi :sin :cos) body...)
 pub fn do_module(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -101,6 +102,8 @@ pub fn do_module(
         env: module_env,
         exports: all_exports,
         source: None,
+        // ADR-080: the module record carries the module's documentation.
+        doc: std::cell::RefCell::new(doc.clone()),
     };
     module.validate_exports()?;
     engine.register_module(module);

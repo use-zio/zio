@@ -127,9 +127,12 @@ impl<T: ?Sized + Trace> ErasedCell for GcCell<T> {
 /// # Safety
 ///
 /// Implementors must pass every directly held `Gc` child's cell address to
-/// `visit`. Omitting a child makes the collector treat a reachable cell as
-/// garbage and free it, which is a use-after-free. `visit` must only observe
-/// addresses; retaining the visited cells is the collector's decision.
+/// `visit`. Omitting a child under-counts that child's incoming references,
+/// so the cell is conservatively retained — a leak, never a dangling free
+/// (ADR-031: "遗漏只导致保守泄漏，不产生悬垂"). Passing a non-child address
+/// over-counts incoming references and can free a live cell — that is the
+/// memory-safety hazard which makes this trait `unsafe`. `visit` must only
+/// observe addresses; retaining the visited cells is the collector's decision.
 pub unsafe trait Trace {
     fn trace(&self, visit: &mut dyn FnMut(usize));
 }

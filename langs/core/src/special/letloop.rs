@@ -66,6 +66,7 @@ pub fn do_let(
     // extraction pairs, evaluated sequentially so nested patterns
     // cascade, while distinct groups stay independent.
     let inner_env = Gc::new(Env::new(Some(env.clone())));
+    inner_env.mark_frame();
     let mut temps = patterns::Temps::new();
     for (i, (slot, _)) in groups.iter().enumerate() {
         match slot {
@@ -122,6 +123,7 @@ pub fn do_let_star(
     // Bindings become visible one at a time: each initializer is
     // evaluated in the child environment after the previous ones landed.
     let inner_env = Gc::new(Env::new(Some(env.clone())));
+    inner_env.mark_frame();
     for (i, name) in names.into_iter().enumerate() {
         let val = engine.eval_expr(inits[i], &inner_env, false)?.into_value();
         // ADR-066: an initializer consumes a single value — seal.
@@ -166,6 +168,7 @@ pub fn do_loop(
     let num_bindings = names.len();
     loop {
         let loop_env = Gc::new(Env::new(Some(env.clone())));
+        loop_env.mark_frame();
         for (i, name) in names.iter().enumerate() {
             loop_env.set(name.clone(), values[i].clone());
         }

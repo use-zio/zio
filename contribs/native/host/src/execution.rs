@@ -979,7 +979,8 @@ fn load_module_body(
         env: module_env,
         exports,
         source: source_id,
-    };
+    
+        doc: Default::default(),};
     module.validate_exports()?;
     Ok(module)
 }

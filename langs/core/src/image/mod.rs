@@ -80,7 +80,10 @@ pub fn savability(value: &Value) -> Savability {
         | Value::Rational(_)
         | Value::Complex(_)
         | Value::Vector(_)
-        | Value::Map(_) => Savability::Pure,
+        | Value::Map(_)
+        // ADR-069: a set is pure data — its members are values, so it
+        // encodes and restores like a vector.
+        | Value::Set(_) => Savability::Pure,
         Value::Function(_) | Value::Macro(_) | Value::Buffer(_) | Value::Object(_) => {
             Savability::Identity
         }
@@ -123,10 +126,23 @@ struct Encoder {
     /// Save walks environment parent chains; plain graph encoding (M00
     /// contracts) keeps each env self-contained.
     encode_parents: bool,
+    /// ADR-080 `--strip-doc`: the artifact keeps the documentation
+    /// *slots* but not their text, so a restored definition reports
+    /// `:missing` (stripped) instead of `:unknown` (never had one).
+    strip_doc: bool,
 }
 
 /// Encode `roots` into a validated wire image.
 pub fn encode_graph(roots: &[Value], limits: &ImageLimits) -> Result<Image, EvalError> {
+    encode_graph_with(roots, limits, false)
+}
+
+/// [`encode_graph`] with the ADR-080 `--strip-doc` switch.
+pub fn encode_graph_with(
+    roots: &[Value],
+    limits: &ImageLimits,
+    strip_doc: bool,
+) -> Result<Image, EvalError> {
     let mut encoder = Encoder {
         nodes: Vec::new(),
         interned: HashMap::new(),
@@ -134,6 +150,7 @@ pub fn encode_graph(roots: &[Value], limits: &ImageLimits) -> Result<Image, Eval
         resources: Vec::new(),
         depth: 0,
         encode_parents: false,
+        strip_doc,
     };
     let mut root_ids = Vec::with_capacity(roots.len());
     for (index, root) in roots.iter().enumerate() {
@@ -167,6 +184,22 @@ enum Encoded {
 }
 
 impl Encoder {
+    /// The documentation payload for an artifact slot (ADR-080).
+    ///
+    /// `None` — the slot stays absent, and a restored value reports
+    /// `:unknown`: there was never a doc. `Some(text)` carries the
+    /// text; under `--strip-doc` the text is dropped and an empty
+    /// string takes its place, so a restored value reports `:missing`:
+    /// the doc was removed on purpose.
+    fn doc_payload(&self, doc: Option<&crate::doc::Doc>) -> Option<String> {
+        let doc = doc?;
+        Some(if self.strip_doc {
+            String::new()
+        } else {
+            doc.text.to_string()
+        })
+    }
+
     fn node_limit(&self, path: &str) -> Result<(), EvalError> {
         if self.nodes.len() >= self.limits.max_nodes {
             return Err(EvalError::invalid_form(format!(
@@ -293,6 +326,11 @@ impl Encoder {
                 Ok(spine)
             }
             Value::Vector(items) => self.sequence(items.iter(), "vector", path),
+            // ADR-069: a set encodes as its own sequence kind, with the
+            // members in insertion order — the same order the printed
+            // form has, so an image round trip keeps the value equal
+            // and the print stable.
+            Value::Set(set) => self.sequence(set.items().iter(), "set", path),
             Value::Map(entries) => {
                 let mut encoded: Vec<(String, serde_json::Value)> = Vec::new();
                 for (key, entry) in entries.iter() {
@@ -408,6 +446,18 @@ impl Encoder {
             }
             payload["fns"] = serde_json::Value::Object(fns);
         }
+        // ADR-080: a binding's documentation rides the binding unit and
+        // travels with the module environment.
+        let mut docs = env.owned_docs();
+        docs.sort_by(|a, b| a.0.cmp(&b.0));
+        if !docs.is_empty() {
+            let mut ledger = serde_json::Map::new();
+            for (name, doc) in docs {
+                let text = self.doc_payload(Some(&doc)).unwrap_or_default();
+                ledger.insert(name, serde_json::Value::String(text));
+            }
+            payload["docs"] = serde_json::Value::Object(ledger);
+        }
         // Import ledger (WP-07 slice 1, ADR-024 细则): provenance of
         // required bindings, so a restored env keeps its conflict rules.
         let imports = env.import_ledger();
@@ -417,6 +467,12 @@ impl Encoder {
                 ledger.insert(name, serde_json::Value::String(source));
             }
             payload["imports"] = serde_json::Value::Object(ledger);
+        }
+        // ADR-072: the frame mark rides along so a restored lexical scope
+        // keeps its strict head-resolution tier. Absent (the overwhelmingly
+        // common global-tier case) stays byte-stable.
+        if env.is_frame() {
+            payload["frame"] = serde_json::Value::Bool(true);
         }
         if self.encode_parents {
             if let Some(parent) = env.parent() {
@@ -451,12 +507,16 @@ impl Encoder {
                 let body =
                     self.entry_side(&Value::from(function.body.clone()), &format!("{path}.body"))?;
                 let env_id = self.env(&function.env, &format!("{path}.env"))?;
-                serde_json::json!({
+                let mut payload = serde_json::json!({
                     "params": function.params.iter().cloned().collect::<Vec<_>>(),
                     "rest": function.rest_param,
                     "body": body,
                     "env": { "$ref": env_id },
-                })
+                });
+                if let Some(text) = self.doc_payload(function.doc.borrow().as_ref()) {
+                    payload["doc"] = serde_json::Value::String(text);
+                }
+                payload
             }
         };
         self.nodes[reserved].payload = payload;
@@ -486,13 +546,17 @@ impl Encoder {
                 let body =
                     self.entry_side(&Value::from(macro_.body.clone()), &format!("{path}.body"))?;
                 let env_id = self.env(&macro_.env, &format!("{path}.env"))?;
-                serde_json::json!({
+                let mut payload = serde_json::json!({
                     "name": macro_.name,
                     "params": macro_.params.iter().cloned().collect::<Vec<_>>(),
                     "rest": macro_.rest_param,
                     "body": body,
                     "env": { "$ref": env_id },
-                })
+                });
+                if let Some(text) = self.doc_payload(macro_.doc.borrow().as_ref()) {
+                    payload["doc"] = serde_json::Value::String(text);
+                }
+                payload
             }
         };
         self.nodes[reserved].payload = payload;
@@ -653,19 +717,28 @@ impl Encoder {
                 Some(form) => Some(self.entry_side(form, &format!("{path}.slots.initform"))?),
                 None => None,
             };
-            slots.push(serde_json::json!({
+            let mut entry = serde_json::json!({
                 "name": slot.name,
                 "initargs": slot.initargs,
                 "initform": initform,
                 "accessor": slot.accessor,
-            }));
+                "type": slot.type_name,
+            });
+            if let Some(text) = self.doc_payload(slot.doc.borrow().as_ref()) {
+                entry["doc"] = serde_json::Value::String(text);
+            }
+            slots.push(entry);
         }
-        self.nodes[reserved].payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "name": class.name,
             "superclasses": superclasses,
             "slots": slots,
             "cpl": class.cpl,
         });
+        if let Some(text) = self.doc_payload(class.doc.borrow().as_ref()) {
+            payload["doc"] = serde_json::Value::String(text);
+        }
+        self.nodes[reserved].payload = payload;
         Ok(reserved)
     }
 
@@ -729,22 +802,27 @@ impl Encoder {
                     crate::zos::gf::Specializer::Exact(name) => format!("exact:{name}"),
                 })
                 .collect();
-            methods.push(serde_json::json!({
+            let mut entry = serde_json::json!({
                 "specializers": specializers,
                 "qualifier": format!("{:?}", method.qualifier).to_lowercase(),
                 "body": { "$ref": body_id },
-            }));
+            });
+            if let Some(text) = self.doc_payload(method.doc.borrow().as_ref()) {
+                entry["doc"] = serde_json::Value::String(text);
+            }
+            methods.push(entry);
         }
         // The dispatch cache is derived state; restore rebuilds it.
-        Ok(self.push_node(
-            "generic-function",
-            serde_json::json!({
-                "class": { "$ref": class_id },
-                "name": gf.name,
-                "lambda_list": gf.lambda_list,
-                "methods": methods,
-            }),
-        ))
+        let mut payload = serde_json::json!({
+            "class": { "$ref": class_id },
+            "name": gf.name,
+            "lambda_list": gf.lambda_list,
+            "methods": methods,
+        });
+        if let Some(text) = self.doc_payload(gf.doc.borrow().as_ref()) {
+            payload["doc"] = serde_json::Value::String(text);
+        }
+        Ok(self.push_node("generic-function", payload))
     }
 }
 

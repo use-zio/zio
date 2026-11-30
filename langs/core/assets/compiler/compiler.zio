@@ -151,13 +151,22 @@
                                   (get (get s :forward) key nil))
                             (put owned key (get bindings key)) owned)) {} captured)
                         {})
+         ;; ADR-072: a parent fn-slot marker whose binding this closure
+         ;; captures rebinds to the child's own capture load — the parent's
+         ;; frame-slot instruction would go stale inside the child. Labels
+         ;; siblings (self / mutual / forward recursion) need this to keep
+         ;; resolving head calls through the FUNCTION slot under the strict
+         ;; head clause; names the closure does not capture stay absent
+         ;; (the child cannot see them), matching the capture plan.
+         child-fn-slots (reduce (fn [slots key]
+                              (if (get bindings key nil)
+                                (put slots key (get bindings key))
+                                slots))
+                            {} (keys (get s :fn-slots {})))
          child (assoc s :code [] :debug [] :locals 0 :env bindings
                    :owned shared-owned :forward {} :loop nil :depth depth
                    :dyn []
-                   ;; Captured slots rebind as :capture bindings; a fn-slot
-                   ;; marker would go stale, so closures start without one
-                   ;; (unshadowed captured slots resolve through zc-load).
-                   :fn-slots {}
+                   :fn-slots child-fn-slots
                    :params params :rest rest :name name
                    :captures (map (fn [k] (get visible k)) captured)
                    :functions (vector-conj (get s :functions) nil))
@@ -598,11 +607,34 @@
 (defun zc-def [s name expression]
   (zc-check s (symbol? name) "definition requires a symbol")
   (if (= (get s :depth) 0)
+    (zc-emit (zc-consume (zc-expr (zc-emit s [:define-begin (str name)]) expression false))
+      [:define (str name)])
+    (let* [reserved (zc-reserve s name)
+           binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
+           owned (zc-own reserved name binding)
+           begun (zc-emit owned [:define-begin-local (get binding 1) (str name)])
+           evaluated (zc-consume (zc-expr begun expression false))]
+      (zc-emit (zc-own evaluated name binding) [:store (get binding 1)]))))
+;; defparameter/defconstant keep their existing rebind semantics; ADR-062's
+;; pending state applies to def/defvar/defn.
+(defun zc-def-plain [s name expression]
+  (zc-check s (symbol? name) "definition requires a symbol")
+  (if (= (get s :depth) 0)
     (zc-emit (zc-consume (zc-expr s expression false)) [:define (str name)])
     (let* [reserved (zc-reserve s name)
            binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
            evaluated (zc-expr reserved expression false)]
       (zc-emit (zc-own evaluated name binding) [:store (get binding 1)]))))
+(defun zc-defvar [s name expression has-init]
+  (zc-check s (symbol? name) "defvar requires a symbol name")
+  (let* [start (count (get s :code))
+         begun (zc-emit s [:define-if-unbound-begin (str name) 0])
+         value (if has-init
+                 (zc-consume (zc-expr begun expression false))
+                 (zc-constant begun nil))
+         defined (zc-emit value [:define-if-unbound (str name)])
+         target (count (get defined :code))]
+    (zc-patch defined start [:define-if-unbound-begin (str name) target])))
 (defun zc-set [s args]
   (zc-check s (= (count args) 2) "set! requires name and value")
   (let [name (compiler/datum (get args 0))]
@@ -631,6 +663,25 @@
                        :constants (get compiled :constants)}]
         (compiler/install-macro name artifact)
         (zc-emit compiled [:macro (str name)])))))
+(defun zc-defsyntax [s args]
+  ;; (defsyntax name literals clause+) — ADR-061 hygienic pattern macro.
+  ;; The rules form is installed as a NODE so the definition span rides
+  ;; the `defsyntax-rules` head; expansion routes through the hygiene
+  ;; layer (expand.zio), which attributes expansion-time failures here
+  ;; and renames template binders to generation-unique names.
+  (zc-check s (>= (count args) 3) "defsyntax requires name, literals and at least one clause")
+  (let [name (compiler/datum (get args 0))]
+    (zc-check s (symbol? name) "defsyntax name must be a symbol")
+    (let* [name-node (get args 0)
+           def-site (get name-node :span)
+           origin (get name-node :origin {:kind :source :by "" :call-site nil})
+           head {:kind :symbol :value "defsyntax-rules" :children []
+                 :span def-site :origin origin}
+           children (reduce vector-conj [head (get args 1)] (zc-tail args 2))
+           rules {:kind :list :value nil :children children
+                  :span def-site :origin origin}]
+      (compiler/install-rules name rules)
+      (zc-emit (zc-constant s rules) [:macro-rules (str name)]))))
 ;; Catch categories the compiled face accepts — the zio-side mirror of
 ;; the Rust whitelist CATCH_CONDITION_TYPES (langs/core/src/special/
 ;; zos_forms.rs:515, single sync point). The two lists must stay
@@ -641,7 +692,7 @@
 ;; tests/try_catch_category_contract.rs walks every category on every
 ;; face and turns any drift red. (The meta face keeps its own copy in
 ;; assets/interpreter/evaluator.zio zi-e-try — same sync rule.)
-(def zc-catch-condition-types ["any" "error" "symbol-not-found" "type-error" "wrong-arg-count" "division-by-zero"])
+(def zc-catch-condition-types ["any" "error" "symbol-not-found" "uninitialized-binding" "type-error" "wrong-arg-count" "division-by-zero"])
 (defun zc-known-condition-type? [name]
   (loop [i 0]
     (if (= i (count zc-catch-condition-types)) false
@@ -989,6 +1040,15 @@
 (defun zc-class [s args]
   (zc-check s (> (count args) 2) "defclass requires name, supers and slots")
   (zc-emit (zc-constant s (compiler/datum (apply list args))) [:class 0]))
+;; ADR-068: the transactional redefinition. The migration map is code, so
+;; it is compiled as an expression and evaluated before the class
+;; instruction runs; the class instruction then carries the raw
+;; definition forms and the evaluated map.
+(defun zc-update-class [s args]
+  (zc-check s (> (count args) 3) "update-class requires name, supers, slots and migrations")
+  (let* [migrations (zc-expr s (zc-get args 3) false)
+         constant (zc-constant migrations (compiler/datum (apply list (slice args 0 3))))]
+    (zc-emit constant [:class 1])))
 (defun zc-quasi-seq [s items depth as-list]
   (let [compiled
         (loop [i 0 state (zc-emit s [:vector 0])]
@@ -1042,27 +1102,33 @@
               [:map (count ks)])))
         (else (zc-constant located (compiler/datum raw)))))))
 (defun zc-defn [s args]
-  ;; Multi-arity clauses: `(defun name ([x] …) ([x y] …))`. The params
+  ;; Multi-arity clauses: `(defn name ([x] …) ([x y] …))`. The params
   ;; slot is a list of clauses; the single-arity shapes are untouched.
   (if (if (> (count args) 1) (zc-multi-clause? (get args 1)) false)
     (let [name (compiler/datum (get args 0))]
       (zc-check s (symbol? name) "defn requires a symbol")
       (let [clauses (into (vector (get args 1)) (zc-tail args 2))]
         (if (= (get s :depth) 0)
-          (zc-emit (zc-dispatch-function s (str name) clauses 1) [:define (str name)])
+          (zc-emit (zc-dispatch-function (zc-emit s [:define-begin (str name)]) (str name) clauses 1)
+            [:define (str name)])
           (let* [reserved (zc-reserve s name)
                  binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
-                 compiled (zc-dispatch-function reserved (str name) clauses 1)]
+                 owned (zc-own reserved name binding)
+                 begun (zc-emit owned [:define-begin-local (get binding 1) (str name)])
+                 compiled (zc-dispatch-function begun (str name) clauses 1)]
             (zc-emit (zc-own compiled name binding) [:store (get binding 1)])))))
     (do
       (zc-check s (> (count args) 2) "defn requires name, params and body")
       (let [name (compiler/datum (get args 0))]
         (zc-check s (symbol? name) "defn requires a symbol")
         (if (= (get s :depth) 0)
-          (zc-emit (zc-defn-single s name (get args 1) (zc-tail args 2)) [:define (str name)])
+          (zc-emit (zc-defn-single (zc-emit s [:define-begin (str name)]) name
+                     (get args 1) (zc-tail args 2)) [:define (str name)])
           (let* [reserved (zc-reserve s name)
                  binding (get (get reserved :owned) name (get (get reserved :forward) name nil))
-                 compiled (zc-defn-single reserved name (get args 1) (zc-tail args 2))]
+                 owned (zc-own reserved name binding)
+                 begun (zc-emit owned [:define-begin-local (get binding 1) (str name)])
+                 compiled (zc-defn-single begun name (get args 1) (zc-tail args 2))]
             (zc-emit (zc-own compiled name binding) [:store (get binding 1)])))))))
 ;; ADR-044 B3: CL lambda-list desugar — the same shape the Rust special
 ;; form builds: required params + a synthetic %args rest, with the wrap
@@ -1256,7 +1322,17 @@
       (do
         (loop [st (loop [s0 s i 0]
                     (if (= i (count names)) s0
-                      (recur (zc-reserve s0 (get names i)) (+ i 1))))
+                      ;; ADR-072: mark the reserved slot as a FUNCTION slot
+                      ;; while reserving — labels bodies (self, mutual and
+                      ;; forward recursion) resolve sibling head calls
+                      ;; through these fn-slots, and the strict head clause
+                      ;; would otherwise reject the frame-slot value read.
+                      ;; The flet path marks the same way after its stores.
+                      (let [r (zc-reserve s0 (get names i))]
+                        (recur (put r :fn-slots
+                                 (put (get r :fn-slots {}) (get names i)
+                                   (get (get r :forward) (get names i) nil)))
+                               (+ i 1)))))
                i 0]
           (if (= i (count specs))
             (zc-sequence st body-forms tail)
@@ -1312,7 +1388,20 @@
         ;; ADR-044 L1 增补注: #'f for a local flet/labels binding reads the
         ;; local slot (the closure), not the global function slot.
         (zc-emit s (get (get s :fn-slots) x))
-        (zc-emit s [:global-fn (str x)]))
+        ;; ADR-072 alignment: the AST face's (function x) reads the whole
+        ;; chain in two passes — function slots first, then values. A
+        ;; compile-time local VALUE binding is visible only to the frame
+        ;; slots, so when no function slot (local or global defun) wins
+        ;; first it must be read directly — otherwise the compile face
+        ;; diverged from the AST face for #'let-bound-name (pre-existing
+        ;; gap; the strict head clause is unaffected — call heads go
+        ;; through zc-head).
+        (if (get (get s :env) x nil)
+          (let [fn-hit (interpreter/env :lookup-fn 0 (str x))]
+            (if (get fn-hit 0)
+              (zc-emit s [:global-fn (str x)])
+              (zc-load s x)))
+          (zc-emit s [:global-fn (str x)])))
       (if (if (list? x)
             (let [head (compiler/form (get x 0 nil))]
               (or (= head 'fn) (= head 'lambda)))
@@ -1334,17 +1423,29 @@
         ;; (zc-register-function): with no value shadow the plain zc-load
         ;; path already resolves captured slots correctly.
         (zc-emit s (get (get s :fn-slots) form))
-        ;; A compile-time local binding with no global defun of the same
-        ;; name keeps the Lisp-1 local call (frame slots are invisible to
-        ;; the runtime env walk — the split keeps both faces identical).
-        ;; A local shadowed by a global defun resolves to the defun
-        ;; (Lisp-2); everything else is a global-fn site.
+        ;; ADR-072 strict Lisp-2: a compile-time local VALUE binding with
+        ;; no global defun of the same name is the typed head rejection —
+        ;; emitted as [:head-not-function] so the error still RAISES AT
+        ;; RUNTIME (catchable as symbol-not-found, funcall hint in the
+        ;; message), keeping every face identical. A local shadowed by a
+        ;; global defun resolves to the defun (Lisp-2, unchanged);
+        ;; everything else is a strict global-call site.
         (if (get (get s :env) form nil)
-          (let [fn-hit (interpreter/env :lookup-fn 0 (str form))]
+          (let* [binding (get (get s :env) form)
+                 fn-hit (interpreter/env :lookup-fn 0 (str form))]
             (if (get fn-hit 0)
-              (zc-emit s [:global-fn (str form)])
-              (zc-load s form)))
-          (zc-emit s [:global-fn (str form)])))
+              ;; A local shadowed by a global defun resolves to the defun
+              ;; (Lisp-2) — but through the STRICT call slot, so a defun
+              ;; removed between compile and run raises the typed
+              ;; rejection instead of silently falling back to a value.
+              (zc-emit s [:global-call (str form)])
+              (zc-emit s [:head-not-function-binding binding (str form)])))
+          ;; ADR-072: global call heads resolve through the strict
+          ;; global-call slot — function slots first, then the global
+          ;; value tier with a callability check (defn names, builtins and
+          ;; require imports keep calling; anything else is the typed
+          ;; rejection, never the silent fallback).
+          (zc-emit s [:global-call (str form)])))
       (zc-expr s raw false))))
 ;; ADR-044 L1 增补注: special forms are reserved words (CL rule) — a macro
 ;; whose name collides with one never expands over it. The AST face
@@ -1364,7 +1465,7 @@
     dynamic-wind true handle true perform true zio--body-end true
     signal-condition! true error! true module true require true export true
     defpackage true defgeneric true defclass true defmethod true
-    call-next-method true})
+    update-class true call-next-method true defsyntax true})
 (defun zc-special-op? [op]
   (get zc-special-ops op nil))
 ;; One-step expansion through the real Zi expander. The descriptor comes
@@ -1475,12 +1576,31 @@
                                        (+ i 1))))]
                   (zc-emit (zc-emit (zc-emit collected [:local func-slot]) [:local accum-slot])
                     [:mv-call])))
-              ((= op 'def) (do (zc-check located (= (count args) 2) "def requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
-              ((= op 'defn) (zc-defn located args))
+              ((= op 'def)
+                (do
+                  (zc-check located (= (count args) 2) "def requires two arguments")
+                  (let* [name-node (get args 0)
+                         name (compiler/datum name-node)
+                         name-position (zc-position name-node)
+                         def-state (if name-position (put located :position name-position) located)]
+                    (zc-def def-state name (get args 1)))))
+              ((= op 'defn)
+                (let* [name-position (zc-position (get args 0))
+                       def-state (if name-position (put located :position name-position) located)]
+                  (zc-defn def-state args)))
               ((= op 'defun) (zc-defun located args))
-              ((= op 'defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def located (compiler/datum (get args 0)) (get args 1))))
-              ((= op 'defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-def located nm (get args 1)))))
-              ((= op 'defvar) (do (zc-check located (= (count args) 2) "defvar requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defvar requires a symbol name") (zc-emit (zc-expr located (get args 1) false) [:define-if-unbound (str nm)]))))
+              ((= op 'defparameter) (do (zc-check located (= (count args) 2) "defparameter requires two arguments") (zc-def-plain located (compiler/datum (get args 0)) (get args 1))))
+              ((= op 'defconstant) (do (zc-check located (= (count args) 2) "defconstant requires two arguments") (let [nm (compiler/datum (get args 0))] (zc-check located (symbol? nm) "defconstant requires a symbol name") (zc-def-plain located nm (get args 1)))))
+              ((= op 'defvar)
+                (do
+                  (zc-check located (or (= (count args) 1) (= (count args) 2))
+                    "defvar accepts a name and optional initializer")
+                  (let* [name-node (get args 0)
+                         nm (compiler/datum name-node)
+                         name-position (zc-position name-node)
+                         def-state (if name-position (put located :position name-position) located)]
+                    (zc-check def-state (symbol? nm) "defvar requires a symbol name")
+                    (zc-defvar def-state nm (get args 1 nil) (= (count args) 2)))))
               ((= op 'flet)
                 (do
                   (zc-check located (>= (count args) 1) "flet requires specs")
@@ -1503,6 +1623,11 @@
               ((= op 'or) (zc-zshort located args tail call-tail op))
               ((= op 'cond) (zc-zcond located args tail call-tail))
               ((= op 'defmacro) (zc-macro located args))
+              ;; ADR-061: hygienic pattern macro — rules install through
+              ;; the same env hooks, but the rules NODE (with its
+              ;; definition span) rides so the hygiene layer can attribute
+              ;; expansion-time failures to this definition.
+              ((= op 'defsyntax) (zc-defsyntax located args))
               ((= op 'try) (zc-try located args tail))
               ((= op 'with-handlers) (zc-with-handlers located args tail))
               ((= op 'restart-case) (zc-restart-case located args tail))
@@ -1527,9 +1652,18 @@
               ((= op 'defpackage) (zc-metadata located :package args))
               ((= op 'defgeneric) (zc-metadata located :generic args))
               ((= op 'defclass) (zc-class located args))
+              ((= op 'update-class) (zc-update-class located args))
               ((= op 'defmethod) (zc-method located args))
               ((= op 'call-next-method) (zc-call-site (zc-emit located [:global "*next-method*"]) args tail call-tail))
-              (else (zc-call-site (zc-head located (get x 0)) args tail call-tail))))))
+              ;; The call instruction's debug position is the CALL FORM,
+              ;; not the head token: zc-head's own zc-expr leaves the head
+              ;; form's position in the state, and emitting from it made
+              ;; every runtime call error (not-a-function, arity) report
+              ;; the head token's span while the AST face reports the call
+              ;; form (runtime_errors_preserve_payload_and_location). Put
+              ;; the call form's position back for the emission only.
+              (else (zc-call-site (put (zc-head located (get x 0)) :position position)
+                                  args tail call-tail))))))
       ;; ADR-053: a dotted pair is data. In form position it is a typed
       ;; refusal — never a silently-folded constant.
       ((and (list-parts x) (not (nil? (get (list-parts x) 1))))

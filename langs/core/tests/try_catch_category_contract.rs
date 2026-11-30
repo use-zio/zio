@@ -75,6 +75,7 @@ fn every_known_category_behaves_alike_on_every_face() {
         ("any", "(error \"boom\")"),
         ("error", "(error \"boom\")"),
         ("symbol-not-found", "undefined-fn-xyz"),
+        ("uninitialized-binding", "(def pending pending)"),
         ("type-error", "(+ 1 \"x\")"),
         ("wrong-arg-count", "((fn [a b] a) 1)"),
         ("division-by-zero", "(/ 1 0)"),

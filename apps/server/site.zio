@@ -309,7 +309,7 @@
          steps (get home "steps" [])
          href-of (fn [href] href)
          task-row (fn [item em-label]
-                    (str "<a class=\"task-row\" href=\"" (html--escape (href-of (get item "href" ""))) "\">"
+                    (str "<a class=\"task-row\" href=\"" (html--escape (funcall href-of (get item "href" ""))) "\">"
                          "<b>" (html--escape (get item "task" (get item "name" ""))) "</b>"
                          "<span>" (html--escape (get item "body" "")) "</span>"
                          "<em>" (html--escape em-label) " →</em>"
@@ -356,7 +356,7 @@
                  (map (fn [s]
                         (str "<div class=\"step-card\"><h3>" (html--escape (get s "title" "")) "</h3>"
                              "<p>" (html--escape (get s "body" "")) "</p>"
-                             "<a href=\"" (html--escape (href-of (get s "href" ""))) "\">" (html--escape (get s "cta" "")) "</a></div>"))
+                             "<a href=\"" (html--escape (funcall href-of (get s "href" ""))) "\">" (html--escape (get s "cta" "")) "</a></div>"))
                       steps))
                "</div>\n"
                "</div>\n</section>\n"
@@ -364,14 +364,14 @@
                "<div class=\"container\">\n"
                "<div class=\"section-header\"><h2>用 Zio 做什么</h2><p>同一门语言，不同的任务；每个任务从对应的库开始。</p></div>\n"
                "<div class=\"task-list\">"
-               (str-join "" (map (fn [s] (task-row s (get s "label" "阅读文档"))) scenes))
+               (str-join "" (map (fn [s] (funcall task-row s (get s "label" "阅读文档"))) scenes))
                "</div>\n"
                "</div>\n</section>\n"
                "<section class=\"section\" id=\"language\">\n"
                "<div class=\"container\">\n"
                "<div class=\"section-header\"><h2>小而一致的表达方式</h2><p>每条特性都直接跳到讲它的文档。</p></div>\n"
                "<div class=\"task-list\">"
-               (str-join "" (map (fn [f] (task-row f "阅读文档")) features))
+               (str-join "" (map (fn [f] (funcall task-row f "阅读文档")) features))
                "</div>\n"
                "</div>\n</section>\n"
                "<section class=\"section section-tight\">\n"
@@ -976,7 +976,7 @@
                    "<article class=\"doc-body\">\n<h1>工具</h1>\n"
                    "<p class=\"doc-lead\">仓库自有的 zio 工具（tools/zio/）——注释即文档，也是用 zio 写 zio 工具的可运行示例。</p>\n"
                    "<div class=\"task-list\">"
-                   (str-join "\n" (map (fn [m] (row m)) tools))
+                   (str-join "\n" (map (fn [m] (funcall row m)) tools))
                    "</div>\n</article>\n</div>\n")]
     (html--site-page "/tools/" (get ctx :build-info {}) "zh"
                      "工具 — Zio"
@@ -1051,7 +1051,7 @@
                             "<div class=\"stage-card\">"
                             "<h3>" (html--escape (get st "title" "")) "</h3>"
                             "<span class=\"stage-status\" data-state=\"" (html--escape (get st "status" "")) "\">"
-                            (html--escape (get st "state" (status-label (get st "status" "")))) "</span>"
+                            (html--escape (get st "state" (funcall status-label (get st "status" "")))) "</span>"
                             "<p class=\"stage-description\">" (html--escape (get st "description" "")) "</p>"
                             "<p class=\"stage-dependency\">" (html--escape (get st "dependency" "")) "</p>"
                             "<p class=\"stage-outcome\">" (html--escape (get st "outcome" "")) "</p>"
@@ -1066,8 +1066,8 @@
          card (fn [f idx]
                 (let* [envs (get f "environments" [])
                        search (str (get f "id" "") " " (get f "title" "") " " (get f "description" "") " "
-                                   (get f "limitation" "") " " (status-label (get f "status" ""))
-                                   (str-join " " (map (fn [e] (env-label e)) envs)))
+                                   (get f "limitation" "") " " (funcall status-label (get f "status" ""))
+                                   (str-join " " (map (fn [e] (funcall env-label e)) envs)))
                        example (get f "example" nil)]
                   (str "<details id=\"feature-" (html--escape (get f "id" "")) "\" class=\"feature-card\""
                        " data-feature data-status=\"" (html--escape (get f "status" "")) "\""
@@ -1076,7 +1076,7 @@
                        (if (= idx 0) " open" "") ">"
                        "<summary>"
                        "<span class=\"feature-status\" data-state=\"" (html--escape (get f "status" "")) "\">"
-                       (html--escape (status-label (get f "status" ""))) "</span>"
+                       (html--escape (funcall status-label (get f "status" ""))) "</span>"
                        "<span class=\"feature-title\">" (html--escape (get f "title" "")) "</span>"
                        "<span class=\"feature-teaser\">" (html--escape (get f "description" "")) "</span>"
                        "<span class=\"expand-hint\" aria-hidden=\"true\">查看能力边界 <span>＋</span></span>"
@@ -1084,7 +1084,7 @@
                        "<div class=\"feature-body\">"
                        "<ul class=\"environment-tags\" aria-label=\"相关环境或目标\">"
                        (str-join ""
-                         (map (fn [e] (str "<li>" (html--escape (env-label e)) "</li>")) envs))
+                         (map (fn [e] (str "<li>" (html--escape (funcall env-label e)) "</li>")) envs))
                        "</ul>"
                        "<div class=\"feature-limit\"><strong>当前边界</strong><p>"
                        (html--escape (get f "limitation" "")) "</p></div>"
@@ -1119,7 +1119,7 @@
                "<p>公开的是能力摘要，不是第二份任务台账；实现证据见 docs/plan/feature-matrix.md（仓库内部）。环境标签包含目标环境，不代表全部已支持。</p>\n"
                "</header>\n"
                "<ol class=\"stage-list\">"
-               (str-join "" (map (fn [st i] (stage-row st i)) stages (range (count stages))))
+               (str-join "" (map (fn [st i] (funcall stage-row st i)) stages (range (count stages))))
                "</ol>\n"
                "<section class=\"feature-explorer\" data-feature-explorer aria-labelledby=\"feature-explorer-title\">\n"
                "<div class=\"explorer-heading\">"
@@ -1151,7 +1151,7 @@
                "<p class=\"result-count\" data-feature-count role=\"status\" aria-live=\"polite\" aria-atomic=\"true\">显示全部 "
                (count features) " 项能力</p>\n"
                "<div id=\"feature-results\" class=\"feature-results\">"
-               (str-join "" (map (fn [f i] (card f i)) features (range (count features))))
+               (str-join "" (map (fn [f i] (funcall card f i)) features (range (count features))))
                "</div>\n"
                "<div class=\"feature-empty\" data-feature-empty hidden>"
                "<h3>没有匹配的能力</h3>"
@@ -1194,7 +1194,7 @@
                "<p>下面三个场景是完整 Zio 源码（不是预设输出）：点「运行」在页面共享会话里真实求值。会话编排库 loom 是独立仓库，见其文档。</p>\n"
                "</header>\n"
                "<div class=\"scenario-grid\">"
-               (str-join "" (map (fn [c] (card-row c)) cards))
+               (str-join "" (map (fn [c] (funcall card-row c)) cards))
                "</div>\n"
                "<section class=\"section\" id=\"train\">\n"
                "<div class=\"section-header\"><h2>训练一个 Q-learning 小智能体</h2><p>纯 Zio 实现的表格 Q-learning，在页面里跑 episodes，实时看奖励曲线。</p></div>\n"
@@ -1253,15 +1253,15 @@
          rows (str-join "\n"
                 (map (fn [a]
                        (let* [name (get a "name" "")
-                              sha (sha-of name)]
+                              sha (funcall sha-of name)]
                          (str "<tr><td><code>" (html--escape name) "</code></td>"
                               "<td>" (site--human-size (get a "bytes" 0)) "</td>"
                               "<td>" (if (nil? sha)
-                                       (str "<a href=\"" (html--escape (dl-url (str name ".sha256"))) "\">sha256 文件</a>")
+                                       (str "<a href=\"" (html--escape (funcall dl-url (str name ".sha256"))) "\">sha256 文件</a>")
                                        (str "<span title=\"" (html--escape sha) "\">"
                                             (html--escape (site--first8 sha)) "…</span>"))
                               "</td>"
-                              "<td><a class=\"btn btn-secondary\" href=\"" (html--escape (dl-url name)) "\">下载</a></td></tr>")))
+                              "<td><a class=\"btn btn-secondary\" href=\"" (html--escape (funcall dl-url name)) "\">下载</a></td></tr>")))
                      archives))
          hero-row (if (nil? rel)
                     "<p class=\"doc-lead\">发行快照缺失（离线构建或首次部署）——产物清单见 GitHub Releases。</p>"
@@ -1278,8 +1278,8 @@
                (if (empty? archives)
                  "<p>当前快照没有平台归档——见 GitHub Releases 页。</p>"
                  (str "<pre><code>curl -LO "
-                      (html--escape (dl-url (get (get archives 0 nil) "name" "")))
-                      "\ncurl -LO " (html--escape (dl-url (str (get (get archives 0 nil) "name" "") ".sha256")))
+                      (html--escape (funcall dl-url (get (get archives 0 nil) "name" "")))
+                      "\ncurl -LO " (html--escape (funcall dl-url (str (get (get archives 0 nil) "name" "") ".sha256")))
                       "\nsha256sum -c " (html--escape (str (get (get archives 0 nil) "name" "") ".sha256"))
                       "\ntar xzf " (html--escape (get (get archives 0 nil) "name" "")) "</code></pre>"))
                "</div>\n"
@@ -1516,7 +1516,7 @@
         hit (cache--get cache k)]
     (if (not (nil? hit))
       (router--public-page ctx hit cache)
-      (let [body (render)]
+      (let [body (funcall render)]
         (router--public-page ctx body (cache--put cache k body))))))
 
 ;; ── 分发 ───────────────────────────────────────────────────────────
@@ -1538,12 +1538,12 @@
               cached (fn [kind id render] (site--cached ctx cache digest kind id render))]
           (cond
             ;; 星空首页（site-star-map.org：默认 2D 星图）。
-            ((= head "") (cached "page" "star-home" (fn [] (site--star-home-page ctx))))
+            ((= head "") (funcall cached "page" "star-home" (fn [] (site--star-home-page ctx))))
             ;; 旧首页的等价去向。
-            ((and (= head "welcome") (= n 1)) (cached "page" "welcome" (fn [] (site--home-page ctx site))))
+            ((and (= head "welcome") (= n 1)) (funcall cached "page" "welcome" (fn [] (site--home-page ctx site))))
             ;; 「手册」星球落点（/intro/ 是语言介绍星球的落点，即 intro 落点页）。
             ((and (= head "manual") (= n 1))
-              (if (nil? (site--manual-page ctx site)) nil (cached "page" "manual" (fn [] (site--manual-page ctx site)))))
+              (if (nil? (site--manual-page ctx site)) nil (funcall cached "page" "manual" (fn [] (site--manual-page ctx site)))))
             ;; 文档页族：路径段即页面 id（/tutorial/functions/ → 页面
             ;; tutorial/functions）——目录族的章节页与落点页走同一入口，
             ;; 加一章内容不需要改这里。
@@ -1551,47 +1551,47 @@
                   (or (= n 1) (= n 2)))
               (let [id (if (= n 1) head (str head "/" (get segments 1 "")))]
                 (if (not (nil? (get (get site "pages" {}) id nil)))
-                  (cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
+                  (funcall cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
                   nil)))
             ((= head "map")
               (cond
-                ((= n 1) (cached "page" "map" (fn [] (site--map-page ctx))))
+                ((= n 1) (funcall cached "page" "map" (fn [] (site--map-page ctx))))
                 ((= n 2)
                   (let [id (str "map/" (get segments 1 ""))]
                     (if (not (nil? (get (get site "pages" {}) id nil)))
-                      (cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
+                      (funcall cached "doc" id (fn [] (site--doc-page ctx site path id nil)))
                       nil)))
                 (else nil)))
             ((= head "reference")
               (cond
-                ((= n 1) (cached "page" "reference" (fn [] (site--reference-page ctx site))))
+                ((= n 1) (funcall cached "page" "reference" (fn [] (site--reference-page ctx site))))
                 ((and (= n 2) (= (get segments 1 "") "functions"))
-                  (cached "page" "functions" (fn [] (site--functions-page ctx))))
+                  (funcall cached "page" "functions" (fn [] (site--functions-page ctx))))
                 ((and (= n 3) (= (get segments 1 "") "functions"))
                   (let [name (get segments 2 "")]
                     (if (nil? (site--symbol-page ctx site name))
                       nil
-                      (cached "symbol" name (fn [] (site--symbol-page ctx site name))))))
+                      (funcall cached "symbol" name (fn [] (site--symbol-page ctx site name))))))
                 ((= n 2)
                   (let [module-id (get segments 1 "")]
                     (if (nil? (site--module-page ctx site module-id))
                       nil
-                      (cached "module" module-id (fn [] (site--module-page ctx site module-id))))))
+                      (funcall cached "module" module-id (fn [] (site--module-page ctx site module-id))))))
                 (else nil)))
             ((= head "tools")
               (cond
-                ((= n 1) (cached "page" "tools" (fn [] (site--tools-page ctx site))))
+                ((= n 1) (funcall cached "page" "tools" (fn [] (site--tools-page ctx site))))
                 ((= n 2)
                   (let [tool-id (get segments 1 "")]
                     (if (nil? (site--tool-page ctx site tool-id))
                       nil
-                      (cached "tool" tool-id (fn [] (site--tool-page ctx site tool-id))))))
+                      (funcall cached "tool" tool-id (fn [] (site--tool-page ctx site tool-id))))))
                 (else nil)))
-            ((and (= head "roadmap") (= n 1)) (cached "page" "roadmap" (fn [] (site--roadmap-page ctx site))))
-            ((and (= head "agent") (= n 1)) (cached "page" "agent" (fn [] (site--agent-page ctx site))))
-            ((and (= head "download") (= n 1)) (cached "page" "download" (fn [] (site--download-page ctx site))))
-            ((and (= head "playground") (= n 1)) (cached "page" "playground" (fn [] (site--playground-page ctx))))
-            ((and (= head "blocks") (= n 1)) (cached "page" "blocks" (fn [] (site--blocks-page ctx))))
+            ((and (= head "roadmap") (= n 1)) (funcall cached "page" "roadmap" (fn [] (site--roadmap-page ctx site))))
+            ((and (= head "agent") (= n 1)) (funcall cached "page" "agent" (fn [] (site--agent-page ctx site))))
+            ((and (= head "download") (= n 1)) (funcall cached "page" "download" (fn [] (site--download-page ctx site))))
+            ((and (= head "playground") (= n 1)) (funcall cached "page" "playground" (fn [] (site--playground-page ctx))))
+            ((and (= head "blocks") (= n 1)) (funcall cached "page" "blocks" (fn [] (site--blocks-page ctx))))
             ;; registry 只读第一版（registry.zio）：/registry、
             ;; /registry/index/packs.zio、/registry/archives/<archive>。
             ;; 索引字节缺失时页面出「尚未生成」空态；nil 落静态资源

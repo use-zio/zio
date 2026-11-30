@@ -50,6 +50,11 @@ pub struct ModuleRecord {
     /// original checkout. Absent for env-only images or inline modules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_text: Option<String>,
+    /// The module's documentation (ADR-080). Absent when the module
+    /// carries none; an empty string marks a documentation that was
+    /// stripped from the artifact (`--strip-doc`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
 }
 
 /// One encoded runtime graph. `roots` are node ids; `nodes` are dense by

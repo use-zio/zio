@@ -301,11 +301,14 @@ fn around_wraps_the_whole_body_and_can_skip_it() {
         ],
         "around nesting order for (paint circle)"
     );
-    assert_eq!(log_of(items.iter().nth(1).expect("log")), vec![
-        ":around-shape-enter",
-        ":primary-shape",
-        ":around-shape-exit"
-    ]);
+    assert_eq!(
+        log_of(items.iter().nth(1).expect("log")),
+        vec![
+            ":around-shape-enter",
+            ":primary-shape",
+            ":around-shape-exit"
+        ]
+    );
     assert_eq!(items.iter().nth(2), Some(&kw("base")));
     // An around may return without ever entering the body — the primary
     // never ran.
@@ -341,16 +344,14 @@ fn inconsistent_class_hierarchies_are_rejected_at_definition() {
     );
 
     // A consistent diamond still linearizes and dispatches.
-    let v = run(
-        "(defclass O () ())\n\
+    let v = run("(defclass O () ())\n\
          (defclass A (O) ())\n\
          (defclass B (O) ())\n\
          (defclass C (A B) ())\n\
          (defgeneric f (x))\n\
          (defmethod f ((x O)) :o)\n\
          (defmethod f ((x A)) :a)\n\
-         (f (make-instance 'C))",
-    );
+         (f (make-instance 'C))");
     assert_eq!(v, kw("a"), "diamond CPL keeps A before B before O");
 }
 
@@ -386,50 +387,56 @@ fn equivalent_applicable_methods_are_ambiguous_not_registration_ordered() {
     );
 }
 
-// ── 类重定义：版本边界（现状钉）与缓存有效性 ─────────────────────
+// ── 类重定义：事务化提交与惰性迁移（ADR-068） ─────────────────────
+//
+// The status-quo contract ("a redefinition leaves the old instances on
+// their own revision") was the pre-ADR-068 behavior: the mechanism was
+// still 待裁决. ADR-068 replaced it with the migration protocol — a
+// redefinition is a transaction, and the existing instances are upgraded
+// on their first touch after the commit.
 
-/// The redefinition world used by the version-boundary tests: Widget is
-/// born without a superclass and holding slot :pos, then redefined to
-/// extend Base and hold :label instead.
+/// The redefinition world used by the migration tests: Widget is born
+/// without a superclass and holding slot :pos, then committed to extend
+/// Base and hold :label instead. The transaction carries the migration
+/// functions: :pos is acknowledged (its data is dropped) and :label
+/// takes the old value over.
 const REDEFINITION: &str = "\
 (defclass Base () ())
 (defgeneric tag (x))
 (defmethod tag ((x Base)) :on-base)
 (defclass Widget () ((pos :initarg :pos)))
 (def old (make-instance 'Widget :pos 1))
-(defclass Widget (Base) ((label :initarg :label)))
+(update-class Widget (Base) ((label :initarg :label))
+  {:pos (fn (old) nil) :label (fn (old) (get old :pos))})
 (def new (make-instance 'Widget :label \"l\"))\n";
 
 #[test]
-fn a_redefined_class_keeps_old_instances_on_their_revision() {
+fn a_committed_redefinition_upgrades_the_existing_instances() {
     let v = run(&format!(
         "{REDEFINITION}\
-[(tag new) (slot-value old :pos) (slot-value new :label)]"
+[(tag new) (slot-value old :label) (slot-value new :label)]"
     ));
     let Value::Vector(items) = &v else {
         panic!("expected the observation vector, got {v:?}");
     };
     assert_eq!(items.iter().next(), Some(&kw("on-base")));
-    assert_eq!(items.iter().nth(1), Some(&Value::Integer(1)));
+    assert_eq!(
+        items.iter().nth(1),
+        Some(&Value::Integer(1)),
+        "the migration function carried the old value into the new slot"
+    );
     assert_eq!(
         items.iter().nth(2),
         Some(&Value::String("l".into())),
-        "old and new instances read their own revision's slots"
+        "the new instance carries its own initarg"
     );
 
-    // The method the old revision can never see: its class has no Base
-    // in the chain, so the Base method does not apply to it.
-    let err = run_err(&format!("{REDEFINITION}(tag old)"));
-    assert!(
-        err.contains("no applicable method"),
-        "the old revision does not extend Base, so the Base method does not apply: {err}"
-    );
-
-    // Cross-revision slot reads are the named rejection, not garbage.
-    let err = run_err(&format!("{REDEFINITION}(slot-value old :label)"));
+    // The removed slot is gone after the migration — the transaction
+    // dropped it, and the acknowledgement function said so.
+    let err = run_err(&format!("{REDEFINITION}(slot-value old :pos)"));
     assert!(
         err.contains("slot not found"),
-        "a slot the revision never had is a missing slot: {err}"
+        "a removed slot is a missing slot after the migration: {err}"
     );
     let err = run_err(&format!("{REDEFINITION}(slot-value new :pos)"));
     assert!(
@@ -439,67 +446,61 @@ fn a_redefined_class_keeps_old_instances_on_their_revision() {
 }
 
 #[test]
-fn dispatch_follows_the_redefinition_without_a_method_registration() {
+fn an_observed_instance_dispatches_by_the_committed_revision() {
     // ADR-013: every class change that affects applicable methods must
-    // enter cache validity. This shape once poisoned the cache: the
-    // redefined (new) instance dispatched first and cached its method
-    // list under the CLASS-NAME key, which the OLD instance then hit —
-    // executing a method whose specializer does not apply to it.
-    let err = run_err(
-        "(defclass A () ())\n\
+    // enter cache validity. The instance is upgraded when it is
+    // observed, so the dispatch recomputes against the committed
+    // revision instead of reusing the revision it was born with.
+    let v = run("(defclass A () ())\n\
          (defclass Base () ())\n\
          (defgeneric g (x))\n\
          (defmethod g ((x Base)) :base-only)\n\
          (def inst-old (make-instance 'A))\n\
-         (defclass A (Base) ())\n\
+         (update-class A (Base) () nil)\n\
          (def inst-new (make-instance 'A))\n\
-         (g inst-new)\n\
-         (g inst-old)",
+         [(g inst-old) (g inst-new)]");
+    let Value::Vector(items) = &v else {
+        panic!("expected the dispatch vector, got {v:?}");
+    };
+    assert_eq!(
+        items.iter().next(),
+        Some(&kw("base-only")),
+        "the upgraded instance dispatches by the committed revision"
     );
-    assert!(
-        err.contains("no applicable method"),
-        "the old revision's CPL must recompute, not reuse the new revision's cached methods: {err}"
-    );
-
-    // The other fill order agrees: the old revision dispatches first
-    // (rejection, nothing cached), the new revision then finds its method.
-    let v = run(
-        "(defclass A () ())\n\
-         (defclass Base () ())\n\
-         (defgeneric g (x))\n\
-         (defmethod g ((x Base)) :base-only)\n\
-         (def inst-old (make-instance 'A))\n\
-         (defclass A (Base) ())\n\
-         (def inst-new (make-instance 'A))\n\
-         (g inst-new)",
-    );
-    assert_eq!(v, kw("base-only"));
+    assert_eq!(items.iter().nth(1), Some(&kw("base-only")));
 }
 
 #[test]
-fn class_metadata_reflects_the_revision_boundary() {
+fn class_metadata_reflects_the_committed_revision() {
     let v = run(
         "(defclass PointV1 () ((pos :initarg :pos)))\n\
          (def old (make-instance 'PointV1 :pos 1))\n\
          (defclass Base () ())\n\
-         (defclass PointV1 (Base) ((label :initarg :label)))\n\
+         (update-class PointV1 (Base) ((pos :initarg :pos) (label :initarg :label))\n\
+           {:label (fn (old) (get old :pos))})\n\
          (def new (make-instance 'PointV1 :label \"l\"))\n\
          [(class-precedence-list old) (class-precedence-list new) (class-slots old) (class-slots new)]",
     );
     let Value::Vector(items) = &v else {
         panic!("expected the metadata vector, got {v:?}");
     };
-    assert_eq!(value_list(items.iter().next().expect("cpl")), vec!["PointV1"]);
+    assert_eq!(
+        value_list(items.iter().next().expect("cpl")),
+        vec!["PointV1", "Base"],
+        "the committed revision's CPL carries the new superclass"
+    );
     assert_eq!(
         value_list(items.iter().nth(1).expect("cpl")),
-        vec!["PointV1", "Base"],
-        "the new revision's CPL carries the new superclass"
+        vec!["PointV1", "Base"]
     );
-    assert_eq!(value_list(items.iter().nth(2).expect("slots")), vec!["pos"]);
+    assert_eq!(
+        value_list(items.iter().nth(2).expect("slots")),
+        vec!["pos", "label"],
+        "the upgraded instance reports the committed revision's slots"
+    );
     assert_eq!(
         value_list(items.iter().nth(3).expect("slots")),
-        vec!["label"],
-        "each instance reflects its own revision's slot definitions"
+        vec!["pos", "label"]
     );
 }
 

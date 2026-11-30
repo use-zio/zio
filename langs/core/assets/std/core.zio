@@ -20,6 +20,11 @@
 
 ;; ── Data Structures ───────────────────────────────────────────
 
+;; ADR-061 phase 3: retained as a defmacro procedural body — accessor
+;; names are computed at expansion time (symbol/map construction), a
+;; shape no pattern template expresses. Every name it binds comes from
+;; the caller's arguments.
+
 ;; (defstruct name field...) — defines a constructor and accessors.
 ;; Fields may be given as [x y] or (x y). Expands to (defun name [fields...])
 ;; returning {:x x :y y ...} plus (defun name-field [obj]) per field.
@@ -33,7 +38,7 @@
               m
               (recur (cdr r)
                 (put m (keyword (car r)) (car r))))))
-        defn-form (list 'defn name (apply vector flds) (build-result flds))
+        defn-form (list 'defn name (apply vector flds) (funcall build-result flds))
         accessor-forms
         (map (fn [field]
           (let [acc-name (symbol (str name "-" field))]
@@ -52,17 +57,18 @@
         (recur (+ i 2) (put acc (nth kvs i) (nth kvs (+ i 1))))
         acc))))
 
-;; (set & items) → map-backed set; the reader expands #{a b c} to (set a b c).
-;; Membership is (get s item nil); conj/disj/merge and friends live in libs/std/persistent.zio.
-(defun set [& items]
-  (reduce (fn [acc item] (put acc item true)) {} items))
+;; (set & items) → a set value; the reader expands #{a b c} to (set a b c).
+;; ADR-069: the set is a value type of its own — the native `set`
+;; builds it (members keep the order they were given in). Membership
+;; is (contains? s item); conj/disj live in the core natives and in
+;; libs/std/persistent.zio, under the same clause.
 
 ;; (reduce-kv f init m) — reduces map m with f taking (acc key val).
 ;; Iteration order follows (keys m) and is not defined.
 (defun reduce-kv [f init m]
   ;; (reduce-kv f init map) — f takes (acc key val). Iteration order
   ;; follows (keys m) and is not defined.
-  (reduce (fn [acc k] (f acc k (get m k))) init (keys m)))
+  (reduce (fn [acc k] (funcall f acc k (get m k))) init (keys m)))
 
 ;; (get-in m ks) — value at the nested key path ks, nil if any level is missing.
 (defun get-in [m ks]
@@ -107,11 +113,12 @@
       (update m (first ks)
         (fn [v] (apply #'update-in (cons v (cons (rest ks) (cons f args)))))))))
 
-;; (contains? coll key) → boolean — true when a map holds key (a
-;; map-backed set holds it as a member) or a vector index is in
-;; range; anything else is a typed refusal. Map presence is decided
-;; by dissoc shrinking the map, so a stored nil still counts as
-;; present.
+;; (contains? coll key) → boolean — true when a map holds key or a
+;; set holds the key as a member, or a vector index is in range;
+;; anything else is a typed refusal. Map presence is decided by
+;; dissoc shrinking the map, so a stored nil still counts as present.
+;; ADR-069: a set is a value type of its own, so its membership is
+;; answered by the set itself, not by a map lookup.
 (defun contains? [coll key]
   (if (map? coll)
     (not (= (count (dissoc coll key)) (count coll)))
@@ -119,7 +126,9 @@
       (if (integer? key)
         (and (<= 0 key) (< key (count coll)))
         (error "contains? requires an integer index for a vector"))
-      (error "contains? requires a map, set, or vector"))))
+      (if (set? coll)
+        (set-contains? coll key)
+        (error "contains? requires a map, set, or vector")))))
 
 ;; ── Logical ──────────────────────────────────────────────────
 
@@ -147,17 +156,24 @@
       (first args)
       (apply #'or (rest args)))))
 
+;; ADR-061 phase 3: hygienic pattern macro — the template introduces no
+;; bindings, so there is nothing to capture.
+
 ;; (when test & body) — evaluates body when test is truthy and
 ;; returns its last value; nil otherwise. The body is not evaluated
 ;; at all when the test fails.
-(defmacro when [test & body]
-  (list 'if test (cons 'do body) nil))
+(defsyntax when ()
+  ((_ test body ...)
+    (if test (do body ...) nil)))
+
+;; ADR-061 phase 3: hygienic pattern macro — no template bindings.
 
 ;; (unless test & body) — evaluates body when test is falsy and
 ;; returns its last value; nil otherwise. The body is not evaluated
 ;; at all when the test passes.
-(defmacro unless [test & body]
-  (list 'if test nil (cons 'do body)))
+(defsyntax unless ()
+  ((_ test body ...)
+    (if test nil (do body ...))))
 
 ;; ── Sequence ─────────────────────────────────────────────────
 
@@ -251,14 +267,14 @@
 (defun every? [f coll]
   (if (nil? coll)
     true
-    (reduce (fn [acc x] (if acc (if (f x) true false) false)) true coll)))
+    (reduce (fn [acc x] (if acc (if (funcall f x) true false) false)) true coll)))
 
 ;; (some f coll) — the first truthy result of f over coll, nil when
 ;; there is none (an empty collection or nil gives nil).
 (defun some [f coll]
   (if (nil? coll)
     nil
-    (reduce (fn [acc x] (if acc acc (let [v (f x)] (if v v nil)))) nil coll)))
+    (reduce (fn [acc x] (if acc acc (let [v (funcall f x)] (if v v nil)))) nil coll)))
 
 ;; ── Predicate ────────────────────────────────────────────────
 
@@ -358,50 +374,24 @@
         acc
         (recur (dec i) (vector-conj acc (get coll i)))))))
 
-;; (into to from) — to with every element of from added. A list to
-;; gets from's elements AT ITS END in order (CL append): lists and
-;; vectors both work as from, and an empty from (nil, empty list,
-;; empty vector) leaves to unchanged. A vector to gets from's
-;; elements conjed. Non-sequential to/from are typed rejections.
+;; (into to from) — to with every element of from added, keeping to's
+;; kind (ADR-069). This is the native `into` now: the stdlib used to
+;; shadow it with a list/vector-only version, which made the map and
+;; set targets unreachable. The clause:
 ;;
 ;;   (into [0] (list 1))     ; 预期 [0 1]
 ;;   (into (list 0) [1 2])   ; 预期 (0 1 2)
 ;;   (into () [1 2])         ; 预期 (1 2)
+;;   (into #{} [1 2])        ; 预期 #{1 2}
+;;   (into {} [[:a 1]])      ; 预期 {:a 1}
 ;;
-;; The list branch walks to with first/rest recursion — recursion
-;; depth equals to's length on the VM's heap frames, not the native
-;; stack — and shares from's structure (CL append semantics).
-(defun into [to from]
-  (if (list? to)
-    (core--into-list to (core--into-from-list from))
-    (reduce #'vector-conj to from)))
-
-;; (core--into-from-list from) → list — from as a list; nil counts
-;; as empty. Internal helper for into.
-(defun core--into-from-list [from]
-  (if (nil? from)
-    nil
-    (if (list? from)
-      from
-      (if (vector? from)
-        (core--vec-to-list from 0)
-        (error (str "into: from must be a list or vector, got " (type from)))))))
-
-;; (core--into-list to from) → list — CL append: to with from
-;; appended at its end, in order. The base case is empty? (not
-;; nil?): an empty list is a real value in Zio, distinct from nil.
-;; Internal helper for into.
-(defun core--into-list [to from]
-  (if (empty? to)
-    from
-    (cons (first to) (core--into-list (rest to) from))))
-
-;; (core--vec-to-list v i) → list — v's elements from index i on, as
-;; a list in order. Internal helper for into.
-(defun core--vec-to-list [v i]
-  (if (< i (count v))
-    (cons (nth v i) (core--vec-to-list v (+ i 1)))
-    nil))
+;; A list to gets from's elements AT ITS END in order (CL append);
+;; lists and vectors both work as from, and an empty from (nil, empty
+;; list, empty vector) leaves to unchanged. A vector to gets from's
+;; elements conjed. A set to collects the elements as members. A map
+;; to collects *entries*: a map from merges its own entries, a
+;; sequence from must hold [key value] pairs. Non-sequential
+;; to/from are typed rejections.
 
 ;; ── Zipping and grouping ─────────────────────────────────────
 ;; Multi-collection walkers (ADR-036). All of them return vectors and
@@ -477,7 +467,7 @@
       (if (empty? c)
         acc
         (let* [x (first c)
-               k (f x)]
+               k (funcall f x)]
           (recur (rest c) (put acc k (vector-conj (get acc k []) x))))))))
 
 ;; (frequencies coll) → map — each distinct element mapped to how
@@ -515,41 +505,45 @@
     (list x)
     (cons (car coll) (core--snoc (cdr coll) x))))
 
+;; ADR-061 phase 3: hygienic pattern macro; the threading recurses by
+;; re-expansion, one form per step, and introduces no bindings.
+
 ;; (-> x & forms) — thread x as the FIRST argument of each form.
 ;; (-> p (slot-value :x) inc) → (inc (slot-value p :x)); a bare form
 ;; is called with x: (-> coll first) → (first coll). No forms → x.
-(defmacro -> [x & forms]
-  (if (or (nil? forms) (= (count forms) 0))
-    x
-    (let* [form (car forms)
-           more (cdr forms)
-           stepped (if (list? form)
-                     (cons (car form) (cons x (cdr form)))
-                     (list form x))]
-      (if (nil? more)
-        stepped
-        (cons '-> (cons stepped more))))))
+(defsyntax -> ()
+  ((_ x) x)
+  ((_ x (f) rest ...)
+    (-> (f x) rest ...))
+  ((_ x (f arg rest2 ...) rest ...)
+    (-> (f x arg rest2 ...) rest ...))
+  ((_ x f rest ...)
+    (-> (f x) rest ...)))
+
+;; ADR-061 phase 3: hygienic pattern macro; the template splices the
+;; threaded value after the call's own arguments.
 
 ;; (->> x & forms) — thread x as the LAST argument of each form.
 ;; (->> [1 2 3] (map #'inc) (reduce #'+ 0)); bare forms append x as the
 ;; sole argument (function values pass as #'name, ADR-044). No forms → x.
-(defmacro ->> [x & forms]
-  (if (or (nil? forms) (= (count forms) 0))
-    x
-    (let* [form (car forms)
-           more (cdr forms)
-           stepped (if (list? form)
-                     (core--snoc form x)
-                     (list form x))]
-      (if (nil? more)
-        stepped
-        (cons '->> (cons stepped more))))))
+(defsyntax ->> ()
+  ((_ x) x)
+  ((_ x (f) rest ...)
+    (->> (f x) rest ...))
+  ((_ x (f arg rest2 ...) rest ...)
+    (->> (f arg rest2 ... x) rest ...))
+  ((_ x f rest ...)
+    (->> (f x) rest ...)))
 
 ;; ── Flow macros ──────────────────────────────────────────────
-;; case/letfn/as->/cond->/cond->>/dotimes (ADR-036). Each expansion
-;; binds its threaded value to a gensym'd name, so the threaded
-;; expression is evaluated exactly once. case is an expansion of `=`
-;; comparisons, not a compile-time jump table.
+;; as->/cond->/cond->>/dotimes (ADR-036) are hygienic pattern macros
+;; since ADR-061 phase 3: each expansion binds its threaded value
+;; exactly once, to a template-introduced temp that the hygiene layer
+;; renames out of every call-site spelling. case keeps a procedural
+;; body for its pinned expansion diagnostics (its temp rides the
+;; gensym escape); letfn needs the procedural construction for its
+;; one-parallel-let mutual-recursion discipline. case is an expansion
+;; of `=` comparisons, not a compile-time jump table.
 
 ;; (core--case-expand g clauses) → form — the nested if-chain that
 ;; compares g against each test value with =, ending at the (else
@@ -571,6 +565,12 @@
                 (second clauses)
                 (core--case-expand g (rest (rest clauses)))))))))
 
+;; ADR-061 phase 3: retained as a defmacro procedural body — its
+;; expansion-time diagnostics ("case requires test/value pairs",
+;; "case default clause must be written last") are pinned contract
+;; behavior a pattern macro cannot reproduce; the temp rides the gensym
+;; escape, which stays fully hygienic.
+
 ;; (case e & clauses) — the body of the clause whose test value
 ;; equals e; test values are data, not evaluated. The optional
 ;; default is written (else body...) like cond's default clause.
@@ -579,106 +579,109 @@
   (let [g (gensym)]
     (list 'let (vector g expr) (core--case-expand g clauses))))
 
-;; (core--letfn-slots specs) → vector — a nil placeholder per name.
-;; Internal helper for letfn: the parallel let binds them all with no
-;; sibling references (every init is a literal nil), then the set!
-;; forms below fill these SAME slots in order.
-(defun core--letfn-slots [specs]
-  (if (empty? specs)
-    []
-    (let [s (first specs)]
-      (into [(first s) nil]
-            (core--letfn-slots (rest specs))))))
-
-;; (core--letfn-assigns specs) → list of (set! name (fn ...)) forms.
-;; Internal helper for letfn.
-(defun core--letfn-assigns [specs]
-  (if (empty? specs)
+;; (core--letfn-check specs) → nil, or a typed refusal.
+;; Internal helper for letfn: the specs container must be a list or a
+;; vector; the per-spec shape is the labels form's own check.
+(defun core--letfn-check [specs]
+  (if (or (list? specs) (vector? specs))
     nil
-    (let [s (first specs)]
-      (cons (list 'set! (first s) (cons 'fn (rest s)))
-            (core--letfn-assigns (rest specs))))))
+    (error "letfn specs must be a list or vector")))
 
-;; (core--list-append xs ys) → list — ys after every element of xs.
-;; Internal helper for letfn (concat builds vectors; the do body needs
-;; a list).
-(defun core--list-append [xs ys]
-  (if (empty? xs)
-    ys
-    (cons (first xs) (core--list-append (rest xs) ys))))
+;; ADR-061 phase 3: retained as a defmacro procedural body — the shape
+;; check is not expressible as a pattern template; every name it binds
+;; is caller-supplied (substituted verbatim), so the macro introduces
+;; no temps of its own.
 
-;; (letfn [(f [x] body...) & more-specs] body...) — CL letfn: every
-;; name is bound at its function value before any body runs, so the
-;; fns may call each other (mutual recursion). Expansion reserves a
-;; nil slot per name in ONE parallel let, then assigns each fn value
-;; with set! in order — the fn bodies capture that layer's slots, not
-;; the inits, which is what makes the mutual references resolve.
+;; (letfn [(f [x] body...) & more-specs] body...) — CL letfn, which
+;; binds FUNCTIONS: every name is bound as a function before any body
+;; runs, so the fns may call each other (mutual recursion).
+;;
+;; ADR-086: letfn binds the FUNCTION namespace — its whole subject is
+;; functions, and the language's own labels form (CL's letfn semantics:
+;; self, mutual and forward recursion) already binds functions there
+;; (ADR-044 B3.2). The expansion is therefore the labels special form:
+;; head calls inside the body resolve through the function slot, and a
+;; letfn name is NOT a value — read it with (function f) when a function
+;; object is needed (ADR-044 value-read rule).
+;;
+;; The per-spec shape error therefore carries the labels form's wording
+;; ("flet/labels spec ..."), because that is the form that checks it.
 (defmacro letfn [specs & body]
-  (if (empty? specs)
-    (cons 'do body)
-    (list 'let (core--letfn-slots specs)
-          (cons 'do (core--list-append (core--letfn-assigns specs) body)))))
+  (do (core--letfn-check specs)
+      (cons 'labels (cons specs body))))
+
+;; ADR-061 phase 3: hygienic pattern macro; `name` is caller data
+;; substituted verbatim into the binder position — the binding is the
+;; caller's own, so there is nothing to rename.
 
 ;; (as-> expr name & forms) — threads expr through the forms with
 ;; each result bound to name: (as-> 5 x (+ x 1) (* x 2)) reads as
 ;; (let [x 5] (let [x (+ x 1)] (* x 2))). No forms → expr.
-(defmacro as-> [expr name & forms]
-  (if (empty? forms)
-    expr
-    (list 'let (vector name expr)
-          (cons 'as-> (cons (first forms) (cons name (rest forms)))))))
+(defsyntax as-> ()
+  ((_ expr name) expr)
+  ((_ expr name form rest ...)
+    (let [name expr]
+      (as-> form name rest ...))))
 
-;; (core--cond-thread g clauses thread-first) → form — the nested
-;; if-chain threading g through each truthy test's form, inserted as
-;; the form's first argument when thread-first, else appended last.
-;; The tests are evaluated as written, never threaded, and a falsy
-;; test skips only its own form — the walk continues. Internal
-;; helper for cond-> and cond->>.
-(defun core--cond-thread [g clauses thread-first]
-  (if (empty? clauses)
-    g
-    (let* [test (first clauses)
-           form (second clauses)
-           more (rest (rest clauses))
-           stepped (if (list? form)
-                     (if thread-first
-                       (cons (first form) (cons g (rest form)))
-                       (core--snoc form g))
-                     (list form g))
-           inner (core--cond-thread g more thread-first)]
-      (list 'if test
-            (list 'let (vector g stepped) inner)
-            inner))))
+;; ADR-061 phase 3: hygienic pattern macro; the threaded value binds
+;; once to a template-introduced temp (hygienically renamed, never a
+;; call-site binding), then threading recurses by re-expansion, one
+;; clause per step.
 
 ;; (cond-> expr test1 form1 ...) — threads expr through each form
 ;; whose test (evaluated as written, in order) is truthy, inserted
 ;; as the form's first argument.
-(defmacro cond-> [expr & clauses]
-  (let [g (gensym)]
-    (list 'let (vector g expr) (core--cond-thread g clauses true))))
+(defsyntax cond-> ()
+  ((_ expr) expr)
+  ((_ expr test (f) rest ...)
+    (let [g expr] (if test (cond-> (f g) rest ...) (cond-> g rest ...))))
+  ((_ expr test (f arg rest2 ...) rest ...)
+    (let [g expr] (if test (cond-> (f g arg rest2 ...) rest ...) (cond-> g rest ...))))
+  ((_ expr test f rest ...)
+    (let [g expr] (if test (cond-> (f g) rest ...) (cond-> g rest ...)))))
+
+;; ADR-061 phase 3: hygienic pattern macro, same single-binding
+;; discipline as cond->.
 
 ;; (cond->> expr test1 form1 ...) — threads expr through each form
 ;; whose test (evaluated as written, in order) is truthy, appended
 ;; as the form's last argument.
-(defmacro cond->> [expr & clauses]
-  (let [g (gensym)]
-    (list 'let (vector g expr) (core--cond-thread g clauses false))))
+(defsyntax cond->> ()
+  ((_ expr) expr)
+  ((_ expr test (f) rest ...)
+    (let [g expr] (if test (cond->> (f g) rest ...) (cond->> g rest ...))))
+  ((_ expr test (f arg rest2 ...) rest ...)
+    (let [g expr] (if test (cond->> (f arg rest2 ... g) rest ...) (cond->> g rest ...))))
+  ((_ expr test f rest ...)
+    (let [g expr] (if test (cond->> (f g) rest ...) (cond->> g rest ...)))))
+
+;; ADR-061 phase 3: hygienic pattern macro; the loop limit binds to a
+;; template-introduced temp (hygienically renamed), and recur re-supplies
+;; it every iteration.
 
 ;; (dotimes [i n] & body) — runs body n times with i bound to 0, 1,
 ;; ... n-1, as a loop/recur expansion; returns nil. The binding must
 ;; be a two-element vector.
-(defmacro dotimes [binding & body]
-  (if (or (not (vector? binding)) (not= (count binding) 2))
-    (error "dotimes requires a two-element [i n] vector binding")
-    (let [i (nth binding 0)
-          n (nth binding 1)
-          g (gensym)]
-      ;; recur must re-supply every loop binding, so the unchanged limit
-      ;; rides along.
-      (list 'loop (vector i 0 g n)
-            (list 'if (list '< i g)
-                  (cons 'do (core--snoc body (list 'recur (list '+ i 1) g)))
-                  nil)))))
+(defsyntax dotimes ()
+  ((_ [i n] body ...)
+    (loop [i 0 g n]
+      (if (< i g)
+        (do body ... (recur (+ i 1) g))
+        nil)))
+  ;; Shape refusals: the message text is pinned contract behavior
+  ;; (stdlib_surface_contract dotimes_runs_n_times_with_index), so the
+  ;; malformed shapes expand to the same typed refusal the procedural
+  ;; body raised, at the call site.
+  ((_ [i] body ...)
+    (error "dotimes requires a two-element [i n] vector binding"))
+  ((_ [i n2 e3 rest2 ...] body ...)
+    (error "dotimes requires a two-element [i n] vector binding"))
+  ((_ binding body ...)
+    (error "dotimes requires a two-element [i n] vector binding")))
+
+;; ADR-061 phase 3: hygienic pattern macro; expr binds once to a
+;; hygienic temp, the caller's name slot (destructuring patterns
+;; included) substitutes verbatim into the binder position.
 
 ;; (when-let [name expr] & body) — evaluates expr once; when the
 ;; value is non-nil, binds it to name and evaluates body, returning
@@ -691,14 +694,21 @@
 ;;   ; 预期 10
 ;;   (when-let [x nil] :ran)
 ;;   ; 预期 nil
-(defmacro when-let [binding & body]
-  (if (or (not (vector? binding)) (not= (count binding) 2))
-    (error "when-let requires a two-element [name expr] vector binding")
-    (let [g (gensym)]
-      (list 'let (vector g (nth binding 1))
-            (list 'if (list 'not (list 'nil? g))
-                  (list 'let (vector (nth binding 0) g) (cons 'do body))
-                  nil)))))
+(defsyntax when-let ()
+  ((_ [name expr] body ...)
+    (let [g expr]
+      (if (not (nil? g))
+        (let [name g]
+          (do body ...))
+        nil)))
+  ;; Shape refusal (pinned text, stdlib_contract): any binding slot that
+  ;; is not a two-element vector expands to the same typed refusal.
+  ((_ binding body ...)
+    (error "when-let requires a two-element [name expr] vector binding")))
+
+;; ADR-061 phase 3: hygienic pattern macro; the two clause shapes
+;; carry the then-only and then/else spellings, and every other shape
+;; is refused by the patterns.
 
 ;; (if-let [name expr] then else?) — evaluates expr once; non-nil
 ;; binds it to name and evaluates then; otherwise evaluates else,
@@ -710,19 +720,26 @@
 ;;   ; 预期 :yes
 ;;   (if-let [x nil] :yes :no)
 ;;   ; 预期 :no
-(defmacro if-let [binding & then-else]
-  (if (or (not (vector? binding)) (not= (count binding) 2))
-    (error "if-let requires a two-element [name expr] vector binding")
-    (if (or (empty? then-else) (> (count then-else) 2))
-      (error "if-let requires a then branch and an optional else branch")
-      (let* [g (gensym)
-             then (first then-else)
-             more (rest then-else)
-             else (if (nil? more) nil (first more))]
-        (list 'let (vector g (nth binding 1))
-              (list 'if (list 'not (list 'nil? g))
-                    (list 'let (vector (nth binding 0) g) then)
-                    else))))))
+(defsyntax if-let ()
+  ((_ [name expr] then)
+    (let [g expr]
+      (if (not (nil? g)) (let [name g] then) nil)))
+  ((_ [name expr] then else)
+    (let [g expr]
+      (if (not (nil? g)) (let [name g] then) else)))
+  ;; Refusals (pinned texts, stdlib_contract): a missing then branch and
+  ;; every binding shape other than a two-element vector expand to the
+  ;; same typed refusals the procedural body raised.
+  ((_ [name expr])
+    (error "if-let requires a then branch and an optional else branch"))
+  ((_ [name expr] then else more-rest2 ...)
+    (error "if-let requires a then branch and an optional else branch"))
+  ((_ [name] other ...)
+    (error "if-let requires a two-element [name expr] vector binding"))
+  ((_ [name e2 e3 rest2 ...] other2 ...)
+    (error "if-let requires a two-element [name expr] vector binding"))
+  ((_ nonvec other2 ...)
+    (error "if-let requires a two-element [name expr] vector binding")))
 
 ;; ── Formatting ───────────────────────────────────────────────
 ;; (format fmt & args) renders `{}` positional placeholders and `{{`/`}}`
@@ -855,7 +872,7 @@
 ;; than enforced (ADR-041).
 (defun cell-get [c]
   (if (fn? c)
-    (c :get)
+    (funcall c :get)
     (error "cell-get requires a cell (make-cell)")))
 
 ;; (cell-set! c v) → v — writes v into the cell, visible to the
@@ -863,7 +880,7 @@
 ;; yields. Same non-function refusal as cell-get.
 (defun cell-set! [c v]
   (if (fn? c)
-    (c :set! v)
+    (funcall c :set! v)
     (error "cell-set! requires a cell (make-cell)")))
 
 ;; ── Streams (SICP 3.5) ────────────────────────────────────────
@@ -882,29 +899,34 @@
   (let [ran? false result nil]
     (fn []
       (if ran? result
-        (do (set! result (p)) (set! ran? true) result)))))
+        (do (set! result (funcall p)) (set! ran? true) result)))))
+
+;; ADR-061 phase 3: hygienic pattern macro; core--memo-proc stays a
+;; free reference resolved at the call site.
 
 ;; (delay expr) → promise — a memoized zero-argument function; expr
 ;; runs on the first (force ...) and its value is reused afterwards.
-(defmacro delay [expr]
-  (list 'core--memo-proc (list 'fn '[] expr)))
+(defsyntax delay ()
+  ((_ expr) (core--memo-proc (fn [] expr))))
 
 ;; (force p) → the promise's value, computed exactly once per
 ;; promise. Forcing a non-function is the call machinery's own
 ;; not-a-function refusal.
-(defun force [p] (p))
+(defun force [p] (funcall p))
+
+;; ADR-061 phase 3: hygienic pattern macro.
 
 ;; (cons-stream a b) → stream — the [a (delay b)] binary table: a
 ;; is evaluated now, b only when the tail is first forced.
-(defmacro cons-stream [a b]
-  (list 'list a (list 'core--memo-proc (list 'fn '[] b))))
+(defsyntax cons-stream ()
+  ((_ a b) (list a (core--memo-proc (fn [] b)))))
 
 ;; (stream-car s) → the head of stream s. The empty stream (nil)
 ;; and non-stream values hit car's own typed refusal.
 (defun stream-car [s] (car s))
 
 ;; (stream-cdr s) → the forced tail of s, the next stream cell.
-(defun stream-cdr [s] ((car (cdr s))))
+(defun stream-cdr [s] (funcall (car (cdr s))))
 
 ;; ── Module export marker ─────────────────────────────────────
 ;; All defs above are implicitly exported.

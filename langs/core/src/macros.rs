@@ -9,18 +9,24 @@ use crate::value::{Macro, Value};
 
 /// Apply a macro: bind args (as Sexp data) to params, eval body, return expanded Sexp.
 /// If the body is a `syntax-rules` form, use pattern matching instead of eval.
+/// Bodies under the `defsyntax-rules` head are ADR-061 hygienic pattern
+/// macros and expand through the hygiene layer; plain `syntax-rules`
+/// bodies keep the frozen legacy contract.
 pub fn apply_macro(
     m: &Macro,
     args: &[Sexp],
     _env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Sexp, EvalError> {
-    // Check if the macro body is a syntax-rules form
+    // Check if the macro body is a pattern-macro rules form
     if let Sexp::List(body_list, _) = &m.body {
         if !body_list.is_empty() {
             if let Sexp::Symbol(name, _) = &body_list[0] {
                 if name == "syntax-rules" {
                     return expand_syntax_rules(&m.body, args);
+                }
+                if name == crate::hygiene::HYGIENIC_RULES_HEAD {
+                    return crate::hygiene::expand_hygienic_rules(&m.body, args);
                 }
             }
         }
@@ -35,6 +41,7 @@ pub fn apply_macro(
             body: Sexp::Nil,
             env: m.env.clone(),
             compiled: Some(closure.clone()),
+            doc: Default::default(),
         };
         return crate::bytecode::invoke_function(&function, arg_values, engine)
             .and_then(|value| value_to_sexp(&value));
@@ -117,6 +124,17 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
                 new_map.insert(value_to_sexp(k)?, value_to_sexp(v)?);
             }
             Ok(Sexp::Map(new_map, None))
+        }
+        Value::Set(s) => {
+            // ADR-069: a set goes back to the form the reader gives
+            // it — `(set …)` — so the expansion reads back as the
+            // same set.
+            let mut new_list = Vector::new();
+            new_list.push_back(Sexp::Symbol("set".into(), None));
+            for item in s.items().iter() {
+                new_list.push_back(value_to_sexp(item)?);
+            }
+            Ok(Sexp::List(new_list, None))
         }
         Value::Function(_) => Err(EvalError::macro_error("macro returned a function value")),
         Value::NativeFunction(_) => Err(EvalError::macro_error(
@@ -230,7 +248,7 @@ pub fn expand_syntax_rules(rules: &Sexp, args: &[Sexp]) -> Result<Sexp, EvalErro
 /// `in_ellipsis` marks a match inside an ellipsis repetition: a pattern
 /// variable there binds each element (appends a new binding) instead of
 /// acting as an equality constraint on an earlier binding.
-fn match_single(
+pub(crate) fn match_single(
     pattern: &Sexp,
     arg: &Sexp,
     literals: &[String],
@@ -320,7 +338,7 @@ fn match_single(
 }
 
 /// Match args (as a list) against pattern.
-fn match_pattern(
+pub(crate) fn match_pattern(
     pattern: &Sexp,
     args: &[Sexp],
     literals: &[String],
@@ -334,7 +352,7 @@ fn match_pattern(
 }
 
 /// Check if two Sexp values are structurally equal (ignoring spans).
-fn sexp_equal(a: &Sexp, b: &Sexp) -> bool {
+pub(crate) fn sexp_equal(a: &Sexp, b: &Sexp) -> bool {
     match (a, b) {
         (Sexp::Nil, Sexp::Nil) => true,
         // ADR-053: nil IS the empty list — the two spellings are the
@@ -361,12 +379,13 @@ fn sexp_equal(a: &Sexp, b: &Sexp) -> bool {
     }
 }
 
-static HYGIENE_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-
-/// Rename a template-introduced identifier hygienically.
+/// The legacy renamer draws from the SAME operational-name counter as
+/// the ADR-061 hygiene layer (`hygiene::RENAME_SERIAL`): a legacy
+/// syntax-rules expansion nested inside a hygienic expansion must never
+/// mint the same operational name for a different binder.
 fn hygienic_rename(s: &str, hygiene_map: &mut std::collections::HashMap<String, String>) -> Sexp {
     let renamed = hygiene_map.entry(s.to_string()).or_insert_with(|| {
-        let id = HYGIENE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = crate::hygiene::next_rename_serial();
         format!("{s}__hyg_{id}")
     });
     Sexp::Symbol(renamed.clone(), None)
@@ -712,6 +731,7 @@ mod tests {
             body: Sexp::Nil,
             env: Gc::new(Env::new(None)),
             compiled: None,
+            doc: Default::default(),
         }));
         assert!(value_to_sexp(&f).is_err());
     }
@@ -725,6 +745,7 @@ mod tests {
             body: Sexp::Symbol("x".into(), None),
             env: Gc::new(Env::new(None)),
             compiled: None,
+            doc: Default::default(),
         });
 
         let ctx = make_ctx();

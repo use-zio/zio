@@ -59,7 +59,11 @@ fn meta_recovery_matches_ast_values_and_cleanup() {
             "inner\nlast\n",
         ),
         (
-            "(restart-case (let [r (find-restart 'fallback)] (r 42)) (fallback [v] v))",
+            // The restart procedure from `find-restart` is a protocol
+            // *function value*; ADR-072's strict Lisp-2 requires an
+            // explicit `funcall` to invoke it (CL invokes restart
+            // functions the same way).
+            "(restart-case (let [r (find-restart 'fallback)] (funcall r 42)) (fallback [v] v))",
             42,
             "",
         ),

@@ -61,8 +61,16 @@ pub struct ModuleArtifact {
 /// Namespace a global call-site slot resolves in (ADR-044).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotNs {
+    /// Bare value reads (`[:global "name"]`).
     Value,
+    /// `(function x)` / `#'x` reads — function slots first, then the value
+    /// fallback (ADR-059 order, unchanged by ADR-072).
     Fn,
+    /// ADR-072 strict call heads (`[:global-call "name"]`): function slots
+    /// first, then the global value tier with a callability check — a
+    /// non-callable hit (or no hit at all) is a typed rejection, never a
+    /// silent fallback.
+    Call,
 }
 
 pub struct GlobalSlot {
@@ -172,6 +180,10 @@ pub struct FunctionRecord {
     pub captures: Vector<Value>,
     pub code: Box<[Instruction]>,
     pub debug: Vector<Option<(usize, usize)>>,
+    /// The documentation of this definition (ADR-080). The wire carries
+    /// it so a restored artifact answers `(documentation f)` without
+    /// the source in reach.
+    pub doc: Option<String>,
 }
 
 #[derive(Debug)]
@@ -467,8 +479,40 @@ pub enum Instruction {
     /// `ns` makes the runtime resolution walk function slots first and then
     /// fall back to values (defn names stay callable in head position).
     /// Wire form stays `[:global-fn "name"]`.
+    ///
+    /// ADR-072 narrowed this instruction's role: it now serves only
+    /// `(function x)` / `#'x` reads (the ADR-059 resolution order with the
+    /// value fallback, unchanged). Call heads compile to
+    /// [`Instruction::GlobalCall`], whose slot resolves strictly.
     GlobalFn(u32),
+    /// ADR-072 strict Lisp-2: read a global at a CALL HEAD. Same slot-table
+    /// mechanism as `GlobalFn`, but the slot's `ns` (`SlotNs::Call`) makes
+    /// the runtime resolution walk function slots first, then the global
+    /// value tier with a callability check — callable values (defn names,
+    /// builtins, require imports) call; anything else raises the typed
+    /// `HeadValueHint` error instead of silently falling back. Lexical
+    /// frame slots never participate (the compiler emits
+    /// [`Instruction::HeadNotFunction`] for those sites). Wire form
+    /// `[:global-call "name"]`.
+    GlobalCall(u32),
+    /// ADR-072 strict Lisp-2: raise the typed head error for a symbol head
+    /// the compiler knows is a LEXICAL value binding (let / loop / params
+    /// / local def) with no function-slot shadow. Raised at RUNTIME (not a
+    /// compile rejection) so every face reports the same catchable
+    /// `symbol-not-found` error with the funcall hint. Wire form
+    /// `[:head-not-function "name"]`.
+    HeadNotFunction(String),
+    /// Same strict-head rejection, but the compiler retained the lexical
+    /// value slot so ADR-062 can report a pending definition first.
+    HeadNotFunctionBinding(BindingSource, String),
     SetGlobal(String),
+    /// Begin a value definition before evaluating its initializer (ADR-062).
+    DefineBegin(String),
+    /// Begin a reserved lexical definition in the existing local cell.
+    DefineBeginLocal(usize, String),
+    /// `defvar` check: skip the initializer and leave the current value on
+    /// the stack when bound, otherwise reserve the name and continue.
+    DefineIfUnboundBegin(String, usize),
     Define(String),
     /// Write the function slot (ADR-044 `defun`): the value on top of the
     /// stack becomes the head-namespace binding of `name`. Wire form

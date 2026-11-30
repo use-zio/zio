@@ -53,7 +53,7 @@
 ;; 不让异常顶穿 pump 循环。
 (defn experiments--call [f]
   (try
-    {:ok true :value (f)}
+    {:ok true :value (funcall f)}
     (catch any {:ok false :detail (errors--clean (str *error*))})))
 
 (defn experiments--native-fail [request detail]
@@ -75,7 +75,7 @@
     (if (nil? record)
       (errors--respond request "unknown-session" "会话不存在或已关闭" [] {})
       (if (sessions--owns? record (get ctx :cookie-sid nil))
-        (thunk)
+        (funcall thunk)
         (errors--respond request "ownership-denied"
                          "会话不属于当前调用者" [] {})))))
 

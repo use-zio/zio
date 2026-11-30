@@ -11,9 +11,10 @@ mod bindings;
 mod condition;
 mod control;
 mod data;
+mod doc_forms;
 mod letloop;
-mod mvalues;
 pub(crate) mod module_forms;
+mod mvalues;
 pub(crate) mod patterns;
 pub(crate) mod zos_forms;
 /// Result of evaluating an expression, possibly a recur or tail call.
@@ -44,6 +45,7 @@ impl TailResult {
 pub fn eval_special_form(
     name: &str,
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
@@ -51,7 +53,7 @@ pub fn eval_special_form(
     let Some(handler) = special_form_handler(name) else {
         return Ok(None);
     };
-    handler(args, env, tail, engine).map(Some)
+    handler(args, doc, env, tail, engine).map(Some)
 }
 
 /// The handler for `name`, if it names a special form.
@@ -60,82 +62,132 @@ pub fn eval_special_form(
 /// [`is_special_form_name`] read, so the "is this a call we can skip
 /// collecting argument forms for" predicate cannot drift from the
 /// dispatcher that would have handled it.
-type SpecialHandler = fn(&[Sexp], &Gc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
+type SpecialHandler =
+    fn(&[Sexp], &FormDoc, &Gc<Env>, bool, &dyn EvalEngine) -> Result<TailResult, EvalError>;
+
+/// The documentation block attached to the form being evaluated
+/// (ADR-080). `None` when the form carries no adjacent `;;` block — the
+/// common case, and the reason the parameter is a reference to an
+/// `Option` rather than a `Doc`.
+pub type FormDoc = Option<crate::doc::Doc>;
 
 pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
     // Select before calling: one return slot, not one per handler in debug
     // builds. This dispatcher sits on every recursive AST evaluation path.
     Some(match name {
-        "quote" => |args, _, _, _| data::do_quote(args),
-        "quasiquote" => |args, env, _, engine| data::do_quasiquote(args, env, engine),
-        "unquote" => unquote_outside_quasiquote,
-        "unquote-splicing" => unquote_splicing_outside,
-        "set!" => |args, env, _, engine| data::do_set(args, env, engine),
-        "def" => |args, env, _, engine| bindings::do_def(args, env, engine),
-        "defn" => |args, env, _, engine| bindings::do_defn(args, env, engine),
-        "defun" => |args, env, _, engine| bindings::do_defun(args, env, engine),
-        "flet" => |args, env, _, engine| bindings::do_flet(args, env, engine),
-        "labels" => |args, env, _, engine| bindings::do_labels(args, env, engine),
-        "defvar" => |args, env, _, engine| bindings::do_defvar(args, env, engine),
-        "defparameter" => |args, env, _, engine| bindings::do_defparameter(args, env, engine),
-        "defconstant" => |args, env, _, engine| bindings::do_defconstant(args, env, engine),
-        "function" => |args, env, _, engine| bindings::do_function(args, env, engine),
-        "if" => control::do_if,
-        "do" => control::do_do,
-        "fn" => |args, env, _, _| bindings::do_fn(args, env),
+        "quote" => |args, _doc, _, _, _| data::do_quote(args),
+        "quasiquote" => |args, _doc, env, _, engine| data::do_quasiquote(args, env, engine),
+        "unquote" => {
+            |args, _doc, env, tail, engine| unquote_outside_quasiquote(args, env, tail, engine)
+        }
+        "unquote-splicing" => {
+            |args, _doc, env, tail, engine| unquote_splicing_outside(args, env, tail, engine)
+        }
+        "set!" => |args, _doc, env, _, engine| data::do_set(args, env, engine),
+        "def" => |args, doc, env, _, engine| bindings::do_def(args, doc, env, engine),
+        "defn" => |args, doc, env, _, engine| bindings::do_defn(args, doc, env, engine),
+        "defun" => |args, doc, env, _, engine| bindings::do_defun(args, doc, env, engine),
+        "flet" => |args, _doc, env, _, engine| bindings::do_flet(args, env, engine),
+        "labels" => |args, _doc, env, _, engine| bindings::do_labels(args, env, engine),
+        "defvar" => |args, doc, env, _, engine| bindings::do_defvar(args, doc, env, engine),
+        "defparameter" => {
+            |args, doc, env, _, engine| bindings::do_defparameter(args, doc, env, engine)
+        }
+        "defconstant" => {
+            |args, doc, env, _, engine| bindings::do_defconstant(args, doc, env, engine)
+        }
+        "function" => |args, _doc, env, _, engine| bindings::do_function(args, env, engine),
+        // ADR-080: the documentation accessor and its setter. Both are
+        // queries — reading a doc never runs the target.
+        "documentation" => {
+            |args, _doc, env, _, engine| doc_forms::do_documentation(args, _doc, env, engine)
+        }
+        "set-documentation" => {
+            |args, _doc, env, _, engine| doc_forms::do_set_documentation(args, _doc, env, engine)
+        }
+        "if" => |args, _doc, env, tail, engine| control::do_if(args, env, tail, engine),
+        "do" => |args, _doc, env, tail, engine| control::do_do(args, env, tail, engine),
+        "fn" => |args, _doc, env, _, _| bindings::do_fn(args, env),
         // ADR-050 Multiple Values: the return-protocol forms. `values`
         // is the sole explicit multi-value producer and a reserved word.
-        "values" => |args, env, _, engine| mvalues::do_values(args, env, engine),
-        "multiple-value-bind" => |args, env, _, engine| {
-            mvalues::do_multiple_value_bind(args, env, engine)
-        },
-        "multiple-value-list" => |args, env, _, engine| {
-            mvalues::do_multiple_value_list(args, env, engine)
-        },
-        "nth-value" => |args, env, _, engine| mvalues::do_nth_value(args, env, engine),
-        "multiple-value-call" => |args, env, _, engine| {
-            mvalues::do_multiple_value_call(args, env, engine)
-        },
+        "values" => |args, _doc, env, _, engine| mvalues::do_values(args, env, engine),
+        "multiple-value-bind" => {
+            |args, _doc, env, _, engine| mvalues::do_multiple_value_bind(args, env, engine)
+        }
+        "multiple-value-list" => {
+            |args, _doc, env, _, engine| mvalues::do_multiple_value_list(args, env, engine)
+        }
+        "nth-value" => |args, _doc, env, _, engine| mvalues::do_nth_value(args, env, engine),
+        "multiple-value-call" => {
+            |args, _doc, env, _, engine| mvalues::do_multiple_value_call(args, env, engine)
+        }
         // ADR-044 L1 增补注: `lambda` is the permanent CL-style alias of
         // `fn` (same three-state param dispatch); the head position and
         // `(function (lambda …))` resolve through this arm.
-        "lambda" => |args, env, _, _| bindings::do_fn(args, env),
-        "let" => letloop::do_let,
-        "let*" => letloop::do_let_star,
-        "loop" => |args, env, _, engine| letloop::do_loop(args, env, engine),
-        "recur" => letloop::do_recur,
-        "defmacro" => |args, env, _, engine| bindings::do_defmacro(args, env, engine),
-        "and" => control::do_and,
-        "or" => control::do_or,
-        "cond" => control::do_cond,
-        "module" => |args, env, _, engine| module_forms::do_module(args, env, engine),
-        "require" => |args, env, _, engine| module_forms::do_require(args, env, engine),
-        "export" => |args, env, _, engine| module_forms::do_export(args, env, engine),
-        "defclass" => |args, env, _, engine| zos_forms::do_defclass(args, env, engine),
-        "defgeneric" => |args, env, _, engine| zos_forms::do_defgeneric(args, env, engine),
-        "defmethod" => |args, env, _, engine| zos_forms::do_defmethod(args, env, engine),
-        "call-next-method" => {
-            |args, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
+        "lambda" => |args, _doc, env, _, _| bindings::do_fn(args, env),
+        "let" => |args, _doc, env, tail, engine| letloop::do_let(args, env, tail, engine),
+        "let*" => |args, _doc, env, tail, engine| letloop::do_let_star(args, env, tail, engine),
+        "loop" => |args, _doc, env, _, engine| letloop::do_loop(args, env, engine),
+        "recur" => |args, _doc, env, tail, engine| letloop::do_recur(args, env, tail, engine),
+        "defmacro" => |args, doc, env, _, engine| bindings::do_defmacro(args, doc, env, engine),
+        // ADR-061: the hygienic pattern-macro form. A special form like
+        // defmacro (reserved head — a macro cannot shadow it), storing a
+        // rules body that expansion routes to the hygiene layer.
+        "defsyntax" => |args, _doc, env, _, engine| bindings::do_defsyntax(args, env, engine),
+        "and" => |args, _doc, env, tail, engine| control::do_and(args, env, tail, engine),
+        "or" => |args, _doc, env, tail, engine| control::do_or(args, env, tail, engine),
+        "cond" => |args, _doc, env, tail, engine| control::do_cond(args, env, tail, engine),
+        "module" => |args, doc, env, _, engine| module_forms::do_module(args, doc, env, engine),
+        "require" => |args, _doc, env, _, engine| module_forms::do_require(args, env, engine),
+        "export" => |args, _doc, env, _, engine| module_forms::do_export(args, env, engine),
+        "defclass" => |args, doc, env, _, engine| zos_forms::do_defclass(args, doc, env, engine),
+        // ADR-068: the transactional redefinition — the diff against the
+        // committed revision decides whether the transaction may commit.
+        "update-class" => {
+            |args, doc, env, _, engine| zos_forms::do_update_class(args, doc, env, engine)
         }
-        "defpackage" => |args, env, _, engine| zos_forms::do_defpackage(args, env, engine),
-        "try" => zos_forms::do_try,
-        "with-handlers" => condition::do_with_handlers,
-        "restart-case" => condition::do_restart_case,
-        "invoke-restart" => condition::do_invoke_restart,
-        "find-restart" => condition::do_find_restart,
-        "unwind-protect" => condition::do_unwind_protect,
-        "condition?" => condition::do_condition_q,
-        "signal-condition!" => condition::do_signal_condition,
-        "error!" => condition::do_error_bang,
+        "defgeneric" => {
+            |args, doc, env, _, engine| zos_forms::do_defgeneric(args, doc, env, engine)
+        }
+        "defmethod" => |args, doc, env, _, engine| zos_forms::do_defmethod(args, doc, env, engine),
+        "call-next-method" => {
+            |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
+        }
+        "defpackage" => |args, _doc, env, _, engine| zos_forms::do_defpackage(args, env, engine),
+        "try" => |args, _doc, env, tail, engine| zos_forms::do_try(args, env, tail, engine),
+        "with-handlers" => {
+            |args, _doc, env, tail, engine| condition::do_with_handlers(args, env, tail, engine)
+        }
+        "restart-case" => {
+            |args, _doc, env, tail, engine| condition::do_restart_case(args, env, tail, engine)
+        }
+        "invoke-restart" => {
+            |args, _doc, env, tail, engine| condition::do_invoke_restart(args, env, tail, engine)
+        }
+        "find-restart" => {
+            |args, _doc, env, tail, engine| condition::do_find_restart(args, env, tail, engine)
+        }
+        "unwind-protect" => {
+            |args, _doc, env, tail, engine| condition::do_unwind_protect(args, env, tail, engine)
+        }
+        "condition?" => {
+            |args, _doc, env, tail, engine| condition::do_condition_q(args, env, tail, engine)
+        }
+        "signal-condition!" => {
+            |args, _doc, env, tail, engine| condition::do_signal_condition(args, env, tail, engine)
+        }
+        "error!" => {
+            |args, _doc, env, tail, engine| condition::do_error_bang(args, env, tail, engine)
+        }
         // call-cc / dynamic-wind are VM-only control forms (WP-06,
         // ADR-021): the AST evaluator is stage-0 mechanism and rejects
         // them with a typed error instead of a second semantic surface.
-        "call-cc" => |_, _, _, _| {
+        "call-cc" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "call-cc requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
             ))
         },
-        "dynamic-wind" => |_, _, _, _| {
+        "dynamic-wind" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "dynamic-wind requires the instruction VM (ADR-021); the AST evaluator is stage-0 mechanism only",
             ))
@@ -143,12 +195,12 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         // perform / handle are VM-only control forms (ADR-043 S1, same
         // rule as call-cc/dynamic-wind): delimited continuations are
         // frame-machine mechanism, not a second AST semantic surface.
-        "perform" => |_, _, _, _| {
+        "perform" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "perform requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
             ))
         },
-        "handle" => |_, _, _, _| {
+        "handle" => |_, _doc, _, _, _| {
             Err(EvalError::invalid_form(
                 "handle requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only",
             ))
@@ -212,8 +264,8 @@ pub fn binding_pairs(binding_sexp: &Sexp) -> Result<Vec<(&Sexp, &Sexp)>, EvalErr
             )));
         }
     };
-    let grouped = matches!(binding_sexp, Sexp::List(..))
-        && matches!(items.first(), Some(Sexp::List(..)));
+    let grouped =
+        matches!(binding_sexp, Sexp::List(..)) && matches!(items.first(), Some(Sexp::List(..)));
     let mut pairs = Vec::new();
     if grouped {
         for group in items {
@@ -307,6 +359,99 @@ pub fn parse_params(param_sexp: &Sexp) -> Result<(Vector<String>, Option<String>
     Ok((names, rest_param))
 }
 
+/// Reserve same-scope definitions before entering a lexical body. The
+/// compiler does the same pass so a local forward reference sees the pending
+/// binding, not an outer value or a missing-symbol result.
+pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
+    if !env.is_frame() {
+        return;
+    }
+
+    fn reserve_quasi(form: &Sexp, depth: u32, env: &Gc<Env>) {
+        if let Sexp::List(items, _) = form
+            && items.len() == 2
+            && let Sexp::Symbol(op, _) = &items[0]
+        {
+            match (op.as_str(), depth) {
+                ("quasiquote", _) => return reserve_quasi(&items[1], depth + 1, env),
+                ("unquote" | "unquote-splicing", 1) => return reserve(&items[1], env),
+                ("unquote" | "unquote-splicing", _) => {
+                    return reserve_quasi(&items[1], depth - 1, env);
+                }
+                _ => {}
+            }
+        }
+        match form {
+            Sexp::List(items, _) | Sexp::Vector(items, _) => {
+                for child in items {
+                    reserve_quasi(child, depth, env);
+                }
+            }
+            Sexp::Map(items, _) => {
+                for (key, value) in items {
+                    reserve_quasi(key, depth, env);
+                    reserve_quasi(value, depth, env);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reserve(form: &Sexp, env: &Gc<Env>) {
+        match form {
+            Sexp::List(items, _) if !items.is_empty() => {
+                let head = match &items[0] {
+                    Sexp::Symbol(name, _) => name.as_str(),
+                    _ => return,
+                };
+                match head {
+                    "def" | "defn" => {
+                        if let Some(Sexp::Symbol(name, span)) = items.get(1) {
+                            env.reserve_definition(name.clone(), *span);
+                        }
+                        if head == "def" && items.len() > 2 {
+                            reserve(&items[2], env);
+                        }
+                    }
+                    "quasiquote" => {
+                        if let Some(template) = items.get(1) {
+                            reserve_quasi(template, 1, env);
+                        }
+                    }
+                    "fn" | "lambda" | "let" | "let*" | "loop" | "module" | "defun" | "defmacro"
+                    | "defsyntax" | "defmethod" | "quote" | "catch" => {}
+                    "restart-case" => {
+                        if items.len() > 1 {
+                            reserve(&items[1], env);
+                        }
+                    }
+                    _ => {
+                        for child in items.iter().skip(1) {
+                            reserve(child, env);
+                        }
+                    }
+                }
+            }
+            Sexp::List(items, _) | Sexp::Vector(items, _) => {
+                for child in items {
+                    reserve(child, env);
+                }
+            }
+            Sexp::Map(items, _) => {
+                for (key, value) in items {
+                    reserve(key, env);
+                    reserve(value, env);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for expr in exprs {
+        reserve(expr, env);
+    }
+}
+
 /// Evaluate a sequence of body expressions, returning the last value.
 pub fn eval_last_body(
     exprs: &[Sexp],
@@ -314,6 +459,7 @@ pub fn eval_last_body(
     tail: bool,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    reserve_local_definitions(exprs, env);
     let len = exprs.len();
     for (i, expr) in exprs.iter().enumerate() {
         let is_last = i == len - 1;

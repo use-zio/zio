@@ -204,12 +204,16 @@ fn scheduler_spawn(
         state.next_token += 1;
         state.next_token
     };
+    let identity = state.new_fiber_identity();
     state.fibers.insert(
         id,
         Fiber {
             snapshot: None,
             entry: Some(args[1].clone()),
             scope: None,
+            future: None,
+            identity,
+            waiting: None,
         },
     );
     state.ready.push_back(id);

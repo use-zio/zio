@@ -287,6 +287,7 @@ fn build_container(
                 external: external_data,
                 hooks: hook_entries,
                 extra_entries: extra,
+                strip_doc: false,
             };
             let bytes = save_zioge(&ctx, &root_values, &ImageLimits::default(), &spec)
                 .expect("fixture save");

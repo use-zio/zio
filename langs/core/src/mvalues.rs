@@ -5,9 +5,11 @@
 //! (`multiple-value-bind` / `multiple-value-list` / `nth-value` /
 //! `multiple-value-call`) take-and-clear it. A `None` register means the
 //! last delivery was a plain single value — the consumer falls back to
-//! the primary on the stack. Non-local exits (continuation resume,
-//! pause/restore delivery) clear the register: multiple values do not
-//! survive a call-cc round trip (typed contract, ADR-050 §2).
+//! the primary on the stack. Non-local exits clear the register first;
+//! continuation resume then re-delivers the full value vector from the
+//! continuation snapshot — multiple values DO survive a call-cc round
+//! trip via the reentry channel (ADR-073). Pause/restore and
+//! effect-resume mirror boundaries keep single values (ADR-073 decision).
 //!
 //! Thread-local because the VM run loop, the AST evaluator and the
 //! bootstrap meta evaluator all live on the evaluating thread (the same

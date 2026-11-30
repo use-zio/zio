@@ -31,17 +31,28 @@ fn apply_generic_function(
     args: Vec<Value>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    let arg_classes: Vec<ClassRef> = args.iter().map(value_class_ref).collect();
+    let arg_classes: Vec<ClassRef> = args
+        .iter()
+        .map(|value| value_class_ref(value, engine))
+        .collect::<Result<Vec<_>, _>>()?;
+    // ADR-068 决定 2: the resolved revisions are pinned for the whole
+    // call — a commit during the call does not change what the in-flight
+    // call sees.
+    let _pins: Vec<crate::zos::class::VersionPin> = arg_classes
+        .iter()
+        .filter_map(|class| {
+            class.version.as_ref().map(|version| {
+                crate::zos::class::VersionPin::push(&version.identity, version.number)
+            })
+        })
+        .collect();
     let dispatch = {
         let gf = &*gf_obj.gf;
         gf.dispatch(&arg_classes)?
     };
     let gf_name = gf_obj.gf.name.clone();
 
-    let arg_names = arg_classes
-        .iter()
-        .map(|c| &c.name)
-        .collect::<Vec<_>>();
+    let arg_names = arg_classes.iter().map(|c| &c.name).collect::<Vec<_>>();
 
     if dispatch.primary.is_empty() {
         if dispatch.around.is_empty() {
@@ -141,11 +152,7 @@ fn build_primary_combination(
             // Execute :after methods (least specific first → reverse order),
             // once, after the whole primary chain returns normally.
             for m in after.iter().rev() {
-                crate::bytecode::call_value(
-                    Value::Function(m.body.clone()),
-                    args.clone(),
-                    engine,
-                )?;
+                crate::bytecode::call_value(Value::Function(m.body.clone()), args.clone(), engine)?;
             }
 
             Ok(result)
@@ -190,18 +197,32 @@ fn build_around_wrappers(
 ///
 /// Instances keep their full class (resolved superclasses + C3 cpl) in the
 /// object header — reuse it so inherited methods and specificity ordering
-/// see the real hierarchy instead of a name-only placeholder.
-pub fn value_class_ref(v: &Value) -> ClassRef {
+/// see the real hierarchy instead of a name-only placeholder. ADR-068: an
+/// instance is upgraded to its class's current revision first, so the
+/// dispatch sees the revision the instance now presents.
+pub fn value_class_ref(v: &Value, engine: &dyn EvalEngine) -> Result<ClassRef, EvalError> {
     if let Value::Object(o) = v {
-        return o.header().class.clone();
+        if let Some(instance) = o
+            .inner()
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+        {
+            // A failing migration function is reported here — the
+            // instance stays on its old revision and the call fails.
+            crate::zos::class::ensure_migrated(instance, engine)?;
+            return Ok(crate::zos::class::instance_view_class(instance));
+        }
+        return Ok(o.header().class.clone());
     }
     let name = value_class_name(v);
-    Gc::new(Class {
+    Ok(Gc::new(Class {
+        version: None,
+        doc: Default::default(),
         name: name.clone(),
         superclasses: Vec::new(),
         slots: Vec::new(),
         cpl: vec![name],
-    })
+    }))
 }
 
 /// Get the class name string for any Value.
@@ -219,6 +240,7 @@ fn value_class_name(v: &Value) -> String {
         Value::List(_, _) => "List".into(),
         Value::Vector(_) => "Vector".into(),
         Value::Map(_) => "Map".into(),
+        Value::Set(_) => "Set".into(),
         Value::Function(_) => "Function".into(),
         Value::NativeFunction(_) => "NativeFunction".into(),
         Value::Macro(_) => "Macro".into(),

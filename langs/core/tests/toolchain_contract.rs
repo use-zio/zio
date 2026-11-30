@@ -86,7 +86,7 @@ fn lexical_bindings_and_captured_mutation() {
     );
     contract(
         "(let* [n 0 bump (fn [] (set! n (+ n 1))) read (fn [] n)]\n\
-         (bump) (bump) [(read) n])",
+         (funcall bump) (funcall bump) [(funcall read) n])",
         integers(&[2, 2]),
         "",
     );
@@ -381,6 +381,7 @@ fn integer_precision_and_division() {
 #[derive(Debug, PartialEq)]
 enum ErrorPayload {
     Symbol(String),
+    Uninitialized(String, Option<(usize, usize)>),
     NotFunction(String),
     Arity(usize, usize),
     MinArity(usize, usize),
@@ -392,6 +393,9 @@ enum ErrorPayload {
     Macro,
     RecurNotTail,
     RecurWithoutLoop,
+    /// ADR-067: the typed self-deref deadlock — it names the future it
+    /// is about (`{:type :deadlock :future <id>}`).
+    FutureDeadlock(u64),
     Custom,
 }
 
@@ -399,11 +403,34 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
     use EvalError::*;
     let (payload, context) = match error {
         SymbolNotFound(name, span) => (ErrorPayload::Symbol(name.clone()), span),
-        // ADR-044: all three resolution rejections carry a name payload and
-        // stay in the symbol-not-found catch family.
-        UndefinedFunction(name, span) | FunctionHint(name, span) | SpecialFormHint(name, span) => {
-            (ErrorPayload::Symbol(name.clone()), span)
-        }
+        UninitializedBinding {
+            name,
+            definition_site,
+            span,
+        } => (
+            ErrorPayload::Uninitialized(
+                name.clone(),
+                definition_site.map(|site| (site.line, site.col)),
+            ),
+            span,
+        ),
+        // ADR-044: all resolution rejections carry a name payload and
+        // stay in the symbol-not-found catch family (ADR-072 adds the
+        // strict head rejection to the same family).
+        UndefinedFunction(name, span)
+        | FunctionHint(name, span)
+        | HeadValueHint(name, span)
+        | SpecialFormHint(name, span)
+        // ADR-081: the missing generic function stays in the
+        // symbol-not-found family.
+        | GenericFunctionNotFound(name, span) => (ErrorPayload::Symbol(name.clone()), span),
+        // ADR-081: the target is bound to something else — a type
+        // rejection, with the found kind in the payload.
+        NotAGenericFunction {
+            name,
+            found,
+            span,
+        } => (ErrorPayload::Type("GenericFunction", found.clone()), span),
         UnhandledEffect(op, span) => (ErrorPayload::Symbol(op.clone()), span),
         // Never surfaces through an envelope: the scheduler driver
         // converts the park before any error boundary sees it.
@@ -441,6 +468,9 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         RecurWithoutLoop { span } => (ErrorPayload::RecurWithoutLoop, span),
         Cancelled { span, .. } => (ErrorPayload::Custom, span), // harness-only: no structured variant here
         CapabilityDenied { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-065 / ADR-079 §9.3: the barrier refusal is typed, but this
+        // contract does not exercise it — it records the payload shape.
+        ContinuationBarrier { span, .. } => (ErrorPayload::Custom, span),
         TimedOut { span, .. } => (ErrorPayload::Custom, span),
         LoadError(_, span) => (ErrorPayload::Custom, span),
         Condition { span, .. } => (ErrorPayload::Custom, span),
@@ -453,6 +483,11 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         ReadOnlyPath { span, .. } => (ErrorPayload::Custom, span),
         QuotaExceeded { span, .. } => (ErrorPayload::Custom, span),
         EncodingError { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-067: the deref park request never surfaces through an
+        // envelope (the VM turns it into a park slice); the typed
+        // self-deref deadlock does surface and keeps its future id.
+        FuturePark { span, .. } => (ErrorPayload::Custom, span),
+        FutureDeadlock { future, span } => (ErrorPayload::FutureDeadlock(*future), span),
         Custom(_, span) => (ErrorPayload::Custom, span),
     };
     (payload, context.span)
@@ -479,6 +514,25 @@ fn error_contract(
                 SOURCE,
                 "{engine:?}"
             );
+        }
+    }
+}
+
+fn uninitialized_contract(source: &str, expected_name: &str) {
+    for engine in ENGINES {
+        let (ctx, _) = context(&[]);
+        let error = execute(engine, &ctx, source).expect_err("pending read must fail");
+        match error {
+            EvalError::UninitializedBinding {
+                name,
+                definition_site,
+                span,
+            } => {
+                assert_eq!(name, expected_name, "{engine:?}: {source}");
+                assert!(definition_site.is_some(), "{engine:?}: {source}");
+                assert!(span.span.is_some(), "{engine:?}: {source}");
+            }
+            other => panic!("{engine:?}: {source} expected UninitializedBinding, got {other:?}"),
         }
     }
 }
@@ -644,26 +698,24 @@ fn local_definitions_shadow_outer_bindings() {
     ] {
         contract(source, Value::Integer(1), "");
     }
-    contract("(let [x 1] (defn x [] 2) (x))", Value::Integer(2), "");
-    contract("(defn f [x] (def x 2) x) (f 1)", Value::Integer(2), "");
     contract(
-        "(let [x 1] (let [] (def x (+ x 1)) x))",
+        "(let [x 1] (defn x [] 2) (funcall x))",
         Value::Integer(2),
         "",
     );
-    contract(
-        "(let [x 1] (let [] (defn f [] x) (def before (f)) (def x 2) [before (f)]))",
-        integers(&[1, 2]),
-        "",
+    contract("(defn f [x] (def x 2) x) (f 1)", Value::Integer(2), "");
+    uninitialized_contract("(let [x 1] (let [] (def x (+ x 1)) x))", "x");
+    uninitialized_contract(
+        "(let [x 1] (let [] (defn f [] x) (def before (funcall f)) (def x 2) [before (funcall f)]))",
+        "x",
     );
-    contract(
-        "(def g 1) (let [] (defn f [] g) (def before (f)) (def g 2) [before (f)])",
-        integers(&[1, 2]),
-        "",
+    uninitialized_contract(
+        "(def g 1) (let [] (defn f [] g) (def before (funcall f)) (def g 2) [before (funcall f)])",
+        "g",
     );
     contract(
         "(let [x 1] (let [] (if false (def x 2) nil) (set! x 3)) x)",
-        Value::Integer(3),
+        Value::Integer(1),
         "",
     );
     contract(
@@ -676,34 +728,34 @@ fn local_definitions_shadow_outer_bindings() {
 #[test]
 fn local_forward_definitions_share_bindings() {
     contract(
-        "(let [] (defn f [] (g)) (defn g [] 7) (f))",
+        "(let [] (defn f [] (funcall g)) (defn g [] 7) (funcall f))",
         Value::Integer(7),
         "",
     );
     contract(
-        "(let [] (defn f [] g) (def g 7) (f))",
+        "(let [] (defn f [] g) (def g 7) (funcall f))",
         Value::Integer(7),
         "",
     );
     contract(
         "(let []\n\
-           (defn even-local [n] (if (= n 0) true (odd-local (- n 1))))\n\
-           (defn odd-local [n] (if (= n 0) false (even-local (- n 1))))\n\
-           (even-local 1000))",
+           (defn even-local [n] (if (= n 0) true (funcall odd-local (- n 1))))\n\
+           (defn odd-local [n] (if (= n 0) false (funcall even-local (- n 1))))\n\
+           (funcall even-local 1000))",
         Value::Boolean(true),
         "",
     );
     for source in [
-        "(let [] (defn f [] g) (if true (def g 7) nil) (f))",
-        "(let [] (defn f [] g) (do (def g 7)) (f))",
-        "(let [] (defn f [] g) `(,(def g 7)) (f))",
-        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (f))",
-        "(let [] (defn f [] g) `(,`(,(def g 7))) (f))",
+        "(let [] (defn f [] g) (if true (def g 7) nil) (funcall f))",
+        "(let [] (defn f [] g) (do (def g 7)) (funcall f))",
+        "(let [] (defn f [] g) `(,(def g 7)) (funcall f))",
+        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (funcall f))",
+        "(let [] (defn f [] g) `(,`(,(def g 7))) (funcall f))",
     ] {
         contract(source, Value::Integer(7), "");
     }
     contract(
-        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (f))",
+        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (funcall f))",
         Value::Integer(1),
         "",
     );
@@ -722,12 +774,12 @@ fn vm_non_tail_calls_return_and_unwind_without_rust_recursion() {
 }
 
 #[test]
-fn forward_bindings_remain_unbound_until_definition() {
+fn forward_bindings_are_present_but_uninitialized_until_definition() {
     for source in [
         "(let [] g (def g 7))",
-        "(let [] (defn f [] (g)) (f) (defn g [] 7))",
+        "(let [] (defn f [] (funcall g)) (funcall f) (defn g [] 7))",
     ] {
-        error_contract(source, ErrorPayload::Symbol("g".into()), "", None, &[]);
+        uninitialized_contract(source, "g");
     }
 }
 

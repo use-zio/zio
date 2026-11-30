@@ -83,7 +83,10 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "",
         ),
         (
-            "(restart-case (let [r (find-restart 'fallback)] (r 42)) (fallback [v] v))",
+            // ADR-072: the restart procedure is a protocol-provided value —
+            // it lives in the value namespace, so it is invoked with
+            // funcall, never in head position.
+            "(restart-case (let [r (find-restart 'fallback)] (funcall r 42)) (fallback [v] v))",
             42,
             "",
         ),
@@ -155,7 +158,12 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "",
         ),
         (
-            "(let [] (unwind-protect 0 (defn f [] (g)) (defn g [] 42)) (f))",
+            // ADR-072: a name bound in a lexical frame is a VALUE binding
+            // (`defn` binds the value slot; ADR-059 决定 1 moves defn into
+            // the function namespace as a separate acceptance), so the
+            // calls to it go through funcall — same discipline as the
+            // protocol-provided callables.
+            "(let [] (unwind-protect 0 (defn f [] (funcall g)) (defn g [] 42)) (funcall f))",
             42,
             "",
         ),

@@ -214,6 +214,7 @@ pub(crate) fn value_to_record(
         captures,
         code: code.into_boxed_slice(),
         debug,
+        doc: None,
     };
     validate_declarations(&record)?;
     Ok(record)
@@ -582,7 +583,21 @@ pub(crate) fn value_to_instruction(
             let name = str_arg(1)?;
             Instruction::GlobalFn(alloc_global_slot(slots, &name, SlotNs::Fn)?)
         }
+        "global-call" => {
+            let name = str_arg(1)?;
+            Instruction::GlobalCall(alloc_global_slot(slots, &name, SlotNs::Call)?)
+        }
+        "head-not-function" => Instruction::HeadNotFunction(str_arg(1)?),
+        "head-not-function-binding" => Instruction::HeadNotFunctionBinding(
+            value_to_binding_source(&arg(1)?)?.ok_or_else(|| {
+                EvalError::invalid_form("head-not-function-binding needs a slot source")
+            })?,
+            str_arg(2)?,
+        ),
         "set-global" => Instruction::SetGlobal(str_arg(1)?),
+        "define-begin" => Instruction::DefineBegin(str_arg(1)?),
+        "define-begin-local" => Instruction::DefineBeginLocal(int_arg(1)?, str_arg(2)?),
+        "define-if-unbound-begin" => Instruction::DefineIfUnboundBegin(str_arg(1)?, int_arg(2)?),
         "define" => Instruction::Define(str_arg(1)?),
         "define-fn" => Instruction::DefineFn(str_arg(1)?),
         "define-if-unbound" => Instruction::DefineIfUnbound(str_arg(1)?),
@@ -1273,10 +1288,37 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Keyword("global-fn".into()),
             Value::String(slot_name(*index)),
         ),
+        Instruction::GlobalCall(index) => vv(
+            Value::Keyword("global-call".into()),
+            Value::String(slot_name(*index)),
+        ),
+        Instruction::HeadNotFunction(name) => vv(
+            Value::Keyword("head-not-function".into()),
+            Value::String(name.clone()),
+        ),
+        Instruction::HeadNotFunctionBinding(source, name) => Value::Vector(Arc::new(vector![
+            Value::Keyword("head-not-function-binding".into()),
+            binding_source_to_value(&Some(source.clone())),
+            Value::String(name.clone()),
+        ])),
         Instruction::SetGlobal(s) => vv(
             Value::Keyword("set-global".into()),
             Value::String(s.clone()),
         ),
+        Instruction::DefineBegin(s) => vv(
+            Value::Keyword("define-begin".into()),
+            Value::String(s.clone()),
+        ),
+        Instruction::DefineBeginLocal(slot, name) => Value::Vector(Arc::new(vector![
+            Value::Keyword("define-begin-local".into()),
+            Value::Integer(*slot as i64),
+            Value::String(name.clone()),
+        ])),
+        Instruction::DefineIfUnboundBegin(name, target) => Value::Vector(Arc::new(vector![
+            Value::Keyword("define-if-unbound-begin".into()),
+            Value::String(name.clone()),
+            Value::Integer(*target as i64),
+        ])),
         Instruction::Define(s) => vv(Value::Keyword("define".into()), Value::String(s.clone())),
         Instruction::DefineFn(s) => {
             vv(Value::Keyword("define-fn".into()), Value::String(s.clone()))

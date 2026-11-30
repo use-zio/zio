@@ -127,7 +127,7 @@ fn continuation_is_multi_shot() {
              (def k nil)
              (def result (call-cc (fn [c] (do (set! k c) (bump)))))
              (def visited result)
-             (if (< result 3) (k (+ result 1)) nil)
+             (if (< result 3) (funcall k (+ result 1)) nil)
              [visited result entries])"#,
     );
     let items = match &out {
@@ -162,7 +162,7 @@ fn continuation_is_a_first_class_value() {
         r#"(do
              (def k nil)
              (def probe (call-cc (fn [c] (do (set! k c) :captured))))
-             (def invoke-later (fn [v] (k v)))
+             (def invoke-later (fn [v] (funcall k v)))
              (if (= probe :captured) (invoke-later :resumed) probe))"#,
     );
     assert_eq!(out, Value::Keyword("resumed".into()));
@@ -178,12 +178,12 @@ fn escape_runs_abandoned_cleanups_without_rewinding_effects() {
         &s,
         "cleanup-order",
         r#"(do
-             (def log nil)
+             (def log [])
              (def note (fn [x] (set! log (conj log x)) nil))
              (def r nil)
              (unwind-protect
                (do
-                 (unwind-protect (do (note :body) (def r (call-cc (fn [k] (k :escaped)))))
+                 (unwind-protect (do (note :body) (def r (call-cc (fn [k] (funcall k :escaped)))))
                                  (note :inner-cleanup))
                  (note :after-inner))
                (note :outer-cleanup))
@@ -205,10 +205,10 @@ fn escape_cleanup_order() {
         &s,
         "cleanup-trail",
         r#"(do
-             (def log nil)
+             (def log [])
              (def note (fn [x] (set! log (conj log x)) nil))
              (def r (unwind-protect
-                      (call-cc (fn [k] (do (note :captured) (k :escaped))))
+                      (call-cc (fn [k] (do (note :captured) (funcall k :escaped))))
                       (note :cleanup)))
              [log r])"#,
     );
@@ -243,7 +243,7 @@ fn rooted_continuation_survives_collection_and_still_invokes() {
              (def k nil)
              (def stage (call-cc (fn [c] (do (set! k c) :first))))
              (if (= stage :first)
-               (do (gc-collect) (k :second))
+               (do (gc-collect) (funcall k :second))
                nil)
              stage)"#,
     );
@@ -267,7 +267,7 @@ fn reentry_spends_fuel_and_exhaustion_stops_resumed_execution() {
         r#"(do
              (def k nil)
              (def stage (call-cc (fn [c] (do (set! k c) :start))))
-             (if (= stage :start) (k :go) nil)
+             (if (= stage :start) (funcall k :go) nil)
              stage)"#,
     );
     assert!(warm.error.is_none(), "{:?}", warm.error);
@@ -287,7 +287,7 @@ fn reentry_spends_fuel_and_exhaustion_stops_resumed_execution() {
              (def k nil)
              (def stage (call-cc (fn [c] (do (set! k c) :start))))
              (if (= stage :start)
-                 (k (fn loop2 [] (loop2)))
+                 (funcall k (fn loop2 [] (loop2)))
                  nil)
              (stage nil))"#,
     );
@@ -331,7 +331,7 @@ fn continuation_arity_is_enforced() {
         r#"(do
              (def k nil)
              (def stage (call-cc (fn [c] (do (set! k c) :first))))
-             (if (= stage :first) (k 1 2 3) nil)
+             (if (= stage :first) (funcall k 1 2 3) nil)
              stage))"#,
     );
     assert!(r.error.is_some(), "multi-value delivery must be rejected");
@@ -350,7 +350,7 @@ fn continuation_arity_is_enforced() {
 #[test]
 fn form_matrix_top_level_direct() {
     let s = session();
-    let out = eval(&s, "top-direct", r#"(call-cc (fn [k] (k 5)))"#);
+    let out = eval(&s, "top-direct", r#"(call-cc (fn [k] (funcall k 5)))"#);
     assert_eq!(out, Value::Integer(5));
 }
 
@@ -363,7 +363,7 @@ fn form_matrix_tail_position() {
         &s,
         "tail-position",
         r#"(do
-             (defn f [] (call-cc (fn [k] (k 99) 42)))
+             (defn f [] (call-cc (fn [k] (funcall k 99) 42)))
              (f))"#,
     );
     assert_eq!(out, Value::Integer(99));
@@ -375,7 +375,11 @@ fn form_matrix_tail_position() {
 #[test]
 fn form_matrix_argument_position() {
     let s = session();
-    let out = eval(&s, "arg-position", r#"(+ 100 (call-cc (fn [k] (k 5))))"#);
+    let out = eval(
+        &s,
+        "arg-position",
+        r#"(+ 100 (call-cc (fn [k] (funcall k 5))))"#,
+    );
     assert_eq!(out, Value::Integer(105));
 }
 
@@ -388,7 +392,7 @@ fn form_matrix_deep_argument_stack() {
     let out = eval(
         &s,
         "deep-arg-stack",
-        r#"(- (* 2 10) (+ 100 (call-cc (fn [k] (k 5)))))"#,
+        r#"(- (* 2 10) (+ 100 (call-cc (fn [k] (funcall k 5)))))"#,
     );
     assert_eq!(out, Value::Integer(-85));
 }
@@ -402,7 +406,7 @@ fn form_matrix_single_argument_call() {
         "single-arg-call",
         r#"(do
              (defn wrap [x] (* x 10))
-             (wrap (call-cc (fn [k] (k 4)))))"#,
+             (wrap (call-cc (fn [k] (funcall k 4)))))"#,
     );
     assert_eq!(out, Value::Integer(40));
 }
@@ -416,8 +420,8 @@ fn form_matrix_println_single_argument() {
     let r = s.eval(
         "println-arg",
         r#"(do
-             (def probe (+ 100 (call-cc (fn [k] (k 5)))))
-             (println (+ 100 (call-cc (fn [k] (k 5)))))
+             (def probe (+ 100 (call-cc (fn [k] (funcall k 5)))))
+             (println (+ 100 (call-cc (fn [k] (funcall k 5)))))
              probe)"#,
     );
     assert!(
@@ -437,7 +441,7 @@ fn form_matrix_let_initializer() {
     let out = eval(
         &s,
         "let-initializer",
-        r#"(let [x (call-cc (fn [k] (k 5)))] (+ x 1))"#,
+        r#"(let [x (call-cc (fn [k] (funcall k 5)))] (+ x 1))"#,
     );
     assert_eq!(out, Value::Integer(6));
 }
@@ -451,7 +455,7 @@ fn form_matrix_nested_outer_k_fires() {
     let out = eval(
         &s,
         "nested-outer-k",
-        r#"(+ 1 (call-cc (fn [k1] (+ 100 (call-cc (fn [k2] (k1 20)))))))"#,
+        r#"(+ 1 (call-cc (fn [k1] (+ 100 (call-cc (fn [k2] (funcall k1 20)))))))"#,
     );
     assert_eq!(out, Value::Integer(21));
 }
@@ -464,7 +468,7 @@ fn form_matrix_nested_inner_k_only() {
     let out = eval(
         &s,
         "nested-inner-k",
-        r#"(+ 1 (call-cc (fn [k1] (+ 100 (call-cc (fn [k2] (k2 7)))))))"#,
+        r#"(+ 1 (call-cc (fn [k1] (+ 100 (call-cc (fn [k2] (funcall k2 7)))))))"#,
     );
     assert_eq!(out, Value::Integer(108));
 }
@@ -478,7 +482,7 @@ fn form_matrix_escape_from_nested_pending_call() {
     let out = eval(
         &s,
         "escape-nested",
-        r#"(+ 1 (call-cc (fn [k] (+ 2 (k 10)))))"#,
+        r#"(+ 1 (call-cc (fn [k] (+ 2 (funcall k 10)))))"#,
     );
     assert_eq!(out, Value::Integer(11));
 }
@@ -494,7 +498,7 @@ fn form_matrix_invoke_from_nested_function() {
         "invoke-nested-fn",
         r#"(do
              (def k nil)
-             (def deliver (fn [v] (k v)))
+             (def deliver (fn [v] (funcall k v)))
              (def probe (+ 100 (call-cc (fn [c] (do (set! k c) 1)))))
              (if (= probe 101) (deliver 7) nil)
              probe)"#,
@@ -515,9 +519,9 @@ fn form_matrix_multi_shot_in_argument_position() {
         "multi-shot-arg",
         r#"(do
              (def k nil)
-             (def log nil)
+             (def log [])
              (def probe (+ (call-cc (fn [c] (do (set! k c) 1))) 0))
-             (if (< probe 3) (do (set! log (conj log probe)) (k (+ probe 1))) nil)
+             (if (< probe 3) (do (set! log (conj log probe)) (funcall k (+ probe 1))) nil)
              [probe log])"#,
     );
     let items = match &out {

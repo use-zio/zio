@@ -409,7 +409,12 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
     assert_eq!(r.value.expect("handler returned a value").to_string(), "(1 2)");
     let r = session().eval(
         "mv-handle-resume",
-        "(multiple-value-bind (a b) (handle (perform (fetch)) ((fetch resume) (resume (values 1 2)))) (list a b))",
+        // The handler clause's `resume` is a protocol-provided *function
+        // value* (ADR-043 S1): it lives in the value namespace, so
+        // ADR-072's strict Lisp-2 requires an explicit `funcall` to
+        // invoke it — the same discipline CL applies to handler-passed
+        // continuations.
+        "(multiple-value-bind (a b) (handle (perform (fetch)) ((fetch resume) (funcall resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
     assert_eq!(r.value.expect("effect resumed with a value").to_string(), "(1 nil)");
@@ -504,4 +509,47 @@ fn multiple_value_bind_requires_a_list_of_names() {
 #[test]
 fn nth_value_requires_an_integer_index() {
     faces_error("(nth-value :bad (values 1 2))", "integer");
+}
+
+// ── ADR-079 §9.5: the barrier refusal and the values register ─────
+
+#[test]
+fn a_barrier_refusal_leaves_no_dirty_values_register() {
+    // ADR-079 §9.5: the barrier refusal happens at the FRONT of the
+    // invoke dispatch — before the multiple-values register is read or
+    // delivered — so the refusal produces no delivery face and leaves
+    // the register clean. A pending `(values 1 2)` delivery must not
+    // survive the refusal for the next consumer of the register.
+    //
+    // The continuation is captured inside a barrier domain (the `map`
+    // callback) and invoked after that domain exited, so the refusal
+    // is the barrier's, not the ownership check's.
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    // Two invoke shapes: the plain one and the multiple-value one
+    // (`multiple-value-call`, the ADR-073 re-entry channel). The
+    // refusal happens before either can read or deliver the register.
+    for (name, program) in [
+        (
+            "mv-barrier-plain",
+            "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (defn f [] (values 1 2)) (f) (k :late))",
+        ),
+        (
+            "mv-barrier-mv",
+            "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (multiple-value-call k (values 8 9)))",
+        ),
+    ] {
+        let r = session.eval(name, program);
+        let error = r
+            .error
+            .as_ref()
+            .expect("the out-of-domain re-entry must be refused");
+        assert!(
+            format!("{error}").contains("continuation barrier"),
+            "the refusal must be the barrier's: {error}"
+        );
+        assert!(
+            zio_core::mvalues::peek().is_none(),
+            "{name}: the refusal must leave the values register clean"
+        );
+    }
 }

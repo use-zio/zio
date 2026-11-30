@@ -1,12 +1,19 @@
 //! Future/promise and CSP channel builtins.
 //!
-//! ⚠ Synchronous placeholder semantics (ADR-012): `EvalContext` is `!Send`
-//! (its `Env` chain uses `RefCell`), so nothing here spawns a thread today.
-//! `future-call` evaluates eagerly on the calling thread and wraps the
-//! finished value; `deref` on such a future never blocks in practice.
-//! Channels work for same-thread buffering and for hosts (JS, native
-//! embedders) that drive the other end. Real concurrency is a deliberate
-//! future decision (see ADR-012 in docs/design/adrs.org).
+//! ADR-067: `future-call` has two faces with one observable contract.
+//!
+//! - the concurrent face: inside a scheduler fiber the thunk is handed
+//!   to that scheduler (it runs as a fiber of its own) and the returned
+//!   future is the only handle to the running computation. A `deref`
+//!   parks the calling fiber until the delivery; the thunk's error is
+//!   stored in the slot and rethrown at the deref; a scope cancellation
+//!   propagates to the thunk's fiber.
+//! - the degraded face: a host without a scheduler (a single-threaded
+//!   wasm host, the AST/meta faces) evaluates the thunk eagerly on the
+//!   calling thread. The observable contract is the same — the deref
+//!   delivers the same value and rethrows the same error — the
+//!   differences are only *when* the computation runs and that a
+//!   deadlock is impossible.
 //!
 //! Heap note (WP-05, ADR-031): futures and channels are heap cells so the
 //! collector can trace the values they hold — a queued value can reference
@@ -21,22 +28,25 @@ use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::{FutureCell, NativeFn, NativeMetadata, Value};
+use crate::value::{FutureCell, FutureOwner, FutureStatus, NativeFn, NativeMetadata, Value};
 
 // future-call 经 crate::vm::engine::call_value 统一调函数值（FIX-CONC-1）：
 // 编译面函数 body 是 Sexp::Nil，只有 compiled 产物有效，手工 eval_expr 会静默求值 nil。
 
 // ── Registration metadata (L7 第二批) ───────────────────────────────
 // doc 首行 `(name args) — 中文摘要`，缩进行为说明与 `;; => 结果` 示例，
-// 约定见 docs/libdoc-convention.md。本域全部是同步占位语义（ADR-012）：
-// 没有后台线程，future 在调用线程上立即求值，通道面向同线程缓冲与宿主驱动。
+// 约定见 docs/libdoc-convention.md。future-call 有两面（ADR-067）：调度器
+// 纤程里交给调度器执行，无调度器的宿主降级为急切求值；通道面向同线程
+// 缓冲与宿主驱动。
 
 static FUTURE_CALL_META: NativeMetadata = NativeMetadata {
     params: &["f"],
     rest: None,
-    doc: "(future-call f) — 立即在当前线程上求值 f 并把结果包成 future 返回。
-同步占位实现（ADR-012）：没有后台线程，f 的求值错误直接作为本次
-调用的错误抛出（不会被吞成 nil）。参数必须是函数。
+    doc: "(future-call f) — 把 thunk f 交给调度器执行，返回这次计算的 future。
+在调度器纤程里：f 作为该调度器的一个纤程运行，返回的 future 是这次计算
+的唯一句柄，deref 挂起调用方纤程直至交付（ADR-067）。无调度器的宿主
+（wasm 单线程、AST/meta 面）降级为急切求值：f 在当前线程上立即求值，
+求值错误直接作为本次调用的错误抛出（不会被吞成 nil）。参数必须是函数。
 
   (future-call (fn [] 42))
   ;; => #<future>（deref 得 42）",
@@ -69,8 +79,10 @@ static DEREF_META: NativeMetadata = NativeMetadata {
     params: &["future"],
     rest: None,
     doc: "(deref future) — 返回 future 中已交付的值。
-已交付（含 future-call 的结果）立即返回；未交付的 promise 报错而不阻塞——
-单线程运行时（ADR-012）阻塞等于永久死锁。非 future 参数按类型拒绝。
+已交付立即返回；计算失败的 future 在 deref 处重抛那次调用的错误
+（ADR-067）。在调度器纤程里，deref 一个尚未交付的计算型 future 会按
+park 行口径挂起该纤程直至交付（取消则报取消）；未交付的 promise 没有
+归属纤程可等，deref 报错而不阻塞。非 future 参数按类型拒绝。
 
   (deref (future-call (fn [] 42)))
   ;; => 42",
@@ -113,9 +125,20 @@ static RECV_META: NativeMetadata = NativeMetadata {
 };
 use std::sync::Arc;
 
-/// (future-call f) → future — SYNCHRONOUS PLACEHOLDER (ADR-012).
-/// Evaluates f immediately on the calling thread and wraps the result in a
-/// Future value. There is no background thread.
+/// (future-call f) → future — ADR-067.
+///
+/// Two faces, one observable contract:
+///
+/// - the concurrent face: inside a scheduler fiber the thunk is handed
+///   to that scheduler (it runs as a fiber of its own) and the returned
+///   future is the only handle to the running computation. A `deref`
+///   parks the calling fiber until the delivery.
+/// - the degraded face: a host without a scheduler (a single-threaded
+///   wasm host, the AST/meta faces) evaluates the thunk eagerly on the
+///   calling thread. The observable contract is the same — the deref
+///   delivers the same value and rethrows the same error — the
+///   differences are only *when* the computation runs and that a
+///   deadlock is impossible.
 pub fn future_call_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
@@ -125,18 +148,50 @@ pub fn future_call_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
         other => return Err(EvalError::type_error("function", other.value_type())),
     };
 
+    let pair = Gc::new(FutureCell::new());
+
+    // ADR-067: the concurrent face. A scheduler fiber is running on this
+    // thread — the thunk becomes a fiber of that scheduler and the future
+    // is the handle to it.
+    if let Some(sched) = crate::vm::scheduler::current_scheduler() {
+        if crate::vm::scheduler::current_fiber().is_some() {
+            let (identity, scheduler) = {
+                let mut state = sched.borrow_mut();
+                (
+                    state.spawn_future(Value::Function(func), pair.clone()),
+                    state.id,
+                )
+            };
+            pair.set_owner(FutureOwner {
+                fiber: identity,
+                scheduler,
+            });
+            return Ok(Value::Future(pair));
+        }
+    }
+
+    // The degraded face (ADR-067): no scheduler to run the thunk in, so
+    // it is evaluated eagerly right here.
+    //
     // FIX-CONC-1: invoke through the shared call entry instead of
     // `eval_expr(&func.body)` — a compiled function's `body` is `Sexp::Nil`
     // (only its `compiled` artifact is valid), so the old path evaluated
     // nothing and deref saw nil. `call_value` dispatches compiled functions
     // to the VM, interpreted ones through `eval::apply`, and trampolines
     // tail calls (the old `.into_value()` would have panicked on TailCall).
-    // Synchronous placeholder (ADR-012): f runs on this thread right now, so
-    // an eval error IS this call's error — swallow-to-nil would hide it.
-    let val = crate::vm::engine::call_value(Value::Function(func), Vec::new(), engine)?;
-    let pair = Gc::new(FutureCell::new());
-    pair.deliver(val);
-    Ok(Value::Future(pair))
+    // Eager evaluation: an eval error IS this call's error (FIX-CONC-1's
+    // three-face contract) — swallow-to-nil would hide it. The same error
+    // also rides the cell's error slot, so both faces carry one error.
+    match crate::vm::engine::call_value(Value::Function(func), Vec::new(), engine) {
+        Ok(val) => {
+            pair.deliver(val);
+            Ok(Value::Future(pair))
+        }
+        Err(error) => {
+            pair.fail(error.clone());
+            Err(error)
+        }
+    }
 }
 
 pub fn promise_fn(_args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
@@ -159,6 +214,11 @@ pub fn deliver_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eva
     };
     let val = args[1].clone();
     pair.deliver(val);
+    // ADR-067: a hand delivery wakes the fibers parked on the cell (a
+    // `deref` park waits for exactly this).
+    if let Some(sched) = crate::vm::scheduler::current_scheduler() {
+        crate::vm::scheduler::wake_waiters(&sched, &pair);
+    }
     Ok(Value::Future(pair))
 }
 
@@ -167,18 +227,68 @@ pub fn deref_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
     match &args[0] {
-        Value::Future(pair) => {
-            // The runtime is single-threaded (ADR-012): nothing can deliver
-            // this promise while we wait, so blocking would deadlock forever.
-            // Fail fast instead; delivered futures (future-call results)
-            // return immediately as before.
-            match pair.value() {
-                Some(v) => Ok(v),
-                None => Err(EvalError::custom(
-                    "deref: promise not delivered (sync runtime cannot block)",
-                )),
+        Value::Future(pair) => match pair.status() {
+            FutureStatus::Delivered => Ok(pair.value().unwrap_or(Value::Nil)),
+            // ADR-067: the error slot — the thunk's error is rethrown
+            // where the value would have been delivered.
+            FutureStatus::Failed => Err(pair
+                .failure()
+                .unwrap_or_else(|| EvalError::custom("deref: the future failed"))),
+            // ADR-067: cancellation propagated to the thunk's fiber — the
+            // delivery will never come, so the deref reports it.
+            FutureStatus::Cancelled => Err(EvalError::custom(format!(
+                "deref: future {} was cancelled",
+                pair.id()
+            ))),
+            FutureStatus::Pending => {
+                // ADR-067: a computed future parks the calling fiber until
+                // the delivery. A promise (no owner) keeps the ADR-012
+                // contract: the deref reports the missing delivery instead
+                // of blocking forever.
+                if let Some(owner) = pair.owner() {
+                    let scheduler_id =
+                        crate::vm::scheduler::current_scheduler().map(|s| s.borrow().id);
+                    match scheduler_id {
+                        // The owning scheduler: the deref may park on it.
+                        Some(id) if id == owner.scheduler => {
+                            // The self-deref deadlock: the fiber that computes
+                            // the future derefs it, so the delivery can never
+                            // come. Typed, never a blocking suspension.
+                            if crate::vm::scheduler::current_fiber() == Some(owner.fiber) {
+                                return Err(EvalError::future_deadlock(pair.id()));
+                            }
+                            // Park: the VM captures the call site and the
+                            // scheduler resumes this fiber when the future
+                            // delivers (or fails, or is cancelled).
+                            return Err(EvalError::future_park(Value::Future(pair.clone())));
+                        }
+                        // Another scheduler owns the future: this one cannot
+                        // complete it, so parking here would hang forever.
+                        Some(id) => {
+                            return Err(EvalError::custom(format!(
+                                "deref: future {} belongs to scheduler {} — this scheduler \
+                                 ({}) cannot complete it",
+                                pair.id(),
+                                owner.scheduler,
+                                id
+                            )));
+                        }
+                        // No scheduler at all (the host-degradation face).
+                        None => {
+                            return Err(EvalError::custom(format!(
+                                "deref: future {} belongs to scheduler {} — this host has no \
+                                 scheduler to wait on it",
+                                pair.id(),
+                                owner.scheduler
+                            )));
+                        }
+                    }
+                }
+                Err(EvalError::custom(
+                    "deref: promise not delivered (no scheduler fiber can wait for it)",
+                ))
             }
-        }
+        },
         other => Err(EvalError::type_error(
             "future or promise",
             other.value_type(),

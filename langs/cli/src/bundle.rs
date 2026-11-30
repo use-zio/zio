@@ -32,7 +32,7 @@ pub fn maybe_run_bundled() -> Option<Result<(), EvalError>> {
     }
 }
 
-pub const BUILD_USAGE: &str = "Usage: zio build INPUT --target {native|browser|wasm-wasi} -o APP [--entry NAME] [--module NAME=PATH]... [--glue URL]\n";
+pub const BUILD_USAGE: &str = "Usage: zio build INPUT --target {native|browser|wasm-wasi} -o APP [--entry NAME] [--module NAME=PATH]... [--glue URL] [--strip-doc]\n";
 
 struct BuildArgs {
     input: PathBuf,
@@ -41,6 +41,10 @@ struct BuildArgs {
     entry: Option<String>,
     modules: Vec<(String, PathBuf)>,
     glue: String,
+    /// ADR-080 `--strip-doc`: drop the documentation text from the
+    /// artifact. The documentation slots stay, so a restored definition
+    /// reports `:missing` (stripped) and never `:unknown`.
+    strip_doc: bool,
 }
 
 fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
@@ -50,6 +54,7 @@ fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
     let mut entry = None;
     let mut modules = Vec::new();
     let mut glue = "./zio_core.js".to_string();
+    let mut strip_doc = false;
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -75,6 +80,9 @@ fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
                         .ok_or_else(|| EvalError::invalid_form("build: --entry needs a name"))?
                         .clone(),
                 );
+            }
+            "--strip-doc" => {
+                strip_doc = true;
             }
             "--glue" => {
                 index += 1;
@@ -111,6 +119,7 @@ fn parse_build(argv: &[String]) -> Result<BuildArgs, EvalError> {
         entry,
         modules,
         glue,
+        strip_doc,
     })
 }
 
@@ -220,6 +229,13 @@ pub fn run_build(argv: &[String]) -> Result<(), EvalError> {
             let text = input_text()?;
             // Prove the module is portable here, not at first run.
             zio_core::bytecode::deserialize_module(&text)?;
+            // ADR-080 `--strip-doc`: the artifact keeps the
+            // documentation slots but not their text.
+            let text = if args.strip_doc {
+                zio_core::bytecode::strip_wire_docs(&text)?
+            } else {
+                text
+            };
             EntrySpec::Module {
                 name: input_name.clone(),
                 json: text,

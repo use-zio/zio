@@ -89,8 +89,8 @@
 ;; only); binding them here under the module's own env lets std.cl
 ;; export the pair, so one require covers the whole CL-shaped set.
 
-(def when-let when-let)
-(def if-let if-let)
+(def when-let (function when-let))
+(def if-let (function if-let))
 
 ;; ── Module export marker ─────────────────────────────────────
 ;; labels/flet are native special forms — not module exports; see the

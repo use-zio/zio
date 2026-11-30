@@ -409,6 +409,7 @@
   (put (put (put (put s :env (get f :env)) :tail (get f :tail))
     :loop (get f :loop nil)) :span (get f :span nil)))
 (defun zi-e-sequence [s nodes env tail]
+  (interpreter/env :reserve-definitions env nodes)
   (if (= (count nodes) 0) (zi-e-value s nil)
     (let [f (put (put (zi-e-frame s :sequence) :env env) :nodes (zi-e-tail nodes 1))]
       (zi-e-node (if (= (count nodes) 1) s (zi-e-push s (put f :body-tail tail)))
@@ -482,6 +483,8 @@
       (let [condition (interpreter/condition :make (get action :name) values (get action :span))]
         (zi-e-signal-next s condition
           (zi-e-handlers (get s :stack) (get action :name)))))
+    ((= (get action :op) :update-class)
+      (zi-e-update-class s (get action :args) (get values 0)))
     ((= (get action :op) :handlers)
       (let [handlers (loop [i 0 out []]
         (if (= i (count values)) out
@@ -549,12 +552,13 @@
                   (str "catch condition type must be a symbol or keyword, got " (zi-e-kind ty))
                   (zi-e-span s))
                 (if (not (or (= effective "any") (= effective "error")
-                             (= effective "symbol-not-found") (= effective "type-error")
-                             (= effective "wrong-arg-count") (= effective "division-by-zero")))
+                             (= effective "symbol-not-found") (= effective "uninitialized-binding")
+                             (= effective "type-error") (= effective "wrong-arg-count")
+                             (= effective "division-by-zero")))
                   (interpreter/error :invalid-form
                     (str "unknown condition type `" effective "` in catch — known types: "
-                         "any, error, symbol-not-found, type-error, wrong-arg-count, division-by-zero"
-                         "; to bind the error object write (catch <type> <binding> body...)")
+                         "any, error, symbol-not-found, uninitialized-binding, type-error, wrong-arg-count, division-by-zero"
+                         "; to bind the error object write (catch <type> <binding> body...)" )
                     (zi-e-span s))
                   (recur (- end 1) (vector-conj handlers
                     ;; Three-element shape mirrors the Rust AST face
@@ -1073,19 +1077,46 @@
     (let [name (get xs 0)]
       (if (= (get name :kind) :symbol) true
         (zi-e-type s "symbol" (str "slot name: " (zi-e-kind name))))
-      (loop [i 1 initargs [] accessor nil]
-        (if (>= i (count xs)) {:name (get name :value) :initargs initargs :accessor accessor}
+      (loop [i 1 initargs [] accessor nil type-name nil]
+        (if (>= i (count xs)) {:name (get name :value) :initargs initargs :accessor accessor
+                               :type type-name}
           (let [option (get xs i) next (get xs (+ i 1) nil)]
             (cond
               ((and (= (get option :kind) :keyword) (= (get option :value) "initarg"))
                 (recur (+ i 2)
                   (if (or (= (zi-e-get next :kind) :keyword) (= (zi-e-get next :kind) :symbol))
-                    (vector-conj initargs (get next :value)) initargs) accessor))
+                    (vector-conj initargs (get next :value)) initargs) accessor type-name))
               ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
                     (= (get option :value) "accessor"))
                 (recur (+ i 2) initargs
-                  (if (= (zi-e-get next :kind) :symbol) (get next :value) accessor)))
-              (else (recur (+ i 1) initargs accessor)))))))))
+                  (if (= (zi-e-get next :kind) :symbol) (get next :value) accessor) type-name))
+              ;; ADR-068: the declared slot type — part of the class
+              ;; contract, so a redefinition that changes it is an
+              ;; incompatible change.
+              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
+                    (= (get option :value) "type"))
+                (recur (+ i 2) initargs accessor
+                  (if (or (= (zi-e-get next :kind) :symbol) (= (zi-e-get next :kind) :keyword))
+                    (get next :value) type-name)))
+              (else (recur (+ i 1) initargs accessor type-name)))))))))
+(defun zi-e-update-class [s args migrations]
+  ;; ADR-068: the transactional redefinition. The migration map is
+  ;; evaluated first; the transaction itself runs in the ZOS layer (the
+  ;; same code the AST and instruction faces use).
+  (let* [name (zi-e-symbol s (get args 0) "update-class")
+         super (get args 1)
+         parents (cond
+           ((= (get super :kind) :symbol) [(get super :value)])
+           ((= (get super :kind) :list)
+             (reduce (fn [xs n] (if (= (get n :kind) :symbol)
+               (vector-conj xs (get n :value)) xs)) [] (get super :children)))
+           (else []))
+         slots (get args 2)]
+    (if (or (zi-e-sequential slots) (nil? slots)) true
+      (zi-e-type s "list or vector" (str "slots: " (zi-e-kind slots))))
+    (zi-e-value s (interpreter/zos :update-class (get s :env) name parents
+      (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+      migrations))))
 (defun zi-e-zos [s op args]
   (let [env (get s :env)]
     (cond
@@ -1144,7 +1175,7 @@
                     (else (zi-e-fail s :invalid-form (str "invalid specializer: " (syntax->data n))))))))
                 body (zi-e-tail args (+ index 1))
                 stored (if (= (count body) 1) body
-                         [(zi-e-synthetic-list body)])]
+                         [(zi-e-body-node body)])]
             (interpreter/zos :method env (get (get args 0) :value)
               (if qualified (interpreter/scalar :keyword (get q :value)) :primary)
               (get parsed 1) (get parsed 0) stored)
@@ -1307,28 +1338,37 @@
       (zi-e-arity s 2 (count args))
       (let* [name (zi-e-symbol s (get args 0) op)
             f (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))]
+        (if (= op "def")
+          (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
     ((or (= op "defvar") (= op "defparameter") (= op "defconstant"))
-      ;; ADR-044 B4: CL global-definition semantics. defvar keeps an
-      ;; existing binding (the init never runs); defparameter always
-      ;; rebinds; defconstant rejects a different redefinition. The init
-      ;; evaluation is async (the state machine) — the unbound paths
-      ;; delegate to the ordinary def form's node.
-      (zi-e-arity s 2 (count args))
+      ;; defvar keeps an existing binding without evaluating its init;
+      ;; defparameter always rebinds; defconstant rejects a different value.
+      (if (= op "defvar")
+        (if (or (= (count args) 1) (= (count args) 2)) true
+          (zi-e-fail s :range-arity [1 2 (count args)]))
+        (zi-e-arity s 2 (count args)))
       (let* [name (zi-e-symbol s (get args 0) op)
-            owned (interpreter/env :owned (get s :env) name)]
-        (if (= (get owned 0) true)
+             bound (interpreter/env :lookup (get s :env) name)]
+        (if (= (get bound 0) true)
           (if (= op "defvar")
-            (zi-e-value s (get owned 1))
+            (zi-e-value s (get bound 1))
             (if (= op "defconstant")
-              (if (not (= (get owned 1) (syntax->data (get args 1))))
+              (if (not (= (get bound 1) (syntax->data (get args 1))))
                 (zi-e-fail s :invalid-form (str "defconstant " name " already bound to a different value"))
-                (zi-e-value s (get owned 1)))
+                (zi-e-value s (get bound 1)))
               (zi-e-node (zi-e-push s (put (put (zi-e-frame s :set) :name name)
                 :operation :set)) (get args 1) (get s :env) false)))
-          (let* [def-form (list 'def (symbol name) (syntax->data (get args 1)))
-                node (zi-expand-data def-form "def-global" nil)]
-            (zi-e-node (put s :loop nil) node 0 false)))))
+          (if (and (= op "defvar") (= (count args) 1))
+            (do
+              (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s)))
+              (interpreter/env :set (get s :env) name nil)
+              (zi-e-value s nil))
+            (do
+              (if (= op "defvar")
+                (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
+              (let [f (put (put (zi-e-frame s :set) :name name) :operation :set)]
+                (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))))))
     ((and (or (= op "defun") (= op "fn") (= op "lambda"))
           ;; defun params sit at args[1]; fn/lambda at args[0]. The shape
           ;; test must read the same slot the desugar below reads.
@@ -1434,6 +1474,26 @@
               :f nil) :forms []) (get args 0) (get s :env) false)
           (zi-e-node (zi-e-push s (put (put (zi-e-frame s :mv-call)
               :f nil) :forms rest)) (get args 0) (get s :env) false))))
+    ((= op "defsyntax")
+      ;; ADR-061: the hygienic pattern-macro form. Shape
+      ;; (defsyntax name literals clause+); the body installs under the
+      ;; `defsyntax-rules` head with the definition span riding the head
+      ;; node, so the hygiene layer attributes expansion-time failures to
+      ;; this definition while defmacro keeps attributing to the call
+      ;; site. Dual-installed like defmacro (ADR-044).
+      (zi-e-check s (>= (count args) 3) "defsyntax requires name, literals and at least one clause")
+      (let [name (zi-e-symbol s (get args 0) op)]
+        (let* [def-site (get (get args 0) :span)
+               origin {:kind :source :by "" :call-site nil}
+               head {:kind :symbol :value "defsyntax-rules" :children []
+                     :span def-site :origin origin}
+               children (reduce vector-conj [head (get args 1)] (zi-e-tail args 2))
+               rules {:kind :list :value nil :children children
+                      :span def-site :origin origin}
+               value (interpreter/macro name [] "_args" [rules] (get s :env))]
+          (interpreter/env :set-fn (get s :env) name value)
+          (interpreter/env :set (get s :env) name value)
+          (zi-e-value s value))))
     ((or (= op "defn") (= op "defun") (= op "fn") (= op "lambda") (= op "defmacro"))
       ;; Multi-arity clauses: the params slot is a list of clauses
       ;; `([params] body…)`. Single-arity shapes (including list params
@@ -1552,6 +1612,11 @@
     ((= op "module") (zi-e-module s args))
     ((= op "export") (zi-e-export s args))
     ((= op "require") (zi-e-require s args))
+    ((= op "update-class")
+      ;; ADR-068: the migration map is code, so it is evaluated before
+      ;; the transaction runs.
+      (zi-e-check s (> (count args) 3) "update-class requires name, supers, slots and migrations")
+      (zi-e-many s [(get args 3)] {:op :update-class :args args}))
     ((or (= op "defclass") (= op "defgeneric") (= op "defmethod")
          (= op "call-next-method") (= op "defpackage")) (zi-e-zos s op args))
     ((or (= op "call-cc") (= op "dynamic-wind"))
@@ -1567,15 +1632,18 @@
       ((= kind :nil) (zi-e-value s nil))
       ((= kind :symbol)
         ;; ADR-044: a symbol under a :call-head frame resolves in head
-        ;; order (function slots first, value fallback); everywhere else
-        ;; it stays a plain value read. The stack may be empty — get on
-        ;; nil is a typed error, so every hop is guarded.
+        ;; order; everywhere else it stays a plain value read. ADR-072:
+        ;; the call-head resolution is the STRICT Lisp-2 tier walk
+        ;; (get-head-callable — frame value slots reject with the funcall
+        ;; hint, global value hits must be callable); `(function x)` reads
+        ;; keep the ADR-059 order through :get-callable. The stack may be
+        ;; empty — get on nil is a typed error, so every hop is guarded.
         (let* [stack (get s :stack nil)
                top (if (nil? stack) nil (get stack 0 nil))
                op (if (nil? top) nil (get top :op nil))]
           (zi-e-value s
             (if (= op :call-head)
-              (interpreter/env :get-callable (get s :env) (get node :value))
+              (interpreter/env :get-head-callable (get s :env) (get node :value))
               (interpreter/env :get (get s :env) (get node :value))))))
       ;; ADR-053: the three new literal shapes. Their VALUES are built
       ;; by the native side (`syntax->data` turns the node into the

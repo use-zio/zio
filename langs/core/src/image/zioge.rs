@@ -1114,6 +1114,10 @@ pub struct SaveSpec {
     /// under `hooks/`. The snapshot and manifest are composed by this
     /// layer.
     pub extra_entries: Vec<ArchiveEntry>,
+    /// ADR-080 `--strip-doc`: the artifact keeps the documentation
+    /// slots but not their text, so a restored definition reports
+    /// `:missing` (stripped) and never `:unknown`.
+    pub strip_doc: bool,
 }
 
 /// Save named roots plus every registered module environment into a
@@ -1143,7 +1147,7 @@ pub fn save_zioge(
         (ImageKind::Env, None) => {}
     }
 
-    let graph = save::save_named_image(ctx, roots, limits)?;
+    let graph = save::save_named_image_with(ctx, roots, limits, spec.strip_doc)?;
     let external = parse_external(&ZData::Vec(spec.external.clone()), what)?;
     // Hook declarations are validated here, not just at parse time: a
     // malformed depends graph never reaches a `.zioge` product.

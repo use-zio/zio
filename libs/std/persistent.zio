@@ -3,16 +3,28 @@
 ;;
 ;; Status: Experimental. All functions are runnable; map iteration
 ;; order (and therefore merge/set ordering) is not defined.
+;;
+;; ADR-069: the set semantics here are the core's — one clause, two
+;; implementations. The set is a value type of its own (the `#{…}`
+;; literal and the core `set` constructor build it), membership is
+;; `contains?`, and `conj`/`disj` add and remove members with the
+;; core's rules: adding a member that is already there changes
+;; nothing, removing one that is not there changes nothing. The list
+;; and map conventions below stay this library's own (list → prepend,
+;; map → one [k v] entry).
 
 ;; (conj coll x) → collection with x added: vector → append, map →
-;; (put coll k v) from a [k v] entry, list → prepend.
+;; (put coll k v) from a [k v] entry, list → prepend, set → the set
+;; with x as a member (ADR-069: the core's set clause).
 (defn conj [coll x]
-  (if (vector? coll)
-    (vector-conj coll x)
-    (if (map? coll)
-      ;; entry may be a vector or a list — index instead of car/cdr
-      (put coll (get x 0) (get x 1))
-      (cons x coll))))
+  (if (set? coll)
+    (set-conj coll x)
+    (if (vector? coll)
+      (vector-conj coll x)
+      (if (map? coll)
+        ;; entry may be a vector or a list — index instead of car/cdr
+        (put coll (get x 0) (get x 1))
+        (cons x coll)))))
 
 ;; (pop coll) → collection without its last/first element:
 ;; vector drops the tail, list drops the head, other values pass through.
@@ -31,7 +43,7 @@
       (car coll)
       nil)))
 
-;; (merge & maps) → left-to-right key merge; later maps override
+;; (merge & maps) → map — left-to-right key merge; later maps override
 ;; earlier ones; non-map arguments are ignored.
 (defn merge [& maps]
   (reduce (fn [acc m]
@@ -40,15 +52,22 @@
               acc))
           {} maps))
 
-;; (contains? s item) → true when the map-backed set holds item.
+;; (contains? coll item) → true when the map holds item (a stored nil
+;; still counts as present — the same rule the core uses) or the set
+;; holds item as a member (ADR-069).
 ;; The set literal #{...} and (set ...) come from the bootstrap stdlib.
-(defn contains? [s item]
-  (if (map? s)
-    (not (nil? (get s item nil)))
-    false))
+(defn contains? [coll item]
+  (if (set? coll)
+    (set-contains? coll item)
+    (if (map? coll)
+      (not (= (count (dissoc coll item)) (count coll)))
+      false)))
 
-;; (disj s & items) → set with each item removed; non-sets pass through.
+;; (disj s & items) → set with each item removed; a member that is not
+;; there changes nothing (ADR-069: the absent key is idempotent).
 (defn disj [s & items]
-  (if (map? s)
-    (apply dissoc (cons s items))
-    s))
+  (if (set? s)
+    (reduce (fn [acc item] (set-disj acc item)) s items)
+    (if (map? s)
+      (apply dissoc (cons s items))
+      s)))

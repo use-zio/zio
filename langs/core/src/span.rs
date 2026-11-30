@@ -242,6 +242,15 @@ impl SourceMap {
             .map(|file| file.id)
     }
 
+    /// Run `f` over the registered source text of `id`, without
+    /// copying it. The hot path for the documentation attachment: a
+    /// source-backed lookup per definition must not clone the file.
+    pub fn with_source<R>(&self, id: SourceId, f: impl FnOnce(&str) -> R) -> Option<R> {
+        let files = self.files.lock();
+        let file = files.get(id.0)?.as_ref()?;
+        Some(f(&file.source))
+    }
+
     /// Look up a source file by ID, returning a guard.
     pub fn get(&self, id: SourceId) -> Option<SourceFile> {
         let files = self.files.lock();

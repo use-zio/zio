@@ -3,19 +3,20 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
-use crate::special::{TailResult, eval_last_body};
+use crate::special::{FormDoc, TailResult, eval_last_body};
 use crate::value::Function;
 use crate::value::Value;
 use crate::zos::gf::{GFObject, GenericFunction, Method, MethodQualifier, Specializer};
-use crate::zos::object::{Class, ClassRef, ObjectFlags, SlotDefinition};
+use crate::zos::object::SlotDefinition;
 
 /// (defclass name superclass slots)
 /// superclass: a symbol or nil (for root classes)
 /// slots: ((slot-name :initarg :key :accessor fn-name) ...)
 pub fn do_defclass(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
-    _engine: &dyn EvalEngine,
+    engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
@@ -31,79 +32,126 @@ pub fn do_defclass(
         }
     };
 
-    // Parse superclass(es)
     // (defclass name super slots) or (defclass name (super1 super2) slots)
-    let mut super_names: Vec<String> = Vec::new();
-    let mut slots_idx = 2; // default: args[2] is slots
+    let (super_names, slots_idx) = split_class_operands(&args[1..])?;
 
-    if args.len() > 1 {
-        match &args[1] {
-            Sexp::Nil => {
-                slots_idx = 2;
-            }
-            Sexp::List(l, _) => {
-                for item in l {
-                    if let Sexp::Symbol(s, _) = item {
-                        super_names.push(s.clone());
-                    }
-                }
-                slots_idx = 2;
-            }
-            Sexp::Symbol(s, _) => {
-                // Could be superclass name or slots — check args[2]
-                if args.len() >= 3 {
-                    // args[2] exists, so args[1] is superclass
-                    super_names.push(s.clone());
-                    slots_idx = 2;
-                } else {
-                    // args[1] might be slots (defclass name slots)
-                    slots_idx = 1;
-                }
-            }
-            _ => {
-                slots_idx = 1;
-            }
-        }
-    }
-
-    // Resolve superclass names to ClassRefs
-    let mut resolved_supers: Vec<ClassRef> = Vec::new();
-    for s_name in &super_names {
-        if let Some(val) = env.get(s_name) {
-            match &val {
-                Value::Object(o) => {
-                    let cr = o.header().class.clone();
-                    if cr.name == *s_name {
-                        resolved_supers.push(cr);
-                    }
-                }
-                _ => {}
-            }
-        }
-        // If not found, create a placeholder ClassRef with the name
-        if !resolved_supers.iter().any(|c| c.name == *s_name) {
-            resolved_supers.push(Gc::new(Class {
-                name: s_name.clone(),
-                superclasses: Vec::new(),
-                slots: Vec::new(),
-                cpl: vec![s_name.clone()],
-            }));
-        }
-    }
-
-    // Compute C3 linearization — an inconsistent hierarchy is a definition
-    // error, not something to order by traversal luck (zos-spec 类、继承与槽).
-    let cpl = if resolved_supers.is_empty() {
-        vec![class_name.clone()]
-    } else {
-        crate::zos::class::c3_linearize(&class_name, &resolved_supers).map_err(EvalError::custom)?
-    };
+    // Resolve superclass names to ClassRefs (an unbound name gets a
+    // placeholder so the definition can continue).
+    let resolved_supers = crate::zos::class::resolve_super_names(env, &super_names);
 
     // Parse slot definitions
+    let slots_idx = slots_idx + 1;
     if slots_idx >= args.len() {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
-    let slots_sexp = &args[slots_idx];
+    let slots = parse_slot_definitions(&args[slots_idx], engine)?;
+
+    // The class identity, the revision chain and the transaction live in
+    // the ZOS layer (ADR-068): `defclass` on a name that already denotes
+    // a class is a redefinition — a new revision of the same identity,
+    // committed as one transaction.
+    let class =
+        crate::zos::class::define_class(env, &class_name, resolved_supers, slots, doc.clone())?;
+
+    Ok(TailResult::Value(Value::object(Box::new(
+        crate::value::ZosInstance::new(class),
+    ))))
+}
+
+/// (update-class name supers slots migrations)
+///
+/// The transactional redefinition (ADR-068 决定 1). The diff against the
+/// committed revision decides whether the transaction may commit; every
+/// incompatible change needs a migration function.
+pub fn do_update_class(
+    args: &[Sexp],
+    doc: &FormDoc,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    if args.len() < 4 {
+        return Err(EvalError::wrong_arg_count_min(4, args.len()));
+    }
+    let migrations = eval_migration_map(&args[3], env, engine)?;
+    do_update_class_with_migrations(args, migrations, doc, env, engine)
+}
+
+/// The transaction with the migration map already evaluated — the
+/// instruction face compiles the map and hands the value over.
+pub fn do_update_class_with_migrations(
+    args: &[Sexp],
+    migrations: Vec<(String, Value)>,
+    doc: &FormDoc,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    if args.len() < 3 {
+        return Err(EvalError::wrong_arg_count_min(3, args.len()));
+    }
+    let class_name = match &args[0] {
+        Sexp::Symbol(s, _) => s.clone(),
+        other => {
+            return Err(EvalError::type_error(
+                "symbol",
+                format!("class name: {}", other.kind()),
+            ));
+        }
+    };
+    let (super_names, _) = split_class_operands(&args[1..])?;
+    let resolved_supers = crate::zos::class::resolve_super_names(env, &super_names);
+    let slots = parse_slot_definitions(&args[2], engine)?;
+
+    let class = crate::zos::class::update_class(
+        env,
+        &class_name,
+        resolved_supers,
+        slots,
+        migrations,
+        doc.clone(),
+    )?;
+
+    Ok(TailResult::Value(Value::object(Box::new(
+        crate::value::ZosInstance::new(class),
+    ))))
+}
+
+/// Split the `(supers slots)` tail of a class form into the superclass
+/// names and the index of the slot list.
+fn split_class_operands(tail: &[Sexp]) -> Result<(Vec<String>, usize), EvalError> {
+    let mut super_names: Vec<String> = Vec::new();
+    let mut slots_idx = 1;
+    if let Some(first) = tail.first() {
+        match first {
+            Sexp::Nil => {}
+            Sexp::List(items, _) => {
+                for item in items {
+                    if let Sexp::Symbol(name, _) = item {
+                        super_names.push(name.clone());
+                    }
+                }
+            }
+            Sexp::Symbol(name, _) => {
+                if tail.len() >= 2 {
+                    super_names.push(name.clone());
+                } else {
+                    // (defclass name slots) — the second operand is the
+                    // slot list, not a superclass.
+                    slots_idx = 0;
+                }
+            }
+            _ => {
+                slots_idx = 0;
+            }
+        }
+    }
+    Ok((super_names, slots_idx))
+}
+
+/// Parse a slot definition list into slot definitions.
+fn parse_slot_definitions(
+    slots_sexp: &Sexp,
+    engine: &dyn EvalEngine,
+) -> Result<Vec<SlotDefinition>, EvalError> {
     let slot_list: Vec<Sexp> = match slots_sexp {
         Sexp::List(l, _) | Sexp::Vector(l, _) => l.iter().cloned().collect(),
         // ADR-053: the empty slot list IS nil — a class with no slots
@@ -144,6 +192,7 @@ pub fn do_defclass(
 
         let mut initargs = Vec::new();
         let mut accessor = None;
+        let mut type_name = None;
         let mut i = 1;
         while i < slot_items.len() {
             match &slot_items[i] {
@@ -167,43 +216,109 @@ pub fn do_defclass(
                     }
                     i += 1;
                 }
+                // ADR-068: the declared slot type. It is advisory (Zio has
+                // no static types) but it is part of the class contract:
+                // a redefinition that changes it is an incompatible change.
+                Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "type" || k == ":type" => {
+                    i += 1;
+                    if i < slot_items.len() {
+                        match &slot_items[i] {
+                            Sexp::Symbol(s, _) => type_name = Some(s.clone()),
+                            Sexp::Keyword(k, _) => type_name = Some(k.clone()),
+                            other => {
+                                return Err(EvalError::type_error(
+                                    "symbol",
+                                    format!("slot type: {}", other.kind()),
+                                ));
+                            }
+                        }
+                    }
+                    i += 1;
+                }
                 _ => i += 1,
             }
         }
 
+        // ADR-080: the `;;` block written immediately above a slot form
+        // is that slot's documentation.
+        let slot_doc = crate::reader::doc::attached(engine, slot_sexp.span());
         slots.push(SlotDefinition {
             name: slot_name,
             initargs,
             initform: None,
             accessor,
+            type_name,
+            doc: std::cell::RefCell::new(slot_doc),
         });
     }
+    Ok(slots)
+}
 
-    // Create the class with CPL
-    let class = Gc::new(Class {
-        name: class_name.clone(),
-        superclasses: resolved_supers,
-        slots,
-        cpl,
-    });
+/// Evaluate the migration map of an `update-class` form: slot name →
+/// migration function. The function takes the instance's old slot map
+/// (keyword keys) and returns the slot's new value.
+fn eval_migration_map(
+    form: &Sexp,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Vec<(String, Value)>, EvalError> {
+    let value = engine.eval_expr(form, env, false)?.into_value();
+    crate::mvalues::clear();
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Map(map) => {
+            let mut migrations: Vec<(String, Value)> = Vec::new();
+            for (key, function) in map {
+                let name = match key {
+                    Value::Keyword(name) => name,
+                    Value::String(name) => name,
+                    other => {
+                        return Err(EvalError::type_error(
+                            "keyword or string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                migrations.push((name.clone(), function.clone()));
+            }
+            migrations.sort_by(|left, right| left.0.cmp(&right.0));
+            Ok(migrations)
+        }
+        other => Err(EvalError::type_error("map", other.value_type())),
+    }
+}
 
-    // Store class in env
-    let mut instance = crate::value::ZosInstance::new(class.clone());
-    instance.header.flags = ObjectFlags::MUTABLE;
-    instance
-        .slots
-        .insert("__class_name__".into(), Value::Symbol(class_name.clone()));
-
-    env.set(class_name, Value::object(Box::new(instance)));
-
-    Ok(TailResult::Value(Value::object(Box::new(
-        crate::value::ZosInstance::new(class),
-    ))))
+/// The migration map as the VM face carries it: the compiled map value
+/// that the compiler pushed before the class instruction.
+pub(crate) fn migration_map_from_value(value: &Value) -> Result<Vec<(String, Value)>, EvalError> {
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Map(map) => {
+            let mut migrations: Vec<(String, Value)> = Vec::new();
+            for (key, function) in map {
+                let name = match key {
+                    Value::Keyword(name) => name,
+                    Value::String(name) => name,
+                    other => {
+                        return Err(EvalError::type_error(
+                            "keyword or string",
+                            other.value_type(),
+                        ));
+                    }
+                };
+                migrations.push((name.clone(), function.clone()));
+            }
+            migrations.sort_by(|left, right| left.0.cmp(&right.0));
+            Ok(migrations)
+        }
+        other => Err(EvalError::type_error("map", other.value_type())),
+    }
 }
 /// (defgeneric name (params...))
 /// Declare a generic function.
 pub fn do_defgeneric(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -239,6 +354,9 @@ pub fn do_defgeneric(
     };
 
     let gf = GenericFunction::new(name.clone(), lambda_list);
+    // ADR-080: the attached doc is the generic function's *general
+    // contract* — the convention that holds for all of its methods.
+    *gf.doc.borrow_mut() = doc.clone();
     // B2 keeps generics in the value namespace: the head-position value
     // fallback calls them, and defmethod's internal lookup reads the
     // value slot. Moving ZOS to the function slot (with its lookup chain)
@@ -252,6 +370,7 @@ pub fn do_defgeneric(
 /// Add a method to a generic function.
 pub fn do_defmethod(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -326,13 +445,12 @@ pub fn do_defmethod(
         }
     }
 
-    // Parse body
+    // Parse body. A method body with several forms is a SEQUENCE, not a
+    // call: the AST face evaluates a body list as a call, so the forms
+    // are composed into a `do` form (the compiler face compiles the same
+    // sequence).
     let body_exprs = &args[arg_idx..];
-    let body = if body_exprs.len() == 1 {
-        body_exprs[0].clone()
-    } else {
-        Sexp::List(body_exprs.iter().cloned().collect(), None)
-    };
+    let body = crate::special::patterns::compose_body(&None, body_exprs.to_vec())?;
 
     // Create a function value for the method body
     let function = Gc::new(Function {
@@ -341,33 +459,25 @@ pub fn do_defmethod(
         body,
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     });
 
     let method = Gc::new(Method {
         specializers,
         qualifier,
         body: function,
+        // ADR-080: a method doc is a *method restriction* — it documents
+        // this method only and never merges into the generic function's
+        // own (general contract) documentation.
+        doc: std::cell::RefCell::new(doc.clone()),
     });
 
-    // Look up the GF and add the method
-    let gf_val = env
-        .get(&gf_name)
-        .ok_or_else(|| EvalError::custom(format!("generic function not found: {gf_name}")))?;
-
-    match &gf_val {
-        Value::Object(o) => {
-            if let Some(gf) = crate::zos::gf::gf_shared(o.inner()) {
-                gf.add_method(method);
-                Ok(TailResult::Value(Value::Nil))
-            } else {
-                Err(EvalError::type_error("GenericFunction", "non-GF object"))
-            }
-        }
-        _ => Err(EvalError::type_error(
-            "GenericFunction",
-            gf_val.value_type(),
-        )),
-    }
+    // ADR-081 决定 7: the target resolution has two typed failures —
+    // the name is not bound at all, or it is bound to something that is
+    // not a generic function (the message then points at `defgeneric`).
+    let gf = crate::zos::gf::resolve_method_target(env, &gf_name)?;
+    gf.add_method(method);
+    Ok(TailResult::Value(Value::Nil))
 }
 /// (call-next-method) → value
 /// Calls the next method in the method combination chain.
@@ -512,10 +622,11 @@ pub fn do_defpackage(
 /// produces exactly these names, so a clause naming anything else was a
 /// handler that could never fire — a silent dead clause until 0.3 L5,
 /// which rejects it at parse time instead.
-pub(crate) const CATCH_CONDITION_TYPES: [&str; 6] = [
+pub(crate) const CATCH_CONDITION_TYPES: [&str; 7] = [
     "any",
     "error",
     "symbol-not-found",
+    "uninitialized-binding",
     "type-error",
     "wrong-arg-count",
     "division-by-zero",
@@ -620,6 +731,7 @@ pub fn do_try(
             for (catch_type, binding, handler) in &catch_clauses {
                 if catch_type == "any" || catch_type == error_type {
                     let catch_env = Gc::new(Env::new(Some(env.clone())));
+                    catch_env.mark_frame();
                     catch_env.set("*error*".into(), Value::String(e.to_string()));
                     if let Some(name) = binding {
                         catch_env.set(name.clone(), error_object(&e));
@@ -646,29 +758,58 @@ pub(crate) fn error_object(e: &EvalError) -> Value {
     let mut object = im::HashMap::new();
     object.insert(
         Value::Keyword("type".into()),
-        Value::String(extract_error_type(e).to_string()),
+        Value::String(error_object_type(e).to_string()),
     );
     object.insert(
         Value::Keyword("message".into()),
         Value::String(e.to_string()),
     );
+    // ADR-067: the typed self-deref deadlock names the future it is
+    // about (`{:type :deadlock :future <id>}`).
+    if let EvalError::FutureDeadlock { future, .. } = e {
+        object.insert(
+            Value::Keyword("future".into()),
+            Value::Integer(*future as i64),
+        );
+    }
     Value::Map(object)
+}
+
+/// The `:type` the error object carries.
+///
+/// It is the catch *category* for every error but one: ADR-067's typed
+/// self-deref deadlock is inspectable as `{:type :deadlock …}` while its
+/// catch category stays `error` — R-ERR-05's seven named categories do not
+/// include deadlock, so `(catch deadlock …)` remains an unknown category.
+fn error_object_type(e: &EvalError) -> &'static str {
+    match e {
+        EvalError::FutureDeadlock { .. } => "deadlock",
+        other => extract_error_type(other),
+    }
 }
 
 /// Extract a simplified error type name from an EvalError.
 pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
     match e {
         EvalError::SymbolNotFound(..)
+        | EvalError::GenericFunctionNotFound(..)
         | EvalError::UndefinedFunction(..)
         | EvalError::FunctionHint(..)
+        | EvalError::HeadValueHint(..)
         | EvalError::SpecialFormHint(..) => "symbol-not-found",
-        EvalError::TypeError { .. } => "type-error",
+        EvalError::UninitializedBinding { .. } => "uninitialized-binding",
+        EvalError::TypeError { .. } | EvalError::NotAGenericFunction { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }
         | EvalError::WrongArgCountRange { .. }
         | EvalError::MissingRequiredArg { .. } => "wrong-arg-count",
         EvalError::DivisionByZero { .. } => "division-by-zero",
         EvalError::UnhandledEffect(..) => "unhandled-effect",
+        // ADR-067: the typed self-deref deadlock. Its *catch category* is
+        // `error` (the seven named R-ERR-05 categories do not include
+        // deadlock); the deadlock's own type rides the error object (see
+        // `error_object_type`).
+        EvalError::FutureDeadlock { .. } => "error",
         _ => "error",
     }
 }

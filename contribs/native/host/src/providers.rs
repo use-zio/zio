@@ -72,11 +72,13 @@ impl SecretHandle {
     pub fn new(id: &str, origin: &str, plaintext: String) -> Self {
         let class_name = format!("secret {id}");
         let class = Gc::new(Class {
+            version: None,
             name: class_name.clone(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
-        });
+        
+            doc: Default::default(),});
         SecretHandle {
             header: ObjectHeader {
                 class,
@@ -179,11 +181,13 @@ impl PublicKeyHandle {
     pub fn new(id: &str, algorithm: &str, fingerprint: &str, material: Vec<u8>) -> Self {
         let class_name = format!("public-key {id}");
         let class = Gc::new(Class {
+            version: None,
             name: class_name.clone(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
-        });
+        
+            doc: Default::default(),});
         PublicKeyHandle {
             header: ObjectHeader {
                 class,

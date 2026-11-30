@@ -330,6 +330,21 @@ impl Observation {
         self.pause = Some(request);
     }
 
+    /// Arm a host-initiated pause request (ADR-032) on this observation.
+    ///
+    /// The flag is the cross-thread arm: setting it makes the next VM
+    /// dispatch checkpoint capture a run snapshot (a freeze — nothing
+    /// unwinds, nothing runs) and fail the run with
+    /// [`crate::error::EvalError::Paused`]. The harness arms the same
+    /// flag per run through its session handle; this entry point exists
+    /// for embedders and measurement harnesses that drive a context
+    /// directly — the ADR-079 capture anchors are its first user, since a
+    /// deterministic depth-controlled capture needs the arm to be
+    /// reachable from inside the measured program.
+    pub fn arm_pause(&mut self, requested: Arc<AtomicBool>) {
+        self.pause = Some(Arc::new(PauseRequest::new(requested)));
+    }
+
     /// The armed pause request, if any. Read at the VM's dispatch
     /// checkpoint only — one `Option` branch when unarmed.
     pub(crate) fn pause_request(&self) -> Option<Arc<PauseRequest>> {

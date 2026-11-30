@@ -37,6 +37,11 @@ pub(crate) struct WireFunction {
     captures: Vec<serde_json::Value>,
     code: Vec<WireInstruction>,
     debug: Vec<Option<(usize, usize)>>,
+    /// The documentation of this definition (ADR-080). Absent when the
+    /// function carries none; an empty string marks a documentation
+    /// that was stripped from the artifact (`--strip-doc`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doc: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,8 +71,20 @@ pub(crate) enum WireInstruction {
     Global(String),
     #[serde(rename = "global-fn")]
     GlobalFn(String),
+    #[serde(rename = "global-call")]
+    GlobalCall(String),
+    #[serde(rename = "head-not-function")]
+    HeadNotFunction(String),
+    #[serde(rename = "head-not-function-binding")]
+    HeadNotFunctionBinding(BindingSource, String),
     #[serde(rename = "set-global")]
     SetGlobal(String),
+    #[serde(rename = "define-begin")]
+    DefineBegin(String),
+    #[serde(rename = "define-begin-local")]
+    DefineBeginLocal(usize, String),
+    #[serde(rename = "define-if-unbound-begin")]
+    DefineIfUnboundBegin(String, usize),
     #[serde(rename = "define")]
     Define(String),
     #[serde(rename = "define-fn")]
@@ -242,7 +259,37 @@ impl ModuleArtifact {
             .map_err(|error| EvalError::custom(format!("serialize: {error}")))
     }
 
+    /// The documentation of every function in the artifact, read from
+    /// the artifact's own source text (ADR-080).
+    ///
+    /// A compiled artifact knows its function's source position but not
+    /// the extent of the definition it came from, so the enclosing form
+    /// is looked up in the source text the wire already carries. This
+    /// is the post-hoc fallback ADR-080 keeps for artifacts that
+    /// predate the value-borne documentation.
+    fn function_docs(&self) -> Vec<Option<String>> {
+        let empty = vec![None; self.functions.len()];
+        let Some(source) = self.source.as_ref() else {
+            return empty;
+        };
+        let text = &source.text;
+        let source_id = crate::span::SourceId(0);
+        let Ok(forms) = crate::reader::reader::read_program_with_source(text, source_id) else {
+            return empty;
+        };
+        self.functions
+            .iter()
+            .map(|record| {
+                let (line, col) = record.debug.iter().find_map(|entry| *entry)?;
+                let offset = crate::reader::doc::byte_offset(text, line, col)?;
+                crate::reader::doc::doc_at(text, source_id, &forms, offset)
+                    .map(|doc| doc.text.to_string())
+            })
+            .collect()
+    }
+
     pub(crate) fn to_wire(&self) -> Result<WireModule, EvalError> {
+        let docs = self.function_docs();
         Ok(WireModule {
             version: self.version,
             name: self.name.clone(),
@@ -252,7 +299,8 @@ impl ModuleArtifact {
             functions: self
                 .functions
                 .iter()
-                .map(|f| -> Result<WireFunction, EvalError> {
+                .enumerate()
+                .map(|(index, f)| -> Result<WireFunction, EvalError> {
                     Ok(WireFunction {
                         name: f.name.clone(),
                         params: f.params.iter().cloned().collect(),
@@ -272,6 +320,7 @@ impl ModuleArtifact {
                             .map(|i| instruction_to_wire(i, &self.slots))
                             .collect(),
                         debug: f.debug.iter().cloned().collect(),
+                        doc: f.doc.clone().or_else(|| docs.get(index).cloned().flatten()),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -331,6 +380,7 @@ impl ModuleArtifact {
                     .collect::<Result<_, _>>()?,
                 code: code.into_boxed_slice(),
                 debug: f.debug.iter().cloned().collect(),
+                doc: f.doc.clone(),
             };
             validate_declarations(&record)?;
             functions.push(record);
@@ -390,7 +440,24 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
                 .map(|slot| slot.name.clone())
                 .unwrap_or_default(),
         ),
+        Instruction::GlobalCall(index) => WireInstruction::GlobalCall(
+            slots
+                .get(*index as usize)
+                .map(|slot| slot.name.clone())
+                .unwrap_or_default(),
+        ),
+        Instruction::HeadNotFunction(name) => WireInstruction::HeadNotFunction(name.clone()),
+        Instruction::HeadNotFunctionBinding(source, name) => {
+            WireInstruction::HeadNotFunctionBinding(source.clone(), name.clone())
+        }
         Instruction::SetGlobal(s) => WireInstruction::SetGlobal(s.clone()),
+        Instruction::DefineBegin(s) => WireInstruction::DefineBegin(s.clone()),
+        Instruction::DefineBeginLocal(slot, s) => {
+            WireInstruction::DefineBeginLocal(*slot, s.clone())
+        }
+        Instruction::DefineIfUnboundBegin(s, target) => {
+            WireInstruction::DefineIfUnboundBegin(s.clone(), *target)
+        }
         Instruction::Define(s) => WireInstruction::Define(s.clone()),
         Instruction::DefineFn(s) => WireInstruction::DefineFn(s.clone()),
         Instruction::DefineIfUnbound(s) => WireInstruction::DefineIfUnbound(s.clone()),
@@ -469,7 +536,21 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::GlobalFn(s) => {
             Instruction::GlobalFn(alloc_global_slot(slots, s, SlotNs::Fn)?)
         }
+        WireInstruction::GlobalCall(s) => {
+            Instruction::GlobalCall(alloc_global_slot(slots, s, SlotNs::Call)?)
+        }
+        WireInstruction::HeadNotFunction(name) => Instruction::HeadNotFunction(name.clone()),
+        WireInstruction::HeadNotFunctionBinding(source, name) => {
+            Instruction::HeadNotFunctionBinding(source.clone(), name.clone())
+        }
         WireInstruction::SetGlobal(s) => Instruction::SetGlobal(s.clone()),
+        WireInstruction::DefineBegin(s) => Instruction::DefineBegin(s.clone()),
+        WireInstruction::DefineBeginLocal(slot, s) => {
+            Instruction::DefineBeginLocal(*slot, s.clone())
+        }
+        WireInstruction::DefineIfUnboundBegin(s, target) => {
+            Instruction::DefineIfUnboundBegin(s.clone(), *target)
+        }
         WireInstruction::Define(s) => Instruction::Define(s.clone()),
         WireInstruction::DefineFn(s) => Instruction::DefineFn(s.clone()),
         WireInstruction::DefineIfUnbound(s) => Instruction::DefineIfUnbound(s.clone()),
@@ -642,7 +723,16 @@ mod tests {
             Instruction::Declare(1, "probe-declare".into(), Some(BindingSource::Local(0))),
             Instruction::Global(0),
             Instruction::GlobalFn(1),
+            Instruction::GlobalCall(2),
+            Instruction::HeadNotFunction("probe-head".into()),
+            Instruction::HeadNotFunctionBinding(
+                BindingSource::Local(0),
+                "probe-head-binding".into(),
+            ),
             Instruction::SetGlobal("probe-global".into()),
+            Instruction::DefineBegin("probe-define-begin".into()),
+            Instruction::DefineBeginLocal(1, "probe-local-begin".into()),
+            Instruction::DefineIfUnboundBegin("probe-defvar-begin".into(), 7),
             Instruction::Define("probe-define".into()),
             Instruction::DefineFn("probe-define-fn".into()),
             Instruction::DefineIfUnbound("probe-define-if-unbound".into()),
@@ -720,7 +810,13 @@ mod tests {
             "declare",
             "global",
             "global-fn",
+            "global-call",
+            "head-not-function",
+            "head-not-function-binding",
             "set-global",
+            "define-begin",
+            "define-begin-local",
+            "define-if-unbound-begin",
             "define",
             "define-fn",
             "define-if-unbound",
@@ -770,7 +866,7 @@ mod tests {
         /// GlobalFn + DefineFn; B4 added DefineIfUnbound at 49; T2-S1
         /// ADR-043 added EffectHandler/Perform/EndEffectHandler/
         /// DeliverPending).
-        const VARIANT_COUNT: usize = 53;
+        const VARIANT_COUNT: usize = 59;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(
@@ -802,6 +898,7 @@ mod tests {
                 ]))],
                 code: probes.into_boxed_slice(),
                 debug: im::vector![Some((1, 1)), None],
+                doc: None,
             }]),
             constants: Box::new([Constant::Integer(42)]),
             entry_name: Some("all-ops".into()),
@@ -809,6 +906,7 @@ mod tests {
             slots: vec![
                 GlobalSlot::new("probe-global".into(), SlotNs::Value),
                 GlobalSlot::new("probe-global-fn".into(), SlotNs::Fn),
+                GlobalSlot::new("probe-global-call".into(), SlotNs::Call),
             ],
         };
 
@@ -867,12 +965,14 @@ mod tests {
             format!("{:?}", Constant::Integer(42))
         );
 
-        // The decode re-allocated exactly the two global slots (ADR-039 +
-        // ADR-044: one Value site, one Fn site), carrying the wire-visible
-        // names and namespaces.
-        assert_eq!(decoded.slots.len(), 2);
+        // The decode re-allocated exactly the three global slots (ADR-039 +
+        // ADR-044: one Value site, one Fn site; ADR-072 adds the strict
+        // Call site), carrying the wire-visible names and namespaces.
+        assert_eq!(decoded.slots.len(), 3);
         assert_eq!(decoded.slots[0].name, "probe-global");
         assert_eq!(decoded.slots[1].name, "probe-global-fn");
         assert_eq!(decoded.slots[1].ns, SlotNs::Fn);
+        assert_eq!(decoded.slots[2].name, "probe-global-call");
+        assert_eq!(decoded.slots[2].ns, SlotNs::Call);
     }
 }

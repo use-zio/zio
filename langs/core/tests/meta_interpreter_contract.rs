@@ -24,7 +24,7 @@ fn meta_execution_preserves_captured_binding_and_output() {
     let result = invoke(
         &ctx,
         "zio-meta-eval",
-        "(let* [n 40 bump (fn [] (set! n (+ n 1))) read (fn [] n)] (bump) (println (read)) (bump))",
+        "(let* [n 40 bump (fn [] (set! n (+ n 1))) read (fn [] n)] (funcall bump) (println (funcall read)) (funcall bump))",
     );
     assert_eq!(result, Value::Integer(42));
     assert_eq!(io.get_output(), "41\n");
@@ -159,7 +159,7 @@ fn meta_reader_and_eval_aliases_keep_third_surface_through_higher_order_calls() 
     let result = zio_core::interpreter::eval_source(
         &ctx,
         "aliases.zio",
-        "(defn through [f x] (f x))
+        "(defn through [f x] (funcall f x))
          [(through eval '(+ 1 2)) (apply eval ['(+ 2 3)])
           (first (map eval ['(+ 3 4)]))
           (eval (apply read-string [\"(+ 4 5)\"])) (read-string \"\")]",

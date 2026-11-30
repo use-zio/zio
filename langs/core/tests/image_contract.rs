@@ -30,12 +30,10 @@ fn pure_values_encode_without_reference_nodes() {
     assert_eq!(image.header.format, "zio-image");
     assert_eq!(image.roots.len(), 3);
     // Scalars are self-contained: no env/function/resource records.
-    assert!(
-        image
-            .nodes
-            .iter()
-            .all(|n| matches!(n.kind.as_str(), "integer" | "string" | "boolean"))
-    );
+    assert!(image
+        .nodes
+        .iter()
+        .all(|n| matches!(n.kind.as_str(), "integer" | "string" | "boolean")));
     assert!(image.resources.is_empty());
 }
 
@@ -103,6 +101,7 @@ fn one_environment_referenced_twice_is_one_node() {
             body: zio_core::sexp::Sexp::Nil,
             env: outer.clone(),
             compiled: None,
+            doc: Default::default(),
         })),
     ]);
     let env_nodes: Vec<_> = image.nodes.iter().filter(|n| n.kind == "env").collect();
@@ -167,10 +166,12 @@ fn cyclic_environment_terminates_with_mutual_refs() {
 #[test]
 fn zos_identity_shares_but_anonymous_instances_clone() {
     let class = zio_core::gc::Gc::new(zio_core::zos::object::Class {
+        version: None,
         name: "Box".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
         cpl: vec!["Box".into()],
+        doc: Default::default(),
     });
     let mut shared = zio_core::value::ZosInstance::new(class.clone());
     shared.header.identity = Some(7);
@@ -242,7 +243,9 @@ fn limits_reject_unbounded_graphs_with_named_errors() {
     // Pure nesting is bounded by an explicit depth budget: recursion must
     // stop before the test stack is at risk (deep Values already overflow
     // plain drop, the known quoted-list runtime limit).
-    let deep: Value = (0..300).fold(Value::Nil, |acc, _| Value::from_spine(Arc::new(vec![acc].into())));
+    let deep: Value = (0..300).fold(Value::Nil, |acc, _| {
+        Value::from_spine(Arc::new(vec![acc].into()))
+    });
     let budget = ImageLimits {
         max_depth: 8,
         ..ImageLimits::default()

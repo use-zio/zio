@@ -141,19 +141,21 @@ fn initializer_closures_capture_the_outer_environment() {
     let (ctx, _io) = context();
     // Under parallel let the fn body's `n` is not the sibling binding
     // (intentional violation — the codemod must not touch this one).
+    // ADR-072: the let-bound closure is invoked through funcall — a
+    // value-slot function value never feeds a bare head call.
     assert_faces_error(
         &ctx,
-        "(let ((n 1) (f (fn [] n))) (f))",
+        "(let ((n 1) (f (fn [] n))) (funcall f))",
         "symbol not found: n",
     );
     // let* gives the closure the sequential binding.
-    assert_faces_value(&ctx, "(let* ((n 1) (f (fn [] n))) (f))", "1");
+    assert_faces_value(&ctx, "(let* ((n 1) (f (fn [] n))) (funcall f))", "1");
     // A closure created in the BODY captures the let binding; closures
     // in an initializer cannot share a sibling (parallel scope) — that
     // pattern is let*'s.
     assert_faces_value(
         &ctx,
-        "(let* ((c 0) (bump (fn [] (set! c (+ c 1)) c))) [(bump) (bump) (bump)])",
+        "(let* ((c 0) (bump (fn [] (set! c (+ c 1)) c))) [(funcall bump) (funcall bump) (funcall bump)])",
         "[1 2 3]",
     );
     // Two derivations make independent bindings.

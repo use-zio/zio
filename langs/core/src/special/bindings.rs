@@ -6,21 +6,22 @@ use crate::sexp::Sexp;
 use crate::special::patterns::{
     compose_body, dispatcher_function, expand_fn_params, is_clause_list,
 };
-use crate::special::{TailResult, parse_params};
+use crate::special::{FormDoc, TailResult, parse_params};
 use crate::value::{Function, Macro, Value};
 
 // ── def ────────────────────────────────────────────────────────────
 
 pub fn do_def(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    let name = match &args[0] {
-        Sexp::Symbol(s, _) => s.clone(),
+    let (name, definition_site) = match &args[0] {
+        Sexp::Symbol(s, span) => (s.clone(), *span),
         other => {
             return Err(EvalError::invalid_form(format!(
                 "def requires a symbol, got {}",
@@ -28,10 +29,14 @@ pub fn do_def(
             )));
         }
     };
+    env.begin_definition(name.clone(), definition_site);
     let val = engine.eval_expr(&args[1], env, false)?.into_value();
     // ADR-066: the def value position consumes a single value — seal.
     crate::mvalues::clear();
-    env.set(name, val.clone());
+    env.set(name.clone(), val.clone());
+    // ADR-080: a binding's doc rides the binding unit — a redefinition
+    // replaces it.
+    env.set_doc(&name, doc.clone());
     Ok(TailResult::Value(val))
 }
 
@@ -39,11 +44,12 @@ pub fn do_def(
 
 pub fn do_defn(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    let name = match &args.first() {
-        Some(Sexp::Symbol(s, _)) => s.clone(),
+    let (name, definition_site) = match &args.first() {
+        Some(Sexp::Symbol(s, span)) => (s.clone(), *span),
         Some(other) => {
             return Err(EvalError::invalid_form(format!(
                 "defn requires a symbol, got {}",
@@ -57,6 +63,9 @@ pub fn do_defn(
     // …)` is untouched.
     if args.len() >= 2 && is_clause_list(&args[1]) {
         let fn_val = dispatcher_function(&args[1..], env)?;
+        // ADR-080: the attached doc lifts onto the function value.
+        crate::doc::set_value_documentation(&fn_val, doc.clone());
+        env.begin_definition(name.clone(), definition_site);
         env.set(name, fn_val.clone());
         return Ok(TailResult::Value(fn_val));
     }
@@ -72,7 +81,12 @@ pub fn do_defn(
         body,
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     }));
+    // ADR-080: the attached doc lifts onto the function value — the doc
+    // belongs to the value, so every alias of it carries the doc.
+    crate::doc::set_value_documentation(&fn_val, doc.clone());
+    env.begin_definition(name.clone(), definition_site);
     env.set(name, fn_val.clone());
     Ok(TailResult::Value(fn_val))
 }
@@ -110,6 +124,7 @@ pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
         body,
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     }))))
 }
 
@@ -117,6 +132,7 @@ pub fn do_fn(args: &[Sexp], env: &Gc<Env>) -> Result<TailResult, EvalError> {
 
 pub fn do_defmacro(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -171,11 +187,71 @@ pub fn do_defmacro(
         body,
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     }));
+    // ADR-080: the attached doc lifts onto the macro value.
+    crate::doc::set_value_documentation(&macro_val, doc.clone());
     // ADR-044: macros are dual-installed — the function slot serves
     // head-order resolution and `(function name)`; the value slot keeps
     // every legacy macro channel (compile-time :lookup, macroexpand
     // natives, image round-trips) working unchanged.
+    env.set_fn(name.clone(), macro_val.clone());
+    env.set(name, macro_val.clone());
+    Ok(TailResult::Value(macro_val))
+}
+
+// ── defsyntax (ADR-061 hygienic pattern macros) ───────────────────
+
+/// `(defsyntax name literals clause+)` — the hygienic pattern-macro
+/// form. The body is stored under the `defsyntax-rules` head with the
+/// definition-site span riding the head symbol, so the hygiene layer
+/// can attribute expansion-time errors to the macro definition while
+/// `defmacro` keeps attributing to the call site (frozen contract).
+/// Dual-installed exactly like `defmacro` (ADR-044): expansion goes
+/// through `apply_macro`, which routes the head to the hygiene layer.
+pub fn do_defsyntax(
+    args: &[Sexp],
+    env: &Gc<Env>,
+    _engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
+    if args.len() < 3 {
+        return Err(EvalError::invalid_form(
+            "defsyntax requires name, literals and at least one clause",
+        ));
+    }
+    let (name, def_site) = match &args[0] {
+        Sexp::Symbol(s, span) => (s.clone(), *span),
+        other => {
+            return Err(EvalError::invalid_form(format!(
+                "defsyntax requires a symbol, got {}",
+                other.kind()
+            )));
+        }
+    };
+
+    // (defsyntax-rules <literals> <clause>+): the head symbol carries
+    // the definition span — the one fact the hygiene layer needs that
+    // the frozen defmacro path never needed.
+    let mut body = im::Vector::new();
+    body.push_back(Sexp::Symbol(
+        crate::hygiene::HYGIENIC_RULES_HEAD.into(),
+        def_site,
+    ));
+    body.push_back(args[1].clone());
+    for clause in &args[2..] {
+        body.push_back(clause.clone());
+    }
+    let body = Sexp::List(body, def_site);
+
+    let macro_val = Value::Macro(Gc::new(Macro {
+        name: name.clone(),
+        params: im::vector!["_args".into()],
+        rest_param: Some("_args".into()),
+        body,
+        env: env.clone(),
+        compiled: None,
+        doc: Default::default(),
+    }));
     env.set_fn(name.clone(), macro_val.clone());
     env.set(name, macro_val.clone());
     Ok(TailResult::Value(macro_val))
@@ -191,6 +267,7 @@ pub fn do_defmacro(
 /// `#'name` / `(function name)`.
 pub fn do_defun(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -206,6 +283,8 @@ pub fn do_defun(
     };
     if args.len() >= 2 && is_clause_list(&args[1]) {
         let fn_val = dispatcher_function(&args[1..], env)?;
+        // ADR-080: the attached doc lifts onto the function value.
+        crate::doc::set_value_documentation(&fn_val, doc.clone());
         env.set_fn(name, fn_val.clone());
         return Ok(TailResult::Value(fn_val));
     }
@@ -226,7 +305,10 @@ pub fn do_defun(
         body,
         env: env.clone(),
         compiled: None,
+        doc: Default::default(),
     }));
+    // ADR-080: the attached doc lifts onto the function value.
+    crate::doc::set_value_documentation(&fn_val, doc.clone());
     env.set_fn(name, fn_val.clone());
     Ok(TailResult::Value(fn_val))
 }
@@ -247,7 +329,7 @@ pub fn do_function(
             if let Some(value) = env.get_fn(s) {
                 return Ok(TailResult::Value(value));
             }
-            if let Some(value) = env.get(s) {
+            if let Some(value) = env.get_checked(s)? {
                 return Ok(TailResult::Value(value));
             }
             if let Some(value) = crate::special::module_forms::resolve_qualified(engine, s) {
@@ -257,7 +339,7 @@ pub fn do_function(
             if let Some(value) = root.get_fn(s) {
                 return Ok(TailResult::Value(value));
             }
-            if let Some(value) = root.get(s) {
+            if let Some(value) = root.get_checked(s)? {
                 return Ok(TailResult::Value(value));
             }
             // A special-form name dispatches by name and never sits in a
@@ -321,6 +403,7 @@ fn do_flet_labels(
         }
     };
     let scope = Gc::new(Env::new(Some(env.clone())));
+    scope.mark_frame();
     let closure_env = if recursive {
         scope.clone()
     } else {
@@ -372,6 +455,7 @@ fn do_flet_labels(
                 body,
                 env: closure_env.clone(),
                 compiled: None,
+                doc: Default::default(),
             }))
         };
         scope.set_fn(name, fn_val);
@@ -412,11 +496,12 @@ pub fn do_labels(
 /// value (the init is never evaluated); a fresh name binds.
 pub fn do_defvar(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    let name = match &args.first() {
-        Some(Sexp::Symbol(s, _)) => s.clone(),
+    let (name, definition_site) = match &args.first() {
+        Some(Sexp::Symbol(s, span)) => (s.clone(), *span),
         Some(other) => {
             return Err(EvalError::invalid_form(format!(
                 "defvar requires a symbol, got {}",
@@ -430,23 +515,29 @@ pub fn do_defvar(
     }
     // The bound test is scope-chain-wide (the defvar CL contract reads
     // "dynamic/present bindings", not just this frame).
-    if env.get(&name).is_some() {
-        let current = env.get(&name).expect("checked");
+    if let Some(current) = env.get_checked(&name)? {
         return Ok(TailResult::Value(current));
     }
+    env.begin_definition(name.clone(), definition_site);
     if args.len() == 1 {
+        env.set(name.clone(), Value::Nil);
+        env.set_doc(&name, doc.clone());
         return Ok(TailResult::Value(Value::Nil));
     }
     let value = crate::eval::eval_in_env(&args[1], engine, env)?;
     // ADR-066: the defvar value position consumes a single value — seal.
     crate::mvalues::clear();
-    env.set(name, value.clone());
+    env.set(name.clone(), value.clone());
+    // ADR-080: the binding's doc rides the binding unit — the value
+    // itself is an arbitrary value with no room for a doc.
+    env.set_doc(&name, doc.clone());
     Ok(TailResult::Value(value))
 }
 
 /// `(defparameter name value)` — always evaluates and (re)binds.
 pub fn do_defparameter(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -464,7 +555,9 @@ pub fn do_defparameter(
         return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
     }
     let value = crate::eval::eval_in_env(&args[1], engine, env)?;
-    env.set(name, value.clone());
+    env.set(name.clone(), value.clone());
+    // ADR-080: the binding's doc rides the binding unit.
+    env.set_doc(&name, doc.clone());
     Ok(TailResult::Value(value))
 }
 
@@ -473,6 +566,7 @@ pub fn do_defparameter(
 /// a typed rejection.
 pub fn do_defconstant(
     args: &[Sexp],
+    doc: &FormDoc,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
@@ -490,7 +584,7 @@ pub fn do_defconstant(
         return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
     }
     let value = crate::eval::eval_in_env(&args[1], engine, env)?;
-    if let Some(existing) = env.get(&name) {
+    if let Some(existing) = env.get_checked(&name)? {
         if existing != value {
             return Err(EvalError::invalid_form(format!(
                 "defconstant {name} already bound to a different value"
@@ -498,6 +592,8 @@ pub fn do_defconstant(
         }
         return Ok(TailResult::Value(value));
     }
-    env.set(name, value.clone());
+    env.set(name.clone(), value.clone());
+    // ADR-080: the binding's doc rides the binding unit.
+    env.set_doc(&name, doc.clone());
     Ok(TailResult::Value(value))
 }

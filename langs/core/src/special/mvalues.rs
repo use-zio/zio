@@ -20,10 +20,7 @@ use crate::sexp::Sexp;
 use crate::special::TailResult;
 use crate::value::Value;
 
-fn names_from(
-    arg: &Sexp,
-    form: &str,
-) -> Result<Vec<String>, EvalError> {
+fn names_from(arg: &Sexp, form: &str) -> Result<Vec<String>, EvalError> {
     match arg {
         Sexp::List(list, _) => {
             let mut names = Vec::new();
@@ -70,11 +67,7 @@ pub fn do_values(
     Ok(TailResult::Value(primary))
 }
 
-fn value_of(
-    taken: &Option<Arc<Vector<Value>>>,
-    index: usize,
-    primary: &Value,
-) -> Value {
+fn value_of(taken: &Option<Arc<Vector<Value>>>, index: usize, primary: &Value) -> Value {
     match taken {
         Some(values) => values.get(index).cloned().unwrap_or(Value::Nil),
         None => {
@@ -103,6 +96,7 @@ pub fn do_multiple_value_bind(
     let primary = engine.eval_expr(&args[1], env, false)?.into_value();
     let taken = crate::mvalues::take();
     let child = Gc::new(crate::env::Env::new(Some(env.clone())));
+    child.mark_frame();
     for (index, name) in names.iter().enumerate() {
         child.set(name.clone(), value_of(&taken, index, &primary));
     }

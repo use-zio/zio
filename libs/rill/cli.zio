@@ -142,7 +142,7 @@
     (rill-help (get parsed :spec) (get parsed :command))
     (let* [handler (get handlers (get parsed :command))]
       (if (nil? handler) (error "invalid-input: command has no dispatch handler")
-        (handler parsed)))))
+        (funcall handler parsed)))))
 
 ;; (rill-run spec handlers) — parses (host/argv) against spec and dispatches to handlers.
 ;; Requires the host argv binding.

@@ -22,6 +22,9 @@ pub struct Module {
     pub exports: Vec<String>,
     /// Source file, if loaded from disk
     pub source: Option<SourceId>,
+    /// The module's documentation (ADR-080): the file header block, or
+    /// the `;;` block written immediately above the module form.
+    pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
 }
 
 impl Module {
@@ -32,6 +35,7 @@ impl Module {
             env: Gc::new(Env::new(Some(parent.clone()))),
             exports: Vec::new(),
             source: None,
+            doc: std::cell::RefCell::new(None),
         }
     }
 

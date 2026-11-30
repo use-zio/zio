@@ -140,6 +140,14 @@ impl std::fmt::Display for SpanContext {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvalError {
     SymbolNotFound(String, SpanContext),
+    /// ADR-062: a name has a definition in this scope, but its initializer
+    /// has not completed. Keep the definition site separate from `span`,
+    /// which identifies the read that observed the pending binding.
+    UninitializedBinding {
+        name: String,
+        definition_site: Option<Span>,
+        span: SpanContext,
+    },
     /// ADR-044 Lisp-2: a head-position / `(function x)` resolution found
     /// no function-slot binding AND no value fallback. Same catchable
     /// category as `SymbolNotFound` (`symbol-not-found`), but the message
@@ -155,6 +163,29 @@ pub enum EvalError {
     /// path (`(help 'x)` / `(doc 'x)`) instead of a dead-end miss. Same
     /// `symbol-not-found` catch category as `FunctionHint`.
     SpecialFormHint(String, SpanContext),
+    /// ADR-072 strict Lisp-2: a head-position name resolved to no function
+    /// binding, while a VALUE binding of the same name exists (a lexical
+    /// frame binding, or a non-callable global value). The silent value
+    /// fallback is gone; the message says what Lisp-2 knows and teaches
+    /// the `funcall` path. Same `symbol-not-found` catch category as
+    /// `FunctionHint` — the mirror error: `FunctionHint` fires when a
+    /// VALUE read misses and only the function slot knows the name, this
+    /// fires when a HEAD read misses and only the value slots know it.
+    HeadValueHint(String, SpanContext),
+    /// ADR-081 决定 7: `defmethod` named a target that is not bound at
+    /// all. Same catchable category as `SymbolNotFound`
+    /// (`symbol-not-found`); the message names the missing generic
+    /// function, not a bare symbol.
+    GenericFunctionNotFound(String, SpanContext),
+    /// ADR-081 决定 7: the `defmethod` target name IS bound, but to
+    /// something that is not a generic function (a native, a plain
+    /// function, a value). Catchable as `type-error`; the message says
+    /// what was found and points at `defgeneric`.
+    NotAGenericFunction {
+        name: String,
+        found: String,
+        span: SpanContext,
+    },
     /// ADR-043 S1: a `perform` found no dynamic handler clause for its op.
     /// Catchable as `unhandled-effect` (and by `any`); the message names
     /// the effect op.
@@ -168,6 +199,26 @@ pub enum EvalError {
     /// `Result<_, EvalError>` return in the engine, so the variant must
     /// not tax them with its size (clippy result_large_err).
     ParkEffect(Box<ParkedEffect>),
+    /// ADR-067: a `deref` on an undelivered computed future asks the
+    /// calling fiber to park until the future delivers. The VM turns
+    /// this into a park slice at the native call site (the ADR-079 park
+    /// row: own frames drained to `dyn_base`, values `None`, freeze —
+    /// no hooks, no collection). Not an error surface: the scheduler
+    /// converts it before any envelope reports it. If it reaches a face
+    /// that cannot park (the AST evaluator), it surfaces as a typed
+    /// rejection instead of hanging.
+    FuturePark {
+        future: Box<Value>,
+        span: SpanContext,
+    },
+    /// ADR-067: the fiber that computes a future dereferenced that very
+    /// future — a typed deadlock (`{:type :deadlock :future <id>}`).
+    /// Raised in place of a blocking suspension: the self-deref can
+    /// never be delivered, so waiting for it would hang.
+    FutureDeadlock {
+        future: u64,
+        span: SpanContext,
+    },
     NotAFunction {
         value: String,
         span: SpanContext,
@@ -232,6 +283,17 @@ pub enum EvalError {
     /// ("FileRead", "Network", …). Typed, not a generic failure.
     CapabilityDenied {
         capability: String,
+        span: SpanContext,
+    },
+    /// A continuation captured inside a continuation barrier was invoked
+    /// after its barrier domain exited (ADR-065 decision 1; ADR-079
+    /// §9.3). The unified typed rejection, isomorphic to the capability
+    /// denial: `{:type :continuation-barrier :boundary <entry>}`. The
+    /// `boundary` field names the host entry that owns the barrier
+    /// (`:host-callback` / `:js-callback` / `:py-sidecar` /
+    /// `:wasm-export`); the span lands on the CAPTURE point (R-ERR-02).
+    ContinuationBarrier {
+        boundary: String,
         span: SpanContext,
     },
     /// A condition was signalled and no dynamic handler recovered it
@@ -353,6 +415,35 @@ impl std::fmt::Display for EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(s, ctx) => with_loc(f, format_args!("symbol not found: {s}"), ctx),
+            UninitializedBinding {
+                name,
+                definition_site,
+                span: ctx,
+            } => match definition_site {
+                Some(site) => with_loc(
+                    f,
+                    format_args!(
+                        "uninitialized binding: {name} (defined at line {}, col {})",
+                        site.line, site.col
+                    ),
+                    ctx,
+                ),
+                None => with_loc(f, format_args!("uninitialized binding: {name}"), ctx),
+            },
+            GenericFunctionNotFound(s, ctx) => {
+                with_loc(f, format_args!("generic function not found: {s}"), ctx)
+            }
+            NotAGenericFunction {
+                name,
+                found,
+                span: ctx,
+            } => with_loc(
+                f,
+                format_args!(
+                    "{name} is not a generic function (found {found}); use (defgeneric {name} …) to define one"
+                ),
+                ctx,
+            ),
             UndefinedFunction(s, ctx) => with_loc(f, format_args!("undefined function: {s}"), ctx),
             FunctionHint(s, ctx) => with_loc(
                 f,
@@ -368,10 +459,30 @@ impl std::fmt::Display for EvalError {
                 ),
                 ctx,
             ),
+            HeadValueHint(s, ctx) => with_loc(
+                f,
+                format_args!(
+                    "head '{s}' names no function: a value binding of '{s}' exists — call it explicitly with (funcall {s} ...)",
+                ),
+                ctx,
+            ),
             UnhandledEffect(op, ctx) => with_loc(f, format_args!("unhandled effect: {op}"), ctx),
             // Never surfaces: the scheduler driver converts the park
             // before any envelope reports it (ADR-043 S2).
             ParkEffect(..) => write!(f, "fiber parked on a scheduler effect"),
+            // ADR-067: the deref park request. Never surfaces from the
+            // instruction VM (the VM converts it into a park slice); a
+            // face that cannot park reports the rejection.
+            FuturePark { .. } => write!(
+                f,
+                "deref: the future cannot park here (a deref park needs the instruction VM)"
+            ),
+            // ADR-067: the typed self-deref deadlock.
+            FutureDeadlock { future, span: ctx } => with_loc(
+                f,
+                format_args!("deadlock: future {future} dereferenced from its own fiber"),
+                ctx,
+            ),
             NotAFunction { value, span: ctx } => {
                 with_loc(f, format_args!("not a function: {value}"), ctx)
             }
@@ -451,6 +562,10 @@ impl std::fmt::Display for EvalError {
                 capability,
                 span: ctx,
             } => with_loc(f, format_args!("capability denied: {capability}"), ctx),
+            EvalError::ContinuationBarrier {
+                boundary,
+                span: ctx,
+            } => with_loc(f, format_args!("continuation barrier: {boundary}"), ctx),
             EvalError::Condition {
                 condition,
                 span: ctx,
@@ -532,6 +647,35 @@ impl EvalError {
         EvalError::SymbolNotFound(name.into(), SpanContext::DUMMY)
     }
 
+    /// ADR-062: distinguish a declared binding whose initializer has not
+    /// completed from a name absent from every environment.
+    pub fn uninitialized_binding(name: impl Into<String>, definition_site: Option<Span>) -> Self {
+        EvalError::UninitializedBinding {
+            name: name.into(),
+            definition_site,
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-081: `defmethod` named a target that is not bound at all.
+    /// Catchable as `symbol-not-found`.
+    pub fn generic_function_not_found(name: impl Into<String>) -> Self {
+        EvalError::GenericFunctionNotFound(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-081: the `defmethod` target is bound, but to something that
+    /// is not a generic function. Catchable as `type-error`.
+    pub fn not_a_generic_function(
+        name: impl Into<String>,
+        found: impl Into<String>,
+    ) -> Self {
+        EvalError::NotAGenericFunction {
+            name: name.into(),
+            found: found.into(),
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// ADR-044: head / `(function x)` resolution exhausted the function
     /// slot and the value fallback. Catchable as `symbol-not-found`.
     pub fn undefined_function(name: impl Into<String>) -> Self {
@@ -549,6 +693,13 @@ impl EvalError {
     /// `symbol-not-found`, message points at `(help 'x)` / `(doc 'x)`.
     pub fn special_form_hint(name: impl Into<String>) -> Self {
         EvalError::SpecialFormHint(name.into(), SpanContext::DUMMY)
+    }
+
+    /// ADR-072 strict Lisp-2: a head-position name resolved to no function
+    /// binding while a value binding of the same name exists. Catchable as
+    /// `symbol-not-found`; the message carries the `funcall` hint.
+    pub fn head_value_hint(name: impl Into<String>) -> Self {
+        EvalError::HeadValueHint(name.into(), SpanContext::DUMMY)
     }
 
     pub fn invalid_form(msg: impl Into<String>) -> Self {
@@ -676,6 +827,17 @@ impl EvalError {
         }
     }
 
+    /// A continuation escaped its barrier domain (ADR-065 decision 1;
+    /// ADR-079 §9.3). `boundary` is the host entry keyword
+    /// (`:host-callback`, `:js-callback`, `:py-sidecar`, `:wasm-export`);
+    /// `span` is the capture point, attached by the caller.
+    pub fn continuation_barrier(boundary: &str, span: SpanContext) -> Self {
+        EvalError::ContinuationBarrier {
+            boundary: boundary.to_string(),
+            span,
+        }
+    }
+
     /// A condition was signalled and no dynamic handler recovered it.
     /// `condition` must be a `Value::Condition`; its own span seeds the
     /// error's source context.
@@ -754,6 +916,24 @@ impl EvalError {
         }
     }
 
+    /// ADR-067: ask the calling fiber to park until the future delivers.
+    /// The VM converts this into a park slice at the native call site.
+    pub(crate) fn future_park(future: Value) -> Self {
+        EvalError::FuturePark {
+            future: Box::new(future),
+            span: SpanContext::DUMMY,
+        }
+    }
+
+    /// ADR-067: the typed self-deref deadlock — the future's own fiber
+    /// dereferenced the future it is computing.
+    pub(crate) fn future_deadlock(future: u64) -> Self {
+        EvalError::FutureDeadlock {
+            future,
+            span: SpanContext::DUMMY,
+        }
+    }
+
     /// Internal control transfer for a restart invocation (contract §4).
     pub fn restart_requested(name: impl Into<String>, args: Vector<Value>) -> Self {
         EvalError::RestartRequested {
@@ -770,14 +950,18 @@ impl EvalError {
         use EvalError::*;
         match self {
             SymbolNotFound(_, c)
+            | GenericFunctionNotFound(_, c)
             | UndefinedFunction(_, c)
             | FunctionHint(_, c)
+            | HeadValueHint(_, c)
             | SpecialFormHint(_, c)
             | UnhandledEffect(_, c)
             | InvalidForm(_, c)
             | MacroError(_, c)
             | LoadError(_, c)
             | Custom(_, c) => c,
+            UninitializedBinding { span, .. } => span,
+            NotAGenericFunction { span, .. } => span,
             ParkEffect(p) => &p.span,
             NotAFunction { span, .. }
             | WrongArgCount { span, .. }
@@ -791,6 +975,7 @@ impl EvalError {
             | RecurWithoutLoop { span }
             | Cancelled { span, .. }
             | CapabilityDenied { span, .. }
+            | ContinuationBarrier { span, .. }
             | TimedOut { span, .. }
             | Condition { span, .. }
             | RestartRequested { span, .. }
@@ -800,6 +985,7 @@ impl EvalError {
             | ReadOnlyPath { span, .. }
             | QuotaExceeded { span, .. }
             | EncodingError { span, .. } => span,
+            FuturePark { span, .. } | FutureDeadlock { span, .. } => span,
         }
     }
 
@@ -857,8 +1043,26 @@ impl EvalError {
         let ctx = SpanContext { span: Some(span) };
         match self {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
+            Self::GenericFunctionNotFound(s, _) => Self::GenericFunctionNotFound(s, ctx),
+            Self::NotAGenericFunction {
+                name, found, ..
+            } => Self::NotAGenericFunction {
+                name,
+                found,
+                span: ctx,
+            },
+            Self::UninitializedBinding {
+                name,
+                definition_site,
+                ..
+            } => Self::UninitializedBinding {
+                name,
+                definition_site,
+                span: ctx,
+            },
             Self::UndefinedFunction(s, _) => Self::UndefinedFunction(s, ctx),
             Self::FunctionHint(s, _) => Self::FunctionHint(s, ctx),
+            Self::HeadValueHint(s, _) => Self::HeadValueHint(s, ctx),
             Self::SpecialFormHint(s, _) => Self::SpecialFormHint(s, ctx),
             Self::UnhandledEffect(s, _) => Self::UnhandledEffect(s, ctx),
             Self::ParkEffect(_) => {
@@ -867,6 +1071,10 @@ impl EvalError {
                 // shape verbatim.
                 self
             }
+            // ADR-067: the deref park request is a freeze too — the VM
+            // rebuilds the fiber from the captured call site.
+            Self::FuturePark { .. } => self,
+            Self::FutureDeadlock { future, .. } => Self::FutureDeadlock { future, span: ctx },
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -912,6 +1120,10 @@ impl EvalError {
                 capability,
                 span: ctx,
             },
+            Self::ContinuationBarrier { boundary, .. } => Self::ContinuationBarrier {
+                boundary,
+                span: ctx,
+            },
             Self::Condition { condition, .. } => Self::Condition {
                 condition,
                 span: ctx,
@@ -949,9 +1161,11 @@ impl EvalError {
             },
             Self::LoadError(s, _) => Self::LoadError(s, ctx),
             Self::ReadOnlyPath { path, .. } => Self::ReadOnlyPath { path, span: ctx },
-            Self::QuotaExceeded { used, quota, .. } => {
-                Self::QuotaExceeded { used, quota, span: ctx }
-            }
+            Self::QuotaExceeded { used, quota, .. } => Self::QuotaExceeded {
+                used,
+                quota,
+                span: ctx,
+            },
             Self::EncodingError { path, .. } => Self::EncodingError { path, span: ctx },
             Self::Custom(s, _) => Self::Custom(s, ctx),
         }
@@ -969,13 +1183,17 @@ impl EvalError {
     pub fn with_fallback_span(self, span: Option<Span>) -> Self {
         let context = match &self {
             Self::SymbolNotFound(_, context)
+            | Self::GenericFunctionNotFound(_, context)
             | Self::UndefinedFunction(_, context)
             | Self::FunctionHint(_, context)
+            | Self::HeadValueHint(_, context)
             | Self::SpecialFormHint(_, context)
             | Self::UnhandledEffect(_, context)
             | Self::InvalidForm(_, context)
             | Self::MacroError(_, context)
             | Self::Custom(_, context) => context,
+            Self::UninitializedBinding { span, .. } => span,
+            Self::NotAGenericFunction { span, .. } => span,
             Self::ParkEffect(p) => &p.span,
             Self::NotAFunction { span, .. }
             | Self::WrongArgCount { span, .. }
@@ -989,6 +1207,7 @@ impl EvalError {
             | Self::RecurWithoutLoop { span }
             | Self::Cancelled { span, .. }
             | Self::CapabilityDenied { span, .. }
+            | Self::ContinuationBarrier { span, .. }
             | Self::TimedOut { span, .. }
             | Self::LoadError(_, span)
             | Self::Condition { span, .. }
@@ -999,6 +1218,7 @@ impl EvalError {
             | Self::ReadOnlyPath { span, .. }
             | Self::QuotaExceeded { span, .. }
             | Self::EncodingError { span, .. } => span,
+            Self::FuturePark { span, .. } | Self::FutureDeadlock { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

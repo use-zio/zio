@@ -156,6 +156,13 @@ pub fn register(ctx: Rc<EvalContext>) {
             // The callback owns the context it re-enters.
             let ctx_engine = Rc::clone(&ctx_for_callbacks);
             js.register_callback(&name, move |call_args| {
+                // ADR-065 / ADR-079 §9.1: the registered-callback domain
+                // is a continuation barrier. The callback's dynamic
+                // range — the JS call into Zio and back — is the domain:
+                // a continuation captured inside it is marked (gate 1)
+                // and may not be invoked after the callback returned
+                // (gate 2, refused as `:js-callback`).
+                let _domain = zio_core::barrier::enter(zio_core::barrier::Boundary::JsCallback);
                 let mut zio_args = Vec::new();
                 for arg in call_args {
                     zio_args.push(zio_value(arg));

@@ -9,6 +9,7 @@ use crate::gc::Gc;
 use crate::macros;
 use crate::observer::{TEACH_MAX_ARGS, TeachingCall, teach_render};
 use crate::sexp::Sexp;
+use crate::span::Span;
 use crate::special::{TailResult, eval_special_form};
 use crate::value::{Function, Value};
 
@@ -367,7 +368,7 @@ fn eval_inner_observed(
         // Symbol lookup — with module-qualified fallback for `ns/name`
         // symbols that are not plain bindings.
         Sexp::Symbol(s, span) => {
-            if let Some(v) = env.get(s) {
+            if let Some(v) = env.get_checked(s)? {
                 return Ok(TailResult::Value(v));
             }
             if let Some(v) = crate::special::module_forms::resolve_qualified(engine, s) {
@@ -397,7 +398,7 @@ fn eval_inner_observed(
         Sexp::List(list, _) if list.is_empty() => Ok(TailResult::Value(Value::Nil)),
 
         // List: special form, macro, or function call
-        Sexp::List(list, _) => eval_list(list, env, tail, engine),
+        Sexp::List(list, span) => eval_list(list, *span, env, tail, engine),
 
         // Vector: evaluate each element
         Sexp::Vector(v, _) => eval_vector(v, env, engine),
@@ -408,11 +409,26 @@ fn eval_inner_observed(
 }
 
 // Scalar evaluation must not reserve the larger call branch's stack frame.
-/// ADR-044 head-order resolution for a symbol in call position: lexical
-/// function slots (whole chain) → global function slot (engine root) →
-/// value fallback (defn names keep working) → engine root values →
-/// qualified modules → wasm symbols → `undefined function`. Legacy
-/// value-slot macros expand through the fallback like always.
+/// ADR-072 strict Lisp-2 head-order resolution for a symbol in call
+/// position: function slots across the whole lexical chain → engine root
+/// function slot → THEN the value namespaces, strictly tiered —
+///
+/// 1. frame value slots (let / loop / params / flet-scope value bindings):
+///    a hit is a typed [`EvalError::HeadValueHint`] rejection. A lexical
+///    value binding never feeds a head call — the same call shape may not
+///    silently change meaning with environment state (ADR-072 决定 1).
+/// 2. global-tier value slots (root / base / module envs — every env on
+///    the chain that is not a frame, plus the engine root beyond it): a
+///    hit that IS callable (function, native, macro, continuation, ZOS
+///    apply-able object) calls; a non-callable global value is the same
+///    typed rejection with the funcall hint. This tier keeps defn names,
+///    builtins and require imports head-callable until ADR-059 决定 1
+///    (defn → function namespace) lands — separate acceptance.
+/// 3. qualified modules → wasm symbols → miss (`symbol not found`, the
+///    WP-07 wording, contract-pinned — ADR-044 增补注).
+///
+/// `#'x` / `(function x)` keeps the ADR-059 head order with the value
+/// fallback (`do_function`); only call heads are strict.
 fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if let Sexp::Symbol(name, span) = first {
         if let Some(v) = env.get_fn(name) {
@@ -422,11 +438,40 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
         if let Some(v) = root.get_fn(name) {
             return Ok(v);
         }
-        if let Some(v) = env.get(name) {
-            return Ok(v);
+        // Strict value tiers: frame slots reject, global-tier slots must
+        // hold a callable. One walk covers both — every env reports which
+        // tier it belongs to (Env::is_frame, ADR-072). The walk takes the
+        // NEAREST value binding (lexical scope) and stops there: a frame
+        // hit is the typed rejection, a global-tier hit goes through the
+        // callability check.
+        let mut cursor = Some(env);
+        let mut global_hit: Option<Value> = None;
+        while let Some(scope) = cursor {
+            if let Some(v) = scope.get_owned_checked(name)? {
+                if scope.is_frame() {
+                    // A lexical value binding of the head name: the head
+                    // refers to it (Lisp-2 names are lexically scoped), it
+                    // is not callable in head position, and the walk does
+                    // NOT fall through to outer namespaces.
+                    return Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span));
+                }
+                global_hit = Some(v);
+                break;
+            }
+            cursor = scope.parent_handle();
         }
-        if let Some(v) = root.get(name) {
-            return Ok(v);
+        // Engine root beyond the chain (REPL-style reads on a root the
+        // closures do not capture) — same global-tier rule.
+        if global_hit.is_none() {
+            if let Some(v) = root.get_checked(name)? {
+                global_hit = Some(v);
+            }
+        }
+        if let Some(v) = global_hit {
+            if is_head_callable(&v) {
+                return Ok(v);
+            }
+            return Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span));
         }
         if let Some(v) = crate::special::module_forms::resolve_qualified(engine, name) {
             return Ok(v);
@@ -443,8 +488,24 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
     }
 }
 
+/// ADR-072: the global-tier head callable set — everything `apply` would
+/// accept (plus macros, which expand in head position; and ZOS objects,
+/// whose apply protocol decides). A non-member in the global value tier
+/// is the typed ADR-072 rejection, not a silent call attempt.
+pub(crate) fn is_head_callable(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Function(_)
+            | Value::NativeFunction(_)
+            | Value::Macro(_)
+            | Value::Continuation(_)
+            | Value::Object(_)
+    )
+}
+
 fn eval_list(
     list: &Vector<Sexp>,
+    span: Option<Span>,
     env: &Gc<Env>,
     tail: bool,
     engine: &dyn EvalEngine,
@@ -461,7 +522,12 @@ fn eval_list(
     if needs_forms {
         let args: Vec<Sexp> = list.iter().skip(1).cloned().collect();
         if let Sexp::Symbol(name, _) = first {
-            if let Some(result) = eval_special_form(name, &args, env, tail, engine)? {
+            // ADR-080: the documentation attached to this form, read
+            // through the reader's attachment rules. Only the def family
+            // lifts a doc onto a value, so the lookup stays off the hot
+            // path for every other special form.
+            let doc = form_doc(name, span, engine);
+            if let Some(result) = eval_special_form(name, &args, &doc, env, tail, engine)? {
                 return Ok(result);
             }
         }
@@ -484,6 +550,23 @@ fn eval_list(
         crate::mvalues::clear();
     }
     call_with_report(func_val, evaled_args, first, tail, engine)
+}
+
+/// The documentation attached to the form at `span` (ADR-080).
+///
+/// The reader owns the attachment rules: a `;;` block written
+/// immediately above the form is the form's documentation. Only the def
+/// family reads it — every other special form pays nothing.
+fn form_doc(name: &str, span: Option<Span>, engine: &dyn EvalEngine) -> Option<crate::doc::Doc> {
+    if !crate::doc::lifts_doc(name) {
+        return None;
+    }
+    if name == "module" {
+        // A module's documentation is the file header block when the
+        // module form carries none of its own.
+        return crate::reader::doc::attached_module(engine, span);
+    }
+    crate::reader::doc::attached(engine, span)
 }
 
 /// Report the call (when somebody is watching) and hand it to `finish_call`.
@@ -706,6 +789,11 @@ pub fn apply(
             }
         }
         Value::NativeFunction(nf) => {
+            // ADR-065 / ADR-079 §9.1: the native-function callback face
+            // is the rs host's cross-host boundary — the dynamic range
+            // of this call is a barrier domain (gate 1 marks a capture
+            // inside it; gate 2 refuses an out-of-domain re-entry).
+            let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
             let result = nf.call(&args, engine)?;
             Ok(TailResult::Value(result))
         }
@@ -1464,7 +1552,10 @@ mod tests {
         // class-slots
         let s = test_read("(class-slots (make-instance my-obj))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(matches!(result, Value::List(_, _)), "slots should be a list");
+        assert!(
+            matches!(result, Value::List(_, _)),
+            "slots should be a list"
+        );
     }
 
     #[test]
@@ -1500,7 +1591,10 @@ mod tests {
         // GF methods reflection
         let s = test_read("(generic-function-methods collide)").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
-        assert!(matches!(result, Value::List(_, _)), "methods should be a list");
+        assert!(
+            matches!(result, Value::List(_, _)),
+            "methods should be a list"
+        );
     }
     #[test]
     fn test_io_host_capture() {

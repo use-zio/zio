@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
+use crate::span::Span;
 use crate::value::Value;
 use im::Vector;
 
@@ -48,6 +49,11 @@ unsafe impl Trace for SlotValueEntry {
 
 pub struct Env {
     data: RefCell<HashMap<String, Value>>,
+    /// Names whose definition has begun but whose initializer has not
+    /// completed yet (ADR-062). Boxed and lazy so ordinary frame envs pay
+    /// only one pointer; values stay out of `data` until initialization.
+    #[allow(clippy::box_collection)]
+    pending: RefCell<Option<Box<HashMap<String, Option<Span>>>>>,
     /// Function-slot bindings (ADR-044 Lisp-2): written by `defun` /
     /// `defgeneric` / `defmethod` / `defmacro`, read by head-position
     /// resolution and `(function x)` — always BEFORE the value namespace
@@ -61,6 +67,15 @@ pub struct Env {
     /// effect on the anchor chain, ADR-044).
     #[allow(clippy::box_collection)]
     fns: RefCell<Option<Box<HashMap<String, Value>>>>,
+    /// Binding documentation (ADR-080): the per-name side table that
+    /// carries the doc of a binding whose *value* has no doc slot of its
+    /// own — the `defvar` family, whose values are arbitrary (an
+    /// integer cannot hold a doc). The `fns` side table is the
+    /// precedent: boxed and lazily allocated, so a frame env that never
+    /// binds a documented name pays nothing. Plain data, never
+    /// language values, so `Trace` ignores it.
+    #[allow(clippy::box_collection)]
+    docs: RefCell<Option<Box<HashMap<String, crate::doc::Doc>>>>,
     /// Import ledger (WP-07 slice 1, ADR-024 细则): binding name → source
     /// module display name for bindings installed by `require`. Plain data,
     /// never language values, so the `Trace` impl ignores it. A local
@@ -73,6 +88,18 @@ pub struct Env {
     /// skipped, not overwritten — ADR-024 细则 定义遮蔽导入).
     required: RefCell<HashSet<String>>,
     outer: Option<Gc<Env>>,
+    /// ADR-072 strict Lisp-2: TRUE when this env is a binding FRAME created
+    /// by a lexical construct — parameter binding (`Env::bind` /
+    /// `bind_variadic`), `let` / `let*` / `loop` scopes, `flet` / `labels`
+    /// scopes, `catch` / multiple-value-bind child scopes, and the meta
+    /// evaluator's `:new` frames. FALSE (the default) for the global tier:
+    /// the base env, user root, compiler env, module envs and the meta
+    /// implementation env. Head-position resolution walks frame value
+    /// slots only to REPORT a typed rejection (a frame value binding never
+    /// feeds a head call); the global tier keeps serving callable values
+    /// (builtins, defn names, module imports) until ADR-059 决定 1 moves
+    /// defn into the function namespace.
+    frame: Cell<bool>,
     /// Unique, never-reused identity (see `ENV_SEQ`). Read-only after
     /// construction; single-threaded heaps make plain `u64` sound.
     id: u64,
@@ -155,20 +182,67 @@ impl Env {
     pub fn new(outer: Option<Gc<Env>>) -> Self {
         Self {
             data: RefCell::new(HashMap::new()),
+            pending: RefCell::new(None),
             fns: RefCell::new(None),
+            docs: RefCell::new(None),
             imports: RefCell::new(HashMap::new()),
             required: RefCell::new(HashSet::new()),
             outer,
+            frame: Cell::new(false),
             id: ENV_SEQ.fetch_add(1, Ordering::Relaxed),
             generation: Cell::new(0),
             slot_values: RefCell::new(Vec::new()),
         }
     }
+
+    /// ADR-072: mark this env as a lexical binding frame. Called by the
+    /// frame-creating constructors (`Env::bind`, `let`/`loop` scopes,
+    /// `flet`/`labels`, `catch`, the meta evaluator's `:new`) before the
+    /// env becomes reachable, so head-position resolution can tell frame
+    /// value slots (never callable in head position) from the global tier.
+    pub fn mark_frame(&self) {
+        self.frame.set(true);
+    }
+
+    /// ADR-072: is this env a lexical binding frame (see [`Env::mark_frame`])?
+    pub fn is_frame(&self) -> bool {
+        self.frame.get()
+    }
     pub fn set(&self, key: String, value: Value) {
         self.data.borrow_mut().insert(key.clone(), value);
+        if let Some(pending) = self.pending.borrow_mut().as_mut() {
+            pending.remove(&key);
+        }
         // A definition replaces whatever the name was — an import re-bound
         // by `def` stops being an import (ADR-024 细则: 定义遮蔽导入).
         self.imports.borrow_mut().remove(&key);
+        self.bump();
+    }
+
+    /// Mark a name as present before its initializer runs (ADR-062). Reads
+    /// through this scope now report `UninitializedBinding` instead of
+    /// falling through to an outer binding or reporting `SymbolNotFound`.
+    pub fn begin_definition(&self, key: String, definition_site: Option<Span>) {
+        self.data.borrow_mut().remove(&key);
+        self.imports.borrow_mut().remove(&key);
+        self.pending
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .insert(key, definition_site);
+        self.bump();
+    }
+
+    /// Reserve a definition at lexical-scope entry. Unlike `begin_definition`,
+    /// this keeps an existing owned binding (for example a parameter) intact;
+    /// a later initializer resets it at the actual definition site.
+    pub fn reserve_definition(&self, key: String, definition_site: Option<Span>) {
+        if self.data.borrow().contains_key(&key) || self.is_pending_owned(&key) {
+            return;
+        }
+        self.pending
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .insert(key, definition_site);
         self.bump();
     }
 
@@ -230,6 +304,9 @@ impl Env {
         let existing_source = self.imports.borrow().get(&key).cloned();
         match existing_source {
             Some(from) if from == source => {
+                if let Some(bindings) = self.pending.borrow_mut().as_mut() {
+                    bindings.remove(&key);
+                }
                 self.data.borrow_mut().insert(key, value);
                 self.bump();
                 Ok(true)
@@ -237,7 +314,14 @@ impl Env {
             Some(from) => Err(EvalError::custom(format!(
                 "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
             ))),
-            None if self.data.borrow().contains_key(&key) || self.get_fn_owned(&key).is_some() => {
+            None if self.data.borrow().contains_key(&key)
+                || self
+                    .pending
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|bindings| bindings.contains_key(&key))
+                || self.get_fn_owned(&key).is_some() =>
+            {
                 if re_import {
                     Ok(false)
                 } else {
@@ -293,7 +377,16 @@ impl Env {
     /// The owning env's generation is bumped: a cached slot value for any
     /// name of that env is stale the moment this write lands (ADR-039).
     pub fn set_global(&self, key: &str, value: Value) -> bool {
-        if self.data.borrow().contains_key(key) {
+        let owned = self.data.borrow().contains_key(key);
+        let pending = self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|bindings| bindings.contains_key(key));
+        if owned || pending {
+            if let Some(bindings) = self.pending.borrow_mut().as_mut() {
+                bindings.remove(key);
+            }
             self.data.borrow_mut().insert(key.to_string(), value);
             self.bump();
             return true;
@@ -304,16 +397,43 @@ impl Env {
         false
     }
 
+    /// Read a binding and preserve the three states missing / pending /
+    /// initialized. A pending name shadows outer scopes and reports the
+    /// definition site that owns the uninitialized state.
+    pub fn get_checked(&self, key: &str) -> Result<Option<Value>, EvalError> {
+        let pending = self
+            .pending
+            .borrow()
+            .as_ref()
+            .and_then(|bindings| bindings.get(key).copied());
+        if let Some(definition_site) = pending {
+            return Err(EvalError::uninitialized_binding(key, definition_site));
+        }
+        if let Some(value) = self.data.borrow().get(key) {
+            return Ok(Some(value.clone()));
+        }
+        match &self.outer {
+            Some(outer) => outer.get_checked(key),
+            None => Ok(None),
+        }
+    }
+
+    /// Compatibility lookup for non-evaluation probes. Pending bindings are
+    /// hidden rather than exposing a stale previous value; language reads
+    /// must use `get_checked` to report the typed state.
     pub fn get(&self, key: &str) -> Option<Value> {
-        let data = self.data.borrow();
-        if let Some(value) = data.get(key) {
+        if self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|bindings| bindings.contains_key(key))
+        {
+            return None;
+        }
+        if let Some(value) = self.data.borrow().get(key) {
             return Some(value.clone());
         }
-        drop(data);
-        if let Some(outer) = &self.outer {
-            return outer.get(key);
-        }
-        None
+        self.outer.as_ref().and_then(|outer| outer.get(key))
     }
 
     /// Install a function-slot binding (ADR-044): `defun`/`defgeneric`/
@@ -378,9 +498,34 @@ impl Env {
             .insert(key, value);
     }
 
-    /// Read only this scope, never an inherited capability or binding.
+    /// Read only this scope, preserving an uninitialized binding error.
+    pub fn get_owned_checked(&self, key: &str) -> Result<Option<Value>, EvalError> {
+        let pending = self
+            .pending
+            .borrow()
+            .as_ref()
+            .and_then(|bindings| bindings.get(key).copied());
+        if let Some(definition_site) = pending {
+            return Err(EvalError::uninitialized_binding(key, definition_site));
+        }
+        Ok(self.data.borrow().get(key).cloned())
+    }
+
+    /// Non-evaluation probe for this scope only. Language reads should use
+    /// `get_owned_checked` so a pending name is not mistaken for a miss.
     pub fn get_owned(&self, key: &str) -> Option<Value> {
+        if self.is_pending_owned(key) {
+            return None;
+        }
         self.data.borrow().get(key).cloned()
+    }
+
+    /// Whether this exact scope has an initializer in progress for `key`.
+    pub fn is_pending_owned(&self, key: &str) -> bool {
+        self.pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|bindings| bindings.contains_key(key))
     }
 
     /// Snapshot of this scope's own bindings, unordered. Image encoding
@@ -405,6 +550,62 @@ impl Env {
         out
     }
 
+    /// Bind a documentation to a name in *this* scope (ADR-080). `None`
+    /// clears the binding's doc.
+    pub fn set_doc(&self, key: &str, doc: Option<crate::doc::Doc>) {
+        let mut slot = self.docs.borrow_mut();
+        match doc {
+            Some(doc) => {
+                slot.get_or_insert_with(|| Box::new(HashMap::new()))
+                    .insert(key.to_string(), doc);
+            }
+            None => {
+                if let Some(map) = slot.as_mut() {
+                    map.remove(key);
+                }
+            }
+        }
+    }
+
+    /// The documentation bound to `key` in this scope chain. The doc
+    /// rides the *binding* (the ADR-080 exception to the value-borne
+    /// rule): a redefinition replaces it.
+    pub fn doc(&self, key: &str) -> Option<crate::doc::Doc> {
+        if let Some(map) = self.docs.borrow().as_ref()
+            && let Some(doc) = map.get(key)
+        {
+            return Some(doc.clone());
+        }
+        self.outer.as_ref().and_then(|outer| outer.doc(key))
+    }
+
+    /// Bind a documentation to the scope that *owns* the binding named
+    /// `key`, so the doc travels with the binding unit rather than with
+    /// the scope that happened to define it. Falls back to this scope
+    /// when no scope in the chain owns the name.
+    pub fn set_binding_doc(&self, key: &str, doc: Option<crate::doc::Doc>) {
+        if self.get_owned(key).is_some() || self.get_fn_owned(key).is_some() {
+            self.set_doc(key, doc);
+            return;
+        }
+        match self.outer.as_ref() {
+            Some(outer) => outer.set_binding_doc(key, doc),
+            None => self.set_doc(key, doc),
+        }
+    }
+
+    /// This scope's own binding docs, unordered. Image encoding sorts
+    /// for determinism.
+    pub(crate) fn owned_docs(&self) -> Vec<(String, crate::doc::Doc)> {
+        match self.docs.borrow().as_ref() {
+            Some(map) => map
+                .iter()
+                .map(|(name, doc)| (name.clone(), doc.clone()))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// The enclosing scope, when this is not the root.
     pub(crate) fn parent(&self) -> Option<Gc<Env>> {
         self.outer.clone()
@@ -423,6 +624,12 @@ impl Env {
     /// capabilities.
     pub fn delete_owned(&self, key: &str) -> Option<Value> {
         self.imports.borrow_mut().remove(key);
+        let removed_pending = self
+            .pending
+            .borrow_mut()
+            .as_mut()
+            .and_then(|bindings| bindings.remove(key))
+            .is_some();
         let removed = self.data.borrow_mut().remove(key);
         // B5 (ADR-044): an undefine clears BOTH slots — a defun binding
         // vanishes with the name, not just a def one. The install path
@@ -434,7 +641,7 @@ impl Env {
             .borrow_mut()
             .as_mut()
             .and_then(|fns| fns.remove(key));
-        if removed.is_some() || removed_fn.is_some() {
+        if removed.is_some() || removed_fn.is_some() || removed_pending {
             self.bump();
         }
         removed.or(removed_fn)
@@ -450,6 +657,7 @@ impl Env {
             return Err(EvalError::wrong_arg_count(params.len(), args.len()));
         }
         let env = Gc::new(Env::new(Some(outer.clone())));
+        env.mark_frame();
         for (p, a) in params.iter().zip(args.iter()) {
             env.set(p.clone(), a.clone());
         }
@@ -472,6 +680,7 @@ impl Env {
             return Err(EvalError::missing_required_arg(min_args, args.len()));
         }
         let env = Gc::new(Env::new(Some(outer.clone())));
+        env.mark_frame();
         // Bind named params
         for (i, p) in params.iter().enumerate() {
             env.set(p.clone(), args[i].clone());

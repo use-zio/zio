@@ -170,7 +170,85 @@ fn span_from_value(value: &Value) -> Option<Span> {
     ))
 }
 
+/// ADR-061 identifier context on the wire: a four-key map
+/// (`:role` / `:generation` / `:macro-name` / `:def-site`). Only symbol
+/// nodes carry it, and only when the context is present.
+fn ident_to_value(ctx: &crate::hygiene::IdentCtx) -> Value {
+    let role = match ctx.role {
+        crate::hygiene::IdentRole::Read => "read",
+        crate::hygiene::IdentRole::Template => "template",
+        crate::hygiene::IdentRole::Binder => "binder",
+        crate::hygiene::IdentRole::Use => "use",
+        crate::hygiene::IdentRole::Escape => "escape",
+    };
+    let mut map = HashMap::new();
+    map.insert(Value::Keyword("role".into()), Value::Keyword(role.into()));
+    map.insert(
+        Value::Keyword("generation".into()),
+        Value::Integer(ctx.generation as i64),
+    );
+    map.insert(
+        Value::Keyword("macro-name".into()),
+        match &ctx.macro_name {
+            Some(name) => Value::String(name.clone()),
+            None => Value::Nil,
+        },
+    );
+    map.insert(
+        Value::Keyword("def-site".into()),
+        ctx.def_site.map_or(Value::Nil, span_to_value),
+    );
+    Value::Map(map)
+}
+
+fn ident_ctx_from_value(value: &Value) -> Option<crate::hygiene::IdentCtx> {
+    use crate::hygiene::{IdentCtx, IdentRole};
+    let map = match value {
+        Value::Map(m) => m,
+        _ => return None,
+    };
+    if map.len() != 4 {
+        return None;
+    }
+    let role = match map.get(&Value::Keyword("role".into()))? {
+        Value::Keyword(k) => match k.as_str() {
+            "read" => IdentRole::Read,
+            "template" => IdentRole::Template,
+            "binder" => IdentRole::Binder,
+            "use" => IdentRole::Use,
+            "escape" => IdentRole::Escape,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let generation = match map.get(&Value::Keyword("generation".into()))? {
+        Value::Integer(i) if *i >= 0 => u64::try_from(*i).ok()?,
+        _ => return None,
+    };
+    let macro_name = match map.get(&Value::Keyword("macro-name".into()))? {
+        Value::Nil => None,
+        Value::String(s) => Some(s.clone()),
+        _ => return None,
+    };
+    let def_site = match map.get(&Value::Keyword("def-site".into()))? {
+        Value::Nil => None,
+        other => Some(span_from_value(other)?),
+    };
+    Some(IdentCtx {
+        role,
+        generation,
+        def_site,
+        macro_name,
+    })
+}
+
 /// A syntax node: a form plus the provenance that a bare `Value` drops.
+/// Symbol nodes may additionally carry an identifier context
+/// (`ident`, ADR-061): the syntax-object record the reader stamps onto
+/// every identifier it reads (role = read, generation 0), refined by
+/// the hygiene layer during macro expansion. `None` on non-symbols and
+/// on nodes built through [`SyntaxNode::from_sexp`], whose wire shape
+/// stays at five keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyntaxNode {
     pub kind: NodeKind,
@@ -178,6 +256,27 @@ pub struct SyntaxNode {
     pub children: Vec<SyntaxNode>,
     pub span: Option<Span>,
     pub origin: Origin,
+    pub ident: Option<crate::hygiene::IdentCtx>,
+    /// The documentation the reader attached to this form (ADR-080).
+    ///
+    /// The doc lives on the syntax object, so a non-def form — an
+    /// anonymous `fn`, a `let`-internal definition, any expression —
+    /// keeps its documentation for the tool layer while evaluation
+    /// never lifts it onto a value.
+    pub doc: Option<String>,
+}
+
+/// Stamp reader-provenance identifier contexts onto every symbol of a
+/// node tree (ADR-061 phase 2): the reader's syntax objects say "this
+/// identifier came from source at generation 0"; the hygiene layer
+/// refines roles during expansion. Used by the `read-syntax` surface.
+fn stamp_read_idents(node: &mut SyntaxNode) {
+    if node.kind == NodeKind::Symbol {
+        node.ident = Some(crate::hygiene::IdentCtx::read());
+    }
+    for child in &mut node.children {
+        stamp_read_idents(child);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +383,27 @@ pub(crate) fn parse_exact_ratio(
 }
 
 impl SyntaxNode {
+    /// Tag a parsed form, keeping its spans and — on symbol nodes — the
+    /// reader's identifier context.
+    pub fn from_sexp_with_idents(sexp: &Sexp) -> Self {
+        let mut node = SyntaxNode::from_sexp(sexp);
+        stamp_read_idents(&mut node);
+        node
+    }
+
+    /// Tag a parsed form and attach the documentation the reader's
+    /// rules assign to each form (ADR-080).
+    ///
+    /// The attachment is the reader's contract: a `;;` block written
+    /// immediately above a form is that form's documentation. A
+    /// non-def form keeps its documentation here — evaluation never
+    /// lifts it onto a value.
+    pub fn from_sexp_with_docs(sexp: &Sexp, source: &str, source_id: crate::span::SourceId) -> Self {
+        let mut node = SyntaxNode::from_sexp_with_idents(sexp);
+        attach_docs(&mut node, source, source_id);
+        node
+    }
+
     /// Tag a parsed form, keeping its span.
     pub fn from_sexp(sexp: &Sexp) -> Self {
         let (kind, value, children) = match sexp {
@@ -350,6 +470,8 @@ impl SyntaxNode {
             children,
             span: sexp.span(),
             origin: Origin::Source,
+            ident: None,
+            doc: None,
         }
     }
 
@@ -476,6 +598,12 @@ impl SyntaxNode {
             Value::Keyword("origin".into()),
             self.origin.clone().to_value(),
         );
+        if let Some(ident) = &self.ident {
+            map.insert(Value::Keyword("ident".into()), ident_to_value(ident));
+        }
+        if let Some(doc) = &self.doc {
+            map.insert(Value::Keyword("doc".into()), Value::String(doc.clone()));
+        }
         Value::Map(map)
     }
 
@@ -486,7 +614,13 @@ impl SyntaxNode {
             Value::Map(m) => m,
             _ => return None,
         };
-        if map.len() != 5 {
+        // Five keys is the base shape; a sixth `:ident` key rides on
+        // symbol nodes carrying an ADR-061 identifier context, and a
+        // `:doc` key rides on a form carrying attached documentation
+        // (ADR-080).
+        let has_ident = map.contains_key(&Value::Keyword("ident".into()));
+        let has_doc = map.contains_key(&Value::Keyword("doc".into()));
+        if map.len() != 5 + usize::from(has_ident) + usize::from(has_doc) {
             return None;
         }
         let kind = match map.get(&Value::Keyword("kind".into()))? {
@@ -513,12 +647,23 @@ impl SyntaxNode {
             other => Some(span_from_value(other)?),
         };
         let origin = Origin::from_value(map.get(&Value::Keyword("origin".into()))?)?;
+        let ident = match map.get(&Value::Keyword("ident".into())) {
+            Some(value) => Some(ident_ctx_from_value(value)?),
+            None => None,
+        };
+        let doc = match map.get(&Value::Keyword("doc".into())) {
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(Value::Nil) | None => None,
+            Some(_) => return None,
+        };
         let node = SyntaxNode {
             kind,
             value: text,
             children,
             span,
             origin,
+            ident,
+            doc,
         };
         node.validate_node().ok()?;
         // Only maps need reconstruction to reject duplicate decoded keys.
@@ -606,6 +751,19 @@ fn float_node_value(text: &str) -> f64 {
     })
 }
 
+/// Attach the documentation of every form in a node tree (ADR-080).
+fn attach_docs(node: &mut SyntaxNode, source: &str, source_id: crate::span::SourceId) {
+    if node.kind == NodeKind::List
+        && let Some(span) = node.span
+        && let Some(doc) = crate::reader::doc::attach(source, source_id, span)
+    {
+        node.doc = Some(doc.text.to_string());
+    }
+    for child in &mut node.children {
+        attach_docs(child, source, source_id);
+    }
+}
+
 /// Parse and inspect a document using its own source registry. Never evaluates.
 pub fn inspect_source(
     source_map: &crate::span::SourceMap,
@@ -614,7 +772,7 @@ pub fn inspect_source(
 ) -> Result<Vec<SyntaxNode>, crate::error::ReaderError> {
     let id = source_map.register(name.into(), source.into());
     crate::reader::reader::read_program_with_source(source, id)
-        .map(|forms| forms.iter().map(SyntaxNode::from_sexp).collect())
+        .map(|forms| forms.iter().map(|sexp| SyntaxNode::from_sexp_with_docs(sexp, source, id)).collect())
 }
 
 pub fn register(env: &Gc<crate::env::Env>) {

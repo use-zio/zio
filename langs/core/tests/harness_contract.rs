@@ -151,6 +151,34 @@ fn capability_set_union_and_from_bits() {
     );
 }
 
+#[test]
+fn the_continuation_escape_capability_is_a_session_bit() {
+    // ADR-065 decision 2 / ADR-079 §9.4: the continuation barrier's
+    // exception is granted as a SESSION capability, not as an per-entry
+    // allowlist — the host declares that this session may re-enter a
+    // continuation captured inside a barrier domain, on the premise
+    // that both ends keep compatible stack representations.
+    //
+    // The bit is independent of the other five and, like every
+    // capability, fixed at construction.
+    let granted = CapabilitySet::with(Capability::ContinuationEscape);
+    assert!(granted.contains(Capability::ContinuationEscape));
+    assert!(!granted.contains(Capability::FileRead));
+    assert!(!granted.contains(Capability::FileWrite));
+    assert!(!granted.contains(Capability::Network));
+    assert!(!granted.contains(Capability::ProcessSpawn));
+    assert!(!granted.contains(Capability::JsEngine));
+    // The grant is part of the session's immutable capability set.
+    let s = Session::new(granted.clone(), SessionDefaults::default());
+    assert!(s.capabilities().contains(Capability::ContinuationEscape));
+    let _post_mutation = CapabilitySet::empty();
+    assert!(s.capabilities().contains(Capability::ContinuationEscape));
+    // A session without the bit does not hold it — the barrier stays
+    // fail-closed by default.
+    let plain = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    assert!(!plain.capabilities().contains(Capability::ContinuationEscape));
+}
+
 // ---- Slice 2: real EvalRuntime, output capture, budgets, image restore ----
 
 use std::time::{Duration, Instant};

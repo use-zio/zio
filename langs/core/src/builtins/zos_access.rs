@@ -136,7 +136,7 @@ gf 必须是泛型函数对象。
 };
 
 /// (slot-value instance slot-name) → value
-pub fn slot_value_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -158,9 +158,10 @@ pub fn slot_value_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
         .as_any()
         .downcast_ref::<crate::value::ZosInstance>()
     {
-        inst.slots
-            .get(&slot_name)
-            .cloned()
+        // ADR-068 决定 3: reading a slot is a touch — the instance is
+        // upgraded to its class's current revision first.
+        crate::zos::class::ensure_migrated(inst, engine)?;
+        crate::zos::class::instance_view_slot(inst, &slot_name)
             .ok_or_else(|| EvalError::custom(format!("slot not found: {slot_name}")))
     } else {
         Err(EvalError::type_error("ZosInstance", "non-instance object"))
@@ -192,6 +193,12 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
             }
         }
         other => return Err(EvalError::type_error("class object", other.value_type())),
+    };
+    // ADR-068: a new instance belongs to the class's COMMITTED revision,
+    // not to whichever revision the name happened to be bound to.
+    let class_ref = match class_ref.version.as_ref() {
+        Some(version) => version.identity.current(),
+        None => class_ref,
     };
 
     let mut instance = crate::value::ZosInstance::new(class_ref.clone());
@@ -240,6 +247,7 @@ pub fn class_of_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
         Value::List(_, _) => "List".into(),
         Value::Vector(_) => "Vector".into(),
         Value::Map(_) => "Map".into(),
+        Value::Set(_) => "Set".into(),
         Value::Function(_) => "Function".into(),
         Value::NativeFunction(_) => "NativeFunction".into(),
         Value::Macro(_) => "Macro".into(),
@@ -255,22 +263,22 @@ pub fn class_of_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
 }
 
 /// (class-name class) → symbol
-pub fn class_name_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_name_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    let class_ref = value_to_class_ref(&args[0])?;
+    let class_ref = value_to_class_ref(&args[0], engine)?;
     Ok(Value::Symbol(class_ref.name.clone()))
 }
 /// (class-direct-superclasses class) → list
 pub fn class_direct_superclasses_fn(
     args: &[Value],
-    _engine: &dyn EvalEngine,
+    engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    let class_ref = value_to_class_ref(&args[0])?;
+    let class_ref = value_to_class_ref(&args[0], engine)?;
     let supers: im::Vector<Value> = class_ref
         .superclasses
         .iter()
@@ -282,12 +290,12 @@ pub fn class_direct_superclasses_fn(
 /// (class-precedence-list class) → list of symbols
 pub fn class_precedence_list_fn(
     args: &[Value],
-    _engine: &dyn EvalEngine,
+    engine: &dyn EvalEngine,
 ) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    let class_ref = value_to_class_ref(&args[0])?;
+    let class_ref = value_to_class_ref(&args[0], engine)?;
     let cpl: im::Vector<Value> = class_ref
         .cpl
         .iter()
@@ -297,11 +305,11 @@ pub fn class_precedence_list_fn(
 }
 
 /// (class-slots class) → list of slot name symbols
-pub fn class_slots_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+pub fn class_slots_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    let class_ref = value_to_class_ref(&args[0])?;
+    let class_ref = value_to_class_ref(&args[0], engine)?;
     let slots: im::Vector<Value> = class_ref
         .slots
         .iter()
@@ -367,9 +375,26 @@ pub fn gf_methods_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 // Helper: extract ClassRef from a Value (class object or instance)
-fn value_to_class_ref(v: &Value) -> Result<crate::zos::object::ClassRef, EvalError> {
+//
+// ADR-068: an instance is upgraded to its class's current revision when
+// it is observed — the metadata a caller reads is the metadata of the
+// revision the instance now presents.
+fn value_to_class_ref(
+    v: &Value,
+    engine: &dyn EvalEngine,
+) -> Result<crate::zos::object::ClassRef, EvalError> {
     match v {
-        Value::Object(o) => Ok(o.header().class.clone()),
+        Value::Object(o) => {
+            if let Some(instance) = o
+                .inner()
+                .as_any()
+                .downcast_ref::<crate::value::ZosInstance>()
+            {
+                crate::zos::class::ensure_migrated(instance, engine)?;
+                return Ok(crate::zos::class::instance_view_class(instance));
+            }
+            Ok(o.header().class.clone())
+        }
         other => Err(EvalError::type_error("class object", other.value_type())),
     }
 }

@@ -85,6 +85,17 @@ pub enum Capability {
     Network = 2,
     ProcessSpawn = 3,
     JsEngine = 4,
+    /// ADR-065 decision 2 / ADR-079 §9.4: the session-level exception
+    /// for the continuation barrier. The host declares that THIS
+    /// SESSION may re-enter a continuation captured inside a barrier
+    /// domain (a captured continuation may cross the host call
+    /// boundary and be invoked after it exited), on the premise that
+    /// the host promises both ends keep compatible stack
+    /// representations. The bit is a SESSION capability, not an
+    /// per-entry allowlist, and it lifts the gate-2 barrier refusal
+    /// ONLY — gate 3 (run-token ownership) stays independent, so a
+    /// cross-run invoke is still refused by ownership.
+    ContinuationEscape = 5,
 }
 
 /// Compile result envelope (contract §5). Compilation is a static phase:
@@ -213,6 +224,34 @@ impl SessionDefaults {
     pub fn depth_ceiling(&self) -> u64 {
         self.depth.unwrap_or(DEFAULT_RUN_DEPTH)
     }
+}
+
+/// The continuation-barrier exception publication guard (ADR-079 §9.4).
+///
+/// The session's `ContinuationEscape` bit is a SESSION capability: while
+/// the guard is alive, a continuation captured inside a barrier domain
+/// may be invoked after that domain exited (gate 2 lifted). Gate 3 — the
+/// run-token ownership check — stays independent, so a cross-run invoke
+/// is still refused by ownership even with the exception on. The
+/// previous publication is restored when the guard drops, so a nested
+/// session keeps its own grant.
+struct BarrierEscapeGuard {
+    previous: bool,
+}
+
+impl Drop for BarrierEscapeGuard {
+    fn drop(&mut self) {
+        crate::barrier::set_escape_allowed(self.previous);
+    }
+}
+
+/// Publish the session's continuation-barrier exception for the duration
+/// of a run.
+fn barrier_escape(capabilities: &CapabilitySet) -> BarrierEscapeGuard {
+    let previous = crate::barrier::set_escape_allowed(
+        capabilities.contains(Capability::ContinuationEscape),
+    );
+    BarrierEscapeGuard { previous }
 }
 
 /// Session state (contract §2).
@@ -488,6 +527,13 @@ impl Session {
             ctx.observation.set_deadline(limit);
         }
 
+        // ADR-065 decision 2 / ADR-079 §9.4: publish the session's
+        // continuation-barrier exception for the duration of the run.
+        // The bit is a SESSION capability: the host promised that both
+        // ends keep compatible stack representations. It lifts the
+        // gate-2 barrier refusal only — gate 3 (run-token ownership)
+        // stays independent.
+        let _escape = barrier_escape(&self.capabilities);
         let result = crate::bytecode::run_source(&ctx, name, source);
         let fuel_spent = ctx.steps_spent();
         let elapsed = start.elapsed();
@@ -642,6 +688,9 @@ impl Session {
                 &self.pause_flag,
             ))));
         let start = Instant::now();
+        // ADR-079 §9.4: the session's barrier exception covers the
+        // resumed run too.
+        let _escape = barrier_escape(&self.capabilities);
         let result = crate::bytecode::resume_source(&ctx, state);
         let fuel_spent = ctx.steps_spent();
         let elapsed = start.elapsed();
@@ -784,6 +833,9 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| "root-0".into());
+        // ADR-079 §9.4: the session's barrier exception covers the
+        // image run too.
+        let _escape = barrier_escape(&self.capabilities);
         let result =
             crate::bytecode::run_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
         let fuel_spent = ctx.steps_spent();

@@ -353,9 +353,9 @@ fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
                                          (defn bump []
                                            (cell-set! calls (+ (cell-get calls) 1)))
                                          bump)))
-                           (bump)
+                           (funcall bump)
                            (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n))
-                           (bump)
+                           (funcall bump)
                            (cell-get calls)))"#;
     let r = s.eval("paused-root", program);
     let info = r.paused.expect("the long loop must pause mid-run");

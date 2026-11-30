@@ -215,6 +215,15 @@ fn spawn_session(policy: &PyPolicy) -> Result<Session, EvalError> {
 /// One RPC over the singleton. Refusals that leave the channel consistent
 /// preserve the session; transport and protocol failures end it.
 fn rpc(session: &SessionCell, operation: Json, policy: &PyPolicy) -> Result<Value, EvalError> {
+    // ADR-065 / ADR-079 §9.1: the sidecar round trip is the py face's
+    // continuation barrier domain. Its dynamic range — the call into
+    // Python and back — is the domain, so a continuation captured
+    // inside it would be marked `:py-sidecar` and refused on an
+    // out-of-domain re-entry. The face's JSON text boundary means no
+    // continuation can be carried across it in the first place (the
+    // value boundary refuses it), so the domain stays empty of
+    // continuations by construction.
+    let _domain = zio_core::barrier::enter(zio_core::barrier::Boundary::PySidecar);
     let mut guard = session
         .try_borrow_mut()
         .map_err(|_| EvalError::custom("resource-busy: python RPC is already active"))?;

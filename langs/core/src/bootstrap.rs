@@ -229,6 +229,7 @@ impl LoadProfile {
                         env: module_env,
                         exports,
                         source: ctx.source_map.get_latest_id(&path.to_string_lossy()),
+                        doc: std::cell::RefCell::new(None),
                     };
                     module.validate_exports()?;
                     Ok(module)

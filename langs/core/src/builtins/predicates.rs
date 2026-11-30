@@ -87,6 +87,12 @@ pub fn is_map(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     unary_pred(&args, |v| matches!(v, Value::Map(_)))
 }
 
+/// `set?` — ADR-069: the set is its own value type, not a map with
+/// `true` values, so the predicate answers on the type itself.
+pub fn is_set(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    unary_pred(&args, |v| matches!(v, Value::Set(_)))
+}
+
 pub fn is_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     unary_pred(&args, |v| {
         matches!(
@@ -208,6 +214,8 @@ pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::List(_, _) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
+        // ADR-069: the set is named "set", never "map".
+        Value::Set(_) => "set",
         Value::Function(_) => "fn",
         Value::NativeFunction(_) => "native-fn",
         Value::Macro(_) => "macro",
@@ -623,6 +631,16 @@ const MAP_Q_META: NativeMetadata = NativeMetadata {
   ;; => true",
 };
 
+const SET_Q_META: NativeMetadata = NativeMetadata {
+    params: &["x"],
+    rest: None,
+    category: "predicates",
+    doc: "(set? x) — x 是集合时为 true（ADR-069）。
+集合是独立值类型，不是「值为 true 的映射」。
+  (set? #{1 2})
+  ;; => true",
+};
+
 const FN_Q_META: NativeMetadata = NativeMetadata {
     params: &["x"],
     rest: None,
@@ -921,6 +939,14 @@ pub fn register(env: &Gc<Env>) {
         "fn?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("fn?", is_fn).with_metadata(&FN_Q_META),
+        )),
+    );
+    // ADR-069: the set is a value type of its own, so it gets its own
+    // predicate next to `map?`.
+    env.set(
+        "set?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("set?", is_set).with_metadata(&SET_Q_META),
         )),
     );
     env.set(

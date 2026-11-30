@@ -664,6 +664,7 @@ fn error_kind_name(error: &EvalError) -> &'static str {
     match error {
         EvalError::SymbolNotFound(..) | EvalError::UndefinedFunction(..) => "SymbolNotFound",
         EvalError::FunctionHint(..) => "SymbolNotFound",
+        EvalError::HeadValueHint(..) => "SymbolNotFound",
         EvalError::SpecialFormHint(..) => "SymbolNotFound",
         EvalError::UnhandledEffect(..) => "UnhandledEffect",
         EvalError::ParkEffect(_) => "Park",
@@ -678,6 +679,7 @@ fn error_kind_name(error: &EvalError) -> &'static str {
         EvalError::MacroError(..) => "MacroError",
         EvalError::RecurNotTail { .. } => "RecurNotTail",
         EvalError::CapabilityDenied { .. } => "CapabilityDenied",
+        EvalError::ContinuationBarrier { .. } => "ContinuationBarrier",
         EvalError::Cancelled { .. } => "Cancelled",
         EvalError::TimedOut { .. } => "TimedOut",
         EvalError::LoadError(..) => "LoadError",
@@ -696,6 +698,7 @@ fn capability_names(set: &crate::harness::CapabilitySet) -> Vec<&'static str> {
         Capability::Network,
         Capability::ProcessSpawn,
         Capability::JsEngine,
+        Capability::ContinuationEscape,
     ]
     .into_iter()
     .filter(|bit| set.contains(*bit))
@@ -705,6 +708,7 @@ fn capability_names(set: &crate::harness::CapabilitySet) -> Vec<&'static str> {
         Capability::Network => "Network",
         Capability::ProcessSpawn => "ProcessSpawn",
         Capability::JsEngine => "JsEngine",
+        Capability::ContinuationEscape => "ContinuationEscape",
     })
     .collect()
 }

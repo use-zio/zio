@@ -274,26 +274,91 @@ static VECTOR_CONJ_META: NativeMetadata = NativeMetadata {
 static CONJ_META: NativeMetadata = NativeMetadata {
     params: &["coll", "x"],
     rest: None,
-    doc: "(conj coll x) — 把 x 追加到集合 coll，返回新集合。
-列表保持列表（追加到末尾），其余可迭代类型（向量、映射、nil）返回向量；
-映射先展开为键值对序列。恰好两个参数。
+    doc: "(conj coll x) — 把 x 加进集合 coll，返回同类的新集合（ADR-069）。
+类型保持：向量尾加、列表尾加、集合加入元素（已有成员则不变）、
+映射并入条目（[k v] 对、映射或 nil）；nil 是空列表。恰好两个参数。
 
   (conj [1 2] 3)
   ;; => [1 2 3]
   (conj '(1 2) 3)
-  ;; => (1 2 3)",
+  ;; => (1 2 3)
+  (conj #{1 2} 3)
+  ;; => #{1 2 3}
+  (conj {:a 1} [:b 2])
+  ;; => {:a 1 :b 2}",
     category: "collections",
 };
 
 static INTO_META: NativeMetadata = NativeMetadata {
     params: &["to", "from"],
     rest: None,
-    doc: "(into to from) — 把 from 的每个元素依次追加到 to，返回新集合。
-from 可以是列表、向量、映射（展开为键值对序列）或 nil；列表保持列表，
-其他 to 类型返回向量。恰好两个参数。
+    doc: "(into to from) — 把 from 的每个元素依次加进 to，返回同类的新集合（ADR-069）。
+目标类型决定累加语义：列表/向量按序追加，集合收为成员，
+映射收为条目（from 是映射则并入其条目，from 是序列则每项须为 [k v] 对）。
+from 可以是列表、向量、集合或 nil。恰好两个参数。
 
   (into [1 2] '(3 4))
-  ;; => [1 2 3 4]",
+  ;; => [1 2 3 4]
+  (into #{} [1 2])
+  ;; => #{1 2}
+  (into {} [[:a 1]])
+  ;; => {:a 1}",
+    category: "collections",
+};
+
+static SET_META: NativeMetadata = NativeMetadata {
+    params: &[],
+    rest: Some("item ..."),
+    doc: "(set item …) — 以各参数为成员构造一个集合（ADR-069）。
+读法 #{a b c} 展开为 (set a b c)。成员按给定顺序保留，重复成员只留一个。
+
+  (set 1 2 3)
+  ;; => #{1 2 3}",
+    category: "collections",
+};
+
+static SET_CONJ_META: NativeMetadata = NativeMetadata {
+    params: &["set", "item"],
+    rest: None,
+    doc: "(set-conj set item) — 集合 set 加入成员 item 后的新集合（ADR-069）。
+成员已在集合中时集合不变（幂等）。恰好两个参数。
+
+  (set-conj #{1 2} 3)
+  ;; => #{1 2 3}",
+    category: "collections",
+};
+
+static SET_DISJ_META: NativeMetadata = NativeMetadata {
+    params: &["set", "item"],
+    rest: None,
+    doc: "(set-disj set item) — 集合 set 去掉成员 item 后的新集合（ADR-069）。
+成员不在集合中时集合不变（缺席幂等）。恰好两个参数。
+
+  (set-disj #{1 2 3} 2)
+  ;; => #{1 3}",
+    category: "collections",
+};
+
+static SET_CONTAINS_META: NativeMetadata = NativeMetadata {
+    params: &["set", "item"],
+    rest: None,
+    doc: "(set-contains? set item) — item 是集合成员时为 true（ADR-069）。
+恰好两个参数。
+
+  (set-contains? #{1 2} 2)
+  ;; => true",
+    category: "collections",
+};
+
+static DISJ_META: NativeMetadata = NativeMetadata {
+    params: &["set"],
+    rest: Some("item ..."),
+    doc: "(disj set item …) — 去掉给定成员后的集合（ADR-069）。
+集合去成员、映射去键；缺席的成员/键是幂等的（集合不变）。
+第一个参数必须是集合或映射。
+
+  (disj #{1 2 3} 2)
+  ;; => #{1 3}",
     category: "collections",
 };
 
@@ -337,26 +402,36 @@ end 小于 start 时得到空集合。只接受列表与向量。
 static SORT_META: NativeMetadata = NativeMetadata {
     params: &["cmp?", "coll"],
     rest: None,
-    doc: "(sort cmp coll) / (sort coll) — 返回按比较函数 cmp 排序的新向量，排序稳定。
-单参数形式默认按 < 升序；cmp 接收两个元素，返回 truthy 表示第一个元素
-应排在第二个之前。cmp 的函数体支持尾调用。只接受列表与向量。
+    doc: "(sort cmp coll) / (sort coll) — 返回排序后的新向量，排序稳定。
+单参数形式用默认序（ADR-069）：数值按大小、字符串按码点、关键字按名，
+三者各自内部全序；混合类型的集合默认 sort 是类型化错误。显式比较函数
+永远可用。cmp 接收两个元素，返回 truthy 表示第一个元素应排在第二个之前；
+cmp 的函数体支持尾调用。接受列表、向量与集合。
 
   (sort [3 1 2])
-  ;; => [1 2 3]",
+  ;; => [1 2 3]
+  (sort [\"b\" \"a\"])
+  ;; => [\"a\" \"b\"]",
     category: "collections",
 };
 
 // ── Conj / Into / Unique ───────────────────────────────────────────
 
 /// The elements of a collection as a vector, whatever kind it is.
+///
+/// ADR-069: a set is a collection of its members (in the order they
+/// were added); a map is a table of *entries*, not a sequence of
+/// elements, so it does not come through here — the map-shaped
+/// operations (`conj` on a map, `into` a map) read their entries
+/// through `map_entries` instead.
 fn elements(value: &Value) -> Result<Vector<Value>, EvalError> {
     match value {
         Value::List(items, _) | Value::Vector(items) => Ok((**items).clone()),
         Value::Nil => Ok(Vector::new()),
-        Value::Map(map) => Ok(map
-            .iter()
-            .map(|(key, value)| Value::Vector(Arc::new(vector![key.clone(), value.clone()])))
-            .collect()),
+        Value::Set(set) => Ok(set.items().clone()),
+        Value::Map(_) => Err(EvalError::custom(
+            "into: from must be a list, vector, set or nil, got map",
+        )),
         other => Err(EvalError::type_error(
             "sequential or map",
             other.value_type(),
@@ -364,11 +439,36 @@ fn elements(value: &Value) -> Result<Vector<Value>, EvalError> {
     }
 }
 
-/// `(conj coll x)` — append `x`, keeping the collection's kind.
+/// The entries of a map as `[key value]` pair vectors.
+fn map_entries(map: &HashMap<Value, Value>) -> Vector<Value> {
+    map.iter()
+        .map(|(key, value)| Value::Vector(Arc::new(vector![key.clone(), value.clone()])))
+        .collect()
+}
+
+/// A `[key value]` pair, read from a two-element vector or a
+/// two-element proper list — the shape `conj` and `into` accept as one
+/// map entry.
+fn pair_of(value: &Value) -> Option<(Value, Value)> {
+    match value {
+        Value::Vector(items) if items.len() == 2 => {
+            Some((items[0].clone(), items[1].clone()))
+        }
+        Value::List(items, None) if items.len() == 2 => {
+            Some((items[0].clone(), items[1].clone()))
+        }
+        _ => None,
+    }
+}
+
+/// `(conj coll x)` — add `x` to `coll`, keeping the collection's kind.
 ///
-/// A vector stays a vector and a list stays a list, because callers
-/// build on the result: a list of pairs that came back as a vector
-/// would break `cons` and `first` on the next line of the same program.
+/// ADR-069: the operation is type-preserving. A vector stays a vector
+/// and a list stays a list (a list of pairs that came back as a vector
+/// would break `cons` and `first` on the next line of the same
+/// program); a set stays a set and gains the element; a map stays a
+/// map and gains the entry. The old pair-vector degradation —
+/// `(conj {:a 1} [:b 2])` → `[[:a 1] [:b 2]]` — is gone.
 pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
@@ -379,39 +479,123 @@ pub fn conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
             items.push_back(args[1].clone());
             Ok(Value::from_spine(Arc::new(items)))
         }
-        other => {
-            let mut items = elements(other)?;
+        Value::Vector(items) => {
+            let mut items = (**items).clone();
             items.push_back(args[1].clone());
             Ok(Value::Vector(Arc::new(items)))
         }
+        // ADR-069: a set stays a set — the element joins the members.
+        // Adding a member that is already there changes nothing.
+        Value::Set(set) => Ok(Value::Set(Arc::new(set.insert(args[1].clone())))),
+        // ADR-069: a map stays a map — the entry is merged in. A
+        // `[key value]` pair is one entry, a map is a batch of entries,
+        // and nil is the empty batch (nothing to merge).
+        Value::Map(map) => {
+            let mut merged = map.clone();
+            match &args[1] {
+                Value::Map(other) => {
+                    for (key, value) in other.iter() {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                }
+                Value::Nil => {}
+                entry => {
+                    let Some((key, value)) = pair_of(entry) else {
+                        return Err(EvalError::type_error(
+                            "a [key value] pair, a map, or nil",
+                            entry.value_type(),
+                        ));
+                    };
+                    merged.insert(key, value);
+                }
+            }
+            Ok(Value::Map(merged))
+        }
+        // ADR-053: nil is the empty list, so appending to it appends to
+        // the empty list.
+        Value::Nil => {
+            let mut items = Vector::new();
+            items.push_back(args[1].clone());
+            Ok(Value::from_spine(Arc::new(items)))
+        }
+        other => Err(EvalError::type_error("collection", other.value_type())),
     }
 }
 
-/// `(into to from)` — append every element of `from` to `to`.
+/// `(into to from)` — add every element of `from` to `to`, keeping
+/// `to`'s kind.
 ///
-/// Present because "collect these into that" is a different operation
-/// from appending one item, and writing it as a `reduce` at every call
-/// site made the intent unreadable.
+/// ADR-069: the *target* decides what the accumulation means. A list
+/// or a vector target takes the elements of `from` in order; a set
+/// target takes them as members; a map target takes them as entries —
+/// a map source merges its own entries, and a sequence source must
+/// hold `[key value]` pairs.
 pub fn into(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    let additions = elements(&args[1])?;
     match &args[0] {
         Value::List(items, _) => {
+            let additions = elements(&args[1])?;
             let mut items = (**items).clone();
             for item in additions {
                 items.push_back(item);
             }
             Ok(Value::from_spine(Arc::new(items)))
         }
-        other => {
-            let mut items = elements(other)?;
+        Value::Vector(items) => {
+            let additions = elements(&args[1])?;
+            let mut items = (**items).clone();
             for item in additions {
                 items.push_back(item);
             }
             Ok(Value::Vector(Arc::new(items)))
         }
+        // ADR-069: a set target collects the elements as members.
+        Value::Set(set) => {
+            let additions = elements(&args[1])?;
+            let mut out = set.as_ref().clone();
+            for item in additions {
+                out = out.insert(item);
+            }
+            Ok(Value::Set(Arc::new(out)))
+        }
+        // ADR-069: a map target collects *entries*. A map source merges
+        // its own entries; a sequence source must hold `[key value]`
+        // pairs — `(into {} [[:a 1]])` is the map-entry source.
+        Value::Map(map) => {
+            let mut merged = map.clone();
+            match &args[1] {
+                Value::Map(other) => {
+                    for (key, value) in other.iter() {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                }
+                Value::Nil => {}
+                source => {
+                    for entry in elements(source)? {
+                        let Some((key, value)) = pair_of(&entry) else {
+                            return Err(EvalError::type_error(
+                                "a [key value] pair",
+                                entry.value_type(),
+                            ));
+                        };
+                        merged.insert(key, value);
+                    }
+                }
+            }
+            Ok(Value::Map(merged))
+        }
+        // ADR-053: nil is the empty list.
+        Value::Nil => {
+            let additions = elements(&args[1])?;
+            let mut items = Vector::new();
+            for item in additions {
+                items.push_back(item);
+            }
+            Ok(Value::from_spine(Arc::new(items)))
+        }
+        other => Err(EvalError::type_error("collection", other.value_type())),
     }
 }
 
@@ -423,7 +607,12 @@ pub fn unique(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    let items = elements(&args[0])?;
+    // A map contributes its entries as `[key value]` pairs — the same
+    // shape `elements` gives for every other collection.
+    let items = match &args[0] {
+        Value::Map(map) => map_entries(map),
+        other => elements(other)?,
+    };
     let mut seen: Vec<Value> = Vec::with_capacity(items.len());
     let mut kept = Vector::new();
     for item in items {
@@ -434,6 +623,89 @@ pub fn unique(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         kept.push_back(item);
     }
     Ok(Value::Vector(Arc::new(kept)))
+}
+
+// ── Sets (ADR-069) ─────────────────────────────────────────────────
+
+/// `(set item …)` — a set holding the given members.
+///
+/// The reader expands `#{a b c}` to `(set a b c)`, so this is the
+/// constructor the literal goes through. Members keep the order they
+/// were given in; a member that is already there is not added twice.
+pub fn set_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    Ok(Value::set(args.iter().cloned()))
+}
+
+/// `(set-conj set item)` — the set with `item` added.
+///
+/// ADR-069: adding a member that is already there changes nothing
+/// (the member keeps its place, the set comes back equal).
+pub fn set_conj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let set = match &args[0] {
+        Value::Set(set) => set,
+        other => return Err(EvalError::type_error("set", other.value_type())),
+    };
+    Ok(Value::Set(Arc::new(set.insert(args[1].clone()))))
+}
+
+/// `(set-disj set item)` — the set without `item`.
+///
+/// ADR-069: removing a member that is not there is a no-op — the
+/// absent key is idempotent.
+pub fn set_disj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let set = match &args[0] {
+        Value::Set(set) => set,
+        other => return Err(EvalError::type_error("set", other.value_type())),
+    };
+    Ok(Value::Set(Arc::new(set.remove(&args[1]))))
+}
+
+/// `(set-contains? set item)` — true when `item` is a member.
+pub fn set_contains(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let set = match &args[0] {
+        Value::Set(set) => set,
+        other => return Err(EvalError::type_error("set", other.value_type())),
+    };
+    Ok(Value::Boolean(set.contains(&args[1])))
+}
+
+/// `(disj set item …)` — the collection without the given members.
+///
+/// ADR-069: on a set, the members are removed and a member that is not
+/// there is a no-op. On a map, the keys are removed (the Clojure
+/// reading) and an absent key is a no-op too. Anything else is a
+/// typed refusal — `disj` is not a general-purpose "remove" for
+/// scalars.
+pub fn disj(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() < 2 {
+        return Err(EvalError::wrong_arg_count_min(2, args.len()));
+    }
+    match &args[0] {
+        Value::Set(set) => {
+            let mut out = set.as_ref().clone();
+            for item in &args[1..] {
+                out = out.remove(item);
+            }
+            Ok(Value::Set(Arc::new(out)))
+        }
+        Value::Map(map) => {
+            let mut out = map.clone();
+            for key in &args[1..] {
+                out = out.without(key);
+            }
+            Ok(Value::Map(out))
+        }
+        other => Err(EvalError::type_error("set or map", other.value_type())),
+    }
 }
 
 // ── Cons / List Operations ─────────────────────────────────────────
@@ -639,6 +911,9 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
         .iter()
         .map(|c| match c {
             Value::List(v, _) | Value::Vector(v) => Ok((**v).clone()),
+            // ADR-069: a set is a collection — its members are the
+            // sequence the walk goes over.
+            Value::Set(set) => Ok(set.items().clone()),
             // ADR-053: nil is the empty list, so it is an empty
             // sequence here (the map of nothing is nothing).
             Value::Nil => Ok(Vector::new()),
@@ -671,6 +946,9 @@ pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let items = match &coll {
         Value::List(v, _) => v,
         Value::Vector(v) => v,
+        // ADR-069: a set is a collection — its members are the
+        // sequence the predicate walks.
+        Value::Set(set) => set.items(),
         // ADR-053: nil is the empty list.
         Value::Nil => return Ok(Value::Nil),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
@@ -702,6 +980,9 @@ pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let items = match &coll {
         Value::List(v, _) => v,
         Value::Vector(v) => v,
+        // ADR-069: a set is a collection — its members are the
+        // sequence the fold walks.
+        Value::Set(set) => set.items(),
         // ADR-053: nil is the empty list.
         Value::Nil => return Ok(init),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
@@ -835,6 +1116,11 @@ pub fn get_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
                     .ok_or_else(|| EvalError::custom(format!("key not found in map: {key}")))
             }
         }
+        // ADR-069: a set holds no associated values — membership is
+        // `contains?` / `set-contains?`, not a lookup.
+        Value::Set(_) => Err(EvalError::custom(
+            "get: a set has no associated values; use contains? for membership",
+        )),
         other => Err(EvalError::type_error(
             "sequential or map",
             other.value_type(),
@@ -849,6 +1135,8 @@ pub fn count_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
     let result = match &args[0] {
         Value::List(v, _) | Value::Vector(v) => v.len() as i64,
         Value::Map(m) => m.len() as i64,
+        // ADR-069: a set counts its members.
+        Value::Set(set) => set.len() as i64,
         Value::String(s) => s.chars().count() as i64,
         // nil is the empty sequence (aligned with Clojure); count sees 0.
         Value::Nil => 0,
@@ -1023,12 +1311,92 @@ pub fn slice_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalE
 
 // ── Sorting ────────────────────────────────────────────────────────
 
+/// The domains the default order can sort (ADR-069): numbers, strings
+/// (code-point order) and keywords (name order). Each domain is a
+/// total order on its own; a collection mixing them has no default
+/// order and is a typed refusal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefaultOrder {
+    Number,
+    String,
+    Keyword,
+}
+
+impl DefaultOrder {
+    /// The domain `value` belongs to, if any.
+    fn of(value: &Value) -> Option<DefaultOrder> {
+        match value {
+            Value::Integer(_) | Value::Float(_) | Value::BigInt(_) | Value::Rational(_) => {
+                Some(DefaultOrder::Number)
+            }
+            Value::String(_) => Some(DefaultOrder::String),
+            Value::Keyword(_) => Some(DefaultOrder::Keyword),
+            _ => None,
+        }
+    }
+}
+
+/// The default order over two elements of the same domain.
+fn compare_default(a: &Value, b: &Value, order: DefaultOrder) -> Result<std::cmp::Ordering, EvalError> {
+    match order {
+        // The numeric tower has its own comparison (exactness rules
+        // included); map it onto the std ordering.
+        DefaultOrder::Number => Ok(match crate::builtins::numeric::compare(a, b)? {
+            crate::builtins::numeric::Order::Less => std::cmp::Ordering::Less,
+            crate::builtins::numeric::Order::Equal => std::cmp::Ordering::Equal,
+            crate::builtins::numeric::Order::Greater => std::cmp::Ordering::Greater,
+        }),
+        // Rust compares strings byte-wise; UTF-8 byte order is code
+        // point order, so this is the code-point order the clause
+        // names.
+        DefaultOrder::String => {
+            let (Value::String(x), Value::String(y)) = (a, b) else {
+                unreachable!("domain checked before the comparison")
+            };
+            Ok(x.cmp(y))
+        }
+        DefaultOrder::Keyword => {
+            let (Value::Keyword(x), Value::Keyword(y)) = (a, b) else {
+                unreachable!("domain checked before the comparison")
+            };
+            Ok(x.cmp(y))
+        }
+    }
+}
+
+/// The one domain the whole collection belongs to — a typed refusal
+/// when the collection mixes domains or holds a value no default
+/// order covers.
+fn default_order_of(items: &[Value]) -> Result<Option<DefaultOrder>, EvalError> {
+    let mut domain: Option<DefaultOrder> = None;
+    for item in items {
+        let Some(item_domain) = DefaultOrder::of(item) else {
+            return Err(EvalError::type_error(
+                "a collection of numbers, strings or keywords (one kind at a time)",
+                item.value_type(),
+            ));
+        };
+        match domain {
+            None => domain = Some(item_domain),
+            Some(current) if current == item_domain => {}
+            Some(_) => {
+                return Err(EvalError::type_error(
+                    "a collection of numbers, strings or keywords (one kind at a time)",
+                    "a mixed collection",
+                ));
+            }
+        }
+    }
+    Ok(domain)
+}
+
 /// (sort cmp coll) → sorted vector — stable sort using comparator.
 /// Comparator is a function (fn [a b] ...) returning boolean (true if a < b).
 pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    // (sort coll) defaults to the `<` comparator, ascending; (sort cmp
-    // coll) is the existing explicit form. Dispatch on the rest count,
-    // not a multi-arity (ADR-036).
+    // (sort coll) uses the default order (ADR-069): numbers, strings
+    // and keywords each have one, and a collection mixing them is a
+    // typed refusal. (sort cmp coll) is the explicit form — a user
+    // comparator is always available and always wins.
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
     }
@@ -1036,42 +1404,64 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
         return Err(EvalError::wrong_arg_count_range(1, 2, args.len()));
     }
     let (cmp, coll_arg) = if args.len() == 2 {
-        (args[0].clone(), &args[1])
+        (Some(args[0].clone()), &args[1])
     } else {
-        (
-            Value::NativeFunction(Arc::new(NativeFn::new("<", crate::builtins::numeric::lt))),
-            &args[0],
-        )
+        (None, &args[0])
     };
     let coll = match coll_arg {
         Value::List(v, _) | Value::Vector(v) => (**v).clone(),
+        // ADR-069: a set is a collection too — sorting it gives the
+        // same vector the members would sort into.
+        Value::Set(set) => set.items().clone(),
         // ADR-053: nil is the empty list — sorting it yields nothing.
         Value::Nil => return Ok(Value::Nil),
         other => return Err(EvalError::type_error("sequential", other.value_type())),
     };
     let mut items: Vec<Value> = coll.into_iter().collect();
-    // Insertion sort — stable, O(n²) but fine for typical collection sizes.
-    // The comparator may be a user function whose body is a tail call; its
-    // TailResult must be trampolined, not dropped (same hazard as and/or).
-    for i in 1..items.len() {
-        let mut j = i;
-        while j > 0 {
-            let b = items[j].clone();
-            let a = items[j - 1].clone();
-            let args_vec = vec![b, a];
-            let mut r = crate::eval::apply(cmp.clone(), args_vec, engine)?;
-            let verdict = loop {
-                match r {
-                    TailResult::Value(v) => break v,
-                    TailResult::TailCall(f, a) => r = crate::eval::apply(f, a, engine)?,
-                    _ => return Err(EvalError::custom("unexpected recur in sort")),
+    match cmp {
+        // The explicit comparator: a user function whose body may be a
+        // tail call; its TailResult must be trampolined, not dropped
+        // (same hazard as and/or).
+        Some(cmp) => {
+            for i in 1..items.len() {
+                let mut j = i;
+                while j > 0 {
+                    let b = items[j].clone();
+                    let a = items[j - 1].clone();
+                    let args_vec = vec![b, a];
+                    let mut r = crate::eval::apply(cmp.clone(), args_vec, engine)?;
+                    let verdict = loop {
+                        match r {
+                            TailResult::Value(v) => break v,
+                            TailResult::TailCall(f, a) => r = crate::eval::apply(f, a, engine)?,
+                            _ => return Err(EvalError::custom("unexpected recur in sort")),
+                        }
+                    };
+                    if is_truthy(&verdict) {
+                        items.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
                 }
+            }
+        }
+        // The default order: one homogeneous domain, checked over the
+        // whole collection before any comparison happens.
+        None => {
+            let Some(domain) = default_order_of(&items)? else {
+                return Ok(Value::Vector(Arc::new(items.into_iter().collect())));
             };
-            if is_truthy(&verdict) {
-                items.swap(j - 1, j);
-                j -= 1;
-            } else {
-                break;
+            for i in 1..items.len() {
+                let mut j = i;
+                while j > 0 {
+                    if compare_default(&items[j], &items[j - 1], domain)? == std::cmp::Ordering::Less {
+                        items.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1233,6 +1623,41 @@ pub fn register(env: &Gc<Env>) {
         "conj".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("conj", conj).with_metadata(&CONJ_META),
+        )),
+    );
+    // ADR-069: the set surface. `set` is the constructor the `#{…}`
+    // literal goes through (the reader expands `#{a b c}` to
+    // `(set a b c)`), `set?` the predicate, and `set-conj` /
+    // `set-disj` / `set-contains?` the member operations the stdlib
+    // and libs/std/persistent.zio share.
+    env.set(
+        "set".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("set", set_fn).with_metadata(&SET_META),
+        )),
+    );
+    env.set(
+        "set-conj".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("set-conj", set_conj).with_metadata(&SET_CONJ_META),
+        )),
+    );
+    env.set(
+        "set-disj".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("set-disj", set_disj).with_metadata(&SET_DISJ_META),
+        )),
+    );
+    env.set(
+        "set-contains?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("set-contains?", set_contains).with_metadata(&SET_CONTAINS_META),
+        )),
+    );
+    env.set(
+        "disj".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("disj", disj).with_metadata(&DISJ_META),
         )),
     );
     env.set(

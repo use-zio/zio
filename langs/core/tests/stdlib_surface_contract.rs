@@ -523,14 +523,17 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
         // The explicit two-argument form is unchanged.
         ("(sort < [3 1 2])", "[1 2 3]"),
         ("(sort > [3 1 2])", "[3 2 1]"),
+        // The default order covers each homogeneous domain.
+        ("(sort [\"b\" \"a\"])", "[\"a\" \"b\"]"),
+        ("(sort [:b :a])", "[:a :b]"),
         // Stable: equal keys keep their input order.
         (
             "(sort (fn [a b] (< (mod a 3) (mod b 3))) [3 6 1 4])",
             "[3 6 1 4]",
         ),
     ]);
-    // The default comparator is `<`, so non-numbers are refused.
-    expect_rejection("(sort [\"b\" \"a\"])", "type error");
+    // Mixed default-order domains and unsupported values are refused.
+    expect_rejection("(sort [1 \"a\"])", "type error");
     expect_rejection("(sort 5)", "type error");
     expect_rejection("(sort < 5)", "type error");
     match run("(sort)") {
@@ -817,16 +820,25 @@ fn case_compares_test_values_with_equals_and_else_is_default() {
 // ── letfn ─────────────────────────────────────────────────────────
 
 #[test]
-fn letfn_binds_fn_values_like_let() {
+fn letfn_binds_functions_in_the_function_namespace() {
+    // ADR-086: letfn is CL's letfn — it binds FUNCTIONS. The names it binds
+    // live in the function namespace, so head calls resolve through the
+    // function slot (the rule flet/labels already follow, ADR-044 B3.2).
     assert_values(&[
         ("(letfn [(f [x] (* 2 x)) (g [y] (+ y 1))] (g (f 5)))", "11"),
         // Multi-form bodies, last value returned.
         ("(letfn [(f [x] x)] (f 1) (f 2))", "2"),
         ("(letfn [] 42)", "42"),
-        // A spec body may close over earlier bound names (let order).
+        // Mutual recursion: every name is bound as a function before any
+        // body runs, so a spec body may call a sibling (CL letfn).
         ("(letfn [(f [x] (* x 3)) (g [y] (f y))] (g 2))", "6"),
+        // The binding is a function: reading it needs #' (ADR-044).
+        ("(letfn [(f [x] (* x 2))] ((function f) 21))", "42"),
     ]);
-    expect_rejection("(letfn \"x\" 1)", "type error");
+    // A letfn name is not a value — the value read points at #'f.
+    expect_rejection("(letfn [(f [x] x)] f)", "use #'f");
+    // A malformed spec container is a typed refusal naming letfn.
+    expect_rejection("(letfn \"x\" 1)", "letfn specs must be a list or vector");
 }
 
 // ── as-> ──────────────────────────────────────────────────────────
@@ -1096,7 +1108,7 @@ fn the_sieve_and_fibs_run_on_the_stream_primitives() {
         "(defn int-gen [n] (cons-stream n (int-gen (+ n 1)))) ",
         "(defn stream-filter [p s] ",
         "  (if (nil? s) nil ",
-        "    (if (p (stream-car s)) ",
+        "    (if (funcall p (stream-car s)) ",
         "      (cons-stream (stream-car s) (stream-filter p (stream-cdr s))) ",
         "      (stream-filter p (stream-cdr s))))) ",
         "(defn sieve [s] ",
@@ -1163,7 +1175,7 @@ fn sicp_slice_runs_on_the_compiled_vm_path() {
         "(defn int-gen [n] (cons-stream n (int-gen (+ n 1)))) ",
         "(defn stream-filter [p s] ",
         "  (if (nil? s) nil ",
-        "    (if (p (stream-car s)) ",
+        "    (if (funcall p (stream-car s)) ",
         "      (cons-stream (stream-car s) (stream-filter p (stream-cdr s))) ",
         "      (stream-filter p (stream-cdr s))))) ",
         "(defn sieve [s] ",

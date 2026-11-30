@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use zio_core::error::EvalError;
 use zio_core::gc;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
@@ -37,7 +38,7 @@ fn normal_path_runs_hooks_around_the_body() {
     let out = eval(
         &s,
         "normal",
-        r#"(def trace nil)
+        r#"(def trace [])
            (def note (fn [x] (set! trace (conj trace x)) nil))
            (def r (dynamic-wind
                     (fn [] (note :before))
@@ -66,7 +67,7 @@ fn error_escape_runs_exit_hooks_innermost_first() {
     let out = eval(
         &s,
         "error-escape",
-        r#"(def trace nil)
+        r#"(def trace [])
            (def note (fn [x] (set! trace (conj trace x)) nil))
            (def r (restart-case
                     (with-handlers ((boom (fn [c] (invoke-restart 'recover 42))))
@@ -117,7 +118,7 @@ fn continuation_escape_and_reentry() {
         &s,
         "reentry",
         r#"(do
-             (def trace nil)
+             (def trace [])
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def saved nil)
              (def r (dynamic-wind
@@ -152,7 +153,7 @@ fn nested_reentry_runs_entry_hooks_outermost_first() {
         &s,
         "nested-reentry",
         r#"(do
-             (def trace nil)
+             (def trace [])
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def saved nil)
              (def resumed? false)
@@ -191,11 +192,11 @@ fn same_extent_invocation_re_runs_neither_hook() {
     let out = eval(
         &s,
         "common-prefix",
-        r#"(def trace nil)
+        r#"(def trace [])
            (def note (fn [x] (set! trace (conj trace x)) nil))
            (def r (dynamic-wind
                     (fn [] (note :before))
-                    (fn [] (call-cc (fn [c] (c :delivered))))
+                    (fn [] (call-cc (fn [c] (funcall c :delivered))))
                     (fn [] (note :after))))
            [trace r]"#,
     );
@@ -224,7 +225,7 @@ fn multi_shot_reentry_re_establishes_the_extent_each_time() {
         &s,
         "multi-shot",
         r#"(do
-             (def trace nil)
+             (def trace [])
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage (dynamic-wind
@@ -254,7 +255,7 @@ fn unwind_protect_and_wind_re_establish_together() {
         &s,
         "interplay",
         r#"(do
-             (def trace nil)
+             (def trace [])
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def k nil)
              (def resumed? false)
@@ -295,7 +296,7 @@ fn escaped_extent_reenters_with_its_cleanup_already_discharged() {
         &s,
         "escape-once",
         r#"(do
-             (def trace nil)
+             (def trace [])
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage 0)
@@ -333,7 +334,7 @@ fn rooted_extent_survives_collection_and_re_enters() {
         &s,
         "gc-roots",
         r#"(do
-             (def trace nil)
+             (def trace [])
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage (dynamic-wind
@@ -362,7 +363,7 @@ fn before_hook_error_opens_no_extent() {
     let out = eval(
         &s,
         "before-error",
-        r#"(def trace nil)
+        r#"(def trace [])
            (def note (fn [x] (set! trace (conj trace x)) nil))
            (def r (restart-case
                     (with-handlers ((early (fn [c] (invoke-restart 'skip))))
@@ -376,8 +377,8 @@ fn before_hook_error_opens_no_extent() {
     let v = items(&out);
     assert_eq!(
         v[0],
-        Value::Nil,
-        "no extent existed: body and after never ran (trace never conj'd): {out}"
+        Value::Vector(Arc::new(zio_core::im::vector![])),
+        "no extent existed: body and after never ran (trace stayed empty): {out}"
     );
     assert_eq!(v[1], Value::Keyword("skipped".into()));
 }
@@ -418,7 +419,7 @@ fn arity_is_enforced() {
 fn wire_roundtrip_preserves_winds() {
     use zio_core::{bootstrap, bytecode};
 
-    let src = r#"(def trace nil)
+    let src = r#"(def trace [])
                   (def note (fn [x] (set! trace (conj trace x)) nil))
                   (def r (dynamic-wind
                            (fn [] (note :before))
@@ -444,4 +445,209 @@ fn wire_roundtrip_preserves_winds() {
         ])),
     );
     assert_eq!(v[1], Value::Keyword("body".into()));
+}
+
+// ── ADR-079 clause 10: the escape-path wind-after obligation matrix ──
+//
+// On every escape path, each live dynamic-wind extent owes its after hook
+// in dynamic-depth order, on the same unwind path as unwind-protect cleanup.
+
+fn trace_of(output: &[String]) -> Vec<String> {
+    output.to_vec()
+}
+
+fn split_cleanup_error(error: EvalError) -> (EvalError, EvalError) {
+    match error {
+        EvalError::WithCleanupError { cause, cleanup, .. } => (*cause, *cleanup),
+        other => panic!("expected one WithCleanupError layer, got {other:?}"),
+    }
+}
+
+fn assert_budget_double_report(error: EvalError, label: &str) -> (EvalError, EvalError) {
+    let (cause, cleanup) = split_cleanup_error(error);
+    assert!(
+        cause.to_string().contains("original-failure"),
+        "{label}: cause must remain the original error: {cause}"
+    );
+    let cleanup_text = cleanup.to_string();
+    assert!(
+        cleanup_text.contains("step ceiling reached") || cleanup_text.contains("step limit"),
+        "{label}: cleanup must report the budget error: {cleanup_text}"
+    );
+    assert!(
+        !matches!(&cause, EvalError::WithCleanupError { .. }),
+        "{label}: the report must not nest"
+    );
+    (cause, cleanup)
+}
+
+/// G1 row 1 — uncaught condition escape: all live extents run after,
+/// innermost first, before the condition reaches the host.
+#[test]
+fn uncaught_escape_runs_every_live_extent_after_innermost_first() {
+    let s = session();
+    let r = s.eval(
+        "g1-uncaught",
+        r#"(dynamic-wind
+             (fn [] nil)
+             (fn []
+               (dynamic-wind
+                 (fn [] nil)
+                 (fn [] (error! 'boom))
+                 (fn [] (println "after-inner"))))
+             (fn [] (println "after-outer")))"#,
+    );
+    assert!(r.error.is_some(), "the condition must escape uncaught");
+    assert_eq!(
+        trace_of(&r.output),
+        vec!["after-inner".to_string(), "after-outer".to_string()],
+        "every live extent's after runs, innermost first: {:?}",
+        r.output
+    );
+}
+
+/// G1 row 2 — a handler rethrows: the crossed extents still owe their
+/// after hooks before the new condition reaches the host.
+#[test]
+fn rethrow_escape_runs_the_crossed_extent_afters() {
+    let s = session();
+    let r = s.eval(
+        "g1-rethrow",
+        r#"(with-handlers ((boom (fn [c] (error! 'rethrown "second-failure"))))
+             (dynamic-wind
+               (fn [] nil)
+               (fn []
+                 (dynamic-wind
+                   (fn [] nil)
+                   (fn [] (error! 'boom))
+                   (fn [] (println "after-inner"))))
+               (fn [] (println "after-outer"))))"#,
+    );
+    let error = r
+        .error
+        .as_ref()
+        .expect("the rethrown condition must escape")
+        .to_string();
+    assert!(error.contains("second-failure"), "{error}");
+    assert_eq!(
+        trace_of(&r.output),
+        vec!["after-inner".to_string(), "after-outer".to_string()],
+        "the crossed extents still owe their after hooks: {:?}",
+        r.output
+    );
+}
+
+/// G1 row 3 — the zos try/catch boundary observes the error only after
+/// every crossed extent has run its after hook.
+#[test]
+fn zos_try_capture_runs_the_crossed_extent_afters_before_the_catch() {
+    let s = session();
+    let r = s.eval(
+        "g1-try",
+        r#"(try
+             (dynamic-wind
+               (fn [] (println "in-outer"))
+               (fn []
+                 (dynamic-wind
+                   (fn [] (println "in-inner"))
+                   (fn [] (error! 'boom))
+                   (fn [] (println "after-inner"))))
+               (fn [] (println "after-outer")))
+             (catch any (do (println "caught") :caught)))"#,
+    );
+    assert!(
+        r.error.is_none(),
+        "the catch captures the condition: {:?}",
+        r.error
+    );
+    assert_eq!(r.value, Some(Value::Keyword("caught".into())));
+    assert_eq!(
+        trace_of(&r.output),
+        vec![
+            "in-outer".to_string(),
+            "in-inner".to_string(),
+            "after-inner".to_string(),
+            "after-outer".to_string(),
+            "caught".to_string(),
+        ],
+        "the crossed extents owe their after hooks before catch: {:?}",
+        r.output
+    );
+}
+
+const ESCAPE_BUDGET: u64 = 200_000;
+const ESCAPE_SPIN: &str = "(loop [n 10000000] (if (= n 0) :done (recur (- n 1))))";
+
+/// G1 row 4 — budget exhaustion inside after follows ADR-064's single
+/// double-report shape and consumes only the remaining budget.
+#[test]
+fn budget_exhausted_inside_after_folds_once_under_the_original_error() {
+    let s = Session::new(
+        CapabilitySet::empty(),
+        SessionDefaults {
+            fuel: Some(ESCAPE_BUDGET),
+            ..SessionDefaults::default()
+        },
+    );
+    let r = s.eval(
+        "g1-termination",
+        &format!(
+            r#"(dynamic-wind
+                 (fn [] nil)
+                 (fn [] (error! 'boom "original-failure"))
+                 (fn [] {ESCAPE_SPIN}))"#
+        ),
+    );
+    let error = r.error.expect("the budget must stop the after thunk");
+    let _ = assert_budget_double_report(error, "dynamic-wind after");
+}
+
+/// G2 — restart and unwind-protect exits expose the same typed fold: the
+/// original condition remains the cause, and the budget failure is cleanup.
+#[test]
+fn restart_shape_double_report_matches_unwind_protect() {
+    let budget = || {
+        Session::new(
+            CapabilitySet::empty(),
+            SessionDefaults {
+                fuel: Some(ESCAPE_BUDGET),
+                ..SessionDefaults::default()
+            },
+        )
+    };
+    let up = budget().eval(
+        "g2-unwind-protect",
+        &format!(
+            r#"(unwind-protect
+                 (error! 'boom "original-failure")
+                 {ESCAPE_SPIN})"#
+        ),
+    );
+    let restart = budget().eval(
+        "g2-restart",
+        &format!(
+            r#"(restart-case
+                 (with-handlers ((boom (fn [c] (invoke-restart 'rec 42))))
+                   (dynamic-wind
+                     (fn [] nil)
+                     (fn [] (error! 'boom "original-failure"))
+                     (fn [] {ESCAPE_SPIN})))
+                 (rec [v] [v :recovered]))"#
+        ),
+    );
+    let (up_cause, up_cleanup) = assert_budget_double_report(
+        up.error
+            .expect("the budget must stop the unwind-protect cleanup"),
+        "unwind-protect",
+    );
+    let (restart_cause, restart_cleanup) = assert_budget_double_report(
+        restart
+            .error
+            .expect("the budget must stop the dynamic-wind after"),
+        "restart-case",
+    );
+    assert!(matches!(up_cause, EvalError::Condition { .. }));
+    assert!(matches!(restart_cause, EvalError::Condition { .. }));
+    assert!(matches!(up_cleanup, EvalError::Custom(..)));
+    assert!(matches!(restart_cleanup, EvalError::Custom(..)));
 }

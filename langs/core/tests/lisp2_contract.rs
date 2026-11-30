@@ -20,7 +20,10 @@
 //! 6. defun × call-cc in argument position (P1 blind-spot lesson).
 //! 7. defmacro still expands on both faces (macros now live in the
 //!    function slot; value-slot macros keep working through the fallback).
-//! 8. defgeneric heads still dispatch (ZOS writes the function slot now).
+//! 8. defgeneric heads still dispatch (the GF lives in the VALUE slot, so
+//!    its head call goes through R-EVAL-14's global-tier callable
+//!    carve-out — `Value::Object` is callable — not through the removed
+//!    lexical value fallback).
 //! 9. Cross-form defun: a later top-level form calls an earlier defun
 //!    through the VM's global slot path.
 

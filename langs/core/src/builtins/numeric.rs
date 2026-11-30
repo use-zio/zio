@@ -1369,7 +1369,7 @@ pub fn one_plus(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
 
 /// The total order `a b` satisfies, if any.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Order {
+pub(crate) enum Order {
     Less,
     Equal,
     Greater,
@@ -1407,7 +1407,7 @@ fn order_of(o: std::cmp::Ordering) -> Order {
 /// a float uses the float's exact binary expansion, so `(< 1/2 0.6)`
 /// decides on true values. Complexes are not a partially-ordered type:
 /// they are refused by name (ADR-053 决定 2).
-fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
+pub(crate) fn compare(a: &Value, b: &Value) -> Result<Order, EvalError> {
     if is_complex(a) || is_complex(b) {
         return Err(EvalError::custom(
             "complex is not ordered; <, <=, >, >=, min and max compare real numbers only",

@@ -33,7 +33,8 @@ pub fn build_info() -> String {
 /// Public WASM Entrypoint: Evaluate a Zio source string and return its string representation.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
-pub fn eval_zio(code: &str) -> String {    match ZioSession::new() {
+pub fn eval_zio(code: &str) -> String {
+    match ZioSession::new() {
         Ok(session) => session.eval(code),
         Err(error) => format!(
             "Error: {}",
@@ -118,6 +119,8 @@ static NEXT_JS_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 thread_local! {
     static JS_OBJECT_CLASS: crate::gc::Gc<crate::zos::object::Class> =
         crate::gc::Gc::new(crate::zos::object::Class {
+            version: None,
+            doc: Default::default(),
             name: "js-object".into(),
             superclasses: vec![],
             slots: vec![],
@@ -348,6 +351,23 @@ pub fn parse_zio(source: &str, name: &str) -> Result<String, JsValue> {
     ));
     serde_json::to_string(&crate::builtins::json::to_json(&value).map_err(js_error)?)
         .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Register a host callback: a native the JavaScript side can call,
+/// which re-enters Zio (ADR-065 / ADR-079 §9.1). The callback's
+/// dynamic range — entry to return — is the wasm face's continuation
+/// barrier domain: a continuation captured inside it is marked
+/// (gate 1) and refused on an out-of-domain re-entry (gate 2, refused
+/// as `:wasm-export`).
+#[cfg(feature = "wasm")]
+pub fn host_callback(
+    name: &str,
+    body: impl Fn(&[Value], &dyn crate::context::EvalEngine) -> Result<Value, EvalError> + 'static,
+) -> Value {
+    Value::NativeFunction(Arc::new(NativeFn::new(name, move |args, engine| {
+        let _domain = crate::barrier::enter(crate::barrier::Boundary::WasmExport);
+        body(args, engine)
+    })))
 }
 
 #[cfg(feature = "wasm")]
@@ -636,7 +656,8 @@ impl ZioSession {
             }
             Err(error) => {
                 let message = error.to_string();
-                self.ctx.env
+                self.ctx
+                    .env
                     .set("*e".into(), Value::String(message.clone()));
                 (format!("Error: {message}"), true)
             }
@@ -661,12 +682,22 @@ impl ZioSession {
     }
 
     pub fn eval_source(&self, source: &str, name: &str) -> Result<String, JsValue> {
+        // ADR-065 / ADR-079 §9.1: the wasm export face is a
+        // continuation barrier. The dynamic range of the export — the
+        // host's call into Zio and back — is the domain: a continuation
+        // captured inside it is marked (gate 1) and may not be invoked
+        // after the export returned (gate 2, refused as `:wasm-export`).
+        let _domain = crate::barrier::enter(crate::barrier::Boundary::WasmExport);
         crate::bytecode::run_source(&self.ctx, name, source)
             .map(|value| value.to_string())
             .map_err(js_error)
     }
 
     pub fn eval_json(&self, source: &str, name: &str) -> Result<String, JsValue> {
+        // ADR-065 / ADR-079 §9.1: the export face's barrier domain; the
+        // JSON text boundary is the face's value boundary (gate 4) — a
+        // continuation has no JSON form.
+        let _domain = crate::barrier::enter(crate::barrier::Boundary::WasmExport);
         let value = crate::bytecode::run_source(&self.ctx, name, source).map_err(js_error)?;
         serde_json::to_string(&crate::builtins::json::to_json(&value).map_err(js_error)?)
             .map_err(|e| JsValue::from_str(&e.to_string()))

@@ -21,7 +21,7 @@
          sum 0.0]
     (if (< i n)
       (let* [x (+ a (* i h))
-             y (f x)
+             y (funcall f x)
              weight (if (even? i) 2.0 4.0)]
         (recur (+ i 1) (+ sum (* weight y))))
       sum)))
@@ -30,11 +30,11 @@
 (defun simpson [f a b n]
   (let* [h (/ (- b a) n)
          inner (simpson-inner f a h n)]
-    (/ (* (+ (f a) (f b) inner) h) 3.0)))
+    (/ (* (+ (funcall f a) (funcall f b) inner) h) 3.0)))
 
 ;; 中心差分：f'(x) ≈ (f(x+h) - f(x-h)) / 2h
 (defun derivative [f x h]
-  (/ (- (f (+ x h)) (f (- x h))) (* 2.0 h)))
+  (/ (- (funcall f (+ x h)) (funcall f (- x h))) (* 2.0 h)))
 
 ;; 有理数 → 浮点：精确有理数除以浮点 1.0 会被提升为浮点。
 (defun rational->float [q] (/ q 1.0))

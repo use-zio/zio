@@ -17,6 +17,18 @@ pub fn save_image(
     roots: &[Value],
     limits: &ImageLimits,
 ) -> Result<wire::Image, EvalError> {
+    save_image_with(ctx, roots, limits, false)
+}
+
+/// [`save_image`] with the ADR-080 `--strip-doc` switch: the artifact
+/// keeps the documentation slots but not their text, so a restored
+/// definition reports `:missing` (stripped) and never `:unknown`.
+pub fn save_image_with(
+    ctx: &EvalContext,
+    roots: &[Value],
+    limits: &ImageLimits,
+    strip_doc: bool,
+) -> Result<wire::Image, EvalError> {
     let mut encoder = Encoder {
         nodes: Vec::new(),
         interned: std::collections::HashMap::new(),
@@ -24,6 +36,7 @@ pub fn save_image(
         resources: Vec::new(),
         depth: 0,
         encode_parents: true,
+        strip_doc,
     };
 
     // Modules first, ordered by display name: their environments join the
@@ -38,6 +51,14 @@ pub fn save_image(
         let file = module.source.and_then(|id| ctx.source_map.get(id));
         let source = file.as_ref().map(|file| file.name.clone());
         let source_text = file.map(|file| file.source);
+        let doc = module.doc.borrow();
+        let doc = doc.as_ref().map(|doc| {
+            if strip_doc {
+                String::new()
+            } else {
+                doc.text.to_string()
+            }
+        });
         records.push(wire::ModuleRecord {
             name: module.display_name(),
             exports: {
@@ -48,6 +69,7 @@ pub fn save_image(
             env: Some(env_id),
             source,
             source_text,
+            doc,
         });
     }
 
@@ -88,8 +110,18 @@ pub fn save_named_image(
     roots: &[(String, Value)],
     limits: &ImageLimits,
 ) -> Result<wire::Image, EvalError> {
+    save_named_image_with(ctx, roots, limits, false)
+}
+
+/// [`save_named_image`] with the ADR-080 `--strip-doc` switch.
+pub fn save_named_image_with(
+    ctx: &EvalContext,
+    roots: &[(String, Value)],
+    limits: &ImageLimits,
+    strip_doc: bool,
+) -> Result<wire::Image, EvalError> {
     let values: Vec<Value> = roots.iter().map(|(_, value)| value.clone()).collect();
-    let mut image = save_image(ctx, &values, limits)?;
+    let mut image = save_image_with(ctx, &values, limits, strip_doc)?;
     image.root_names = roots.iter().map(|(name, _)| name.clone()).collect();
     image.validate(limits)?;
     Ok(image)

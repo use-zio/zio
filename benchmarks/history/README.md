@@ -1,11 +1,12 @@
 # Benchmark history
 
-Original, not re-labeled measurement artifacts from past baselines. The
-directory was created by cleanup task C09 (architecture reset): every
-file here was recorded against a revision that is no longer current, so
-its numbers describe that recording, not the present code. No file here
-is a comparison target for new measurements, and none may be quoted as a
-current number.
+The legacy files listed below are original, not re-labeled measurement
+artifacts from past baselines. They were recorded against revisions that
+are no longer current and are not comparison targets for new measurements.
+`capture-anchors-2026-11-29.md` and `capture-anchors-2026-11-30.md` are
+direct Criterion records for the dirty v0.8 checkpoint checkout; their
+limits and environments are recorded with the results, and neither is
+comparable with the historical external control runs.
 
 ## `ast-baseline.json` — AST evaluator snapshot (2026-08-10)
 

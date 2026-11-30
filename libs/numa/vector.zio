@@ -178,7 +178,7 @@
   ;; and record both the old and the new space so the index knows what
   ;; happened. A migration is not implicit reinterpretation.
   ;; `put` is strictly three arguments, so the fields nest.
-  (let* [encoded (re-encoder record)
+  (let* [encoded (funcall re-encoder record)
          coordinates (vector--validate (get encoded :memory/vector))]
     (put (put (put encoded
                    :memory/space-version (get new-space :version))

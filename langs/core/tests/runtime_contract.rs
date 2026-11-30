@@ -577,6 +577,8 @@ fn forged_syntax_never_defaults_or_truncates() {
         children: Vec::new(),
         span: None,
         origin: Origin::Source,
+        ident: None,
+        doc: None,
     };
     assert!(node.to_sexp().is_err());
     assert!(SyntaxNode::from_value(&node.to_value()).is_none());
@@ -653,21 +655,34 @@ fn virtual_require_shares_io_cache_cycles_and_cleans_failures() {
 // ── reader literals: sets and quasiquote ──────────────────────────
 
 #[test]
-fn set_literal_is_a_map_backed_set_from_the_bootstrap() {
+fn set_literal_is_a_set_value_from_the_bootstrap() {
+    // ADR-069: the literal used to read as a map-backed set — a map
+    // with `true` values — and `get` answered membership on it. The
+    // set is a value type of its own now: membership is `contains?`,
+    // and the printed form is the reading form.
     for (src, expected) in [
         ("(count #{1 2 3})", "3"),
         ("(count #{1 1 2})", "2"),
-        ("(get #{:a :b} :a)", "true"),
-        ("(get #{:a :b} :z nil)", "nil"),
-        ("(str #{})", "\"{}\""),
-        // Map-backed equality is order-insensitive: the same members are
-        // the same set, however the literal was written.
+        ("(contains? #{:a :b} :a)", "true"),
+        ("(contains? #{:a :b} :z)", "false"),
+        ("(set? #{:a :b})", "true"),
+        ("(type #{:a :b})", ":set"),
+        ("(str #{})", "\"#{}\""),
+        ("(str #{1 2})", "\"#{1 2}\""),
+        // Set equality is order-insensitive: the same members are the
+        // same set, however the literal was written.
         ("(= #{1 2 3} #{3 2 1})", "true"),
         ("(= #{1 2} #{1 2 3})", "false"),
     ] {
         let value = run(src).unwrap_or_else(|e| panic!("{src} failed: {e}"));
         assert_eq!(value.to_string(), expected, "{src} produced {value}");
     }
+    // A set holds no associated values: `get` is not a set operation.
+    let error = run("(get #{:a :b} :a)").expect_err("get on a set must be refused");
+    assert!(
+        error.to_string().contains("contains?"),
+        "the refusal must point at contains?: {error}"
+    );
 }
 
 #[test]

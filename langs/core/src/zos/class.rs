@@ -51,6 +51,7 @@ impl ClassRegistry {
             Value::List(_, _) => self.find_by_name("List").unwrap_or_else(|| top.clone()),
             Value::Vector(_) => self.find_by_name("Vector").unwrap_or_else(|| top.clone()),
             Value::Map(_) => self.find_by_name("Map").unwrap_or_else(|| top.clone()),
+            Value::Set(_) => self.find_by_name("Set").unwrap_or_else(|| top.clone()),
             Value::Function(_) => self.find_by_name("Function").unwrap_or_else(|| top.clone()),
             Value::Package(_) => self.find_by_name("Package").unwrap_or_else(|| top.clone()),
             Value::NativeFunction(_) => self
@@ -80,6 +81,8 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
 
     // Top class (TObject)
     let top = Gc::new(Class {
+        version: None,
+        doc: Default::default(),
         name: "TObject".into(),
         superclasses: Vec::new(),
         slots: Vec::new(),
@@ -109,6 +112,8 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
     ] {
         let cpl = vec![name.to_string(), "TObject".into()];
         let c = Gc::new(Class {
+            version: None,
+            doc: Default::default(),
             name: name.to_string(),
             superclasses: vec![top.clone()],
             slots: Vec::new(),
@@ -241,6 +246,510 @@ fn c3_merge(
 
     Ok(result)
 }
+
+// ── ADR-068：类重定义的事务化提交与惰性实例迁移 ──────────────────
+//
+// A class NAME denotes one logical class; every redefinition of that
+// name produces a new REVISION of the same identity. The identity owns
+// the current-revision pointer, and committing an `update-class`
+// transaction swaps that pointer in one step. Instances carry the
+// revision they were born with and are upgraded on their first touch
+// after a commit (ADR-068 决定 1/3).
+
+use crate::context::EvalEngine;
+use crate::env::Env;
+use crate::gc::ptr_eq;
+use crate::zos::object::{
+    ClassIdentity, ClassIdentityRef, ClassVersion, InstanceView, MigrationPlan, ObjectFlags,
+    SlotDefinition,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+/// What changed about a slot between two revisions (ADR-068 决定 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotChange {
+    /// The slot exists in both revisions with the same declared type.
+    Unchanged,
+    /// The new revision has a slot the old one did not.
+    Added,
+    /// The old revision had a slot the new one does not.
+    Removed,
+    /// The slot exists in both, but its declared type changed.
+    Retyped,
+}
+
+impl SlotChange {
+    fn describe(self) -> &'static str {
+        match self {
+            SlotChange::Unchanged => "unchanged",
+            SlotChange::Added => "was added",
+            SlotChange::Removed => "was removed",
+            SlotChange::Retyped => "changed its declared type",
+        }
+    }
+}
+
+/// The diff between two slot tables (ADR-068 决定 1: 槽增/删/类型变).
+pub fn diff_slots(old: &[SlotDefinition], new: &[SlotDefinition]) -> Vec<(String, SlotChange)> {
+    let mut changes = Vec::new();
+    for slot in old {
+        match new.iter().find(|candidate| candidate.name == slot.name) {
+            None => changes.push((slot.name.clone(), SlotChange::Removed)),
+            Some(candidate) => {
+                if slot.type_name != candidate.type_name {
+                    changes.push((slot.name.clone(), SlotChange::Retyped));
+                }
+            }
+        }
+    }
+    for slot in new {
+        if !old.iter().any(|candidate| candidate.name == slot.name) {
+            changes.push((slot.name.clone(), SlotChange::Added));
+        }
+    }
+    changes.sort_by(|left, right| left.0.cmp(&right.0));
+    changes
+}
+
+/// A change that the default (identity) slot mapping cannot carry over
+/// safely: the program has to say what happens to the data.
+fn is_incompatible(change: SlotChange) -> bool {
+    !matches!(change, SlotChange::Unchanged)
+}
+
+/// Check that every incompatible change has a migration function.
+///
+/// A missing migration function makes the whole transaction a rejection
+/// (ADR-068 决定 1: 不兼容重定义（缺迁移函数）→ 事务拒绝回滚，旧版本原样生效).
+fn check_compatible(
+    diff: &[(String, SlotChange)],
+    migrations: &[(String, Value)],
+    class_name: &str,
+    form: &str,
+) -> Result<(), EvalError> {
+    for (slot, change) in diff {
+        if !is_incompatible(*change) {
+            continue;
+        }
+        if migrations.iter().any(|(name, _)| name == slot) {
+            continue;
+        }
+        return Err(EvalError::custom(format!(
+            "class {class_name} redefinition is incompatible: slot '{slot}' {} but no migration function was given — use ({form} {class_name} … {{'{slot}' (fn (old) …)}})",
+            change.describe()
+        )));
+    }
+    Ok(())
+}
+
+/// Resolve superclass names to class references, creating a placeholder
+/// for a name that is not bound yet (the current `defclass` contract:
+/// 解析不到时铸同名占位 ClassRef 继续定义).
+pub fn resolve_super_names<'a, I>(env: &Gc<Env>, names: I) -> Vec<ClassRef>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut resolved: Vec<ClassRef> = Vec::new();
+    for name in names {
+        let existing = env.get(name).and_then(|value| match value {
+            Value::Object(object) => Some(object.header().class.clone()),
+            _ => None,
+        });
+        match existing {
+            Some(class) if class.name == *name => resolved.push(class),
+            _ => resolved.push(Gc::new(Class {
+                version: None,
+                doc: Default::default(),
+                name: name.clone(),
+                superclasses: Vec::new(),
+                slots: Vec::new(),
+                cpl: vec![name.clone()],
+            })),
+        }
+    }
+    resolved
+}
+
+/// Bind a class object under its name in the environment. The bound
+/// value is the class object (ADR-044 的值槽), and it presents the
+/// committed revision.
+fn bind_class(env: &Gc<Env>, name: &str, class: &ClassRef) {
+    let mut instance = crate::value::ZosInstance::new(class.clone());
+    instance.header.flags = ObjectFlags::MUTABLE.with(ObjectFlags::CLASS_OBJECT);
+    instance
+        .slots
+        .insert("__class_name__".into(), Value::Symbol(name.to_string()));
+    env.set(name.to_string(), Value::object(Box::new(instance)));
+}
+
+/// Build the next revision of a class identity.
+fn build_revision(
+    identity: &ClassIdentityRef,
+    previous: Option<ClassRef>,
+    supers: Vec<ClassRef>,
+    slots: Vec<SlotDefinition>,
+    doc: Option<crate::doc::Doc>,
+    migrations: Vec<(String, Value)>,
+) -> Result<ClassRef, EvalError> {
+    let name = identity.name.clone();
+    let cpl = if supers.is_empty() {
+        vec![name.clone()]
+    } else {
+        c3_linearize(&name, &supers).map_err(EvalError::custom)?
+    };
+    let number = identity.next_number.get();
+    identity.next_number.set(number + 1);
+    let mut functions = migrations;
+    functions.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(Gc::new(Class {
+        name,
+        superclasses: supers,
+        slots,
+        cpl,
+        doc: RefCell::new(doc),
+        version: Some(ClassVersion {
+            identity: identity.clone(),
+            number,
+            previous,
+            migration: if functions.is_empty() {
+                None
+            } else {
+                Some(Box::new(MigrationPlan { functions }))
+            },
+        }),
+    }))
+}
+
+/// The revision an instance presents right now: its migrated view when
+/// it has one, its birth revision otherwise.
+pub fn instance_view_class(instance: &crate::value::ZosInstance) -> ClassRef {
+    match &*instance.migrated.borrow() {
+        Some(view) => view.class.clone(),
+        None => instance.header.class.clone(),
+    }
+}
+
+/// The slot values an instance presents right now.
+pub fn instance_view_slots(instance: &crate::value::ZosInstance) -> HashMap<String, Value> {
+    match &*instance.migrated.borrow() {
+        Some(view) => view.slots.clone(),
+        None => instance.slots.clone(),
+    }
+}
+
+/// One slot value an instance presents right now — the read path does
+/// not clone the whole slot map.
+pub fn instance_view_slot(instance: &crate::value::ZosInstance, name: &str) -> Option<Value> {
+    match &*instance.migrated.borrow() {
+        Some(view) => view.slots.get(name).cloned(),
+        None => instance.slots.get(name).cloned(),
+    }
+}
+
+/// The scope that owns `name`, walking the environment chain.
+fn owning_scope(env: &Gc<Env>, name: &str) -> Option<Gc<Env>> {
+    let mut cursor = Some(env.clone());
+    while let Some(scope) = cursor {
+        if scope.get_owned(name).is_some() {
+            return Some(scope);
+        }
+        cursor = scope.parent_handle().cloned();
+    }
+    None
+}
+
+/// Define a class — the `defclass` path.
+///
+/// A name that is not bound yet creates a fresh identity at revision 1.
+/// A name that already denotes a class is a REDEFINITION: it produces the
+/// next revision of the same identity, committed as one transaction.
+/// A redefinition whose diff is incompatible (a slot added, removed or
+/// retyped without a migration function) is rejected and the old
+/// revision stays in effect (ADR-068 决定 1).
+pub fn define_class(
+    env: &Gc<Env>,
+    name: &str,
+    supers: Vec<ClassRef>,
+    slots: Vec<SlotDefinition>,
+    doc: Option<crate::doc::Doc>,
+) -> Result<ClassRef, EvalError> {
+    // A class NAME denotes one logical class: a definition for a name
+    // that is already bound is a REDEFINITION of that class — the new
+    // revision is published in the scope that owns the binding, so all
+    // three faces agree on which class the name denotes (the VM binds
+    // definitions in the lexical environment, the AST and meta faces in
+    // a frame; the transaction's target is the same class either way).
+    let owned = owning_scope(env, name).and_then(|scope| {
+        scope.get_owned(name).and_then(|value| match value {
+            Value::Object(object) => Some((scope, object.header().class.clone())),
+            _ => None,
+        })
+    });
+
+    match owned {
+        Some((owner, class)) if class.version.is_some() => {
+            let identity = class
+                .version
+                .as_ref()
+                .expect("checked above")
+                .identity
+                .clone();
+            let current = identity.current();
+            let diff = diff_slots(&current.slots, &slots);
+            check_compatible(&diff, &[], name, "update-class")?;
+            let next = build_revision(&identity, Some(current), supers, slots, doc, Vec::new())?;
+            commit(&identity, &next);
+            bind_class(&owner, name, &next);
+            Ok(next)
+        }
+        _ => {
+            let identity = Gc::new(ClassIdentity {
+                name: name.to_string(),
+                current: RefCell::new(None),
+                next_number: Cell::new(1),
+            });
+            let first = build_revision(&identity, None, supers, slots, doc, Vec::new())?;
+            commit(&identity, &first);
+            bind_class(env, name, &first);
+            Ok(first)
+        }
+    }
+}
+
+/// The `update-class` transaction (ADR-068 决定 1).
+///
+/// Computes the diff between the committed revision and the new
+/// definition, requires a migration function for every incompatible
+/// change, and commits by swapping the identity's current-revision
+/// pointer. A rejected transaction changes nothing: the old revision
+/// stays in effect.
+pub fn update_class(
+    env: &Gc<Env>,
+    name: &str,
+    supers: Vec<ClassRef>,
+    slots: Vec<SlotDefinition>,
+    migrations: Vec<(String, Value)>,
+    doc: Option<crate::doc::Doc>,
+) -> Result<ClassRef, EvalError> {
+    // The transaction targets the class the name is bound to, wherever
+    // that binding lives — and the new revision is published in the
+    // scope that owns the binding.
+    let found = owning_scope(env, name).and_then(|scope| {
+        scope.get_owned(name).and_then(|value| match value {
+            Value::Object(object) => Some((scope, object.header().class.clone())),
+            _ => None,
+        })
+    });
+    let (owner, class) = found.ok_or_else(|| {
+        EvalError::custom(format!(
+            "class not found: {name} — update-class redefines an existing class"
+        ))
+    })?;
+    let identity = class
+        .version
+        .as_ref()
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "class {name} has no redefinable revision — built-in and synthetic classes are fixed"
+            ))
+        })?
+        .identity
+        .clone();
+    let current = identity.current();
+    let diff = diff_slots(&current.slots, &slots);
+    check_compatible(&diff, &migrations, name, "update-class")?;
+    let next = build_revision(&identity, Some(current), supers, slots, doc, migrations)?;
+    commit(&identity, &next);
+    bind_class(&owner, name, &next);
+    Ok(next)
+}
+
+/// The atomic switch: one pointer swap publishes the new revision.
+fn commit(identity: &ClassIdentityRef, class: &ClassRef) {
+    *identity.current.borrow_mut() = Some(class.clone());
+}
+
+// ── 惰性实例迁移 ──────────────────────────────────────────────────
+
+thread_local! {
+    /// The revisions pinned by in-flight generic calls (ADR-068 决定 2:
+    /// 在途版本固定). The outermost pin for an identity wins — a nested
+    /// call inside an in-flight call sees the same revision.
+    static PINS: RefCell<Vec<(ClassIdentityRef, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The revision an in-flight call pinned for this identity, if any.
+pub fn pinned_version(identity: &ClassIdentityRef) -> Option<u64> {
+    PINS.with(|pins| {
+        pins.borrow()
+            .iter()
+            .find(|(pinned, _)| ptr_eq(pinned, identity))
+            .map(|(_, version)| *version)
+    })
+}
+
+/// A pinned revision, released when the guard drops.
+pub struct VersionPin {
+    identity: ClassIdentityRef,
+    pushed: bool,
+}
+
+impl VersionPin {
+    /// Pin a revision for the duration of the guard. The outermost pin
+    /// for an identity wins: a nested call does not unpin the revision
+    /// the enclosing in-flight call resolved.
+    pub fn push(identity: &ClassIdentityRef, version: u64) -> VersionPin {
+        let pushed = PINS.with(|pins| {
+            let mut pins = pins.borrow_mut();
+            if pins.iter().any(|(pinned, _)| ptr_eq(pinned, identity)) {
+                false
+            } else {
+                pins.push((identity.clone(), version));
+                true
+            }
+        });
+        VersionPin {
+            identity: identity.clone(),
+            pushed,
+        }
+    }
+}
+
+impl Drop for VersionPin {
+    fn drop(&mut self) {
+        if !self.pushed {
+            return;
+        }
+        PINS.with(|pins| {
+            let mut pins = pins.borrow_mut();
+            if let Some(position) = pins
+                .iter()
+                .position(|(pinned, _)| ptr_eq(pinned, &self.identity))
+            {
+                pins.remove(position);
+            }
+        });
+    }
+}
+
+/// The keyword-keyed map a migration function receives: the instance's
+/// slot values before the migration.
+fn slot_map(slots: &HashMap<String, Value>) -> Value {
+    let mut map = im::HashMap::new();
+    for (name, value) in slots {
+        map.insert(Value::Keyword(name.clone()), value.clone());
+    }
+    Value::Map(map)
+}
+
+/// The revisions between `start` and `target`, oldest first.
+fn revision_chain(current: &ClassRef, start: u64, target: u64) -> Vec<ClassRef> {
+    let mut chain = Vec::new();
+    let mut cursor = Some(current.clone());
+    while let Some(class) = cursor {
+        let Some(version) = class.version.as_ref() else {
+            break;
+        };
+        if version.number <= start {
+            break;
+        }
+        chain.push(class.clone());
+        cursor = version.previous.clone();
+    }
+    chain.reverse();
+    chain.retain(|class| {
+        class
+            .version
+            .as_ref()
+            .is_some_and(|version| version.number <= target)
+    });
+    chain
+}
+
+/// Apply one revision's migration plan to a slot map.
+fn apply_plan(
+    revision: &ClassRef,
+    slots: &HashMap<String, Value>,
+    engine: &dyn EvalEngine,
+) -> Result<HashMap<String, Value>, EvalError> {
+    let plan = revision
+        .version
+        .as_ref()
+        .and_then(|version| version.migration.as_ref());
+    let old = slot_map(slots);
+    let mut next: HashMap<String, Value> = HashMap::new();
+    if let Some(plan) = plan {
+        for (name, function) in &plan.functions {
+            let value = crate::bytecode::call_value(function.clone(), vec![old.clone()], engine)
+                .map_err(|error| {
+                    EvalError::custom(format!("class migration failed for slot '{name}': {error}"))
+                })?;
+            // A function registered for a slot the new revision does not
+            // have is the acknowledgement of that removal — its result
+            // is dropped, but the function still runs so the program can
+            // archive the value elsewhere.
+            if revision.slots.iter().any(|slot| slot.name == *name) {
+                next.insert(name.clone(), value);
+            }
+        }
+    }
+    for slot in &revision.slots {
+        if next.contains_key(&slot.name) {
+            continue;
+        }
+        if let Some(value) = slots.get(&slot.name) {
+            next.insert(slot.name.clone(), value.clone());
+        }
+    }
+    Ok(next)
+}
+
+/// Upgrade an instance to the current revision of its class (ADR-068
+/// 决定 3: 首次触达时按迁移函数升级).
+///
+/// The upgrade is atomic per instance: a migration function that fails
+/// leaves the instance on its old revision (no half-migrated instance)
+/// and reports the failure to the caller. A revision pinned by an
+/// in-flight call freezes the view (ADR-068 决定 2).
+pub fn ensure_migrated(
+    instance: &crate::value::ZosInstance,
+    engine: &dyn EvalEngine,
+) -> Result<(), EvalError> {
+    if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
+        return Ok(());
+    }
+    let Some(version) = instance.header.class.version.as_ref() else {
+        return Ok(());
+    };
+    let identity = version.identity.clone();
+    let current = identity.current();
+    let Some(current_version) = current.version.as_ref() else {
+        return Ok(());
+    };
+    let pinned = pinned_version(&identity);
+    let target = match pinned {
+        Some(pinned) => pinned.min(current_version.number),
+        None => current_version.number,
+    };
+    let (start, mut slots) = match &*instance.migrated.borrow() {
+        Some(view) => (view.number, view.slots.clone()),
+        None => (version.number, instance.slots.clone()),
+    };
+    if target <= start {
+        return Ok(());
+    }
+    for revision in revision_chain(&current, start, target) {
+        slots = apply_plan(&revision, &slots, engine)?;
+    }
+    *instance.migrated.borrow_mut() = Some(InstanceView {
+        class: current,
+        number: target,
+        slots,
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,24 +758,30 @@ mod tests {
     fn test_c3_linearization_diamond() {
         // Class O (TObject)
         let o = Gc::new(Class {
+            version: None,
             name: "O".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["O".into()],
+            doc: Default::default(),
         });
         // Class A extends O
         let a = Gc::new(Class {
+            version: None,
             name: "A".into(),
             superclasses: vec![o.clone()],
             slots: vec![],
             cpl: vec!["A".into(), "O".into()],
+            doc: Default::default(),
         });
         // Class B extends O
         let b = Gc::new(Class {
+            version: None,
             name: "B".into(),
             superclasses: vec![o.clone()],
             slots: vec![],
             cpl: vec!["B".into(), "O".into()],
+            doc: Default::default(),
         });
         // Class C extends A, B
         let cpl = c3_linearize("C", &[a, b]).expect("diamond linearizes");
@@ -281,18 +796,22 @@ mod tests {
             let supers: Vec<ClassRef> = supers.into_iter().cloned().collect();
             let cpl = c3_linearize(name, &supers).expect("base class linearizes");
             Gc::new(Class {
+                version: None,
                 name: name.into(),
                 superclasses: supers,
                 slots: vec![],
                 cpl,
+                doc: Default::default(),
             })
         };
         let mk_root = |name: &str| {
             Gc::new(Class {
+                version: None,
                 name: name.into(),
                 superclasses: vec![],
                 slots: vec![],
                 cpl: vec![name.into()],
+                doc: Default::default(),
             })
         };
         let x = mk_root("X");
@@ -309,16 +828,20 @@ mod tests {
         // P extends Q (placeholder at definition time); Q extends P — the
         // merge "succeeds" but repeats Q, which the duplicate check refuses.
         let q_placeholder = Gc::new(Class {
+            version: None,
             name: "Q".into(),
             superclasses: vec![],
             slots: vec![],
             cpl: vec!["Q".into()],
+            doc: Default::default(),
         });
         let p = Gc::new(Class {
+            version: None,
             name: "P".into(),
             superclasses: vec![q_placeholder],
             slots: vec![],
             cpl: vec!["P".into(), "Q".into()],
+            doc: Default::default(),
         });
         let supers: Vec<ClassRef> = vec![p];
         let err = c3_linearize("Q", &supers).expect_err("cycle must be rejected");

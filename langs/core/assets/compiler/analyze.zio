@@ -17,6 +17,15 @@
              reserved (put (put s :locals (+ i 1)) :forward
                         (put (get s :forward) name [:local i]))]
         (zc-emit reserved [:declare i (str name) fallback])))))
+;; Definitions reserve an uninitialized lexical cell: the declaration is
+;; visible throughout the activation and shadows the outer binding.
+(defun zc-reserve-definition [s name]
+  (if (get (get s :owned) name nil) s
+    (if (get (get s :forward) name nil) s
+      (let* [i (get s :locals)
+             reserved (put (put s :locals (+ i 1)) :forward
+                        (put (get s :forward) name [:local i]))]
+        (zc-emit reserved [:declare i (str name) nil])))))
 (defun zc-visible [s]
   (reduce (fn [env name] (put env name (get (get s :forward) name)))
     (get s :env) (zc-order (get s :forward))))
@@ -70,26 +79,36 @@
 ;; Inspect syntax without expanding macros ahead of their declaration phase.
 ;; New lexical scopes and quoted data cannot define names in this scope.
 (defun zc-reserve-form [s raw]
-  (let [x (compiler/form raw)]
+  (let* [position (zc-position raw)
+         positioned (if position (put s :position position) s)
+         x (compiler/form raw)]
     (cond
-      ((vector? x) (zc-reserve-forms s x))
+      ((vector? x) (zc-reserve-forms positioned x))
       ((map? x)
         (reduce (fn [state k] (zc-reserve-form (zc-reserve-form state k) (get x k)))
-          s (zc-order x)))
+          positioned (zc-order x)))
       ((list? x)
-        (if (= (count x) 0) s
+        (if (= (count x) 0) positioned
           (let [op (compiler/form (get x 0))]
             (cond
               ((= op 'def)
-                (let [name (compiler/datum (zc-get x 1))]
-                  (zc-reserve-form (if (symbol? name) (zc-reserve s name) s) (zc-get x 2))))
+                (let* [name (compiler/datum (zc-get x 1))
+                       name-node (zc-get (get raw :children) 1)
+                       name-position (zc-position name-node)
+                       def-state (if name-position (put positioned :position name-position) positioned)]
+                  (zc-reserve-form
+                    (if (symbol? name) (zc-reserve-definition def-state name) def-state)
+                    (zc-get x 2))))
               ((= op 'defn)
-                (let [name (compiler/datum (zc-get x 1))]
-                  (if (symbol? name) (zc-reserve s name) s)))
-              ((= op 'quasiquote) (zc-reserve-quasi s (zc-get x 1) 1))
+                (let* [name (compiler/datum (zc-get x 1))
+                       name-node (zc-get (get raw :children) 1)
+                       name-position (zc-position name-node)
+                       def-state (if name-position (put positioned :position name-position) positioned)]
+                  (if (symbol? name) (zc-reserve-definition def-state name) def-state)))
+              ((= op 'quasiquote) (zc-reserve-quasi positioned (zc-get x 1) 1))
               ((or (= op 'fn) (= op 'let) (= op 'let*) (= op 'loop)
                    (= op 'module) (= op 'defmacro) (= op 'defmethod)
-                   (= op 'quote) (= op 'catch)) s)
+                   (= op 'quote) (= op 'catch)) positioned)
               ;; Restart clause bodies run in a fresh lexical scope with
               ;; their own params (contract §4); defs inside them must not
               ;; reserve slots in the restart-case's scope. Only the body
@@ -97,12 +116,15 @@
               ;; handler expressions and unwind-protect cleanup forms stay
               ;; on the else branch: they eval in the enclosing scope.
               ((= op 'restart-case)
-                (if (> (count x) 1) (zc-reserve-form s (zc-get x 1)) s))
-              (else (zc-reserve-forms s x))))))
-      (else s))))
+                (if (> (count x) 1) (zc-reserve-form positioned (zc-get x 1)) positioned))
+              (else (zc-reserve-forms positioned x))))))
+      (else positioned))))
 (defun zc-reserve-forms [s forms]
   (if (= (get s :depth) 0) s
-    (reduce #'zc-reserve-form s forms)))
+    (let [reserved (reduce #'zc-reserve-form s forms)]
+      ;; ADR-062: all definitions in this lexical activation are visible
+      ;; before any body form initializes them.
+      (put reserved :env (zc-visible reserved)))))
 ;; Only matching-depth unquotes execute in the enclosing lexical scope.
 (defun zc-reserve-quasi [s raw depth]
   (let* [x (compiler/form raw) wrapped (zc-wrapper raw)]
