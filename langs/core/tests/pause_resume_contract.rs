@@ -23,7 +23,7 @@ fn session() -> Session {
 /// A long recur loop: ~tens of millions of dispatch checkpoints, far past
 /// any pause latency, finishing only when left alone.
 const LONG_LOOP: &str = r#"(def i (loop [n 0]
-                              (if (< n 5000000) (recur (+ n 1)) n)))
+                              (if (< n 20000000) (recur (+ n 1)) n)))
                            i"#;
 
 fn pause_later(session: &Session, delay: Duration) -> Arc<AtomicBool> {
@@ -64,7 +64,7 @@ impl PauseArmer {
             thread::sleep(delay);
             while !run_stop.load(Ordering::SeqCst) {
                 run_flag.store(true, Ordering::SeqCst);
-                thread::sleep(Duration::from_millis(150));
+                thread::sleep(Duration::from_millis(50));
             }
         });
         PauseArmer {
@@ -97,7 +97,7 @@ impl Drop for PauseArmer {
 #[test]
 fn pause_mid_run_then_resume_completes() {
     let s = session();
-    let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+    let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
     let r = s.eval("loop", LONG_LOOP);
     let info = r
         .paused
@@ -108,7 +108,7 @@ fn pause_mid_run_then_resume_completes() {
     // Resume: the flag stays down, the loop runs out, the value surfaces.
     let done = s.resume(&info.token);
     assert!(done.error.is_none(), "resume failed: {:?}", done.error);
-    assert_eq!(done.value, Some(Value::Integer(5_000_000)));
+    assert_eq!(done.value, Some(Value::Integer(20_000_000)));
 }
 
 /// Effects before the pause persist (shared envs), output is not
@@ -118,7 +118,7 @@ fn pause_mid_run_then_resume_completes() {
 fn resume_keeps_effects_output_and_budget() {
     let s = session();
     let program = r#"(println "before pause")
-           (def i (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n)))
+           (def i (loop [n 0] (if (< n 20000000) (recur (+ n 1)) n)))
            (println "after resume")
            i"#;
     // The preservation pins below need the pause to land AFTER the
@@ -131,7 +131,7 @@ fn resume_keeps_effects_output_and_budget() {
     let (r, info) = {
         let mut landed = None;
         for _ in 0..8 {
-            let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+            let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
             let attempt = s.eval("effects", program);
             let info = attempt.paused.clone().expect("must pause inside the loop");
             armer.disarm();
@@ -151,7 +151,7 @@ fn resume_keeps_effects_output_and_budget() {
 
     let done = s.resume(&info.token);
     assert!(done.error.is_none(), "{:?}", done.error);
-    assert_eq!(done.value, Some(Value::Integer(5_000_000)));
+    assert_eq!(done.value, Some(Value::Integer(20_000_000)));
     assert!(
         done.output.iter().any(|l| l.contains("after resume")),
         "post-resume output is in the resume envelope: {:?}",
@@ -177,7 +177,7 @@ fn re_pause_versions_the_token_and_kills_the_old_one() {
     // Two pause requests: one during the first eval, one during the
     // first resume. Each armer is disarmed the moment its pause lands,
     // so the next run starts with a quiet flag and a fresh request.
-    let mut first_armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+    let mut first_armer = PauseArmer::arm(&s, Duration::from_millis(50));
     let first = s.eval("twice", LONG_LOOP);
     let info1 = first.paused.expect("first pause");
     first_armer.disarm();
@@ -204,7 +204,7 @@ fn re_pause_versions_the_token_and_kills_the_old_one() {
     assert!(wrong.error.is_some());
     let done = s.resume(&info2.token);
     assert!(done.error.is_none(), "{:?}", done.error);
-    assert_eq!(done.value, Some(Value::Integer(5_000_000)));
+    assert_eq!(done.value, Some(Value::Integer(20_000_000)));
 }
 
 /// A request that lands before the run's pause support is armed — during
@@ -252,7 +252,7 @@ fn expired_token_is_rejected_and_the_state_is_dropped() {
         ..SessionDefaults::default()
     };
     let s = Session::new(CapabilitySet::empty(), defaults);
-    let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+    let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
     let r = s.eval("loop", LONG_LOOP);
     let info = r.paused.expect("must pause");
     armer.disarm();
@@ -303,7 +303,7 @@ fn resume_without_a_park_is_a_typed_rejection() {
 #[test]
 fn cancel_during_a_paused_run_consumes_the_park() {
     let s = session();
-    let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+    let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
     let r = s.eval("loop", LONG_LOOP);
     let info = r.paused.expect("must pause");
     armer.disarm();
@@ -332,7 +332,7 @@ fn cancel_during_a_paused_run_consumes_the_park() {
 #[test]
 fn other_runs_work_while_a_run_is_parked() {
     let s = session();
-    let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+    let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
     let r = s.eval("parked", LONG_LOOP);
     let info = r.paused.expect("must pause");
     armer.disarm();
@@ -343,7 +343,7 @@ fn other_runs_work_while_a_run_is_parked() {
 
     let done = s.resume(&info.token);
     assert!(done.error.is_none(), "{:?}", done.error);
-    assert_eq!(done.value, Some(Value::Integer(5_000_000)));
+    assert_eq!(done.value, Some(Value::Integer(20_000_000)));
 }
 
 /// A session with no expiry configured keeps the park resumable past any
@@ -355,7 +355,7 @@ fn no_expiry_configured_means_no_expiry() {
         ..SessionDefaults::default()
     };
     let s = Session::new(CapabilitySet::empty(), defaults);
-    let mut armer = PauseArmer::arm(&s, Duration::from_millis(1000));
+    let mut armer = PauseArmer::arm(&s, Duration::from_millis(50));
     let r = s.eval("loop", LONG_LOOP);
     let info = r.paused.expect("must pause");
     armer.disarm();
@@ -363,5 +363,5 @@ fn no_expiry_configured_means_no_expiry() {
     thread::sleep(Duration::from_millis(1200));
     let done = s.resume(&info.token);
     assert!(done.error.is_none(), "{:?}", done.error);
-    assert_eq!(done.value, Some(Value::Integer(5_000_000)));
+    assert_eq!(done.value, Some(Value::Integer(20_000_000)));
 }

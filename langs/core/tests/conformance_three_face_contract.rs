@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
@@ -178,14 +179,46 @@ fn all_conformance_cases_run_on_all_three_faces() {
     assert!(!cases.is_empty(), "conformance manifest is empty");
 
     let faces = [Face::Bootstrap, Face::Interpreter, Face::Bytecode];
-    let mut failures: Vec<(Face, &str, String)> = Vec::new();
-    for case in &cases {
-        for face in faces {
-            if let Err(detail) = observe(&root, case, face) {
-                failures.push((face, case.file, detail));
-            }
-        }
-    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(cases.len())
+        .max(1);
+    let next = AtomicUsize::new(0);
+    let mut indexed_failures: Vec<(usize, usize, Face, &str, String)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                std::thread::Builder::new()
+                    .name(format!("conformance-3face-{w}"))
+                    .stack_size(128 * 1024 * 1024)
+                    .spawn_scoped(s, || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            if idx >= cases.len() {
+                                break;
+                            }
+                            let case = &cases[idx];
+                            for (face_idx, face) in faces.iter().copied().enumerate() {
+                                if let Err(detail) = observe(&root, case, face) {
+                                    local.push((idx, face_idx, face, case.file, detail));
+                                }
+                            }
+                        }
+                        local
+                    })
+                    .expect("spawn conformance worker thread")
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("conformance worker panicked"))
+            .collect()
+    });
+    indexed_failures.sort_by_key(|(case_idx, face_idx, ..)| (*case_idx, *face_idx));
+    let failures: Vec<(Face, &str, String)> = indexed_failures
+        .into_iter()
+        .map(|(_, _, face, file, detail)| (face, file, detail))
+        .collect();
 
     // VM 权威面零例外。
     let vm_failures: Vec<_> = failures

@@ -38,3 +38,27 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Dependencies are the hot inner loops of the test suite: `im` carries
+# every persistent collection the evaluator touches, `num-bigint` and
+# `num-rational` are the exact-arithmetic tower, `serde_json` is the
+# wire format, and `zip`/`tar`/`flate2` are the zioge container. Left
+# at opt-level 0 they dominate the runtime of every contract that
+# builds a map, a big integer or an archive, so the debug profile
+# optimizes them even though it leaves the workspace crates alone.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The test profile builds the workspace crates themselves, and those
+# crates ARE the interpreter: the evaluator, the bytecode VM and the
+# Zio compiler are the thing every contract measures. An unoptimized
+# build makes the self-hosting fixed point and the conformance suite
+# tens of times slower for no benefit — the contracts assert behavior,
+# not instruction counts.
+#
+# `debug = 1` keeps the line tables a panic backtrace needs (the full
+# debuginfo of a debug build is most of the link time and none of the
+# signal), so a failing contract still names the file and line.
+[profile.test]
+opt-level = 2
+debug = 1

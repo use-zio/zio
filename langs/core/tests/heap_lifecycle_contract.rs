@@ -337,10 +337,10 @@ fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
     {
         let run_stop = Arc::clone(&stop);
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(800));
+            thread::sleep(Duration::from_millis(50));
             while !run_stop.load(Ordering::SeqCst) {
                 run_flag.store(true, Ordering::SeqCst);
-                thread::sleep(Duration::from_millis(150));
+                thread::sleep(Duration::from_millis(50));
             }
         });
     }
@@ -354,7 +354,7 @@ fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
                                            (cell-set! calls (+ (cell-get calls) 1)))
                                          bump)))
                            (funcall bump)
-                           (loop [n 0] (if (< n 5000000) (recur (+ n 1)) n))
+                           (loop [n 0] (if (< n 20000000) (recur (+ n 1)) n))
                            (funcall bump)
                            (cell-get calls)))"#;
     let r = s.eval("paused-root", program);

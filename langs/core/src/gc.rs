@@ -214,7 +214,7 @@ impl Heap {
             return;
         }
         let epoch = COLLECT_EPOCH.fetch_add(1, Ordering::Relaxed);
-        TRACE_CONTENDED.with(|c| c.set(false));
+        let _ = TRACE_CONTENDED.try_with(|c| c.set(false));
         // 1. Reference accounting: for every cell, count references arriving
         //    from other cells of this heap. `strong - incoming` is the
         //    outside-reference count (Rust storage, foreign heaps).
@@ -230,7 +230,7 @@ impl Heap {
                 }
             });
         }
-        if TRACE_CONTENDED.with(Cell::get) {
+        if TRACE_CONTENDED.try_with(Cell::get).unwrap_or(false) {
             // A cell was borrowed at this safe point; its children could
             // not be seen, so no sweep decision this round is sound. The
             // epoch is spent (the next collection takes a fresh one) and
@@ -260,7 +260,7 @@ impl Heap {
             });
         }
         drop(cells);
-        if TRACE_CONTENDED.with(Cell::get) {
+        if TRACE_CONTENDED.try_with(Cell::get).unwrap_or(false) {
             self.collecting.set(false);
             return;
         }
@@ -328,15 +328,26 @@ impl Heap {
     }
 }
 
+struct ThreadHeap(Rc<Heap>);
+
+impl Drop for ThreadHeap {
+    fn drop(&mut self) {
+        // Reclaim unreachable cycles (e.g., env <-> closure) when a thread
+        // exits; otherwise those cells keep `Rc<Heap>` handles alive and
+        // pin the whole heap after the thread is gone.
+        self.0.collect();
+    }
+}
+
 thread_local! {
     /// The current thread's runtime instance heap. Created on first
     /// allocation; every `Gc::new` on the thread allocates here.
-    static THREAD_HEAP: Rc<Heap> = Rc::new(Heap::new());
+    static THREAD_HEAP: ThreadHeap = ThreadHeap(Rc::new(Heap::new()));
 }
 
 /// Run `f` with this thread's runtime instance heap.
 pub fn with_thread_heap<R>(f: impl FnOnce(&Heap) -> R) -> R {
-    THREAD_HEAP.with(|heap| f(heap))
+    THREAD_HEAP.with(|heap| f(&heap.0))
 }
 
 /// Force a collection on this thread's heap. Contract tests and hosts use
@@ -385,7 +396,7 @@ impl<T: ?Sized + Trace + 'static> Gc<T> {
 
 impl<T: Trace + 'static> Gc<T> {
     pub fn new(value: T) -> Self {
-        THREAD_HEAP.with(|heap| Gc::in_heap(heap, value))
+        THREAD_HEAP.with(|heap| Gc::in_heap(&heap.0, value))
     }
 
     /// Allocate in an explicit heap. The public entry is [`Gc::new`], which
@@ -544,7 +555,9 @@ unsafe impl<T: Trace> Trace for std::cell::RefCell<T> {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         match self.try_borrow() {
             Ok(inner) => inner.trace(visit),
-            Err(_) => TRACE_CONTENDED.with(|c| c.set(true)),
+            Err(_) => {
+                let _ = TRACE_CONTENDED.try_with(|c| c.set(true));
+            }
         }
     }
 }
@@ -553,7 +566,9 @@ unsafe impl<T: Trace> Trace for parking_lot::Mutex<T> {
     fn trace(&self, visit: &mut dyn FnMut(usize)) {
         match self.try_lock() {
             Some(guard) => guard.trace(visit),
-            None => TRACE_CONTENDED.with(|c| c.set(true)),
+            None => {
+                let _ = TRACE_CONTENDED.try_with(|c| c.set(true));
+            }
         }
     }
 }

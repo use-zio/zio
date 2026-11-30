@@ -9,6 +9,19 @@ description = "Zio language core: reader, evaluator, ZOS object system, and the 
 readme = "../../README.md"
 keywords = ["language", "compiler", "lisp", "self-hosting"]
 
+# The contract suite is ONE test binary, not one binary per file.
+#
+# Every contract file under `tests/` stays at its original path (the
+# feature matrix links to those paths) and keeps its own `#[test]`
+# functions; `tests/contracts.rs` includes them as modules. The
+# alternative — cargo's automatic discovery, one binary per file —
+# linked the whole core library 71 times per test run, and the link
+# dominated the wall clock of `cargo test -p zio-core`.
+#
+# `autotests = false` turns that automatic discovery off, so the test
+# targets below are the complete and explicit list.
+autotests = false
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
@@ -49,6 +62,33 @@ wasm = ["wasm-bindgen", "js-sys", "web-sys"]
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[[test]]
+name = "contracts"
+path = "tests/contracts.rs"
+
+# The three-face conformance runner is its own target: it drives all
+# three execution faces of every conformance case and asserts the
+# face-gap ledger, so it needs the whole suite's worth of CPU at once
+# rather than a slot in the shared binary.
+[[test]]
+name = "conformance_three_face_contract"
+path = "tests/conformance_three_face_contract.rs"
+
+# The self-hosting fixed point (stage 1 == stage 2 == stage 3) is the
+# slowest contract in the tree and the one a developer most often wants
+# to run alone, so it keeps a target of its own.
+[[test]]
+name = "self_hosting"
+path = "tests/self_hosting.rs"
+
+# The wasm barrier contract carries `#![cfg(feature = "wasm")]` — an
+# inner attribute that decides the whole file's contents. A module
+# inclusion cannot carry it (the attribute is only legal in a crate
+# root), so this file stays a crate root of its own.
+[[test]]
+name = "wasm_barrier_contract"
+path = "tests/wasm_barrier_contract.rs"
 
 [[bench]]
 name = "zio_bench"

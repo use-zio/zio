@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 工作区根；发布出去的 crate 不带这些夹具，缺失时跳过而不是失败（与 example 合同同口径）。
 fn workspace_root() -> Option<PathBuf> {
@@ -127,8 +128,35 @@ fn conformance_cases_observe_their_expected_behavior() {
         .expect("read conformance manifest");
     let cases = parse_manifest(&manifest);
     assert!(!cases.is_empty(), "conformance manifest is empty");
-    for case in cases {
-        let output = run_case(&root, case.file);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(cases.len())
+        .max(1);
+    let next = AtomicUsize::new(0);
+    let mut outputs: Vec<(usize, &Case<'_>, std::process::Output)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= cases.len() {
+                            break;
+                        }
+                        let case = &cases[idx];
+                        local.push((idx, case, run_case(&root, case.file)));
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("conformance worker panicked"))
+            .collect()
+    });
+    outputs.sort_by_key(|(idx, ..)| *idx);
+    for (_, case, output) in outputs {
         match case.kind {
             "output" => {
                 assert!(

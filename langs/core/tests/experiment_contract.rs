@@ -370,7 +370,9 @@ fn observe_before_any_run_is_typed_rejection() {
 
 #[test]
 fn cancel_stops_a_running_step() {
-    let session = ExperimentSession::create(config("(def x 1)")).expect("create");
+    let mut c = config("(def x 1)");
+    c.budgets.steps = Some(100_000_000);
+    let session = ExperimentSession::create(c).expect("create");
     let token = session.cancel_token();
     let canceller = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(30));
@@ -390,6 +392,7 @@ fn cancel_stops_a_running_step() {
 #[test]
 fn deadline_bounded_step_times_out() {
     let mut c = config("(def x 1)");
+    c.budgets.steps = Some(100_000_000);
     c.budgets.max_duration = Some(Duration::from_millis(300));
     let session = ExperimentSession::create(c).expect("create");
     let obs = session.run("slow", "(defn spin () (spin)) (spin)");
