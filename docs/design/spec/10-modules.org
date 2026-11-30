@@ -179,19 +179,48 @@
 
 *** R-MOD-11 脚本与 --app 的宿主能力差异（现状缺口）
 
-- 级别：未定义（现状记录，待补）
+- 级别：必须（脚本默认无授权；已裁决·落地中——[[../adrs.org][ADR-083]] 决定 6 + [[../adrs.org][ADR-084]]）
 - 正文：普通脚本模式（=zio script.zio=）的宿主面只有标准库与文件 IO
   授权；=argv=、进程、网络等宿主能力目前只在 =--app= 应用面存在
   （应用装载提供 entry/app_root/app_share/resource_root 等授予）。实测
   脚本模式 =(config :argv)= 报 =symbol not found: config=——脚本拿不到
   命令行参数是*现状缺口*，不是设计决定：脚本模式是否应当有受限 argv、
   config 应以何种形态暴露，待裁决（见 [[00-conventions.org][OPEN-1]]
-  同级问题）。在此裁决前，脚本不得假设存在任何宿主配置读法。
-- 适用：core 0.7.x（现状）
-- 实现锚点：langs/cli/src/main.rs:538-720（--app 装载面）、:330-352（AppLaunch 授予结构）、:555（--app 下 argv 来源）
+  同级问题）。*判词（ADR-083 决定 6 / ADR-084）*：普通脚本模式
+  **不得假设存在任何宿主配置读法**——脚本默认面的能力集合为空
+  （=Capability= 位集合默认为空）；脚本要读配置须走显式参数或显式
+  授权入口（=--grant= 按位授予，见 [[13-ffi-embed.org][R-FFI-09]]）；
+  能力授予与名字绑定分离，缺授权的调用报 =capability-denied= 而非
+  名字不存在。
+- 适用：core 0.7.x（现状）→ 0.8.x（判词）
+- 实现锚点：langs/cli/src/main.rs:538-720（--app 装载面）、:330-352（AppLaunch 授予结构）、:555（--app 下 argv 来源）、:154-215（脚本级 --grant 授予与绑定安装）
 - 合同测试：待补合同（--app 面在发行工作流验证，脚本面可钉 (config :argv) 缺失）
 - 验证用例：待补用例
-- 相关决定：待裁决
+- 相关决定：[[../adrs.org][ADR-083]]（决定 6）、[[../adrs.org][ADR-084]]（能力授予唯一化）
+
+*** R-MOD-12 两种模块形态的两执行面等价（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-083]]，Wave D 第二项）
+- 正文：内联 =(module :a.b clause … body …)= 与文件模块（顶层
+  =defun= + =(export name)=）**都是一等形态**，且任何形态在 AST/meta/
+  VM 三面的可观察行为必须一致——分叉是缺陷不是方言。*静默失效一律
+  禁止*：任何形态在某执行面「什么都没发生」（导出面空、限定调用
+  symbol not found、module-exports 空）都属缺陷；补齐前 VM 路径遇
+  内联 module 必须显式类型化错误而非静默跳过。*现状分叉事实*：内联
+  module 在 AST 求值面正常，在 VM 生产路径（=run_source=，CLI 脚本
+  默认路径）下导出面为空、限定调用报 symbol not found（use-zio/zio#53）；
+  根因是 zc 编译面发射 =[:module]= 指令而 VM 执行器无该指令处理。
+  *导出面合同*（R-MOD-02 现状即合同）：导出面 = =:export= 子句 ∪
+  =(export name …)= 调用；导出名必须自有绑定，继承名不可导出；未导出
+  名从模块外不可见（含 =:refer= 显式点名）。*注册语义*（R-MOD-01
+  现状即合同）：定义完成即注册，同名重注册替换旧模块且即刻可见，旧
+  引用别名不自动跟随。*包与模块边界*（R-MOD-10）：包管符号身份
+  （intern），模块管代码装载，两者不合并、不互相代理。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/special/module_forms.rs（do_module、do_export）；langs/core/src/module.rs（ModuleTable、validate_exports、exported）；langs/core/assets/compiler/compiler.zio（zc-module 发射 [:module]）；langs/core/src/vm/engine.rs（待补 [:module] 指令处理）
+- 合同测试：待补合同（新建 module_contract.rs 八条，含「两面等价」双面用例）
+- 验证用例：tests/conformance/10-modules/（现 5 条；R-MOD-06/07/08/09 各补至少一条）
+- 相关决定：[[../adrs.org][ADR-083]]（module 合同冻结）；[[../adrs.org][ADR-021]]（唯一权威纪律）
 
 * 已知缺陷
 

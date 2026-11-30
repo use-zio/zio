@@ -1,0 +1,258 @@
+#+TITLE: ADR-078：内存管理（GC）架构——非移动基线轨、屏障面登记与纤程 rooting 合同（地基战役 B 轨 B2）
+#+DESCRIPTION: B2 裁决件：裁决 GC 收集器轨道与堆表示政策。产出：非移动标记清扫+强计数环回收为全目标正确性基线轨；句柄/偏移间接层不交付的显式裁决与压缩轨三门槛；屏障面登记（唯一依据=B1 可变性分类）；纤程 safepoint/rooting 合同（与 ADR-079 共用栈管理机制的边界）；finalize 语义裁决；per-target 政策表。
+#+DATE: 2026-11-29
+
+* 状态
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 078 无冲突，状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文（现状盘点/候选空间/迁移影响/风险与开放问题）。注册前程序（B1/B2/B3 三份互审，蓝图「顺序与开工条件」第 4 条）已于 2026-11-29 完成。
+
+*评审记录*：2026-11-29 主 agent 互审通过——证据抽查（gc.rs 模块文档与 TRACE_CONTENDED、ADR-031「24 字节」行 adrs.org:849、heap_lifecycle_contract.rs:264/:325 双测）均实；开放问题 1 的方向判断成立（遗漏=保守泄漏，与模块文档及 ADR-031 同口径），gc.rs Trace 契约注释已由主 agent 当场修正——「双列审查」心智模型统一，风险表第 1 行的缓解落地；开放问题 2（句柄 16B vs 24B 口径漂移）维持登记，=size_of= 断言随实现合同钉住。
+
+本文是 [[../../plan/foundation-program.md][地基战役 B 轨]] 三份互锁 ADR 的 B2 件：本文裁决收集器轨道与堆表示政策，屏障面引用 [[adr-077-value-repr.org][ADR-077]] 不变量条文 3 的可变性分类（唯一依据，不另立），safepoint/rooting 与 ADR-079（B3 栈×续体，按蓝图排期读本文定稿后起草）共用同一套栈管理机制的两个消费方。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
+
+* 背景与问题
+
+** 当前 GC 架构
+
+[[../adrs.org][ADR-022]] 把堆所有权交给运行时实例，并*有意不裁决*表示：「直接指针、稳定句柄、tagged value、移动与非移动堆是表示选择，不由本方向裁决」（adrs.org:529）。[[../adrs.org][ADR-031]] 落定了首个选择：per-thread 堆注册表 + 强计数 + 非移动标记清扫环回收（WP-05 落地，[[../../../langs/core/src/gc.rs][gc.rs]] 全文）。强引用保持 Rc 式即时释放，环回收器周期性把每单元强计数分账为「同堆内部引用」与「堆外引用」，无外部引用且不可达的环清扫回收。
+
+** 为什么现在裁决
+
+1. *地基战役*：B 轨三份 ADR（077 值表示 / 078 GC / 079 栈×续体）互锁。B1（ADR-077，已定稿待注册）政策表把 aarch64 优化层的「指针以 ≤48 位承载」前提显式指给本文——本文若不提供句柄化，aarch64 行降级 enum-only（B1 政策表表列说明：这是互锁正向工作，不是冲突）。
+2. *纤程 safepoint*：ADR-067 fiber park 与 ADR-032 pause_resume 都把「快照持 Gc 句柄即显式外部根」（adrs.org:872）当作既成合同，但根集构成与 safepoint 放置原则从未成文——B3 栈捕获要消费这套机制，合同必须先钉住。
+3. *ESP32 RAM*：里程碑 A 已达成 rlib 交叉编译（[[../../plan/esp32-milestone-a.md][esp32-milestone-a.md]]），C3 无 PSRAM、S3+N8R8 才有 PSRAM；非移动分配的碎片风险从未被盘点进 RAM 账。
+4. *结构错误不重演*：外部复盘文档把表示/GC/栈分头提案——互锁合同第 6 条点名「B2 的 safepoint/rooting 与 B3 的栈捕获是同一套栈管理机制的两个消费方」，本文负责把这条合同落成可核对的条文。
+
+** 问题陈述
+
+在 ADR-031 已采纳、1266 tests 运行其上的前提下：①是否迁移收集器架构（非移动 vs 移动压缩）；②是否交付 ≤48 位句柄/偏移间接层（B1 aarch64 行的前提）；③屏障面是什么、各轨义务如何分配（唯一依据=B1 可变性分类）；④纤程 park/pause/resume 的根集与快照存活合同、safepoint 放置原则；⑤finalize 语义（语言级有无、复活、与 ADR-064 的关系）；⑥per-target 政策表与 ESP32 RAM 对齐。
+
+* 现状盘点（文件/行级）
+
+** 回收算法与阈值
+
+- 收集器五步（[[../../../langs/core/src/gc.rs][gc.rs:209-307]]）：①全量重算 incoming——对每单元统计来自同堆其他单元的引用（:215-229），*每轮从零重算，无增量状态*；②外部根标记——strong > incoming 的单元判为外部引用持有（:239-247），沿 worklist 传递标记（epoch 机制，全局 =COLLECT_EPOCH=，:59）；③清扫——未标记且 strong == incoming 判垃圾（:264-283），未标记但 strong > incoming 的单元*保守保留*（堆外持有者不可见，:268 注释）；④先 drop_contents 后 dealloc 两段释放（:284-303，防止二次析构）；⑤阈值重置。
+- 阈值：=collect_trigger= 初始 1024（:176），收集后重置 max(1024, live×2)（:304-306）；触发点唯一 = 分配路径（=Gc::new= → =maybe_collect=，:408 与 :318-326）；=auto_collect= 可关——合同测试用它控制确定性收集（:163-165、:191-193）。
+- 借用争用：收集运行于某个 RefCell/Mutex 借用存活期间时，trace 经 =try_borrow/=try_lock= 不可读即置 =TRACE_CONTENDED=（:49-54、:540-556），本轮作废无释放（:230-237、:260-263）。这条机制的直接含义：*收集可以在内部借用跨分配点存活时运行*——非移动性使这安全（条文 2）。
+- 释放两路：强计数归零即时 =erase=（:427-441、:309-316）；清扫走 drop_contents→dealloc 分离（:105-121）。跨堆引用保守保留（模块文档 :36-38）。
+- 诊断面：=HeapStats=（:139-148）=live_cells/total_allocated/total_collected/collections=；=live_cell_types= 按类型名计数（:197-206）。语言侧唯一入口 =(gc-collect)= 返回统计 map（builtins/mod.rs:36-44）；宿主侧 =force_collect=（gc.rs:341-343）。
+
+** 句柄形态与尺寸
+
+- =Gc<T> = { heap: Rc<Heap>, cell: NonNull<GcCell<T>> }=（[[../../../langs/core/src/gc.rs][gc.rs:358-365]]）——两指针字；WP-05 原始形状即此（commit eabd8f0）。sized T（语言值域全部如此，value.rs 各变体）在 64 位目标 = 16 字节/句柄；unsized T 为胖指针。句柄携带堆引用：逃逸值使整堆不悬空（RunResult.value 语义，模块文档 :5-7）。
+- 口径漂移：[[../adrs.org][ADR-031]] 代价行记「每个 Gc 句柄 24 字节」（adrs.org:849），与类型形状（两指针字 = 16B sized）不一致——登记为待实测核对项（开放问题 2），=size_of::<Gc<T>>= 断言随实现合同落地钉住。
+- 身份 = 单元地址：=cell_id()= 「Stable for the cell's lifetime」（:376-380）；=ptr_eq=（:489-494）替代 Arc::ptr_eq。身份=地址的推论消费面：对象 eq?、条件 dispatch 去重注册表（=dispatched: RefCell<Option<usize>>= 按 cell 地址，vm/engine.rs:598-602）、Env Debug 环检测（env.rs:101-131）。
+
+** 根集构成（rooting 面）
+
+根*不是注册表*：根 = 一切存于 Rust 存储的 Gc 句柄，由强计账推断（外部引用 = strong − incoming > 0）。具体面：
+
+- *上下文字段*：=EvalContext.env/compiler_env/current_package=（context.rs:261/:268/:306）、模块表 =Rc<RefCell<ModuleTable>>= 与 =ClassRegistry.classes=（zos/class.rs:8-11）——显式根注册表（owner 职责，ADR-031）。
+- *VM 运行态*：=RunState= 的 stack/locals/env/calls/pending_resumes（vm/engine.rs:755-790）；=CallFrame=（:301-317）；动态链 =VmDynamicState=（:590-607）。
+- *续体与暂停快照*：=Continuation=（engine.rs:451-476，frames/current/dyn_frames + values 多值寄存器快照）持 Gc 句柄；=PausedRunState=（:495-500）由 harness =ParkedPause= 持有——「context and the snapshot keep their heap subgraph rooted until resume, expiry, or drop」（harness.rs:228-236）。
+- *调度器停靠面*：=Fiber{scope, snapshot: Option<Continuation>, entry: Option<Value>}= 存于 =SchedulerState.fibers=（vm/scheduler.rs:29-39/:43）；scope-cancel harvest 以 =retain= 丢弃停靠快照（:92-101）。
+- *thread_local 多值寄存器*：=VALUES_PENDING=（mvalues.rs:24-26）。
+- *native 闭包/注册表*：owner 职责（ADR-031 决定，adrs.org:840）。
+- *镜像重建根*：=restore_image= 返回 =Vec<Value>= roots（image/restore.rs:83-86、:152），由会话持有。
+
+** Gc::new 站点与 Trace 清单
+
+- =Gc::new= 全仓 core 内 121 处。Top：interpreter.rs 12、vm/engine.rs 11、image/restore.rs 11、env.rs 10、zos/class.rs 9、zos/gf.rs 8、special/zos_forms.rs 7、special/bindings.rs 6、zos/apply.rs 5、macros.rs 5；其余 22 文件 1–4 处。环成型类型已全部入堆（环境、函数、宏、条件、ZOS 对象、Future、Channel、Continuation——ADR-031 决定行）。
+- =unsafe impl Trace= 清单：类型专属 18 处、impl 与类型定义同文件（ADR-031 纪律）——Value（value.rs:761）、Function/Macro/Condition/ObjectCell/FutureCell/ChannelPair（value.rs:802-843）、Env/SlotValueEntry（env.rs:43/:145）、LocalSlot/HandlerFrame/BindingCell/DynFrame/Continuation（engine.rs:116/:125/:131/:400/:541）、Method/GenericFunction（zos/gf.rs:24/:52）、Class（zos/object.rs:88）、Package（zos/package.rs:26）；gc.rs 管线 blanket 21 处（原始类型 :498-524、Option/Box/Vec/RefCell/Mutex/VecDeque/HashMap :526-610、Arc 穿透 :566-576——不可变共享不会自形成环、只需对遍历可见，ADR-040 同款论证、im 容器 :578-593）+ tuple 宏展开。
+- Arc 站点 448 处（不可变结构共享 + 管线载荷），不进堆注册表。
+
+** finalize 现状
+
+- *语言级 finalize 不存在*：全仓无 finalizer/finalize 语言面（唯一命中 archive.rs:201 是构建错误文案）。堆存值类型（Function/Env/Class/…）无任何 =impl Drop=；现存 Drop 全部是 Rust 侧执行器簿记 guard（DepthGuard observer.rs:427、LoopDepthGuard engine.rs:583、PopHandlers/PopRestarts special/condition.rs:24/:35 等），不构成语言对象语义。
+- 值若实现 Drop，会在强计数归零 erase 与清扫 drop_contents 两条路径运行——这是 Rust 层细节，无语言可观察承诺。清扫期重入守卫已存在：=collecting= 挡「Drop impl 内 Gc::new 再入」（gc.rs:160-162）。
+- [[../adrs.org][ADR-031]] 约束行已裁决：「不可逆外部资源的关闭不委托给 finalizer」（adrs.org:853）。资源清理的现行语义面 = dynamic-wind/unwind-protect（ADR-063）+ 预算规则（ADR-064 终止优先、清理只耗剩余预算）。
+
+** safepoint 现状
+
+- *唯一收集触发点 = 分配点*（Gc::new → maybe_collect）+ 显式入口（gc-collect/force_collect/宿主 API）。返回点、循环背边不是收集点——纯栈操作与立即值算术不分配；2026-11-10 审计实测「循环内唯一 Gc 分配来自 inc Env」（[[../../plan/history/2026-11-10-sicp-triple-audit.md][sicp-triple-audit.md:479]]）。
+- *预算检查点不是 GC 安全点*：fuel 每 16 指令一块（=FUEL_BLOCK=16=，engine.rs:2283），暂停捕获仅最外层 run_loop 执行阶段（engine.rs:2529-2566、RUN_LOOP_DEPTH :577-579）——ADR-031 明文「预算检查点不缓存语言值，不新增暂停承诺」（adrs.org:841）。
+- *scheduler/parking 面*：fiber 经 =ParkEffect= 冻结通道停靠（vm/scheduler.rs:1-5），停靠态 = Continuation 快照存于 =SchedulerState=（Rust 存储）——即停靠=根；deref park 与 pause_resume 口径一致（ADR-067 决定 4）。
+- *GC 非主导成本已实证*：sicp 审计 §5.3 单项排除法将 GC 排除出主锚点因素（sicp-triple-audit.md:479）。
+
+** 根存活的合同实证
+
+- [[../../../langs/core/tests/heap_lifecycle_contract.rs][heap_lifecycle_contract.rs]] 九测：环回收可观测（:19/:43/:72）、失败/取消不留残余（:109）、长会话稳态（:143）、镜像重建根是真实根（:199）、*停靠任务根随 scope 取消释放*（:264）、*暂停快照子图在中途 force_collect 下存活、会话丢弃后回收*（:325）。image_contract（活动 Future/Channel 按名拒绝镜像，:70-76）、pause_resume_contract（版本令牌/闸门）同为判据面。
+- ADR-032 已把快照的根性写成合同：「快照持 Gc 句柄即显式外部根（ADR-031 规则），随快照丢弃而释放」（adrs.org:872）；快照不可序列化（adrs.org:874）。
+
+* 候选空间
+
+** 候选 A：维持现架构（非移动标记清扫 + 强计数环回收，全目标唯一轨）
+
+- *正确性*：最高。强计账即时释放 + 环回收；根推断免栈映射免根注册；借用跨收集点安全（非移动性的直接推论——条文 2）；1266 tests + heap_lifecycle 九测运行其上；Trace 遗漏子女=保守泄漏、不悬垂（gc.rs:29-30）。
+- *性能*：分配 = Box + 注册表插入；收集全量重算 O(live×扇出)，阈值自调。GC 已被实测排除出主锚点因素（sicp-triple-audit.md:479）。真实上限：非分代全堆走查在长会话大堆上的摊销成本、非移动的碎片交给全局分配器——两者当前都无实测压力，前者登记为可选轨动机面。
+- *可移植性*：纯 Rust + 全局分配器，全目标成立；无栈映射/句柄表/arena，对 32 位与无 mmap 目标零额外要求（ESP32 里程碑 A 编译通过即为证）。
+- *工程半径*：零（本 ADR 无实现项）。
+- *代价*：句柄 16B 宽于裸指针；环回收全堆扫描；碎片不可控（ESP32 行登记实测门槛）。
+
+** 候选 B：全局迁移式分代压缩 GC
+
+- *正确性*：*借用墙*。&T（=Gc::deref=，:443-448）与 RefCell/Mutex 借用跨分配点存活是结构性事实——=TRACE_CONTENDED= 的存在即是直接证据（收集可运行于借用存活期间，gc.rs:49-54）。移动使这些借用悬垂，是内存安全级失效。修复要么全站点审计借用纪律（121 Gc::new 站点 + 全部借用模式），要么把收集点收窄到能证明无借用存活的检查点——两者都是正确性一级工程。且身份=地址的推论面（eq?/ptr_eq、dispatched 注册表 engine.rs:598-602、Env Debug 环检测 env.rs:101-131）全部重写或重新论证。ADR-031 替代关系条款明文：移动收集器以新 ADR *取代*表示选择，根集与 owner 职责继续有效（adrs.org:857）——候选 B 不是升级而是替换。
+- *性能*：压缩消除碎片、分代缩小收集集，理论收益真实；但当前工作负载无实测缺口，且分代需要写屏障（B1 可变单元全列）+ 记忆集，分配路径反而变重。
+- *可移植性*：最差——arena 管理、32 位偏移宽度、无 mmap 环境全是新增约束。
+- *裁决*：否决。
+
+** 候选 C：双轨——非移动基线轨 + 现在交付句柄/偏移间接层（使压缩成为 native-64 可选轨）
+
+- *正确性*：间接层只解决「句柄更新」问题（句柄变索引、移动只改转发表），*不解决「内部借用跨单元移动」问题*——deref 经转发表仍返回 &T 指向单元，单元移动时 &T 仍悬垂。它是压缩轨的*必要不充分*前提；现在交付 = 为一个必要不充分的前提预付全款。
+- *性能*：句柄 16B→4–8B 的收益不经任何实测路径兑现（=size_of::<Value>= 由 24B 最大载荷决定，句柄缩水不缩 Value）；deref 多一层间接的代价即时且全局。
+- *可移植性*：间接层的唯一宽度消费者是 aarch64 52 位 VA 的优化层——而该层被 B1 冻结为「句柄化前提由 ADR-078 提供，未提供前优化层不得立项」（adr-077-value-repr.org:91），且降级 enum-only 是显式允许结局（:133/:138）。ESP32 32 位指针天然 ≤48 位，宽度裁剪动机不存在。
+- *工程半径*：Trace 签名（visit: usize 地址→句柄）、注册表、身份面、image/restore 全列迁移，无当前消费方兑现任何收益。
+- *裁决*：否决「现在交付」形态；其「可选轨登记」部分*被采纳为条件性方向*——三门槛成文（条文 3），这是对冻结点 3 的显式回答。
+
+* 裁决与理由
+
+** 裁决
+
+1. *收集器轨道*：采纳候选 A。非移动标记清扫 + 强计数环回收是*全部目标*的首选与正确性基线轨；本 ADR 零架构迁移。ADR-022「collector 在实例边界可选」的现行落点 = 本基线轨；任何第二收集器（增量、分代、移动压缩）走新 ADR。
+2. *句柄层（对冻结点 3 的显式回答）*：*本文不交付 ≤48 位句柄/偏移间接层*。[[adr-077-value-repr.org][ADR-077]] 政策表 aarch64 行按其表列说明*降级为 enum-only 执行*——native-64 位级打包优化层在句柄层交付前无立项对象，这是互锁正向工作的预期结局之一，不是失败。
+3. *压缩可选轨登记为条件性方向*（不封死、不预支）：立项必须过三门槛并另立 ADR（ADR-031 替代关系条款的先例）：①*借用纪律证明*——全站点证明无内部借用跨收集点，或给出 pin/defer 协议并证明其完备；②*实测证据*——Criterion 链证明 GC 成本或指针宽度是主导因素（现行证据是反方向：GC 非主锚点因素，sicp-triple-audit.md:479）；③*迁移方案*——Trace 签名、注册表、身份面（ptr_eq/cell_id/dispatched/Env Debug）、image/restore、121 站点的完整清单与评审。
+4. *屏障面、纤程 rooting、finalize、per-target 政策*：见下文各节条文。
+
+** 理由
+
+1. *不交付句柄层的理由不是工程量*（成本只进排期——蓝图裁决准则）：是①句柄层对压缩轨*必要不充分*（借用墙在它之外），先交付它不解锁任何正确性；②唯一宽度消费者（aarch64 优化层）自身未立项且其收益估计 5–15%（sicp-triple-audit.md:487 同源口径）未经实测；③「每一步都以实测裁决」纪律（ADR-077 裁决理由 4、ADR-040 同门）禁止为未实测的前提预付表示层最大迁移。
+2. *B2 的全部职责面在基线轨上成立且已实证*：纤程 rooting（停靠/暂停快照根性，heap_lifecycle_contract.rs:264/:325 两测）、safepoint 原则（分配点+显式入口）、finalize 语义（无语言级 finalize）、ESP32 预算（精简 profile 对齐 ADR-076）——没有任何 B 轨需求要求移动或句柄化。「后续发展」的唯一已知解锁对象是优化层，而它是双向门。
+3. *先例边界*：ADR-031 约束行「不引入分代或增量收集」（adrs.org:853）+ 替代关系行「后续若引入每上下文句柄堆或移动收集器，以新 ADR 取代本条的表示选择，根集与 owner 职责继续有效」（adrs.org:857）——本文把该路径的门槛具体化，方向保留、通道收窄到有证据的入口。
+4. *互锁合同 1 的判据*：GC 变更不得产生语义面可观察差异；基线轨零迁移是满足「heap_lifecycle/image/pause_resume/semantic 合同全绿」判据的最大概率路径。
+
+** 条文（B2 产出物）
+
+1. *基线轨唯一*：非移动标记清扫 + 强计数环回收是全部目标的首选与正确性基线轨；「不可引入分代或增量收集」（ADR-031）延续有效；第二收集器走三门槛 ADR。
+2. *非移动性是借用安全的结构前提*：=Gc::deref= 产出的 &T 与 RefCell/Mutex 借用可以跨收集安全点存活（=TRACE_CONTENDED= 为结构性证据）；任何引入单元移动或地址复用的改动都顶撞本条，必须以压缩轨 ADR（三门槛）收口。本条是 B3 可依赖的最硬承诺：栈捕获的快照形态无论怎么变，已有 &T 借用不会因收集失效。
+3. *句柄层不交付 + aarch64 降级声明*：见裁决 2/3。若压缩轨 ADR 未来交付句柄层，其形状候选（堆索引 u32/u48 + 代际 tag、段:偏移）与堆布局候选（连续 arena + 转发表）在彼 ADR 内凭实测裁决——本文不预设。
+4. *屏障面登记（唯一依据 = ADR-077 不变量条文 3）*：见「屏障故事」节。基线轨全免屏障；可变单元全列是可选轨的写屏障义务面，*扩列不缩列*。
+5. *根集合同*：见「纤程 safepoint/rooting 合同」节。根 = 一切存于 Rust 存储的 Gc 句柄；无根注册表、无 flush 义务；新执行面只需让快照/句柄活在 Rust 存储中。
+6. *safepoint 放置原则*：见「纤程 safepoint/rooting 合同」节。收集安全点 = 分配点 + 显式入口；预算检查点与暂停捕获检查点不是 GC 安全点。
+7. *Trace 完备性义务（ADR-031/040 同款）*：新入堆类型必须实现 =Trace=，impl 与类型定义同文件；新可变单元必须进 B1 可变性分类扩列。两个失效模式方向不同、按双列审查：*遗漏子女 = 保守泄漏*（强计数分账使漏访单元被判外部引用持有）、*误访非子女 = 唯一内存腐蚀路径*（外部引用被误计为内部，活单元可被扫脱——gc.rs:29-30 与 unsafe trait 契约 :127-135 的口径统一见开放问题 1）。完备性由 heap_lifecycle 长会话稳态合同 + =live_cell_types= 诊断盯防。
+8. *finalize 裁决*：见「finalize 语义」节。不提供语言级 finalize；复活结构禁止；Drop 纪律成文。
+
+* 屏障故事
+
+** 基线轨：零屏障的结构性证据
+
+基线轨*不需要任何写屏障*，这是结构性事实而非承诺：
+
+1. *非移动*：单元地址终身稳定（=cell_id= 「Stable for the cell's lifetime」，gc.rs:376-380），对象图变异无需通知收集器。
+2. *无增量状态*：每轮收集从零全量重算 incoming（gc.rs:215-229），不存在会被漏记屏障腐蚀的增量数据；漏记的后果方向恒为保守保留（strong > incoming 判外部引用持有，:264-283），不会提前释放。
+3. *不可变结构共享不形成环*：List/Vector/Map/BigInt/Rational/Complex/Arc 载荷经 Trace 穿透对遍历可见（gc.rs:566-576 soundness 注、ADR-040 Trace 穿透条款），环只能经 Gc 单元形成——B1 条文 3 的「不可变结构共享免屏障」在堆面直接成立。
+
+因此 [[adr-077-value-repr.org][ADR-077]] 条文 3 的可变性分类被本文消费为：*屏障面的预先钉板*，不是现在的屏障代码。
+
+** 屏障面登记（B1 分类消费，扩列不缩列）
+
+| 可变单元（B1 条文 3） | 现状证据 | 基线轨义务 | 可选轨义务（若三门槛 ADR 立项） |
+| --- | --- | --- | --- |
+| Env 三 RefCell（data/fns/slot_values） | env.rs:50/:63/:91，Trace :145-152 | 无 | 写屏障（remembered set 输入） |
+| Env 绑定 doc 侧表（ADR-080） | 沿 fns 装箱先例 env.rs:51-63；080 风险 3 冻结为本文屏障面显式输入 | 无（登记） | 写屏障——随 080 落地进列 |
+| Object 槽 | ZosInstance.slots 就地 HashMap（value.rs:150-153） | 无 | 写屏障 |
+| Buffer | Arc<Mutex<Vec<u8>>>（value.rs:363 变体）——载荷为字节、不含语言值（ADR-031 决定行） | 无 | 行保留（扩列不缩列）；今日义务空转，若载荷将来携带语言值则义务激活 |
+| Future 交付写 | FutureCell.slot = Mutex<Option<Value>>，交付写经 mutex（value.rs:270-276，Trace :836） | 无 | 写屏障 |
+| Channel 入队写 | ChannelPair.queue = Mutex<VecDeque<Value>>，环可见性注释在案（value.rs:586-595，Trace :842） | 无 | 写屏障 |
+| Package intern/export/use | symbols/exports 为 RefCell 字符串面、uses 为 RefCell<Vec<Gc<Package>>> 语言值面（zos/package.rs:16-24） | 无 | use 面写屏障（intern/export 字符串面同列记录） |
+| update-class 事务单元 | ADR-068 已采纳语义、机制随 zos 实现排期（adrs.org:1772-1784）——原子版本指针切换单元落地时进列 | 无（登记） | 写屏障 + 提交原子点与收集点互斥的证明义务 |
+| 立即值 / 不可变结构共享（List/Vector/Map/Set/BigInt/Rational/Complex/String/Symbol/Keyword） | B1 条文 3 前两类 | 免 | *免*（B1 推论在两轨下都成立） |
+
+- *完备性义务*：新增可变单元必须进本表（B1 分类扩列）；漏登记的可选轨后果 = 屏障面不完整 = 活对象被扫脱——这是三门槛 ADR 评审的必查项。
+- *读侧纪律*：现行形态 = 标记期 try_borrow 争用整轮延后（TRACE_CONTENDED）；不做增量标记，故无读屏障。
+
+* 纤程 safepoint/rooting 合同
+
+** 根集与快照的关系（互锁合同 5/6 的 B2 侧落点）
+
+- *根 = Rust 存储中的一切 Gc 句柄*（强计账推断），无根注册表、无 flush 义务。推论：*快照的根性随「快照存于 Rust 存储」自动成立*——Continuation（engine.rs:451-476）、PausedRunState（:495-500，harness ParkedPause 持有 harness.rs:228-236）、Scheduler Fiber 快照（vm/scheduler.rs:29-39）三者形态一致，无一需要向收集器登记。
+- *park/pause/resume 存活合同*（现行 + 本文钉板）：
+  1. 停靠 fiber 的堆子图（快照持句柄 → 外部引用 → 存活）在停靠全程存活；scope-cancel harvest 丢弃快照即释放根（scheduler.rs:92-101）——heap_lifecycle_contract.rs:264-316 以确定性双跑对照钉板。
+  2. 暂停快照子图在暂停全程（至 resume/过期/丢弃，ADR-032 TTL 默认 5 分钟）存活，中途 force_collect 不触达——heap_lifecycle_contract.rs:325-394 钉板。
+  3. 恢复装回快照链，钩子不重跑（pause=freeze，ADR-032）；快照不可序列化（adrs.org:874；image_contract.rs:70-76 活动单元按名拒绝镜像同向）。
+- *对 B3 的合同边界*：本文不裁决栈捕获本身（捕获即拷贝 O(深度) 基线 vs 分段栈 = ADR-079 的裁决面，成本基线引用 ADR-077 条文 4）。本文钉死的是：*任何栈捕获形态（拷贝或分段）只要产出快照并存于 Rust 存储，根性自动成立，无需新增 root 注册协议*。B3 改写捕获机制不得触碰本条；若分段栈引入「帧不整体可克隆」的新形态，其根面义务由 B3 按本条文 5 的原则重新推导并回写。
+
+** safepoint 放置原则（按证据）
+
+1. *收集安全点 = 分配点*（Gc::new → maybe_collect，gc.rs:408/:318-326）+ *显式入口*（gc-collect native、force_collect、宿主 API）。返回点/循环背边不是收集点——不分配即不收集（实证：热循环内唯一分配是 inc Env，sicp-triple-audit.md:479）。
+2. *借用争用整轮延后*（TRACE_CONTENDED，不做增量标记）——分配点安全点与「内部借用可跨安全点」在非移动基线轨上自洽。
+3. *预算检查点（每 16 指令）与暂停捕获检查点（最外层 run_loop）不是 GC 安全点*：不缓存语言值、不新增暂停承诺（ADR-031 同款，adrs.org:841）。若可选轨未来需要密集收集点（fuel 块边界/暂停捕获点的复用），按三门槛 ADR 论证，本文不预支。
+4. *纤程面*：park（ParkEffect 冻结通道）与 deref park（ADR-067）不触发收集、只产生快照；收集仍只在分配点发生——停靠/调度不引入新的收集时机，ADR-067/ADR-032 口径以此为准。
+
+* finalize 语义
+
+** 裁决
+
+1. *不提供语言级 finalize/finalizer 原语*。沿 ADR-031 约束行「不可逆外部资源的关闭不委托给 finalizer」（adrs.org:853）：finalizer 时机非确定，与「资源确定释放不承诺」（ADR-031）及宿主资源合同冲突。资源清理的语义面只有一套：dynamic-wind/unwind-protect（ADR-063）+ 预算规则（ADR-064 终止优先、清理只耗剩余预算、WithCleanupError 双报）+ 条件/restart（ADR-007）。
+2. *两套机制的区别成文*：cleanup 是动态范围的*确定性*语义（extent 结束即跑、unwind 路径上、预算受 ADR-064 约束）；finalizer 是*回收时机*的钩子（何时回收不可观察）。ADR-064 的预算合同只覆盖前者；未来任何 finalize 提案必须自带自己的时机/预算/优先级合同并另立 ADR。
+3. *复活结构禁止*：清扫两段式（先 drop_contents 后 dealloc，gc.rs:105-121/:284-303）+ dead 标记拦截清扫期句柄 drop 重入（:69-72/:434）+ collecting 再入守卫（:160-162）——释放决策做出后不存在用户可触达的钩子，语言级复活无入口。「复活不可能」是未来 finalize 提案的先决约束。
+4. *Drop 纪律*：堆存值类型的 =impl Drop= 只允许做非分配、非 Gc::new 的清理（再入守卫挡 sweep 路径，但纪律成文不给未来改动留模糊）；Drop 的运行时机（强计数归零即时 vs 清扫期）不是语言可观察面，不承诺顺序（清扫顺序 = 注册表 drain 序，HashMap 遍历序不可依赖）。
+5. *现状确认*：堆存值类型今日零 Drop impl、语言级 finalize 今日不存在（盘点节证据）——本条是把现状钉为合同，不是行为变更。
+
+* per-target 政策表
+
+| 目标 | 收集器轨道 | 句柄形态 | RAM/预算理由 |
+| --- | --- | --- | --- |
+| x86_64（native-64） | 基线轨（非移动标记清扫+强计数环回收） | Rc<Heap>+NonNull 裸指针（两指针字，64 位 sized T = 16B，待 size_of 断言钉住） | GC 非主锚点因素已实证（sicp-triple-audit.md:479）；分配点安全点已足；碎片压力无 |
+| aarch64（native-64） | 基线轨 | 同上 | *句柄层不交付 → B1 优化层前提不成立 → 本行按 B1 政策表执行 enum-only*（显式降级声明）。52 位 LVA 裸指针不进任何位级载荷——本政策下不存在位级载荷 |
+| wasm32（browser/wasm-wasi） | 基线轨 | 同上 | 宿主线性内存；wasm32 专用表示（u32 句柄索引）另立评估（B1 政策表 wasm32 行），不继承 native 方案 |
+| riscv32imc-esp-espidf | 基线轨 | 同上（32 位指针天然 ≤48 位，宽度裁剪动机不存在） | C3 无 PSRAM：按 wasm32 同款栈深上限（esp32-milestone-a.md:123）；无 PSRAM 目标走 ADR-076 精简 profile（只加载 stdlib 不含自举编译器，adrs.org:1904）；S3+N8R8 PSRAM 验证堆余量。*碎片为实测门槛*：非移动 per-cell Box 分配的长会话碎片若实测主导 RAM 余量，压缩轨（32 位索引句柄形态）是后手，走三门槛 ADR |
+| 语义面（全部目标） | 收集器不进语义面 | 不适用 | 可观察面唯一 = =(gc-collect)= 统计 + HeapStats/live_cell_types 诊断；GC 变更不得产生语义面可观察差异（互锁合同 1；heap_lifecycle/image/pause_resume/semantic 合同是判据） |
+
+表列说明：ESP32 行的碎片门槛与 wasm32 行的专用表示评估互不相干（后者是表示面、前者是收集器面）；两者都不阻塞 ADR-076 双轨排期。
+
+* 迁移影响盘点
+
+本文裁决（基线轨）= *零架构迁移*。受影响面按目录列全：
+
+| 目录 | 文件与面 |
+| --- | --- |
+| langs/core/src/ | gc.rs：条文落注释（安全心智模型统一，开放问题 1）+ =size_of::<Gc<T>>= 断言（开放问题 2）；value.rs：新入堆类型 Trace 完备性义务——ADR-069 Set 落地时补 Trace impl + 进 B1 分类；ADR-080 doc 字段（Function/Macro =Arc<String>= doc 槽）的 Trace 面随 080 排期 |
+| langs/core/src/env.rs | ADR-080 绑定 doc 侧表 Trace 面（沿 fns 装箱先例 env.rs:51-63，随 080 排期；基线轨零屏障义务） |
+| langs/core/src/vm/ | *零改动*（根面/快照面/暂停捕获面不动） |
+| langs/core/src/image/ | *零改动*（restore 根重建面不动） |
+| langs/core/src/zos/ | ADR-068 update-class 事务单元落地时进屏障面登记（Class Trace 已存在 zos/object.rs:88）；ClassRegistry 显式根注册表不变 |
+| langs/core/src/builtins/ | gc-collect 面不动（mod.rs:36-44） |
+| contribs/、langs/cli/、libs/ | 零改动（force_collect/HeapStats 宿主面不变） |
+| 合同测试面 | heap_lifecycle_contract 增补：绑定 doc 侧表存活/回收一条（随 080）、Set 环回收一条（随 069）；既有九测全数保持绿 = 语义面不变判据 |
+
+条件轨预登记（*若三门槛 ADR 立项*才生效；不是本文实施项）：
+
+| 面 | 改动 |
+| --- | --- |
+| Trace 签名 | visit(usize 地址) → 句柄/索引；gc.rs 管线 blanket（:496-626）同步 |
+| 注册表与堆布局 | HashMap<地址, Box> → 转发表/arena；cell_id/ptr_eq 语义面重定义 |
+| 身份面 | dispatched 注册表（engine.rs:598-602）、Env Debug 环检测（env.rs:101-131）、对象 eq?（ptr_eq gc.rs:489-494）全部重审 |
+| 借用面 | 全站点审计「无内部借用跨收集点」或 pin/defer 协议（三门槛①） |
+| image/restore | 重建面句柄形态适配 |
+| 分配站点 | Gc::new 121 站点语义不变、句柄形态变更；Arc 448 站点不动（不可变共享不进堆） |
+
+* 风险与开放问题
+
+| 风险 | 影响 | 缓解 |
+| --- | --- | --- |
+| *Trace 安全心智模型分歧（最脆）*：gc.rs 模块文档（:29「遗漏子女=保守泄漏」）与 Trace trait 文档（:131「遗漏=use-after-free」）对同一失效模式给出相反结论。按算法行为（sweep 条件 strong==incoming，漏访只降 incoming、只增保守保留）前者正确；后来者在错误心智模型下改收集器是真实风险面 | 错误方向的安全论证进入未来改动 | 开放问题 1 统一表述随实现合同修正；双列审查清单成文（条文 7）；合同钉板 = 长会话稳态 + total_collected 可观测 |
+| 借用墙被忽视：未来在未过三门槛时引入单元移动/地址复用优化 | &T/RefCell 借用悬垂——内存安全级失效 | 条文 2 成文「非移动性是借用安全的结构前提」；ADR-031 替代关系条款要求移动收集器走新 ADR |
+| ESP32 碎片无实测数据：政策表 ESP32 行的碎片门槛是先验登记 | RAM 余量评估失真 | 里程碑 B/C RAM 实测把碎片曲线（live_cells vs 长会话余量）列入验收项；精简 profile 兜底 |
+| aarch64 优化层长期悬空：三门槛若永不满足，enum-only 成为终态 | B1 政策表 aarch64 行永久降级 | 显式允许结局（B1 :133/:138）；三门槛把重新开放的条件写死，不是静默遗忘 |
+| 屏障面漏登记：新可变单元未进 B1 分类扩列 | 可选轨立项时屏障面不完整 → 活对象扫脱 | 条文 7 完备性义务成文；三门槛 ADR 评审必查项 |
+| 停靠快照长寿命钉住堆子图（ADR-032 TTL 默认 5 分钟） | 长暂停内存放大窗口 | TTL + 会话关闭丢弃已有；长会话稳态合同盯防 |
+
+开放问题：
+
+1. *待裁决冲突（注释级漂移，非方向冲突）*：gc.rs:29（模块文档：遗漏子女保守泄漏、误访是唯一腐蚀路径）与 gc.rs:131（Trace trait 契约：遗漏子女=use-after-free）表述相反。按收集器算法行为，遗漏使 incoming 少计、strong > incoming、单元被保守保留——保守泄漏正确，trait 契约的 UAF 表述过强。登记 00 章文档一致性清单随实现合同修正；不在本文修改范围（唯一文件约束）。语义面无冲突：条文 7 以「双列审查」覆盖两个方向。
+2. *句柄尺寸口径漂移（待实测核对）*：ADR-031 记「每个 Gc 句柄 24 字节」（adrs.org:849），现类型形状 gc.rs:358-365 为 Rc<Heap>+NonNull 两指针字（WP-05 原始形状 eabd8f0 即此），64 位目标 sized T = 16 字节。两种口径下「句柄携带堆引用、宽于裸指针」的结论一致，不构成方向冲突；=size_of::<Gc<T>>= 断言随实现合同落地钉住（ADR-040 同款实测纪律）。
+3. 压缩轨三门槛①的量化口径（借用审计的站点范围界定、pin/defer 协议的完备性证明形式）留三门槛 ADR 定义，本文不预设。
+4. ADR-043 Scope/取消合同专项立项时引用本文根性条款（scope-cancel harvest 的根释放语义已钉板，heap_lifecycle_contract.rs:264-316）。
+5. wasm32 专用表示（u32 句柄索引）评估与本文无耦合：若彼处立项，其句柄形态裁决在彼 ADR，本文只钉基线轨与 rooting 合同。
+6. ADR-069 Set 落地后，B1 可变性分类「不可变结构共享」行补 Set；Trace impl 与合同测试随 069 排期（条文 7 义务的第一宗）。
+
+* 互锁合同核对（B2 侧声明，供三份互审）
+
+| 互锁合同 | 本文落实 |
+| --- | --- |
+| 1. 语义模型与表示解耦（R-VAL 与三面合同不因 GC 架构改写） | 裁决理由 4 + 政策表语义面行；判据 = heap_lifecycle/image/pause_resume/semantic 合同全绿；基线轨零迁移 |
+| 2. canonical-NaN 不变量 | 本文不触及位级打包：基线轨句柄是真实指针（Rc+NonNull），无位型标签面；aarch64 降级 enum-only 使 NaN-boxing 优化层无立项对象，B1 边界清单不受本文影响 |
+| 3. 指针宽度现实（48 位不通用、wasm32 无宿主指针、ESP32 32 位） | 裁决 2/3 + 政策表：句柄层不交付、aarch64 降级声明、ESP32 行宽度裁剪动机不存在、wasm32 另立评估 |
+| 4. 不可变集合免写屏障；B2 屏障故事引用 B1 可变性分类 | 屏障故事全节：唯一依据 = B1 条文 3，基线轨全免（结构性证据），可变单元全列登记（含 ADR-080 绑定 doc 侧表、ADR-068 事务单元——080 风险 3 显式输入已收列），扩列不缩列 |
+| 5. 栈捕获合同唯一（065+uncloneable 收口留 B3） | 本文不裁决捕获本身；root 集与快照的关系钉死（纤程合同节：快照存于 Rust 存储即根，B3 改捕获形态不得触碰） |
+| 6. 纤程共享机制（B2 safepoint/rooting 与 B3 捕获同一机制的两个消费方） | 纤程合同节：ADR-067 park、ADR-032 pause_resume 口径一致；本文约束 = 根性条款 + safepoint 放置原则 + B1 条文 4 成本基线引用，不另设机制条款 |

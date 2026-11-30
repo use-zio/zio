@@ -1,0 +1,61 @@
+#+TITLE: ADR-082：CFFI Tier1——C ABI 面的第一层合同（Wave C 第三项）
+#+DESCRIPTION: CFFI 的第一层定版：方向=Zio 调用 C 库（宿主方向），形态=构建期生成桥、不引入裸 FFI 声明语言，值映射=显式声明的标量/字符串/缓冲/不透明句柄（结构体与函数指针拒绝），所有权=C 分配对象不由 GC 释放、句柄显式释放且不可入镜像，授权=C 面不得成为 Capability 后门（fail-closed），回调=C 回调进 Zio 必须进 ADR-079 invoke 点清单并受 continuation barrier 约束。不做：全语言覆盖承诺、以 C 名称冒充高层映射、Zio 导出 C ABI。
+
+* ADR-082：CFFI Tier1——C ABI 面的第一层合同
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 082 无冲突，注册时现存最大号为 081；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
+
+*定调*：地基战役 Wave C 第三项（[[../../plan/foundation-program.md][foundation-program.md]]）；CFFI 在既有文档里只有方向性提及（[[../adrs.org][ADR-020]] 决定、[[../adrs.org][ADR-057]] 决定 2），**具体形状从未批准**——本文是第一个成文的形状合同。
+
+** 背景与问题
+
+四个 FFI 族已交付：=rs/=（编译进引擎的 Rust 包，构建期桥 crate）、=host/=（嵌入侧授权原语）、=py/=（sidecar）、=js/=（QuickJS 与浏览器两家族），另有 =wasm= 导出面。**C 家族缺席**，而缺席的理由是明确的、不是偶然：
+
+1. [[../adrs.org][ADR-020]]（双向高层 FFI）明写「具体 C ABI 形状、回调调度与新适配语法**不由本方向预先批准**」——形状没定，所以没做。
+2. [[../adrs.org][ADR-057]] 决定 2 把路径定死为「先交付**有显式合同的包装包**」，并点名「Zig 使用 C ABI 或 WASM」——C ABI 是既定备选，但排在包装包之后。
+3. 生态路线图把「一次承诺 Node/npm/Python/C ABI 全覆盖」列为**不做**项（[[../../plan/history/ecosystem-roadmap.md][ecosystem-roadmap.md]]）；WP-09 约束「不以 C ABI 名称本身冒充高层映射」。
+4. [[../adrs.org][ADR-079]] 条文 9.2 留了硬义务：「新增可调用通道（**未来 CFFI 面**）必须进本清单」——invoke 点清单的完备性义务已经预留给 C 面。
+
+所以 CFFI 现在缺的不是「能不能做」，而是**第一层做到哪就停**。Tier1 的任务就是划这条线：给出一条正确、可验证、可停手的最小合同，而不是一份包罗万象的 C 绑定规范。
+
+** 现状盘点（文件／行级证据）
+
+1. *现四族形态*：13 章 R-FFI-01..04 分别钉 =rs/=（构建期桥）、=host/=（授权原语族，六个 arm：storage/transport/tensor/experiments/teach/execution）、=py/=（launcher 授权 sidecar）、=js/=（两个家族）；R-FFI-05 钉嵌入入口，R-FFI-06 钉跨界值语义与能力拒绝，R-FFI-07 钉续体 barrier（ADR-065/079）。
+2. *授权面形态*：=host/= 按 =HostPolicy= 臂展，缺授权 **fail-closed**（每个绑定拒绝而不存在，13 章 R-FFI-02；合同 =contribs/native/host/tests/ffi_contract.rs::experiment_refuses_without_grant_and_execution_always_installs=）；前缀名的安装由启动器/宿主决定（13 章本章范围：AGENTS.md 约束候选代码不得自行扩大文件根、可执行文件、环境变量或 grants）。
+3. *值映射现状与挂账*：13 章 R-FFI-06 级别栏明写「拒绝形态 = 必须 / **完整映射 = 未定义（挂账）**」——host/native 内建消费的 Value 集合 =String=/=Integer=/=Map=/=Buffer=，type 不符报类型化错误；「完整值/错误双向映射细则（WP-09）与统一嵌入合同（ZIO-030）是挂账，Function/Future/Channel 等宿主不透明类型的跨界语义未定」。**C 面若不先定自己的映射，就是把挂账放大**。
+4. *C ABI 现状*：全仓无 C FFI 声明、无 =extern "C"= 导出面、无 =dlopen= 动态装载面；=ZIO-021= 之前的历史项 R00「Rust engine + stable ABI」标记 =Not implemented=（versioned C ABI、offline engine pack 均未开工）。
+5. *能力位*：=harness.rs= 的 =CapabilitySet= 为位集合（=harness.rs:45-70=），由会话构造时授予、harness 自身永不授予；ADR-079 条文 9.4 将在其上追加 =ContinuationEscape= 位。
+6. *续体边界*：C 回调 = 宿主回调面 → 捕获的续体越界即 ADR-079 条文 9.3 的 ={:type :continuation-barrier :boundary …}=，入口标识词表需为 C 回调新增一项（现四词：=:host-callback=/=:js-callback=/=:py-sidecar=/=:wasm-export=）。
+
+** 候选空间
+
+- *A 全族并进*：一次性覆盖 C 的全部类型（struct/union/数组/函数指针/可变长参数/位域），并同时提供 Zio→C 导出面。代价：与「不做全覆盖承诺」冲突；映射正确性无法在第一层验证；导出面需稳定 ABI 与版本化引擎包（R00 未开工），方向风险最高。
+- *B 只读不写*：C 面仅暴露「无副作用读取」能力（无回调、无指针写回）。代价：真实 C 库几乎都需回调与写回，Tier1 会退化成玩具；且 ADR-079 的 invoke 清单义务仍悬空。
+- *C 单向调用 + 显式映射 + 授权收口*（本 ADR 取）：Zio → C 库单向调用（可含 C→Zio 回调，但回调是*宿主回调面*）；映射只做显式声明的标量/字符串/缓冲/不透明句柄；C 能力走既有 Capability 路径；句柄不进镜像、不由 GC 释放；C 回调进 ADR-079 invoke 清单。
+
+** 裁决：CFFI Tier1 合同
+
+1. *方向*：CFFI = **Zio 调用 C 库**（宿主方向）。**不提供**「Zio 编译/导出为 C 库供外部调用」面——导出面需稳定 ABI + 版本化引擎包（R00 未开工），其正确性依赖尚未裁决的表示层与栈合同；触发条件另议。
+2. *形态*：沿 [[../adrs.org][ADR-057]] 决定 2「先交付有显式合同的包装包」——**不引入裸 FFI 声明语法**；C 面同样走构建期解析并生成桥（声明进既有 manifest 机制，桥由构建期生成），声明即合同，无隐藏默认值。
+3. *值映射（Tier1 允许集）*：仅**显式声明**的 =i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/= 整浮标量、以 NUL 结尾的字符串、字节缓冲、以及**不透明指针句柄**。不按 C 名称自动映射（WP-09 约束）。=struct/union/变长数组/函数指针/位域= → Tier1 **拒绝**，报类型化错误并指向「需包装包」。
+4. *所有权与释放*：C 分配的对象**不由 GC 释放**——必须绑定显式释放函数（由生成桥暴露为 Zio 可调的原语）；句柄在 Zio 侧是**不透明值**，释放后使用 → 类型化错误；句柄**不得进入镜像**（与 [[../adrs.org][ADR-032]] 镜像边界同款：活动/外部资源不进镜像）。
+5. *授权*：C 库的能力（文件/网络/进程/环境变量）**必须走既有 Capability 授予路径**（fail-closed，与 =host/= arm 同构）；C 面**不得成为绕过授权的后门**——声明里出现的能力即视为该会话所需能力，未授予则该绑定拒绝而不存在。前缀名与 grants 仍由启动器/宿主决定（AGENTS.md 约束）。
+6. *回调*：C 回调进入 Zio = 宿主回调面 → **必须进 [[../adrs.org][ADR-079]] 条文 9.2 的 invoke 点清单**（完备性义务），错误形状沿 9.3 的同一词表与同形（新增 C 回调入口标识一项）；回调内捕获的续体不得交给 C 侧保存（C 侧不持有 VM 栈）；例外位 =ContinuationEscape= 适用同一口径。Tier1 **禁止跨线程回调**（线程归属另议，见风险 3）。
+7. *不做清单*：①不承诺 Node/npm/Python/C ABI 全覆盖（生态路线图）；②不以 C ABI 名称冒充高层映射（WP-09）；③不做裸 FFI 声明语法；④Tier1 不做 struct/union/可变长数组/函数指针映射；⑤不做 Zio→C 导出面；⑥不做跨线程回调。
+8. *合同清单*：构建期桥生成一条（声明 → 桥；映射类型可查、生成物可审）；值映射往返一条（标量 + 字符串 + 缓冲，含浮点精度与字节序声明）；未声明类型的类型化拒绝一条；释放语义一条（C 分配对象不被 GC 释放；句柄可显式释放；释放后使用报类型化错误）；授权 fail-closed 一条（未授予能力的 C 绑定不存在，形态与 =host/= 一致 =capability-denied: …=）；句柄不可入镜像一条；回调面进 barrier 清单一条（回调内捕获续体越界 → =continuation-barrier= 拒绝）+ 正常回调不误伤一条。
+
+** 迁移影响盘点
+
+- *无现有代码迁移*：C 面是新增面，现四族行为不变。
+- 13 章新增 =R-FFI-08 C 面 Tier1（已裁决·落地中），并在 R-FFI-06 的挂账条目里注明「C 面自有映射集（决定 3），不并入 host/native 现行集合」。
+- [[../adrs.org][ADR-079]] 条文 9.2 的 invoke 点清单新增一项：C 回调入口；错误词表新增 C 回调入口标识。
+- 合同：新建 =cffi_contract.rs=（八条，按决定 8）。
+- 桥的生成器随 Tier1 实现落地时按 [[../adrs.org][ADR-057]] 的既有构建期机制走，不新增第二套声明语言。
+
+** 风险与开放问题
+
+1. *声明语言的形态*：Tier1 用既有 manifest + 显式类型标注，不新增语法（决定 2）；若 manifest 表达不了回调与释放绑定，需扩 manifest 而非扩语言——留作实现期裁决。
+2. *错误码映射*：C 的错误码/errno → Zio 错误形态未定（WP-09/ZIO-030 挂账的更大版本）；Tier1 只要求「类型不映射 = 类型化拒绝」，错误码语义留待。
+3. *跨线程回调*：Tier1 禁止（决定 6）。若真实 C 库普遍要求回调来自任意线程，则 Tier1 的适用范围需要重新评估——留作触发条件（与 [[../adrs.org][ADR-067]]/[[../adrs.org][ADR-032]] 的调度器归属同批裁决）。
+4. *稳定 ABI*：Tier1 不承诺稳定 ABI（嵌入面另议，R00 未开工）；若用户要求「Zio 作为库嵌入」，需另立 ADR 而非扩 Tier1。
+5. *与 ADR-079 的耦合*：C 回调进 invoke 清单的义务意味着 **C 面落地不得早于批次二 065 的屏障合同**（否则新入口绕过四关卡）——排期依赖写明。

@@ -14,10 +14,15 @@ profile 差异必须可探查。profile 定义见 [[../glossary.org]]；嵌入�
 *** R-PROF-01 CapabilitySet 与 Session 预算
 
 - 级别：必须（harness 嵌入面）
-- 正文：harness =Session= 持*不可变* CapabilitySet（u64 位集，五个
+- 正文：harness =Session= 持*不可变* CapabilitySet（u64 位集，六个
   能力位：=FileRead=0=／=FileWrite=1=／=Network=2=／=ProcessSpawn=3=
-  ／=JsEngine=4=）；=union= 只组合调用方给的集合，*harness 永不自
-  行授权*。预算四类分别记账、不得互相替代：=fuel=（步数，None=求值
+  ／=JsEngine=4=／=ContinuationEscape=5=）；=union= 只组合调用方给的集合，*harness 永不自
+  行授权*。=ContinuationEscape=（ADR-079
+  条文 9.4，会话例外位——宿主声明「此会话允许 barrier 域内捕获的
+  续体越界重入」，见 [[13-ffi-embed.org][R-FFI-07]]）位序已定稿为 5
+  （2026-11-29 随批次二 065 落地）：它是**会话位**——发布与撤销在
+  会话进入/退出时生效（嵌套会话互不污染），例外**只**解除 invoke 点
+  拒绝，不解除跨 run 归属检查（run_token）。预算四类分别记账、不得互相替代：=fuel=（步数，None=求值
   器默认）、=max_duration=（墙钟，超限返回类型化 =TimedOut=）、
   =max_output_bytes=（每流输出上限）、=depth=（解释调用帧，
   None==DEFAULT_RUN_DEPTH= = 100000；尾循环不耗深度；reader 另拒

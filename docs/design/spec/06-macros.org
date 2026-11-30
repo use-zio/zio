@@ -21,10 +21,13 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
   （不求值），宏体返回的 form 在调用点替换原 form 后继续求值。宏值
   不是函数值：经 =funcall=/=apply= 调用宏值被拒绝而不展开
   （[[05-callables.org][R-CALL-03/04]]）；头位之外的名字解析不会把
-  宏当函数找到（[[04-evaluation.org][R-EVAL-14]]）。
+  宏当函数找到（[[04-evaluation.org][R-EVAL-14]]）。=defmacro= 是
+  *显式不卫生出口*（[[../adrs.org][ADR-061]] 决定 1）——它保留 L0
+  现状行为（展开引入的临时名表现为调用点新词法绑定、错误 span 归
+  调用点），需要卫生语义者用 =defsyntax=（R-MACR-07）。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/mod.rs:107（defmacro 分发）；langs/core/src/special/bindings.rs（do_defmacro）
-- 合同测试：langs/core/tests/macro_hygiene_contract.rs（现状行为）
+- 实现锚点：langs/core/src/special/mod.rs:107（defmacro 分发）；langs/core/src/special/bindings.rs（do_defmacro）；langs/core/src/macros.rs（apply_macro 按头派发：=syntax-rules= 走旧版冻结路径、=defsyntax-rules= 走卫生层）
+- 合同测试：langs/core/tests/macro_hygiene_contract.rs（现状行为）；langs/core/tests/syntax_object_hygiene_contract.rs::defmacro_control_group_keeps_the_frozen_shadowing_contract（对照组）
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-021]]（权威面）、[[../eval-pipeline.org]]（展开时机）
 
@@ -98,7 +101,7 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
 
 *** R-MACR-06 宏卫生的现状与未定义边界
 
-- 级别：必须（现状基线）；卫生层目标语义已裁决·落地中（ADR-061）
+- 级别：必须（现状基线 L0，=defmacro= 的冻结合同）；卫生层目标语义已裁决·落地中（ADR-061，阶段二/三已实现，条款见 R-MACR-07..11）
 - 正文：*现状*：宏展开在调用点的词法环境重入——展开里写死的临时名
   会与调用点新词法绑定互为 shadowing（不互相破坏），=gensym= 生成的
   临时名完全避开冲突，宏与运行期错误 span 都指向调用点
@@ -110,11 +113,77 @@ gensym 逃生口），syntax object 卫生层为目标语义、模式宏默认�
   不被捕获」。*判词（ADR-061）*：卫生边界裁决为 syntax object 卫生层
   ——模式宏默认卫生、=defmacro= 保留为显式不卫生出口；本条四项现状
   行为升为必须级 L0 基线，卫生层落地后本章增设卫生宏条款。
-- 适用：core 0.7.x（现状）
+- 适用：core 0.7.x（现状）；core 0.8.x 起本条四项行为是 =defmacro= 的
+  冻结合同（卫生宏另立条款，程序不得依赖「展开引入的名字一定不被捕获」
+  这一现状——依赖它的是 =defmacro=，其行为按本条冻结）
 - 实现锚点：langs/core/src/macros.rs（gensym 与展开重入）；langs/core/tests/macro_hygiene_contract.rs:1-24（合同头注释）
 - 合同测试：macro_hygiene_contract.rs::a_fixed_temp_in_the_expansion_shadows_without_colliding、::gensym_temps_avoid_the_shadow_entirely、::expansion_and_runtime_errors_carry_the_call_site_span
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-061]]（OPEN-1 判词）
+
+*** R-MACR-07 defsyntax（卫生模式宏）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-061]] 决定 1/3）
+- 正文：=(defsyntax name literals clause+)= 定义卫生模式宏；=defsyntax=
+  是保留字（形状非法时报形状错误）；规则体存于 =defsyntax-rules= 头下。
+  =defmacro= 保留为*显式不卫生出口*，其行为按 R-MACR-01 与 R-MACR-06
+  冻结不变。卫生宏与 =defmacro= 可互操作（两方向）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/special/bindings.rs（do_defsyntax）；langs/core/src/special/mod.rs（保留字派发表）；langs/core/src/hygiene.rs；langs/core/assets/interpreter/expand.zio（=meta= 与 =zc= 两面共用的 =zi--hyg-*= 层）；langs/core/assets/interpreter/evaluator.zio；langs/core/assets/compiler/compiler.zio（=zc-defsyntax=）
+- 合同测试：syntax_object_hygiene_contract.rs::defsyntax_is_a_reserved_head_and_reports_its_shape、::hygienic_and_legacy_macros_interoperate、::stdlib_macros_keep_working_through_the_hygiene_layer
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-061]] 决定 1/3
+
+*** R-MACR-08 卫生捕获规则
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-061]] 决定 1）
+- 正文：卫生宏*模板引入*的绑定不得表现为调用点的新词法绑定——即不得
+  被捕获；经模式变量代入的*调用点数据*不参与重命名（对同名模板
+  binder 不透明）；模板内的自由引用在调用点环境解析；展开产物丢弃
+  模板来源 span（与 =defmacro= 的数据化展开同口径）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/hygiene.rs（绑定分析与卫生重命名）
+- 合同测试：syntax_object_hygiene_contract.rs::hygienic_temp_is_not_captured_at_the_call_site、::caller_data_colliding_with_the_template_binder_is_not_renamed、::defsyntax_free_references_resolve_at_the_call_site
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-061]] 决定 1
+
+*** R-MACR-09 展开期错误 span 归属
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-061]] 决定 3）
+- 正文：卫生宏的*展开期*失败（模式不匹配、arity 失败等）span 归*宏
+  定义位*；卫生宏展开产物的*运行期*失败 span 归*调用点*；=defmacro=
+  的展开期与运行期失败均归调用点（冻结合同，不变）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/special/bindings.rs（do_defsyntax 记录定义位 span）；langs/core/src/vm/frontend.rs（install_rules 送入定义位）
+- 合同测试：syntax_object_hygiene_contract.rs::defsyntax_expansion_errors_point_at_the_definition、::runtime_errors_in_hygienic_expansions_carry_the_call_site、::defmacro_control_group_keeps_the_frozen_shadowing_contract
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-061]] 决定 3
+
+*** R-MACR-10 syntax object 形状
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-061]] 决定 3）
+- 正文：reader 产出的标识符携带绑定上下文——角色（=read=/=template=
+  /=binder=/=use=/=escape=）、展开代次（源标识符为 0，每次卫生展开
+  递增）、宏定义位 span、宏名；上下文只挂在标识符节点上，容器节点
+  不带；线格式为四键映射 =:ident {:role … :generation … :macro-name …
+  :def-site …}=；不带上下文的旧 node 形状仍被接受（向后兼容）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/syntax.rs（SyntaxNode 标识符上下文与线格式转换）；langs/core/src/hygiene.rs（IdentRole / IdentCtx）
+- 合同测试：syntax_object_hygiene_contract.rs::read_syntax_stamps_identifier_contexts
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-061]] 决定 3
+
+*** R-MACR-11 卫生宏 arity 失败形态
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-061]] 决定 3/5）
+- 正文：卫生宏实参不足或超出子句窗口时报*类型化 arity 错误*（=WrongArgCount=
+  /=MissingRequiredArg=），与 =defmacro= 的参数绑定错误同形态；错误
+  span 归定义位（见 R-MACR-09）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/hygiene.rs（arity 合成与错误构造）
+- 合同测试：syntax_object_hygiene_contract.rs::defsyntax_arity_failures_raise_the_typed_binding_errors
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-061]] 决定 3/5
 
 * 待核实
 

@@ -1,0 +1,221 @@
+#+TITLE: ADR-079：栈架构×续体表示——捕获即拷贝最终合同、屏障合同收口与 G1 并入（地基战役 B 轨 B3，收口件）
+#+DESCRIPTION: B3 收口件：裁决栈架构与续体表示（捕获即拷贝为最终合同 + 分段栈三门槛）；ADR-065 与外部 uncloneable 屏障收口为一份合同（定义/invoke 点清单/错误形状/Capability 例外/多值与跨宿主关系）；G1 逃逸通路 extent 钩子义务矩阵；与 ADR-077 条文 4、ADR-078 条文 2/5/6 的互锁边界；批次二 065/067 实现合同的冻结依据。
+#+DATE: 2026-11-29
+
+* 状态
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 079 无冲突，状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文（现状盘点/候选空间/迁移影响/风险与开放问题）。注册前程序（B1/B2/B3 三份互审，蓝图「顺序与开工条件」第 4 条）已于 2026-11-29 完成。
+
+*评审记录*：2026-11-29 主 agent 互审通过——证据抽查（engine.rs:300 堆上帧链注释、:1341 捕获形状约束注释、harness.rs DEFAULT_RUN_DEPTH、image/mod.rs:94 =Savability::Refused=、call_value 面）均实；候选 C 动机面否决的论证成立（帧链已住堆，分段栈唯一优化捕获那一瞬）；屏障四关卡与 G1 义务矩阵对 ADR-063/064/065 的对齐成立；捕获成本「结构论证 + 无反例」的诚实定性与实测义务销账方式（裁决 3）符合蓝图风险表要求。**B1/B2/B3 三份互审一致性核对通过**——互锁合同六条逐一闭合（三份互锁核对表对照），aarch64 降级链（077 政策表→078 裁决 2→077 表列说明）与 065/067 冻结链（079 条文 9/8→蓝图开工条件第 5 条→批次二表）双向无矛盾。
+
+本文是 [[../../plan/foundation-program.md][地基战役 B 轨]] 三份互锁 ADR 的收口件：栈架构与续体表示的裁决引用 [[adr-077-value-repr.org][ADR-077]] 条文 4 的栈值布局基线与 [[adr-078-gc.org][ADR-078]] 条文 2/5/6 的非移动/根集/safepoint 合同（不重立）；ADR-065 与外部 uncloneable 屏障在本文收口为一份合同；批次一登记的 G1 缺口在本文并入；本文定稿即 [[../../plan/v0.8-program.md][批次二表]] ADR-065/067 两行实现合同的冻结依据（蓝图「顺序与开工条件」第 5 条）。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
+
+* 背景与问题
+
+** 当前栈架构与续体实现
+
+VM 的「栈」不在 Rust 调用栈上：帧链住堆——=RunState.calls: Vec<CallFrame>= 连续帧链 + =RunState.stack: Vec<Value>= 连续操作数栈（[[../../../langs/core/src/vm/engine.rs][engine.rs:300-317]]，注释明言「Suspended compiled calls live here, not on the Rust call stack」）。调用 = 帧压栈（engine.rs:2668-2696）、返回 = 弹帧（:2639-2662），非移动堆上 =Gc::deref= 的 =&T= 借用跨收集安全点存活（[[adr-078-gc.org][ADR-078]] 条文 2）。
+
+续体是冻结的 VM 栈快照：=Continuation=（engine.rs:451-476）持 run_token、frames: =Vec<CapturedFrame>=（bottom-first）、current、=dyn_frames: Vec<DynFrame>=、delimited（ADR-043）与 values 多值寄存器快照（ADR-073）。捕获 = 逐帧深拷贝（=CapturedFrame::of=，engine.rs:503-532），调用点按捕获站的克隆机器走同一形态。纤程（ADR-043 S2 Scheduler）与暂停（ADR-032）复用同一快照形态。
+
+** 为什么现在裁决
+
+1. *互锁收口*：B 轨三份 ADR 是一个设计单元；B1 已定栈值布局基线（[[adr-077-value-repr.org][ADR-077]] 条文 4：捕获即拷贝 = O(深度) × 帧值数 × sizeof(Value)，O(1) 目标=分段栈、取舍留本文），B2 已定根集/safepoint 合同（[[adr-078-gc.org][ADR-078]] 条文 5/6 与纤程合同节「对 B3 的合同边界」）。B3 不收口，互锁单元不闭合。
+2. *065/067 冻结依据*：批次二排期表中 ADR-065（continuation barrier）与 ADR-067（future-call 走调度器 fiber + deref park）的实现合同明确受本文收口影响（[[../../plan/foundation-program.md][foundation-program.md]]「顺序与开工条件」第 5 条）；两行的实现面（engine.rs invoke 点、harness Capability、vm/scheduler park）全部落在本文裁决的机制上。
+3. *G1 并入*：批次一落地 ADR-063 时登记的 G1（逃逸通路 extent 钩子覆盖不全，[[../spec/00-conventions.org][00 章实现期新发现]]）按蓝图不进候选池、直接并入本文收口——它属于 extent/unwind 语义，与本文裁决的执行器面同一处机器。
+4. *外部 Move/CoW 提案否决存档*：外部复盘文档（ChatGPT 产，未入库）§五/§8.2 提议续体 Move/CoW 状态机（=take()= 后二次 resume 无物可还原）以实现「捕获零拷贝」。互锁合同第 5 条已否决：顶撞 ADR-023/eval-pipeline 的「一等、可多次调用」方向（[[../adrs.org][ADR-023]] 决定、[[../eval-pipeline.org][eval-pipeline 续体节]]），且连续栈上「捕获零拷贝」结构不可能（见现状盘点「为什么零拷贝不可能」）。否决理由在此存档，本文不再重开。
+
+** 问题陈述
+
+在 ADR-023（完整多 shot 续体，已采纳）、ADR-063/064（extent 双机制 + 终止优先，已落地）、ADR-073（续体携带多值，已落地）已冻结的前提下：①栈架构走哪条——捕获即拷贝维持为最终合同，还是分段栈立项（凭实测证据裁决，两个结局都合法）；②捕获成本封套如何诚实陈述；③ADR-065 与外部 uncloneable 屏障如何收口为一份合同（定义、invoke 点清单、拒绝错误形状、Capability 例外、与多值/跨宿主 FFI 面的关系）；④G1 的逃逸通路 wind after 义务矩阵与销账；⑤纤程/暂停/续体捕获三形态与 ADR-078 rooting/safepoint 条文的边界重申；⑥ADR-073 多值快照字段与捕获形态的兼容条文。
+
+* 现状盘点（文件/行级）
+
+** 栈架构：堆上连续帧链
+
+- =CallFrame=（engine.rs:301-317）：module: Arc<ModuleArtifact>、fn_index、locals: =Vec<LocalSlot>=、env: Gc<Env>、stack: =Vec<Value>=、handlers: =Vec<HandlerFrame>=、error_envs、source_id、pc/call_pc、_depth: DepthGuard（每帧一枚，:312-316——两执行面同一 ceiling 语义，bounded_execution 合同）。
+- 调用/返回：非尾编译调用经 =Outcome::Call= 压帧（engine.rs:2668-2696，caller 状态 =mem::replace= 移入帧）；返回弹帧还原（:2639-2662）；尾调用原地换模块（:2701-2708）。帧链与操作数栈都是连续 =Vec=，=Vec= 扩容 =memmove= 搬运。
+- =LocalSlot=（engine.rs:170-173）：=Inline(BindingCell)=（内含 32B Value）或 =Shared(Gc<RefCell<BindingCell>>)=（16B 句柄引用计数，[[adr-078-gc.org][ADR-078]] 句柄口径 16B 待 =size_of= 断言钉住）。
+- 深度上限：合同性预算非 Rust 栈物理约束——=DEFAULT_RUN_DEPTH = 100_000=（[[../../../langs/core/src/harness.rs][harness.rs:197]]，=Some(0)= 显式不设限），栈深超限 =stack_depth_exhausted= 类型化错误（engine.rs:1254/:1844/:2300/:2443/:2464/:3205/:3236、eval.rs:683-685）。Rust 栈物理面只作用于 AST 引导面与 native↔Zio 交替嵌套：stacker =maybe_grow(EVAL_RED_ZONE=64KB, EVAL_STACK_SEGMENT=32MB)=（eval.rs:326-329/:690）；wasm32 无 stacker、依赖深度上限（eval.rs:326/:328/:689 的 cfg；scheduler.rs:126 同模式）；ESP32 沿用 wasm 行为（[[../../plan/esp32-milestone-a.md][esp32-milestone-a.md:106/:123]]「C3 无 PSRAM，跑 evaluator 需要按 wasm32 同款栈深上限」）。测试门 =RUST_MIN_STACK=134217728=（128MB）是全量测试的环境事实（[[../../AGENTS.md][AGENTS.md:59]]、docs/plan/release.md:10、architecture-reset.md:536-537；2MiB 缺省线程栈下 self-hosting 溢出先例见 feature-matrix-before-architecture-reset.md:497）——*不是运行时合同*。
+- 燃料：=FUEL_BLOCK = 16=（engine.rs:2283），块边界计费；暂停轮询不批处理、每指令执行（:2504-2523）。预算检查点不是 GC 安全点（[[adr-078-gc.org][ADR-078]] 条文 6）。
+
+** 续体表示与捕获路径
+
+- =Continuation=（engine.rs:451-476）：run_token（owner 绑定，:2363-2381 每最外层 run_loop 一 token；恢复装回快照 token，:2375-2380）、frames: =Vec<CapturedFrame>=、current、dyn_frames、delimited（ADR-043）、values: =Option<Arc<im::Vector<Value>>>=（ADR-073）。=CapturedFrame=（:503-532）= =CallFrame= 去深度守卫的克隆投影；=PartialEq= 按指针身份（:534-539）；=Trace= 直列帧内 Gc 子女（:541-557）。
+- 值身份：Continuation 是 Gc 句柄 Value 变体（value.rs:387），eq? 按单元地址（value.rs:670）、打印 =#<continuation>=（value.rs:1011）、不可镜像（image/mod.rs:94 =Savability::Refused=、:331）。
+- 捕获站点全列（=CapturedFrame::of= 的全部 7 处 + dyn_frames 克隆同步发生）：①=CallCC= 捕获（engine.rs:1359-1377，values 取 =mvalues::peek()=）；②native 边界 delimited pending（:1114-1132）；③exec_call delimited pending（:1310-1328）；④Perform park slice（:1655-1682，own frames drain 到 dyn_base、values=None）；⑤handle-exit 一次捕获（:1741-1753，values=None）；⑥perform slice（:1780-1810，values=None）；⑦暂停捕获（:2538-2556，values=peek()，捕获后 =frames.clear()= drain，:2557）。
+- *为什么零拷贝不可能（外部提案否决的结构证据）*：捕获点记录的栈必须是「恢复点将看到的形状」——捕获后 =[:call 1]= 紧接着消费 callee 与续体槽位，投递值落在被调位（engine.rs:1341-1357 的修复注释即此约束的实证）；且 handler 体在被捕获区域之上继续推拉同一操作数栈、继续改写同一帧的 locals（环境是共享句柄，=set!= 效果跨重入持续——engine.rs:441-445 模块注释）。连续 =Vec= 上的帧在扩容时 =memmove=，任何「引用活帧」的零拷贝快照都会悬垂。要零拷贝只有让帧驻稳定段（候选 B），不存在「连续栈 + 零拷贝」的第三形态。
+
+** invoke 点与恢复机器
+
+- 用户可见 invoke 点三处：①编译调用面 =exec_call=（engine.rs:1284-1333：callee 为续体 → 克隆快照（multi-shot 不消费）、多值重入投递全值（:1293-1302，ADR-073）、delimited 走 call-style resume 捕 pending）；②native/HOF 回调面 =call_value=（engine.rs:49-62——「(k v) through a native/HOF callback is still a control transfer」）；③=funcall=/=apply= 内建路由 call_value（builtins/collections.rs:757-760/:784-787）。AST 引导面 invoke 类型化拒绝（eval.rs:712-715，FACE_GAPS 登记 ADR-021 设计差异）。内部机制面（DeliverPending 的 pending_exit，engine.rs:1875；恢复机器 =resume_continuation= :3119-3194、=resume_snapshot_with= :3248）不在用户 invoke 清单内。
+- 恢复着陆：错误 episode 携带 =ContinuationTransfer= 到达本 run 的最外层 unwind（engine.rs:2975-3040）；token 相等才接受（:2989-2991），不等 = "continuation escaped its run"（:3040）；接受后 =skip_before=（wind 重放豁免集，:3002-3007）→ =resume_continuation= 逐帧重装、wind before 外先内后重放（:3133-3144）、unwind-protect 按 ADR-063 一次性合同补执行（:3145-3194）。
+- escape 通路 extent 执行器：错误 unwind 走 =DynStep=（engine.rs:686-706）——=RunCleanup=（unwind-protect 清理）、=RunThunk=（wind after，common-prefix 判定 =has_wind=，:2844-2866）、=Transfer=（restart）。extent 指令执行器 =UnwindProtect=/=EndUnwindProtect=（:1996-2051，一次性放电）、=DynamicWind=/=EndDynamicWind=（:2052-2095）。
+- 深度坐标不变量面：=DynFrame.owner=（=calls.len()= 捕获时刻深度，:325-330/:430-438）、=HandlerFrame.dyn_boundary/error_depth/stack_len=（:86-98）、restart =stack_len= 截断（:2948）——全部建立在连续帧链的整数深度坐标上。
+
+** 暂停/纤程/合同面
+
+- 暂停捕获：仅最外层 run_loop + 执行阶段（=RUN_LOOP_DEPTH= :577-579；编译期闸门 loader.rs:318-335，合同 =closed_execution_gate_blocks_capture=）；快照 =PausedRunState=（:495-500）由 harness 持有（ADR-032 冻结语义：不跑钩子、不清理）。
+- 纤程：=Fiber{scope, snapshot: Option<Continuation>, entry}=（vm/scheduler.rs:29-39）；park =ParkEffect= 冻结（ADR-043 S2），slice 捕获后 own frames drain（engine.rs:1640-1689）；scope-cancel harvest =retain= 丢弃快照（scheduler.rs:92-101）。
+- 合同面：continuation_contract.rs（548 行 22 测：形态矩阵 12 测、multi-shot :117、first-class :157、rooted 存活 :237、重入耗燃料 :263、cross-form/cross-run 拒绝 :68/:304）；dynamic_wind_contract.rs（447 行 15 测：正常配对 :35、escape 内先外后 :64、重入重放 :114/:149/:221、放电 :292、rooted :330）；multiple_values_contract.rs（28+ 测：非局部退出不保值类型化合同 :419、多值重入全值投递 :441）；pause_resume_contract.rs（11 测）。FACE_GAPS（conformance_three_face_contract.rs:154-167）：call-cc ×2 AST/meta 面按设计拒绝（ADR-021），登记表与失败集互为镜像。
+- *成本盘点与证据缺口*：捕获成本 = O(深度) 帧克隆 × 帧内值数 × 32B + O(动态链) =DynFrame= 克隆；无隐式捕获热路径（7 站点全为显式控制操作）。*Criterion 十锚无捕获锚*（benches/zio_bench.rs：arithmetic/function_call/list_ops/macro_expansion/gf_dispatch/defstruct/error_handling/vm_compile/vm_execute_precompiled/production_run_source）——O(深度) 实测基准缺位，是本文必须诚实登记的证据缺口。既有间接证据：暂停快照「克隆整条帧链（与 call-cc 捕获同量级）」在 ADR-032 代价行显式接受（adrs.org:883）；GC（比捕获更高频的面）已实测排除出主锚点因素（sicp-triple-audit.md:479）。
+
+** FFI 面续体逃逸现状（barrier 前的事实防线）
+
+- *无 barrier 实现*：全仓 =barrier= 命中仅 sqlite VFS =shm_barrier=（无关）；[[../adrs.org][ADR-065]] 状态行「已采纳（语义裁决）；各 FFI 面落合同」——落地为零。
+- 事实防线四件（分属三处）：①run_token 归属（跨 form/跨 run invoke 类型化拒绝，continuation_contract.rs:68/:304）；②镜像拒绝（image/mod.rs:94 续体不可序列化）；③js 值边界仅五标量形态（Int/Float/Bool/String/Nil，contribs/native/js/src/interop.rs:257-271——Continuation 无 JS 参数形态 → 类型化拒绝「has no JS argument form」）；④py sidecar 走 JSON 文本面（contribs/native/py/src/lib.rs:267/:381）——续体结构上不可过。rs host 的 native 回调（NativeFunction 调 Zio 值）*允许* 同 run 内续体转移（call_value engine.rs:49-62 且合同钉住）；wasm 导出面为字符串/JSON 文本（wasm.rs:36/:560-688），无续体对象跨界形态。
+- 结论：今天「续体逃逸出宿主调用边界」的事实防线是不完备的拼盘——同 run 内 barrier 域语义（宿主回调返回后再 invoke 回调内捕获的续体）*没有任何拦截*，各面拒绝方式各异。这是 065 落地的现状基线，也是本文第 6 章要收口的缺口。
+
+* 候选空间
+
+** 候选 A：捕获即拷贝维持为最终合同（现状架构定版）
+
+- *正确性*：最高。完整多 shot 语义已实证（continuation_contract 22 测 + dynamic_wind 15 测 + multiple_values/pause_resume 合同全绿）；快照与活帧物理隔离，无别名；[[adr-078-gc.org][ADR-078]] 条文 5 根性自动成立（快照存 Rust 存储即根）；非移动借用安全前提天然满足（条文 2 不受触碰）。
+- *性能*：捕获成本封套 = O(深度) × Σ帧(操作数栈 + locals + handlers + error_envs) × sizeof(Value)（64 位 enum 目标 32B/值，[[adr-077-value-repr.org][ADR-077]] 条文 4）+ O(动态链长度) =DynFrame= 克隆；32 位目标 ~16B/值自动减半。结构性证据：①捕获只发生在 7 个显式控制面站点（call-cc/pause/park/handle），无隐式热路径；②热循环无捕获（sicp 实测循环内唯一分配是 inc Env，sicp-triple-audit.md:479）；③比捕获更高频的 GC 面已实测非主导（同上）；④暂停/纤程快照成本已在 ADR-032/043 代价行显式接受并合同全绿。*证据缺口（诚实陈述）*：无捕获 Criterion 锚、无深度扫描——「捕获在任何真实工作负载不构成主导成本」目前是结构论证 + 无反例，不是实测结论。
+- *可移植性*：全目标成立（wasm32/ESP32 面无 stacker 依赖、帧链本住堆）；深度上限是合同预算（100k 默认）非 Rust 栈物理约束。
+- *工程半径*：零（本文裁决不改捕获机器）。
+- *代价*：捕获成本随深度线性、不做语言承诺（[[../eval-pipeline.org][eval-pipeline]]：「捕获成本与保留对象的内存成本需要可解释，但不能以性能为由悄悄缩为单次续体」）；深栈捕获存在瞬时分配尖峰（内存放大窗口）。
+
+** 候选 B：分段栈（真 O(1) 捕获）
+
+- *布局*：帧链与操作数栈分驻固定容量段（如 =Segment{ frames: [CallFrame; N] }= 段链 + 段引用计数）；捕获 = 记（段句柄, 段内深度）O(1)，快照持段引用，帧数据不搬移。
+- *正确性*：语义面可达（ADR-023 约束行明文允许「复制栈、分段栈、按需提升」参评；[[adr-077-value-repr.org][ADR-077]] 条文 4 明文「栈上值序列的承载布局（连续 Vec 或分段）是 B3 的裁决面」）。与 B2 合同的兼容论证：*借用安全*——段内帧不得搬移/压缩（[[adr-078-gc.org][ADR-078]] 条文 2：不得引入「已有 =&T= 借用因捕获或收集失效」的形态；段合并/压缩优化被本条禁死）；*根集*——段帧持 Gc 句柄，=Trace= 改走段引用，快照存 Rust 存储即根不变（条文 5）；*safepoint*——段分配是普通分配点，不新增收集时机（条文 6）。
+- *性能*：捕获 O(1)（+段计账）；代价即时且全局——帧访问从直接索引变段间跳转，=Vec= 扩容的 memmove 局部性优势丧失，每调用路径多一层段边界判断。
+- *可移植性*：全目标可行，但 wasm32/ESP32 上段管理的分配器行为需另测（无实测）。
+- *迁移半径（真实陈述，不作为裁决依据——成本只进排期）*：7 捕获站点 + =resume_continuation=/run_loop 装帧机器重写 + 全部深度坐标不变量重审（=DynFrame.owner=、=HandlerFrame.dyn_boundary/error_depth/stack_len=、restart =stack_len= 截断——连续深度坐标是 =DynFrame= 五变体全部 owner 比较的地基，engine.rs:325-330/:430-438/:2773-2791）+ 形态矩阵 12 测全重跑。这是 engine.rs 执行器状态布局层的整体重构。
+
+** 候选 C：混合（连续热路径 + 捕获/深递归溢出时分段）
+
+- *审查结论：动机面不成立。*①「捕获时分段」= 捕获仍 O(深度)（把帧逐个搬进段的成本与拷贝同阶），无收益；②「深递归溢出时分段」针对的问题在当前架构下不存在——VM 帧链已住堆（=calls: Vec<CallFrame>= 无 Rust 栈溢出问题），深递归的约束只有合同性 depth ceiling 与 AST/wasm 面的深度上限（现状盘点节），分段栈唯一优化的就是捕获那一瞬；③两套帧表示并存 = 同一机器两份不变量维护（=LocalSlot=/深度坐标/截断语义各两套），[[adr-077-value-repr.org][ADR-077]] 对双表示的「语义 API 单点收敛」纪律在纯内部帧布局上没有对应收敛点。C 的真实内容是 B 的迟到触发版：工程半径 ≈ B、收益 ≤ B。
+- *结论*：候选空间实际是 A vs B；C 登记为「动机面不成立」，不进入裁决。
+
+* 裁决与理由
+
+** 裁决
+
+1. *栈架构：采纳候选 A*——堆上连续帧链 + 捕获即拷贝维持为*最终合同*（覆盖 call-cc 捕获、暂停捕获、park slice、handle-exit 全部捕获面）；候选 B（分段栈）不立项，但*重新开放条件成文为三门槛*（条文 3，与 [[adr-078-gc.org][ADR-078]] 条文 3 压缩轨三门槛同构）；候选 C 不采纳（动机面不成立）。
+2. *捕获成本封套（最终合同的诚实陈述）*：捕获成本 = O(深度) × Σ帧(操作数栈 + 局部槽 + handler 表 + error env) × sizeof(Value(目标)) + O(动态链长度) × sizeof(DynFrame)；64 位 enum 目标 32B/值、32 位目标 ~16B/值（[[adr-077-value-repr.org][ADR-077]] 条文 4 与政策表）。捕获成本*不进语言承诺*：程序不得依赖其量级；实现侧义务 = 成本可解释（实测锚，条文 2）。
+3. *实测义务与证据缺口销账（对蓝图风险表「若选捕获即拷贝，须附 O(深度) 实测证据」的落地方式）*：Criterion 新增捕获锚（call-cc 捕获 + 暂停捕获两锚，四锚点口径扩为六锚点，ADR-040 同门）随本文的实现合同件（065/067 批次）落地；附一次深度扫描（深 10/10²/10³/10⁴ 帧的捕获延迟曲线）入 history 台账。实测走排期，不阻塞本文方向裁决（成本只进排期，不进裁决——蓝图裁决准则）；若实测推翻结构论证（捕获在目标工作负载构成主导成本），三门槛①即满足，分段栈按条文 3 通道立项。
+4. *屏障合同收口*：ADR-065 与外部 uncloneable 屏障收口为一份合同——全文见「屏障合同收口」章（条文 9）；uncloneable 作为独立第二套合同不采纳，其合理关切并入四关卡。*G1 并入*：逃逸通路 wind after 义务矩阵见「G1 条文」章（条文 10）。本文定稿即批次二 ADR-065/067 两行实现合同的冻结依据。
+
+** 理由
+
+1. *不是以工程量降级方向*（成本只进排期）：候选 B 不立项的裁决理由是证据结构，不是迁移半径——①捕获面是 7 个显式控制操作，不存在「隐式捕获热路径」，与 GC 每分配屏障那种全局性成本根本不同类；②无任何已知工作负载报告捕获成本主导；更高频的 GC 面已实测非主导（sicp-triple-audit.md:479），捕获主导缺先验动机；③暂停/纤程快照的同量级成本已在 ADR-032/043 显式接受并全量合同绿——现行系统对捕获成本的唯一实测口径是「可接受」；④零消费者兑现收益：没有真实程序形态今天被 O(深度) 捕获卡住（与 [[adr-078-gc.org][ADR-078]] 否决「现在交付句柄层」同型论证：为无消费方兑现的收益预付最大迁移）。诚实边界：①②④是结构论证与无反例，实测基准缺位已按裁决 3 立义务销账——这正是「必须给证据」与「成本只进排期」的同时满足。
+2. *正确性基线优先*：A 是 1266 tests 与四份合同套件运行其上的唯一已实证形态；分段栈的正确性论证（段稳定 + Trace 走段 + 深度坐标重审）每一条都要重新走红→绿。方向不动摇条款（续体一等多值、捕获即拷贝正确性基线）在 A 下零冲突。
+3. *三门槛成文的必要性*：B2 以三门槛把压缩轨「不封死、不预支」，本文对分段栈同构处理——「不立项」不是「不可立项」，是「入口收窄到有证据的门」。三门槛把蓝图风险表「分段栈工程半径大」的风险转化为可核对的重开条件，防止两种失败：静默遗忘（无人再评估）与无门槛重开（任何一次性能不满就重启最大迁移）。
+4. *互锁合同 1 判据*：A 零架构迁移是「continuation/dynamic_wind/multiple_values/pause_resume 合同全绿保持」判据的最大概率路径；本文的全部新增面（屏障标记、G1 统一逃逸通路、能力位）都是*语义既定方向的落地*，不产生语义面新分歧。
+
+** 条文（B3 产出物）
+
+1. *栈架构定版*：VM 栈 = 堆上连续帧链（=Vec<CallFrame>=）+ 连续操作数栈（=Vec<Value>=）；捕获即拷贝是续体/暂停/纤程快照的*最终合同*，适用于全部捕获面（条文所列 7 站点及其后继）。任何帧表示变更（分段栈、逃逸提升）按条文 3 三门槛另立 ADR。
+2. *捕获成本可解释义务*：捕获成本封套见裁决 2；Criterion 捕获锚两枚（call-cc 捕获、暂停捕获）+ 深度扫描一次为实现合同件义务；捕获成本无语言承诺（程序不得依赖量级）；深度上限（=DEFAULT_RUN_DEPTH=，可由宿主调高/显式不设限）是合同预算——宿主调高深度上限即显式接受线性放大的捕获封套，属宿主资源合同的一部分。
+3. *分段栈重新开放三门槛*（满足全部三条 + 另立 ADR 方可立项）：①*实测证据*——Criterion 捕获锚 + 深度扫描证明捕获成本在目标工作负载构成主导因素（现行证据为反方向或缺口）；②*消费者证明*——存在真实程序形态，其语义/产品需求必须 O(1) 捕获（深栈高频 call-cc、纳秒级 pause SLA 等），非推测性动机；③*迁移方案*——7 捕获站点、3 invoke 点、=resume_continuation=/run_loop 装帧、全部深度坐标不变量（=DynFrame.owner=、=HandlerFrame.dyn_boundary/error_depth/stack_len=、restart 截断）、形态矩阵合同、借用安全论证（段不搬移不压缩——[[adr-078-gc.org][ADR-078]] 条文 2）、根面 Trace 论证（条文 5）的完整清单与评审。
+4. *续体方向不动摇*：完整 call/cc 一等、可多次调用（[[../adrs.org][ADR-023]]）+ 续体携带多值（[[../adrs.org][ADR-073]]）是本文与未来任何栈架构变更的不可推翻前提；外部 Move/CoW 状态机（=take()= 后二次 resume 无物可还原）不采纳，否决存档于背景章。连续栈上「捕获零拷贝」不可能（结构证据见现状盘点），零拷贝动机只能经候选 B 通道表达。
+5. *快照根性与借用安全（B2 条文的 B3 侧重申）*：任何栈捕获形态（拷贝或分段）只要产出快照并存于 Rust 存储中，根性自动成立（[[adr-078-gc.org][ADR-078]] 条文 5），无需新增 root 注册协议；非移动性是借用安全的结构前提（条文 2）——本文裁决的捕获即拷贝形态天然满足（快照是独立克隆，与活帧无别名）；未来分段栈若立项，其帧/段管理不得引入「已有 =&T= 借用因捕获或收集失效」的形态（三门槛③必查项）。
+6. *safepoint 边界（B2 条文 6 的 B3 侧重申）*：收集安全点 = 分配点 + 显式入口；纤程 park/deref park 与暂停捕获不触发收集、只产生快照；预算检查点（=FUEL_BLOCK=16=）与暂停轮询点不是 GC 安全点。本文新增面（屏障标记、G1 统一逃逸通路）不新增任何收集时机。
+7. *深度上限语义*：深度上限是两执行面同一语义的合同性预算（=DepthGuard= 每帧 + =DEFAULT_RUN_DEPTH=）；wasm32/ESP32 无 stacker 的形态以深度上限为唯一防线（既有 wasm 行为，esp32-milestone-a.md:106/:123），=RUST_MIN_STACK=134217728= 是测试环境事实不是运行时合同，不得写进 spec。
+8. *镜像/序列化边界不动*：续体与暂停快照不可序列化（[[../adrs.org][ADR-032]]、image/mod.rs:94 =Savability::Refused=）——活动栈状态不进镜像；任何捕获形态变更保持本边界（三门槛③核对项）。
+
+* 屏障合同收口（唯一合同全文）
+
+本节是 [[../adrs.org][ADR-065]]（已采纳语义）的实现合同与外部 uncloneable 屏障提案的收口——一份合同、四个关卡、一张 invoke 点清单、一种错误形状。外部提案的「uncloneable 独立第二套合同」不采纳；其合理关切（续体逃逸出宿主调用边界后无限期重入）全部并入本合同的关卡覆盖面。
+
+9.1 *定义*：*continuation barrier* 是所有跨宿主调用边界（宿主调用 Zio、Zio 经 native 面调用宿主回调）的统一包装域：域 = 宿主调用入口到返回的动态范围。域内捕获的续体在捕获点打上 =boundary= 标记（Continuation 新字段，批次二 065 行「捕获边界标记」）。*barrier 只拒越界重入，不拒域内一切活动*：域内捕获合法、域内（含回调体执行中）的同步续体转移合法（=call_value= 既有转移通道不变——合同 escape_then_resume_returns_through_callcc 钉住的正例不回退）、宿主回调的正常返回与错误传播不改变（[[../adrs.org][ADR-065]] 决定 4）。被拒绝的唯一动作 = 「用 barrier 域内捕获的续体，在该域已退出后调用」。
+
+9.2 *invoke 点清单*（拒绝检查的完整面，三处 + 内部机器面间接覆盖）：①=exec_call= 编译调用面（engine.rs:1284 起 callee 为续体处）；②=call_value= native/HOF 回调面（engine.rs:49 起）；③=funcall=/=apply= 内建（builtins/collections.rs:757/:784 路由 call_value，检查落在 call_value 一处即全覆盖，但两内建各钉一条合同）。内部机制面（DeliverPending 投递、pause/fiber 恢复装帧）不属用户 invoke，不经本清单——它们的越界防护由关卡 3 承担。新增可调用通道（未来 CFFI 面）必须进本清单——完备性义务（[[adr-077-value-repr.org][ADR-077]] 条文 2 同款）。
+
+9.3 *错误形状*：越界调用统一类型化拒绝条件 ={:type :continuation-barrier :boundary <入口>}=（与 capability-denied 同构，[[../adrs.org][ADR-065]] 决定 1）；入口标识取自宿主入口枚举：=:host-callback=（rs host）/=:js-callback=/:py-sidecar=/=:wasm-export=（随 FFI 面扩列）；错误消息命名边界种类，span/位置按 R-ERR-02 落捕获点（[[../adrs.org][ADR-065]] 决定 3）。全 FFI 面同一形状、同一词表——每个 FFI 面各钉「barrier 内捕获 → 越界调用 → 类型化拒绝」一条 + 「正常回调不误伤」一条（[[../adrs.org][ADR-065]] 决定 5）。
+
+9.4 *Capability 会话例外位*：harness =Capability= 新增一 位（候选名 =ContinuationEscape=，位序随实现合同定稿；[[../../../langs/core/src/harness.rs][harness.rs:82-88]] 现五位列后）——宿主声明「此会话允许 barrier 域内捕获的续体越界重入」，前提是宿主承诺两端栈表示兼容（[[../adrs.org][ADR-065]] 决定 2：例外按*会话能力*授予而非按入口白名单）。例外只解除关卡 2 的 barrier 拒绝；关卡 3（run_token 归属）独立有效——跨 run invoke 即便有例外也被归属拒绝，*唯一合法的跨激活续行路径 = 本例外 + ADR-032 resume 协议*（resume 装回快照 token）。host 面加例外开启后的可重入正例一条（[[../adrs.org][ADR-065]] 决定 5）。
+
+9.5 *与多值的关系*：barrier 拒绝发生在 invoke 分派的最前（多值寄存器读取/投递之前），拒绝不产生多值投递面；barrier 域内捕获的续体其 values 快照字段照 ADR-073 正常携带；例外开启后的越界重入投递协议与同 run 重入一致（全值投递 + 单值位置主值）。合同：multiple_values_contract 增「barrier 拒绝不遗留寄存器脏状态」一条。
+
+9.6 *与跨宿主 FFI 面的关系（rs/js/py/wasm 各一合同）*：barrier 的*捕获标记*义务落在引擎（rs host 的 NativeFunction 回调面是唯一今天允许域内捕获的宿主面——065 的主战场）；js 面：值边界五标量形态拒绝（interop.rs:257-271）+ register_callback 回调域标记；py 面：sidecar JSON 文本面结构上不可携带续体（合同钉「无跨界形态」）；wasm 面：导出面字符串/JSON 文本（wasm.rs）+ wasm 宿主注册回调域标记。四面合同各含 9.3 的两测 + 能力例外（host 面）——对齐 [[../../plan/v0.8-program.md][批次二表]] ADR-065 行「engine/harness + FFI 面（rs/js/py/wasm）各一合同」。
+
+9.7 *uncloneable 关切的并入口（四关卡）*：外部 uncloneable 提案的「续体不可克隆/不可逃逸宿主边界」关切由本合同的四个关卡合并承载，*替代*其独立状态机：关卡 1 = 捕获标记（barrier 域内捕获即标记）；关卡 2 = invoke 点拒绝（越界重入 → 9.3 错误形状）；关卡 3 = 归属检查（run_token，跨 form/cross-run 拒绝——continuation_contract.rs:68/:304 既有合同收编为关卡）；关卡 4 = 表示边界（镜像 =Savability::Refused= image/mod.rs:94、js/py/wasm 值边界无续体形态）。四关现在分属三处实现 + 各面各自发明；本文钉为一份合同的四个关卡、统一错误词表，新增宿主面必须四面齐备（关卡 1/2/4 + 9.3 合同）方可注册回调入口。
+
+* G1 条文（逃逸通路 wind after 义务矩阵）
+
+[[../spec/00-conventions.org][00 章实现期新发现]] G1：=dynamic-wind= 的 after 桩在 ①无 handler 的 uncaught 条件逃逸、②handler 再抛（rethrow）逃逸、③zos =try= 捕获的逃逸三种通路下不执行（=unwind-protect= 清理在同通路下执行；=with-handlers=+=restart-case= 形状下 after 正常执行——dynamic_wind_contract.rs::error_escape_runs_exit_hooks_innermost_first 钉住的就是该形状）。G2（restart 形状下预算折叠双报在 envelope 收敛为终止错误）为同根因家族，随本条一并收口。
+
+10. *逃逸通路 wind after 义务矩阵*（=dynamic-wind= 的 after 桩 = extent 清理义务，义务级别均为必须）：
+
+| 通路 | 现状 | 义务 | 依据 |
+| --- | --- | --- | --- |
+| 正常返回/尾调用 | 已执行（EndDynamicWind，engine.rs:2094） | 维持 | ADR-063 决定 2 |
+| 续体 escape/转移 abandon extent | 已执行（unwind walk =RunThunk= + common-prefix 判定，engine.rs:2844-2866） | 维持 | ADR-063 决定 2/4；WP-06 |
+| restart 转移 | with-handlers+restart-case 形状已执行（合同 :64 钉住） | 维持 | ADR-063 决定 4 |
+| uncaught 条件逃逸（无 handler） | *G1 缺口：不执行* | *必须按动态深度序执行全部存活 extent 的 after* | ADR-063 决定 4「按动态深度 unwind」对逃逸通路同样适用 |
+| handler 拒绝后上抛/rethrow 逃逸 | *G1 缺口：不执行* | 同上 | 同上 |
+| zos =try= 捕获的逃逸（catch 边界 = extent 终点） | *G1 缺口：不执行* | catch 捕获前按动态深度序执行穿越过的 extent 的 after | 同上；[[../spec/07-control.org][R-CTRL-07]] ③④路径清理义务 |
+| 预算终止（Cancelled/TimedOut）逃逸 | 随所属通路（同缺口） | after = 清理面：unwind 路径上照常执行、只耗剩余预算、失败折叠 =WithCleanupError= 单层双报 | [[../adrs.org][ADR-064]] 决定 1/2 |
+| G2：清理失败双报通路差异 | restart 形状 envelope 缺 cleanup 伴生位 | *修复后全部逃逸通路的双报形态一致（=WithCleanupError{cause, cleanup}= 按 ADR-064 决定 2 在 with-handlers 与 restart 两形状同形）* | ADR-064 决定 2/3 |
+
+对齐声明：after 桩的执行义务与 =unwind-protect= 清理义务*同一条 unwind 控制器承载*（00 章登记的修复方向「统一逃逸通路走 unwind 控制器」即本文条文的方向化）；after 失败与清理失败同用 =combine_cleanup_failure= 折叠语义（engine.rs:3337）。
+
+销账建议（00 章）：「实现期新发现」G1/G2 两条在本文注册后改写为「已收编 ADR-079 条文 10（义务矩阵），修复随批次二屏障合同同批实施（同一执行器面），红→绿 = dynamic_wind_contract 扩用例：uncaught 通路 after 计数、rethrow 通路 after 计数、zos-try 捕获通路 after 计数、终止×after 交错（ADR-064 形状）、restart 形状双报同形（G2）」；07 章 R-CTRL-06 的「已知缺口（G1）」句同步升级引用本文。修复实施不再要求「另立 ADR」（本文即 ADR），但控制器重构方案随实现合同评审。
+
+* 纤程与暂停（与 ADR-078 的边界重申）
+
+三形态同机器：纤程 park、暂停捕获、续体捕获共用同一套快照机器（=CapturedFrame= 深拷贝 + =DynFrame= 克隆）——互锁合同第 6 条「B2 的 safepoint/rooting 与 B3 的栈捕获是同一套栈管理机制的两个消费方」在实现层的本来面貌；[[adr-078-gc.org][ADR-078]] 纤程合同节的根性条款（快照存于 Rust 存储即根，无一需要向收集器登记）与 safepoint 放置原则（park/deref park 不触发收集）对三形态一体适用，本文零补充义务。
+
+| 形态 | 快照范围 | 动态链处理 | 钩子 | values 快照 | 持有者（根） |
+| --- | --- | --- | --- | --- | --- |
+| call-cc 捕获（engine.rs:1359-1377） | 全帧链 + current | 整链克隆，*不 drain*（快照与活链并存） | 无（捕获无钩子；重入重放按 ADR-063） | =peek()= | Gc<Continuation> |
+| effect park slice（:1655-1689/:1780-1810） | delimited（holder 起至 perform 点） | own frames drain 到 dyn_base（:1683-1687） | freeze（ADR-043 S2，不跑） | =None=（镜像边界单值） | =Fiber.snapshot=（SchedulerState） |
+| 暂停捕获（:2538-2566） | 全帧链 + 源书签 | 整链克隆并 clear（:2557） | freeze（ADR-032，不跑） | =peek()=（恢复投递仍单值） | =PausedRunState=（harness） |
+
+差异钉板：*drain 与否*是三形态的本质差异——call-cc 快照与现行执行并存（multi-shot 的前提），park/pause 快照独占捕获面（重入由恢复机器装回）；*freeze 语义*（不跑钩子、不清理、不派发 condition）是 park/pause 的共同承诺（ADR-032/043 S2），call-cc 的转移走完整 unwind 重放（ADR-063）。ADR-067 落地时 deref park 沿本表 park 行口径（与 pause_resume_contract 一致——批次二 067 行的实现合同在此冻结）。
+
+* 多值一致性（ADR-073 兼容条文）
+
+11. *快照字段兼容*：=Continuation.values: Option<Arc<im::Vector<Value>>>=（engine.rs:470-475）是捕获形态的一部分——捕获点取 =mvalues::peek()=（CallCC :1376、pause :2555、pending :1131/:1327），effect 机器捕获取 =None=（:1681/:1752/:1809，镜像边界）；重入投递全值（exec_call :1293-1302、call_value :54-61），单值位置取主值（ADR-066）。本文的捕获形态维持该字段语义不变；*分段栈若经三门槛立项，values 字段语义照搬（三门槛③核对项）*。
+12. *镜像边界不动*：暂停/恢复投递与 effect resume 保持单值（[[../adrs.org][ADR-073]] 决定 3，pause_resume/multiple_values 合同钉住）——本文新增面（屏障拒绝、G1 修复）不得触碰该边界。合同：multiple_values_contract.rs::non_local_exits_do_not_preserve_values_typed_contract（:419）与 ::multi_value_reentry_via_multiple_value_call_delivers_the_full_set（:441）保持绿为判据。
+
+* 迁移影响盘点
+
+本文裁决（候选 A）= *零栈架构迁移*；迁移面 = 本文新增合同件的落地面，按目录列全：
+
+| 目录 | 文件与面 |
+| --- | --- |
+| langs/core/src/vm/ | engine.rs：Continuation 新增 boundary 标记字段 + 三个 invoke 点 barrier 检查（9.2 清单）+ G1 统一逃逸通路（条文 10 修复）+ Criterion 捕获锚的机器面；scheduler.rs：Fiber park 面按屏障域标记适配（wasm 宿主回调面）；*帧布局/深度坐标零改动*（裁决 A） |
+| langs/core/src/ | harness.rs：=Capability= 新位（9.4）+ CapabilitySet 适配 + 例外位合同；special/zos_forms.rs：zos =try= 捕获通路对接统一 unwind 控制器（G1 ③）；gc.rs：无改动（根性条款零新增义务）；image/mod.rs：无改动（关卡 4 维持） |
+| contribs/native/host/ | barrier 合同（rs 面）：9.3 两测 + 能力例外正例（execution.rs 回调面） |
+| contribs/native/js/ | barrier 合同（js 面）：值边界形态拒绝钉板 + 回调域标记（interop.rs/lib.rs register_callback） |
+| contribs/native/py/ | barrier 合同（py 面）：sidecar 无跨界形态钉板（lib.rs/sidecar.rs JSON 通道） |
+| langs/core/src/wasm.rs | barrier 合同（wasm 面）：导出面形态钉板 + 宿主回调域标记 |
+| 合同测试面 | continuation/dynamic_wind/multiple_values/pause_resume 四套件全数保持绿 = 语义面不变判据；新增 continuation_barrier_contract（或按面拆四）+ dynamic_wind_contract 扩 G1 五用例 + multiple_values_contract 扩 9.5 一条；FACE_GAPS 台账不变（call-cc ×2 按设计拒绝维持） |
+| benches | zio_bench.rs 新增捕获锚两枚（call-cc 捕获、暂停捕获）+ 深度扫描一次入 history 台账（裁决 3 义务） |
+| docs | spec 00 章 G1/G2 销账改写、07 章 R-CTRL-05/06 升级引用本文、13 章扩 barrier 条款（升级引用 ADR-065/079）、14 章 Capability 位补行；adrs.org 注册时 065 状态行更新为实现合同冻结（本文） |
+
+批次二耦合说明：[[../../plan/v0.8-program.md][批次二表]] ADR-065 行（Continuation 捕获边界标记、三 invoke 点类型化拒绝、harness Capability 新位、四 FFI 面各一合同）与 ADR-067 行（future-call 走调度器 fiber + deref park + 自 deref 死锁 + 降级条款；deref park 与 pause_resume 口径一致）的实现合同以本文条文 9（屏障）、8（纤程表行）、11/12（多值边界）为冻结依据——两行开工不再等第二份设计裁决；它们的合同清单红→绿随批次二排期。
+
+* 风险与开放问题
+
+| 风险 | 影响 | 缓解 |
+| --- | --- | --- |
+| *G1 修复与 065 barrier 同窗改写执行器控制流（最脆）*：两者都动 engine.rs 错误 episode/unwind 机器，交错落地时屏障拒绝点可能被 G1 重构漂移 | 屏障语义回归或 G1 修复不彻底 | 实现合同同批冻结（本文）、G1 用例先红后绿、barrier 合同在 G1 修复后的执行器形状上验收；互审时对照条文 9.2 清单逐点 |
+| 捕获成本证据缺口被误读为「已实测支持 A」 | 分段栈讨论以错误前提重启 | 裁决 3 实测义务 + 条文 3 三门槛①；本文多处显式登记「结构论证 + 无反例」性质 |
+| 屏障语义被误读为「禁止宿主回调内捕获」 | 与 escape_then_resume 合同冲突的伪回归 | 条文 9.1 明确「只拒越界重入」；每面合同含正常回调不误伤正例（ADR-065 决定 5） |
+| 深栈捕获瞬时分配尖峰（内存放大窗口） | 深度上限调高的宿主遭遇捕获峰值分配 | 条文 2「宿主调高深度上限即显式接受线性封套」入宿主资源合同；捕获锚实测盯防 |
+| 四 FFI 面拒绝形态漂移 | 嵌入者错误处理无法统一编写（ADR-065 背景的原病） | 条文 9.3 一份错误形状 + 同一词表 + 四面各一合同；错误消息命名边界种类 |
+| 深度坐标不变量在 G1 控制器重构中被破坏 | unwind 序错乱（0.3 L6 同类回归） | 形态矩阵 12 测 + dynamic_wind 嵌套/放电合同全量重跑为门 |
+
+开放问题：
+
+1. *捕获成本实测缺口（登记，非冲突）*：Criterion 捕获锚两枚 + 深度扫描随实现合同落地（裁决 3）；数值入 history 台账后本文状态行补记。
+2. 屏障能力位命名（候选 =ContinuationEscape=）与位序随 065 实现合同定稿；=CapabilitySet= 位序是 wire/镜像面吗——现 =Capability= 为纯 Rust 侧位标志（harness.rs:82-88），若未来进 wire 需按 ADR-040 纪律钉住，随实现合同登记。
+3. 分段栈三门槛①的量化口径（「主导因素」与哪些锚点比较、深度扫描的判定阈值）留门槛 ADR 定义，本文不预设（ADR-078 开放问题 3 同构）。
+4. G1 控制器重构的实现方案（dispatch/=DynStep= walk 的合并形状）随实现合同评审；义务矩阵（条文 10）是合同级，不预设控制器形状。
+5. 07 章 R-CTRL-05 锚点 =engine.rs:1315（CallCC）= 已漂移至 :1340（锚点失效不算规范失效，00 章锚点约定）；随批次二文档面刷新一并修正。
+
+* 互锁合同核对（B3 侧声明，供三份互审）
+
+| 互锁合同 | 本文落实 |
+| --- | --- |
+| 1. 语义模型与表示解耦（R-VAL 与三面合同不因表示层改写） | 裁决 A 零架构迁移；全部新增面为语义既定方向的落地（屏障/G1/能力位）；四合同套件全绿保持为判据 |
+| 2. canonical-NaN 不变量 | 本文不触及位级表示：快照 =memmove= 原样搬运 32B Value、无位型解释面；分段栈若立项同样无位型面（帧是 C 布局结构非位打包） |
+| 3. 指针宽度现实 | 捕获封套按 per-target sizeof(Value)（64 位 32B/32 位 ~16B）；wasm32/ESP32 行：帧链住堆无 stacker 依赖、深度上限为唯一防线（条文 7）；分段栈候选的移植性论证已列（候选 B） |
+| 4. 不可变集合免写屏障；B2 屏障面唯一依据 = B1 分类 | 本文无屏障面（GC 屏障归 B2）；捕获快照免屏障（快照持句柄即根，条文 5）；对 B2 分类的唯一消费 = Trace 到 =CapturedFrame=/=DynFrame= 子女（既有 impl，engine.rs:400/:541） |
+| 5. 栈捕获合同唯一（065+uncloneable 收口留 B3） | 屏障合同收口章（条文 9 全文）：一份合同、四关卡、三 invoke 点清单、统一错误形状、Capability 例外位、四 FFI 面关系、uncloneable 并入口；本文定稿 = 065 实现合同冻结依据 |
+| 6. 纤程共享机制（B2 safepoint/rooting 与 B3 捕获同一机制） | 纤程与暂停章：三形态同机器对照表 + ADR-078 条文 5/6 边界重申（零补充义务）+ ADR-067 deref park 口径冻结（批次二行） |

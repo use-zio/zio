@@ -60,13 +60,33 @@
   "str")= 各自命中）。qualifier 支持 =:before=／=:after=／=:around=
   与 primary：实测组合调用顺序 =before → primary → after=。
   =(call-next-method)= 在方法体内调用链上下一方法。
-  =defgeneric= 名进值槽——头位调用走值槽兜底（B2，
-  [[04-evaluation.org][R-EVAL-14]] 解析序的 ZOS 分支）。
-- 适用：core，全版本
-- 实现锚点：langs/core/src/special/zos_forms.rs:205-251（do_defgeneric，env.set 值槽注释）、:253-（do_defmethod，qualifier 解析）；langs/core/src/special/mod.rs:114-117（分发）
-- 合同测试：待补合同
+  =defgeneric= 名进*值槽*；其头位调用经 [[04-evaluation.org][R-EVAL-14]]
+  的**全局层可调用豁免段**（泛型函数是 ZOS 对象 = 可调用值）分派——
+  这不是被摘除的静默值槽回退（[[../adrs.org][ADR-072]] 决定 1 摘的是
+  *词法帧*层的值槽回退），但也不是「头位只查函数命名空间」的最终形态：
+  泛型函数进入函数命名空间留待 [[../adrs.org][ADR-059]] 决定 1 一并
+  收紧（届时本段随之并入函数槽）。
+  *扩展点权限*（[[../adrs.org][ADR-081]]，**可见即可扩展**）：=defmethod=
+  按名字在**值槽**解析目标泛型函数，解析到即可追加方法；扩展权**不按
+  定义者授权**。扩展是**追加不是改写**——既有方法体不改写，继续按原
+  specializer／qualifier 参与分派；新增后既有调用点按**新方法表重算**
+  （派发缓存随追加失效）。**方法集全局共享**：泛型函数对象跨模块共享，
+  扩展导入的泛型函数对该泛型函数的**所有使用者**立即可见——模块里
+  写的方法会改变别处调用同一泛型函数的结果，程序不得假定方法局部生效。
+  **在途调用按进入时快照固定**：一次调用使用进入时的方法表快照，调用
+  中途新增方法不影响本次组合。**歧义规则保留**：两个适用方法
+  specializer 相同且 CPL 不可排序 → 类型化错误，不让注册顺序决定结果。
+  **目标解析失败类型化**（两种形态）：目标名根本没有绑定 →
+  =GenericFunctionNotFound=（catch 类别 =symbol-not-found=）；目标名绑定
+  到了别的东西（native／普通函数／值）→ =NotAGenericFunction=（catch
+  类别 =type-error=，消息给出 =defgeneric= 指引）。**内建／宿主泛型函数
+  的扩展点默认关闭**——将来若引入内建泛型函数，其扩展点必须逐个显式
+  开放（白名单式）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/special/zos_forms.rs（do_defgeneric 值槽；do_defmethod qualifier 解析与目标解析）、langs/core/src/zos/gf.rs（resolve_method_target、add_method 清派发缓存、歧义检测）、langs/core/src/error.rs（GenericFunctionNotFound／NotAGenericFunction）
+- 合同测试：amop_contract.rs（六条三面：跨模块扩展可见／缓存失效／在途固定／歧义／目标解析两形态／内建扩展点预留）
 - 验证用例：待补用例
-- 相关决定：[[../zos-spec.org]]（多参数分派、方法组合）；[[../adrs.org][ADR-044]]
+- 相关决定：[[../zos-spec.org]]（多参数分派、方法组合）；[[../adrs.org][ADR-044]]；[[../adrs.org][ADR-081]]（AMOP 开放）
 
 * 反射与公开面
 
@@ -83,6 +103,9 @@
   =symbol not found: find-class=；多个内建 docstring 示例写
   =(find-class 'Point)= 是 doc 错误——已按实测为准）；把类名符号
   直接传给反射内建报 =expected class object, got symbol=。
+  泛型侧反射读到的**方法集是全局的**：=generic-function-methods= 列出
+  该泛型函数当前的全部方法，包括别的模块追加的（[[../adrs.org][ADR-081]]
+  决定 3 的可见性条款）。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/builtins/zos_access.rs:370-375（value_to_class_ref 只收 Object）、:46-58（class-of doc）、:83-93（CPL doc 的 find-class 错误示例）
 - 合同测试：待补合同
@@ -104,21 +127,92 @@
 - 验证用例：待补用例
 - 相关决定：[[../zos-spec.org]]:80（协议族待裁决）
 
-*** R-ZOS-06 类重定义时点
+*** R-ZOS-06 类重定义：事务化提交与惰性迁移
 
-- 级别：必须（现状记录）；迁移机制已裁决·落地中（ADR-068）
-- 正文：*现状实测*：=(defclass P () ((x)))= → 建 =p= → 再
-  =(defclass P () ((x) (y)))= 重定义后，旧实例 =(slot-value p :x)=
-  仍返回 =1=——重定义不改写既有实例、也不立即迁移。*判词
-  （[[../adrs.org][ADR-068]]，OPEN-8）*：迁移机制裁决为 =update-class=
-  事务化——原子提交/回滚（不兼容重定义拒绝）、在途调用按解析时版本
-  钉帧、实例迁移提交后惰性（首次触达升级）。机制落地前程序不得依赖
-  任何特定时点，现状合同（重定义不改写既有实例）继续有效。
-- 适用：core 0.7.x（现状）
-- 实现锚点：langs/core/src/special/zos_forms.rs:15-140（重定义=铸新类对象；无迁移代码）
-- 合同测试：待补合同（钉住现状：旧实例 :x 仍可读；ADR-068 落地后扩交错/回滚用例）
+- 级别：必须（已裁决·已落地；[[../adrs.org][ADR-068]]）
+- 正文：类重定义是**显式事务**。=(update-class name supers slots migrations)=
+  计算 diff（槽增／删／类型变 → 各配一个迁移函数），提交 = **原子切换
+  该类当前版本指针**；缺迁移函数的不兼容重定义 → **事务拒绝回滚**，旧
+  版本原样生效（类名仍指向旧版本，既有实例不受影响）。
+  *在途版本固定*：方法调用在解析时把解析到的版本钉在帧上，调用完成前
+  不受提交影响——在途调用只看自己解析版本的类定义。
+  *实例迁移惰性*：实例携带（类身份，版本）标记，**首次触达**（槽读、
+  分派、元数据读）时按迁移函数升级到当前版本；迁移失败则实例留在旧
+  版本并报错（不留半迁移实例）。提交原子性与迁移停顿正交。
+  *迁移函数*：形如 =(fn (old) new-value)=，收到旧槽映射（关键字键），
+  返回该槽的新值；被删除槽的迁移函数是删除的**确认**（其结果丢弃），
+  新增槽的迁移函数给出初值。槽的声明类型（`:type`）参与 diff：类型
+  变更同样需要迁移函数。
+  *跨版本共享引用*：新旧版本实例可同时存在；未被触达的旧实例仍是旧
+  版本，被触达后升级。
+  =(defclass name …)= 对**已存在**的类名是*无迁移*的重定义：兼容的
+  diff 直接提交，不兼容的 diff 报错并指向 =update-class=。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/zos/class.rs（diff／提交／迁移／版本钉）、langs/core/src/zos/object.rs（ClassIdentity／ClassVersion／MigrationPlan）、langs/core/src/special/zos_forms.rs（do_defclass／do_update_class）、langs/core/src/zos/apply.rs（分派触达与版本钉）
+- 合同测试：update_class_contract.rs（10 条三面：不兼容回滚／惰性升级／迁移函数入参／迁移失败形态／在途固定／提交可见／类型变更需迁移／名字在作用域内外同指一个逻辑类）；zos_contract.rs（提交后实例升级、观察后按提交版本分派、元数据反映提交版本）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-068]]（OPEN-8 判词）
+- 相关决定：[[../adrs.org][ADR-068]]（OPEN-8 判词）；[[../adrs.org][ADR-085]]（槽类型与五态）
+
+*** R-ZOS-07 AMOP 扩展点权限（已裁决·已落地）
+
+- 级别：必须（已裁决·已落地；[[../adrs.org][ADR-081]]，Wave C 第一项）
+- 正文：=defmethod= 的目标按*名字*在值槽解析——解析到即可**追加**方法，
+  扩展权**不按定义者授权**（任何作用域内可见的泛型函数都可被扩展）。
+  追加不改写既有方法体；新增后**既有调用点按新方法表重算**（方法表
+  变化使分派缓存失效）。*方法集是全局共享的*：泛型函数对象跨模块
+  共享，扩展导入的泛型函数对该泛型函数的**所有使用者**立即可见——
+  程序不得假定方法只在本地模块生效。一次调用使用**进入时的方法表
+  快照**，调用中途新增方法不影响在途调用。两个适用方法的 specializer
+  相同且 CPL 不可排序 → 类型化错误（不让注册顺序决定结果）。目标解析
+  不到泛型函数 → 类型化错误，并区分「不存在」与「存在但不是泛型
+  函数」两种形态（后者给指引）。**内建/宿主泛型函数的扩展点默认关闭**
+  ——将来若引入内建泛型函数，其可扩展清单必须逐个显式开放。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/special/zos_forms.rs（do_defmethod 的目标解析与 add_method 调用）；langs/core/src/zos/gf.rs（add_method 追加并清缓存、dispatch 快照与歧义拒绝）
+- 合同测试：amop_contract.rs（六条三面：跨模块扩展 / 缓存失效 / 在途固定 / 歧义 / 目标解析两形态 / 内建扩展点预留）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-081]]（AMOP 开放）
+
+*** R-ZOS-08 类型判定入口与槽协议五态（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-085]]，Wave D 第四项）
+- 正文：*类型判定入口唯一*——判断「值是否属于某类型」只有两个合法
+  入口：①类身份 + 继承链（is-a：值所属类等于目标类，或其 C3 继承链
+  含目标类）；②协议/结构兼容（未来形态，Tier1 不引入）。Zio 是动态
+  类型语言：不引入静态类型系统，**不引入静态返回类型**，条件表达式
+  的分支类型不参与判定——分支返回不同类的值合法且不报错。*槽协议
+  五态*：不存在 → 读报类型化错误 =slot not found=；**存在未绑定** →
+  读得 =UninitializedBinding{name, definition_site}=（与
+  [[../adrs.org][ADR-062]] 同族形态——未绑定不是一个值，故不给 nil）；
+  nil → 正常读出；只读 → 读正常、写报类型化错误（载体未达：Tier1 无
+  写入口，随写入口落地兑现）；被拒 → 读报类型化错误（载体未达：
+  Tier1 无槽级授权设施）。*initform* 在**实例创建时**求值（不在定义
+  时——定义时求值会让类定义产生副作用）；求值失败 → 构造失败，不留
+  半初始化实例。*initarg 覆盖次序*：initarg 优先于 initform；同一
+  initarg 重复出现 → 后者覆盖前者；initarg 指向不存在的槽 → 类型化
+  错误。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/zos/object.rs（SlotDefinition 的未绑定表示与契约注释）；langs/core/src/builtins/zos_access.rs（slot_value_fn 的未绑定读法）；langs/core/src/special/zos_forms.rs（do_defclass 解析 initform、make_instance 求值与覆盖次序）
+- 合同测试：待补合同（新建 type_hierarchy_contract.rs 七条）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-085]]（类型层级与槽协议五态）；[[../adrs.org][ADR-062]]（UninitializedBinding 形态）
+
+*** R-ZOS-09 对象系统的 doc 字段（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-080]]，D 轨 D1）
+- 正文：对象系统各值携带 doc 字段——=GenericFunction.doc= 是**通用合同**
+  （该泛型函数对所有特化类的共同约定），=Method.doc= 是**方法限制**
+  （只约束本方法，永不并入 GF 的通用合同）；=Class.doc= + 槽定义表内
+  紧邻注释块 → =SlotDefinition.doc=；=defmethod= 的 doc 落在方法上而非
+  泛型函数上。doc 载荷是堆内记录（=Arc<String>=），不进
+  =sizeof(Value)=。读取经 =(documentation x)=（描述面另给结构化字段），
+  写入经 =(set-documentation x doc)=。归附规则见
+  [[00-conventions.org][00 章注释归附制]]。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/src/zos/gf.rs（GenericFunction.doc / Method.doc）、langs/core/src/zos/object.rs（Class.doc / SlotDefinition.doc）、langs/core/src/module.rs（Module.doc）
+- 合同测试：langs/core/tests/docstring_contract.rs（defclass 的类 doc 与槽 doc；defgeneric 的通用合同与 defmethod 的方法限制）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-080]]（docstring 注释归附制）
 
 * 待核实
 

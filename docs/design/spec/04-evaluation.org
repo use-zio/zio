@@ -147,16 +147,30 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 *** R-EVAL-10 def 与 defvar 族
 
 - 级别：必须
-- 正文：=(def name expr)= 求值并在当前环境绑定（返回值）。=(defvar name
-  expr?)=：已绑定名*保持原值不重求值*，新名字才绑定，缺 init 时绑定为
-  =nil=（CL 语义）。=(defparameter name expr)= 总是求值并重绑定。
-  =(defconstant name expr)= 绑定后重定义*为不同值*是类型化拒绝，相同值
-  幂等。
+- 正文：=(def name expr)=、未绑定的 =(defvar name expr?)= 与
+  =(defn name …)= 在求值初始化式前先在当前定义环境安装 pending binding；
+  初始化式读到该名得到 =UninitializedBinding{name, definition_site}=，
+  与不存在名字的 =SymbolNotFound= 区分。初始化成功后绑定值替换 pending；
+  初始化失败时 pending 保留，后续读仍报 =UninitializedBinding=，后续重定义
+  可以完成它。局部 body 在进入时预留其中的 =def=/=defn= 名称，故这些
+  名称遮蔽外层绑定，初始化式和初始化前的同作用域读都不回退到外层。
+  =(defvar name expr?)= 已绑定名保持原值且不求值 expr；未绑定且缺 init
+  时绑定 =nil=。=(defparameter name expr)= 总是求值并重绑定；
+  =(defconstant name expr)= 绑定后重定义为不同值是类型化拒绝，相同值幂等。
+  函数体中的前向引用在函数被调用时解析，因此先定义函数体、再定义其被调
+  函数，只要调用发生在后者初始化后即可。
+  *顶层与词法作用域的分界*：顶层（全局环境）不是词法作用域——它跨
+  REPL 单元与库装载渐进生长，故一个名字在它的 =def= 执行之前**根本不在
+  环境里**：顶层前向引用读到的是**缺名**（=SymbolNotFound=），不是
+  「已声明未初始化」。词法作用域（fn/let/loop/module 体）相反：作用域
+  进入时其定义集合已知，同名先被预留，故作用域内前向引用读到的是
+  =UninitializedBinding=。重定义的初始化式读到自己——无论顶层还是作用域
+  ——都是 pending（旧值已被 pending 取代）。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/bindings.rs:14-34（do_def）、:411-441（defvar）、:444-465（defparameter）、:470-499（defconstant）
-- 合同测试：bindings_semantics_contract.rs（def 面）
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（B4 动态变量族）
+- 实现锚点：langs/core/src/env.rs（pending/get_checked）；langs/core/src/special/bindings.rs（AST）；langs/core/src/vm/engine.rs、vm/types.rs、vm/wire.rs 与 compiler/analyze.zio/compiler.zio（VM）；langs/core/src/interpreter.rs 与 assets/interpreter/evaluator.zio（meta）
+- 合同测试：uninitialized_binding_contract.rs（三面）；toolchain_contract.rs（局部前向声明与闭包）；cl_compat_contract.rs（defvar 族）
+- 验证用例：自读报 UninitializedBinding；定义后读成功；缺名仍报 SymbolNotFound；未初始化类别可被 catch；并行 let 仍读外层
+- 相关决定：[[../adrs.org][ADR-044]]（B4 动态变量族）、[[../adrs.org][ADR-062]]（UninitializedBinding）
 
 *** R-EVAL-11 fn / lambda 闭包
 
@@ -202,31 +216,65 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 
 *** R-EVAL-14 flet / labels 与求值边界
 
-- 级别：必须
+- 级别：必须；头位严格 Lisp-2 段为「已裁决·落地中」（[[../adrs.org][ADR-072]]，实现已集成待合并）
 - 正文：=(flet ((name params body…) …) body…)= 把闭包绑入子作用域的
   *函数槽*，闭包捕获*外层*作用域（兄弟与自身在 flet body 中不可见）；
   =labels= 的闭包捕获 labels 自己的作用域（自身与相互递归可见）。
   头位符号的求值边界：先查特殊形式注册表（special/mod.rs:65-146），
   命中即特殊形式语义；未命中才进入调用/宏展开路径——宏机制与卫生边界
-  见 06-macros.org（未出）。
+  见 06-macros.org。
+  *头位严格 Lisp-2（ADR-072）*：头位只查*函数命名空间*；值槽中的
+  函数值必须经 =funcall=/=apply= 显式调用，头位**不再静默回退**读值
+  槽；头位查不到函数时报类型化错误——若值槽存在同名值，错误消息点明
+  该值并指引 =(funcall name …)=（错误形态 =HeadValueHint=，catch 类别
+  与 =FunctionHint= 同族 =symbol-not-found=）。词法遮蔽与宏展开内的
+  头位解析同一条款；=#'= 读法语义不变（ADR-059）。
+  *当前实现（落地中）*：解析分三层——①*词法帧*层值绑定 → 类型化
+  拒绝（不再落到外层命名空间）；②*全局层*值槽 → 仅当该值**可调用**
+  （函数/native/宏/续体/ZOS 对象）时可头位调用，否则同一条类型化
+  拒绝；③限定模块 → wasm 符号 → 未命中。保留第②层是为等
+  [[../adrs.org][ADR-059]] 决定 1（defn 迁入函数命名空间）——届时
+  全局层只剩非可调用值，该层随之收紧为纯拒绝，条款正文即最终语义。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/bindings.rs:388-405（flet/labels）、:302-383（do_flet_labels）；special/mod.rs:42-68（分发先于调用）
-- 合同测试：lisp2_contract.rs（flet/labels 函数槽面）
+- 实现锚点：langs/core/src/special/bindings.rs:388-405（flet/labels）、:302-383（do_flet_labels）；special/mod.rs:42-68（分发先于调用）；langs/core/src/eval.rs（头位严格解析）；langs/core/src/vm/engine.rs（VM 面头位解析）；langs/core/src/error.rs（HeadValueHint）
+- 合同测试：lisp2_contract.rs（flet/labels 函数槽面）；lisp2_strict_head_contract.rs（头位严格 Lisp-2 19 测：头位函数 / 值槽 × funcall / 同名值槽提示 / 宏展开内头位 / #' 与遮蔽）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（B3.2）
+- 相关决定：[[../adrs.org][ADR-044]]（B3.2）；[[../adrs.org][ADR-072]]（严格 Lisp-2 头位解析）
+
+*** R-EVAL-15 letfn（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-086]]，Wave A 补裁）
+- 正文：=(letfn [(f [x] body…) & more-specs] body…)= 是 CL 的
+  letfn——它绑的是**函数**：每个名字进*函数槽*，与 =flet=/=labels=
+  同一规则（[[../adrs.org][ADR-044]] B3.2）。所有名字在 body 运行前
+  全部绑完，故 spec 体可互相调用（自/互/前向递归）。展开为 =labels=
+  特殊形式（labels 语义即 CL letfn 语义），三面一致（AST 面
+  special/bindings.rs =do_flet_labels=、编译面
+  assets/compiler/compiler.zio =zc-flet-labels=、元求值面
+  assets/interpreter/evaluator.zio）。头位调用照常（=(f 1)= 走函数
+  槽解析，不需 =funcall=）；*letfn 名字不是值*——需要函数对象时读
+  =(function f)=／=#'f=（值读不回退到函数槽，同 flet/labels）。specs
+  容器非表 → 类型化拒绝「letfn specs must be a list or vector」；
+  单个 spec 形状错由底层 labels 检查（消息带「flet/labels spec …」
+  口径）。
+- 适用：core 0.8.x
+- 实现锚点：langs/core/assets/std/core.zio:604-633（letfn 宏展开为 labels + 形状检查）
+- 合同测试：langs/core/tests/stdlib_surface_contract.rs（头位调用/互递归/空 specs/#' 读法/值读拒绝/形状拒绝；同文件含编译面端到端例）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-086]]（letfn 绑函数命名空间）；[[../adrs.org][ADR-059]]（决定 7 的 letfn 子句由 ADR-086 取代）；[[../adrs.org][ADR-072]]（严格 Lisp-2 头位解析）；[[../adrs.org][ADR-044]]（Lisp-2 与 #' 读法）
 
 * 待裁决与待核实
 
-- *已裁决（[[../adrs.org][ADR-062]]）*：前向/未初始化绑定采纳一等
-  「未初始化」状态——读未初始化绑定得到 =UninitializedBinding= 类型化
-  错误（与 =SymbolNotFound= 严格区分、带定义位置 span），函数体前向
-  引用天然合法，编译器加警告级「定义前读取」诊断；未落地前 R-EVAL-10
-  现行合同（未初始化 = SymbolNotFound）继续有效，落地时本条转必须级。
-- *已裁决（[[../adrs.org][ADR-072]]，ADR-059 L01）*：头位解析采纳严格
+- *已裁决并已实现运行期合同（[[../adrs.org][ADR-062]]，2026-11-30）*：Env pending 状态、AST/meta/VM 三面 UninitializedBinding 读错误、定义点 span、defvar 条件初始化、VM begin-definition op 与 wire/compiler 配对、catch 类别 `uninitialized-binding` 均已集成主 checkout；`uninitialized_binding_contract.rs` 10 条与相关 toolchain/try-catch 合同定向通过。编译器警告级「定义前读取」静态诊断仍依赖诊断通道，按 ADR-062 分阶段排期；运行期条款 R-EVAL-10 已升级为必须级。
+- *已裁决并已实现（[[../adrs.org][ADR-072]]，ADR-059 L01；2026-11-29 实现已集成主 checkout，待合并）*：头位解析采纳严格
   Lisp-2——头位只查函数命名空间，值槽中的函数值须 =funcall=/=apply=
   显式调用，头位查不到函数时类型化报错并提示值槽同名值，不再静默回退；
-  迁移分三阶段（盘点→显式 =funcall= →摘回退），未完成前 R-EVAL-12/
-  R-EVAL-13 现行回退合同继续有效。
+  迁移三步已完成（盘点→全仓显式 =funcall=→摘回退），R-EVAL-14 的
+  「头位严格 Lisp-2」段已升「已裁决·落地中」。*（2026-11-29 补记：整包
+  回归实测语料迁移尚漏 4 处——协议提供的可调用值（find-restart 的
+  重启过程、handler 子句的 resume）与普通参数（筛法例的 p）仍以头位
+  形态调用，已改为 =funcall=；letfn 例由 [[../adrs.org][ADR-086]] 改绑
+  函数命名空间，不再走值槽。）*
 - *待核实 VERIFY-EVAL-1*：R-EVAL-09 的一致性用例
   tests/conformance/04-evaluation/004-loop-in-let-initializer.zio 由
   conformance 维护方登记中；条款先行引用。

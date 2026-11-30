@@ -125,10 +125,64 @@ ID 一旦出现在规范正文、ADR 或合同测试注释里即视为占用。�
   做登记完备性检查。规范章节目录与用例目录同名（=03-numbers= 对应本章系列
   文件）。规范写作不新建用例文件；缺用例的条款写 =待补用例=，由用例维护方
   按登记补齐。
+
+* 术语：continuation barrier 与「一份合同四个关卡」
+
+- *continuation barrier*：所有跨宿主调用边界（宿主调用 Zio、Zio 经
+  native 面调用宿主回调）的统一包装域——域 = 宿主调用入口到返回的动态
+  范围。域内捕获的续体在捕获点打边界标记；**barrier 只拒越界重入**
+  （用域内捕获的续体在域退出后调用），不拒域内一切活动（域内捕获
+  合法、域内同步续体转移合法、宿主回调的正常返回与错误传播不变）。
+  拒绝形态与词表见 [[13-ffi-embed.org][R-FFI-07]]。
+- *一份合同四个关卡*（[[../adrs.org][ADR-079]] 条文 9.7）：barrier 的
+  覆盖面由四个关卡承载，**禁止另立第二套状态机**——关卡 1 捕获标记；
+  关卡 2 invoke 点拒绝（invoke 点清单：三处 + 内部机器面间接覆盖）；
+  关卡 3 归属检查（run_token，跨 run 拒绝）；关卡 4 表示边界（镜像
+  拒绝、跨界值边界无续体形态）。
+- *完备性义务*：**新增可调用通道必须进 invoke 点清单**——任何新增的
+  「用户可调用续体的通道」（新的 FFI 面、新的内建调用面）必须登记进
+  该清单并补齐四面合同，否则不得注册该入口。同款义务见
+  [[../adrs.org][ADR-077]]（boxing 边界全列清单）。
 - 跨章引用用规范内相对链接（[[01-notation.org]] 等）；指向 ADR 用
   [[../adrs.org]]；规范不复制 ADR 的论证正文。
 - 代码样例均以 reader 显示形式书写；可执行断言以合同测试为准，正文样例
   只作示意，两者冲突时以合同测试与实现锚点为准并视为规范勘误待修。
+
+* 术语：注释归附制与 doc 三态
+
+- *注释归附制*（[[../adrs.org][ADR-080]]）：紧邻定义的多行 =;;= 注释块
+  即该定义的文档——ADR-047 的注释归属规则从「提取器约定」升格为
+  **reader 合同**；表面零新增语法、全仓零迁移（同样的注释、同样的
+  书写，含义从「提取器这么解释」变为「语言这么读取」）。
+- *归附规则*（reader 层唯一实现，=langs/core/src/reader/doc.rs=）：
+  连续注释块整体归附；空行断开；文件顶块归**模块**不归首个定义；
+  =;; ──= 分隔线重置块；行内尾注与嵌套位置的注释不归附；只认 =;;=
+  前缀行（=doc:= 前缀剥除等价于保持退役、单分号与块注释不归附）；
+  =#+DOC_FORMAT:= 剥除且未知值类型化报错（describe 面严格、定义面
+  宽容）。
+- *归附时机*：求值时由求值器按 form 的 span 从源文本回扫出紧邻块
+  （块大小成本，非全文成本）；同一套规则也用于语法对象，故**非 def
+  形式的 doc 只住语法层**（=read-syntax= 的 =:doc= 键可查），求值
+  不提升。
+- *提升表*（求值时提升到值上）：=defn=/=defun= → =Function.doc=；
+  =defmacro= → =Macro.doc=；=defgeneric= → =GenericFunction.doc=
+  （**通用合同**）；=defmethod= → =Method.doc=（**方法限制**，不并入
+  GF）；=defclass= → =Class.doc= + 槽定义表内紧邻块 → =SlotDefinition.doc=；
+  module → =Module.doc=（文件头块）；=def=/=defvar=/=defparameter=/
+  =defconstant= → Env 绑定 doc 侧表。doc 属于**值**不属于名字（随值
+  复制传递、别名共享）；绑定 doc 例外随绑定单元，重定义覆盖。
+- *访问器与 setter*：读 =(documentation x)=（符号按 Lisp-2 解析序；
+  表达式求值后从值上读）；写*setter 先行* =(set-documentation x doc)=
+  ——值有 doc 槽写值上，无 doc 槽写绑定侧表；=setf= 未实现
+  （[[../adrs.org][ADR-053]] 明确排除 setf/place）。
+- *doc 三态*：**正文**（有文档）／=**:missing**=（曾有文档但被
+  =--strip-doc= 剥离，制品自身携带此区分）／=**:unknown**=（从未有过
+  文档）。区分留在 describe 面的结构化字段；读取面（=documentation=）
+  对 missing 与 unknown 一律返回 nil。
+- *载荷形状*：doc 是堆内记录载荷（=Arc<String>=），在堆单元内，**不进
+  =sizeof(Value)=**（与 [[../adrs.org][ADR-077]] 的表示政策互锁）。
+- *打印与往返*：doc 是元数据非语法——打印往返不携带；制品（wire/image）
+  携带，见 [[13-ffi-embed.org][R-FFI-10]]。
 
 * 待裁决登记（本章收口的全局语义问题）
 
@@ -259,6 +313,12 @@ before/after 进出配对）与 =unwind-protect= 一次性（清理执行后即�
 调度器 fiber 执行、=deref= park、错误存槽重抛、自 deref 类型化死锁；
 无调度器宿主允许急切求值降级，可观测合同（交付值/重抛错误）两面统一；
 未落地前同步急切现行合同（FIX-CONC-1 三面钉绿）继续有效。
+*落地记录（2026-11-29，已集成主 checkout 待合并）*：并发面已实现——
+=future-call= 交调度器 fiber、=deref= park 至交付、错误存槽在 deref 处
+重抛、自 deref 类型化死锁（={:type :deadlock :future <id>}=）、scope 取消
+传播到 thunk 的 fiber 并唤醒 waiter；降级面保留急切求值（故 thunk 错误在
+=future-call= 当场浮现，**降级面没有第二个观察点**）。合同
+=langs/core/tests/future_contract.rs= 13 条。详见 08 章 R-CONC-02。
 
 ** OPEN-8 类重定义的迁移时点
 
@@ -274,26 +334,27 @@ before/after 进出配对）与 =unwind-protect= 一次性（清理执行后即�
 
 *判词（ADR-068）*：采纳 C——=update-class= 事务原子提交/回滚（不兼容
 重定义拒绝）、在途调用按解析时版本钉帧、实例迁移提交后惰性（原子性与
-停顿正交）；机制随 zos 实现排期。
+停顿正交）；**机制已落主 checkout（2026-11-30）**——类身份/修订模型 +
+`update-class` 事务 + 惰性迁移 + 在途版本钉，三面一致（ADR-068 状态行）。
 
 ** 实现期新发现（2026-11-28，按 ADR-074 决定 3 另行走账，不混入本批次）
 
 落地 ADR-063/064 合同时在 VM 面探针实证的两个*预存在*引擎缺口
 （基线 16022a1 复现，非本批引入）：
 
-- *G1 逃逸通路的 extent 钩子覆盖不全*：=dynamic-wind= 的 after 桩在
-  ①无 handler 的 uncaught 条件逃逸、②zos =try= 捕获的逃逸、③handler
-  再抛的逃逸三种通路下*不执行*（=unwind-protect= 清理在同通路下会
-  执行；=with-handlers=+=restart-case= 合同形状下 after 正常执行——
-  =dynamic_wind_contract.rs::error_escape_runs_exit_hooks_innermost_first=
-  钉住的即该形状）。探针证据见本轮工作记录。与 ADR-063 决定 4
-  「按动态深度 unwind」、ADR-064 决定 1「清理在 unwind 路径上照常
-  执行」相悖的部分属未冻结缺口：修复方案（统一逃逸通路走 unwind
-  控制器）另立 ADR 后实施。
-- *G2 预算折叠双报的通路差异*：=unwind-protect= 形状下
-  =WithCleanupError={cause, cleanup} 双报可达宿主（已由
-  =termination_priority_contract.rs= 钉住）；restart 形状下 envelope
-  仅剩终止错误本身。同一根因家族（逃逸通路不一致），随 G1 一并裁决。
+- *G1 逃逸通路的 extent 钩子覆盖不全*：=dynamic-wind= 的 after 桩曾在
+  uncaught/rethrow/zos =try= 捕获路径的嵌套 extent 中漏执行（基线
+  16022a1 复现，已收编 ADR-079 条文 10）。*已实现并集成主 checkout
+  （2026-11-30）*：同一 VM unwind 控制器按动态深度执行全部存活 after；新
+  五行合同覆盖 uncaught 内外两层、handler rethrow、try catch 顺序、after
+  内预算耗尽以及 restart 双报；=dynamic_wind_contract.rs= 18/18、
+  =termination_priority_contract.rs= 6/6 通过。
+- *G2 预算折叠双报的通路差异*：restart transfer 曾替代原始 condition，导致
+  清理失败时 =cause= 形态与 =unwind-protect= 不同。现记录 error episode 的
+  原始错误；restart 请求与 cleanup 失败合并时，以原 condition 作 cause，
+  budget cleanup 保持单层 =WithCleanupError=。restart 与 unwind-protect 两种
+  形状现在由合同断言同为 condition cause + budget cleanup；实现与 G1 一同
+  集成在主 checkout，待合并。
 
 ** OPEN-2 判词补注（2026-11-28 实现排期）
 

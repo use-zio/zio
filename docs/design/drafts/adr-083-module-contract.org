@@ -1,0 +1,61 @@
+#+TITLE: ADR-083：module 合同冻结——两种模块形态的等价性、导出面与边界（Wave D D2）
+#+DESCRIPTION: 模块合同定版：内联 (module …) 形态与文件模块形态在两执行面必须等价（现 zc 发射 [:module] 指令而 VM 执行器无该指令 → CLI 脚本路径静默失效，issue #53），导出面＝:export 子句 ∪ (export name…) 调用且只收自有绑定，模块与包边界（包=符号身份、模块=代码装载）冻结，脚本模式授权面明确为「不得假设任何宿主配置读法」，conformance 用例补齐 R-MOD-01/02/04..09。
+
+* ADR-083：module 合同冻结——两种模块形态的等价性、导出面与边界
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 083 无冲突，注册时现存最大号为 082；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
+
+*定调*：地基战役 Wave D 第二项（[[../../plan/foundation-program.md][foundation-program.md]]）；D2 的目标是「冻结」——把模块这条面从「每条条款各自写现状」变成「一份可验收的合同」。
+
+** 背景与问题
+
+模块面是 10 章的八条条款（R-MOD-01..09）+ defpackage（R-MOD-10）+ 授权面（R-MOD-11），条款密度不低，但**合同不闭合**：两条形态的等价性没有条款，实现层已经分叉，且分叉是静默的。
+
+分叉事实（use-zio/zio#53，2026-07 zioge P1c 验收时实证）：内联 =(module :m2 (defun f [x] (* x x)) :export (list :f))= 在 **AST 求值面**（=bootstrap::eval_source=，package_contract 所测）工作正常；在 **VM 生产路径**（=run_source=，CLI 脚本默认路径）下 =module-exports= 返回 =:exports []=、限定调用 =m2/f= 报 =symbol not found=。同一形状在两执行面给出不同结果——这违反 ADR-021 的唯一权威纪律，而现状是**静默失败**（不是报错），脚本作者无从察觉。
+
+根因（文件/行级）：zc 编译面有 =zc-module= 并发射 =[:module]= 指令（=langs/core/assets/compiler/compiler.zio:992-998=，派发点 =:1548=）；VM 执行器**没有该指令的处理**——=langs/core/src/vm/engine.rs= 全文的 "module" 只指 =ModuleArtifact=（编译产物模块，:217/:234/:302 等），没有 =[:module]= 分支。AST/meta 面则走 =special/mod.rs:132= → =module_forms::do_module=。于是同一形式在 VM 路径上什么也没发生。
+
+文件模块形态（顶层 =defun= + =(export name)=）不受影响——它走装载路径（=module.rs= 的 =ModuleTable= 注册），不依赖该指令。**这造成一个更隐蔽的后果：可用性取决于模块是怎么写的，而不是取决于合同说的是什么。**
+
+** 现状盘点（文件／行级证据）
+
+1. *两种形态*：①内联 =(module :a.b clause … body …)=（=module_forms.rs:14-108=；=:export= 子句只认 =:export=/=export= 键、要求 list/vector、元素为 keyword/symbol，:39-73=；自引用 require 类型化错误「circular require: module {name} is still being defined」，:227-232=）；②文件模块（装载路径，=module.rs= 的 =ModuleTable= + =resolve_module_path= :174= + =read_source_file= :202=）。
+2. *导出面*：10 章 R-MOD-02——导出面 = =:export= 子句 ∪ body 内 =(export name …)= 调用收集的并集；导出名必须**自有绑定**（函数槽或值槽），继承名不可导出，否则类型化错误 =module {name} export {sym} is not an owned binding=（实现 =module.rs:43-56= =validate_exports= / :58-66= =exported=；=module_forms.rs:115-152= =do_export=）。
+3. *注册语义*：R-MOD-01——模块定义完成即注册；同名重注册替换旧模块且即刻可见（旧引用别名不自动跟随）；body 在新子环境求值。
+4. *导入面*：R-MOD-04 =require= 与 =:refer=/=:as=；R-MOD-05 导入冲突；R-MOD-06 限定名；R-MOD-07 循环依赖；R-MOD-08 路径与根序；R-MOD-09 =load= 与 =require/module= 的分工。
+5. *包与模块的边界*：R-MOD-10 明写「包管符号身份（intern），模块管代码装载」——两套设施并存（=defpackage= 见 =zos_forms.rs:396= 起）。
+6. *授权面仍空白*：R-MOD-11 级别「**未定义**（现状记录，待补）」——脚本模式只有标准库与文件 IO 授权，=argv=/进程/网络只在 =--app= 面存在（实测脚本 =(config :argv)= 报 symbol not found）。
+7. *conformance 现状*：=tests/conformance/10-modules/= 有 5 条（001-inline-module-require / 002-alias-map-get / 003-import-conflict / 004-circular-require / 005-unexported-hidden），10 章「已知缺陷」节要求 R-MOD-01/02/04/05/06/07/08/09 **各至少一条**——R-MOD-06（限定名）/07（循环依赖）/08（路径根序）/09（load 分工）无覆盖。
+8. *VM 面的 module 缺口*：=[:module]= 指令无执行器处理（见背景段根因）；=module.rs:107-121= 的 =begin_defining=/=end_defining=/=is_defining= 供 AST 面使用。
+
+** 候选空间
+
+- *A 两形态并存且要求等价*：内联与文件模块都是一等形态，**两执行面必须等价**（VM 补 =[:module]= 指令），分叉视为缺陷。代价：VM 面要新增一条指令与其语义（可控）；但「内联 module 在脚本里可用」意味着模块定义进入热路径——影响有限。
+- *B 只保文件模块*：内联 =(module …)= 形态从语言面**退役**（或降为「仅 AST 面可用」的方言），文件模块为唯一形态。代价：删掉一个已实现形态属能力回退；且 10 章 R-MOD-01 与 conformance 001 都以它为准；用户资产（apps/server 等）里可能已有内联用法。
+- *C 保留分叉但显式化*：内联 module 明文「仅 AST/meta 面」，VM 路径报**类型化错误**而非静默失效。代价：同形不同面从「静默错」变成「显式错」——诚实但把语言分裂写进合同；与 ADR-021 唯一权威纪律相悖。
+
+** 裁决：module 合同冻结
+
+1. *两种形态都是一等形态，且必须两执行面等价*（取 A）：内联 =(module …)= 与文件模块都在合同内，任何形态在 AST/meta/VM 三面的**可观察行为必须一致**——分叉是缺陷不是方言（否 C）。VM 执行器必须补 =[:module]= 指令处理（=zc-module= 已发射该指令，compiler.zio:992-998）。
+2. *静默失效一律禁止*（本 ADR 的硬条款）：任何形态在某执行面「什么都没发生」（导出面空、限定调用 symbol not found、module-exports 空）都属缺陷；错误必须显式或行为必须一致。补指令前，VM 路径遇内联 module 必须**显式类型化错误**而不是静默跳过——先止血，再补齐。
+3. *导出面合同冻结*（R-MOD-02 现状即合同）：导出面 = =:export= 子句 ∪ =(export name …)= 调用；导出名必须自有绑定，继承名不可导出（错误形态已定）；未导出名从模块外不可见（含 =:refer= 显式点名，R-MOD-04 错误形态）。
+4. *注册语义冻结*（R-MOD-01 现状即合同）：定义完成即注册；同名重注册替换旧模块且即刻可见，旧引用别名不自动跟随。
+5. *包与模块的边界冻结*（R-MOD-10 现状即合同）：包管符号身份（intern），模块管代码装载；两者不合并、不互相代理。
+6. *脚本模式授权面明确为「无」*（R-MOD-11 定版）：普通脚本模式**不得假设存在任何宿主配置读法**（=argv=/config/进程/网络均不在内）；宿主能力的授权路径只存在于 =--app= 装载面。脚本若要读配置，走显式参数或显式授权入口——具体形态与 D3（unbound-capability 解耦）同批裁决，本 ADR 只冻结「脚本默认无授权」这一条。
+7. *conformance 覆盖补齐*：R-MOD-06（限定名）/07（循环依赖）/08（路径根序）/09（load 与 require 分工）各补至少一条用例；并为「两执行面等价」补一条**双面用例**（同一内联 module 在 AST 面与 VM 面导出面与限定调用结果相同）。
+8. *合同清单*：①内联 module 两面等价一条（导出面一致 + 限定调用一致）；②VM 面遇未支持的 module 形态报类型化错误（不得静默）；③导出面并集语义一条（:export 子句 ∪ (export …)）；④自有绑定校验一条（继承名导出 → 类型化错误）；⑤未导出名不可见一条（含 :refer 点名）；⑥同名重注册替换即刻可见一条；⑦脚本模式无宿主授权一条（config/argv 缺席）；⑧包模块边界一条（包 intern 与模块装载互不代理）。实现影响：vm/engine.rs 补 =[:module]= 指令与其语义（或等价路径）；compiler.zio 的 zc-module 发射面按补齐后的指令对齐；13/10 章按本 ADR 升级条款级别；新建 module_contract.rs 钉八条（或并入现有包合同——以新建为准，因包合同面不重合）。
+
+** 迁移影响盘点
+
+- *代码*：=langs/core/src/vm/engine.rs= 增 =[:module]= 指令处理（注册模块 + 导出面 + 限定名解析）；=langs/core/assets/compiler/compiler.zio= 的 =zc-module= 发射面按对齐后的指令微调（导出名表示法）。
+- *规范*：10 章 R-MOD-01/02 级别维持必须并补「两面等价」；R-MOD-11 从「未定义」升「必须（脚本默认无授权）」；10 章「已知缺陷」节按第 7 条更新覆盖表。
+- *合同*：新建 =module_contract.rs=（八条）。
+- *语料*：现有用户资产若依赖内联 module 的 VM 路径（当前必然失效），补齐后行为变化——属修复而非回归，需在合并说明中点名。
+
+** 风险与开放问题
+
+1. *：[:module]= 指令的语义边界*：模块 body 在 VM 里的求值环境（子环境 vs 帧）与 AST 面的等价性是本条最难处——留作实现期评审。
+2. *模块定义进入热路径*：内联 module 在脚本里每次执行都注册一次（同名重注册替换旧模块）——重复执行的幂等性需钉（留作开放问题）。
+3. *脚本授权面与 D3 的分工*：本 ADR 只冻结「脚本默认无授权」；受限 argv/config 的形态归 D3（unbound-capability 解耦）——两份 ADR 需同批落地，否则脚本面会出现两套说法。
+4. *包与模块的长期合流*：两套设施的重复（各有注册表与命名空间）是否值得合并——留待触发，本 ADR 只冻结边界不合流。
+5. *conformance 双面用例的运行成本*：VM 面用例走生产路径，可能较慢——留在全量门（合并时跑），迭代期只跑定向。

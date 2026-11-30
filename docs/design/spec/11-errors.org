@@ -32,7 +32,8 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 级别：必须
 - 正文：错误归属到引发它的源码位置；宏展开内引发的错误归属*调用点*的
   span（不是宏定义处）；reader 拒绝的非法字面量携带该 token 的 span。
-  无源码位置的错误（合成值、内部错误）省略位置后缀。
+  UninitializedBinding 同时保留定义位置与触发读取位置：定义位置在错误载荷中，
+  主 span 归读取表达式。无源码位置的错误（合成值、内部错误）省略位置后缀。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/error.rs:97-116（SpanContext）
 - 合同测试：macro_hygiene_contract.rs::expansion_and_runtime_errors_carry_the_call_site_span；lexer_literal_contract.rs::malformed_literals_carry_the_token_span_inside_a_form
@@ -60,49 +61,51 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 *** R-ERR-04 运行时错误变体清单
 
 - 级别：必须
-- 正文：求值错误（EvalError）按变体冻结如下（langs/core/src/error.rs:141-321）：
-  符号解析——=symbol not found=（SymbolNotFound :142）、函数未定义
-  （UndefinedFunction :147，Lisp-2 头位解析未中）、值位读函数槽名
-  （FunctionHint :151，带 =#'= 提示）、特殊形式名取函数值
-  （SpecialFormHint :157）；类型与参数——NotAFunction :171、WrongArgCount
-  :175、WrongArgCountMin :180、MissingRequiredArg :190、WrongArgCountRange
-  :195、IndexOutOfBounds :201、TypeError :206；数值——DivisionByZero :211；
-  形态——InvalidForm :214、MacroError :215、RecurNotTail :216、
-  RecurWithoutLoop :219；预算与宿主边界——Cancelled :225（取消）、
-  CapabilityDenied :233（能力拒绝）、TimedOut :287（墙钟超时）、
-  LoadError :295（镜像加载）、ReadOnlyPath :301、QuotaExceeded :309、
-  EncodingError :317；条件与控制转移——Condition :241（未捕获条件）、
-  RestartRequested :249、ContinuationTransfer :260、Paused :273、
-  WithCleanupError :279（body 失败且清理也失败）；效果——UnhandledEffect
-  :161；兜底——Custom :321。=ParkEffect=（:170）不是错误面：fiber 停靠由
-  调度驱动消化，不以错误呈现（[[../adrs.org][ADR-032]]）。
+- 正文：求值错误（EvalError）按变体冻结如下（langs/core/src/error.rs）：
+  符号解析——=symbol not found=（SymbolNotFound）、函数未定义
+  （UndefinedFunction，Lisp-2 头位解析未中）、值位读函数槽名
+  （FunctionHint，带 =#'= 提示）、特殊形式名取函数值（SpecialFormHint）；
+  已声明但尚未初始化的值位读取是 UninitializedBinding（ADR-062；载荷含
+  名称与定义位置，主 span 指向读取位置）；类型与参数——NotAFunction、
+  WrongArgCount、WrongArgCountMin、MissingRequiredArg、WrongArgCountRange、
+  IndexOutOfBounds、TypeError；数值——DivisionByZero；形态——InvalidForm、
+  MacroError、RecurNotTail、RecurWithoutLoop；预算与宿主边界——Cancelled、
+  CapabilityDenied、TimedOut、LoadError、ReadOnlyPath、QuotaExceeded、
+  EncodingError；条件与控制转移——Condition、RestartRequested、
+  ContinuationTransfer、Paused、WithCleanupError；效果——UnhandledEffect；
+  兜底——Custom。=ParkEffect= 不是错误面：fiber 停靠由调度驱动消化，不以
+  错误呈现（[[../adrs.org][ADR-032]]）。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/error.rs:141-321
-- 合同测试：runtime_contract.rs；lisp2_contract.rs（UndefinedFunction/FunctionHint 文案）
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（函数类错误拆分）、[[../adrs.org][ADR-046]]（I/O 类错误）
+- 实现锚点：langs/core/src/error.rs（EvalError variants）；langs/core/src/env.rs（pending binding lookup）
+- 合同测试：uninitialized_binding_contract.rs；runtime_contract.rs
+- 验证用例：定义初始化前读出 UninitializedBinding，缺名仍为 SymbolNotFound
+- 相关决定：[[../adrs.org][ADR-062]]（未初始化绑定）
 
 * 可捕获性：try / catch
 
 *** R-ERR-05 catch 类别与错误对象
 
 - 级别：必须
-- 正文：=try= 的 catch 子句尾置；类别名*只有六个*：=any=、=error=、
-  =symbol-not-found=、=type-error=、=wrong-arg-count=、=division-by-zero=。
-  错误到类别的映射：符号解析四变体 → =symbol-not-found=；TypeError →
-  =type-error=；参数计数四变体 → =wrong-arg-count=；DivisionByZero →
+- 正文：=try= 的 catch 子句尾置；类别名*只有七个*：=any=、=error=、
+  =symbol-not-found=、=uninitialized-binding=、=type-error=、
+  =wrong-arg-count=、=division-by-zero=。错误到类别的映射：符号解析四变体
+  → =symbol-not-found=；未初始化绑定 → =uninitialized-binding=；TypeError
+  → =type-error=；参数计数四变体 → =wrong-arg-count=；DivisionByZero →
   =division-by-zero=；UnhandledEffect → =unhandled-effect=（可被 =any=
   捕获，不在具名清单）；其余一律 → =error=。=any= 匹配一切；
   RestartRequested（restart 控制转移）*不被* catch 拦截。两元素 catch
   （=(catch type body)=）在 =*error*= 绑定消息串；三元素
   （=(catch type e body)=）另把 =e= 绑定为错误对象 map（含 =:type= 与
   =:message=）。未知类别名在 AST/meta 面是 parse 时拒绝（面差异见本章
-  已知偏差 FIX-ERR-1）。
+  已知偏差 FIX-ERR-1）。*类别与类型是两件事*（[[../adrs.org][ADR-067]]）：
+  ADR-067 的自 deref 死锁其 **catch 类别是 =error=**（七类清单不新增
+  第八类），但错误对象的 =:type= 是 =deadlock= 并带 =:future= <id>
+  ——「类别」回答「能被哪种 catch 接住」，「类型」回答「是什么错」。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/special/zos_forms.rs:516-522（类别表）、:657-674（extract_error_type 映射）、:579-622（do_try；RestartRequested 旁路 :607-608；*error* 绑定）、:530-578（parse_catch_clause；三元素错误对象；未知类别拒绝 :554-562）
-- 合同测试：condition_restart_contract.rs；meta_condition_contract.rs
-- 验证用例：待补用例（=(try (/ 1 0) (catch division-by-zero "caught"))= → "caught"）
-- 相关决定：[[../adrs.org][ADR-043]]（unhandled-effect 类别）
+- 实现锚点：langs/core/src/special/zos_forms.rs（类别表、extract_error_type、do_try、error_object）
+- 合同测试：try_catch_category_contract.rs；uninitialized_binding_contract.rs；condition_restart_contract.rs；meta_condition_contract.rs
+- 验证用例：未初始化绑定触发 =uninitialized-binding=，三元素 catch 的 =:type= 返回字符串；=(try (/ 1 0) (catch division-by-zero "caught"))= → "caught"
+- 相关决定：[[../adrs.org][ADR-043]]（unhandled-effect 类别）、[[../adrs.org][ADR-062]]（未初始化绑定类别）
 
 * 条件、动态处理器与清理
 
@@ -115,7 +118,12 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
   （继续向外传播）。=(restart-case body (name (params) body2…) …)= 为
   body 的动态范围绑定具名 restart，调用参数个数不符是合同错误；restart
   调用是内部控制转移，穿透 catch。未捕获条件呈现为 =uncaught-condition:
-  <name>= 错误（携带载荷与 span）。
+  <name>= 错误（携带载荷与 span）。*协议提供的可调用值在值命名空间*：
+  =find-restart= 返回的 restart 过程、=handle= 子句的 =resume=、以及
+  续体本身，都是值命名空间里的函数值——按 [[04-evaluation.org][R-EVAL-14]]
+  的严格 Lisp-2（ADR-072），调用它们须用 =funcall=/=apply= 显式调用
+  （CL 的 handler/restart 续延同一纪律）；把它们存进局部绑定后直接写
+  =(r 42)= 会得到类型化拒绝而不是静默调用。
 - 适用：core，全版本
 - 实现锚点：langs/core/src/special/condition.rs:133-186（with-handlers）、:191-276（restart-case）、:276-326（invoke/find-restart）、:61-102（condition?/signal-condition!/error!）；langs/core/src/error.rs:241-256
 - 合同测试：condition_restart_contract.rs（row1–row8、row11；restart_frames_do_not_outlive_their_scope；tail_position_* 三例）；vm_condition_contract.rs
@@ -138,11 +146,11 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 * 待裁决与待核实
 
 - *待裁决 OPEN-ERR-A 错误分类学*：现行系统没有正式的错误分类学——
-  catchable 类别只有 R-ERR-05 的六项，EvalError 的 20+ 变体（R-ERR-04）
+  catchable 类别只有 R-ERR-05 的七项，EvalError 的 20+ 变体（R-ERR-04）
   没有公开的分类层级，用户无法定义可捕获的条件类型层级。提案最小分类
   （*仅提案，待用户裁决，本规范不选*）：读错误 / 编译错误 / 运行时错误 /
   预算与取消 / 宿主边界 / 能力拒绝 六类。选项：
-  - A. 维持现状——catchable 六类别文档化，变体不设公开层级；
+  - A. 维持现状——catchable 七类别文档化，变体不设公开层级；
   - B. 引入分层错误类别枚举（上述六类），catch 类别从层级派生，用户
     条件类型可注册到层级；
   - C. CL 式完整 condition 类型层级（serious-condition/error/…），

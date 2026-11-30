@@ -1130,7 +1130,7 @@ lexer 与自宿 reader 双面实现与验证成本；​=0x=​ 前缀使 =0x=�
 
 ** 约束
 
-不 NaN-box、不装箱小整数（ADR-031 延续）、不引入新 Gc 单元类型、不改语言语义与 wire/镜像格式；验收硬门：全合同绿（heap_lifecycle/image/self_hosting 重点）+ Criterion 四锚点前后对照 + bench.sh 冷窗口。
+不装箱小整数（ADR-031 延续）、不引入新 Gc 单元类型、不改语言语义与 wire/镜像格式；NaN-box 仅可作为 native-64 优化层，且必须满足 ADR-077 的 canonical-NaN 不变量与指针宽度前提（ADR-077 修订本行原「不 NaN-box」，2026-11-29）；验收硬门：全合同绿（heap_lifecycle/image/self_hosting 重点）+ Criterion 四锚点前后对照 + bench.sh 冷窗口。
 
 * ADR-041：stdlib SICP 教学切片——range-list/mutable-cell/stream 基元组（AR-10）
 
@@ -1677,14 +1677,14 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-062：前向／未初始化绑定的一等状态（OPEN-2 裁决）
 
-*状态：已采纳（语义裁决）；实现分阶段，未落地前「未初始化读 = SymbolNotFound」现行合同继续有效。裁决 OPEN-2。*
+*状态：已采纳（语义裁决）；**运行期实现已集成主 checkout（2026-11-30，待合并）**——Env pending 状态、三面 UninitializedBinding、局部 scope 预留、VM begin-definition wire/compiler 路径、defvar 条件初始化与 catch 类别；`uninitialized_binding_contract.rs` 14 条通过（含顶层/作用域前向引用分界与重定义初始化式读 pending），toolchain 与 catch 类别合同通过。警告级静态诊断仍按决定 3 分阶段排期。裁决 OPEN-2。*
 
 *背景*：=let= 并行、=let*= 顺序（ADR-051），顶层 =def=/=defvar= 族语义见 04 章 R-EVAL-10。读一个未初始化的名字报 =SymbolNotFound= ——这是查表失败的错误形态，不是「值尚未就绪」的错误形态：用户定义了名字、只是在定义点之前读了它，却被告知「找不到符号」，诊断语义是错的。顶层前向引用、未初始化绑定的读法一直未成文；语言同时在向编译面推进（自举编译器 + ADR-059），编译期静态检查是该方向的组成部分。
 
 *决定*：
 
 1. 采纳一等「未初始化」状态：名字在环境中有绑定但值为未初始化标记；读它得到类型化错误 =UninitializedBinding{name, definition_site}=，错误带定义位置 span——与 =SymbolNotFound=（名字不存在）严格区分。
-2. =def=/=defvar=/=defn= 先落未初始化标记再求值右值：定义顺序即初始化顺序，这一顺序本身成为条款；函数体的前向引用天然合法（body 求值发生在定义之后），函数互引用无需显式声明。
+2. =def=/=defvar=/=defn= 先落未初始化标记再求值右值：定义顺序即初始化顺序，这一顺序本身成为条款；函数体的前向引用天然合法（body 求值发生在定义之后），函数互引用无需显式声明。*顶层与词法作用域的分界*（2026-11-30 补记）：顶层是渐进环境（跨 REPL 单元与库装载生长），不是词法作用域——名字在它的 =def= 执行之前不在环境里，故**顶层前向引用报缺名**（=SymbolNotFound=）；词法作用域进入时其定义集合已知，作用域内前向引用报 =UninitializedBinding=。两者都是错误，诊断语义按此分界。
 3. 编译器（zc 面）加「定义前读取」静态诊断，警告级不拒绝（REPL 渐进定义合法）；有调度会话的运行期读法同一条款。
 4. 三面（AST/meta/VM）错误形态一致，VM 面按 R-ERR-02 规则归 span。
 5. 合同清单：def 前/后读矩阵、=let= 外层引用、REPL 渐进定义、循环依赖下的诊断形态、静态诊断的误报反例（宏展开内引用）。
@@ -1724,7 +1724,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-065：续体跨宿主 callback 的 continuation barrier（OPEN-5 裁决）
 
-*状态：已采纳（语义裁决）；各 FFI 面落合同。裁决 OPEN-5。*
+*状态：已采纳（语义裁决）；实现合同已冻结（ADR-079 屏障合同收口：四关卡、invoke 点清单、统一错误形状、Capability 会话例外位），**落地实现已集成主 checkout**（2026-11-29：barrier.rs 域机制 + 入口词表四词 + ContinuationEscape=位 5 会话发布守卫 + rs/js/py/wasm 四面合同 23 条新测；只标记用户 call-cc 捕获，ADR-043 的 pending/pause 快照不标记），待合并。裁决 OPEN-5。*
 
 *背景*：eval-pipeline 规定「续体归属于明确的 VM／任务／会话；不能把外部句柄或 native 栈随意跨边界搬运。无法捕获或重入的外部调用边界必须明确拒绝」。续体的本质是冻结的 VM 栈，跨宿主边界搬运 = 把一段 VM 栈塞进宿主调用栈再跳回，除非两端表示完全兼容否则必然腐蚀宿主栈；但哪些 callback 场景允许捕获、拒绝的错误形态如何，未成文——每个 FFI 入口各自发明拒绝方式的话，嵌入者的错误处理无法统一编写。
 
@@ -1771,7 +1771,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-068：类重定义的事务化提交与惰性实例迁移（OPEN-8 裁决）
 
-*状态：已采纳（语义裁决）；机制随 zos 实现排期。裁决 OPEN-8。*
+*状态：已采纳（语义裁决）；**实现已落主 checkout（2026-11-30，待合并）**——类身份/修订模型（=ClassIdentity=／=ClassVersion=／=MigrationPlan=，class.rs/object.rs）、=update-class= 事务（diff → 兼容性检查 → 原子指针切换，缺迁移函数即拒绝回滚）、惰性实例迁移（首次触达升级、迁移失败则留在旧版本并报错）、在途版本钉（分派解析时钉帧，提交不影响在途调用）、槽声明类型（=:type=）参与 diff；三面（AST/meta/VM）共用同一事务核心，=update_class_contract.rs= 10 条通过，=zos_contract.rs= 的重定义段改写为新合同后 10 条通过。决定 4 的「跨版本共享引用」以「新旧版本实例可同时存在、未触达者仍是旧版本、跨版本读写经迁移函数定义的槽映射」落地。裁决 OPEN-8。*
 
 *背景*：zos-spec 已定类重定义目标合同：逻辑身份与修订可区分、实例迁移协议、在途调用不得混用不兼容版本；急切／惰性迁移、更新的原子范围、在途调用版本固定方式待裁决。急切迁移在迁移进行到一半时世界是新旧混合的，满足不了「在途不混用」；纯惰性迁移挡不住「调用中途版本切换」。只有提交原子化从构造上满足该硬要求。
 
@@ -1787,7 +1787,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-069：集合值模型与集合操作语义（L05 + FIX-LIB-1 裁决）
 
-*状态：已采纳（语义裁决）；Set 值类型与操作重写分阶段，未落地前现行合同（含 VERIFY-LIB-1 缺陷行为）继续有效。收编 ADR-058 决定 3 的 L05 裁决与 12 章 FIX-LIB-1。*
+*状态：已采纳（语义裁决）；**实现已落主 checkout（2026-11-29，待合并）**——独立 Set 值类型（value.rs 的 Set 表示 + collections.rs 原生面 + reader/image 往返 + core.zio/stdlib 收敛 + libs/std/persistent.zio 的 Set 语义对齐）。合同 `collections_set_contract.rs` **15 条已通过**：Set 读写/类型/无序相等/哈希键互换/镜像往返；conj 与 into 对 list/vector/Set/map/nil 的目标和来源矩阵及拒绝形状；disj/contains；默认 sort 三同质域与混域拒绝；persistent Set 行为一致。收编 ADR-058 决定 3 的 L05 裁决与 12 章 FIX-LIB-1。
 
 *背景*：=#{…}= 读法是 map-backed set（ADR-058），但 =conj=/=into= 遇 map/set 降级成 pair vector——=(conj {:a 1} [:b 2])= → =[[:a 1] [:b 2]]=、=(conj #{1 2} 3)= → =[[1 true] [2 true] 3]]=——读法宣称「这是集合」而操作按向量世界观工作，同一值被两套语义撕裂；且无 =disj=/=set?=，集合不是一等公民。map-backed set 是脚手架而非终态。
 
@@ -1904,3 +1904,200 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 2. 板载为验证线：ESP-IDF elf/QEMU 优先，实板以带 PSRAM 的目标（S3+N8R8）验证堆余量与 =esp_tinyusb= HID；无 PSRAM 目标的降级备案 =「只加载 stdlib 不含自举编译器」的精简 profile。
 3. 两轨互不阻塞：轨 2 的里程碑 B（Zio 驱动键盘出键码）可由任一轨达成——宿主机 codegen 出键位图刷入 QMK 即达成用户可见目标，板载 runtime 达成语言自举目标；两个里程碑分开记账。
 4. 仓库补丁（Cargo.toml target gate、eval.rs cfg、portable-atomic）在 CI 可验证策略决定后合入 main；此前存档于 esp32-milestone-a.md。
+
+#+HTML: <a id="adr-077"></a>
+
+* ADR-077：值表示——语义/表示解耦、canonical-NaN 不变量与 per-target repr 政策（地基战役 B 轨 B1 锚定件）
+
+*状态：已采纳（语义裁决）；enum 默认表示即现状零迁移，native-64 优化层凭实测立项（ADR-040 同门）。修订 ADR-040 约束行。五段全文（现状盘点/候选空间/迁移影响/风险）存 [[drafts/adr-077-value-repr.org][adr-077-value-repr.org]]。*
+
+*背景*：地基战役「先打好语言地基」（2026-11-29）立项，裁决准则「不考虑成本，主要正确性和后续发展」。外部复盘文档（ChatGPT 产，未入库）提议 Value 全局 NaN-boxing u64，审查发现两个方案级硬伤：①指针标签 0x7FF9/7FFA/7FFC/7FFD 落在 IEEE-754 quiet-NaN 区，带载荷 NaN（硬件可产、FFI 可产）与标签*精确位型*重合即被解箱器误读为指针——内存安全级缺口；②48 位载荷对 aarch64 LVA 52 位 VA 不通用、wasm32 无宿主指针、ESP32 32 位——不是「全局」方案。现状 Value 为 Rust enum 24 变体 32B（value.rs:390-397 const 断言，ADR-040 装箱实测 −41.5%/−11.1%）；全仓无任何 NaN 位型规范化（wire FloatBits 四处、host f64 字节面、js Float 直通均可注入载荷位型驻留 Value）。
+
+*决定*：
+
+1. 采纳 per-target repr 政策：语义面（R-VAL-01..10 + AST/meta/VM 三面合同）是唯一合同面，承载表示按目标分层——全部目标以 Rust enum 为默认与正确性基线（零迁移）；native-64（x86_64/aarch64）允许 NaN-boxing u64 等位级打包仅作*优化层*，前提两条：canonical-NaN 不变量全链生效 + 指针以 ≤48 位承载（句柄化由 ADR-078 提供）；wasm32/ESP32 不引入 NaN-boxing，专用表示（u32 句柄索引）另立评估。
+2. canonical-NaN 不变量（对任何位级打包表示生效）：canonical 位型集 = {0x7FF8_0000_0000_0000, 0xFFF8_0000_0000_0000}——+nan/−nan 保号去载荷（保号使 ADR-070 的 =#f(nan)/#f(-nan)= 两形态继续可观察）；进入语义值域的每个 NaN 在边界规范化，边界清单闭列：算术出口、reader 字面量、wire/image 反序列化、FFI 进出口、打印与调试取位探针，*新增入口必须进清单*；解箱判据只认 canonical 位型精确匹配，指针标签禁用 quiet-NaN 两区（0x7FF8–0x7FFF 与 0xFFF8–0xFFFF）任何位型；debug 断言全开 + release 边界保留 O(1) 位校验——release 下遗漏路径的失效模式是内存不安全，不用构建形态换安全。
+3. 可变性分类（ADR-078 屏障面的唯一依据，扩列不缩列）：立即值（Nil/Boolean/Integer/Float/Char）；不可变结构共享（List/Vector/Map/Set/BigInt/Rational/Complex/String/Symbol/Keyword）免写屏障；不可变身份（Function/Macro/Condition/Continuation）；可变单元（Env/Object/Buffer/Future/Channel/Package/update-class 事务单元 + ADR-080 绑定 doc 侧表）= 屏障面。
+4. =!Send= 守卫替代（ADR-014 修正案）：单线程合同不变（跨线程只传消息，值转移走 wire/镜像）；合同实现位置从类型传递性（Gc/Rc 间接 =!Send=）改为表示层显式绑定——优化层 Value 承载 =PhantomData<Rc<()>>= 形态堆绑定标记 + compile-fail 哨兵（=&'static ()= 是 Send 不作守卫），零运行时成本；enum 行天然 =!Send= 无需此机制。
+5. 栈值布局基线（ADR-079 捕获故事的输入）：捕获即拷贝成本基线 = O(深度) × 帧值数 × sizeof(Value(目标))，64 位 enum 32B/值；O(1) 目标（分段栈）取舍归 ADR-079，本文不预支。
+6. 合同清单：nonfinite_float_contract 扩 wire 非 canonical NaN → canonical 化、FFI 带载荷 NaN → canonical 且打印两形态；优化层立项附 Criterion 前后对照 + bench.sh 冷窗口复测（退化即回退），同一合同套件跑两种表示；size_of 断言按目标钉住 32 位布局；优化层标签分配表实现前定稿评审（本文只封顶约束）。
+
+#+HTML: <a id="adr-078"></a>
+
+* ADR-078：内存管理（GC）架构——非移动基线轨、屏障面登记与纤程 rooting 合同（地基战役 B 轨 B2）
+
+*状态：已采纳（语义裁决）；基线轨 = 现状架构零迁移，本 ADR 无实现项。五段全文存 [[drafts/adr-078-gc.org][adr-078-gc.org]]。*
+
+*背景*：ADR-031 落定 per-thread 堆 + 强计数 + 非移动标记清扫环回收，1266 tests 运行其上；ADR-022 有意不裁决堆表示。B1 政策表把 aarch64 优化层的「≤48 位句柄化」前提显式指给本文；B3 栈捕获要消费根集/safepoint 合同（ADR-067 fiber park 与 ADR-032 pause_resume 都把「快照持 Gc 句柄即显式外部根」当既成合同，但根集构成与 safepoint 放置原则从未成文）；ESP32 里程碑 A 后碎片风险从未进 RAM 账。
+
+*决定*：
+
+1. 收集器轨道：非移动标记清扫 + 强计数环回收是*全部目标*的首选与正确性基线轨；本 ADR 零架构迁移；「不可引入分代或增量收集」（ADR-031）延续有效；第二收集器走新 ADR。
+2. 非移动性是借用安全的结构前提：=Gc::deref= 的 =&T= 与 RefCell/Mutex 借用可跨收集安全点存活（=TRACE_CONTENDED= 为结构性证据）；任何引入单元移动或地址复用的改动顶撞本条，必须以压缩轨 ADR 收口。这是 B3 可依赖的最硬承诺。
+3. 句柄层不交付（对 B1 冻结点的显式回答）：≤48 位句柄/偏移间接层现在不交付——它对压缩轨*必要不充分*（不解决内部借用跨单元移动），唯一宽度消费者（aarch64 优化层）自身未立项且收益估计未经实测；ADR-077 政策表 aarch64 行按其表列说明*降级 enum-only 执行*——互锁正向工作的预期结局之一，不是失败。
+4. 压缩可选轨登记为条件性方向（不封死、不预支），立项必须过三门槛另立 ADR（ADR-031 替代关系条款先例）：①借用纪律证明——全站点证明无内部借用跨收集点或给出 pin/defer 协议并证明完备；②实测证据——Criterion 链证明 GC 成本或指针宽度是主导因素（现行证据反方向：GC 非主锚点因素）；③迁移方案——Trace 签名、注册表、身份面（ptr_eq/cell_id/dispatched/Env Debug）、image/restore、121 Gc::new 站点的完整清单与评审。
+5. 屏障面登记（唯一依据 = ADR-077 可变性分类，扩列不缩列）：基线轨*零写屏障*是结构性事实——非移动（地址终身稳定）+ 每轮收集从零全量重算 incoming（无增量状态可被漏记腐蚀）+ 漏记方向恒为保守保留；可变单元全列（Env 三 RefCell/Object 槽/Future 交付写/Channel 入队/Package use 面/update-class 事务单元/ADR-080 绑定 doc 侧表）是可选轨的写屏障义务面；新增可变单元必须进列（完备性义务，三门槛 ADR 评审必查）。
+6. 根集合同：根 = 一切存于 Rust 存储的 Gc 句柄（强计账推断），无根注册表、无 flush 义务；推论——快照（Continuation/PausedRunState/Fiber）存于 Rust 存储即根自动成立，无需向收集器登记；*B3 改捕获形态不得触碰本条*。
+7. safepoint 放置原则：收集安全点 = 分配点（=Gc::new= → =maybe_collect=）+ 显式入口（gc-collect/force_collect/宿主 API）；预算检查点与暂停捕获检查点不是 GC 安全点；park/deref park 不触发收集、只产生快照；借用争用整轮延后（=TRACE_CONTENDED=，不做增量标记）与分配点安全点在非移动基线轨上自洽。
+8. finalize 裁决：不提供语言级 finalize/finalizer 原语（沿 ADR-031「不可逆外部资源的关闭不委托给 finalizer」）；资源清理语义面 = dynamic-wind/unwind-protect（ADR-063）+ 预算规则（ADR-064）；*复活结构禁止*——清扫两段式 + dead 标记 + collecting 再入守卫使释放决策做出后不存在用户可触达钩子；堆存值类型 =impl Drop= 只允许非分配、非 =Gc::new= 清理，Drop 运行时机不是语言可观察面。
+9. per-target 政策表：全目标基线轨；aarch64 行显式降级声明（句柄层不交付 → B1 优化层前提不成立 → enum-only）；ESP32 碎片为实测门槛（里程碑 B/C RAM 实测把碎片曲线列入验收项）；语义面唯一可观察 = =(gc-collect)= 统计 + HeapStats/live_cell_types 诊断。
+10. 合同清单：heap_lifecycle 九测全数保持绿 = 语义面不变判据；新增绑定 doc 侧表存活/回收一条（随 080）、Set 环回收一条（随 069）；Trace 完备性义务成文（新入堆类型 impl 与定义同文件；双列审查——遗漏子女=保守泄漏、误访非子女=唯一内存腐蚀路径）；=size_of::<Gc<T>>= 断言随实现合同钉住（ADR-031「24 字节」口径漂移待实测核对，登记 00 章文档一致性）。
+
+#+HTML: <a id="adr-079"></a>
+
+* ADR-079：栈架构×续体表示——捕获即拷贝最终合同、屏障合同收口与 G1 并入（地基战役 B 轨 B3 收口件）
+
+*状态：已采纳（语义裁决）；栈架构零迁移（捕获即拷贝定版）；屏障合同与 G1/G2 实现已集成主 checkout（2026-11-30，待合并）：五行逃逸矩阵、dispatch-marker ABA 修复、restart 双报归因；capture anchors 与深度扫描已测并记入 `benchmarks/history/capture-anchors-2026-11-30.md`。本文仍是 ADR-065/067 两行实现合同的冻结依据。收编 00 章 G1/G2、ADR-065 实现合同与外部 uncloneable 屏障提案。五段全文存 [[drafts/adr-079-stack-cont.org][adr-079-stack-cont.org]]。*
+
+*背景*：VM 帧链住堆（=calls: Vec<CallFrame>=，engine.rs:300 注释明言「Suspended compiled calls live here, not on the Rust call stack」），续体 = 冻结 VM 栈快照（=CapturedFrame= 深拷贝，7 捕获站点），捕获成本 O(深度) 且 Criterion 十锚无捕获锚——O(深度) 实测基准缺位是必须诚实登记的证据缺口。批次一登记的 G1（逃逸通路 extent 钩子覆盖不全）按地基蓝图不进候选池、直接并入本文。外部复盘文档的续体 Move/CoW 状态机（=take()= 后二次 resume 无物可还原）与 uncloneable 第二套屏障提案待收口。
+
+*决定*：
+
+1. 栈架构定版：堆上连续帧链 + 连续操作数栈 + *捕获即拷贝维持为最终合同*，覆盖全部 7 捕获站点（call-cc/pause/park slice/handle-exit/perform/delimited pending）及其后继；混合候选（捕获/溢出时分段）动机面不成立——帧链已住堆，深递归无 Rust 栈溢出问题，分段栈唯一优化的就是捕获那一瞬，不进入裁决。
+2. 捕获成本封套（最终合同的诚实陈述）：O(深度) × Σ帧(操作数栈 + 局部槽 + handler 表 + error env) × sizeof(Value(目标))（64 位 32B/值、32 位 ~16B/值）+ O(动态链长度) × sizeof(DynFrame)；不进语言承诺；「捕获不构成主导成本」目前是结构论证 + 无反例——*Criterion 捕获锚两枚（call-cc 捕获、暂停捕获）+ 深度扫描一次为实现合同件义务*；2026-11-30 修复后的主 checkout 已完成一次测量并记录于 `benchmarks/history/capture-anchors-2026-11-30.md`：两条捕获曲线都随深度增长，深度 100/1000 的中位数高于无捕获递归基线。该记录是 dirty-tree 单次 in-process 证据，不是跨版本性能结论；若后续测量推翻结构论证，三门槛①即满足。
+3. 分段栈重新开放三门槛（与 ADR-078 压缩轨同构；满足全部三条 + 另立 ADR 方可立项）：①实测证据——捕获成本在目标工作负载构成主导因素；②消费者证明——存在真实程序形态必须 O(1) 捕获，非推测性动机；③迁移方案——7 捕获站点、3 invoke 点、resume 机器、全部深度坐标不变量（=DynFrame.owner=、=HandlerFrame.dyn_boundary/error_depth/stack_len=、restart 截断）、借用安全论证（段不搬移不压缩——ADR-078 条文 2）、根面 Trace 论证的完整清单与评审。
+4. 续体方向不动摇：完整 call/cc 一等、可多次调用（ADR-023）+ 续体携带多值（ADR-073）是本文与未来任何栈架构变更的不可推翻前提；Move/CoW 否决存档（=take()= 后二次 resume 无物可还原；连续 =Vec= 帧链扩容 =memmove=，「连续栈 + 捕获零拷贝」结构不存在第三形态）。
+5. 屏障合同收口（ADR-065 与外部 uncloneable 收口为*一份合同*，四关卡）：关卡 1 捕获标记——barrier 域（宿主调用入口到返回的动态范围）内捕获即打 =boundary= 标记；关卡 2 invoke 点拒绝——清单三处（=exec_call= 编译调用面、=call_value= native/HOF 回调面、=funcall=/=apply= 路由），新增可调用通道必须进清单；关卡 3 归属检查——run_token，跨 form/cross-run 拒绝（既有合同收编为关卡）；关卡 4 表示边界——镜像 =Savability::Refused=、js/py/wasm 值边界无续体形态。越界调用统一类型化拒绝 ={:type :continuation-barrier :boundary <入口>}=（入口词表 =:host-callback=/:js-callback/:py-sidecar/:wasm-export）；*barrier 只拒越界重入，不拒域内捕获与同步转移*（escape_then_resume 正例不回退）；Capability 新增会话例外位（候选名 =ContinuationEscape=）——例外只解除关卡 2，关卡 3 独立有效，唯一合法跨激活续行 = 例外 + ADR-032 resume 协议。
+6. G1/G2 并入（逃逸通路 wind after 义务矩阵）：=dynamic-wind= 的 after 桩在 uncaught 条件逃逸/rethrow 逃逸/zos =try= 捕获三种通路下*必须按动态深度序执行全部存活 extent 的 after*——与 =unwind-protect= 清理同一条 unwind 控制器承载，失败同用 =WithCleanupError= 折叠（G2：restart 形状双报同形）。*已落地（2026-11-30）*：unwind episode 记录原始错误，restart control transfer 不替代 cleanup fold 的 cause；dispatch marker 持有 Condition cell 并由外层 run-loop guard 清理，避免 GC address reuse 和跨 run root 滞留。新五行合同通过，=dynamic_wind_contract= 18/18、=termination_priority_contract= 6/6。
+7. 纤程三形态同机器：call-cc 捕获（整链克隆不 drain、values==peek()=）、effect park slice（own frames drain 到 dyn_base、values==None=）、暂停捕获（克隆并 clear、values==peek()=）——*drain 与否是本质差异*；freeze 语义（不跑钩子不清理）为 park/pause 共同承诺；ADR-067 deref park 沿 park 行口径（067 行实现合同在此冻结）。
+8. 多值边界：=Continuation.values= 字段语义不变；barrier 拒绝发生在 invoke 分派最前（多值投递之前），拒绝不产生多值投递面；暂停/恢复投递与 effect resume 保持单值（ADR-073 决定 3）不动。
+9. 合同清单与实证：核心控制套件在 G1/G2 修复后保持绿——continuation 24/24、dynamic_wind 18/18（含五行义务矩阵）、multiple_values 29/29、pause_resume 10/10，另 termination_priority 6/6；barrier 合同 rs/core 14/14、js 3/3、py 2/2、wasm 4/4。Criterion 捕获锚与深度扫描的 11/30 测量记于 `benchmarks/history/capture-anchors-2026-11-30.md`。spec 00 章 G1/G2 销账、07 章 R-CTRL-05/06、13 章 barrier 条款、14 章 Capability 位已更新。
+
+#+HTML: <a id="adr-080"></a>
+
+* ADR-080：docstring——注释归附制（地基战役 D 轨 D1）
+
+*状态：已采纳（语义裁决）；实现分阶段——注释归附合同冻结，值字段落地排期读 ADR-077 定稿；reader 归附面裁决并进 ADR-061 阶段二实现（附两护栏）。收编 ADR-047 注释归属为语言合同。五段全文存 [[drafts/adr-080-docstring.org][adr-080-docstring.org]]。*
+
+*背景*：ADR-047 是*提取器合同*——文档合法性由约定定义，语言与运行时对归附注释一无所知：def 族求值后文档就地丢失（Function/Macro/GF/Class/Slot/Module 均无 doc 字段）、=documentation= 访问器不存在（查询面只有 describe/help/apropos 返回 map）、wire/image 不带 doc（无源文本的制品档永远无文档）、查询面 post-hoc 每次重读源码全文且 GF/类/槽零提取。头位字符串 docstring 被用户裁决否决（2026-11-29：多行文本不便捷、每个 def 形态都要让出参数位、伤语言干净度）；=doc:= 前缀复活顶撞 ADR-047 已裁决退役。
+
+*决定*：
+
+1. *注释归附制*：紧邻定义的多行 =;;= 注释即该定义的文档——ADR-047 归属规则升格为 reader 合同，表面零新增语法、全仓零迁移（同样的注释、同样的书写，从「提取器这么解释」变为「语言这么读取」）。reader 归附规则如实升格 query_metadata.rs 实证语义：连续块整体归附、空行断开、文件顶块归模块文档、=─= 分隔线重置、行内尾注与嵌套位置注释不归附、只认 =;;= 前缀行（=doc:= 保持退役等价、=;= 单分号与块注释不归附）、格式头语义不变。
+2. def 族提升表：defun/defn→=Function.doc=、defmacro→=Macro.doc=、defgeneric→=GenericFunction.doc=（GF 文档=通用合同）、defmethod→=Method.doc=（方法限制，不并入 GF）、defclass→=Class.doc= + 槽列表内紧邻块→=SlotDefinition.doc=、module→Module 记录 doc（文件头块即模块文档）、defvar/defparameter/defconstant/def→Env 绑定 doc 侧表（沿 =Env.fns= 装箱先例；值不可包壳）。doc 属于值不属于名字——随值复制传递别名共享（native metadata 同一先例）；绑定 doc 例外随绑定单元，重定义覆盖。
+3. 访问器：读 =(documentation x)=（符号按 Lisp-2 解析序、一等值、槽访问器名、模块名；missing/unknown 一律 nil，三态区分保留在 describe 面结构化字段）；写*setter 先行* =(set-documentation x doc)=（setf/place 全仓未实现且被 ADR-053 明确排除——setf 落地后 =(setf (documentation x))= 降为薄糖，届时另立 setf ADR）。查询与运行分离（沿 ADR-025/047：documentation/describe/help/apropos 不执行目标）；post-hoc 提取降级 fallback（只读、标记来源、终极退役）。
+4. 语言承诺面：doc = 纯文本（剥前缀与格式头）+ 首行摘要约定（不解析不强制）；签名从 lambda list 自动提取；examples = 注释内 Org/Markdown 代码块由工具层提取（沿 ADR-025 不自动执行）；语言层不承诺 Org/Markdown 解析。非 def 形态（fn/lambda/let 内部定义/任意表达式）的归附文档只住语法对象（随 ADR-061 阶段二），供工具层使用，求值不提升。
+5. natives 同合同：=NativeMetadata.doc= 即注册点静态 doc，与本合同同构（doc 属于函数值、来源=注册点），纳入同一 =(documentation x)= 读面；doc-format 显式未知保持。
+6. wire/image 与 strip：=WireFunction=/宏载荷增可选 doc 字段（Option 缺省不序列化）；image =ModuleRecord= 增模块 doc、记录 payload 增 doc、绑定 doc 随模块环境序列化；restore 后 =documentation= 直答不需源码在场（=source_text= 保留为调试职责不退役）；=zio build --strip-doc= 出制品档——doc 不写、符号身份与签名保留、strip 后 describe 的 documentation 键为 =:missing=（剥离与未知分开表示）。
+7. 打印往返排除：doc 是元数据非语法——print/read 往返不携带；从源码再读时归附合同确定性重建（同一源码→同一归附）；REPL 输入同样走归附，挂 doc 走 setter；宏生成代码挂 doc 走展开模板 emit setter 调用，不从调用点注释隐式继承。
+8. 值字段形状（ADR-077 互锁输入，已闭环）：doc 字段 = 堆内记录载荷（=Arc<String>=），不进栈值布局与 =sizeof(Value)=（077 开放问题 5）；绑定 doc 侧表属可变元数据已收列 ADR-078 屏障面（080 风险 3）。
+9. 合同清单：reader 归附规则 × 提升表 × 访问器 × strip 独立钉板（不与 061-2 卫生合同混测）；fmt 后归附不变一条（保附已实证 fmt.rs）；wire/image doc 往返 + strip 后 =:missing=；=(documentation x)= 四类目标各一；heap_lifecycle 绑定 doc 侧表一条（随 078 清单）；describe 面 GF/类/槽/模块 doc 字段补齐。载体裁决 = 并进 ADR-061 阶段二实现，护栏两条：归附合同独立钉板；061-2 排期受 B 轨影响时本 ADR 合同冻结不受阻塞（设计先冻结、实现随后）。
+
+#+HTML: <a id="adr-081"></a>
+
+* ADR-081：AMOP 开放——泛型函数的扩展点边界（地基战役 C 轨 C1）
+
+*状态：已采纳（语义裁决）；**实现已落主 checkout（2026-11-30，待合并）**——目标解析两种类型化失败（=GenericFunctionNotFound=／catch 类别 =symbol-not-found=；=NotAGenericFunction=／catch 类别 =type-error= 且带 =defgeneric= 指引），三面共用同一解析入口（=zos/gf.rs::resolve_method_target=）；新合同 =amop_contract.rs= **六条三面通过**（跨模块扩展可见／缓存失效／在途固定／歧义／目标解析两形态／内建扩展点预留）。09 章 R-ZOS-03 增「扩展点权限」段、R-ZOS-04 注明反射面读到的是全局方法集。Wave C 第一项。五段全文存 [[drafts/adr-081-amop.org][adr-081-amop.org]]。*
+
+*背景*：对象系统已有完整泛型函数设施（defgeneric/defmethod、按特化类多路分派、before/after/around/primary 组合、call-next-method、CPL 优先级、歧义检测），但**扩展点权限边界无条款**——09 章 R-ZOS-03 只写分派形态，未写「谁能给谁加方法」。现状实现是「可见即可扩展」：defmethod 按名字在值槽解析目标 GF（zos_forms.rs:365-375），解析到即追加（gf.rs:70-79，追加并清 dispatch 缓存），跨模块导入的 GF 是同一对象故扩展全局可见；内建侧不存在 GF 设施（map/filter 是 native，结构上无法挂方法）。开放点不先定版，「库定义 GF、应用加策略」的组合模式一旦出现，行为就成实现偶然。
+
+*决定*：
+
+1. *现状定版为「可见即可扩展」*：defmethod 按名字在值槽解析目标 GF，解析到即可追加方法；扩展权不按定义者授权（否「定义者授权」的封闭方案，与 Lisp 生态 add-method 惯例相悖）。
+2. *扩展是追加不是改写*：新增方法不修改既有方法体，既有方法继续按原 specializer/qualifier 参与分派；新增后**既有调用点按新方法表重算**（add_method 清 dispatch 缓存已实现——gf.rs:76-79），条款化并合同钉住。
+3. *方法集全局共享（可见性条款）*：GF 对象跨模块共享，扩展导入的 GF 对该 GF 的所有使用者立即可见——09 章与库文档必须写明，否则用户误以为方法局部生效。这是开放方案唯一的真风险，靠文档与合同化解，不做机制隔离。
+4. *在途调用按进入时快照固定*：一次调用使用进入时的方法表快照，调用中途新增方法不影响在途调用（与 ADR-068 决定 2「在途版本固定」同构，粒度为方法表而非类版本）。
+5. *歧义规则保留*：两个适用方法 specializer 相同且 CPL 不可排序 → 类型化错误，不让注册顺序决定结果（现状 gf.rs:241）。
+6. *内建/宿主 GF 的扩展点默认关闭*：将来若引入内建泛型函数，其扩展点必须逐个显式开放（白名单式）——理由：native 的语义是语言内建合同，允许扩展等于让用户在不知情下改写语言语义。
+7. *目标解析失败类型化*：defmethod 目标既不存在、又是存在但非 GF（native/普通函数/值），报类型化错误并区分两种形态（现状一律 custom「generic function not found」），「存在但非 GF」须给指引。
+8. 合同清单：跨模块扩展一条（扩展后原模块同样命中）；缓存失效一条（在途既有调用点按新方法表重算）；在途固定一条（方法体内新增方法不改变本次组合）；歧义错误一条；目标解析错误两条（不存在 / 存在但非 GF）；内建 GF 不可扩展的拒绝形态一条（为决定 6 预留）。实现影响：error.rs 加类型化变体并替掉 zos_forms.rs:369 的 custom 文案（三面一致）；gf.rs 无机制改动仅补注释；新建 amop_contract.rs 钉六条；09 章 R-ZOS-03 增「扩展点权限」段、R-ZOS-04 注明反射面可见全局方法集。
+
+#+HTML: <a id="adr-082"></a>
+
+* ADR-082：CFFI Tier1——C ABI 面的第一层合同（地基战役 C 轨 C3）
+
+*状态：已采纳（语义裁决）；实现合同已冻结（映射集 + 所有权 + 授权 + 回调入屏障清单），落地排期依赖批次二 065 屏障合同先行。Wave C 第三项。五段全文存 [[drafts/adr-082-cffi-tier1.org][adr-082-cffi-tier1.org]]。*
+
+*背景*：四族 FFI 已交付（rs/host/py/js + wasm 导出面），C 家族缺席且理由明确——ADR-020 决定不预先批准 C ABI 形状、ADR-057 决定 2 把路径定为「先交付有显式合同的包装包」并点名 Zig 走 C ABI 或 WASM、生态路线图把「一次承诺 Node/npm/Python/C ABI 全覆盖」列为不做项、WP-09 禁止以 C ABI 名称冒充高层映射。13 章 R-FFI-06 的「完整值/错误双向映射」整体挂账（WP-09/ZIO-030），C 面若不先定自己的映射集就是放大挂账；ADR-079 条文 9.2 另留硬义务：未来 CFFI 面的可调用通道必须进 invoke 点清单。
+
+*决定*：
+
+1. *方向*：CFFI = Zio 调用 C 库（宿主方向）；**不提供** Zio 导出为 C 库的嵌入面——导出面需稳定 ABI 与版本化引擎包（R00 未开工），其正确性依赖尚未裁决的表示层与栈合同，触发条件另议。
+2. *形态*：沿 ADR-057 决定 2「先交付有显式合同的包装包」——不引入裸 FFI 声明语法；C 面同样走构建期解析并生成桥，声明进既有 manifest 机制，声明即合同、无隐藏默认值。
+3. *值映射（Tier1 允许集）*：仅显式声明的整浮标量（i8..i64/u8..u64/f32/f64）、NUL 结尾字符串、字节缓冲、不透明指针句柄；不按 C 名称自动映射。struct/union/变长数组/函数指针/位域 → 类型化拒绝并指向「需包装包」。
+4. *所有权与释放*：C 分配的对象不由 GC 释放——必须绑定显式释放函数（生成桥暴露为 Zio 可调原语）；句柄在 Zio 侧是不透明值，释放后使用报类型化错误；句柄不得进入镜像（与 ADR-032 镜像边界同款）。
+5. *授权*：C 库的文件/网络/进程/环境变量能力必须走既有 Capability 授予路径（fail-closed，与 host/ arm 同构）；C 面不得成为绕过授权的后门——声明中出现的能力即视为该会话所需能力，未授予则该绑定拒绝而不存在；前缀名与 grants 仍由启动器/宿主决定。
+6. *回调*：C 回调进 Zio = 宿主回调面，必须进 ADR-079 条文 9.2 的 invoke 点清单（完备性义务），错误形状沿 9.3 同形同词表（新增 C 回调入口标识）；回调内捕获的续体不得交给 C 侧保存；Capability 例外位同口径适用；Tier1 禁止跨线程回调。
+7. *不做清单*：不承诺 Node/npm/Python/C ABI 全覆盖；不以 C ABI 名称冒充高层映射；不做裸 FFI 声明语法；Tier1 不做 struct/union/可变长数组/函数指针映射；不做 Zio→C 导出面；不做跨线程回调。
+8. 合同清单：构建期桥生成一条（声明→桥，映射类型可查、生成物可审）；值映射往返一条（标量 + 字符串 + 缓冲，含精度与字节序声明）；未声明类型的类型化拒绝一条；释放语义一条（C 分配对象不被 GC 释放、句柄显式释放、释放后使用报类型化错误）；授权 fail-closed 一条（未授予能力的 C 绑定不存在，形态与 host/ 一致）；句柄不可入镜像一条；回调面进屏障清单一条（回调内捕获续体越界 → continuation-barrier 拒绝）+ 正常回调不误伤一条。实现影响：无现有代码迁移；13 章新增 R-FFI-08（C 面 Tier1，已裁决·落地中），R-FFI-06 注明 C 面自有映射集；ADR-079 条文 9.2 invoke 点清单新增 C 回调入口一项、错误词表新增 C 回调标识；新建 cffi_contract.rs 钉八条。排期依赖：C 面落地不得早于批次二 065 的屏障合同。
+
+#+HTML: <a id="adr-083"></a>
+
+* ADR-083：module 合同冻结——两种模块形态的等价性、导出面与边界（地基战役 D 轨 D2）
+
+*状态：已采纳（语义裁决）；实现合同已冻结（两面等价 + 显式失败 + 导出面 + 授权面 + conformance 覆盖），落地随批次二后续。Wave D 第二项。五段全文存 [[drafts/adr-083-module-contract.org][adr-083-module-contract.org]]。*
+
+*背景*：10 章模块面有八条条款（R-MOD-01..09）+ defpackage + 授权面，但合同不闭合——两条形态的等价性无条款且实现已分叉且**静默分叉**：内联 =(module :m2 … :export (list :f))= 在 AST 求值面工作正常，在 VM 生产路径（run_source，CLI 脚本默认路径）下 module-exports 返回空、限定调用 m2/f 报 symbol not found（use-zio/zio#53，2026-07 zioge P1c 实证）——违反 ADR-021 唯一权威纪律。根因：zc 编译面有 zc-module 并发射 [:module] 指令（compiler.zio:992-998，:1548 派发），VM 执行器**无该指令处理**（vm/engine.rs 全文的 "module" 只指 ModuleArtifact）；AST/meta 面走 special/mod.rs:132 → module_forms::do_module。文件模块形态（顶层 defun + (export name)）走装载路径不受影响——可用性取决于怎么写而非合同说什么。
+
+*决定*：
+
+1. *两种形态都是一等形态，且必须两执行面等价*：内联 =(module …)= 与文件模块都在合同内，任何形态在 AST/meta/VM 三面的可观察行为必须一致——分叉是缺陷不是方言。VM 执行器必须补 [:module] 指令处理。
+2. *静默失效一律禁止*（硬条款）：任何形态在某执行面「什么都没发生」（导出面空、限定调用 symbol not found、module-exports 空）都属缺陷；补指令前 VM 路径遇内联 module 必须显式类型化错误而非静默跳过——先止血再补齐。
+3. *导出面合同冻结*（R-MOD-02 现状即合同）：导出面 = :export 子句 ∪ (export name…) 调用；导出名必须自有绑定，继承名不可导出（错误形态已定）；未导出名从模块外不可见（含 :refer 显式点名）。
+4. *注册语义冻结*（R-MOD-01 现状即合同）：定义完成即注册；同名重注册替换旧模块且即刻可见，旧引用别名不自动跟随。
+5. *包与模块边界冻结*（R-MOD-10 现状即合同）：包管符号身份（intern），模块管代码装载；两者不合并、不互相代理。
+6. *脚本模式授权面定版为「无」*（R-MOD-11 从「未定义」升必须）：普通脚本模式不得假设存在任何宿主配置读法（argv/config/进程/网络均不在内）；宿主能力授权路径只存在于 --app 装载面；脚本要读配置走显式参数或显式授权入口——具体形态与 ADR-084（unbound-capability 解耦）同批裁决。
+7. *conformance 覆盖补齐*：R-MOD-06/07/08/09 各补至少一条；并补「两执行面等价」双面用例（同一内联 module 在 AST 面与 VM 面的导出面与限定调用结果相同）。
+8. 合同清单：内联 module 两面等价一条；VM 面遇未支持 module 形态报类型化错误（不得静默）一条；导出面并集语义一条；自有绑定校验一条；未导出名不可见一条；同名重注册替换即刻可见一条；脚本模式无宿主授权一条；包模块边界一条。实现影响：vm/engine.rs 增 [:module] 指令处理（注册 + 导出面 + 限定名解析）；compiler.zio 的 zc-module 发射面按对齐后的指令微调；10 章 R-MOD-01/02 补「两面等价」、R-MOD-11 升级级别、更新覆盖表；新建 module_contract.rs 钉八条。
+
+#+HTML: <a id="adr-084"></a>
+
+* ADR-084：unbound-capability 解耦——能力授予与名字绑定的分离（地基战役 D 轨 D3）
+
+*状态：已采纳（语义裁决）；实现合同已冻结（唯一授予机制 + 统一 fail-closed 口径 + 解耦 + 显式 unbound），落地随批次二后续。Wave D 第三项。五段全文存 [[drafts/adr-084-unbound-capability.org][adr-084-unbound-capability.org]]。*
+
+*背景*：能力面今天有**两套并行授予机制**与**两种 fail-closed 口径**，均未成文——①=Capability= 位集合（harness.rs:82-88：FileRead/FileWrite/Network/ProcessSpawn/JsEngine；会话构造时授予，harness 自身永不授予，:59）与脚本级 =ScriptGrants= 旗标（cli/src/main.rs:154-180：argv/exit 两个 bool，不进位集合）；②=host/= 臂面缺授权时「绑定存在但拒绝」（13 章 R-FFI-02，capability-denied）而脚本 grant 面缺授权时「绑定不存在」（main.rs:195-196 明写 heads 报默认 symbol not found: host/argv）——同一件事两套答案，脚本作者无法分辨「名字不存在」与「有名字但本次没授权」；③模块与能力的关系无条款（require/import 是否隐式授予、模块能否携带能力均未定）；④会话能力集合不在运行信封里，嵌入宿主无法内省。
+
+*决定*：
+
+1. *授予机制唯一化*：=Capability= 位集合是唯一的会话能力授予机制；脚本级 =--grant= 的 argv/exit 并入同一位集合（新增 Argv/Exit 两位，位序与 ADR-079 条文 9.4 的 ContinuationEscape 协同排定），取消并行旗标机制。
+2. *能力门控的名字始终绑定*：能力门控绑定始终存在于语言面；会话未授予该能力时，调用得到类型化 capability-denied，绝不表现为 symbol-not-found——名字存在、缺的是授权，错误形态必须如实反映。
+3. *fail-closed 口径统一到「绑定在、调用拒绝」*：host/ 臂面现行合同不动；脚本 grant 面从「名字缺席」改为「绑定在 + 调用时 capability-denied」。
+4. *启动器侧错误仍由启动器拒绝*：未知 --grant 名、能力名拼写错误等是启动器错误——运行直接拒绝、不执行脚本；与决定 2 不冲突（启动器拒绝在运行前，调用点拒绝在运行中）。
+5. *授权与绑定解耦*：require/import 模块不隐式授予任何能力，模块不携带能力；能力只来自会话授予与启动器决定（与 13 章「前缀名的安装由启动器/宿主决定」一致）。
+6. *「未授予」是显式状态*：会话能力集合是运行信封的一部分，嵌入宿主可内省；「声明了能力但未授予」由启动器在启动时拒绝，不留给脚本在调用点发现。
+7. *错误类别沿七个现行 catch 类别不变*：capability-denied 归 error 类别（11 章 R-ERR-05 不增第八类），但靠错误对象的 :type 与消息与 symbol-not-found 严格区分。
+8. 合同清单：Capability 位集合是唯一授予机制一条；缺授权的能力门控绑定 → capability-denied（不是 symbol-not-found）两条（host/ 臂面 + 脚本 grant 面）；未知 --grant 名 → 启动器拒绝且脚本不执行一条；require/import 不隐式授予一条；会话能力集合可内省一条；默认会话能力集合为空（脚本默认面 capability-free）一条。实现影响：harness.rs 的 Capability 枚举增 Argv/Exit 位 + CapabilitySet 随信封可内省；cli/src/main.rs 的 ScriptGrants 改为位集合解析、install 改为「始终绑定 + 调用时检查」、:195-196 注释改写；contribs/native/host 脚本面词汇表对齐；error.rs 复用现有 CapabilityDenied 形态（文案与 host/ 侧 capability-denied 同族）；13 章 R-FFI-02 补脚本面同口径；11 章 R-ERR-05 补归类说明；新建 capability_contract.rs 钉六条。兼容：未授权调用的错误形态由 symbol-not-found 变 capability-denied——属更准确的修正，须在合并说明点名。
+
+#+HTML: <a id="adr-085"></a>
+
+* ADR-085：类型层级与条件类型——Zio 的类型判定边界与槽协议五态（地基战役 D 轨 D4）
+
+*状态：已采纳（语义裁决）；实现合同已冻结（五态读法 + 判定入口唯一 + initform/initarg 次序），落地随批次二后续。Wave D 第四项，收 0.7 战役挂账 #73 第三项。五段全文存 [[drafts/adr-085-type-hierarchy-slots.org][adr-085-type-hierarchy-slots.org]]。*
+
+*背景*：zos-spec:26 要求槽协议区分五态（不存在/存在未绑定/nil/只读/被拒），现状只有两态（不存在 → slot not found；nil），且 initform 不解析（恒 None）、无写入口（实例语言级不可变）、initarg 覆盖次序未定——「未绑定」与「nil」在读法上无法区分，类初始化失败与显式置 nil 在下游无法分辨。两个上位问题共用同一判定基础：「值是否属于某类型」的判定入口散落各处（类身份、继承链 C3、specializer 动态分派各行其是）；条件类型在动态类型语言里的处理未定。issue #73 的前两项已由 ADR-081（歧义报告形式）与 ADR-068（类重定义迁移协议）收口。
+
+*决定*：
+
+1. *Zio 是动态类型语言，不引入静态类型系统*：值带自己的类；不引入静态返回类型；条件表达式分支类型不参与判定。后续任何类型能力不得暗渡静态类型。
+2. *类型判定入口唯一*：判断「值是否属于某类型」只有两个合法入口——①类身份 + 继承链（is-a：值所属类等于目标类或其 C3 继承链含目标类）；②协议/结构兼容（未来形态，Tier1 不引入）。新增判定必须走这两入口，不得各处自行实现「像不像某类」。
+3. *槽协议五态定版*：不存在 → 读报类型化错误 slot not found（现状不变）；存在未绑定 → 读得 UninitializedBinding{name, definition_site}（与 ADR-062 同族形态——未绑定不是一个值，故不给 nil）；nil → 正常读出；只读 → 读正常、写报类型化错误（**载体未达**，Tier1 无写入口，随写入口落地兑现）；被拒 → 读报类型化错误（**载体未达**，Tier1 无槽级授权设施，未来形态与能力拒绝同族）。
+4. *让「存在未绑定」真正可达*：initform 在**实例创建时**求值（不在定义时——定义时求值会让类定义产生副作用，破坏类是可重定义对象的语义）；求值失败 → 构造失败，不产生半初始化实例。
+5. *initarg 覆盖次序定版*：initarg 优先于 initform（先算默认值再覆盖）；同一 initarg 重复出现 → 后者覆盖前者（确定性，不报错）；initarg 指向不存在的槽 → 类型化错误。
+6. *未绑定与 nil 的分离*是核心收益：槽的未绑定读法与 ADR-062 的符号未初始化语义同族，工具层与错误处理只需认识一种「未就绪」形态。
+7. *条件类型不构成问题*：分支返回不同类的值合法且不报错（值带自己的类）；类型不一致只在有类型约束的位置出错，Tier1 的类型约束只有方法 specializer 一处且走动态分派（按实参实际类），故不产生类型不一致错误；未来引入协议或槽约束时报错形态为 type-error 同族，不新增类别。
+8. *类重定义后的层级*：继承链变化按 ADR-068 的事务语义（在途钉版本、实例惰性迁移）；类型判定按提交后的类版本判定，不引入跨版本混合判定。
+9. *协议留待*：结构兼容谓词 Tier1 不引入；若引入走决定 2 第二入口，且不得与类身份判定混用。
+10. 合同清单：类型判定入口唯一一条；槽五态读法各一条（只读/被拒以「载体未达」形态钉住，写入口落地时改断言）；槽未绑定读 → UninitializedBinding 同族一条；initform 求值时机一条（创建时求值、失败即构造失败不留半初始化实例）；initarg 覆盖次序一条；分支不同类型合法不报错一条 + 按实际类分派一条；类重定义后按提交后版本判定一条（与 ADR-068 同批）。实现影响：zos/object.rs 的 SlotDefinition 增未绑定表示与契约注释；zos_access.rs 的 slot_value_fn 增未绑定读法；zos_forms.rs 的 do_defclass 解析 initform、make_instance 增求值与覆盖次序；error.rs 复用 ADR-062 的 UninitializedBinding 形态（槽面填槽名与类定义位）；新建 type_hierarchy_contract.rs 钉七条。兼容：现状「未绑定读出 nil」改为「读出 UninitializedBinding」——属修正但可观察行为变化，须在合并说明点名。
+
+#+HTML: <a id="adr-086"></a>
+
+* ADR-086：letfn 绑函数命名空间——CL letfn 在严格 Lisp-2 下的归属（Wave A 补裁）
+
+*状态：已采纳（语义裁决）；实现已落主 checkout（core.zio 展开改 labels + 合同重写），待合并。Wave A 补裁条目：ADR-059 决定 7 与 ADR-072 决定 1 在 letfn 一个名字上的交叉点收口。五段全文存 [[drafts/adr-086-letfn-function-namespace.org][adr-086-letfn-function-namespace.org]]。*
+
+*背景*：ADR-059 决定 7（别名政策，永久）写着「flet/labels 为函数命名空间词法绑定……let/letfn/when-let 等保持现有形状为值绑定」——该句写于头位尚可回退读值槽的年代。ADR-072（2026-11-29）采纳严格 Lisp-2 并摘除回退：头位只查函数命名空间，词法帧层值绑定一律类型化拒绝（HeadValueHint），全局层仅保留可调用豁免段待 ADR-059 决定 1 落地。**两条裁决在 letfn 上给出互相矛盾的后果**：letfn 的实现（core.zio 的 let+set! 展开）把名字绑进值槽，回退一摘，它在 CL 规范位置 =(letfn [(f [x] …)] (f 1))= 上即不可用。集成 ADR-072 后整包回归实测红 4 处全部同源（stdlib_surface_contract 的 letfn 三例含编译面端到端一例 + 筛法例的 p 参数），证明这不是理论问题而是既有语料与新裁决的正面冲突。
+
+*决定*：
+
+1. *letfn 绑函数命名空间*：=(letfn [(f [x] body…) …] body…)= 的每个名字进函数槽，与 flet/labels 同一规则（ADR-044 B3.2）；展开改为 labels 特殊形式（labels 语义 = CL letfn 语义：自/互/前向递归在调用时解析；三面齐备——AST special/bindings.rs:383-466、编译面 assets/compiler/compiler.zio:1256-1312、元求值面 assets/interpreter/evaluator.zio:1362-1376）。
+2. *头位调用照常*：letfn 体里的 =(f 1)= 走函数槽解析，不需 funcall。
+3. *letfn 名字不是值*：需要函数对象时用 =(function f)=／=#'f=（ADR-044 值读规则，flet/labels 已如此）。与「值槽函数值须 funcall 调用」是同一枚硬币两面：函数住函数槽，既不自动可读为值，也不必经 funcall 才可调。
+4. *取代关系*：ADR-059 决定 7 中「letfn 保持值绑定」子句由本 ADR 取代（理由：该子句写于回退尚在的年代，回退摘除后该形状在规范位置不可用）；let/when-let/if-let 维持值绑定不变（它们绑的确实是值）。
+5. *错误形态*：specs 容器非表 → 类型化拒绝「letfn specs must be a list or vector」；单个 spec 形状错 → 由底层 labels 检查，消息带「flet/labels spec …」口径。
+6. *不放松 ADR-072*：头位仍只查函数命名空间，值槽函数值仍须 funcall/apply；letfn 只是把自己的名字放进正确的命名空间。
+7. *合同清单*：stdlib_surface_contract.rs 的 letfn 例重写（头位调用/互递归/空 specs/#' 读法/值读拒绝/形状拒绝）；lisp2_strict_head_contract.rs 增「letfn 绑函数槽、三面一致」一条；编译面端到端例保留不变。
+8. *文档口径*：活文档 =docs/plan/feature-matrix.md:26= 的「letfn（等价 let 绑定 fn 值）」改写为「绑函数命名空间」；=docs/design/adrs.org:1010=（ADR-035 决定原文）作为历史记录**不回改**，取代关系由本 ADR 承载；04 章新增 R-EVAL-15（letfn 条款）。
+9. *不做*：不引入双绑定（函数槽+值槽同绑）；不退役 letfn；不改 flet/labels；不动 ADR-059 决定 1 的 defn 迁移排期——但两条迁移同批收口更稳（决定 1 落地后 defn 名字同样不再是值，与本裁决口径一致）。
+10. *兼容面*：仓内 .zio 语料除 core.zio 的定义处外无 letfn 消费者，故无连带迁移；用户侧唯一可感知差异是「把 letfn 名字当值传」需写 =(map (function f) xs)=（Lisp-2 既定代价，flet/labels 已如此）。
+

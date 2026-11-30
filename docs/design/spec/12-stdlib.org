@@ -41,15 +41,16 @@
 - 正文：=(list …)= 构造 list；=(vector …)= 构造 vector；=(hash-map k v …)=
   构造 map，奇数个参数是类型化错误（文案 =hash-map requires an even
   number of key-value arguments=），同键后对胜；=#{…}= 读法展开为
-  =(set …)=（[[01-notation.org][R-NOTA-04]]，map 支撑）。=(range end)=
-  与 =(range start end)= 返回 vector，元素数超过 10,000,000 截断到该
-  上限。=(slice coll start end)= 索引夹取到 [0, count]，nil 输入 →
-  nil，返回类型与输入相同。
+  =(set …)=，但运行时是独立 Set 值类型，不是 map（[[../adrs.org][ADR-069]]）。Set
+  相等按成员且与迭代序无关；相等 Set 作 map 键可互换；打印保留 #{…}
+  读法。=(range end)= 与 =(range start end)= 返回 vector，元素数超过
+  10,000,000 截断到该上限。=(slice coll start end)= 索引夹取到
+  [0, count]，nil 输入 → nil，返回类型与输入相同。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/builtins/collections.rs:866-879（hash_map）、:956-982（range_fn，上限 :981）、:991-1027（slice_fn）；langs/core/assets/std/core.zio:57-58（set）
-- 合同测试：runtime_contract.rs::set_literal_is_a_map_backed_set_from_the_bootstrap；collection_keys_contract.rs
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-058]]（五种集合字面量）
+- 实现锚点：langs/core/src/builtins/collections.rs（set/hash-map/range/slice）；langs/core/src/value.rs（Set 相等与哈希）；langs/core/src/reader/mod.rs（Set 字面量）
+- 合同测试：collections_set_contract.rs（Set 读写、类型、相等/哈希、image 往返）；collection_keys_contract.rs
+- 验证用例：Set 读写往返；无序相等和哈希键命中；image 往返
+- 相关决定：[[../adrs.org][ADR-058]]（集合字面量）、[[../adrs.org][ADR-069]]（Set 值类型）
 
 *** R-LIB-03 map 遍历顺序未定义
 
@@ -83,15 +84,18 @@
 *** R-LIB-05 into 与目标形状
 
 - 级别：必须
-- 正文：=(into to from)= 的返回类型跟目标 =to=：目标为 list 时按
-  append 语义追加（顺序保持），目标为 vector 时逐元素 vector-conj；
-  map 目标目前不支持（类型化拒绝）。=(unique coll)= 保序保留首次出现，
-  返回 vector；=(conj coll x)= 对 list 尾加、对 vector 尾加。
+- 正文：=(into to from)= 保持目标种类并由目标决定累加方式：list/vector
+  从 list、vector、Set 或 nil 按序取元素；Set 目标把这些来源收为成员；map
+  目标合并 map 来源，或把 list/vector/Set 来源的每一项当作 [key value] 对，
+  非 pair 类型化拒绝；nil 是空来源。map 来源进入非 map 目标类型化拒绝。
+  =(conj coll x)= 保持目标种类：list/vector 尾加单个值，Set 加一个成员，
+  map 合并 pair、map 或 nil；nil 目标按空 list 处理。=(unique coll)= 保序
+  保留首次出现并返回 vector。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/builtins/collections.rs:395-416（native into）、:422-437（unique）；langs/core/assets/std/core.zio:374-377（stdlib into）
-- 合同测试：cl_pair_contract.rs（list 形状）
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-053]]（决定 5 别名层）
+- 实现锚点：langs/core/src/builtins/collections.rs（elements/conj/into/unique）；libs/std/persistent.zio（Set 操作对齐）
+- 合同测试：collections_set_contract.rs（conj/into 完整种类矩阵）；cl_pair_contract.rs（list 形状）
+- 验证用例：vector/list/Set/map 目标与 vector/list/Set/map/nil 来源矩阵；拒绝不可读来源和非 pair map 条目
+- 相关决定：[[../adrs.org][ADR-053]]（决定 5 别名层）、[[../adrs.org][ADR-069]]（集合种类保持）
 
 * 序列高阶
 
@@ -114,17 +118,15 @@
 *** R-LIB-07 排序与比较
 
 - 级别：必须
-- 正文：=(sort coll)= 默认升序（按 =<=），=(sort cmp coll)= 用一元谓词
-  =cmp=（=a<b= 式布尔）；排序稳定；nil → nil；比较器经调用，须返回
-  布尔。=(sort > [3 1 2])= → =[3 2 1]=。*默认比较只作用于 number*：
-  实测 =(sort [:b :a])= 与 =(sort ["b" "a"])= 均 =type error: expected
-  number, got keyword/string=——非数值排序须自带比较器或先映射为数值；
-  关键词/字符串全序比较是否应有默认值待裁决。
+- 正文：=(sort coll)= 默认升序，=(sort cmp coll)= 用一元谓词 =cmp=
+  （=a<b= 式布尔）；排序稳定；nil → nil；显式比较器经调用。默认排序支持
+  同质的数值、字符串（Unicode 标量值序）和关键字（名称序）；混合默认排序域
+  类型化拒绝。=(sort > [3 1 2])= → =[3 2 1]=。
 - 适用：core，全版本
-- 实现锚点：langs/core/src/builtins/collections.rs:1034-1080（sort_fn）
-- 合同测试：stdlib_surface_contract.rs
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-035]]（比较语义）
+- 实现锚点：langs/core/src/builtins/collections.rs（sort_fn）
+- 合同测试：stdlib_surface_contract.rs、collections_set_contract.rs
+- 验证用例：同质数字/字符串/关键字默认排序；混域拒绝；显式比较器排序
+- 相关决定：[[../adrs.org][ADR-035]]、[[../adrs.org][ADR-069]]（默认排序域）
 
 * 字符串
 

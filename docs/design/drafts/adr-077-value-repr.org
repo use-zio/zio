@@ -1,0 +1,218 @@
+#+TITLE: ADR-077：值表示——语义/表示解耦、canonical-NaN 不变量与 per-target repr 政策（地基战役 B 轨 B1，锚定件）
+#+DESCRIPTION: B1 锚定件：裁决 Value 的承载表示政策。产出可变性分类与 per-target repr 政策表，供 ADR-078（GC 屏障面）与 ADR-079（栈×续体捕获面）引用；含 canonical-NaN 不变量全文与 ADR-014 !Send 修正案分析。
+#+DATE: 2026-11-29
+
+* 状态
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 077 无冲突，状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文（现状盘点/候选空间/迁移影响/风险与开放问题）。注册前程序（B1/B2/B3 三份互审，蓝图「顺序与开工条件」第 4 条）已于 2026-11-29 完成。
+
+*评审记录*：2026-11-29 主 agent 互审通过——现状盘点抽查（Value 24 变体/32B const 断言、NaN 规范化零现状、wire/FFI 载荷 NaN 注入面、wasm32/ESP32 cfg 面）均实；开放问题 1 的 mvalues.rs 陈旧注释已由主 agent 当场修正（代码按 ADR-073 无冲突）；ADR-080 评审新增一条互锁输入（开放问题 5）。
+
+本文是 [[../../plan/foundation-program.md][地基战役 B 轨]] 三份互锁 ADR 的锚：本文裁决语义面与表示面的解耦边界、canonical-NaN 不变量与各目标的 repr 政策；ADR-078（GC）的屏障故事引用本文的可变性分类，ADR-079（栈×续体）的捕获故事引用本文的栈值布局基线。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
+
+* 背景与问题
+
+** 当前值表示
+
+Value 是 Rust enum（[[../../../langs/core/src/value.rs][value.rs:324-388]]，24 个变体），[[../adrs.org][ADR-040]] 已把大载荷装箱为指针句柄、把 size_of::<Value>() 钉在 ≤32 字节（value.rs:390-397 const 断言）。操作数栈、局部槽、多值寄存器、续体快照全靠 32 字节 memmove 搬运。
+
+2026-11-29 语言地基战役立项（「先打好语言地基」，裁决准则「不考虑成本，主要正确性和后续发展」）。一份外部复盘文档（ChatGPT 产，未入库）提议把 Value 全局改为 NaN-boxing u64。审查发现两个方案级硬伤，修复方向已冻结：
+
+1. *载荷 NaN 与指针标签冲突*：其指针标签 0x7FF9/0x7FFA/0x7FFC/0x7FFD 落在 IEEE-754 双精度 quiet-NaN 区（0x7FF8–0x7FFF，同区含 0xFFF8–0xFFFF 的负号 quiet-NaN）。任何带载荷 NaN（硬件可产、FFI 可产）会与这些标签的*精确位型*重合，被解箱器误读为指针——这不是优化项失误，是表示方案的正确性缺口。
+2. *指针宽度不通用*：48 位载荷对 aarch64 LVA 52 位虚拟地址不通用（52 位位型放不进 48 位载荷）；wasm32 没有宿主指针可装；ESP32（riscv32imc-esp-espidf，ADR-076）是 32 位指针。NaN-boxing 至多是 native-64 的优化层，不能是全局表示。
+
+** 动机
+
+- *地基战役*：B 轨三份 ADR（077 值表示 / 078 GC / 079 栈×续体）互锁；077 是锚。
+- *纤程调度*：ADR-067 fiber park 与 ADR-079 栈捕获的捕获成本正比于深度 × 帧内 Value 数 × sizeof(Value)；更小的表示直接缩小 B3 的正确性基线成本。
+- *wasm32/ESP32 嵌入*：wasm32 是 R-PROF-03 三构建形态之一（browser/wasm-wasi）；ESP32 板载 runtime 是 ADR-076 验证线。表示必须在这两类目标上成立。
+- *aarch64*：宿主主力（含 macOS arm64）52 位 VA 是硬物理；任何指针打包方案先过这道门。
+
+** 问题陈述
+
+在 R-VAL-01..10（[[../spec/02-values.org][02 章值域]]）已冻结的前提下：①语义面与表示面的解耦边界是什么；②是否、以及在哪个目标上引入位级打包表示；③若引入，NaN 打包的正确性不变量如何闭合；④Value 可平凡拷贝化后 [[../adrs.org][ADR-014]] 的单线程值合同如何守卫。
+
+* 现状盘点（文件/行级）
+
+** Value 枚举与尺寸构成
+
+- 枚举：langs/core/src/value.rs:324-388，24 变体。立即值：Nil(:325)、Boolean(:326)、Integer(:327)、Float(:328)、Char(:353)。句柄值：String/Symbol/Keyword(:329-331，String 内联 24B)、List(:344，Arc<im::Vector> + Option<Box<Value>> 点尾)、Vector(:346，Arc)、Map(:347，im::HashMap 内联 ~24B)、BigInt/Rational/Complex(:368-383，各 Arc)、NativeFunction(:351，Arc，原 56B)、Buffer(:363，Arc<Mutex<Vec<u8>>>)、Function(:348)/Macro(:352)/Condition(:355)/Package(:358)/Object(:360)/Future(:365)/Channel(:367)/Continuation(:387)，各 Gc 句柄（gc.rs:358-364：Rc<Heap> + NonNull 两指针字；ADR-031 记每句柄 24 字节并携带堆引用，adrs.org:849）。
+- 尺寸门：value.rs:390-397 const 断言 size_of::<Value>() ≤ 32（64 位目标现值 32B = 判别符 8B + 最大载荷 24B）；ADR-040 收益证据：im::Vector 内联 64B 时代 Value 72B，装箱两次实测 −41.5% / −11.1%（adrs.org:1113）。Set 变体*尚不存在*（ADR-069 批次二待落地）。
+- 克隆语义：手工 Clone（value.rs:408-442）——List/Vector/NativeFunction 等 Arc 克隆 O(1) 共享；Object 克隆按 image 合同匿名深拷贝（ADR-031）。Value 非 Copy、非 derive-Clone。
+- 等价/散列/追踪：PartialEq（value.rs:626-674，:639 Float 按 to_bits 相等）、Hash（value.rs:678-759，:708 Float 按 to_bits 散列，配套 R-VAL-10）、unsafe impl Trace（value.rs:761-800，Gc 子女直列）。
+- 环境：Env（env.rs:49-91）data/fns/slot_values 三个 RefCell 存储，Gc<Env> 进堆。
+- VM 帧与续体：CallFrame.stack: Vec<Value>（vm/engine.rs:301-306）；Continuation（vm/engine.rs:451-478）持 frames/current/dyn_frames + values: Option<Arc<im::Vector<Value>>>（ADR-073 已落地）；暂停快照 PausedRunState 同引擎（ADR-032）。多值寄存器 thread_local（mvalues.rs:24-26）。
+
+** 内存管理面（Gc/Arc/Rc 使用面）
+
+- Gc<T>（gc.rs，ADR-031 已采纳落地）：per-thread 堆注册表 + 强计数 + 非移动标记清扫环回收。Gc::new 站点 121 处（core 内 top：interpreter.rs 12、vm/engine.rs 11、image/restore.rs 11、env.rs 10、zos/class.rs 9、zos/gf.rs 8）。环成型类型已全部入堆（环境、函数、宏、条件、ZOS 对象、Future、Channel、Continuation）。
+- Arc：List/Vector spine、NativeFn、Buffer、BigInt/Rational/Complex、ModuleArtifact、bytecode::Closure、多值寄存器与续体 values 寄存器；Arc::new 站点 448 处（core 内 top：builtins/numeric.rs 57、collections.rs 53、predicates.rs 46）。
+- Rc：gc.rs 内部 Rc<Heap> + 8 处非值域站点（bootstrap.rs:129-149、context.rs:269-434 的模块表 Rc<RefCell<ModuleTable>> 与 meta_scope Rc<Cell<usize>>、interpreter.rs:53）——承载模块表/计数器，不入语言值域。
+- 内部可变性：Env RefCell、Buffer/Future/Channel parking_lot::Mutex、ZosInstance.slots 就地 HashMap（value.rs:150-153）。
+
+** NaN 规范化现状：*无*
+
+全仓检索 is_nan / to_bits / canonical 的浮点相关命中只有五处，全部是打印与等价散列，无一做位型规范化：value.rs:931-935（Display：is_nan → #f(nan)/#f(-nan)，ADR-070 落地面）、value.rs:639/708（eqv?/Hash 按 to_bits）、sexp.rs:56/87（语法面同口径）。*带载荷 NaN 位型今天可以原样进入并驻留 Value*：wire 常量按原始位反序列化（vm/convert.rs:871、:1014、:1052、:1424，Constant::FloatBits → f64::from_bits）；host FFI 存储字节面直产 Float（contribs/native/host/src/storage_codec.rs:29-31、:130-133，f64-le 八字节直入）；js 桥以 Float(f64) 直通（contribs/native/js/src/lib.rs:89）。reader 无语法可产载荷 NaN（#f(nan) 经 ADR-070 单一解析器产 canonical +nan）。
+
+** 热路径构造/匹配点数量级
+
+- 全仓 =Value::= 引用约 2.9k 处。Top：vm/convert.rs 277、value.rs 270、builtins/numeric.rs 201、eval.rs 200（AST 面）、builtins/predicates.rs 187、interpreter.rs 147、builtins/collections.rs 126、builtins/query.rs 81、wasm.rs 69、builtins/zos_access.rs 64、vm/engine.rs 60。VM 分派本身按 opcode（Value 匹配集中在 convert/一元原生面），操作数栈进出是 32B memmove。
+- 合同测试基线：10 crates / 1266 tests / 52 special forms / 171 natives（status.md，2026-11-27 实测）；nonfinite_float_contract.rs、numeric_tower_contract.rs、heap_lifecycle_contract.rs、image_contract.rs、multiple_values_contract.rs、pause_resume_contract.rs 是本 ADR 的关键合同面。
+
+** 目标面现状
+
+- wasm32：eval.rs:326-328/675-698、vm/scheduler.rs:121-126 已有 target_arch=wasm32 cfg；langs/core/Cargo.toml:27、:41-43（wasm32 安全依赖选型）；R-PROF-03/04（[[../spec/14-profiles.org][14 章]]）native/browser/wasm-wasi 三形态与差异。
+- ESP32：riscv32imc-esp-espidf 编译通过（esp32-milestone-a.md，里程碑 A）；riscv32imc 无 A 扩展、std 无 AtomicU64（portable-atomic 替换 24 处）；ESP32 不在 R-PROF-03 的 --target 面内（R-PROF-06「不得把 ESP32 写成已支持 target」）。
+- aarch64：当前宿主平台之一，ARMv8.2 LVA 支持 52 位 VA；Rust 无任何指针宽度假设收窄，现状 Gc/Arc 句柄持完整指针。
+
+* 候选空间
+
+** 候选 A：全局 NaN-boxing u64（外部复盘文档方向）
+
+Value 全域改 u64：立即值装箱，指针塞 48 位载荷，标签区分类型。
+
+- *正确性*：两硬伤。①标签落在 quiet-NaN 区，带载荷 NaN 被误读为指针解引用（内存安全级错误）；即使修正标签区位，只要存在「落入 NaN 区」的标签位型而进入位型未规范化，缺口仍在——必须配 canonical-NaN 规范化不变量。②48 位载荷对 aarch64 52 位 VA 不通用；wasm32 无宿主指针；ESP32 32 位——它根本不是「全局」方案。
+- *性能*：Value 8B、可 Copy，操作数栈/快照 memmove 在 ADR-040 现状（32B）之上再降 4×，是纤程调度与栈捕获的下一理论杠杆（2026-11-08 语法性能审计的 72B→16–24B 全局 ~1.5–2.5× 估计已被 ADR-040 兑现大半；32B→8B 的剩余全局收益按 sicp-triple-audit.md:487 同源口径估 5–15%，plan/history/2026-11-08-syntax-performance-audit.md:133 为该估计出处）。但 String/Symbol/Keyword/Map/List/Vector/Gc 全是指针级——u64 化不省堆内空间，只省栈流量；Gc 句柄压进 u64 要求堆先句柄化（B2 前提）。
+- *可移植性*：全局一致的外表下藏着 per-target 指针宽度假设，恰恰破坏 ADR-029「跨平台以显式目标合同表达」。
+- *迁移半径*：~2.9k 处 Value:: 匹配/构造全改位运算；[[../../plan/history/2026-11-10-sicp-triple-audit.md][2026-11-10 三审]]已记录推迟理由：全 match 点位迁移量级 ≥ AR-06/AR-08 两次之和，且位技巧损害每个分支的可读性（sicp-triple-audit.md:487）。!Send 守卫全域蒸发。
+
+** 候选 B：维持 Rust enum 现状
+
+- *正确性*：最高。1266 tests 运行于其上；ADR-040 硬门已实证 32B 可达。
+- *性能*：ADR-040 已拿走 72B→32B 的最大头；剩余收益（8B 目标）估计 5–15%（sicp-triple-audit.md:487 同源估计），非主导成本。栈捕获基线 = O(深度) × 帧值数 × 32B。
+- *可移植性*：全目标天然成立；32 位布局自动减半（~16B，落地前以 size_of 实测钉住）。
+- *代价*：纤程调度与栈捕获的每值 32B 是 B3 正确性基线的固定成本；32 位目标上 String 载荷 12B 已近句柄值尺寸，enum 不吃亏。
+
+** 候选 C：分层 per-target repr 政策（语义面统一）
+
+语义面（R-VAL-01..10、三面合同、eqv?/打印/wire 形态）统一为唯一合同面；承载表示按目标分层：
+
+- 所有目标：Rust enum（候选 B）为默认表示与正确性基线。
+- native-64（x86_64/aarch64）：*允许* NaN-boxing u64 或同量级位级打包作为*优化层*，前提两条：canonical-NaN 不变量全链生效（见下节条文）；指针以 ≤48 位承载（堆内偏移/句柄化），aarch64 52 位裸指针不得进 48 位载荷——句柄化前提由 ADR-078 的堆表示裁决提供，未提供前优化层不得立项。
+- wasm32/ESP32：enum 或专用表示（如 u32 句柄索引），另立评估，不继承 native 方案（wasm32 无宿主指针、ESP32 32 位指针，native 位型不通用）。
+- 优化层不改变语义 API：匹配/构造经单一语义 API 层收敛，cfg 切换，同一合同套件跑两种表示。
+
+- *正确性*：canonical-NaN 不变量把候选 A 的硬伤①变成受控不变量；候选 A 硬伤②由「per-target 政策」消解——位级打包只在物理成立的目标上存在。
+- *性能*：native-64 拿到候选 A 的杠杆；其他目标保持候选 B 的可测基线。
+- *可移植性*：显式目标合同（ADR-029 方向），每目标一行理由；语义面统一保证同一程序跨目标行为一致。
+- *代价*：优化层存续期间维护两套表示实现；语义 API 层是新的收敛纪律点。
+
+* 裁决与理由
+
+裁决：*采纳候选 C*。修订 [[../adrs.org][ADR-040]] 约束行的「不 NaN-box」为「NaN-box 仅可作为 native-64 优化层，且必须满足本文 canonical-NaN 不变量与指针宽度前提」（ADR-031 的「不装箱小整数」延续不修订；这是 ADR-040 曾修订 ADR-031 同型条款的同型操作）。
+
+理由：
+
+1. 外部文档的收益是真实的（栈流量/快照尺寸），但其全局方案在正确性与指针宽度上不成立；冻结修复方向正是把收益收编进「native-64 优化层 + per-target 政策」的框架，而不是拒绝收益本身。
+2. enum 现状是唯一在全部 10 crate × 全目标上已实证的表示，保留它作为正确性基线与 32 位目标表示，成本为零。
+3. 表示裁决只改承载不改语义，是 B 轨互锁合同第 1 条的直接落实：R-VAL-01..10（值域、nil、点对、不可变集合、对象身份、打印往返、eq?/eqv?/equal?/eql/equalp、相等散列一致性）与三面合同（AST/meta/VM）不因本文改写。
+4. 实证纪律：优化层立项须附 Criterion 前后对照 + bench.sh 冷窗口复测（ADR-040 同门），退化即回退——表示层的每一步都以实测裁决。
+
+** 不变量条文（B1 产出物）
+
+1. *语义模型与表示解耦*：[[../spec/02-values.org][02 章]] R-VAL-01..10 是语义合同；本文是承载合同。任何表示变更（含本文的优化层、ADR-078 的句柄化、ADR-079 的分段栈）不得产生语义面可观察差异；三面合同与一致性套件是判据。
+2. *canonical-NaN 不变量*（完整条款，对任何位级打包表示生效）：
+   - canonical 位型集 = {0x7FF8_0000_0000_0000, 0xFFF8_0000_0000_0000}——+nan/−nan 两个，*保号去载荷*（保号使 ADR-070 的 #f(nan)/#f(-nan) 两形态继续可观察，见 ADR-070 对齐节）。
+   - 进入语义值域的每一个 NaN，在边界处规范化到 canonical 集：算术结果（builtins/numeric.rs 全部 f64 出口）、reader 字面量（#f(nan) 读法与未来任何浮点字面量扩展）、wire/image 反序列化（vm/convert.rs:871/:1014/:1052/:1424 四处 FloatBits + image/restore.rs）、FFI 进出口（host storage_codec.rs f64 字节面、js lib.rs Float(f64) 桥、py 桥、wasm 出口）、打印与调试路径（Display/Debug/observer 的取位探针）。边界清单闭列，新增入口必须进清单——这是 ADR-040/031「Trace 实现完备性」同款的完备性义务。
+   - 解箱判据*只认 canonical 位型的精确匹配*（全 64 位相等比较）；禁止任何「落入 NaN 区即可疑」的区间判定。指针标签位型不得选用 0x7FF8–0x7FFF 与 0xFFF8–0xFFFF 两区中的任何值（含 0x7FF9/0x7FFA/0x7FFC/0x7FFD——外部文档硬伤的标签区位）。
+   - debug 构建断言全开（全部边界 debug_assert!）；release 中边界点保留 O(1) 位校验（两次整数比较，成本可忽略）——本条超出互锁合同「debug 全开」的最低线，理由：release 下遗漏路径的失效模式是内存不安全，不应用构建形态换安全。
+3. *可变性分类*（ADR-078 屏障面的唯一依据，B2 不得另立）：
+   - *立即值*：Nil、Boolean、Integer、Float、Char。
+   - *不可变结构共享*：List、Vector、Map、Set（ADR-069 落地后）、BigInt、Rational、Complex、String、Symbol、Keyword——构造后不变，克隆即共享（R-VAL-04）。
+   - *不可变身份*：Function、Macro、Condition、Continuation——构造后自身字段不变；其字段指入的可变单元（如 Function.env → Env）的变异屏障落在被指单元。
+   - *可变单元（屏障面）*：Env（env.rs:50/:63/:91 三个 RefCell 存储）、Object（ZosInstance.slots，value.rs:152）、Buffer（value.rs:363）、Future（交付写语言值，value.rs:273-276）、Channel（入队写语言值，value.rs:592-595）、Package（intern/export/use）、update-class 事务单元（ADR-068 类对象/方法表）。互锁合同第 4 条点名 Env/buffer/update-class；Object/Future/Channel/Package 同属此类（交付/入队/槽位写语言值进堆单元），B2 屏障面以本分类为准*扩列不缩列*。
+   - 推论：不可变集合（含未来 Set）与立即值*免写屏障*；屏障面收敛在可变单元一行。
+4. *栈值布局基线*（ADR-079 捕获故事的输入）：续体捕获/暂停快照的正确性基线 = 捕获即拷贝，成本 O(深度) × 帧值数 × sizeof(Value(目标))；enum 表示下 64 位目标为 32B/值。O(1) 目标（分段栈）由 B3 凭实测证据裁决，本文不预支。栈上值序列的承载布局（连续 Vec 或分段）是 B3 的裁决面；本文只保证：布局变更不得触碰语义面条文。
+5. *纤程共享机制*（互锁合同第 6 条）：ADR-078 的 safepoint/rooting 与 ADR-079 的栈捕获共用同一套栈管理机制；本文对它的唯一约束是第 3 条可变性分类与第 4 条成本基线，不另设机制条款。
+
+* 指针宽度现实与 repr 政策表
+
+| 目标 | 表示 | 优化层 | 理由 | 语义面保证 |
+| --- | --- | --- | --- | --- |
+| x86_64（native-64） | Rust enum（32B 实测钉住） | 允许位级打包（NaN-box u64 等），前提：canonical-NaN 不变量全链生效 + 指针以 ≤48 位承载（句柄化由 ADR-078 提供） | 操作数栈流量与快照尺寸的实测主导目标（ADR-040 证据链）；纤程调度杠杆 | R-VAL-01..10、三面合同、eqv? 矩阵、#f(...) 往返、wire/image 形态不变 |
+| aarch64（native-64） | Rust enum（32B） | 同上，*但 52 位 LVA 裸指针不得进 48 位载荷*——句柄化前提不成立时本行降级为 enum-only | ARMv8.2 LVA 52 位 VA 是硬物理；ADR-029 显式目标合同 | 同上 |
+| wasm32（browser/wasm-wasi） | Rust enum（32 位布局） | 不引入 NaN-boxing；专用表示（如 u32 句柄）另立评估 | 无宿主指针可打包；JS 边界 f64 直通已成立 | 同上 |
+| riscv32imc-esp-espidf | Rust enum（32 位布局） | 不引入 NaN-boxing | 32 位指针；RAM 预算下 enum ~16B 已达目的；兼容 ADR-076 精简 profile | 同上 |
+| 语义面（全部目标） | 唯一合同面（R-VAL-01..10 + 三面合同） | 不适用 | 表示裁决不进语言面；跨目标行为一致是 ADR-029 的推论 | 本文第 1 条不变量 |
+
+表列说明：64 位目标 Value=32B 为 value.rs:390-397 断言实测；32 位目标 ~16B 为字段布局推算，落地时以 size_of 断言按目标钉住。aarch64 行在 ADR-078 交付 ≤48 位句柄前*按 enum-only 执行*——这是互锁正向工作（B1 的政策依赖 B2 的堆表示），不是冲突。
+
+* !Send 重写影响（ADR-014 修正案分析）
+
+** 现状合同
+
+Value: !Send 不是一条显式条款，而是三层现状的合成：ADR-014 决定（并发 = 独立 VM 实例 + 消息传递；约束行「GC、Arc、独立值栈或补上 Send + Sync 均不能单独证明跨线程安全……不在此默认为任意 Value」，adrs.org:355）+ ADR-031 实例边界（堆按线程组织，adrs.org:838）+ Rust 类型系统现状（Gc 持 Rc<Heap> → !Send，Value 随之；gc.rs:35 模块文档「cross-thread value transfer stays forbidden（Gc is !Send, like the Value it backs）」）。守卫是编译期的、零成本的、全局的。
+
+** u64 化后的得失
+
+- *收益*：优化层使 Value 可 Copy——纤程 park/拷贝、channel send、多值寄存器、快照捕获的每值成本从 32B memmove 降为 8B move；B3 的捕获即拷贝基线缩小 4×。
+- *损失*：纯 u64 值天然 Send。跨线程误传 Value 的整类错误从「编译拒绝」退化为「运行期崩溃或静默腐蚀」——ADR-014 约束行已明言类型可拷贝 ≠ 跨线程安全，因为安全前提（堆按线程组织、RefCell/Gc 内部可变性）在位型层面不可见。
+
+** 守卫替代候选
+
+1. *表示层类型绑定*（推荐）：优化层 Value 承载类型 = struct { bits: u64, _heap: PhantomData<Rc<()>> } 形态的堆绑定标记（Rc 的类型属性即守卫——PhantomData<T> 的 Send 性随 T，&'static () 是 Send 而 Rc<()> 是 !Send；或保留一个 Gc 句柄形态字段），使 Value 在 Copy 化后仍保持 !Send。零运行时成本，编译期守卫保留，ADR-014 修正面最小。
+2. *review 纪律*：不足——本仓审计已证明纯纪律不可靠（「已裁决」被外部文档误写为「已落地」即其例）；不单用。
+3. *测试兜底*：compile-fail 合同（trybuild 式）钉住「Value 不可跨线程」期望；作为第二道防线与回归哨兵，不替代第 1 条。
+
+*推荐*：第 1 + 第 3 条组合。wasm32/ESP32/enum 行天然 !Send（含 Arc/Rc），无需此机制；第 1 条只作用于 native-64 优化层。
+
+** ADR-014 修正案内容（注册时随本文收录）
+
+- Value 的单线程合同*不变*：跨线程只传纯数据/消息（ADR-014 决定），值转移走 wire/镜像。
+- 合同的实现位置从「类型传递性（Rc/Gc 间接 !Send）」改为「表示层显式 !Send 绑定」；ADR-031 实例边界的表述不变。
+- 合同清单新增：native-64 优化层开启时，Value: !Send 与 Copy 并存各一条 compile-fail/compile-pass 用例。
+
+* 与 ADR-070 对齐
+
+canonicalization 是*内部不变量*，用户可见 NaN 语义一律不动：
+
+- R-VAL-06 打印往返：#f(nan)/#f(-nan) 两形态继续存在且严格读回（canonical 集保号正是为此）；ADR-070 落地面（reader、Display、语法节点通道、meta 标量通道、wire/image 四链）形态不变。
+- R-VAL-07/08 eqv?/equal? 浮点按位型：canonical 值域内位型比较行为不变（#f(nan) 与 #f(-nan) 的 eqv? 仍为假）。载荷 NaN 位型本无读者语法来源，其位型不构成用户可表达语义；wire 反序列化进 canonical 化后，位型等价类收窄——这是把 R-VAL-07「按位型」限定在 canonical 值域上的显式化，不是语义改写。
+- R-VAL-10 散列配套：Float 位型散列在 canonical 值域内不变。
+- canonical 集取双形态（保号）而*不取单形态*：单形态会把 #f(-nan) 从可观察面抹掉，顶撞 ADR-070 打印清单；跨硬件 NaN 符号分歧（如 x86 0/0 产 −nan）若要修复，属「有限浮点打印格式小 ADR」（批次一挂账）的裁决面，本文不越界。
+- 合同清单新增：nonfinite_float_contract.rs 扩两条——wire 携带非 canonical NaN 位型 → 反序列化后为 canonical；FFI 输入带载荷 NaN → canonical 且打印 #f(nan)/#f(-nan)。
+
+* 迁移影响盘点
+
+列法沿用 [[../../plan/v0.8-program.md][v0.8-program.md 批次二表]]（ADR-069 行的关键面列：value/reader/fmt/collections/predicates/wire/image/convert + libs/std）。量级参考：全仓 Value:: 引用 ~2.9k 处；核心文件见现状盘点。默认表示（enum）不需要迁移——本表是*表示层后续变更*（优化层立项、ADR-078/079 落地）的受影响面登记，按目录列全：
+
+| 目录 | 文件与面 |
+| --- | --- |
+| langs/core/src/ | value.rs（枚举/Clone/PartialEq/Hash/Trace/Display/构造器全量）、env.rs（Env 存储）、eval.rs（AST 面）、interpreter.rs、context.rs、mvalues.rs、bindings.rs、syntax.rs、sexp.rs、macros.rs、module.rs、archive.rs、bundle.rs、wasm.rs、harness.rs、error.rs、observer.rs、fmt.rs、gc.rs（Trace 与句柄形态适配） |
+| langs/core/src/vm/ | engine.rs（CallFrame.stack/locals、Continuation、run_loop）、convert.rs（FloatBits wire 常量 4 处 = canonical 边界）、frontend.rs、loader.rs、types.rs、wire.rs、scheduler.rs |
+| langs/core/src/image/ | restore.rs（Gc 重建 = canonical 边界） |
+| langs/core/src/builtins/ | numeric.rs（算术出口 = canonical 边界）、predicates.rs、collections.rs、query.rs、strings.rs、buffer.rs、io.rs、json.rs、zos_access.rs、scheduler.rs、concurrency.rs、symbols.rs、package.rs、time.rs、mod.rs |
+| langs/core/src/special/ | 52 special forms 全部（Value 构造/匹配） |
+| langs/core/src/zos/ | class.rs、gf.rs、apply.rs、object.rs、package.rs（zos_forms.rs 在 special/，随 special 行覆盖） |
+| contribs/native/ | host（storage_codec.rs f64 字节面 = canonical 边界；execution.rs；teach.rs）、js（lib.rs Float(f64) 桥 = canonical 边界）、py、proc |
+| langs/cli/ + apps/ + libs/ | Value 消费点余量（经语义 API 层，一般零改动） |
+| 合同测试面 | nonfinite_float_contract、numeric_tower_contract、cl_pair_contract、collection_keys_contract、heap_lifecycle_contract、image_contract、multiple_values_contract、pause_resume_contract、continuation_contract、vm_loader_contract、semantic_contract、stdlib_surface_contract；性能面 = Criterion 四锚点 + bench.sh 冷窗口（ADR-040 同门） |
+
+* 风险与开放问题
+
+| 风险 | 影响 | 缓解 |
+| --- | --- | --- |
+| canonical-NaN 边界遗漏（新算术出口、新 FFI 面、新字面量语法未进清单） | release 下带载荷 NaN 被当指针解引用——内存安全级失效 | 条文第 2 条闭列清单 + 新增入口必进清单的完备性义务；debug 断言全开 + release 边界 O(1) 位校验；合同测试钉 wire/FFI 两条 |
+| aarch64 句柄化前提悬空（ADR-078 维持裸指针 Gc） | 52 位 VA 目标上优化层永久不可立项，政策表降级 enum-only | 互锁正向工作：B2 裁决时把「≤48 位句柄承载」作为优化层前提的显式输入；B1 不预支 B2 结论 |
+| 优化层与 enum 双表示漂移 | 两套表示下语义 API 行为分叉 | 语义 API 单点收敛 + cfg 切换 + 同一合同套件跑两种表示；退化即回退（ADR-040 同门） |
+| !Send 守卫替代不完备 | 跨线程误用回归面重新打开 | 条文第 7 节推荐组合（类型绑定 + compile-fail 哨兵）；ADR-014 修正案随注册收录 |
+| 32 位目标尺寸断言缺位 | repr 政策表按错误假设执行 | 落地时以 size_of 断言按目标钉住（表列说明已登记） |
+
+开放问题：
+
+1. *待裁决冲突（注释级漂移，非方向冲突）*：mvalues.rs:9-10 模块注释「multiple values do not survive a call-cc round trip」与 [[../adrs.org][ADR-073]] 已落地行为（续体快照携带 values、重入投递全值；vm/engine.rs:470-475 与 multiple_values_contract.rs 钉住）表述相反。代码实现按 ADR-073 正确，属注释陈旧——登记进 00 章文档一致性清单待修，不在本文修改范围（唯一文件约束）。语义面无冲突：本文对续体快照的条文（第 4 条）与 ADR-073 兼容。
+2. 优化层的标签分配表（位型 → 类型）实现前定稿并评审；本条文只封顶约束（避开 quiet-NaN 两区 + 精确位型匹配），不预设具体分配。
+3. ADR-069 Set 落地后，本文可变性分类的「不可变结构共享」行补 Set 一行（已预列）；分类其余行不受影响。
+4. 「有限浮点打印格式小 ADR」（批次一挂账，含 −0.0 偏差）与本文无耦合——canonical 不变量只覆盖 NaN；两案不得混线，浮点打印格式裁决若触及位型面，须回头核对本条文第 2 条。
+5. *ADR-080 联动（2026-11-29 评审登记）*：值记录扩展元数据字段（docstring 的 =Arc<String>= doc 槽：Function／Macro／GF／Method／Class／SlotDefinition／Module／Env 绑定侧表）全部属*堆内记录载荷*，不进栈值布局与 =sizeof(Value)=——enum 默认表示下随记录装箱，优化层下随记录进堆。本政策表无须为 080 改列；绑定 doc 侧表属可变元数据，B2 屏障面已收列（080 风险 3）。080 的值字段落地排期读本文定稿——080 风险 2 在此闭环。
+
+* 互锁合同核对（B1 侧声明，供三份互审）
+
+| 互锁合同 | 本文落实 |
+| --- | --- |
+| 1. 语义模型与表示解耦 | 裁决理由 3 + 不变量条文 1 |
+| 2. canonical-NaN 不变量（边界全列、debug 断言全开、标签区位禁用） | 不变量条文 2（release 位校验为超出最低线的加固） |
+| 3. 指针宽度现实（48 位不通用、wasm32 无宿主指针、ESP32 32 位；只作 native-64 优化层；repr 政策表、语义面统一） | 候选空间 C + 政策表 |
+| 4. 不可变集合免写屏障；B2 屏障引用 B1 可变性分类 | 不变量条文 3 |
+| 5. 栈捕获合同唯一（065+uncloneable 收口留 B3；捕获即拷贝为正确性基线） | 不变量条文 4（B3 输入，不预支取舍） |
+| 6. 纤程共享机制（B2 safepoint/rooting 与 B3 捕获同一机制） | 不变量条文 5 |

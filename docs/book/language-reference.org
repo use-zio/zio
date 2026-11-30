@@ -235,6 +235,8 @@ Package 是一等身份值（WP-07 切片 2，ADR-024 细则 2）：内容 = 名
 
 父类可为单个类或类列表，继承采用 C3 线性化。槽定义是列表，​=:initarg=​／​=:accessor=​ 是元数据，不自动安装 accessor 函数；实例构造按传入关键字存槽，示例使用同名 =:value=​，不能据此推断任意 initarg 映射。用 =slot-value=​ 读槽。方法参数可为无约束符号或 =(name ClassName)=​，支持 primary、​=:before=​、​=:after=​、​=:around=​ 方法及方法中的 =call-next-method=​。around 包裹主链，before 在 primary 前执行，after 在 primary 后执行。多步方法 body 使用一个 =do=​，不要套用 fn 的多 body 形式。​=defpackage=​ 声明一等符号 Package（见[[#符号-package][符号 Package]]），不替代 module 的加载与授权，也不管理依赖版本。
 
+类重定义是**显式事务**。=(update-class= name supers slots migrations)= 比较当前版本与新定义，算出槽的增、删与类型变更；每个不兼容变更都要配一个迁移函数（形如 =(fn (old) new-value)=，old 是旧槽映射），缺迁移函数则事务被拒绝、旧版本原样生效。提交是原子的：类的当前版本指针一次切换；在途的方法调用按它解析时的版本钉帧，不受提交影响；既有实例在首次被观察（读槽、分派、读元数据）时按迁移函数惰性升级，迁移失败则实例留在旧版本并报错。=(defclass=) 对已存在的类名是*无迁移*的重定义：兼容的变更直接提交，不兼容的变更报错并指向 =update-class=。
+
 * 错误、try／catch 与 finally 边界
 
 #+BEGIN_SRC lisp

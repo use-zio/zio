@@ -85,7 +85,21 @@
   =dynamic-wind= 可重放配对与 =unwind-protect= 一次性显式并存、wind 桩
   链入续体快照、编译器不合并栈帧），落地后本条扩 multi-shot 合同；
   预算/清理优先级见 [[../adrs.org][ADR-064]]（终止优先），续体跨宿主
-  边界见 [[../adrs.org][ADR-065]]（continuation barrier）。
+  边界见 [[../adrs.org][ADR-065]]（continuation barrier；实现合同收口
+  ——四关卡与 invoke 点清单——见 [[../adrs.org][ADR-079]] 条文 9）。
+  *两类越界拒绝的分工*（已落地，2026-11-29 随 ADR-065 屏障合同）：
+  ①**越界重入拒绝** ={:type :continuation-barrier :boundary <入口>}=
+  ——用 barrier 域内捕获的续体在该域退出后被调用，span 落**捕获
+  点**，入口词表固定四词（=:host-callback=/=:js-callback=/=:py-sidecar=
+  ／=:wasm-export=）；本拒绝**受会话例外位 =ContinuationEscape= 解除**
+  （[[14-profiles.org][R-PROF-01]]，位 5）。②**跨 run 归属拒绝**（既有
+  run_token 合同，「continuation escaped its run」）——**不受**该例外位
+  影响：唯一合法的跨激活续行 = 例外位 + [[../adrs.org][ADR-032]] resume
+  协议。域内捕获合法、域内同步续体转移合法（经 =call_value= 通道：
+  续体若由局部变量持有，须用 =funcall=/=apply= 显式调用——ADR-072
+  严格 Lisp-2 下头位不接受帧层值绑定）。同理，=handle= 子句的 =resume=
+  是协议提供的*函数值*（值命名空间），调用它须用 =funcall=
+  （=(funcall resume …)=）——与 CL 的 handler 续延同一纪律。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/special/mod.rs:130-146（AST 面拒绝）；langs/core/src/vm/convert.rs:582/606-607/616-621（编译面）；langs/core/src/vm/engine.rs:1315（CallCC）、:1538（Perform）、:2004-2025（DynamicWind/End）
 - 合同测试：langs/core/tests/continuation_contract.rs::ast_surface_rejects_callcc_with_a_typed_error
@@ -94,22 +108,23 @@
 
 *** R-CTRL-06 dynamic-wind 与 unwind-protect
 
-- 级别：必须（重入协议已落地，2026-11-28）
+- 级别：必须（重入与逃逸义务矩阵已落地，2026-11-30）
 - 正文：=dynamic-wind= 建立*动态 extent*（before 进、after 出，续体
   穿越时 extent 重入——细节属 VM 机制面）；=unwind-protect= 是*一次性
   清理*（body 正常/异常/重启转移都跑清理 form，清理失败时原错误优先
-  报告）。重入协议（[[../adrs.org][ADR-063]]）已落地：wind 桩重放按
-  进出配对（重入时 before 外先内后重放、同 extent 调用双桩都不跑）；
-  =unwind-protect= 清理*至多一次*——逃逸执行过即摘除，重入重装的 extent
-  带放电标记，后续 unwind/正常退出都不再触发；重入路径绕过原 unwind
-  点时在重入边界按一次性合同补执行一次。编译器不合并两栈帧。已知缺口
-  （逃逸通路 extent 钩子覆盖不全，G1）见 [[00-conventions.org]] 实现
-  期新发现登记。错误路径行为见 [[11-errors.org][R-ERR-07]]，本章不重复。
+  报告）。重入协议（[[../adrs.org][ADR-063]]）已落地：wind 桩重放按进出
+  配对（重入时 before 外先内后重放、同 extent 调用双桩都不跑）；
+  =unwind-protect= 清理至多一次，放电状态跨续体重入保留。逃逸义务
+  （[[../adrs.org][ADR-079]] 条文 10）也已落地：uncaught/rethrow/try 捕获
+  和预算终止路径均按动态深度执行所有存活 wind after；after 失败与
+  unwind-protect cleanup 共用 =WithCleanupError= 折叠，restart transfer
+  的 cause 保留原始 condition。编译器不合并两栈帧。错误路径行为见
+  [[11-errors.org][R-ERR-07]]，本章不重复。
 - 适用：core 0.7.x（现状）
-- 实现锚点：langs/core/src/vm/engine.rs:353（dynamic-wind doc）、:549-550（extent id）；langs/core/src/special/condition.rs:327-368（do_unwind_protect）
-- 合同测试：condition_restart_contract.rs row5/row6
-- 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-043]]、[[../adrs.org][ADR-063]]（OPEN-3 判词）
+- 实现锚点：langs/core/src/vm/engine.rs（VmDynamicState unwind、run_cleanup_fns、combine_cleanup_failure）
+- 合同测试：dynamic_wind_contract.rs（18 条，含五行逃逸义务矩阵）；condition_restart_contract.rs row5/row6；termination_priority_contract.rs
+- 验证用例：uncaught 内外层 after 顺序、handler rethrow、try catch 顺序、after 内预算耗尽、restart 与 unwind-protect 双报同形
+- 相关决定：[[../adrs.org][ADR-043]]、[[../adrs.org][ADR-063]]（OPEN-3 判词）、[[../adrs.org][ADR-079]] 条文 6
 
 * 提前退出
 

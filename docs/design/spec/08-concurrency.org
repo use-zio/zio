@@ -26,33 +26,32 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-012]]（同步占位）
 
-*** R-CONC-02 future-call（FIX-CONC-1 已修，2026-11-27）
+*** R-CONC-02 future-call（FIX-CONC-1 已修，2026-11-27；ADR-067 并发面已落地）
 
-- 级别：必须（同步占位面）
-- 正文：=(future-call f)= 立即在当前线程上求值 thunk f 并把结果包成
-  =#<future>= 返回（同步占位，ADR-012；没有后台线程）。*已修缺陷
-  FIX-CONC-1*（2026-11-27）：旧实现用 =eval_expr(&func.body)= 手工重
-  求值函数体，而编译期函数对象的 =body= 恒为 =Sexp::Nil=（只有
-  =compiled= 产物有效），导致 =(deref (future-call (fn [] 42)))= 吞
-  成 nil、thunk 内错误同样被吞。现经统一调用入口 =call_value= 分派
-  （编译面走 VM、解释面走 =eval::apply=、尾部调用有 trampoline）：
-  =(deref (future-call (fn [] 42)))= ⇒ =42=；thunk 求值错误就是本次
-  调用的错误（不吞、不重抛——同步占位下两者对单线程观察者等价）；
-  带参 thunk 按 arity 如实拒绝。*判词（[[../adrs.org][ADR-067]]，
-  OPEN-7）*：正式并发语义为交 ADR-032 调度器 fiber 执行、=deref= park、
-  错误存槽在 deref 处重抛（重抛的就是调用的错误）、自 deref 类型化
-  死锁；无调度器宿主降级为急切求值、可观测合同（交付值/重抛错误）
-  两面统一。调度器接入前本条同步占位合同 = 降级面基线，继续有效；
-  落地后错误浮现时机从调用点变为 deref 点（并发语义的固有变化），
-  本章同步改写。
-- 适用：core 0.7.x（同步占位）
-- 实现锚点：langs/core/src/builtins/concurrency.rs:118-141（future_call_fn，call_value 分派）
-- 合同测试：langs/core/tests/concurrency_contract.rs（6 测试：三面
-  deref⇒42、def 过的编译面 thunk、错误即调用错误、带参 arity、
-  promise/deliver/deref 不回退、未交付报错）
+- 级别：必须（并发面已落地·落地中；降级面保留同步占位合同）
+- 正文：=(future-call f)= 把 thunk f 交给 ADR-032 调度器执行并返回
+  =#<future>= 句柄；=(deref f)= 在句柄就绪时交付其值、未就绪时
+  **park**（等待交付，不是忙等）；错误存进句柄并在 deref 处**重抛**；
+  自 deref（在同一纤程里等自己）是**类型化死锁**
+  （={:type :deadlock :future <id>}=，非阻塞拒绝）。*无调度器宿主*
+  **降级**为急切求值：交付值与错误重抛的可观测合同两面统一。
+  *旧同步占位合同（FIX-CONC-1，2026-11-27）*：旧实现用
+  =eval_expr(&func.body)= 手工重求值函数体，而编译期函数对象的
+  =body= 恒为 =Sexp::Nil=（只有 =compiled= 产物有效），导致
+  =(deref (future-call (fn [] 42)))= 吞成 nil、thunk 内错误同样被吞。
+  现经统一调用入口 =call_value= 分派：
+  =(deref (future-call (fn [] 42)))= ⇒ =42=；带参 thunk 按 arity 如实拒绝。
+  *两面的错误浮现时机不同（2026-11-29 澄清）*：**并发面**的 thunk 错误
+  在 deref 处重抛（句柄存错误、观察点是 deref）；**降级面**没有 park，
+  故 thunk 错误在 =future-call= **当场**浮现（沿用 FIX-CONC-1 的三面合同
+  「thunk 求值错误就是本次调用的错误」）——降级面不存在第二个观察点，
+  「deref 重抛同一错误」一句**只对并发面成立**。
+- 适用：core 0.8.x（并发面已落地；降级面 core 0.7.x 同步占位合同继续有效）
+- 实现锚点：langs/core/src/builtins/concurrency.rs:142（future_call_fn）、:225（deref_fn）；langs/core/src/vm/scheduler.rs:206（spawn_future）、:33（FUTURE_DEREF_OP 派发臂）、langs/core/src/value.rs:333（FutureCell）、langs/core/src/error.rs:188/:196（FuturePark / FutureDeadlock 变体）
+- 合同测试：langs/core/tests/future_contract.rs（13 条：交付值 / 降级面同值 / deref park 不展开 extent / 失败重抛 / scope 取消取消 future 并唤醒 waiter / 自 deref 类型化死锁 / 跨纤程非死锁 / 跨调度器不 park / 降级面急切与重抛 / promise 原语不变）；langs/core/tests/concurrency_contract.rs（6 测试：三面 deref⇒42、def 过的编译面 thunk、错误即调用错误、带参 arity、promise/deliver/deref 不回退、未交付报错）
 - 验证用例：tests/conformance/08-concurrency/006-future-call-deref.zio
   （manifest 同步登记）
-- 相关决定：[[../adrs.org][ADR-012]]；[[../adrs.org][ADR-067]]（OPEN-7 判词）
+- 相关决定：[[../adrs.org][ADR-012]]；[[../adrs.org][ADR-067]]（OPEN-7 判词）；[[../adrs.org][ADR-079]]（条文 7 park 行口径）
 
 * 通道
 

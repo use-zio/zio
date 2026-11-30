@@ -110,7 +110,8 @@ positive
 #+BEGIN_SRC text
 quote  quasiquote  unquote  unquote-splicing  set!  def  defn  defun  if
 do  fn  let  let*  loop  recur  defmacro  and  or  cond  module  require
-export  defclass  defgeneric  defmethod  call-next-method  defpackage  try
+export  defclass  defgeneric  defmethod  update-class  call-next-method
+defpackage  try
 with-handlers  restart-case  invoke-restart  find-restart  unwind-protect
 condition?  signal-condition!  error!  call-cc  dynamic-wind
 flet  labels  lambda  defvar  defparameter  defconstant  function

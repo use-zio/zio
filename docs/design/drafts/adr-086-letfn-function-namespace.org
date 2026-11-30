@@ -1,0 +1,61 @@
+#+TITLE: ADR-086：letfn 绑函数命名空间——CL letfn 在严格 Lisp-2 下的归属（Wave A 补裁）
+#+DESCRIPTION: letfn 是 CL 的 letfn，其主语是函数；严格 Lisp-2 取消头位值槽回退后，值绑定的 letfn 在规范位置不可用，故 letfn 改绑函数命名空间（展开为 labels），与 flet/labels、defn 迁入函数槽的方向一致。
+
+* ADR-086：letfn 绑函数命名空间——CL letfn 在严格 Lisp-2 下的归属
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 086 无冲突，注册时现存最大号为 085；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
+
+*定调*：地基战役 Wave A 的补裁条目——不是新方向，而是两条已裁决条款在「letfn」这一个名字上的**交叉点**必须显式收口：[[../adrs.org][ADR-059]] 决定 7（letfn 保持值绑定）与 [[../adrs.org][ADR-072]] 决定 1（头位只查函数命名空间）在 letfn 上给出互相矛盾的后果。
+
+** 背景与问题
+
+[[../adrs.org][ADR-059]] 决定 7（别名政策，永久）写着：「flet/labels 为函数命名空间词法绑定……let/letfn/when-let 等保持现有形状为值绑定」。这一句写于头位**尚可回退读值槽**的年代：letfn 作为值绑定，其名字仍能在头位被调用，只是靠回退。
+
+[[../adrs.org][ADR-072]]（2026-11-29，Wave A）采纳严格 Lisp-2：头位只查函数命名空间，值槽里的函数值必须经 funcall/apply 显式调用，头位查不到函数时报类型化错误（=HeadValueHint=），不再静默回退。**回退一旦摘除，letfn 的值绑定形状就在它的规范位置上不可用**：CL letfn 的写法 =(letfn [(f [x] …)] (f 1))= 在严格 Lisp-2 下报「头位 f 无函数绑定，但存在同名值绑定——请用 (funcall f …)」。
+
+这不是理论问题：集成 [[../adrs.org][ADR-072]] 后整包回归实测红 4 处，全部同源——=langs/core/tests/stdlib_surface_contract.rs= 的 letfn 三例（含编译面端到端一例）与筛法例里的 =p= 参数。
+
+两条裁决在 letfn 上撞车，必须显式收口：要么让 letfn 迁入函数命名空间（改 ADR-059 决定 7 的该子句），要么让 CL letfn 在 Zio 里只剩 =(funcall f …)= 一种写法（保留 ADR-059 决定 7 的字面，接受 CL 兼容面在规范位置断裂）。
+
+** 现状盘点（文件／行级证据）
+
+1. *letfn 是 stdlib 宏，不是特殊形式*：=langs/core/assets/std/core.zio:604-633= —— =(defmacro letfn [specs & body] …)=，展开为「单层并行 =let= 建 nil 槽 + =set!= 依序赋值 fn 值」（互递归裂缝的旧修复，见 =docs/plan/history/2026-11-21-cl-binding-forms-acceptance.md:57=）。
+2. *该展开把名字绑进**值槽***：=set!= 写的是值槽；因此 letfn 名字在头位不再是函数绑定。
+3. *严格 Lisp-2 的三层解析*：=langs/core/src/eval.rs:432-475= ——①词法帧层值绑定 → =HeadValueHint= 拒绝（**不落到外层**）；②全局层值槽 → 仅当值可调用时可头位调用（保留给 ADR-059 决定 1 的 defn 迁移前的过渡豁免）；③限定模块 → wasm 符号 → 未命中。
+4. *值读不回退到函数槽*：=langs/core/src/eval.rs:370-390= —— 名字只在函数槽时读值报 =FunctionHint=，消息是「unbound variable: f (f names a function; use #'f to reference it)」。这是 ADR-044 的既定 Lisp-2 读法。
+5. *flet/labels 已绑函数槽*：=langs/core/src/special/bindings.rs:383-466=（=do_flet_labels=）——闭包进子作用域的**函数槽**；labels 的闭包捕获 labels 作用域，自/互/前向递归在调用时解析。编译面 =langs/core/assets/compiler/compiler.zio:1256-1312=（=zc-flet-labels=，labels 走 reserve-all），元求值面 =langs/core/assets/interpreter/evaluator.zio:1362-1376=（原生 flet/labels）。**三面齐备**。
+6. *CL 兼容层已退役同名宏*：=libs/std/cl.zio:96-97= —— std.cl 曾经的 labels/flet 遮蔽宏（=letfn= 展开、值槽顺序绑定、无递归承诺）已随原生特殊形式退役，故改 letfn 不会与它互相遮蔽，也不会产生自展开递归。
+7. *letfn 的仓内消费者只有一个*：全仓 .zio 语料里 letfn 只出现在 core.zio 的定义处（=grep -rn "letfn" --include="*.zio"= 仅 1 文件）；其余引用在合同与文档面。
+8. *文档口径*：=docs/plan/feature-matrix.md:26= 记「letfn（let-bound fn values）」；=docs/design/adrs.org:1010= 记「letfn（等价 let 绑定 fn 值）」——两处都要随本裁决改口径。
+9. *ADR-059 决定 1 的方向*：=defn=/=defun= 统一迁入**函数命名空间**（尚未落地，当前靠 eval.rs 第②层豁免）。letfn 是 defn 的词法对应物——两者同向才不分裂。
+
+** 候选空间
+
+1. *A：letfn 迁入函数命名空间*（展开为 labels）——CL letfn 的主语是函数；语言自己已有同语义的原生形式；三面齐备；与 ADR-059 决定 1 同向。
+2. *B：保留值绑定，头位调用一律 funcall*——字面守住 ADR-059 决定 7；但 CL letfn 在规范位置不可用，且与同语言的 labels 形成「两个拼写、两套语义」。
+3. *C：双绑定（函数槽 + 值槽同时绑）**——两头都好用，但引入第三种绑定形状（跨命名空间同名绑定），与「一种绑定形式一个命名空间」的基本盘相悖，且让 =f= 的值读与头位解析再次产生二义（正是 ADR-072 要消除的那类二义）。
+4. *D：退役 letfn，只留 labels*——CL 拼写面断裂，且与「CL 形状兼容」目标相反。
+
+** 裁决：letfn 绑函数命名空间
+
+1. *letfn 绑函数命名空间*：=(letfn [(f [x] body…) …] body…)= 的每个名字进**函数槽**，与 flet/labels 同一规则（ADR-044 B3.2）。展开改为 labels 特殊形式（labels 语义 = CL letfn 语义：自/互/前向递归在调用时解析）。
+2. *头位调用照常*：letfn 体里的 =(f 1)= 走函数槽解析，无需 funcall。
+3. *letfn 名字不是值*：需要函数对象时用 =(function f)=／=#'f=（ADR-044 的值读规则，flet/labels 已如此）。这与「值槽函数值须 funcall 调用」是同一枚硬币的两面：**函数住函数槽**，既不自动可读为值，也不必经 funcall 才可调。
+4. *与 ADR-059 决定 7 的关系*：该决定 7 的「let/letfn/when-let 保持值绑定」中，**letfn 子句由本 ADR 取代**（理由：它写于头位回退尚在的年代，回退摘除后该形状在规范位置不可用）；let/when-let/if-let 维持值绑定不变（它们绑的确实是值）。
+5. *错误形态*：specs 容器不是表 → 类型化拒绝「letfn specs must be a list or vector」；单个 spec 形状错 → 由底层 labels 形式检查，消息带「flet/labels spec …」口径。
+6. *与 ADR-072 的关系*：本裁决不放松 ADR-072——头位仍只查函数命名空间，值槽函数值仍须 funcall；letfn 只是把自己的名字放进了正确的命名空间。
+7. *合同清单*：stdlib_surface_contract.rs 的 letfn 例（头位调用 / 互递归 / 空 specs / #' 读法 / 值读拒绝 / 形状拒绝）；lisp2_strict_head_contract.rs 增一条「letfn 绑函数槽、三面一致」；编译面端到端例保留。
+
+** 迁移影响盘点
+
+1. *代码*：=langs/core/assets/std/core.zio= —— letfn 展开改 labels；三个旧 helper（=core--letfn-slots=／=core--letfn-assigns=／=core--list-append=）随展开退役，仅留一个形状检查 helper。*仓内无其它 .zio 消费者*，无需连带迁移。
+2. *合同*：=langs/core/tests/stdlib_surface_contract.rs=（letfn 例重写为「绑函数命名空间」；编译面端到端例不变）、=langs/core/tests/lisp2_strict_head_contract.rs=（增三面一致用例）。
+3. *文档*：=docs/plan/feature-matrix.md:26=（活文档）的 letfn 口径改写；=docs/design/adrs.org:1010=（ADR-035 决定原文）作为历史记录不回改，取代关系由本 ADR 承载；04 章新增 R-EVAL-15（letfn 条款）。
+4. *不做*：不引入双绑定；不把 letfn 退役；不改 flet/labels；不动 ADR-059 决定 1 的 defn 迁移排期。
+
+** 风险与开放问题
+
+1. *风险：CL 代码里「把 letfn 名字当值传」*（如 =(map f xs)=）在 Zio 里要写 =(map (function f) xs)=。这是 Lisp-2 的既定代价（flet/labels 已如此），不是新负担；但它是本裁决最可能被用户感知的差异，文档必须写明。
+2. *风险：底层 labels 的形状错误消息带「flet/labels」口径*，letfn 用户会看到陌生词。可接受（诚实指向底层形式），若日后要改口径应改 labels 的检查或加 letfn 专属检查。
+3. *开放问题*：ADR-059 决定 1（defn 迁入函数命名空间）落地后，全局层的可调用豁免段（eval.rs 第②层）随之收紧为纯拒绝；届时 =defn= 名字同样不再是值（=#'f= 读法），与本裁决的 letfn 口径一致——**两条迁移同批收口**更稳。
+4. *开放问题*：元求值面（evaluator.zio）与编译面的 labels 语义已一致（自/互/前向递归），但编译面 flet 走 reserve-all（与 AST 面 flet 隔离不同）——该分歧属 flet 既有债，与本 ADR 无关，另记。

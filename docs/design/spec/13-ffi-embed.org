@@ -125,6 +125,100 @@
 - 验证用例：同上合同测试
 - 相关决定：[[../ffi.org]]（WP-09 挂账）
 
+*** R-FFI-07 续体跨宿主 barrier（已裁决·落地中）
+
+- 级别：必须（ADR-065 语义 + ADR-079 条文 9 实现合同已冻结；落地随批次二）
+- 正文：所有跨宿主调用边界（宿主调用 Zio、Zio 经 native 面调用宿主
+  回调）统一 continuation barrier 包装域（[[../adrs.org][ADR-065]]
+  语义、[[../adrs.org][ADR-079]] 条文 9 收口）。barrier 域 = 宿主
+  调用入口到返回的动态范围；域内捕获的续体在捕获点打 =boundary=
+  标记。*被拒绝的唯一动作 = 用 barrier 域内捕获的续体在该域已退出后
+  调用*——域内捕获合法、域内同步续体转移（=call_value= 通道）合法、
+  回调的正常返回与错误传播不变。invoke 点清单三处：=exec_call= 编译
+  调用面、=call_value= native/HOF 回调面、=funcall=/=apply= 路由；
+  新增可调用通道必须进清单。越界调用统一类型化拒绝
+  ={:type :continuation-barrier :boundary <入口>}=（入口词表：
+  =:host-callback=／=:js-callback=／=:py-sidecar=／=:wasm-export=）。
+  跨 run 归属检查（run_token）独立于例外位有效；会话例外位
+  =ContinuationEscape=（[[14-profiles.org][R-PROF-01]] 能力位集，
+  已裁决未落地）只解除 invoke 点拒绝、不解除归属检查——唯一合法的
+  跨激活续行 = 例外 + [[../adrs.org][ADR-032]] resume 协议。新增宿主
+  回调入口必须四面齐备（捕获标记／invoke 拒绝／错误形状合同／表示
+  边界）方可注册。
+- 适用：全部 FFI 面（rs/js/py/wasm 各一合同）
+- 实现锚点：langs/core/src/barrier.rs（域机制 + 入口词表 + 例外位发布）；langs/core/src/vm/engine.rs（捕获标记 :1456、invoke 点拒绝 :121/:1360/:53、NativeFunction 域开启 :1170）；langs/core/src/eval.rs（AST 面 native 调用域）；langs/core/src/error.rs（ContinuationBarrier 变体）；langs/core/src/harness.rs（Capability::ContinuationEscape = 5 + 会话发布守卫）；langs/core/src/wasm.rs（:wasm-export 导出面 + 宿主注册回调面）；contribs/native/js/src/interop.rs（register_callback 回调域 + 五标量值边界）；contribs/native/py/src/lib.rs（sidecar 往返域）
+- 合同测试：langs/core/tests/continuation_barrier_contract.rs（14 测）、langs/core/tests/wasm_barrier_contract.rs（4 测 + 1 条 wasm32 门控）、contribs/native/js/tests/barrier_contract.rs（3 测）、contribs/native/py/tests/barrier_contract.rs（2 测）、langs/core/tests/multiple_values_contract.rs（拒绝不留多值寄存器脏状态）、langs/core/tests/harness_contract.rs（例外位是会话位）
+- 落地取舍（2026-11-29 实施记录）：*只标记用户 =call-cc= 捕获*——ADR-043 的 pending/delimited-slice/exit 捕获与 pause 快照**不**标记（它们经 DeliverPending/resume 协议投递，不在 9.2 invoke 点清单内，标记会打断 effect resume 与 pause/resume 路径）；域开启按 NativeFunction 回调面计（含 Zio 自带内建 HOF），收窄为「仅嵌入方注册的 native」需给 NativeFn 加 host 标记位（动公开 API，留作开放问题）；wasm 导出面的「越界调用 → 拒绝」一条以 =#[cfg(target_arch = "wasm32")]= 门控（宿主目标上 wasm 面错误会 panic），宿主可跑的等价由宿主注册回调面承担
+- 验证用例：同上合同测试
+- 相关决定：[[../adrs.org][ADR-065]]（OPEN-5）、[[../adrs.org][ADR-079]]（条文 9 收口）
+
+*** R-FFI-08 C 面 Tier1（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-082]]，Wave C 第三项）
+- 正文：CFFI 的第一层定版——*方向*是 Zio **调用 C 库**（宿主方向）；
+  不提供 Zio 导出为 C 库的嵌入面（需稳定 ABI 与版本化引擎包，其
+  正确性依赖尚未裁决的表示层与栈合同，触发条件另议）。*形态*沿
+  [[../adrs.org][ADR-057]] 决定 2「先交付有显式合同的包装包」——不
+  引入裸 FFI 声明语法；C 面同样走构建期解析并生成桥，声明即合同。
+  *值映射（Tier1 允许集）*：仅**显式声明**的整浮标量、NUL 结尾字符
+  串、字节缓冲、不透明指针句柄；不按 C 名称自动映射。struct/union/
+  变长数组/函数指针/位域 → 类型化拒绝并指向「需包装包」。*所有权*：
+  C 分配的对象**不由 GC 释放**——必须绑定显式释放函数；句柄在 Zio
+  侧是不透明值，释放后使用报类型化错误；句柄**不得进入镜像**。
+  *授权*：C 库的文件/网络/进程/环境变量能力必须走既有 Capability
+  授予路径（fail-closed），C 面不得成为绕过授权的后门。*回调*：C 回
+  调进 Zio = 宿主回调面，**必须进 R-FFI-07 的 invoke 点清单**（完备性
+  义务），错误形状同形同词表（新增 C 回调入口标识）；回调内捕获的续
+  体不得交给 C 侧保存；Tier1 禁止跨线程回调。*不做*：不承诺
+  Node/npm/Python/C ABI 全覆盖；不以 C ABI 名称冒充高层映射。
+- 适用：native 宿主（C 面为新增面，现四族行为不变）
+- 实现锚点：待落地（构建期桥生成器 + C 值映射 + 能力门控绑定）
+- 合同测试：待补（新建 cffi_contract.rs 八条：桥生成 / 值映射往返 / 未声明类型拒绝 / 释放语义 / 授权 fail-closed / 句柄不可入镜像 / 回调入屏障清单 / 正常回调不误伤）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-082]]（CFFI Tier1）；[[../adrs.org][ADR-057]]（包装包优先）；[[../adrs.org][ADR-079]]（条文 9.2 invoke 清单完备性义务）；[[../adrs.org][ADR-032]]（镜像边界）
+
+*** R-FFI-09 能力授予与名字绑定的分离（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-084]]，Wave D 第三项）
+- 正文：=Capability= 位集合是**唯一**的会话能力授予机制（会话构造
+  时授予，harness 自身永不授予）；脚本级 =--grant= 的 =argv=/=exit=
+  并入同一位集合，取消并行旗标机制。*能力门控的名字始终绑定*：会话
+  未授予该能力时，调用该绑定得到类型化 =capability-denied=，**绝不
+  表现为 symbol-not-found**——名字在语言面存在，缺的是授权。两种
+  fail-closed 口径统一到「绑定在、调用拒绝」。*启动器侧错误仍由启动
+  器拒绝*：未知 =--grant= 名、能力名拼写错误 → 运行直接拒绝、不执行
+  脚本（与调用点拒绝是两件事：启动器拒绝在运行前）。*授权与绑定解
+  耦*：=require=/=import= 模块不隐式授予任何能力，模块不携带能力。
+  *未授予是显式状态*：会话能力集合是运行信封的一部分，嵌入宿主可
+  内省。错误归类沿 11 章 R-ERR-05 的六类不变（capability-denied 归
+  =error=），但靠错误对象的 =:type= 与消息与 symbol-not-found 严格
+  区分。
+- 适用：全部 FFI 面 + 脚本与 --app 装载面
+- 实现锚点：langs/core/src/harness.rs（Capability 枚举与 CapabilitySet）；langs/cli/src/main.rs（--grant 解析与绑定安装）；contribs/native/host（脚本面词汇表）
+- 合同测试：待补（新建 capability_contract.rs 六条）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-084]]（unbound-capability 解耦）；[[../adrs.org][ADR-083]]（脚本默认无授权）；[[../adrs.org][ADR-048]]（能力与根）
+
+*** R-FFI-10 制品面 doc 节与 --strip-doc（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中；[[../adrs.org][ADR-080]]，D 轨 D1）
+- 正文：制品（wire/image）**携带 doc**——image 侧含 env 绑定 doc map、
+  function/macro/class/generic-function/slot/method 的 doc 字段、
+  =ModuleRecord.doc=；wire 侧含 =WireFunction.doc= 与
+  =FunctionRecord.doc=。*--strip-doc* 旗标作用于 wire/image 节：
+  =zio image save --strip-doc= 与 =zio build --strip-doc=——**doc 槽保留、
+  正文不写**（image 节点写空串、wire 写空串），符号身份与签名保留、
+  剥离不可逆；剥离后该值在 describe 面报 =**:missing**=，而从未有过
+  doc 的值报 =**:unknown**=——两者由制品自身区分（读取面
+  =(documentation x)= 对二者一律 nil，区分留在 describe 的结构化字段）。
+  制品**不带** doc-format（恢复后格式为 unknown）。打印往返不携带 doc
+  （元数据非语法）；从源码再读时归附合同确定性重建。
+- 适用：image 与 wire 产出路径（langs/cli 的 image/build 命令）
+- 实现锚点：langs/cli/src/commands.rs（image save --strip-doc）、langs/cli/src/bundle.rs（build --strip-doc）、langs/core/src/image/{save,wire,mod,restore,zioge}.rs、langs/core/src/vm/{wire,types}.rs
+- 合同测试：langs/core/tests/docstring_contract.rs（image 携带 doc、剥离后 :missing、wire 携带编译定义的 doc）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org][ADR-080]]（docstring 注释归附制）；[[../adrs.org][ADR-047]]（注释归属升格为语言合同）；[[../adrs.org][ADR-077]]（doc 载荷不进 sizeof(Value)）
+
 * 待核实
 
 - *待补用例 → 已补（2026-11-27）*：R-FFI-01/02/06 由

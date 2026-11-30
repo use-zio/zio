@@ -1,0 +1,63 @@
+#+TITLE: ADR-084：unbound-capability 解耦——能力授予与名字绑定的分离（Wave D D3）
+#+DESCRIPTION: 能力面定版：授予机制唯一化（Capability 位集合为唯一机制，脚本 --grant 的 argv/exit 并入同一位集，取消并行旗标）、能力门控的名字始终绑定（缺授权 → 调用点 capability-denied，绝不表现为 symbol-not-found）、授权与绑定解耦（require/import 不隐式授予能力）、unbound 状态显式化（会话能力集合入运行信封可内省，启动器侧错误由启动器拒绝）、错误类别沿六类不变但与 symbol-not-found 严格区分。
+
+* ADR-084：unbound-capability 解耦——能力授予与名字绑定的分离
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 084 无冲突，注册时现存最大号为 083；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
+
+*定调*：地基战役 Wave D 第三项（[[../../plan/foundation-program.md][foundation-program.md]]）；本 ADR 收 0.7 战役挂账中「能力面未成文」的部分（use-zio/zio#67/#71 与 R-MOD-11 的授权面），与 [[../adrs.org][ADR-083]] 决定 6（脚本默认无授权）配套。
+
+** 背景与问题
+
+能力（Capability）在今天有**两套并行授予机制**和**两种并存的 fail-closed 口径**，两者都没成文：
+
+1. *两套授予机制*：①=Capability= 位集合（=langs/core/src/harness.rs:82-88=：=FileRead=0/=FileWrite=1/=Network=2/=ProcessSpawn=3/=JsEngine=4=），会话构造时授予、harness 自身永不授予（harness.rs:59）；②脚本级 =ScriptGrants= 旗标（=langs/cli/src/main.rs:154-180=：=argv=/=exit= 两个 bool），从 =--grant= 字符串解析，**不进位集合**。
+2. *两种 fail-closed 口径*：①=host/= 臂面——缺授权时**绑定存在但拒绝**（13 章 R-FFI-02：「缺授权 fail-closed，每个绑定拒绝而不存在」），错误 =capability-denied: …=；②脚本 grant 面——缺授权时**绑定不存在**（main.rs:195-196 注释直说：「without the grant the symbols stay unbound and head resolution reports the default `symbol not found: host/argv`」），错误是 symbol-not-found。
+3. *模块与能力的关系未定*：能力只应来自会话授予与启动器决定（13 章本章范围明写「前缀名的安装由启动器/宿主决定」），但**没有任何条款**说 require/import 不隐式授予、或模块不能携带能力。
+4. *「未绑定」不是显式状态*：会话的能力集合是运行信封之外的黑盒——嵌入宿主无法内省这次运行到底拿到了什么。
+
+问题不在某一条策略对不对，而在**同一件事有两套答案**：脚本作者看到「symbol not found: host/argv」时无法分辨是「名字不存在」还是「有这个名字但本次会话没授权」——而这两者的正确处置完全不同（前者是笔误，后者是权限问题）。
+
+** 现状盘点（文件／行级证据）
+
+1. *位集合*：=harness.rs:82-88= 五位（ADR-079 条文 9.4 将追加 =ContinuationEscape=）；=CapabilitySet= 在 =harness.rs:45-70=（=empty/with/union/from_bits=），注释明写「granted at session construction; the harness never grants a bit itself」。
+2. *脚本授予*：=main.rs:154-180= =ScriptGrants=（=argv:/=exit=）+ 注释「The default script surface stays capability-free … Grants are decided by whoever launched the process, never by the source being run」；=main.rs:195-196= 明写未授予时名字不绑定；=main.rs:200-215= 按旗标逐个 =set= 绑定 =host/argv=/=host/exit=。
+3. *启动器侧拒绝*：=main.rs:176-180= 注释与实现——未知 =--grant= 名是**启动器错误**，运行直接拒绝（run refuses），不是脚本在调用点才发现。
+4. *host/ 臂面口径*：13 章 R-FFI-02——=HostPolicy= 臂展、缺授权 fail-closed「每个绑定拒绝而不存在」（=contribs/native/host/src/lib.rs:250-268= 各 arm 注释、:26-47 policy 字段）；=host/experiment-*= 缺授权拒绝而不存在 runner 子进程；=execution= 臂**无条件安装**（唯一零授权原语）；根做 canonicalize、symlink 不得替换授权根。
+5. *错误形态*：=EvalError::CapabilityDenied=（=error.rs:233=，语言侧文案 =capability denied: {capability}=）；host 侧臂内文案 =capability-denied: …=（如 =contribs/native/host/src/storage.rs:619= =capability-denied: environment {name}=）；WASI 根外读 =file access denied: {path} is outside every granted root=（=langs/wasi/src/main.rs:47-53=）。
+6. *catch 类别*：11 章 R-ERR-05——类别名只有六个（=any/=error/=symbol-not-found/=type-error/=wrong-arg-count/=division-by-zero=），=CapabilityDenied= 属「其余一律 → =error=」，**没有专属类别**；映射实现 =zos_forms.rs:657-674=。
+7. *R-MOD-11 未定义面*：10 章 R-MOD-11 级别「未定义（现状记录，待补）」——脚本与 =--app= 的宿主能力差异未定；本 ADR 与 ADR-083 决定 6 配套收口。
+8. *相关挂账*：#67（编译期错误逃逸 =try (catch any)=，「any 匹配全部」缺编译期例外口径）、#71（流式上传缺口：HTTP 传输整缓冲物化后才分发，需增量 body 迭代宿主能力）。
+
+** 候选空间
+
+- *A 保留两套机制*：位集合管引擎面能力，脚本旗标管 CLI 面能力。代价：同一概念两处真理；「授权」与「名字绑定」继续纠缠；脚本与应用的词汇表靠人工对齐（main.rs:190-193 注释自承「The names mirror the `--app` host surface … so a script promoted to an application keeps its vocabulary」——靠注释维持一致）。
+- *B 全部按「名字缺席」口径*：缺授权 → 不绑定。代价：与 host/ 臂面现行合同相反（要改 13 章 R-FFI-02 与既有合同）；错误形态误导（名字在语言面存在）。
+- *C 统一到位集合 + 统一 fail-closed 口径 + 授权与绑定解耦*（本 ADR 取）：授予机制唯一化；能力门控的名字始终绑定、缺授权在调用点报 capability-denied；启动器侧错误仍由启动器拒绝；模块不携带能力；能力集合入运行信封可内省。
+
+** 裁决：能力授予与名字绑定解耦
+
+1. *授予机制唯一化*：=Capability= 位集合是**唯一**的会话能力授予机制；脚本级 =--grant= 的 =argv=/=exit= 并入同一位集合（新增 =Argv=/=Exit= 两位，位序与 [[../adrs.org][ADR-079]] 条文 9.4 的 =ContinuationEscape= 协同排定），取消平行的 =ScriptGrants= 旗标机制（否 A）。
+2. *能力门控的名字始终绑定*：能力门控的绑定**始终存在于语言面**；会话未授予该能力时，调用该绑定得到类型化 =capability-denied=，**绝不表现为 symbol-not-found**——名字存在、缺的是授权，错误形态必须如实反映（否 B）。
+3. *两种 fail-closed 口径统一到「绑定在、调用拒绝」*：=host/= 臂面已是此口径（现行合同不动）；脚本 grant 面从「名字缺席」改为「绑定在 + 调用时 capability-denied」（=main.rs:195-196= 的注释与 =install= 逻辑随之改写）。
+4. *启动器侧错误仍由启动器拒绝*：未知 =--grant= 名、拼写错误的能力名等是**启动器错误**——运行直接拒绝、不执行脚本；这条与第 2 条不冲突：启动器拒绝发生在运行之前，调用点拒绝发生在运行之中。
+5. *授权与绑定解耦*：=require=/=import= 模块**不隐式授予**任何能力；模块不携带能力；能力只来自会话授予与启动器决定（与 13 章「前缀名的安装由启动器/宿主决定」一致）。导入一个带 =host/= 调用的模块不会让会话获得文件或网络能力。
+6. *「未授予」是显式状态*：会话的能力集合是运行信封的一部分，嵌入宿主可内省这次运行实际拿到了哪些能力（=CapabilitySet= 随信封携带或提供查询原语）；「声明了能力但未授予」由启动器在启动时拒绝，不留给脚本在调用点发现（第 4 条）。
+7. *错误类别沿六类不变，但与 symbol-not-found 严格区分*：=capability-denied= 归 =error= 类别（11 章 R-ERR-05 不增类别，避免类别表膨胀）；区分靠错误对象的 =:type= 与消息——**不得**并入 =symbol-not-found=。
+8. *合同清单*：①=Capability= 位集合是唯一授予机制（脚本 =--grant= 的 argv/exit 走同一位集）一条；②缺授权的能力门控绑定 → capability-denied（**不是** symbol-not-found）两条（=host/= 臂面 + 脚本 grant 面）；③未知 =--grant= 名 → 启动器拒绝且脚本不执行一条；④=require=/=import= 不隐式授予能力一条；⑤会话能力集合可内省一条；⑥默认会话能力集合为空（脚本默认面 capability-free）一条。实现影响：=Capability= 枚举增 =Argv=/=Exit= 位（位序与 079 协同）；=main.rs= 的 =ScriptGrants= 改为位集合解析、=install= 改为「始终绑定 + 调用时检查」；=error.rs= 复用现有 =CapabilityDenied= 形态（文案按 host/ 侧 =capability-denied: …= 同族统一）；13 章 R-FFI-02 口径补「脚本面同口径」；11 章 R-ERR-05 补 capability-denied 归类说明；新建 =capability_contract.rs= 钉六条。
+
+** 迁移影响盘点
+
+- *代码*：=langs/core/src/harness.rs=（=Capability= 枚举 + 位序 + =CapabilitySet= 随信封可内省）；=langs/cli/src/main.rs=（=ScriptGrants= → 位集合、=install= 语义改写、:195-196= 注释改写）；=contribs/native/host=（脚本面词汇表对齐，:190-193= 注释随之改写）；=langs/core/src/error.rs=（文案统一，不新增变体）。
+- *规范*：13 章 R-FFI-02 补脚本面同口径与位集合唯一性；11 章 R-ERR-05 补 capability-denied 归类说明；10 章 R-MOD-11 与 ADR-083 决定 6 联动（脚本默认无授权 = 能力集合默认为空）。
+- *合同*：新建 =capability_contract.rs=（六条）。
+- *兼容*：现有脚本若依赖「未授权 → symbol not found」，改口径后错误形态变化（symbol-not-found → capability-denied）——属**更准确**的形态修正，须在合并说明中点名。
+
+** 风险与开放问题
+
+1. *错误形态变化的用户可见性*：未授权调用从「找不到名字」变「能力不足」——是修正而非回归，但会改变既有脚本的可观察行为，须在合并说明与迁移指引中写明。
+2. *#67（编译期错误逃逸 =catch any=）需要独立裁决*：「any 匹配全部」缺编译期例外口径，属**错误类别与编译期边界**问题，与本 ADR 的能力面正交——需另立 ADR（错误类别与编译期边界），本 ADR 只声明不覆盖。
+3. *#71（流式宿主能力）*：增量 body 迭代是**新能力位**（如 =StreamBody=）而非新机制——按第 1 条并入同一位集合即可；但其授权粒度（按 host 还是按路径）待定。
+4. *位序协同*：=Argv=/=Exit= 与 =ContinuationEscape= 的位序一旦写定即为 wire 兼容面——需与 ADR-079 一并定稿，且位集合若进镜像/信封则属 wire 格式变更（须走 [[../adrs.org][ADR-032]] 的镜像边界条款）。
+5. *嵌入宿主与 CLI 的能力协商格式*：本 ADR 统一了「机制」，未统一「协商」（宿主如何声明它愿意授予什么）——manifest 形态留待 D3 后续或另立 ADR。
+6. *模块携带能力的未来需求*：若生态要求「模块声明它需要的能力，由宿主按模块授予」，那是本 ADR 第 5 条的例外机制——留作触发条件，不预判。

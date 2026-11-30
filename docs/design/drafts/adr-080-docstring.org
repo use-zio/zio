@@ -1,0 +1,128 @@
+#+TITLE: ADR-080：docstring——注释归附制（D1）
+#+DESCRIPTION: 紧邻定义的多行 ;; 注释即该定义的文档：ADR-047 注释归属升格为 reader 合同，def 族求值时把归附文档提升到值上，documentation 访问器一等化，wire/image 携带 doc 节，zio build --strip-doc 出制品档。地基战役 D 轨 D1。
+
+* ADR-080：docstring——注释归附制（D1）
+
+*状态*：*已注册进 adrs.org*（2026-11-29，编号 080 无冲突，状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
+
+*评审记录*：2026-11-29 主 agent 互审通过——证据锚点抽查（ADR-053 setf 排除、query_metadata.rs begins_file、fmt 保附、image/wire 无 doc、Function 无 doc 字段）均实；三条待裁决冲突收口为 setter 规范形态／Env 绑定侧表／Module 记录（风险 1/3/4）；B1（ADR-077）联动缓解＝doc 字段形状（=Arc<String>= vs 内联）作为其表示裁决的显式输入。
+
+*定调*：地基战役 D 轨 D1（[[../../plan/foundation-program.md][foundation-program.md]]）；方案基线 2026-11-29 经两轮讨论冻结，本草案负责证据盘点与条文展开。本 ADR 把 [[libdoc-convention.org][libdoc 约定]] 的「注释归属」一节从*文本约定*升格为*语言合同*；libdoc 其余约定（格式头、查询与运行分离、单一来源、示例不自动执行）不变，只换承载。
+
+** 背景与问题
+
+ADR-047 已裁决源码文档的书写规则：普通 =;;= 注释、=doc:= 前缀退役、默认 Org、单一文档模型、查询与站点共用。但它是*提取器合同*——文档信息的合法性由约定定义，语言与运行时对它一无所知。缺口有四：
+
+1. *注释不进值*。=def= 族求值后归附文档就地丢失：=Function= 值没有 doc 字段（value.rs:16-23），GF、类、槽、方法、模块记录同样没有。文档只活在源码文本里，值的世界无法回答「这个函数是干什么的」。
+2. *documentation 访问器不存在*。语言内没有任何程序化读文档的入口——查询面只有原生 =describe-symbol=／=help=／=apropos=（query.rs:3-4），返回的是 map 不是可绑定的值；写文档的入口（REPL、宏生成代码）则完全没有。
+3. *制品不带 doc*。wire 与 image 的记录结构（vm/wire.rs:31-42、image/wire.rs:38-53）没有任何 doc 概念；image 虽捕获 =source_text= 全文（P1c，ADR-045），restore 后的 doc 查询仍要靠重注册源文本*被动重提取*——没有源文本的制品档永远无文档。
+4. *查询面 post-hoc*。每次 describe 都重读源码全文、按定义 span 反查紧邻注释块（query_metadata.rs:290-310、472-539）：依赖 source_map 保留原文，O(全文) 成本，且泛型函数、类、槽、模块的注释根本不在提取范围（query_metadata.rs:178-193 只报 kind）。
+
+动机：语言内探索（ADR-025）、人类手册（libdoc）、工具与 MCP 展示（ADR-048）共用同一信息源——「同一信息源」要成立，信息必须在一等值上，而不是只在源码文本与三套提取器手里。语言内探索要求 =(documentation x)= 是普通表达式；工具展示要求制品自带 doc，不依赖源码在场。
+
+** 现状盘点（文件／行级证据）
+
+- *值结构无 doc*：langs/core/src/value.rs:16-23（=Function{params,rest_param,body,env,compiled}=）、137-145（=Macro= 同构无 doc）、324-364（=Value= 枚举无 Module 变体）。=NativeMetadata.doc: &'static str=（value.rs:31-44）是唯一的 doc 字段——native 注册点静态字符串。
+- *def 族无 doc 参数*：langs/core/src/special/bindings.rs:192-232（=do_defun= 直接构造 =Function=，无 doc 通道）、:14（=do_def=）、:40（=do_defn=）、:107（=do_defmacro=）、:413-475（=defvar=／=defparameter=／=defconstant= 经 =env.set= 绑定裸值）；绑定容器 =Env.data= 是 =HashMap<String, Value>=（env.rs:49-50），无绑定单元可挂元数据（=fns= 的装箱侧表是唯一先例，env.rs:51-63）。ZOS 族：=do_defclass=／=do_defgeneric=／=do_defmethod=（special/zos_forms.rs:15/205/253）——=Class=（zos/object.rs:79-86）、=SlotDefinition=（:101-106）、=GenericFunction=（zos/gf.rs:44-50）、=Method=（:17-22）均无 doc 字段。模块：=do_module=（special/module_forms.rs:14-95）注册 =Module{name,env,exports,source}=（module.rs:16-25），无 doc。
+- *post-hoc 提取*：langs/core/src/builtins/query_metadata.rs——=describe_value= 按值类型分流（:76-105）；=doc_block= 重读源码、取定义 span 之前紧邻 =;;= 块（:472-539）：块起于文件顶不归附（begins_file，:491）、=─= 分隔线重置收集（:499-503）、=doc:= 前缀等价剥除（:505-509）、缩进 ≥2 为示例块（:565-584）、=#+DOC_FORMAT= 文件头／块头解析与未知值类型化报错（:396-456）。GF／类／槽零提取：=object_metadata= 只报 kind（:178-193）。natives 的 doc 来自注册点字符串，doc-format 显式未知（:114-117）。
+- *查询面*：langs/core/src/builtins/query.rs——五 natives（describe-symbol／help／apropos／module-exports／language-capabilities，:3-4）；特殊形式文档来自静态表（:385-409）；apropos 按名字或文档子串搜索（:808 附近）。无 =(documentation x)= 绑定。
+- *natives 注册现状*：langs/core/src/builtins/mod.rs:36-44（GC_COLLECT_META）、:104-112（ERROR_META）——Rust 静态 =NativeMetadata= 字符串注册，与用户侧 post-hoc 提取是两套来源、同一展示字段。
+- *reader 丢弃注释*：langs/core/src/reader/reader.rs——注释被消费、span 不含注释（test_comment，:1146-1163）；=#| … |#= 块注释（:578）。reader 当前不携带任何注释信息——「归附」对 reader 是全新能力。
+- *fmt 保附已实证*：langs/core/src/fmt.rs:29-33——词法层 Node 携带 leading／trailing 注释（:34-45），「紧邻注释归附 form」在格式化面已实现并幂等（:1-20 模块合同）。归附制的格式化面零新增。
+- *wire／image 无 doc*：langs/core/src/vm/wire.rs:20-42（=WireModule{functions,constants,source}=／=WireFunction{name,params,rest,locals,captures,code,debug}=）；langs/core/src/image/wire.rs:12-71（=Image{header,roots,nodes,modules,resources}=，=ModuleRecord{name,exports,env,source,source_text}=，source_text 为 P1c 全文捕获）——两侧均无 doc 字段。restore 后 describe／doc 查询依赖重注册源文本（image/restore.rs:117、134）。
+- *CLI*：langs/cli/src/main.rs:1092（=zio build=）、:1099（=zio fmt=）；run_fmt（cli/commands.rs:661-721）。无 =--strip-doc=。
+- *迁移完成度*：=;; doc:= 前缀在 langs／libs／tools 计 0 处（ADR-047 同批迁移已完成，提取器的等价剥除路径成为纯历史兼容）。
+- *setf 缺位*：全仓 langs/ 无 setf／place 实现；ADR-053 明确把 setf/place 排除在本批之外。→ 与基线 setf 访问器的落点冲突，见「访问器与查询合同」条款 2。
+
+** 被否候选
+
+1. *头位字符串 docstring*（CL 式 =(defun f "doc…" [x] …)=）。*用户裁决否决（2026-11-29 方案冻结）*：多行文本不便捷——libdoc 的结构化正文（Org 标题、示例块、格式头）在字符串字面量里书写即转义与缩进负担；伤语言干净度——每个 def 形态都要为 doc 让出一个参数位（defvar／defclass／defmethod／module 的参数表变形），签名从 lambda list 自动提取的原则还要与字符串位协同。头位字符串方案整个退役，不再作为实现变体保留。
+2. *doc: 前缀复活*。ADR-047 已裁决退役（631 处同批迁移、当前残留 0）；复活即「普通 =;;= 与 =doc:= 语义再度分叉」的双前缀分裂，顶撞已裁决条款「普通前缀与该前缀不再有语义差别」。提取器的等价剥除路径保留为历史兼容，不回写历史源码。
+3. *独立文档文件*（per-symbol doc 数据库／第二份同名 .org）。违反 libdoc 单一来源原则（开篇第一句）；ADR-047 三套提取器收敛正是为消灭第二权威；文档必须关联实际定义与源码修订，不靠符号同名猜测。
+4. *仅扩 post-hoc 提取*（把 query_metadata.rs 扩到 GF／类／槽／模块）。留作对照候选：它能让 describe 面补齐，但语言内 =(documentation x)= 仍不可能（查询面不是值世界）、制品仍不带 doc、每次查询仍 O(全文) 重读。满足「工具补丁」，不满足一等性目标——证明「归附进值」不是过度设计而是缺口本身。
+
+** 裁决：注释归附制
+
+1. *载体*。注释归附制：紧邻定义的多行 =;;= 注释即该定义的文档。表面零新增语法、全仓零迁移（ADR-047 归属规则原样升格为语言合同——同样的注释、同样的书写，从「提取器这么解释」变为「语言这么读取」）。
+2. *reader 合同*。reader 在读取时把紧邻注释块归附到该 form 的语法节点，规则如实升格现有提取语义（query_metadata.rs 实证行为为基线）：
+   - 连续 =;;= 块整体归附；块内空注释行属于文档正文，不等于源码空行（libdoc 归属第 4 条）。
+   - 空行断开归属：注释块与定义之间隔源码空行则不归附。
+   - 文件头块不误附：块起于文件顶（begins_file 判定）归模块文档，不归附到首个定义（条款 6）。
+   - 节标题注释（=─= 分隔线）只分组：分隔线后的紧邻块归附到下一个定义，分隔线行本身不入正文——升格 query_metadata.rs:499-503 的实证语义。
+   - 行内尾注与嵌套位置注释不归附：定义须在顶层（或 defclass 槽列表内）、注释紧邻其前；定义嵌在另一表达式内不继承外层行的文档（升格 :475-481 的「prefix 非空则无文档」）。
+   - 拼写：只认 =;;= 前缀行；=doc:= 保持退役等价（剥除、无语义差）；=;= 单分号行与 =#| … |#= 块注释不归附（保持现状拼写面）。
+   - 格式头（=#+DOC_FORMAT:= 文件头／块头）语义不变：随块归附、在文档面剥离、未知值类型化报错（ADR-047 决定 2）。
+3. *def 族提升表*。def 形态求值时把语法节点上的归附文档提升到值／记录上；重定义覆盖（沿 ADR-047「重定义不显示旧文档」）：
+
+   | def 形态 | 归附文档提升到 | 语义 |
+   |---|---|---|
+   | defun／defn | =Function.doc= | 函数命名空间绑定的文档；随值流动（#'取出、存入 map 不丢） |
+   | defmacro | =Macro.doc= | 宏展开合同文档 |
+   | defgeneric | =GenericFunction.doc= | GF 文档＝*通用合同*（对所有方法成立的约定） |
+   | defmethod | =Method.doc= | 方法文档＝*方法限制*（不并入 GF 文档；沿 libdoc「多方法文档分别关联」） |
+   | defclass | =Class.doc=；槽列表内紧邻槽 form 的 =;;= 块 → =SlotDefinition.doc= | 类文档；槽位归附 |
+   | module | =Module= 记录 doc（module.rs；文件头块即模块文档） | 模块用途与边界（libdoc 归属第 1 条） |
+   | defvar／defparameter／defconstant／def | 绑定 doc（Env 绑定侧表，沿 =Env.fns= 装箱先例 env.rs:51-63） | 变量文档；值本身为任意 =Value= 不包壳（见开放问题 3） |
+
+   *值的复制语义*：文档属于值不属于名字——doc 随值复制、传递、别名共享（native metadata 同一先例：value.rs:26-29「Carried by NativeFn identity, never by name lookup」）。绑定 doc 例外：随绑定单元，重绑定覆盖。
+4. *非 def 形态保持语法层*。fn／lambda／let 内部定义／任意表达式的归附文档只住在语法对象上：供工具（LSP hover、站点提取）与展开器使用，求值不提升。理由：匿名值无稳定查询身份；提升即值体积与迁移面无谓膨胀。工具层从语法对象读文档的接口随 ADR-061 阶段二定义（见「载体时机」）。
+5. *natives 同合同*。=NativeMetadata.doc= 即「注册点静态 doc」，与本合同同构（doc 属于函数值、来源＝注册点）：natives 纳入同一 =(documentation x)= 读面；doc-format 显式未知保持（Rust 字符串不是 Org／Markdown 源文，query_metadata.rs:114-117 现状不动）。两套来源（注册点字符串 vs 源码注释）在同合同下不再需要区分——对值而言 doc 只有一个位置。
+6. *语言层承诺面*。值上携带的 doc 是*纯文本*（归附 =;;= 块剥去前缀与格式头后的正文）＋*首行摘要约定*（首个非空行为摘要，工具展示与 apropos 采用，不解析不强制）。签名从 lambda list 自动提取（describe 面现状即如此）；examples＝注释内 Org source block／Markdown fenced code block，由工具层提取（query_metadata.rs:565-584 逻辑保留在文档面），沿 ADR-025／ADR-047 查询不自动执行。语言层不承诺 Org／Markdown 解析——结构化正文解释权在工具层。
+
+** 访问器与查询合同
+
+1. *读*：=(documentation x)=。x 接受符号（按 Lisp-2 解析序查函数槽再值槽，沿 =function= 的解析面）、函数／宏／GF／类等一等值、槽访问器名、模块名。返回 doc 字符串或 nil；missing 与 unknown 一律 nil——三态区分（available／missing／unknown）保留在 describe 面的结构化字段里（query.rs:356 现状），访问器不复制三态。
+2. *写*：规范形态 = setter 函数 =(set-documentation x doc)=（2026-11-29 评审裁决：setf/place 机制全仓未实现且被 ADR-053 明确排除在外——基线 =(setf (documentation x))= 的意图是一等写入口，机制收敛为 setter 先行；setf 落地后 =(setf (documentation x) doc)= 降为薄糖、展开即 setter，届时另立 setf ADR 收口命名与 place 语义）。合同验收一致：写入→重定义覆盖→别名共享→strip 后拒绝。
+3. *查询与运行分离*（对齐 libdoc「查询与运行分离」）：=documentation=／=describe-symbol=／=help=／=apropos= 不执行目标函数、宏、getter、自定义 printer、模块初始化或示例（沿 ADR-025 约束、ADR-047 决定 5）。doc 进值后，查询的主要路径变为读值字段——不再需要源码在场；源码在场的被动提取降级为 fallback（老制品、无 doc 字段的值），fallback 只读不写、终极退役（见风险 5）。
+4. *别名与重定义*：doc 随实际定义的身份与来源；重定义覆盖旧 doc；别名（共享同一值）展示同一 doc；不经符号同名伪造（沿 query_metadata.rs 源身份纪律与 libdoc）。
+5. *describe 面补齐*：doc 字段进值后，=describe_value= 对 GF／类／槽／模块从「只报 kind」（query_metadata.rs:178-193）补齐为与函数／宏同构的 doc／documentation／doc-format 字段；examples／source 字段语义不变（工具层提取、span 身份）。
+
+** wire/image 与 --strip-doc
+
+1. *wire 形状*：=WireFunction=／宏载荷增可选 doc 字段（=Option<String>=，缺省不序列化——沿 =ModuleRecord= 的 serde skip 先例，image/wire.rs:43-52）；wire 载荷扩展沿 minor 镜像门（ADR-053 点对先例：runtime major.minor 门按 minor 钉定镜像兼容）；wire 三层纪律四面同步（convert／wire／types／VM 读回）。
+2. *image 形状*：=ModuleRecord= 增模块 doc；函数／宏／GF／类 node payload 增 doc；绑定 doc 随模块环境序列化。restore 后 =(documentation x)= 与 describe 无需源码在场——「脱离源码的镜像查询可用」（ADR-047 决定 4）从「靠 source_text 被动重提取」升格为「doc 节直答」。=source_text= 保留：职责是调试与诊断（ADR-045），不因 doc 节退役。
+3. *strip 语义*：=zio build --strip-doc= 出制品档：wire doc 字段不写、image doc 节不写；符号身份与签名保留（name／params／debug span 原样）。strip 后 describe 的 documentation 键为 =:missing=——「剥离」与「未知」分开表示（ADR-048 分开表示条款）。strip 是发布面选项，不进 wire／image 格式本身。
+4. *非目标*：strip 不剥 debug 表（否则丢签名来源）；不剥 source_text 由 =zio build= 的既有选项面另行决定；不承诺 strip 与非 strip 制品的 doc 差异可逆。
+
+** 打印往返排除
+
+1. *doc 不进 print／read 往返*：doc 是元数据非语法——值的打印形式（REPL 展示、=print=、错误消息）不携带 doc；(read (print v)) 不保 doc。从源码再读入时归附合同重建 doc（同一源码 → 同一归附，确定性）；无源码再读时 doc 为空。
+2. *REPL 路径*：REPL 输入的多行 =;;= 块＋def 同样走归附（reader 合同不区分入口）；无归附注释时 doc 为空——挂 doc 走 setf／setter（条款：交互式生成代码的显式文档动作）。
+3. *宏生成代码*：展开产物没有源码注释可归附；宏作者要给生成定义挂 doc，在展开模板里 emit setter 调用——展开期挂 doc 是显式动作，不从调用点注释隐式继承（调用点注释归调用点 form）。
+
+** 载体时机：与 ADR-061 阶段二 syntax object 的关系
+
+归附的天然载体是语法对象——reader 必须先产出能携带注释的结构。两个选项：
+
+- *选项 A（推荐）：并进 ADR-061 阶段二实现*。理由：归附本来就是语法对象属性；061-2 本来就要改 reader 产出结构（带标识符上下文的语法对象），注释槽是同一次改版的顺手字段；拆开＝reader 两次改版＋语法对象消费者两次适配＋两份迁移账。与 foundation-program 开工条件一致（061 阶段二三与表示层无耦合、可先行）。
+- *选项 B：紧随 061-2 单独一刀*。061-2 落地后 syntax object 已在，归附作为独立小刀（语法对象 doc 槽＋def 族提升＋访问器＋wire／image＋strip）。理由：061-2 自身范围已大（卫生重命名、AST／meta／VM 三面接入），独立刀可独立验收排期。
+
+*推荐 A*，附两条护栏：(1) 注释归附合同独立钉板（reader 归附规则×提升表×访问器×strip），不与卫生捕获合同混测；(2) 061-2 排期受 B 轨影响时，本 ADR 的合同冻结不受阻塞——设计先冻结，实现随后（沿 ADR-061「语义裁决／实现分阶段」的先例）。
+
+** 迁移影响盘点
+
+按目录列全（实现分阶段，顺序随载体时机裁决）：
+
+| 目录／文件 | 改动 |
+|---|---|
+| langs/core/src/reader/ | 注释携带（随 061-2 syntax object）＋归附规则；=read_program_with_source= 产归附输出 |
+| langs/core/src/special/ | bindings.rs（def／defn／defun／defvar／defparameter／defconstant／defmacro 读归附提升）；zos_forms.rs（defclass 槽位归附／defgeneric／defmethod）；module_forms.rs（文件头块 → 模块 doc） |
+| langs/core/src/value.rs ＋ zos/ | Function／Macro 增 doc；GenericFunction／Method／Class／SlotDefinition 增 doc（zos/gf.rs、zos/object.rs）；module.rs Module 增 doc；Trace 面同步 |
+| langs/core/src/env.rs | 绑定 doc 侧表（装箱先例）＋trace／image 序列化面 |
+| langs/core/src/builtins/ | query.rs 增 documentation 访问器（＋setter）；query_metadata.rs post-hoc 路径降级 fallback；describe 面 GF／类／槽／模块 doc 字段补齐；symbols.rs apropos 读值 doc |
+| langs/core/src/ | engine.rs（模块注册面）；eval.rs／展开器（非 def 形态语法层 doc 消费接口，随 061-2） |
+| langs/core/src/vm/wire.rs ＋ image/ | wire／image doc 节；loader 读回；restore 直答 |
+| langs/core/src/fmt.rs | *合同零改动*（保附已实证）；归附合同加「fmt 后归附不变」验收用例（归附基于文本位置，fmt 保位置即保归附） |
+| langs/cli/src/ | commands.rs =zio build --strip-doc=；REPL describe／help 面自动受益 |
+| contribs/language-server/ | hover／文档面可改读值 doc（可选，非本 ADR 验收项） |
+| tools/ 站点提取 | 不改（有源码场景）；可选切换为值 doc 源（后续计划记账） |
+
+** 风险与开放问题
+
+1. *setf 缺位（已裁决 2026-11-29）*：规范形态收敛为 setter（=(set-documentation x doc)=），setf 形态降为未来薄糖、需 setf ADR 另立收口（访问器条款 2）。
+2. *B1 联动（最脆）*：Function／Macro／GF／Class 增 doc 字段撞 ADR-077 值表示改写窗口——080 先在现表示上加字段、B1 再改表示＝doc 迁移两遍。缓解：doc 字段形状（每值 =Arc<String>= 句柄 vs 内联）作为 B1 表示裁决的显式输入，随草案评审同步给 ADR-077；归附合同冻结不阻塞，值字段落地排期读 B1 定稿。
+3. *defvar doc 承载位（已裁决 2026-11-29）*：采纳 Env 绑定侧表（=fns= 先例）——值不可包壳（整数 5 无处放 doc）；engine 级 symbol-doc 表牺牲 doc 随 =require= 进模块环境的自洽性，不采。绑定 doc 单元属可变元数据，列为 ADR-078（GC）屏障故事的显式输入。
+4. *module doc 承载位（已裁决 2026-11-29）*：采纳 Module 记录（module.rs）＋describe 面——=Value= 无 Module 变体是现实现现实；module 一等值化若入 C 轨候选，doc 随迁；本 ADR 只承诺「模块文档可经访问器与 describe 查询」。
+5. *双权威过渡窗口*：值 doc 与 post-hoc fallback 并存期，老制品（无 doc 字段）与新源码重定义可能给出不同答案。缓解：沿 ADR-047 教训——fallback 只读、明确标记来源（origin 字段现状即区分 source／native）、终极退役写入实现合同；重定义覆盖条款使同名漂移不持久。
+6. *归附规则边角*：CRLF／BOM 文件、注释块与 =#+DOC_FORMAT:= 交错的极端排版、defpackage 等未列入提升表的 def 形态（defpackage／require／export 维持语法层）。规则已按现状实证语义升格，边角由合同钉板兜底；=;= 单分号是否纳入文档拼写维持「不纳入」（libdoc 拼写面不变），如需放开另立小 ADR。
+7. *体积与隐私*：doc 字符串进值与制品＝二进制面增大、内部注释随制品外泄。缓解：缺省不序列化字段（Option skip）；=--strip-doc= 为发布面出口；libdoc 约定已声明「说明支持的 profile 不是授予权限」——doc 自述不进权限判断。
