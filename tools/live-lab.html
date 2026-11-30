@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zio Lab</title>
+<style>
+:root{
+  --bg:#0d1117; --bg-2:#131a23; --bg-3:#1a222d; --line:#26313d;
+  --fg:#d7e0ea; --fg-dim:#8b98a8; --accent:#4ea1ff; --accent-2:#7ee2b8;
+  --pass:#3fb950; --fail:#f85149; --gap:#d29922; --warn:#f0883e;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --radius:8px;
+}
+html[data-theme="light"]{
+  --bg:#f6f8fa; --bg-2:#ffffff; --bg-3:#eef2f6; --line:#d5dde5;
+  --fg:#1c2430; --fg-dim:#5b6b7c; --accent:#0a66c2; --accent-2:#0f8a5f;
+  --pass:#1a7f37; --fail:#cf222e; --gap:#9a6700; --warn:#bc4c00;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:var(--accent)}
+
+header#topbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:10px 16px;background:var(--bg-2);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.brand{font-weight:700;font-size:16px;letter-spacing:.3px}
+.brand .dot{color:var(--accent)}
+.meta-chip{font:12px/1.4 var(--mono);color:var(--fg-dim);background:var(--bg-3);border:1px solid var(--line);border-radius:999px;padding:3px 10px;white-space:nowrap}
+.spacer{flex:1}
+#theme-toggle{background:var(--bg-3);border:1px solid var(--line);border-radius:var(--radius);padding:5px 10px;font-size:12px}
+
+nav#tabs{display:flex;gap:4px;padding:0 16px;background:var(--bg-2);border-bottom:1px solid var(--line);position:sticky;top:49px;z-index:19}
+nav#tabs button{background:none;border:none;border-bottom:2px solid transparent;padding:10px 14px;color:var(--fg-dim);font-weight:600}
+nav#tabs button[aria-selected="true"]{color:var(--fg);border-bottom-color:var(--accent)}
+nav#tabs button:hover{color:var(--fg)}
+
+section.panel{display:none;padding:16px}
+section.panel.active{display:block}
+
+.lab-layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.lab-layout{grid-template-columns:1fr}}
+.card{background:var(--bg-2);border:1px solid var(--line);border-radius:var(--radius)}
+.card>h2{margin:0;padding:10px 12px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--fg-dim);border-bottom:1px solid var(--line)}
+.card .body{padding:12px}
+
+#case-search{width:100%;padding:7px 9px;background:var(--bg-3);border:1px solid var(--line);border-radius:6px;color:var(--fg);font:13px var(--sans)}
+#chapter-tree{max-height:44vh;overflow:auto;margin-top:10px}
+.chapter{margin-bottom:4px}
+.chapter>summary{cursor:pointer;padding:5px 6px;border-radius:6px;font:12px var(--mono);color:var(--accent-2)}
+.chapter>summary:hover{background:var(--bg-3)}
+.case-item{display:block;width:100%;text-align:left;background:none;border:none;padding:4px 8px 4px 20px;border-radius:6px;font:12px var(--mono);color:var(--fg-dim);overflow-wrap:anywhere}
+.case-item:hover{background:var(--bg-3);color:var(--fg)}
+.case-item.active{background:var(--bg-3);color:var(--accent)}
+
+#preset-list{display:flex;flex-wrap:wrap;gap:6px}
+#preset-list button{background:var(--bg-3);border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px}
+#preset-list button:hover{border-color:var(--accent);color:var(--accent)}
+
+.editor-wrap{display:flex;flex-direction:column;gap:8px}
+.editor-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#run-btn{background:var(--accent);border:none;color:#04101f;font-weight:700;border-radius:6px;padding:7px 14px}
+#run-btn:disabled{opacity:.5;cursor:progress}
+#editor-hint{font-size:12px;color:var(--fg-dim)}
+.editor-box{position:relative;display:flex;border:1px solid var(--line);border-radius:var(--radius);background:var(--bg-2);overflow:hidden}
+#gutter{flex:0 0 auto;padding:12px 8px;text-align:right;color:var(--fg-dim);font:13px/1.55 var(--mono);background:var(--bg-3);user-select:none;white-space:pre;min-width:44px}
+#editor{flex:1 1 auto;min-height:260px;border:none;outline:none;resize:vertical;padding:12px;background:transparent;color:var(--fg);font:13px/1.55 var(--mono);tab-size:2;white-space:pre;overflow:auto}
+
+#consensus-banner{margin:12px 0;padding:9px 12px;border-radius:var(--radius);border:1px solid var(--line);background:var(--bg-2);font-size:13px}
+#consensus-banner.ok{border-color:var(--pass);color:var(--pass)}
+#consensus-banner.bad{border-color:var(--fail);color:var(--fail)}
+#consensus-banner.busy{color:var(--fg-dim)}
+
+#faces{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:12px}
+.face-panel{background:var(--bg-2);border:1px solid var(--line);border-radius:var(--radius);padding:10px;display:flex;flex-direction:column;gap:6px}
+.face-title{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--fg-dim)}
+.face-status{font:700 11px var(--mono);border-radius:999px;padding:2px 9px;align-self:flex-start;border:1px solid}
+.face-status.pass{color:var(--pass);border-color:var(--pass)}
+.face-status.fail,.face-status.error{color:var(--fail);border-color:var(--fail)}
+.face-status.gap{color:var(--gap);border-color:var(--gap)}
+.face-status.pending{color:var(--fg-dim);border-color:var(--line)}
+.face-ms{font:11px var(--mono);color:var(--fg-dim)}
+.face-row{font:12px/1.45 var(--mono);background:var(--bg-3);border-radius:6px;padding:6px 8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto}
+.face-row b{color:var(--fg-dim);font-weight:600;display:block;font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+.face-error{color:var(--fail)}
+
+#matrix-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+#matrix-run{background:var(--accent);border:none;color:#04101f;font-weight:700;border-radius:6px;padding:7px 14px}
+#matrix-run:disabled{opacity:.5;cursor:progress}
+#matrix-filters{display:flex;flex-wrap:wrap;gap:8px}
+#matrix-filters select,#matrix-filters input{background:var(--bg-3);border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:6px 8px;font:12px var(--sans)}
+#matrix-progress{margin:12px 0}
+#matrix-progress progress{width:100%;height:10px}
+#matrix-progress-label{font:12px var(--mono);color:var(--fg-dim);margin-left:8px}
+#matrix-summary{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.chip{font:12px var(--mono);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--fg-dim)}
+.chip b{color:var(--fg)}
+#matrix-table-wrap{overflow:auto;border:1px solid var(--line);border-radius:var(--radius)}
+table{border-collapse:collapse;width:100%;font:12px var(--mono)}
+th,td{padding:6px 9px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:var(--bg-3);color:var(--fg-dim);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+tbody tr:hover{background:var(--bg-3)}
+td.file{white-space:normal;overflow-wrap:anywhere;cursor:pointer;color:var(--accent)}
+.cell-pass{color:var(--pass)} .cell-fail{color:var(--fail)} .cell-gap{color:var(--gap)} .cell-diff{color:var(--warn);cursor:pointer;text-decoration:underline dotted}
+#matrix-detail{margin-top:12px;display:none}
+#matrix-detail.show{display:block}
+#matrix-detail .detail-body{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px}
+@media (max-width:700px){#matrix-detail .detail-body{grid-template-columns:1fr}}
+#matrix-detail pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12px var(--mono);background:var(--bg-3);border-radius:6px;padding:8px}
+#matrix-detail h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;color:var(--fg-dim)}
+
+.inline-error{margin:10px 0;padding:9px 12px;border:1px solid var(--fail);border-radius:var(--radius);color:var(--fail);font:12px var(--mono);background:rgba(248,81,73,.08)}
+.inline-note{margin:10px 0;padding:9px 12px;border:1px solid var(--gap);border-radius:var(--radius);color:var(--gap);font:12px var(--mono)}
+.hidden{display:none}
+.muted{color:var(--fg-dim)}
+</style>
+</head>
+<body>
+
+<header id="topbar">
+  <div class="brand">Zio<span class="dot">·</span>Lab</div>
+  <span class="meta-chip" id="lab-version">version —</span>
+  <span class="meta-chip" id="lab-sha">sha —</span>
+  <span class="meta-chip" id="lab-wasm">wasm —</span>
+  <span class="spacer"></span>
+  <button id="theme-toggle" type="button" aria-label="Toggle theme">☾ dark</button>
+</header>
+
+<nav id="tabs" role="tablist">
+  <button id="tab-lab" type="button" role="tab" aria-selected="true" aria-controls="panel-lab">Lab</button>
+  <button id="tab-matrix" type="button" role="tab" aria-selected="false" aria-controls="panel-matrix">Conformance Matrix</button>
+</nav>
+
+<section id="panel-lab" class="panel active" role="tabpanel" aria-labelledby="tab-lab">
+  <div class="lab-layout">
+    <aside class="card">
+      <h2>Conformance cases</h2>
+      <div class="body">
+        <input id="case-search" type="search" placeholder="Filter cases…" autocomplete="off">
+        <div id="chapter-tree" aria-label="Chapters and cases"></div>
+      </div>
+      <h2>Quick examples</h2>
+      <div class="body">
+        <div id="preset-list"></div>
+      </div>
+    </aside>
+
+    <main>
+      <div class="card">
+        <h2>Editor</h2>
+        <div class="body">
+          <div class="editor-wrap">
+            <div class="editor-toolbar">
+              <button id="run-btn" type="button">Run</button>
+              <span id="editor-hint">⌘/Ctrl + Enter runs · Tab inserts two spaces</span>
+            </div>
+            <div class="editor-box">
+              <div id="gutter" aria-hidden="true">1</div>
+              <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="Zio source code"></textarea>
+            </div>
+          </div>
+          <div id="consensus-banner" class="busy" role="status">No run yet.</div>
+          <div id="faces">
+            <div class="face-panel" data-face="bootstrap">
+              <div class="face-title">AST Bootstrap</div>
+              <span class="face-status pending">PENDING</span>
+              <span class="face-ms">— ms</span>
+              <div class="face-row"><b>stdout</b><span class="face-stdout"></span></div>
+              <div class="face-row"><b>value</b><span class="face-value"></span></div>
+              <div class="face-row"><b>error</b><span class="face-error"></span></div>
+            </div>
+            <div class="face-panel" data-face="meta">
+              <div class="face-title">Meta Interpreter</div>
+              <span class="face-status pending">PENDING</span>
+              <span class="face-ms">— ms</span>
+              <div class="face-row"><b>stdout</b><span class="face-stdout"></span></div>
+              <div class="face-row"><b>value</b><span class="face-value"></span></div>
+              <div class="face-row"><b>error</b><span class="face-error"></span></div>
+            </div>
+            <div class="face-panel" data-face="vm">
+              <div class="face-title">Bytecode VM</div>
+              <span class="face-status pending">PENDING</span>
+              <span class="face-ms">— ms</span>
+              <div class="face-row"><b>stdout</b><span class="face-stdout"></span></div>
+              <div class="face-row"><b>value</b><span class="face-value"></span></div>
+              <div class="face-row"><b>error</b><span class="face-error"></span></div>
+            </div>
+            <div class="face-panel" data-face="wasm">
+              <div class="face-title">Browser WASM</div>
+              <span class="face-status pending">PENDING</span>
+              <span class="face-ms">— ms</span>
+              <div class="face-row"><b>stdout</b><span class="face-stdout"></span></div>
+              <div class="face-row"><b>value</b><span class="face-value"></span></div>
+              <div class="face-row"><b>error</b><span class="face-error"></span></div>
+            </div>
+          </div>
+          <div id="lab-error" class="inline-error hidden" role="alert"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+</section>
+
+<section id="panel-matrix" class="panel" role="tabpanel" aria-labelledby="tab-matrix">
+  <div class="card">
+    <h2>Conformance Matrix</h2>
+    <div class="body">
+      <div id="matrix-toolbar">
+        <button id="matrix-run" type="button">Run All 4 Faces</button>
+        <div id="matrix-filters">
+          <select id="filter-chapter" aria-label="Filter by chapter"><option value="">All chapters</option></select>
+          <select id="filter-status" aria-label="Filter by status">
+            <option value="">All statuses</option>
+            <option value="pass">Pass</option>
+            <option value="fail">Fail</option>
+            <option value="gap">Gap</option>
+            <option value="wasm-diff">WASM Diff</option>
+          </select>
+          <input id="filter-search" type="search" placeholder="Search file / expected…" autocomplete="off">
+        </div>
+      </div>
+      <div id="matrix-progress">
+        <progress id="matrix-progress-bar" value="0" max="1"></progress>
+        <span id="matrix-progress-label">0 / 0 cases</span>
+      </div>
+      <div id="matrix-summary"></div>
+      <div id="matrix-table-wrap">
+        <table id="matrix-table">
+          <thead>
+            <tr>
+              <th>case file</th><th>kind</th><th>expected</th>
+              <th>AST</th><th>Meta</th><th>VM</th><th>WASM</th><th>elapsed</th>
+            </tr>
+          </thead>
+          <tbody id="matrix-tbody"></tbody>
+        </table>
+      </div>
+      <div id="matrix-detail" class="card">
+        <h2>WASM difference</h2>
+        <div class="detail-body">
+          <div><h3>expected</h3><pre id="matrix-detail-expected"></pre></div>
+          <div><h3>actual (browser wasm)</h3><pre id="matrix-detail-actual"></pre></div>
+        </div>
+      </div>
+      <div id="matrix-error" class="inline-error hidden" role="alert"></div>
+    </div>
+  </div>
+</section>
+
+<script type="module">
+/* Zio Lab — single-file workbench. Same-origin API only; no external origins. */
+
+const $ = (id) => document.getElementById(id);
+
+const el = {
+  labVersion: $('lab-version'), labSha: $('lab-sha'), labWasm: $('lab-wasm'),
+  themeToggle: $('theme-toggle'),
+  tabLab: $('tab-lab'), tabMatrix: $('tab-matrix'),
+  panelLab: $('panel-lab'), panelMatrix: $('panel-matrix'),
+  chapterTree: $('chapter-tree'), presetList: $('preset-list'), caseSearch: $('case-search'),
+  editor: $('editor'), gutter: $('gutter'), runBtn: $('run-btn'), editorHint: $('editor-hint'),
+  consensus: $('consensus-banner'), labError: $('lab-error'),
+  matrixRun: $('matrix-run'), progressBar: $('matrix-progress-bar'), progressLabel: $('matrix-progress-label'),
+  summary: $('matrix-summary'), tbody: $('matrix-tbody'),
+  filterChapter: $('filter-chapter'), filterStatus: $('filter-status'), filterSearch: $('filter-search'),
+  detail: $('matrix-detail'), detailExpected: $('matrix-detail-expected'), detailActual: $('matrix-detail-actual'),
+  matrixError: $('matrix-error'),
+};
+
+const state = {
+  chapters: [],
+  matrix: null,       // raw /api/run-conformance payload
+  wasm: null,         // { ok, value, stdout, error, elapsed_ms }
+  wasmRows: new Map(),// file -> { pass, actual }
+  running: false,
+};
+
+function showError(node, message) {
+  node.textContent = message;
+  node.classList.remove('hidden');
+}
+function clearError(node) {
+  node.textContent = '';
+  node.classList.add('hidden');
+}
+function setText(node, text) {
+  node.textContent = text === null || text === undefined ? '' : String(text);
+}
+
+async function fetchJSON(url, options) {
+  let res;
+  try {
+    res = await fetch(url, options);
+  } catch (err) {
+    throw new Error(`network error contacting ${url}: ${err && err.message ? err.message : err}`);
+  }
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.text()).slice(0, 300); } catch (_) { /* ignore */ }
+    throw new Error(`${url} responded ${res.status}${detail ? ` — ${detail}` : ''}`);
+  }
+  try {
+    return await res.json();
+  } catch (err) {
+    throw new Error(`${url} returned invalid JSON: ${err && err.message ? err.message : err}`);
+  }
+}
+
+/* ── tabs ───────────────────────────────────────────────────────── */
+function selectTab(which) {
+  const lab = which === 'lab';
+  el.tabLab.setAttribute('aria-selected', lab ? 'true' : 'false');
+  el.tabMatrix.setAttribute('aria-selected', lab ? 'false' : 'true');
+  el.panelLab.classList.toggle('active', lab);
+  el.panelMatrix.classList.toggle('active', !lab);
+}
+el.tabLab.addEventListener('click', () => selectTab('lab'));
+el.tabMatrix.addEventListener('click', () => selectTab('matrix'));
+
+/* ── theme ──────────────────────────────────────────────────────── */
+el.themeToggle.addEventListener('click', () => {
+  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  el.themeToggle.textContent = next === 'dark' ? '☾ dark' : '☀ light';
+});
+
+/* ── editor ─────────────────────────────────────────────────────── */
+function syncGutter() {
+  const lines = el.editor.value.split('\n').length;
+  let out = '';
+  for (let i = 1; i <= lines; i++) out += i + '\n';
+  el.gutter.textContent = out;
+}
+el.editor.addEventListener('input', syncGutter);
+el.editor.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Tab') {
+    ev.preventDefault();
+    const ta = el.editor;
+    const start = ta.selectionStart, end = ta.selectionEnd;
+    ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
+    ta.selectionStart = ta.selectionEnd = start + 2;
+    syncGutter();
+  } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+    ev.preventDefault();
+    runCurrent();
+  }
+});
+el.runBtn.addEventListener('click', () => runCurrent());
+
+/* ── presets ────────────────────────────────────────────────────── */
+const PRESETS = [
+  { label: 'Lisp-2', source: '(defun fact [n] (if (< n 2) 1 (* n (fact (- n 1)))))\n(println (fact 10))' },
+  { label: 'ZOS', source: '(defclass Shape ())\n(defclass Circle Shape ((r)))\n(defgeneric area (obj))\n(defmethod area ((obj Circle)) (* 3 (slot-value obj :r)))\n(println (area (make-instance Circle :r 4)))' },
+  { label: 'Macros', source: '(defmacro tw [x] (list \'do x x))\n(println (macroexpand-1 \'(tw a)))' },
+  { label: 'Numeric Tower', source: '(println (+ 1/3 1/6))' },
+  { label: 'Call/CC', source: '(println (call-cc (fn [k] 5)))' },
+  { label: 'Docstrings', source: ';; Adds one to x.\n;; The second line belongs to the body.\n(defn add-one [x] (+ x 1))\n(println (documentation \'add-one))\n(println (add-one 41))' },
+];
+function renderPresets() {
+  el.presetList.textContent = '';
+  for (const p of PRESETS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = p.label;
+    b.dataset.source = p.source;
+    b.addEventListener('click', () => {
+      el.editor.value = p.source;
+      syncGutter();
+      el.editor.focus();
+    });
+    el.presetList.appendChild(b);
+  }
+}
+
+/* ── chapter tree ──────────────────────────────────────────────── */
+function renderTree() {
+  el.chapterTree.textContent = '';
+  const q = (el.caseSearch.value || '').trim().toLowerCase();
+  for (const chapter of state.chapters) {
+    const cases = (chapter.cases || []).filter((c) =>
+      !q || (c.file || '').toLowerCase().includes(q) || (chapter.name || '').toLowerCase().includes(q));
+    if (!cases.length && q) continue;
+    const det = document.createElement('details');
+    det.className = 'chapter';
+    det.open = true;
+    const sum = document.createElement('summary');
+    sum.textContent = `${chapter.name} (${(chapter.cases || []).length})`;
+    det.appendChild(sum);
+    for (const c of cases) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'case-item';
+      b.dataset.file = c.file;
+      b.textContent = c.file.split('/').pop();
+      b.title = c.file;
+      b.addEventListener('click', () => loadCase(c.file, b));
+      det.appendChild(b);
+    }
+    el.chapterTree.appendChild(det);
+  }
+}
+el.caseSearch.addEventListener('input', renderTree);
+
+async function loadCase(file, btn) {
+  clearError(el.labError);
+  for (const n of el.chapterTree.querySelectorAll('.case-item.active')) n.classList.remove('active');
+  const activeBtn = btn || [...el.chapterTree.querySelectorAll('.case-item')].find((n) => n.dataset.file === file);
+  if (activeBtn) activeBtn.classList.add('active');
+  try {
+    const data = await fetchJSON(`/api/case?file=${encodeURIComponent(file)}`);
+    el.editor.value = typeof data.source === 'string' ? data.source : '';
+    syncGutter();
+    for (const f of ['bootstrap', 'meta', 'vm', 'wasm']) setFace(f, null);
+    el.consensus.className = 'busy';
+    el.consensus.textContent = `Loaded ${file} — click Run (⌘/Ctrl+Enter)`;
+  } catch (err) {
+    showError(el.labError, `Could not load case: ${err.message}`);
+  }
+}
+
+/* ── face panels ───────────────────────────────────────────────── */
+function facePanel(face) {
+  return el.panelLab.querySelector(`.face-panel[data-face="${face}"]`);
+}
+function setFace(face, result) {
+  const p = facePanel(face);
+  const status = p.querySelector('.face-status');
+  const ms = p.querySelector('.face-ms');
+  const out = p.querySelector('.face-stdout');
+  const val = p.querySelector('.face-value');
+  const err = p.querySelector('.face-error');
+  if (!result) {
+    status.textContent = 'PENDING';
+    status.className = 'face-status pending';
+    ms.textContent = '— ms';
+    setText(out, ''); setText(val, ''); setText(err, '');
+    return;
+  }
+  let kind = 'fail', label = 'ERROR';
+  if (result.status === 'gap') { kind = 'gap'; label = 'GAP'; }
+  else if (result.ok && !result.error) { kind = 'pass'; label = 'PASS'; }
+  status.textContent = label;
+  status.className = 'face-status ' + kind;
+  ms.textContent = `${result.elapsed_ms === null || result.elapsed_ms === undefined ? '—' : result.elapsed_ms} ms`;
+  setText(out, result.stdout || '');
+  setText(val, result.value === null || result.value === undefined ? '' : result.value);
+  setText(err, result.error || '');
+}
+
+/* ── wasm engine ───────────────────────────────────────────────── */
+let wasmModulePromise = null;
+async function loadWasmModule() {
+  if (!wasmModulePromise) {
+    wasmModulePromise = (async () => {
+      const mod = await import('/wasm/zio_core.js');
+      const res = await fetch('/wasm/zio_core.wasm');
+      if (!res.ok) throw new Error(`/wasm/zio_core.wasm responded ${res.status}`);
+      const bytes = await res.arrayBuffer();
+      mod.initSync({ module: bytes });
+      return mod;
+    })().catch((err) => { wasmModulePromise = null; throw err; });
+  }
+  return wasmModulePromise;
+}
+async function evalInWasm(source) {
+  const mod = await loadWasmModule();
+  const t0 = performance.now();
+  const session = new mod.ZioSession();
+  let r;
+  try {
+    r = session.eval_capture(source);
+  } finally {
+    if (typeof session.free === 'function') { try { session.free(); } catch (_) { /* ignore */ } }
+  }
+  const elapsed = performance.now() - t0;
+  const isError = !!(r && r.error);
+  return {
+    ok: !isError,
+    value: r && r.value !== undefined && r.value !== null ? String(r.value) : '',
+    stdout: r && r.output ? String(r.output) : '',
+    error: isError ? String(r.value) : null,
+    elapsed_ms: Math.round(elapsed * 100) / 100,
+    status: isError ? 'fail' : 'pass',
+  };
+}
+
+/* ── consensus ─────────────────────────────────────────────────── */
+function faceKey(f) {
+  if (!f) return '';
+  return JSON.stringify([!!f.ok, f.value || '', f.stdout || '', f.error || '']);
+}
+function updateConsensus(faces) {
+  const faceNames = ['AST Bootstrap', 'Meta Interpreter', 'Bytecode VM', 'Browser WASM'];
+  const missing = faces.map((f, i) => (f ? null : faceNames[i])).filter(Boolean);
+  el.consensus.className = 'busy';
+  if (missing.length > 0) {
+    el.consensus.className = 'bad';
+    el.consensus.textContent = `✗ unavailable face(s): ${missing.join(', ')}`;
+    return;
+  }
+  const keys = faces.map(faceKey);
+  if (keys.every((k) => k === keys[0])) {
+    el.consensus.className = 'ok';
+    el.consensus.textContent = '✓ all 4 faces agree';
+    return;
+  }
+  // Compare against Bytecode VM (index 2) as the authoritative reference face.
+  const refKey = keys[2];
+  const disagree = [];
+  faces.forEach((_, i) => { if (keys[i] !== refKey) disagree.push(faceNames[i]); });
+  el.consensus.className = 'bad';
+  el.consensus.textContent = disagree.length
+    ? `✗ differs from Bytecode VM: ${disagree.join(', ')}`
+    : '✗ faces disagree';
+}
+
+/* ── run ───────────────────────────────────────────────────────── */
+async function runCurrent() {
+  if (state.running) return;
+  state.running = true;
+  el.runBtn.disabled = true;
+  clearError(el.labError);
+  el.consensus.className = 'busy';
+  el.consensus.textContent = 'running…';
+  for (const f of ['bootstrap', 'meta', 'vm', 'wasm']) setFace(f, null);
+
+  const source = el.editor.value;
+  const serverPromise = fetchJSON('/api/eval', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'scratch.zio', source }),
+  });
+  const wasmPromise = evalInWasm(source).catch((err) => ({ __error: err.message }));
+
+  let server = null, wasmFace = null, serverErr = null, wasmErr = null;
+  try { server = await serverPromise; } catch (err) { serverErr = err.message; }
+  const w = await wasmPromise;
+  if (w && w.__error) wasmErr = w.__error; else wasmFace = w;
+
+  if (serverErr) {
+    showError(el.labError, `Eval request failed: ${serverErr}`);
+  } else if (server && server.faces) {
+    for (const key of ['bootstrap', 'meta', 'vm']) {
+      const f = server.faces[key] || null;
+      if (f) {
+        setFace(key, {
+          ok: !!f.ok, value: f.value, stdout: f.stdout,
+          error: f.error || null, elapsed_ms: f.elapsed_ms,
+          status: f.status || (f.ok && !f.error ? 'pass' : 'fail'),
+        });
+      } else setFace(key, null);
+    }
+  }
+  if (wasmErr) {
+    showError(el.labError, `Browser WASM face failed: ${wasmErr}`);
+    setFace('wasm', null);
+  } else if (wasmFace) {
+    setFace('wasm', wasmFace);
+  }
+
+  updateConsensus([
+    server && server.faces ? server.faces.bootstrap : null,
+    server && server.faces ? server.faces.meta : null,
+    server && server.faces ? server.faces.vm : null,
+    wasmFace,
+  ]);
+  state.running = false;
+  el.runBtn.disabled = false;
+}
+
+/* ── /api/info ─────────────────────────────────────────────────── */
+async function loadInfo() {
+  try {
+    const info = await fetchJSON('/api/info');
+    setText(el.labVersion, `version ${info.version || '—'}`);
+    setText(el.labSha, `sha ${info.gitSha || '—'}`);
+    const w = info.wasm || {};
+    const parts = ['wasm', w.version || info.version || '—', w.commit || '—', w.profile || '—'].filter(Boolean);
+    setText(el.labWasm, parts.join(' · '));
+    state.chapters = Array.isArray(info.chapters) ? info.chapters : [];
+    renderTree();
+    const firstChapter = state.chapters[0];
+    const firstCase = firstChapter && firstChapter.cases && firstChapter.cases[0];
+    if (firstCase) loadCase(firstCase.file, null);
+  } catch (err) {
+    setText(el.labVersion, 'version —');
+    setText(el.labSha, 'sha —');
+    setText(el.labWasm, 'wasm —');
+    el.chapterTree.textContent = '';
+    const p = document.createElement('div');
+    p.className = 'inline-error';
+    p.textContent = `Could not load /api/info: ${err.message}`;
+    el.chapterTree.appendChild(p);
+  }
+}
+
+/* ── matrix ─────────────────────────────────────────────────────── */
+function chapterOf(file) {
+  return String(file || '').split('/')[0] || '';
+}
+
+function matrixCell(td, kind, label) {
+  td.className = `cell-${kind}`;
+  td.dataset.face = td.dataset.face || '';
+  td.textContent = label;
+}
+
+function renderMatrix() {
+  const m = state.matrix;
+  el.tbody.textContent = '';
+  if (!m || !Array.isArray(m.cases)) return;
+
+  const chapFilter = el.filterChapter.value;
+  const statusFilter = el.filterStatus.value;
+  const q = (el.filterSearch.value || '').trim().toLowerCase();
+
+  // chapter breakdown
+  const chapters = new Map();
+  for (const c of m.cases) {
+    const ch = c.chapter || chapterOf(c.file);
+    if (!chapters.has(ch)) chapters.set(ch, { total: 0, pass: 0, gap: 0, fail: 0, wasmPass: 0, wasmDiff: 0 });
+    const agg = chapters.get(ch);
+    agg.total += 1;
+    const st = c.status || 'fail';
+    if (st === 'pass') agg.pass += 1; else if (st === 'gap') agg.gap += 1; else agg.fail += 1;
+    const w = state.wasmRows.get(c.file);
+    if (w) { if (w.pass) agg.wasmPass += 1; else agg.wasmDiff += 1; }
+  }
+  el.summary.textContent = '';
+  const overall = document.createElement('span');
+  overall.className = 'chip';
+  overall.textContent = `total ${m.summary ? (m.summary.total ?? m.cases.length) : m.cases.length} · pass ${m.summary ? m.summary.pass : '—'} · gap ${m.summary ? m.summary.gap : '—'} · fail ${m.summary ? m.summary.fail : '—'}`;
+  el.summary.appendChild(overall);
+  for (const [ch, agg] of chapters) {
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.appendChild(document.createTextNode(ch + ' '));
+    const b = document.createElement('b');
+    b.textContent = `${agg.pass}p ${agg.gap}g ${agg.fail}f`;
+    c.appendChild(b);
+    const wtxt = document.createTextNode(
+      ` · wasm ${agg.wasmDiff ? `${agg.wasmDiff} diff` : (agg.wasmPass ? `${agg.wasmPass} pass` : '—')}`);
+    c.appendChild(wtxt);
+    el.summary.appendChild(c);
+  }
+
+  for (const c of m.cases) {
+    const ch = c.chapter || chapterOf(c.file);
+    const w = state.wasmRows.get(c.file);
+    const wasmPass = w ? w.pass : null;
+    const status = c.status || 'fail';
+    const wasmDiff = wasmPass === false;
+
+    if (chapFilter && ch !== chapFilter) continue;
+    if (statusFilter === 'pass' && status !== 'pass') continue;
+    if (statusFilter === 'fail' && status !== 'fail') continue;
+    if (statusFilter === 'gap' && status !== 'gap') continue;
+    if (statusFilter === 'wasm-diff' && !wasmDiff) continue;
+    if (q) {
+      const hay = `${c.file} ${c.expected || ''} ${c.kind || ''} ${ch}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+
+    const tr = document.createElement('tr');
+    tr.dataset.file = c.file;
+
+    const fileTd = document.createElement('td');
+    fileTd.className = 'file';
+    fileTd.textContent = c.file;
+    fileTd.title = 'Load this case into the editor';
+    fileTd.addEventListener('click', () => {
+      selectTab('lab');
+      loadCase(c.file, null);
+    });
+    tr.appendChild(fileTd);
+
+    const kindTd = document.createElement('td');
+    kindTd.textContent = c.kind || '';
+    tr.appendChild(kindTd);
+
+    const expTd = document.createElement('td');
+    expTd.textContent = c.expected === undefined || c.expected === null ? '' : String(c.expected);
+    tr.appendChild(expTd);
+
+    for (const face of ['bootstrap', 'meta', 'vm']) {
+      const td = document.createElement('td');
+      td.dataset.face = face;
+      const f = c.faces && c.faces[face];
+      const st = f ? (f.status || (f.ok && !f.error ? 'pass' : 'fail')) : 'fail';
+      matrixCell(td, st === 'pass' ? 'pass' : st === 'gap' ? 'gap' : 'fail', st.toUpperCase());
+      if (st !== 'pass' && f) {
+        td.style.cursor = 'pointer';
+        td.title = f.gap_reason || f.detail || f.error || 'Click to see detail';
+        td.addEventListener('click', () => showFaceDetail(c, face, f));
+      }
+      tr.appendChild(td);
+    }
+
+    const wasmTd = document.createElement('td');
+    wasmTd.dataset.face = 'wasm';
+    if (wasmPass === null) {
+      matrixCell(wasmTd, 'pending', '—');
+    } else if (wasmPass) {
+      matrixCell(wasmTd, 'pass', 'PASS');
+    } else {
+      matrixCell(wasmTd, 'diff', 'DIFF');
+      wasmTd.title = 'Click to see expected vs actual';
+      wasmTd.addEventListener('click', () => showDetail(c, w));
+    }
+    tr.appendChild(wasmTd);
+
+    const msTd = document.createElement('td');
+    msTd.textContent = c.elapsed_ms === undefined || c.elapsed_ms === null ? '' : `${c.elapsed_ms} ms`;
+    tr.appendChild(msTd);
+
+    el.tbody.appendChild(tr);
+  }
+}
+
+function showDetail(c, w) {
+  el.detail.querySelector('h2').textContent = `WASM difference — ${c.file}`;
+  const headings = el.detail.querySelectorAll('h3');
+  if (headings[1]) headings[1].textContent = 'actual (browser wasm)';
+  el.detailExpected.textContent = c.expected === undefined || c.expected === null ? '' : String(c.expected);
+  el.detailActual.textContent = w && w.actual !== undefined && w.actual !== null ? String(w.actual) : '';
+  el.detail.classList.add('show');
+  el.detail.scrollIntoView({ block: 'nearest' });
+}
+
+function showFaceDetail(c, face, f) {
+  el.detail.querySelector('h2').textContent = `${face.toUpperCase()} ${f.status} — ${c.file}`;
+  const headings = el.detail.querySelectorAll('h3');
+  if (headings[1]) headings[1].textContent = `observed (${face})`;
+  el.detailExpected.textContent = c.expected === undefined || c.expected === null ? '' : String(c.expected);
+  const parts = [];
+  if (f.gap_reason) parts.push(`gap reason: ${f.gap_reason}`);
+  if (f.detail) parts.push(`detail: ${f.detail}`);
+  if (f.error) parts.push(`error: ${f.error}`);
+  if (f.observed !== undefined && f.observed !== '') parts.push(`observed: ${f.observed}`);
+  el.detailActual.textContent = parts.join('\n');
+  el.detail.classList.add('show');
+  el.detail.scrollIntoView({ block: 'nearest' });
+}
+
+function applyWasmVerdict(c, wasmFace) {
+  // Manifest rules: kind=output → stdout + value (when not nil) trimmed must equal expected;
+  // kind=error → the run must error and the error text must contain expected.
+  const expected = c.expected === undefined || c.expected === null ? '' : String(c.expected);
+  let pass = false, actual = '';
+  if (c.kind === 'error') {
+    const errorText = wasmFace.error || '';
+    actual = errorText || (wasmFace.value || '');
+    pass = !!wasmFace.error && errorText.includes(expected);
+  } else {
+    const stdout = wasmFace.stdout || '';
+    const value = wasmFace.value === undefined || wasmFace.value === null ? '' : String(wasmFace.value);
+    let observed = stdout;
+    if (value !== 'nil' && value !== '') observed += value + '\n';
+    observed = observed.replace(/\s+$/, '');
+    actual = observed;
+    pass = observed === expected;
+  }
+  return { pass, actual };
+}
+
+async function runMatrix() {
+  if (state.running) return;
+  state.running = true;
+  el.matrixRun.disabled = true;
+  clearError(el.matrixError);
+  el.detail.classList.remove('show');
+  state.wasmRows = new Map();
+
+  let payload;
+  try {
+    payload = await fetchJSON('/api/run-conformance');
+  } catch (err) {
+    showError(el.matrixError, `Could not run conformance suite: ${err.message}`);
+    el.matrixRun.disabled = false;
+    state.running = false;
+    return;
+  }
+  state.matrix = payload;
+  const cases = Array.isArray(payload.cases) ? payload.cases : [];
+  el.progressBar.max = cases.length || 1;
+  el.progressBar.value = 0;
+  el.progressLabel.textContent = `0 / ${cases.length} cases`;
+
+  // populate chapter filter options
+  const chapters = [...new Set(cases.map((c) => c.chapter || chapterOf(c.file)))].sort();
+  const current = el.filterChapter.value;
+  el.filterChapter.textContent = '';
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = 'All chapters';
+  el.filterChapter.appendChild(all);
+  for (const ch of chapters) {
+    const o = document.createElement('option');
+    o.value = ch;
+    o.textContent = ch;
+    el.filterChapter.appendChild(o);
+  }
+  el.filterChapter.value = chapters.includes(current) ? current : '';
+
+  renderMatrix();
+
+  let mod = null;
+  try {
+    mod = await loadWasmModule();
+  } catch (err) {
+    showError(el.matrixError, `Browser WASM engine unavailable: ${err.message}`);
+  }
+
+  let done = 0;
+  for (const c of cases) {
+    let source = typeof c.source === 'string' ? c.source : null;
+    if (source === null) {
+      try {
+        const detail = await fetchJSON(`/api/case?file=${encodeURIComponent(c.file)}`);
+        source = typeof detail.source === 'string' ? detail.source : '';
+      } catch (_) { source = ''; }
+    }
+    if (mod) {
+      let face = { ok: false, value: '', stdout: '', error: 'wasm engine unavailable' };
+      try {
+        const session = new mod.ZioSession();
+        const r = session.eval_capture(source);
+        if (typeof session.free === 'function') { try { session.free(); } catch (_) { /* ignore */ } }
+        const isError = !!(r && r.error);
+        face = {
+          ok: !isError,
+          value: r && r.value !== undefined && r.value !== null ? String(r.value) : '',
+          stdout: r && r.output ? String(r.output) : '',
+          error: isError ? String(r.value) : null,
+        };
+      } catch (err) {
+        face = { ok: false, value: '', stdout: '', error: String(err && err.message ? err.message : err) };
+      }
+      state.wasmRows.set(c.file, applyWasmVerdict(c, face));
+    }
+    done += 1;
+    el.progressBar.value = done;
+    el.progressLabel.textContent = `${done} / ${cases.length} cases`;
+    if (done % 4 === 0 || done === cases.length) {
+      renderMatrix();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  renderMatrix();
+  if (payload.total_ms !== undefined && payload.total_ms !== null) {
+    el.progressLabel.textContent = `${done} / ${cases.length} cases · ${payload.total_ms} ms`;
+  }
+  el.matrixRun.disabled = false;
+  state.running = false;
+}
+
+el.matrixRun.addEventListener('click', runMatrix);
+el.filterChapter.addEventListener('change', renderMatrix);
+el.filterStatus.addEventListener('change', renderMatrix);
+el.filterSearch.addEventListener('input', renderMatrix);
+
+/* ── boot ───────────────────────────────────────────────────────── */
+renderPresets();
+syncGutter();
+loadInfo();
+</script>
+</body>
+</html>
