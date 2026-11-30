@@ -387,6 +387,12 @@ imeta!(
     None,
     "interpreter/call (callable args env position) — 在指定 env 句柄上下文（MetaEngine）中调用 callable，position 为错误兜底 span。"
 );
+imeta!(
+    DOC_META,
+    &["op"],
+    Some("args"),
+    "interpreter/doc (op & args) — 关键字分发的文档机制：lookup/of-value/set-name/set-value/attach-value/attach-binding（ADR-080）。"
+);
 
 fn interp_meta(name: &str) -> &'static NativeMetadata {
     match name {
@@ -410,6 +416,7 @@ fn interp_meta(name: &str) -> &'static NativeMetadata {
         "function" => &FUNCTION_META,
         "macro" => &MACRO_META,
         "call" => &CALL_META,
+        "doc" => &DOC_META,
         _ => &CALL_META, // 注册列表固定，此臂仅为穷尽性
     }
 }
@@ -499,6 +506,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         "register-source",
         "future-info",
         "vector-swap",
+        "doc",
     ] {
         let weak = Rc::downgrade(&state);
         let full_name = format!("interpreter/{name}");
@@ -805,6 +813,7 @@ fn mechanism(
         "condition" => condition(state, &args, engine),
         "module" => module(state, &args, engine),
         "zos" => zos(state, &args, engine),
+        "doc" => doc_mechanism(state, &args, engine),
         "source" => {
             arity(&args, 1)?;
             let path = PathBuf::from(string(&args[0])?);
@@ -1520,7 +1529,7 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
             )))
         }
         "register" => {
-            arity(args, 5)?;
+            arity(args, 6)?;
             let name = module_name(string(&args[2])?)?;
             let exports = strings(&args[3])?.into_iter().collect();
             let source = if args[4] == Value::Nil {
@@ -1532,12 +1541,13 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                 }
                 Some(id)
             };
+            let doc = crate::reader::doc::attached_module(engine, span(&args[5], engine)?);
             let module = Module {
                 name,
                 env,
                 exports,
                 source,
-                doc: std::cell::RefCell::new(None),
+                doc: std::cell::RefCell::new(doc),
             };
             module.validate_exports()?;
             engine.register_module(module);
@@ -1603,15 +1613,16 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
         "class" => {
-            arity(args, 5)?;
+            arity(args, 6)?;
             let name = string(&args[2])?.to_string();
             let parent_names = strings(&args[3])?;
             let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
             let slots = interpreter_slots(&args[4], &env, engine)?;
+            let doc = crate::reader::doc::attached(engine, span(&args[5], engine)?);
             // The class identity, the revision chain and the transaction
             // live in the ZOS layer (ADR-068) — the meta face shares them
             // with the AST and instruction faces.
-            let class = crate::zos::class::define_class(&env, &name, parents, slots, None)?;
+            let class = crate::zos::class::define_class(&env, &name, parents, slots, doc)?;
             Ok(Value::object(Box::new(crate::value::ZosInstance::new(
                 class,
             ))))
@@ -1630,17 +1641,16 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             ))))
         }
         "generic" => {
-            arity(args, 4)?;
+            arity(args, 5)?;
             let name = string(&args[2])?.to_string();
-            let generic = Value::object(Box::new(GFObject::new(GenericFunction::new(
-                name.clone(),
-                strings(&args[3])?.into_iter().collect(),
-            ))));
+            let gf = GenericFunction::new(name.clone(), strings(&args[3])?.into_iter().collect());
+            *gf.doc.borrow_mut() = crate::reader::doc::attached(engine, span(&args[4], engine)?);
+            let generic = Value::object(Box::new(GFObject::new(gf)));
             env.set(name, generic.clone());
             Ok(generic)
         }
         "method" => {
-            arity(args, 7)?;
+            arity(args, 8)?;
             let name = string(&args[2])?;
             let qualifier = match keyword_text(&args[3])? {
                 "primary" => MethodQualifier::Primary,
@@ -1663,8 +1673,9 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
                     "method specializer/parameter count mismatch",
                 ));
             }
+            let doc = crate::reader::doc::attached(engine, span(&args[7], engine)?);
             let method = Gc::new(Method {
-                doc: Default::default(),
+                doc: std::cell::RefCell::new(doc),
                 specializers,
                 qualifier,
                 body: Gc::new(Function {
@@ -1739,6 +1750,57 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
         _ => Err(EvalError::invalid_form(
             "unknown interpreter object operation",
         )),
+    }
+}
+
+fn doc_mechanism(
+    state: &State,
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    minimum(args, 2)?;
+    match keyword_text(&args[0])? {
+        "lookup" => {
+            arity(args, 3)?;
+            let env = state.env(&args[1], engine)?;
+            let name = string(&args[2])?;
+            Ok(crate::special::doc_forms::documentation_for_name(
+                name, &env, engine,
+            ))
+        }
+        "of-value" => {
+            arity(args, 3)?;
+            let env = state.env(&args[1], engine)?;
+            Ok(crate::special::doc_forms::documentation_for_value(
+                &args[2], &env, engine,
+            ))
+        }
+        "set-name" => {
+            arity(args, 4)?;
+            let env = state.env(&args[1], engine)?;
+            let name = string(&args[2])?;
+            crate::special::doc_forms::set_by_name(name, &args[3], &env, engine)
+        }
+        "set-value" => {
+            arity(args, 4)?;
+            let env = state.env(&args[1], engine)?;
+            crate::special::doc_forms::set_on_value(&args[2], &args[3], &env, engine)
+        }
+        "attach-value" => {
+            arity(args, 3)?;
+            let doc = crate::reader::doc::attached(engine, span(&args[2], engine)?);
+            crate::doc::set_value_documentation(&args[1], doc);
+            Ok(args[1].clone())
+        }
+        "attach-binding" => {
+            arity(args, 4)?;
+            let env = state.env(&args[1], engine)?;
+            let name = string(&args[2])?;
+            let doc = crate::reader::doc::attached(engine, span(&args[3], engine)?);
+            env.set_doc(name, doc);
+            Ok(Value::Nil)
+        }
+        _ => Err(EvalError::invalid_form("unknown interpreter doc operation")),
     }
 }
 
@@ -2116,8 +2178,9 @@ fn interpreter_slots(
             Some(value) => span(value, engine)?,
             None => None,
         };
+        let slot_doc = crate::reader::doc::attached(engine, definition_site);
         slots.push(crate::zos::object::SlotDefinition {
-            doc: Default::default(),
+            doc: std::cell::RefCell::new(slot_doc),
             name: string(field("name")?)?.into(),
             initargs: strings(field("initargs")?)?.into_iter().collect(),
             accessor: optional_string(field("accessor")?)?,

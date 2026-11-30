@@ -23,8 +23,17 @@ pub(crate) struct WireModule {
     entry_name: Option<String>,
     functions: Vec<WireFunction>,
     constants: Vec<WireConstant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    docs: Vec<WireDoc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct WireDoc {
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,6 +51,12 @@ pub(crate) struct WireFunction {
     /// that was stripped from the artifact (`--strip-doc`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     doc: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "doc-format"
+    )]
+    doc_format: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,6 +194,26 @@ pub(crate) enum WireInstruction {
     Method,
     #[serde(rename = "class")]
     Class(usize),
+    #[serde(rename = "documentation-name")]
+    DocumentationName(String),
+    #[serde(rename = "documentation-value")]
+    DocumentationValue,
+    #[serde(rename = "set-documentation-name")]
+    SetDocumentationName(String),
+    #[serde(rename = "set-documentation-value")]
+    SetDocumentationValue,
+    #[serde(rename = "attach-binding-doc")]
+    AttachBindingDoc(String, usize),
+    #[serde(rename = "attach-value-doc")]
+    AttachValueDoc(usize),
+    #[serde(rename = "attach-name-doc")]
+    AttachNameDoc(String, usize),
+    #[serde(rename = "attach-class-doc")]
+    AttachClassDoc(Option<usize>, Vec<Option<usize>>),
+    #[serde(rename = "method-doc")]
+    MethodDoc(usize),
+    #[serde(rename = "module-doc")]
+    ModuleDoc(usize),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,6 +315,8 @@ impl ModuleArtifact {
         self.functions
             .iter()
             .map(|record| {
+                // Only named definitions lift doc; anonymous `fn`s never lift.
+                record.name.as_deref()?;
                 let (line, col) = record.debug.iter().find_map(|entry| *entry)?;
                 let offset = crate::reader::doc::byte_offset(text, line, col)?;
                 crate::reader::doc::doc_at(text, source_id, &forms, offset)
@@ -321,10 +358,22 @@ impl ModuleArtifact {
                             .collect(),
                         debug: f.debug.iter().cloned().collect(),
                         doc: f.doc.clone().or_else(|| docs.get(index).cloned().flatten()),
+                        doc_format: f
+                            .doc_format
+                            .and_then(|fmt| fmt.keyword())
+                            .map(str::to_string),
                     })
                 })
                 .collect::<Result<_, _>>()?,
             constants: self.constants.iter().map(constant_to_wire).collect(),
+            docs: self
+                .docs
+                .iter()
+                .map(|doc| WireDoc {
+                    text: doc.text.to_string(),
+                    format: doc.format.keyword().map(str::to_string),
+                })
+                .collect(),
         })
     }
 
@@ -368,6 +417,12 @@ impl ModuleArtifact {
             for instr in f.code.iter() {
                 code.push(wire_to_instruction(instr, &mut slots)?);
             }
+            let doc_format = match &f.doc_format {
+                Some(fmt) => Some(crate::doc::DocFormat::parse(fmt).ok_or_else(|| {
+                    EvalError::custom(format!("unknown doc format on wire: {fmt}"))
+                })?),
+                None => None,
+            };
             let record = FunctionRecord {
                 name: f.name.clone(),
                 params: f.params.iter().cloned().collect(),
@@ -381,6 +436,7 @@ impl ModuleArtifact {
                 code: code.into_boxed_slice(),
                 debug: f.debug.iter().cloned().collect(),
                 doc: f.doc.clone(),
+                doc_format,
             };
             validate_declarations(&record)?;
             functions.push(record);
@@ -389,6 +445,16 @@ impl ModuleArtifact {
         for c in w.constants.iter() {
             constants.push(wire_to_constant(c)?);
         }
+        let mut docs: Vec<crate::doc::Doc> = Vec::with_capacity(w.docs.len());
+        for d in w.docs.iter() {
+            let format = match &d.format {
+                Some(fmt) => crate::doc::DocFormat::parse(fmt).ok_or_else(|| {
+                    EvalError::custom(format!("unknown doc format on wire: {fmt}"))
+                })?,
+                None => crate::doc::DocFormat::Unknown,
+            };
+            docs.push(crate::doc::Doc::new(d.text.clone(), format));
+        }
         if w.entry >= functions.len() {
             return Err(EvalError::invalid_form(format!(
                 "entry function index {} out of range",
@@ -396,7 +462,13 @@ impl ModuleArtifact {
             )));
         }
         for record in functions.iter() {
-            validate_function(record, functions.len(), constants.len(), slots.len())?;
+            validate_function(
+                record,
+                functions.len(),
+                constants.len(),
+                slots.len(),
+                docs.len(),
+            )?;
         }
         Ok(ModuleArtifact {
             version: w.version,
@@ -404,6 +476,7 @@ impl ModuleArtifact {
             entry: w.entry,
             functions: functions.into_boxed_slice(),
             constants: constants.into_boxed_slice(),
+            docs: docs.into_boxed_slice(),
             entry_name: w.entry_name.clone(),
             source: w
                 .source
@@ -510,6 +583,20 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Module => WireInstruction::Module,
         Instruction::Method => WireInstruction::Method,
         Instruction::Class(n) => WireInstruction::Class(*n),
+        Instruction::DocumentationName(s) => WireInstruction::DocumentationName(s.clone()),
+        Instruction::DocumentationValue => WireInstruction::DocumentationValue,
+        Instruction::SetDocumentationName(s) => WireInstruction::SetDocumentationName(s.clone()),
+        Instruction::SetDocumentationValue => WireInstruction::SetDocumentationValue,
+        Instruction::AttachBindingDoc(name, idx) => {
+            WireInstruction::AttachBindingDoc(name.clone(), *idx)
+        }
+        Instruction::AttachValueDoc(idx) => WireInstruction::AttachValueDoc(*idx),
+        Instruction::AttachNameDoc(name, idx) => WireInstruction::AttachNameDoc(name.clone(), *idx),
+        Instruction::AttachClassDoc(class_doc, slot_docs) => {
+            WireInstruction::AttachClassDoc(*class_doc, slot_docs.clone())
+        }
+        Instruction::MethodDoc(idx) => WireInstruction::MethodDoc(*idx),
+        Instruction::ModuleDoc(idx) => WireInstruction::ModuleDoc(*idx),
     }
 }
 
@@ -610,6 +697,20 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::Module => Instruction::Module,
         WireInstruction::Method => Instruction::Method,
         WireInstruction::Class(n) => Instruction::Class(*n),
+        WireInstruction::DocumentationName(s) => Instruction::DocumentationName(s.clone()),
+        WireInstruction::DocumentationValue => Instruction::DocumentationValue,
+        WireInstruction::SetDocumentationName(s) => Instruction::SetDocumentationName(s.clone()),
+        WireInstruction::SetDocumentationValue => Instruction::SetDocumentationValue,
+        WireInstruction::AttachBindingDoc(name, idx) => {
+            Instruction::AttachBindingDoc(name.clone(), *idx)
+        }
+        WireInstruction::AttachValueDoc(idx) => Instruction::AttachValueDoc(*idx),
+        WireInstruction::AttachNameDoc(name, idx) => Instruction::AttachNameDoc(name.clone(), *idx),
+        WireInstruction::AttachClassDoc(class_doc, slot_docs) => {
+            Instruction::AttachClassDoc(*class_doc, slot_docs.clone())
+        }
+        WireInstruction::MethodDoc(idx) => Instruction::MethodDoc(*idx),
+        WireInstruction::ModuleDoc(idx) => Instruction::ModuleDoc(*idx),
     })
 }
 
@@ -773,6 +874,16 @@ mod tests {
             Instruction::Module,
             Instruction::Method,
             Instruction::Class(0),
+            Instruction::DocumentationName("probe-doc".into()),
+            Instruction::DocumentationValue,
+            Instruction::SetDocumentationName("probe-doc".into()),
+            Instruction::SetDocumentationValue,
+            Instruction::AttachBindingDoc("probe-doc".into(), 0),
+            Instruction::AttachValueDoc(0),
+            Instruction::AttachNameDoc("probe-doc".into(), 0),
+            Instruction::AttachClassDoc(Some(0), vec![Some(0), None]),
+            Instruction::MethodDoc(0),
+            Instruction::ModuleDoc(0),
         ]
     }
 
@@ -857,6 +968,16 @@ mod tests {
             "module",
             "method",
             "class",
+            "documentation-name",
+            "documentation-value",
+            "set-documentation-name",
+            "set-documentation-value",
+            "attach-binding-doc",
+            "attach-value-doc",
+            "attach-name-doc",
+            "attach-class-doc",
+            "method-doc",
+            "module-doc",
         ]
     }
 
@@ -865,8 +986,8 @@ mod tests {
         /// Pin of `Instruction`'s variant count (B2/ADR-044 added
         /// GlobalFn + DefineFn; B4 added DefineIfUnbound at 49; T2-S1
         /// ADR-043 added EffectHandler/Perform/EndEffectHandler/
-        /// DeliverPending).
-        const VARIANT_COUNT: usize = 59;
+        /// DeliverPending; ADR-080 added 10 docstring instructions).
+        const VARIANT_COUNT: usize = 69;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(
@@ -899,8 +1020,13 @@ mod tests {
                 code: probes.into_boxed_slice(),
                 debug: im::vector![Some((1, 1)), None],
                 doc: None,
+                doc_format: None,
             }]),
             constants: Box::new([Constant::Integer(42)]),
+            docs: Box::new([crate::doc::Doc::new(
+                "probe doc",
+                crate::doc::DocFormat::Org,
+            )]),
             entry_name: Some("all-ops".into()),
             source: None,
             slots: vec![

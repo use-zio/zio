@@ -11,7 +11,7 @@ mod bindings;
 mod condition;
 mod control;
 mod data;
-mod doc_forms;
+pub(crate) mod doc_forms;
 mod letloop;
 pub(crate) mod module_forms;
 mod mvalues;

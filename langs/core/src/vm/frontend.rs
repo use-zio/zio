@@ -91,6 +91,55 @@ pub(crate) fn compiler_position(args: &[Value]) -> Result<Value, EvalError> {
     }))
 }
 
+fn syntax_span_from_value(value: &Value) -> Option<crate::span::Span> {
+    let Value::Map(node_map) = value else {
+        return None;
+    };
+    let Value::Map(fields) = node_map.get(&Value::Keyword("span".into()))? else {
+        return None;
+    };
+    let int_field = |name: &str| -> Option<usize> {
+        match fields.get(&Value::Keyword(name.into()))? {
+            Value::Integer(n) => usize::try_from(*n).ok(),
+            _ => None,
+        }
+    };
+    let start = int_field("start")?;
+    let end = int_field("end")?;
+    let line = int_field("line")?;
+    let col = int_field("col")?;
+    if start > end || line == 0 || col == 0 {
+        return None;
+    }
+    Some(crate::span::Span::new(
+        crate::span::SourceId(int_field("source")?),
+        crate::span::BytePos(start),
+        crate::span::BytePos(end),
+        line,
+        col,
+    ))
+}
+
+pub(crate) fn compiler_attached_doc(
+    args: &[Value],
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let is_module = match &args[1] {
+        Value::Boolean(b) => *b,
+        other => return Err(EvalError::type_error("boolean", other.value_type())),
+    };
+    let span = syntax_span_from_value(&args[0]);
+    let doc = if is_module {
+        crate::reader::doc::attached_module(engine, span)
+    } else {
+        crate::reader::doc::attached(engine, span)
+    };
+    Ok(doc.as_ref().map_or(Value::Nil, doc_to_value))
+}
+
 pub(crate) fn compiler_order_keys(args: &[Value]) -> Result<Value, EvalError> {
     let one = args
         .first()
@@ -245,6 +294,10 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
     let body_val = iter
         .next()
         .ok_or_else(|| EvalError::wrong_arg_count(2, 1))?;
+    let doc = match iter.next() {
+        Some(Value::Nil) | None => None,
+        Some(other) => Some(value_to_doc(other)?),
+    };
     let Value::Symbol(name) = name_val else {
         return Err(EvalError::type_error("symbol", name_val.value_type()));
     };
@@ -263,7 +316,7 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
         body: body_sexp,
         env: env.clone(),
         compiled: None,
-        doc: Default::default(),
+        doc: std::cell::RefCell::new(doc),
     }));
     env.set(name.clone(), macro_val);
     Ok(())

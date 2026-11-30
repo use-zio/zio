@@ -1103,6 +1103,7 @@ fn exec_stack_ops<'a>(
                 .cloned()
                 .ok_or_else(|| EvalError::custom("define on empty stack"))?;
             state.env.set(name.clone(), value);
+            state.env.set_doc(name, None);
         }
         Instruction::DefineFn(name) => {
             let value = state
@@ -1186,24 +1187,8 @@ fn exec_stack_ops<'a>(
             }
         }
         Instruction::Closure(index) => {
-            let target = state
-                .module
-                .functions
-                .get(*index)
-                .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-            let captures = snapshot_captures(&target.captures, &mut state.locals)?;
-            state.stack.push(Value::Function(Gc::new(Function {
-                params: target.params.clone(),
-                rest_param: target.rest.clone(),
-                body: Sexp::Nil,
-                env: state.env.clone(),
-                compiled: Some(Arc::new(Closure {
-                    module: state.module.clone(),
-                    fn_index: *index,
-                    captures,
-                })),
-                doc: Default::default(),
-            })));
+            let value = make_function_value(&state.module, *index, &mut state.locals, &state.env)?;
+            state.stack.push(value);
         }
         Instruction::VectorN(n) => {
             let start = state
@@ -2575,16 +2560,107 @@ fn exec_module_meta<'a>(
             let exports = pop_stack(&mut state.stack)?;
             let name = pop_stack(&mut state.stack)?;
             let body = pop_stack(&mut state.stack)?;
-            state
-                .stack
-                .push(install_module(name, exports, body, &state.env, engine)?);
+            state.stack.push(install_module(
+                name, exports, body, &state.env, engine, None,
+            )?);
         }
         Instruction::Method => {
             let metadata = pop_stack(&mut state.stack)?;
             let body = pop_stack(&mut state.stack)?;
             state
                 .stack
-                .push(install_method(metadata, body, &state.env)?);
+                .push(install_method(metadata, body, &state.env, None)?);
+        }
+        Instruction::DocumentationName(name) => {
+            state
+                .stack
+                .push(crate::special::doc_forms::documentation_for_name(
+                    name, &state.env, engine,
+                ));
+        }
+        Instruction::DocumentationValue => {
+            let target = pop_stack(&mut state.stack)?;
+            state
+                .stack
+                .push(crate::special::doc_forms::documentation_for_value(
+                    &target, &state.env, engine,
+                ));
+        }
+        Instruction::SetDocumentationName(name) => {
+            let doc_val = pop_stack(&mut state.stack)?;
+            let result =
+                crate::special::doc_forms::set_by_name(name, &doc_val, &state.env, engine)?;
+            state.stack.push(result);
+        }
+        Instruction::SetDocumentationValue => {
+            let doc_val = pop_stack(&mut state.stack)?;
+            let target = pop_stack(&mut state.stack)?;
+            let result =
+                crate::special::doc_forms::set_on_value(&target, &doc_val, &state.env, engine)?;
+            state.stack.push(result);
+        }
+        Instruction::AttachBindingDoc(name, idx) => {
+            let doc = state.module.docs[*idx].clone();
+            state.env.set_doc(name, Some(doc));
+        }
+        Instruction::AttachValueDoc(idx) => {
+            let doc = state.module.docs[*idx].clone();
+            let target = state
+                .stack
+                .last()
+                .ok_or_else(|| EvalError::custom("attach-value-doc on empty stack"))?;
+            crate::doc::set_value_documentation(target, Some(doc));
+        }
+        Instruction::AttachNameDoc(name, idx) => {
+            let doc = state.module.docs[*idx].clone();
+            if let Some(value) = state
+                .env
+                .get_fn(name)
+                .or_else(|| state.env.get(name))
+                .or_else(|| engine.env().get_fn(name))
+                .or_else(|| engine.env().get(name))
+            {
+                crate::doc::set_value_documentation(&value, Some(doc));
+            }
+        }
+        Instruction::AttachClassDoc(class_doc, slot_docs) => {
+            let Some(Value::Object(object)) = state.stack.last() else {
+                return Err(EvalError::type_error("class", "non-object"));
+            };
+            let Some(instance) = object
+                .inner()
+                .as_any()
+                .downcast_ref::<crate::value::ZosInstance>()
+            else {
+                return Err(EvalError::type_error("class", "object"));
+            };
+            if let Some(idx) = class_doc {
+                *instance.header.class.doc.borrow_mut() = Some(state.module.docs[*idx].clone());
+            }
+            for (slot_idx, maybe_doc) in slot_docs.iter().enumerate() {
+                if let Some(idx) = maybe_doc
+                    && let Some(slot) = instance.header.class.slots.get(slot_idx)
+                {
+                    *slot.doc.borrow_mut() = Some(state.module.docs[*idx].clone());
+                }
+            }
+        }
+        Instruction::MethodDoc(idx) => {
+            let metadata = pop_stack(&mut state.stack)?;
+            let body = pop_stack(&mut state.stack)?;
+            let doc = Some(state.module.docs[*idx].clone());
+            state
+                .stack
+                .push(install_method(metadata, body, &state.env, doc)?);
+        }
+        Instruction::ModuleDoc(idx) => {
+            let exports = pop_stack(&mut state.stack)?;
+            let name = pop_stack(&mut state.stack)?;
+            let body = pop_stack(&mut state.stack)?;
+            let doc = Some(state.module.docs[*idx].clone());
+            state.stack.push(install_module(
+                name, exports, body, &state.env, engine, doc,
+            )?);
         }
         Instruction::Class(n) => {
             let forms = metadata_forms(pop_stack(&mut state.stack)?)?;
@@ -2994,7 +3070,17 @@ pub(crate) fn run_loop<'a>(
                 | Instruction::MacroRules(_)
                 | Instruction::Module
                 | Instruction::Method
-                | Instruction::Class(_) => exec_module_meta(&mut state, instr, engine),
+                | Instruction::Class(_)
+                | Instruction::DocumentationName(_)
+                | Instruction::DocumentationValue
+                | Instruction::SetDocumentationName(_)
+                | Instruction::SetDocumentationValue
+                | Instruction::AttachBindingDoc(_, _)
+                | Instruction::AttachValueDoc(_)
+                | Instruction::AttachNameDoc(_, _)
+                | Instruction::AttachClassDoc(_, _)
+                | Instruction::MethodDoc(_)
+                | Instruction::ModuleDoc(_) => exec_module_meta(&mut state, instr, engine),
             }
         })();
         match result {
@@ -3680,12 +3766,12 @@ pub(crate) fn make_function_value(
             captures,
         })),
         // ADR-080: the artifact's documentation rides the function value.
-        doc: std::cell::RefCell::new(
-            target
-                .doc
-                .clone()
-                .map(|text| crate::doc::Doc::new(text, crate::doc::DocFormat::Unknown)),
-        ),
+        doc: std::cell::RefCell::new(target.doc.clone().map(|text| {
+            crate::doc::Doc::new(
+                text,
+                target.doc_format.unwrap_or(crate::doc::DocFormat::Unknown),
+            )
+        })),
     })))
 }
 
@@ -3938,7 +4024,7 @@ pub(crate) fn install_macro_function(
         body: function.body.clone(),
         env: function.env.clone(),
         compiled: function.compiled.clone(),
-        doc: Default::default(),
+        doc: std::cell::RefCell::new(function.doc.borrow().clone()),
     }));
     // ADR-044: macros dual-install (function slot for head order, value
     // slot for the legacy compile-time :lookup channel).
@@ -3953,6 +4039,7 @@ pub(crate) fn install_module(
     body: Value,
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
+    doc: Option<crate::doc::Doc>,
 ) -> Result<Value, EvalError> {
     let name = crate::module::parse_module_name(&name)?;
     let (Value::List(exports, _) | Value::Vector(exports)) = exports else {
@@ -3996,7 +4083,7 @@ pub(crate) fn install_module(
         env: module_env,
         exports: names,
         source: None,
-        doc: std::cell::RefCell::new(None),
+        doc: std::cell::RefCell::new(doc),
     };
     module.validate_exports()?;
     engine.register_module(module);
@@ -4007,6 +4094,7 @@ pub(crate) fn install_method(
     metadata: Value,
     body: Value,
     env: &Gc<Env>,
+    doc: Option<crate::doc::Doc>,
 ) -> Result<Value, EvalError> {
     use crate::zos::gf::{Method, MethodQualifier, Specializer};
     let forms = metadata_forms(metadata)?;
@@ -4048,7 +4136,7 @@ pub(crate) fn install_method(
         specializers,
         qualifier,
         body,
-        doc: Default::default(),
+        doc: std::cell::RefCell::new(doc),
     }));
     Ok(Value::Nil)
 }

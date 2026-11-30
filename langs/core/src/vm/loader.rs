@@ -59,6 +59,10 @@ const COMPILER_INSTALL_MACRO_META: NativeMetadata = cmeta(
     &["name", "artifact"],
     "compiler/install-macro (name artifact) — 安装编译好的宏模块 artifact 为宏函数；缺源码时补编译来源。",
 );
+const COMPILER_ATTACHED_DOC_META: NativeMetadata = cmeta(
+    &["node", "module?"],
+    "compiler/attached-doc (node module?) — 按 ADR-080 注释归附合同读取语法节点附带的文档载荷（{:text :format} 或 nil）。",
+);
 
 use super::*;
 use crate::gc::Gc;
@@ -166,6 +170,15 @@ pub fn register(ctx: &EvalContext) {
                 Ok(Value::Nil)
             })
             .with_metadata(&COMPILER_INSTALL_MACRO_META),
+        )),
+    );
+    register_into.set(
+        "compiler/attached-doc".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("compiler/attached-doc", |args, engine| {
+                compiler_attached_doc(args, engine)
+            })
+            .with_metadata(&COMPILER_ATTACHED_DOC_META),
         )),
     );
 }
@@ -517,7 +530,22 @@ pub fn strip_wire_docs(text: &str) -> Result<String, EvalError> {
             }
         }
     }
+    if let Some(docs) = wire.get_mut("docs").and_then(|value| value.as_array_mut()) {
+        for doc in docs.iter_mut() {
+            if let Some(record) = doc.as_object_mut()
+                && record.contains_key("text")
+            {
+                record.insert("text".into(), serde_json::Value::String(String::new()));
+            }
+        }
+    }
     serde_json::to_string(&wire).map_err(|error| EvalError::custom(format!("wire: {error}")))
+}
+
+/// ADR-080: serialize a module to wire JSON with `--strip-doc` applied.
+pub fn serialize_module_with_strip_doc(module: &Value) -> Result<String, EvalError> {
+    let wire = serialize_module(module)?;
+    strip_wire_docs(&wire)
 }
 
 /// Reconstruct a module value from a wire JSON string. Performs bounded

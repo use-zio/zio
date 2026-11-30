@@ -37,20 +37,14 @@ pub fn do_documentation(
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    let doc = match &args[0] {
-        Sexp::Symbol(name, _) => lookup_by_name(name, env, engine),
+    let result = match &args[0] {
+        Sexp::Symbol(name, _) => documentation_for_name(name, env, engine),
         expr => {
             let value = engine.eval_expr(expr, env, false)?.into_value();
-            match &value {
-                Value::Symbol(name) => lookup_by_name(name, env, engine),
-                other => crate::doc::value_documentation(other),
-            }
+            documentation_for_value(&value, env, engine)
         }
     };
-    Ok(TailResult::Value(match doc {
-        Some(doc) => Value::String(doc.text.to_string()),
-        None => Value::Nil,
-    }))
+    Ok(TailResult::Value(result))
 }
 
 /// `(set-documentation x doc)` — write the documentation of `x`.
@@ -73,33 +67,108 @@ pub fn do_set_documentation(
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    let text = engine.eval_expr(&args[1], env, false)?.into_value();
-    let Value::String(text) = &text else {
-        return Err(EvalError::type_error("string", text.value_type()));
+    match &args[0] {
+        Sexp::Symbol(name, _) => {
+            let doc_value = engine.eval_expr(&args[1], env, false)?.into_value();
+            Ok(TailResult::Value(set_by_name(
+                name, &doc_value, env, engine,
+            )?))
+        }
+        expr => {
+            let target = engine.eval_expr(expr, env, false)?.into_value();
+            let doc_value = engine.eval_expr(&args[1], env, false)?.into_value();
+            Ok(TailResult::Value(set_on_value(
+                &target, &doc_value, env, engine,
+            )?))
+        }
+    }
+}
+
+/// Convert a carried `Doc` into the surface value `(documentation ...)`
+/// returns: `nil` when missing or stripped (empty), string otherwise.
+fn doc_to_value(doc: Option<Doc>) -> Value {
+    match doc {
+        Some(doc) if !doc.as_str().trim().is_empty() => Value::String(doc.text.to_string()),
+        _ => Value::Nil,
+    }
+}
+
+/// Read the documentation for a named binding/module, returning `Value::String` or `Value::Nil`.
+pub(crate) fn documentation_for_name(name: &str, env: &Gc<Env>, engine: &dyn EvalEngine) -> Value {
+    doc_to_value(lookup_by_name(name, env, engine))
+}
+
+/// Read the documentation for an evaluated value (symbols resolve by name), returning
+/// `Value::String` or `Value::Nil`.
+pub(crate) fn documentation_for_value(
+    value: &Value,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Value {
+    let doc = match value {
+        Value::Symbol(name) => lookup_by_name(name, env, engine),
+        other => crate::doc::value_documentation(other),
+    };
+    doc_to_value(doc)
+}
+
+/// Validate the documentation payload passed to `(set-documentation x doc)`.
+fn parse_doc_value(doc_value: &Value) -> Result<(Doc, Value), EvalError> {
+    let Value::String(text) = doc_value else {
+        return Err(EvalError::type_error("string", doc_value.value_type()));
     };
     // A setter-written doc has no declared source format: it stays
     // explicitly unknown, exactly like a native's registration doc.
-    let doc = Doc::new(text.to_string(), DocFormat::Unknown);
-    match &args[0] {
-        Sexp::Symbol(name, _) => {
-            let value = resolve_value(name, env, engine);
-            match value {
-                Some(value) if crate::doc::set_value_documentation(&value, Some(doc.clone())) => {}
-                // A binding whose value owns no doc slot: the doc rides
-                // the binding unit (the ADR-080 exception).
-                _ => env.set_binding_doc(name, Some(doc.clone())),
-            }
-        }
-        expr => {
-            let value = engine.eval_expr(expr, env, false)?.into_value();
-            if !crate::doc::set_value_documentation(&value, Some(doc.clone())) {
-                return Err(EvalError::invalid_form(
-                    "value carries no documentation slot",
-                ));
+    Ok((
+        Doc::new(text.to_string(), DocFormat::Unknown),
+        Value::String(text.to_string()),
+    ))
+}
+
+/// Write the documentation of a named binding (`x` in `(set-documentation x doc)`).
+pub(crate) fn set_by_name(
+    name: &str,
+    doc_value: &Value,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    let (doc, result) = parse_doc_value(doc_value)?;
+    let value = resolve_value(name, env, engine);
+    match value {
+        Some(value) if crate::doc::set_value_documentation(&value, Some(doc.clone())) => {}
+        // A binding whose value owns no doc slot: the doc rides
+        // the binding unit (the ADR-080 exception).
+        _ => {
+            if env.get(name).is_some() || env.get_fn(name).is_some() {
+                env.set_binding_doc(name, Some(doc));
+            } else if engine.env().get(name).is_some() || engine.env().get_fn(name).is_some() {
+                engine.env().set_binding_doc(name, Some(doc));
+            } else {
+                env.set_binding_doc(name, Some(doc));
             }
         }
     }
-    Ok(TailResult::Value(Value::String(text.to_string())))
+    Ok(result)
+}
+
+/// Write the documentation of an evaluated target (`target` in `(set-documentation expr doc)`).
+/// A quoted symbol (`Value::Symbol`) resolves by name identically to `(documentation 'x)`.
+pub(crate) fn set_on_value(
+    target: &Value,
+    doc_value: &Value,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Value, EvalError> {
+    if let Value::Symbol(name) = target {
+        return set_by_name(name, doc_value, env, engine);
+    }
+    let (doc, result) = parse_doc_value(doc_value)?;
+    if !crate::doc::set_value_documentation(target, Some(doc)) {
+        return Err(EvalError::invalid_form(
+            "value carries no documentation slot",
+        ));
+    }
+    Ok(result)
 }
 
 /// The value a name denotes, in Lisp-2 order: the function slot first,
@@ -115,14 +184,14 @@ fn resolve_value(name: &str, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<V
 /// first, then the value slot. A binding whose value owns no doc slot
 /// falls back to the binding's side table, and a module name falls back
 /// to the module record.
-fn lookup_by_name(name: &str, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<Doc> {
+pub(crate) fn lookup_by_name(name: &str, env: &Gc<Env>, engine: &dyn EvalEngine) -> Option<Doc> {
     if let Some(value) = resolve_value(name, env, engine)
         && let Some(doc) = crate::doc::value_documentation(&value)
     {
         return Some(doc);
     }
     // The `defvar` family: the doc rides the binding, not the value.
-    if let Some(doc) = env.doc(name) {
+    if let Some(doc) = env.doc(name).or_else(|| engine.env().doc(name)) {
         return Some(doc);
     }
     module_doc(name, engine)

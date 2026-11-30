@@ -24,6 +24,7 @@
       (if (= (count xs) 0) nil
         (if (= (get (get xs 0) :kind) :symbol) (get (get xs 0) :value) nil))) nil))
 (defun zi-e-span [s] (get s :span nil))
+(defun zi-e-form-span [s] (get (get s :node) :span nil))
 (defun zi-e-fail [s kind payload] (interpreter/error kind payload (zi-e-span s)))
 (defun zi-e-check [s yes message]
   (if yes true (zi-e-fail s :invalid-form message)))
@@ -485,6 +486,8 @@
           (zi-e-handlers (get s :stack) (get action :name)))))
     ((= (get action :op) :update-class)
       (zi-e-update-class s (get action :args) (get values 0)))
+    ((= (get action :op) :doc-set-value)
+      (zi-e-value s (interpreter/doc :set-value (get s :env) (get values 0) (get values 1))))
     ((= (get action :op) :handlers)
       (let [handlers (loop [i 0 out []]
         (if (= i (count values)) out
@@ -903,7 +906,14 @@
           (get f :env) (get f :tail)))
       ((= op :set)
         (do (interpreter/env (get f :operation) (get f :env) (get f :name) value)
+          (if (= (get f :operation) :set)
+            (interpreter/doc :attach-binding (get f :env) (get f :name) (get f :form-span nil))
+            nil)
           (zi-e-value state value)))
+      ((= op :doc-read)
+        (zi-e-value state (interpreter/doc :of-value (get f :env) value)))
+      ((= op :doc-set-name)
+        (zi-e-value state (interpreter/doc :set-name (get f :env) (get f :name) value)))
       ((= op :let)
         (do (interpreter/env :set (get f :inner) (get (get f :names) (get f :index)) value)
           (zi-e-let-next state (put f :index (+ (get f :index) 1)))))
@@ -990,7 +1000,7 @@
       ((= op :module)
         (let* [declared (interpreter/module :take-exports (get f :inner))
               exports (reduce vector-conj (get f :exports) declared)]
-          (interpreter/module :register (get f :inner) (get f :name) exports nil)
+          (interpreter/module :register (get f :inner) (get f :name) exports nil (get f :form-span nil))
           (zi-e-value state value)))
       (else (zi-e-fail state :invalid-form "invalid evaluator continuation")))))
 
@@ -1010,8 +1020,8 @@
                       (zi-e-names s (get (get args 2) :children)
                         "module export symbols must be keywords or symbols, got ")) [])
           inner (interpreter/env :new (get s :env))
-          f (put (put (put (zi-e-frame s :module) :inner inner) :exports exports)
-               :name (get name-node :value))]
+          f (put (put (put (put (zi-e-frame s :module) :inner inner) :exports exports)
+               :name (get name-node :value)) :form-span (zi-e-form-span s))]
       (interpreter/module :push-exports inner)
       (zi-e-sequence (zi-e-push s f) (zi-e-tail args (if has-exports 3 1)) inner false))))
 (defun zi-e-export [s args]
@@ -1147,7 +1157,8 @@
           (if (or (zi-e-sequential slots) (nil? slots)) true
             (zi-e-type s "list or vector" (str "slots: " (zi-e-kind slots))))
           (zi-e-value s (interpreter/zos :class env (get (get args 0) :value) parents
-            (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))))))
+            (reduce (fn [out n] (vector-conj out (zi-e-slot s n))) [] (get slots :children))
+            (zi-e-form-span s)))))
       ((= op "defgeneric")
         (zi-e-min s 2 (count args))
         (if (= (get (get args 0) :kind) :symbol) true
@@ -1157,7 +1168,8 @@
         (interpreter/zos :generic env (get (get args 0) :value)
           (reduce (fn [out n] (vector-conj out
             (if (= (get n :kind) :symbol) (get n :value) "<param>")))
-            [] (get (get args 1) :children)))
+            [] (get (get args 1) :children))
+          (zi-e-form-span s))
         (zi-e-value s nil))
       ((= op "defmethod")
         (zi-e-min s 3 (count args))
@@ -1188,7 +1200,7 @@
                          [(zi-e-body-node body)])]
             (interpreter/zos :method env (get (get args 0) :value)
               (if qualified (interpreter/scalar :keyword (get q :value)) :primary)
-              (get parsed 1) (get parsed 0) stored)
+              (get parsed 1) (get parsed 0) stored (zi-e-form-span s))
             (zi-e-value s nil))))
       ((= op "call-next-method") (zi-e-value s (interpreter/zos :next env)))
       ((= op "defpackage")
@@ -1347,7 +1359,8 @@
     ((or (= op "def") (= op "set!"))
       (zi-e-arity s 2 (count args))
       (let* [name (zi-e-symbol s (get args 0) op)
-            f (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))]
+            f0 (put (put (zi-e-frame s :set) :name name) :operation (if (= op "def") :set :update))
+            f (if (= op "def") (put f0 :form-span (zi-e-form-span s)) f0)]
         (if (= op "def")
           (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
         (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))
@@ -1367,18 +1380,33 @@
               (if (not (= (get bound 1) (syntax->data (get args 1))))
                 (zi-e-fail s :invalid-form (str "defconstant " name " already bound to a different value"))
                 (zi-e-value s (get bound 1)))
-              (zi-e-node (zi-e-push s (put (put (zi-e-frame s :set) :name name)
-                :operation :set)) (get args 1) (get s :env) false)))
+              (zi-e-node (zi-e-push s (put (put (put (zi-e-frame s :set) :name name)
+                :operation :set) :form-span (zi-e-form-span s))) (get args 1) (get s :env) false)))
           (if (and (= op "defvar") (= (count args) 1))
             (do
               (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s)))
               (interpreter/env :set (get s :env) name nil)
+              (interpreter/doc :attach-binding (get s :env) name (zi-e-form-span s))
               (zi-e-value s nil))
             (do
               (if (= op "defvar")
                 (interpreter/env :begin-define (get s :env) name (get (get args 0) :span (zi-e-span s))) nil)
-              (let [f (put (put (zi-e-frame s :set) :name name) :operation :set)]
+              (let [f (put (put (put (zi-e-frame s :set) :name name) :operation :set)
+                        :form-span (zi-e-form-span s))]
                 (zi-e-node (zi-e-push s f) (get args 1) (get s :env) false)))))))
+    ((= op "documentation")
+      (zi-e-arity s 1 (count args))
+      (let [arg (get args 0)]
+        (if (= (get arg :kind nil) :symbol)
+          (zi-e-value s (interpreter/doc :lookup (get s :env) (get arg :value)))
+          (zi-e-node (zi-e-push s (zi-e-frame s :doc-read)) arg (get s :env) false))))
+    ((= op "set-documentation")
+      (zi-e-arity s 2 (count args))
+      (let [target (get args 0)]
+        (if (= (get target :kind nil) :symbol)
+          (zi-e-node (zi-e-push s (put (zi-e-frame s :doc-set-name) :name (get target :value)))
+            (get args 1) (get s :env) false)
+          (zi-e-many s args {:op :doc-set-value}))))
     ((and (or (= op "defun") (= op "fn") (= op "lambda"))
           ;; defun params sit at args[1]; fn/lambda at args[0]. The shape
           ;; test must read the same slot the desugar below reads.
@@ -1406,7 +1434,8 @@
                let-node (zi-expand-data let-form "lambda-list" nil)
                value (interpreter/function params-vec "ll-args" [let-node] (get s :env))]
           (if named
-            (do (interpreter/env :set-fn (get s :env) name value)
+            (do (interpreter/doc :attach-value value (zi-e-form-span s))
+                (interpreter/env :set-fn (get s :env) name value)
                 (zi-e-value s value))
             (zi-e-value s value)))))
     ((or (= op "flet") (= op "labels"))
@@ -1525,10 +1554,12 @@
         (if multi
           (let [value (zi-e-dispatcher s (zi-e-tail args index))]
             (if named
-              (if (= op "defmacro")
-                (do (interpreter/env :set-fn (get s :env) name value)
-                    (interpreter/env :set (get s :env) name value))
-                (interpreter/env :set (get s :env) name value))
+              (do
+                (interpreter/doc :attach-value value (zi-e-form-span s))
+                (if (= op "defmacro")
+                  (do (interpreter/env :set-fn (get s :env) name value)
+                      (interpreter/env :set (get s :env) name value))
+                  (interpreter/env (if (= op "defun") :set-fn :set) (get s :env) name value)))
               nil)
             (zi-e-value s value))
           (let* [rules (and (= op "defmacro") (= (zi-e-head (get args index)) "syntax-rules"))
@@ -1545,10 +1576,12 @@
                           (interpreter/macro name (get parsed 0) (get parsed 1) body (get s :env))
                           (interpreter/function (get parsed 0) (get parsed 1) body (get s :env)))]
               (if named
-                (if (= op "defmacro")
-                  (do (interpreter/env :set-fn (get s :env) name value)
-                      (interpreter/env :set (get s :env) name value))
-                  (interpreter/env (if (= op "defun") :set-fn :set) (get s :env) name value))
+                (do
+                  (interpreter/doc :attach-value value (zi-e-form-span s))
+                  (if (= op "defmacro")
+                    (do (interpreter/env :set-fn (get s :env) name value)
+                        (interpreter/env :set (get s :env) name value))
+                    (interpreter/env (if (= op "defun") :set-fn :set) (get s :env) name value)))
                 nil)
               (zi-e-value s value))))))
     ((= op "function")

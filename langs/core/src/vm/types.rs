@@ -37,6 +37,9 @@ pub struct ModuleArtifact {
     pub entry: usize,
     pub functions: Box<[FunctionRecord]>,
     pub constants: Box<[Constant]>,
+    /// ADR-080: module-level table of attached documentation payloads
+    /// referenced by doc-attachment instructions.
+    pub(crate) docs: Box<[crate::doc::Doc]>,
     /// The module's exported entry, recorded by name.
     pub entry_name: Option<String>,
     /// Original source, absent for legacy artifacts; never inferred from a filename.
@@ -184,6 +187,8 @@ pub struct FunctionRecord {
     /// it so a restored artifact answers `(documentation f)` without
     /// the source in reach.
     pub doc: Option<String>,
+    /// Declared body format of `doc` (`org` / `markdown`), or `None` when unknown.
+    pub doc_format: Option<crate::doc::DocFormat>,
 }
 
 #[derive(Debug)]
@@ -666,6 +671,26 @@ pub enum Instruction {
     /// the compiler knows the consumer, so an unsealed register can only
     /// be read by an adjacent mv instruction. Unconditional clear.
     MvSeal,
+    /// ADR-080 `(documentation sym)` for a named binding/module.
+    DocumentationName(String),
+    /// ADR-080 `(documentation expr)` for an arbitrary expression on stack top.
+    DocumentationValue,
+    /// ADR-080 `(set-documentation sym doc)` for a named binding.
+    SetDocumentationName(String),
+    /// ADR-080 `(set-documentation expr doc)` for an arbitrary target and doc on stack.
+    SetDocumentationValue,
+    /// ADR-080: attach `docs[idx]` to the binding `name` in the current env.
+    AttachBindingDoc(String, usize),
+    /// ADR-080: attach `docs[idx]` to the value on top of the stack (e.g. `syntax-rules` macro).
+    AttachValueDoc(usize),
+    /// ADR-080: attach `docs[idx]` to the value bound at `name` (e.g. `defgeneric`).
+    AttachNameDoc(String, usize),
+    /// ADR-080: attach class doc and slot docs to the class instance on top of the stack.
+    AttachClassDoc(Option<usize>, Vec<Option<usize>>),
+    /// ADR-080: install method with `docs[idx]`.
+    MethodDoc(usize),
+    /// ADR-080: install module with `docs[idx]`.
+    ModuleDoc(usize),
 }
 
 #[derive(Debug, Clone)]

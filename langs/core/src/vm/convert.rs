@@ -81,13 +81,33 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         .iter()
         .map(value_to_constant)
         .collect::<Result<_, _>>()?;
+    let docs: Vec<crate::doc::Doc> = match map
+        .get(&Value::Keyword("docs".into()))
+        .or_else(|| map.get(&Value::String("docs".into())))
+    {
+        Some(Value::Vector(items)) | Some(Value::List(items, _)) => {
+            items.iter().map(value_to_doc).collect::<Result<_, _>>()?
+        }
+        Some(Value::Nil) | None => Vec::new(),
+        Some(other) => {
+            return Err(EvalError::custom(format!(
+                "docs must be vector, got {other}"
+            )));
+        }
+    };
     if entry >= fn_records.len() {
         return Err(EvalError::invalid_form(format!(
             "entry function index {entry} out of range"
         )));
     }
     for record in fn_records.iter() {
-        validate_function(record, fn_records.len(), consts.len(), slots.len())?;
+        validate_function(
+            record,
+            fn_records.len(),
+            consts.len(),
+            slots.len(),
+            docs.len(),
+        )?;
     }
     // Optional: a module that predates the field, or one compiled
     // without an exported entry, still decodes. Callers that need the
@@ -114,10 +134,55 @@ pub(crate) fn value_to_artifact(v: &Value) -> Result<ModuleArtifact, EvalError> 
         entry,
         functions: fn_records.into_boxed_slice(),
         constants: consts.into_boxed_slice(),
+        docs: docs.into_boxed_slice(),
         entry_name,
         source,
         slots,
     })
+}
+
+pub(crate) fn doc_format_from_value(value: &Value) -> Result<crate::doc::DocFormat, EvalError> {
+    match value {
+        Value::Nil => Ok(crate::doc::DocFormat::Unknown),
+        Value::Keyword(k) | Value::String(k) => crate::doc::DocFormat::parse(k)
+            .ok_or_else(|| EvalError::custom(format!("unknown doc format: {k}"))),
+        other => Err(EvalError::custom(format!(
+            "doc format must be keyword/string/nil, got {other}"
+        ))),
+    }
+}
+
+pub(crate) fn value_to_doc(v: &Value) -> Result<crate::doc::Doc, EvalError> {
+    let Value::Map(map) = v else {
+        return Err(EvalError::custom("doc entry must be a map"));
+    };
+    let text = match map
+        .get(&Value::Keyword("text".into()))
+        .or_else(|| map.get(&Value::String("text".into())))
+    {
+        Some(Value::String(s)) => s.clone(),
+        _ => return Err(EvalError::custom("doc entry missing string :text")),
+    };
+    let format = match map
+        .get(&Value::Keyword("format".into()))
+        .or_else(|| map.get(&Value::String("format".into())))
+    {
+        Some(val) => doc_format_from_value(val)?,
+        None => crate::doc::DocFormat::Unknown,
+    };
+    Ok(crate::doc::Doc::new(text, format))
+}
+
+pub(crate) fn doc_to_value(doc: &crate::doc::Doc) -> Value {
+    let mut map: ImHashMap<Value, Value> = ImHashMap::new();
+    map.insert(
+        Value::Keyword("text".into()),
+        Value::String(doc.text.to_string()),
+    );
+    if let Some(kw) = doc.format.keyword() {
+        map.insert(Value::Keyword("format".into()), Value::Keyword(kw.into()));
+    }
+    Value::Map(map)
 }
 
 pub(crate) fn value_to_record(
@@ -206,6 +271,25 @@ pub(crate) fn value_to_record(
         Some(Value::String(n)) => Some(n.clone()),
         _ => None,
     };
+    let doc = match map
+        .get(&Value::Keyword("doc".into()))
+        .or_else(|| map.get(&Value::String("doc".into())))
+    {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Nil) | None => None,
+        Some(other) => {
+            return Err(EvalError::custom(format!(
+                "function doc must be string or nil, got {other}"
+            )));
+        }
+    };
+    let doc_format = match map
+        .get(&Value::Keyword("doc-format".into()))
+        .or_else(|| map.get(&Value::String("doc-format".into())))
+    {
+        Some(Value::Nil) | None => None,
+        Some(other) => Some(doc_format_from_value(other)?),
+    };
     let record = FunctionRecord {
         name,
         params,
@@ -214,7 +298,8 @@ pub(crate) fn value_to_record(
         captures,
         code: code.into_boxed_slice(),
         debug,
-        doc: None,
+        doc,
+        doc_format,
     };
     validate_declarations(&record)?;
     Ok(record)
@@ -265,6 +350,7 @@ pub(crate) fn validate_function(
     function_count: usize,
     constant_count: usize,
     slot_count: usize,
+    doc_count: usize,
 ) -> Result<(), EvalError> {
     // Structured operands (clause tables, cleanup lists) and per-step
     // value counts are bounded far below usize::MAX so every `2 * n`,
@@ -382,6 +468,32 @@ pub(crate) fn validate_function(
                     return Err(EvalError::invalid_form(format!(
                         "signal count {n} exceeds ceiling"
                     )));
+                }
+            }
+            Instruction::AttachBindingDoc(_, idx)
+            | Instruction::AttachValueDoc(idx)
+            | Instruction::AttachNameDoc(_, idx)
+            | Instruction::MethodDoc(idx)
+            | Instruction::ModuleDoc(idx) => {
+                if *idx >= doc_count {
+                    return Err(index_err("doc", *idx));
+                }
+            }
+            Instruction::AttachClassDoc(class_doc, slot_docs) => {
+                if let Some(idx) = class_doc
+                    && *idx >= doc_count
+                {
+                    return Err(index_err("doc", *idx));
+                }
+                if slot_docs.len() > MAX_STRUCTURED {
+                    return Err(EvalError::invalid_form("class doc slot list too large"));
+                }
+                for slot_doc in slot_docs {
+                    if let Some(idx) = slot_doc
+                        && *idx >= doc_count
+                    {
+                        return Err(index_err("doc", *idx));
+                    }
                 }
             }
             _ => {}
@@ -722,6 +834,32 @@ pub(crate) fn value_to_instruction(
         "module" => Instruction::Module,
         "method" => Instruction::Method,
         "class" => Instruction::Class(int_arg(1)?),
+        "documentation-name" => Instruction::DocumentationName(str_arg(1)?),
+        "documentation-value" if items.len() == 1 => Instruction::DocumentationValue,
+        "set-documentation-name" => Instruction::SetDocumentationName(str_arg(1)?),
+        "set-documentation-value" if items.len() == 1 => Instruction::SetDocumentationValue,
+        "attach-binding-doc" => Instruction::AttachBindingDoc(str_arg(1)?, int_arg(2)?),
+        "attach-value-doc" => Instruction::AttachValueDoc(int_arg(1)?),
+        "attach-name-doc" => Instruction::AttachNameDoc(str_arg(1)?, int_arg(2)?),
+        "attach-class-doc" => {
+            let opt_idx = |v: &Value| -> Result<Option<usize>, EvalError> {
+                match v {
+                    Value::Nil => Ok(None),
+                    Value::Integer(n) if *n >= 0 => Ok(Some(*n as usize)),
+                    other => Err(EvalError::custom(format!(
+                        "expected doc index or nil, got {other}"
+                    ))),
+                }
+            };
+            let class_doc = opt_idx(&arg(1)?)?;
+            let slot_docs = list_arg(2)?
+                .iter()
+                .map(opt_idx)
+                .collect::<Result<Vec<_>, _>>()?;
+            Instruction::AttachClassDoc(class_doc, slot_docs)
+        }
+        "method-doc" => Instruction::MethodDoc(int_arg(1)?),
+        "module-doc" => Instruction::ModuleDoc(int_arg(1)?),
         other => return Err(EvalError::custom(format!("unknown opcode: {other}"))),
     })
 }
@@ -1178,6 +1316,12 @@ pub(crate) fn artifact_to_value(a: &ModuleArtifact) -> Value {
             a.constants.iter().map(constant_to_value_marker).collect(),
         )),
     );
+    if !a.docs.is_empty() {
+        map.insert(
+            Value::Keyword("docs".into()),
+            Value::Vector(Arc::new(a.docs.iter().map(doc_to_value).collect())),
+        );
+    }
     if let Some(source) = &a.source {
         map.insert(
             Value::Keyword("source".into()),
@@ -1243,6 +1387,17 @@ pub(crate) fn record_to_value(r: &FunctionRecord, slots: &[GlobalSlot]) -> Value
                 .collect(),
         )),
     );
+    if let Some(doc) = &r.doc {
+        map.insert(Value::Keyword("doc".into()), Value::String(doc.clone()));
+    }
+    if let Some(fmt) = r.doc_format
+        && let Some(kw) = fmt.keyword()
+    {
+        map.insert(
+            Value::Keyword("doc-format".into()),
+            Value::Keyword(kw.into()),
+        );
+    }
     Value::Map(map)
 }
 
@@ -1441,6 +1596,50 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::Module => v(Value::Keyword("module".into())),
         Instruction::Method => v(Value::Keyword("method".into())),
         Instruction::Class(n) => vv(Value::Keyword("class".into()), Value::Integer(*n as i64)),
+        Instruction::DocumentationName(s) => vv(
+            Value::Keyword("documentation-name".into()),
+            Value::String(s.clone()),
+        ),
+        Instruction::DocumentationValue => v(Value::Keyword("documentation-value".into())),
+        Instruction::SetDocumentationName(s) => vv(
+            Value::Keyword("set-documentation-name".into()),
+            Value::String(s.clone()),
+        ),
+        Instruction::SetDocumentationValue => v(Value::Keyword("set-documentation-value".into())),
+        Instruction::AttachBindingDoc(name, idx) => Value::Vector(Arc::new(vector![
+            Value::Keyword("attach-binding-doc".into()),
+            Value::String(name.clone()),
+            Value::Integer(*idx as i64),
+        ])),
+        Instruction::AttachValueDoc(idx) => vv(
+            Value::Keyword("attach-value-doc".into()),
+            Value::Integer(*idx as i64),
+        ),
+        Instruction::AttachNameDoc(name, idx) => Value::Vector(Arc::new(vector![
+            Value::Keyword("attach-name-doc".into()),
+            Value::String(name.clone()),
+            Value::Integer(*idx as i64),
+        ])),
+        Instruction::AttachClassDoc(class_doc, slot_docs) => Value::Vector(Arc::new(vector![
+            Value::Keyword("attach-class-doc".into()),
+            class_doc
+                .map(|i| Value::Integer(i as i64))
+                .unwrap_or(Value::Nil),
+            Value::Vector(Arc::new(
+                slot_docs
+                    .iter()
+                    .map(|d| d.map(|i| Value::Integer(i as i64)).unwrap_or(Value::Nil))
+                    .collect(),
+            )),
+        ])),
+        Instruction::MethodDoc(idx) => vv(
+            Value::Keyword("method-doc".into()),
+            Value::Integer(*idx as i64),
+        ),
+        Instruction::ModuleDoc(idx) => vv(
+            Value::Keyword("module-doc".into()),
+            Value::Integer(*idx as i64),
+        ),
     }
 }
 
