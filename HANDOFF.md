@@ -226,6 +226,8 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
   ```
   `build_info()` 能直接看到 version / commit / ref / build_time —— **产物是否带对 stamp、页面页脚戳是否与 main sha 一致，就看这一行**。注意 wasm 走 **VM 面**：AST 面能跑的东西在 wasm 里可能没有（`(documentation x)` 就是这么没的）。
 - **多面合同要显式三面跑**：`docstring_contract.rs` 只调 `bootstrap::eval_source`（AST 面），14 条全绿却漏掉 meta/VM 两面的整块缺失。**新合同一律三面**（AST/meta/VM），单面合同当半个合同看。
+- **迭代期回归必须跑整 workspace，不能只跑 `zio-core`**：本轮迭代期门只跑了 `cargo test -p zio-core`（70 套件 / 979 测试全绿），**漏了 `zio-cli` 的示例合同**——全量门第一站就红：`examples/basics.zio` 用了 `(get #{:red} :red)`，而 ADR-069 把 Set 定成独立值类型后 `get` 对集合是类型化错误（改为 `contains?` 已修）。**语义变更（ADR-069/072/086 等）会打到 `langs/cli`、`contribs/*`、`tools/zio`、`examples/` 这些不在 core 里的面**，改完语义必须跑整 workspace。门命令见 `docs/plan/release.md`：`cargo test --locked --workspace --all-features --exclude zio-lang`。
+- **全量门用 `--no-fail-fast` 跑一遍**再收口：cargo 默认在第一个失败目标就停（`error: test failed, to rerun pass ...`），后面的失败看不到。先用 `--no-fail-fast -- --skip <self-hosting 四条>` 快速找全失败，改完再跑带 self-hosting 的权威门。
 
 ---
 
