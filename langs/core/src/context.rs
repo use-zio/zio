@@ -6,6 +6,7 @@ use im::Vector;
 use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
+use crate::harness::{Capability, CapabilitySet};
 use crate::module::{Module, ModuleTable};
 use crate::sexp::Sexp;
 use crate::special::TailResult;
@@ -304,6 +305,13 @@ pub struct EvalContext {
     /// `intern`. Not a name-resolution input — reading and value lookup
     /// stay spelling-based (细则 1 boundary). Absent until `in-package`.
     pub current_package: std::cell::RefCell<Option<Gc<crate::zos::package::Package>>>,
+    /// Capabilities the launcher granted to this context (ADR-084).
+    /// Default empty: a context built by `language_context` holds no
+    /// authority. The harness copies the session's fixed set here so
+    /// capability-gated bindings can consult the same introspectable
+    /// state the run envelope reports, and `require`/`import` never
+    /// adds to it (decision 5).
+    capabilities: std::cell::RefCell<CapabilitySet>,
 }
 
 impl EvalContext {
@@ -331,7 +339,26 @@ impl EvalContext {
             restart_frames: std::cell::RefCell::new(Vec::new()),
             installed_bundle_names: std::cell::RefCell::new(Vec::new()),
             current_package: std::cell::RefCell::new(None),
+            capabilities: std::cell::RefCell::new(CapabilitySet::empty()),
         }
+    }
+
+    /// The capabilities this context may exercise (ADR-084 decision 6).
+    /// Empty by default; set once by the launcher before evaluation.
+    pub fn capabilities(&self) -> CapabilitySet {
+        self.capabilities.borrow().clone()
+    }
+
+    /// Replace the granted set. Only a launcher calls this: candidate
+    /// code, modules, and macros have no path to it (decision 5).
+    pub fn set_capabilities(&self, capabilities: CapabilitySet) {
+        *self.capabilities.borrow_mut() = capabilities;
+    }
+
+    /// Whether `bit` is granted. The query a capability-gated binding
+    /// makes at its call site.
+    pub fn has_capability(&self, bit: Capability) -> bool {
+        self.capabilities.borrow().contains(bit)
     }
 
     pub fn new(env: Gc<Env>) -> Self {

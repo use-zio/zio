@@ -1360,7 +1360,7 @@ fn err_json(error: &EvalError) -> Json {
     match error {
         EvalError::CapabilityDenied { capability, span } => json!({
             "kind": "CapabilityDenied",
-            "message": format!("capability denied: {capability}"),
+            "message": format!("capability-denied: {capability}"),
             "span": span_json(span.span),
             "capability": capability,
             "fuel_spent": Json::Null,

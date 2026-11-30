@@ -461,7 +461,7 @@ fn capability_denied_maps_to_typed_error() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("capability denied"),
+            .contains("capability-denied"),
         "message: {}",
         error["message"]
     );

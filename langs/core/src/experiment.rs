@@ -43,8 +43,8 @@ use parking_lot::RwLock;
 use crate::context::EvalContext;
 use crate::error::EvalError;
 use crate::harness::{
-    BudgetedIoHost, Capability, CapabilityEnforcingIoHost, DEFAULT_RUN_DEPTH, ObserverEvent, RunId,
-    RunResult, SessionId,
+    BudgetedIoHost, Capability, CapabilityEnforcingIoHost, CapabilitySet, DEFAULT_RUN_DEPTH,
+    ObserverEvent, RunId, RunResult, SessionId,
 };
 use crate::io::{BufferIoHost, IoHost};
 use crate::value::Value;
@@ -336,6 +336,7 @@ impl ExperimentSession {
                     fuel_spent: 0,
                     run_id,
                     paused: None,
+                    capabilities: self.config.capabilities.clone(),
                 },
                 revision: self.revision.get(),
                 value_text: None,
@@ -413,6 +414,7 @@ impl ExperimentSession {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.config.capabilities.clone(),
             },
             revision: self.revision.get(),
             value_text,
@@ -480,6 +482,7 @@ impl ExperimentSession {
                 fuel_spent: observation.run.fuel_spent,
                 run_id: observation.run.run_id,
                 paused: None,
+                capabilities: observation.run.capabilities.clone(),
             },
             revision: observation.revision,
             value_text: observation.value_text.clone(),
@@ -504,6 +507,7 @@ fn closed_rejection(run_id: RunId, op: &str) -> ExperimentObservation {
             fuel_spent: 0,
             run_id,
             paused: None,
+            capabilities: CapabilitySet::empty(),
         },
         revision: 0,
         value_text: None,
@@ -685,24 +689,10 @@ fn error_kind_name(error: &EvalError) -> &'static str {
 }
 
 /// 授予能力的字面名（描述面用；与 harness 的门名一致）。
-fn capability_names(set: &crate::harness::CapabilitySet) -> Vec<&'static str> {
-    [
-        Capability::FileRead,
-        Capability::FileWrite,
-        Capability::Network,
-        Capability::ProcessSpawn,
-        Capability::JsEngine,
-        Capability::ContinuationEscape,
-    ]
-    .into_iter()
-    .filter(|bit| set.contains(*bit))
-    .map(|bit| match bit {
-        Capability::FileRead => "FileRead",
-        Capability::FileWrite => "FileWrite",
-        Capability::Network => "Network",
-        Capability::ProcessSpawn => "ProcessSpawn",
-        Capability::JsEngine => "JsEngine",
-        Capability::ContinuationEscape => "ContinuationEscape",
-    })
-    .collect()
+fn capability_names(set: &CapabilitySet) -> Vec<&'static str> {
+    Capability::ALL
+        .into_iter()
+        .filter(|bit| set.contains(*bit))
+        .map(Capability::name)
+        .collect()
 }

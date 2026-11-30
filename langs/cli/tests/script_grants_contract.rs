@@ -1,9 +1,10 @@
 //! Script-grant contract: `--grant argv|exit` vs. the capability-free default.
 //!
 //! The plain script surface stays capability-free by default — `host/argv`
-//! and `host/exit` are unbound symbols there (`symbol not found`), and only
-//! an explicit `--grant` arms them. The grant belongs to the launcher, never
-//! to the source being run.
+//! and `host/exit` are always BOUND there, but invoking either without the
+//! matching `--grant` bit is a typed `capability-denied` at the call site,
+//! never `symbol not found` (ADR-084 decisions 2/3). The grant belongs to
+//! the launcher, never to the source being run.
 //!
 //! `(host/argv)` returns the arguments after `--` as a string vector — the
 //! same shape `libs/rill/cli.zio` `rill-run` parses. `(host/exit n)`
@@ -76,18 +77,38 @@ fn grant_argv_exposes_post_dash_dash_arguments_verbatim() {
     assert_eq!(out.trim(), "[]", "empty argv");
 }
 
-/// ② Default (no `--grant`): `host/argv` is unbound — the existing
-/// contract (`symbol not found: host/argv`) must not regress.
+/// ② Default (no `--grant`): `host/argv` is bound, and the call is a
+/// typed `capability-denied` — never `symbol not found` (ADR-084
+/// decisions 2/3: the name exists, the authority does not).
 #[test]
-fn default_run_refuses_host_argv() {
+fn default_run_denies_host_argv_at_the_call_site() {
     let fx = ScriptFixture::new("(println (host/argv))\n");
     let (ok, code, out, err) = fx.run(&["--", "a"]);
     assert!(!ok, "default run must not grant host/argv: {out}{err}");
     assert_ne!(code, 0, "exit code must be nonzero");
     assert!(
-        err.contains("symbol not found: host/argv"),
+        err.contains("capability-denied: Argv"),
         "wrong error: {err}"
     );
+    assert!(
+        !err.contains("symbol not found"),
+        "an ungranted capability must not look like a missing name: {err}"
+    );
+}
+
+/// ②bis The script face and the language face agree on the category:
+/// the denial is catchable as `error` and NOT as `symbol-not-found` —
+/// the two failures have different remedies (typo vs. authority).
+#[test]
+fn ungranted_call_catches_as_error_not_symbol_not_found() {
+    let fx = ScriptFixture::new(
+        "(println (try (host/argv)\n\
+                     (catch symbol-not-found e \"symbol-not-found\")\n\
+                     (catch error e \"error\")))\n",
+    );
+    let (ok, _code, out, err) = fx.run(&[]);
+    assert!(ok, "the catch must recover the denial: {out}{err}");
+    assert_eq!(out.trim(), "error", "wrong catch category: {err}");
 }
 
 /// ③ `--grant exit`: `(host/exit n)` terminates the process with code n.
@@ -101,14 +122,16 @@ fn grant_exit_terminates_with_the_given_code() {
     assert!(out.contains("bye"), "pre-exit print missing: {out}");
     assert!(!out.contains("unreachable"), "execution must stop: {out}");
 
-    // The default run has no host/exit either.
+    // The default run has no host/exit grant either — the name is bound
+    // and the call is refused, never a missing symbol.
     let (ok, code, _out, err) = fx.run(&[]);
     assert!(!ok);
     assert_ne!(code, 0);
     assert!(
-        err.contains("symbol not found: host/exit"),
+        err.contains("capability-denied: Exit"),
         "wrong error: {err}"
     );
+    assert!(!err.contains("symbol not found"), "wrong error: {err}");
 }
 
 /// Grants compose: one `--grant` list can arm both, and unknown grant
@@ -126,9 +149,12 @@ fn grants_parse_strictly_and_compose() {
     let (_ok, code, _out, _err) = fx.run(&["--grant", "argv,exit", "--", "fail"]);
     assert_eq!(code, 7, "host/exit under combined grants");
 
-    let unknown = ScriptFixture::new("(println (host/argv))\n");
+    // An unknown grant name is a launcher error: the run is refused
+    // BEFORE the script executes, so the script's own output never lands.
+    let unknown = ScriptFixture::new("(println \"ran\")\n");
     let (ok, code, out, err) = unknown.run(&["--grant", "argv,fs"]);
     assert!(!ok, "unknown grant must refuse");
     assert_eq!(code, 2, "usage error exits 2: {out}{err}");
+    assert!(!out.contains("ran"), "script must not execute: {out}");
     assert!(err.contains("unknown --grant fs"), "wrong error: {err}");
 }

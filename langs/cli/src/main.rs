@@ -20,6 +20,7 @@ use std::sync::Arc;
 use zio_core::bootstrap::{ModuleRoots, language_context, language_context_with_io};
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
+use zio_core::harness::{Capability, CapabilitySet};
 use zio_core::io::CapturingIoHost;
 use zio_core::value::{NativeFn, Value};
 
@@ -93,7 +94,7 @@ fn run_script(
     path: &str,
     extra_roots: &[PathBuf],
     depth_limit: Option<u64>,
-    grants: &ScriptGrants,
+    grants: &CapabilitySet,
     script_args: &[String],
 ) -> Result<Value, EvalError> {
     // USAGE documents `-` as stdin for the plain run; the bounded run
@@ -112,7 +113,10 @@ fn run_script(
         )
     };
     let ctx = script_ctx(path, extra_roots)?;
-    grants.install(&ctx, script_args);
+    // ADR-084 decision 6: the launcher's grants travel with the context
+    // so bindings and introspection see one authority state.
+    ctx.set_capabilities(grants.clone());
+    install_script_bindings(&ctx, grants, script_args);
     // `Some(0)` never reaches here: the caller refuses it so both
     // surfaces share one rule about explicit zero.
     match depth_limit {
@@ -151,86 +155,82 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
 
 // ── Script grants ───────────────────────────────────────────────
 
-/// The host capabilities `--grant` arms for a plain script run.
+/// Parse a comma-separated `--grant` value into the session capability
+/// set (ADR-084 decision 1: `CapabilitySet` is the only grant
+/// mechanism — there is no parallel script flag).
 ///
 /// The default script surface stays capability-free — that contract is
 /// what lets a reviewer read `zio script.zio` as "this can print and
-/// compute, nothing else" — so every capability here exists only because
-/// the launcher named it. Grants are decided by whoever launched the
-/// process, never by the source being run, exactly like the bounded
-/// runner above and the `--app` launcher below.
-#[derive(Default)]
-struct ScriptGrants {
-    /// `(host/argv)` — the arguments after `--`, as a string vector.
-    argv: bool,
-    /// `(host/exit n)` — terminate the process with exit code n.
-    exit: bool,
-}
-
-impl ScriptGrants {
-    /// Parse a comma-separated `--grant` value. An unknown name is a
-    /// launcher mistake, not a silently ignored one: the run refuses
-    /// rather than leaving the script to discover the missing
-    /// capability at the call site.
-    fn parse(spec: &str) -> Result<ScriptGrants, EvalError> {
-        let mut grants = ScriptGrants::default();
-        for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            match name {
-                "argv" => grants.argv = true,
-                "exit" => grants.exit = true,
-                other => {
-                    return Err(EvalError::custom(format!(
-                        "invalid-input: unknown --grant {other} (known: argv, exit)"
-                    )));
-                }
+/// compute, nothing else" — so every bit here exists only because the
+/// launcher named it. An unknown name is a launcher mistake, not a
+/// silently ignored one: the run refuses before the script executes
+/// (decision 4), rather than leaving the script to discover the missing
+/// capability at the call site.
+fn parse_script_grants(spec: &str) -> Result<CapabilitySet, EvalError> {
+    let mut grants = CapabilitySet::empty();
+    for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match Capability::from_script_grant(name) {
+            Some(bit) => grants = grants.union(&CapabilitySet::with(bit)),
+            None => {
+                return Err(EvalError::custom(format!(
+                    "invalid-input: unknown --grant {name} (known: argv, exit)"
+                )));
             }
         }
-        Ok(grants)
     }
+    Ok(grants)
+}
 
-    /// Register exactly the granted natives on the script context. The
-    /// names mirror the `--app` host surface (`contribs/native/host`)
-    /// so a script promoted to an application keeps its vocabulary;
-    /// without the grant the symbols stay unbound and head resolution
-    /// reports the default `symbol not found: host/argv`.
-    fn install(&self, ctx: &EvalContext, script_args: &[String]) {
-        if self.argv {
-            let argv: Vec<String> = script_args.to_vec();
-            ctx.env.set(
-                "host/argv".into(),
-                Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
-                    if !args.is_empty() {
-                        return Err(EvalError::wrong_arg_count(0, args.len()));
-                    }
-                    Ok(Value::Vector(Arc::new(
-                        argv.iter().map(|arg| Value::String(arg.clone())).collect(),
-                    )))
-                }))),
-            );
-        }
-        if self.exit {
-            ctx.env.set(
-                "host/exit".into(),
-                Value::NativeFunction(Arc::new(NativeFn::new("host/exit", |args, _| {
-                    if args.len() != 1 {
-                        return Err(EvalError::wrong_arg_count(1, args.len()));
-                    }
-                    let code = match &args[0] {
-                        Value::Integer(n) => *n,
-                        other => {
-                            return Err(EvalError::type_error("integer", other.value_type()));
-                        }
-                    };
-                    // Terminate the process itself rather than unwind:
-                    // the interpreter has no "stop everything cleanly"
-                    // path, and `std::process::exit` skips destructors
-                    // exactly like a C `exit(3)` — buffered stdout has
-                    // been flushed by every print before this call.
-                    std::process::exit(i32::try_from(code).unwrap_or(1).clamp(0, 255));
-                }))),
-            );
-        }
-    }
+/// Install `host/argv` and `host/exit` on the script context.
+///
+/// ADR-084 decisions 2/3: capability-gated names are ALWAYS bound. The
+/// grant decides whether the call succeeds, not whether the name
+/// exists, so an ungranted invocation is a typed `capability-denied` at
+/// the call site — never `symbol not found`. The names mirror the
+/// `--app` host surface (`contribs/native/host`) so a script promoted
+/// to an application keeps its vocabulary.
+fn install_script_bindings(ctx: &EvalContext, grants: &CapabilitySet, script_args: &[String]) {
+    let argv_granted = grants.contains(Capability::Argv);
+    let argv: Vec<String> = script_args.to_vec();
+    ctx.env.set(
+        "host/argv".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
+            if !argv_granted {
+                return Err(EvalError::capability_denied(Capability::Argv.name()));
+            }
+            if !args.is_empty() {
+                return Err(EvalError::wrong_arg_count(0, args.len()));
+            }
+            Ok(Value::Vector(Arc::new(
+                argv.iter().map(|arg| Value::String(arg.clone())).collect(),
+            )))
+        }))),
+    );
+
+    let exit_granted = grants.contains(Capability::Exit);
+    ctx.env.set(
+        "host/exit".into(),
+        Value::NativeFunction(Arc::new(NativeFn::new("host/exit", move |args, _| {
+            if !exit_granted {
+                return Err(EvalError::capability_denied(Capability::Exit.name()));
+            }
+            if args.len() != 1 {
+                return Err(EvalError::wrong_arg_count(1, args.len()));
+            }
+            let code = match &args[0] {
+                Value::Integer(n) => *n,
+                other => {
+                    return Err(EvalError::type_error("integer", other.value_type()));
+                }
+            };
+            // Terminate the process itself rather than unwind:
+            // the interpreter has no "stop everything cleanly"
+            // path, and `std::process::exit` skips destructors
+            // exactly like a C `exit(3)` — buffered stdout has
+            // been flushed by every print before this call.
+            std::process::exit(i32::try_from(code).unwrap_or(1).clamp(0, 255));
+        }))),
+    );
 }
 
 // ── Bounded candidate runner ────────────────────────────────────
@@ -947,7 +947,8 @@ const USAGE: &str = "Usage: zio [--lib-dir DIR]... [--entry NAME] [--step-limit 
        --grant LIST     comma-separated host capabilities for a script run\n\
        \x20                (--grant argv: (host/argv) reads the args after '--';\n\
        \x20                 --grant exit: (host/exit n) terminates with code n;\n\
-       \x20                 default: no grants — host/argv and host/exit are unbound)\n\
+       \x20                 default: no grants — host/argv and host/exit are\n\
+       \x20                 bound but refuse with capability-denied)\n\
        '-- ARGS'        script arguments, readable through (host/argv)\n\
        ZIO_APP_ENTRY    the entry function an --app invocation calls (required)\n\
        '-'              read the source from stdin\n";
@@ -1145,7 +1146,7 @@ fn main() {
     }
     let mut extra_roots: Vec<PathBuf> = Vec::new();
     let mut script: Option<String> = None;
-    let mut grants = ScriptGrants::default();
+    let mut grants = CapabilitySet::empty();
     // Everything after `--` belongs to the script: the `--` itself is
     // consumed here so the flag loop cannot eat a script argument that
     // happens to look like a zio flag. Before the `--`, `--` is just
@@ -1228,7 +1229,7 @@ fn main() {
             "--depth-limit" => bounded.depth_limit = Some(number("--depth-limit").max(0) as u64),
             "--emit-framed" => framed = true,
             "--grant" => {
-                grants = match ScriptGrants::parse(&value()) {
+                grants = match parse_script_grants(&value()) {
                     Ok(parsed) => parsed,
                     Err(error) => {
                         eprintln!("Error: {error}\n{USAGE}");

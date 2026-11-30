@@ -96,6 +96,58 @@ pub enum Capability {
     /// ONLY — gate 3 (run-token ownership) stays independent, so a
     /// cross-run invoke is still refused by ownership.
     ContinuationEscape = 5,
+    /// ADR-084 decision 1: `(host/argv)` on the script surface. The bit
+    /// is the SCRIPT face of the same capability set — `--grant argv`
+    /// no longer has a parallel flag, and the binding is installed
+    /// whether or not the bit is held. Calling it without the bit is a
+    /// typed `CapabilityDenied` at the call site.
+    Argv = 6,
+    /// ADR-084 decision 1: `(host/exit n)` on the script surface, with
+    /// the same grant-and-bind discipline as [`Capability::Argv`].
+    Exit = 7,
+}
+
+impl Capability {
+    /// Every bit, in declaration order. A new bit belongs here and in
+    /// [`Capability::name`]; the `match` in `name` makes the omission a
+    /// compile error.
+    pub const ALL: [Capability; 8] = [
+        Capability::FileRead,
+        Capability::FileWrite,
+        Capability::Network,
+        Capability::ProcessSpawn,
+        Capability::JsEngine,
+        Capability::ContinuationEscape,
+        Capability::Argv,
+        Capability::Exit,
+    ];
+
+    /// The capability's literal name, the same vocabulary the launcher
+    /// uses in `--grant` and error messages ("Argv", "FileRead", …).
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::FileRead => "FileRead",
+            Capability::FileWrite => "FileWrite",
+            Capability::Network => "Network",
+            Capability::ProcessSpawn => "ProcessSpawn",
+            Capability::JsEngine => "JsEngine",
+            Capability::ContinuationEscape => "ContinuationEscape",
+            Capability::Argv => "Argv",
+            Capability::Exit => "Exit",
+        }
+    }
+
+    /// Map a script `--grant` name to its bit (ADR-084 decision 1). This
+    /// is the only grant vocabulary the script launcher knows: an
+    /// unknown name returns `None`, and the launcher refuses the run
+    /// before the script executes (decision 4).
+    pub fn from_script_grant(name: &str) -> Option<Self> {
+        match name {
+            "argv" => Some(Capability::Argv),
+            "exit" => Some(Capability::Exit),
+            _ => None,
+        }
+    }
 }
 
 /// Compile result envelope (contract §5). Compilation is a static phase:
@@ -123,6 +175,11 @@ pub struct RunResult {
     pub fuel_spent: u64,
     pub run_id: RunId,
     pub paused: Option<PauseInfo>,
+    /// The session's capability set at the run boundary (ADR-084
+    /// decision 6): the run envelope carries what this run actually
+    /// held, so an embedding host can introspect authority without
+    /// holding the session. Always fixed at session construction.
+    pub capabilities: CapabilitySet,
 }
 
 /// The pause handle a host uses to resume a paused run (WP-06 slice 3,
@@ -425,6 +482,14 @@ impl Session {
         InFlightGuard(&self.in_flight)
     }
 
+    /// An error envelope for this session: every boundary rejection
+    /// carries the session's capability set (ADR-084 decision 6), so a
+    /// host introspecting a refused run sees the same authority it
+    /// would see on a successful one.
+    fn err_result(&self, run_id: RunId, error: EvalError) -> RunResult {
+        RunResult::err(run_id, self.capabilities.clone(), error)
+    }
+
     /// Compile source without executing it (contract §5).
     pub fn compile(&self, name: &str, source: &str) -> CompileResult {
         let run_id = RunId::new();
@@ -468,7 +533,7 @@ impl Session {
         // Consume a pending cancel at the boundary: a run that has not
         // started is cancelled cleanly (contract §9, matrix row 1).
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return RunResult::err(run_id, EvalError::cancelled(0));
+            return self.err_result(run_id, EvalError::cancelled(0));
         }
 
         // Substrate, budget wrapper, capability gate — the gate is
@@ -480,7 +545,7 @@ impl Session {
         // (workspace + mirror + externals, ADR-046).
         let inner: Arc<dyn IoHost> = match self.run_io() {
             Ok(io) => io,
-            Err(e) => return RunResult::err(run_id, e),
+            Err(e) => return self.err_result(run_id, e),
         };
         let budgeted = BudgetedIoHost::new(inner, self.defaults.max_output_bytes);
         let probe = budgeted.clone();
@@ -492,8 +557,11 @@ impl Session {
             io,
         ) {
             Ok(c) => c,
-            Err(e) => return RunResult::err(run_id, e),
+            Err(e) => return self.err_result(run_id, e),
         };
+        // ADR-084 decision 6: the run context carries the session's
+        // fixed set, so bindings and the envelope agree on authority.
+        ctx.set_capabilities(self.capabilities.clone());
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
@@ -566,6 +634,7 @@ impl Session {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.capabilities.clone(),
             },
             Err(EvalError::Paused { state, .. }) => {
                 // Park the run: context, snapshot, and output probe stay
@@ -581,6 +650,7 @@ impl Session {
                     fuel_spent,
                     run_id,
                     paused: Some(info),
+                    capabilities: self.capabilities.clone(),
                 }
             }
             Err(error) => RunResult {
@@ -591,6 +661,7 @@ impl Session {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.capabilities.clone(),
             },
         }
     }
@@ -635,7 +706,7 @@ impl Session {
     pub fn resume(&self, token: &str) -> RunResult {
         let run_id = RunId::new();
         if self.poisoned {
-            return RunResult::err(
+            return self.err_result(
                 run_id,
                 EvalError::custom("session is poisoned; cannot resume"),
             );
@@ -643,7 +714,7 @@ impl Session {
         let parked = match self.paused.borrow_mut().take() {
             Some(p) => p,
             None => {
-                return RunResult::err(
+                return self.err_result(
                     run_id,
                     EvalError::custom("no paused run to resume on this session"),
                 );
@@ -654,7 +725,7 @@ impl Session {
             // A wrong token does not consume the parked run: it stays
             // resumable by its real token.
             *self.paused.borrow_mut() = Some(parked);
-            return RunResult::err(
+            return self.err_result(
                 run_id,
                 EvalError::custom(format!("unknown pause token: {token}")),
             );
@@ -663,7 +734,7 @@ impl Session {
             if Instant::now() > at {
                 // Expired: the state is consumed and dropped here, so the
                 // heap subgraph goes with it.
-                return RunResult::err(
+                return self.err_result(
                     run_id,
                     EvalError::custom(format!("pause token expired: {token}")),
                 );
@@ -671,12 +742,13 @@ impl Session {
         }
         let _in_flight = self.mark_in_flight(run_id);
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return RunResult::err(run_id, EvalError::cancelled(0));
+            return self.err_result(run_id, EvalError::cancelled(0));
         }
         let ParkedPause {
             ctx, state, probe, ..
         } = parked;
         let mut ctx = ctx;
+        ctx.set_capabilities(self.capabilities.clone());
         ctx.observation.set_cancel_token(self.cancel_token());
         if let Some(limit) = self.defaults.max_duration {
             ctx.observation.set_deadline(limit);
@@ -717,6 +789,7 @@ impl Session {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.capabilities.clone(),
             },
             Err(EvalError::Paused { state, .. }) => {
                 let info = self.park_pause(run_id, *state, ctx, probe);
@@ -728,6 +801,7 @@ impl Session {
                     fuel_spent,
                     run_id,
                     paused: Some(info),
+                    capabilities: self.capabilities.clone(),
                 }
             }
             Err(error) => RunResult {
@@ -738,6 +812,7 @@ impl Session {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.capabilities.clone(),
             },
         }
     }
@@ -754,12 +829,12 @@ impl Session {
         let _in_flight = self.mark_in_flight(run_id);
         // Consume cancellation before file I/O, matching the eval boundary.
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return RunResult::err(run_id, EvalError::cancelled(0));
+            return self.err_result(run_id, EvalError::cancelled(0));
         }
         let bytes = match std::fs::read(image_path) {
             Ok(b) => b,
             Err(e) => {
-                return RunResult::err(
+                return self.err_result(
                     run_id,
                     EvalError::io_failure(format!("cannot read {}: {e}", image_path.display())),
                 );
@@ -772,10 +847,10 @@ impl Session {
                 "image run",
             ) {
                 Ok(product) => product.graph,
-                Err(e) => return RunResult::err(run_id, EvalError::load_error(e.to_string())),
+                Err(e) => return self.err_result(run_id, EvalError::load_error(e.to_string())),
             }
         } else {
-            return RunResult::err(
+            return self.err_result(
                 run_id,
                 EvalError::invalid_form(
                     "legacy zio-image v1 images are no longer run; convert once with \
@@ -791,7 +866,7 @@ impl Session {
         // same mounts when the session carries any.
         let inner: Arc<dyn IoHost> = match self.run_io() {
             Ok(io) => io,
-            Err(e) => return RunResult::err(run_id, e),
+            Err(e) => return self.err_result(run_id, e),
         };
         let gated = CapabilityEnforcingIoHost::new(inner, self.capabilities.clone());
         let io: Arc<dyn IoHost> = Arc::new(gated);
@@ -800,8 +875,11 @@ impl Session {
             io,
         ) {
             Ok(c) => c,
-            Err(e) => return RunResult::err(run_id, e),
+            Err(e) => return self.err_result(run_id, e),
         };
+        // ADR-084 decision 6: the run context carries the session's
+        // fixed set, so bindings and the envelope agree on authority.
+        ctx.set_capabilities(self.capabilities.clone());
         if let Some(fuel) = self.defaults.fuel {
             ctx.set_step_ceiling(fuel);
         }
@@ -814,7 +892,7 @@ impl Session {
             &crate::image::ImageLimits::default(),
         ) {
             Ok(r) => r,
-            Err(e) => return RunResult::err(run_id, EvalError::load_error(e.to_string())),
+            Err(e) => return self.err_result(run_id, EvalError::load_error(e.to_string())),
         };
 
         // Bind each root by name; eval the first root as the entry
@@ -839,7 +917,7 @@ impl Session {
             crate::bytecode::run_source(&ctx, image_path.to_string_lossy().as_ref(), &entry);
         let fuel_spent = ctx.steps_spent();
         if self.cancel_flag.swap(false, Ordering::SeqCst) {
-            return RunResult::err(run_id, EvalError::cancelled(fuel_spent));
+            return self.err_result(run_id, EvalError::cancelled(fuel_spent));
         }
         match result {
             Ok(value) => RunResult {
@@ -850,6 +928,7 @@ impl Session {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.capabilities.clone(),
             },
             Err(error) => RunResult {
                 value: None,
@@ -859,6 +938,7 @@ impl Session {
                 fuel_spent,
                 run_id,
                 paused: None,
+                capabilities: self.capabilities.clone(),
             },
         }
     }
@@ -899,7 +979,7 @@ impl CompileResult {
 }
 
 impl RunResult {
-    fn err(run_id: RunId, error: EvalError) -> Self {
+    fn err(run_id: RunId, capabilities: CapabilitySet, error: EvalError) -> Self {
         RunResult {
             value: None,
             error: Some(error),
@@ -908,6 +988,7 @@ impl RunResult {
             fuel_spent: 0,
             run_id,
             paused: None,
+            capabilities,
         }
     }
 }

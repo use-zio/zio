@@ -8,7 +8,7 @@
 //! `CapabilityEnforcingIoHost`）做 fail-closed。
 //!
 //! 安全默认：`ModuleRoots::empty()`（require 只认内联 module 形式）+
-//! 空能力集（`slurp` / `load` / 写文件一律 `capability denied`），
+//! 空能力集（`slurp` / `load` / 写文件一律 `capability-denied`），
 //! 不授予任何文件、网络或 stdin 能力。
 //!
 //! 线程模型：`EvalContext` 内含 `Rc` / `RefCell`，不是 `Send`——
@@ -373,7 +373,7 @@ mod tests {
     fn file_access_is_capability_denied() {
         let core = SessionCore::new().unwrap();
         let error = core.eval(r#"(slurp "/etc/hostname")"#).unwrap_err();
-        assert!(error.to_string().contains("capability denied: FileRead"));
+        assert!(error.to_string().contains("capability-denied: FileRead"));
     }
 
     #[test]
