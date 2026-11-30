@@ -11,12 +11,11 @@ cd "$root"
 # two stdin lines, and keeps the evidence-link check, which is shell-side
 # CI glue (rg over the matrix).
 supply_facts() {
-  # rg exits 1 on zero matches, which would kill the script under
-  # pipefail — a zero count is a legitimate snapshot, so guard the match
-  # step and let wc report it.
+  # Use grep rather than ripgrep so the script runs cleanly on minimal
+  # CI images (e.g. ubuntu-latest) where `rg` is not preinstalled.
   local tests natives
   tests="$(cargo test --locked --workspace -- --list | awk '/: test$/ { count += 1 } END { print count + 0 }')"
-  natives="$( (rg -n 'NativeFn::new\(' langs/core/src/builtins/ || true) | wc -l | tr -d ' ')"
+  natives="$( (grep -rn 'NativeFn::new(' langs/core/src/builtins/ || true) | wc -l | tr -d ' ')"
 
   # Repo build first, installed binary second, ZIO_BIN override last.
   local zio_bin
@@ -44,7 +43,7 @@ check_matrix_evidence() {
       printf 'feature-matrix evidence missing: docs/plan/%s\n' "$target" >&2
       status=1
     fi
-  done < <(rg -o '\]\(([^)]+)\)' -or '$1' "$plan_dir/feature-matrix.md")
+  done < <(perl -ne 'while (/\]\(([^)]+)\)/g) { print "$1\n" }' "$plan_dir/feature-matrix.md")
   return $status
 }
 

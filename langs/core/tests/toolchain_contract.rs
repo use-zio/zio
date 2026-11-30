@@ -427,7 +427,7 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         // ADR-081: the target is bound to something else — a type
         // rejection, with the found kind in the payload.
         NotAGenericFunction {
-            name,
+            name: _,
             found,
             span,
         } => (ErrorPayload::Type("GenericFunction", found.clone()), span),

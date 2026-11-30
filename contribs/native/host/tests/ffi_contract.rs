@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::context::EvalContext;
-use zio_core::error::EvalError;
 use zio_core::value::{NativeFn, Value};
 use zio_host::{HostPolicy, install, values};
 

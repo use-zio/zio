@@ -177,7 +177,7 @@ fn module_wire_round_trip_preserves_nonfinite_constants() {
 
 #[test]
 fn image_wire_round_trip_preserves_nonfinite_floats() {
-    use zio_core::image::{self, restore, save, ImageLimits};
+    use zio_core::image::{ImageLimits, restore, save};
     let ctx1 = language_context(ModuleRoots::empty()).expect("bootstrap");
     let roots = vec![
         Value::Float(f64::INFINITY),
