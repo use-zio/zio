@@ -36,6 +36,7 @@ fn context() -> zio_core::context::EvalContext {
 }
 
 #[test]
+#[ignore = "slow 3-stage self-hosting fixed-point gate; run explicitly via `cargo test --release -p zio-core --test self_hosting -- --include-ignored`"]
 fn the_compiler_compiles_itself_to_a_fixed_point() {
     // The claim is not "the compiler runs" but "the compiled compiler
     // reproduces the same compiler". Stage 0 is the interpreter running
@@ -56,6 +57,7 @@ fn the_compiler_compiles_itself_to_a_fixed_point() {
 }
 
 #[test]
+#[ignore = "slow stage-1 self-hosting compile gate; run explicitly via `cargo test --release -p zio-core --test self_hosting -- --include-ignored`"]
 fn the_compiled_compiler_compiles_programs() {
     // Stage 2 only matters if it can do the work. Every case here is a
     // construct the compiler has to lower, so a failure names the form

@@ -1140,6 +1140,8 @@ pub fn capability_name(capability: Capability) -> &'static str {
         Capability::ProcessSpawn => "ProcessSpawn",
         Capability::JsEngine => "JsEngine",
         Capability::ContinuationEscape => "ContinuationEscape",
+        Capability::Argv => "Argv",
+        Capability::Exit => "Exit",
     }
 }
 

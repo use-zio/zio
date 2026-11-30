@@ -83,15 +83,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --workspace --all-targets
-      - name: Workspace contracts (all features, except release self-hosting)
-        run: |
-          cargo test --locked --workspace --all-features --exclude zio-lang -- \
-            --skip the_compiler_compiles_itself_to_a_fixed_point \
-            --skip the_compiled_compiler_compiles_programs \
-            --skip compiled_and_interpreted_agree_on_behavior \
-            --skip malformed_portable_compiler_inputs_are_rejected
-      - name: Self-hosting contracts (release)
-        run: cargo test --locked --release -p zio-core --test self_hosting
+      - name: Workspace contracts (all features)
+        run: cargo test --locked --workspace --all-features --exclude zio-lang
+      - name: Self-hosting contracts (release, including multi-stage fixed-point)
+        run: cargo test --locked --release -p zio-core --test self_hosting -- --include-ignored
       - name: Python binding contracts
         run: cargo test --locked -p zio-lang
       - name: Language server session

@@ -35,6 +35,10 @@ mod bindings_semantics_contract;
 mod bounded_execution;
 #[path = "build_contract.rs"]
 mod build_contract;
+#[path = "capability_contract.rs"]
+mod capability_contract;
+#[path = "cffi_contract.rs"]
+mod cffi_contract;
 #[path = "cl_compat_contract.rs"]
 mod cl_compat_contract;
 #[path = "cl_native_contract.rs"]
@@ -97,6 +101,8 @@ mod macro_hygiene_contract;
 mod meta_condition_contract;
 #[path = "meta_interpreter_contract.rs"]
 mod meta_interpreter_contract;
+#[path = "module_contract.rs"]
+mod module_contract;
 #[path = "multi_arity_contract.rs"]
 mod multi_arity_contract;
 #[path = "multiple_values_contract.rs"]

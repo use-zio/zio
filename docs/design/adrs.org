@@ -1967,7 +1967,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-080：docstring——注释归附制（地基战役 D 轨 D1）
 
-*状态：已采纳（语义裁决）；实现分阶段——注释归附合同冻结，值字段落地排期读 ADR-077 定稿；reader 归附面裁决并进 ADR-061 阶段二实现（附两护栏）。收编 ADR-047 注释归属为语言合同。五段全文存 [[drafts/adr-080-docstring.org][adr-080-docstring.org]]。**（2026-11-30 实测）实现覆盖面缺口**：注释归附与 =(documentation x)= / =(set-documentation x doc)= **只在 AST 面实现**，meta 面与 VM 面两者皆无（报 =symbol not found: documentation=）；既有 =docstring_contract.rs= 只跑 AST 面故未抓到。规范不变（语言合同本就要求三面一致），补齐排进下一批，见 09 章 VERIFY-ZOS-2。*
+*状态：已采纳（语义裁决）；**三面已落地（2026-11-30，AST/Meta/VM 全覆盖）**——注释归附（reader/doc.rs）、def 族提升表、=(documentation x)= / =(set-documentation x doc)=、wire 往返与 =--strip-doc= 均已在 AST、Meta（interpreter.rs + evaluator.zio）与 VM（compiler.zio + vm/{types,convert,wire,loader,engine}.rs）三面一致实现；=docstring_contract.rs= 14 项合同全部三面通过。五段全文存 [[drafts/adr-080-docstring.org][adr-080-docstring.org]]。*
 
 *背景*：ADR-047 是*提取器合同*——文档合法性由约定定义，语言与运行时对归附注释一无所知：def 族求值后文档就地丢失（Function/Macro/GF/Class/Slot/Module 均无 doc 字段）、=documentation= 访问器不存在（查询面只有 describe/help/apropos 返回 map）、wire/image 不带 doc（无源文本的制品档永远无文档）、查询面 post-hoc 每次重读源码全文且 GF/类/槽零提取。头位字符串 docstring 被用户裁决否决（2026-11-29：多行文本不便捷、每个 def 形态都要让出参数位、伤语言干净度）；=doc:= 前缀复活顶撞 ADR-047 已裁决退役。
 
@@ -2006,7 +2006,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-082：CFFI Tier1——C ABI 面的第一层合同（地基战役 C 轨 C3）
 
-*状态：已采纳（语义裁决）；实现合同已冻结（映射集 + 所有权 + 授权 + 回调入屏障清单），落地排期依赖批次二 065 屏障合同先行。Wave C 第三项。五段全文存 [[drafts/adr-082-cffi-tier1.org][adr-082-cffi-tier1.org]]。*
+*状态：已采纳（语义裁决）；**实现已落地（2026-12-01）**——新增 =langs/core/src/cffi.rs=（构建期桥生成与审计、Tier1 显式标量/字符串/缓冲/不透明句柄映射、禁止类型拒绝、显式释放与镜像拒绝、能力 fail-closed）与 =barrier::Boundary::CCallback=（=:c-callback= 入 ADR-079 invoke 清单，禁止跨线程回调）；=cffi_contract.rs= 9 项合同通过。Wave C 第三项。五段全文存 [[drafts/adr-082-cffi-tier1.org][adr-082-cffi-tier1.org]]。*
 
 *背景*：四族 FFI 已交付（rs/host/py/js + wasm 导出面），C 家族缺席且理由明确——ADR-020 决定不预先批准 C ABI 形状、ADR-057 决定 2 把路径定为「先交付有显式合同的包装包」并点名 Zig 走 C ABI 或 WASM、生态路线图把「一次承诺 Node/npm/Python/C ABI 全覆盖」列为不做项、WP-09 禁止以 C ABI 名称冒充高层映射。13 章 R-FFI-06 的「完整值/错误双向映射」整体挂账（WP-09/ZIO-030），C 面若不先定自己的映射集就是放大挂账；ADR-079 条文 9.2 另留硬义务：未来 CFFI 面的可调用通道必须进 invoke 点清单。
 
@@ -2025,7 +2025,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-083：module 合同冻结——两种模块形态的等价性、导出面与边界（地基战役 D 轨 D2）
 
-*状态：已采纳（语义裁决）；实现合同已冻结（两面等价 + 显式失败 + 导出面 + 授权面 + conformance 覆盖），落地随批次二后续。Wave D 第二项。五段全文存 [[drafts/adr-083-module-contract.org][adr-083-module-contract.org]]。*
+*状态：已采纳（语义裁决）；**实现已落地（2026-12-01）**——内联与文件模块三面等价（并顺带闭合 meta 面 =require= 冲突检测与定义中循环引用两处 =FACE_GAPS= 挂账，模块面现三面零分歧）；补齐 =tests/conformance/10-modules/006..010= 一致性用例；新建 =module_contract.rs= 8 项合同三面通过。Wave D 第二项。五段全文存 [[drafts/adr-083-module-contract.org][adr-083-module-contract.org]]。*
 
 *背景*：10 章模块面有八条条款（R-MOD-01..09）+ defpackage + 授权面，但合同不闭合——两条形态的等价性无条款且实现已分叉且**静默分叉**：内联 =(module :m2 … :export (list :f))= 在 AST 求值面工作正常，在 VM 生产路径（run_source，CLI 脚本默认路径）下 module-exports 返回空、限定调用 m2/f 报 symbol not found（use-zio/zio#53，2026-07 zioge P1c 实证）——违反 ADR-021 唯一权威纪律。根因：zc 编译面有 zc-module 并发射 [:module] 指令（compiler.zio:992-998，:1548 派发），VM 执行器**无该指令处理**（vm/engine.rs 全文的 "module" 只指 ModuleArtifact）；AST/meta 面走 special/mod.rs:132 → module_forms::do_module。文件模块形态（顶层 defun + (export name)）走装载路径不受影响——可用性取决于怎么写而非合同说什么。
 
@@ -2044,7 +2044,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-084：unbound-capability 解耦——能力授予与名字绑定的分离（地基战役 D 轨 D3）
 
-*状态：已采纳（语义裁决）；实现合同已冻结（唯一授予机制 + 统一 fail-closed 口径 + 解耦 + 显式 unbound），落地随批次二后续。Wave D 第三项。五段全文存 [[drafts/adr-084-unbound-capability.org][adr-084-unbound-capability.org]]。*
+*状态：已采纳（语义裁决）；**实现已落地（2026-12-01）**——=Capability= 增 =Argv=6=/=Exit=7= 并取消并行 =ScriptGrants=，=RunResult.capabilities= 与 =EvalContext::capabilities()= 可内省，脚本面 =host/argv= / =host/exit= 始终绑定且缺权在调用点报 =capability-denied=（归 =error= 类别，不再报 =symbol-not-found=），未知 =--grant= 仍由启动器拒绝；=capability_contract.rs= 6 项与 =script_grants_contract.rs= 5 项通过。Wave D 第三项。五段全文存 [[drafts/adr-084-unbound-capability.org][adr-084-unbound-capability.org]]。*
 
 *背景*：能力面今天有**两套并行授予机制**与**两种 fail-closed 口径**，均未成文——①=Capability= 位集合（harness.rs:82-88：FileRead/FileWrite/Network/ProcessSpawn/JsEngine；会话构造时授予，harness 自身永不授予，:59）与脚本级 =ScriptGrants= 旗标（cli/src/main.rs:154-180：argv/exit 两个 bool，不进位集合）；②=host/= 臂面缺授权时「绑定存在但拒绝」（13 章 R-FFI-02，capability-denied）而脚本 grant 面缺授权时「绑定不存在」（main.rs:195-196 明写 heads 报默认 symbol not found: host/argv）——同一件事两套答案，脚本作者无法分辨「名字不存在」与「有名字但本次没授权」；③模块与能力的关系无条款（require/import 是否隐式授予、模块能否携带能力均未定）；④会话能力集合不在运行信封里，嵌入宿主无法内省。
 
@@ -2063,7 +2063,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-085：类型层级与条件类型——Zio 的类型判定边界与槽协议五态（地基战役 D 轨 D4）
 
-*状态：已采纳（语义裁决）；实现合同已冻结（五态读法 + 判定入口唯一 + initform/initarg 次序），落地随批次二后续。Wave D 第四项，收 0.7 战役挂账 #73 第三项。五段全文存 [[drafts/adr-085-type-hierarchy-slots.org][adr-085-type-hierarchy-slots.org]]。*
+*状态：已采纳（语义裁决）；**实现已落地（2026-11-30）**——单一类型判定入口 =is-a=（按类身份 + C3 CPL + 已提交修订）、槽协议五态（未绑定槽读出 =UninitializedBinding=、=:initform= 实例创建时求值、=:initarg= 优先且后者覆盖）；=type_hierarchy_contract.rs= 6 项（覆盖 7 条合同）三面通过。Wave D 第四项，收 0.7 战役挂账 #73 第三项。五段全文存 [[drafts/adr-085-type-hierarchy-slots.org][adr-085-type-hierarchy-slots.org]]。*
 
 *背景*：zos-spec:26 要求槽协议区分五态（不存在/存在未绑定/nil/只读/被拒），现状只有两态（不存在 → slot not found；nil），且 initform 不解析（恒 None）、无写入口（实例语言级不可变）、initarg 覆盖次序未定——「未绑定」与「nil」在读法上无法区分，类初始化失败与显式置 nil 在下游无法分辨。两个上位问题共用同一判定基础：「值是否属于某类型」的判定入口散落各处（类身份、继承链 C3、specializer 动态分派各行其是）；条件类型在动态类型语言里的处理未定。issue #73 的前两项已由 ADR-081（歧义报告形式）与 ADR-068（类重定义迁移协议）收口。
 
