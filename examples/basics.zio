@@ -20,8 +20,8 @@
 (println [1 2 3])             ;; [1 2 3] — vector literal
 (println #(1 2 3))            ;; [1 2 3] — dispatch reader vector
 (println {:a 1 :b 2})         ;; {:a 1 :b 2}
-(println (count #{:red :green :blue}))  ;; 3 — set literal (map-backed)
-(println (get #{:red} :red))  ;; true
+(println (count #{:red :green :blue}))  ;; 3 — set literal (ADR-069 独立 Set 类型)
+(println (contains? #{:red} :red))  ;; true — 集合成员判定（Set 无关联值，get 不适用）
 
 (println (cons 1 (list 2 3))) ;; (1 2 3)
 (println (car (list 1 2 3)))  ;; 1
