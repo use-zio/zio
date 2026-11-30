@@ -114,6 +114,9 @@ unsafe impl Trace for Class {
         }
         for slot in &self.slots {
             slot.initform.trace(visit);
+            if let Some(env) = &slot.initform_env {
+                env.trace(visit);
+            }
         }
         if let Some(version) = &self.version {
             version.trace(visit);
@@ -239,11 +242,42 @@ unsafe impl Trace for InstanceView {
 }
 
 /// A slot (instance variable) definition.
+///
+/// ## Slot Protocol 5-State Contract (ADR-085)
+///
+/// Reading a slot via `(slot-value instance slot)` distinguishes five states:
+/// 1. **Missing** (not in the class's effective slot table) -> `slot not found: <name>`.
+/// 2. **Unbound** (exists on the class, neither supplied by `:initarg` nor
+///    initialized by `:initform`) -> `EvalError::UninitializedBinding { name, definition_site }`
+///    (same family as ADR-062; unbound is not a value, never `nil`).
+/// 3. **Nil** (exists and bound to `Value::Nil`, e.g. `:initarg :x nil` or
+///    `:initform nil`) -> returns `Value::Nil`.
+/// 4. **Read-only** (carrier not yet reached in Tier1: no slot write
+///    primitive exists in Tier1; reads succeed).
+/// 5. **Denied** (carrier not yet reached in Tier1: no slot-level policy
+///    or capability restriction exists in Tier1).
 #[derive(Debug, Clone)]
 pub struct SlotDefinition {
     pub name: String,
     pub initargs: Vec<String>,
+    /// Unevaluated `:initform` expression stored as a `Value` (ADR-085).
+    /// `None` means no `:initform` was supplied (the slot remains unbound
+    /// unless an `:initarg` supplies a value); `Some(Value::Nil)` represents
+    /// `:initform nil`, distinct from unbound.
     pub initform: Option<Value>,
+    /// Span-preserving `Sexp` for `:initform` when parsed from source
+    /// (AST/Meta), so errors during `:initform` evaluation retain source
+    /// locations. Falls back to `macros::value_to_sexp` when `None` (VM
+    /// constant payload or restored image).
+    pub initform_sexp: Option<crate::sexp::Sexp>,
+    /// Lexical environment captured at `defclass` / `update-class` time for
+    /// evaluating `:initform` at `make-instance` time. Falls back to
+    /// `engine.env()` when `None`.
+    pub initform_env: Option<Gc<crate::env::Env>>,
+    /// Source span of the slot definition (ADR-085 / ADR-062), reported as
+    /// `definition_site` when reading an unbound slot raises
+    /// `UninitializedBinding`.
+    pub definition_site: Option<crate::span::Span>,
     pub accessor: Option<String>,
     /// The declared type of the slot, when the definition gives one
     /// (`:type Integer`). The declaration is advisory — Zio has no
@@ -255,6 +289,20 @@ pub struct SlotDefinition {
     /// written immediately above the slot form inside the class's slot
     /// list.
     pub doc: std::cell::RefCell<Option<crate::doc::Doc>>,
+}
+
+impl SlotDefinition {
+    /// Return the unevaluated `:initform` as a `Sexp` for evaluation at
+    /// `make-instance` time, preserving source spans when available.
+    pub fn initform_as_sexp(&self) -> Result<Option<crate::sexp::Sexp>, crate::error::EvalError> {
+        if let Some(sexp) = &self.initform_sexp {
+            return Ok(Some(sexp.clone()));
+        }
+        match &self.initform {
+            Some(val) => Ok(Some(crate::macros::value_to_sexp(val)?)),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Convert a Value to a displayable string for debugging.

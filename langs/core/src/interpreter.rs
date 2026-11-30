@@ -1607,7 +1607,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             let name = string(&args[2])?.to_string();
             let parent_names = strings(&args[3])?;
             let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
-            let slots = interpreter_slots(&args[4])?;
+            let slots = interpreter_slots(&args[4], &env, engine)?;
             // The class identity, the revision chain and the transaction
             // live in the ZOS layer (ADR-068) — the meta face shares them
             // with the AST and instruction faces.
@@ -1621,7 +1621,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             let name = string(&args[2])?.to_string();
             let parent_names = strings(&args[3])?;
             let parents = crate::zos::class::resolve_super_names(&env, parent_names.iter());
-            let slots = interpreter_slots(&args[4])?;
+            let slots = interpreter_slots(&args[4], &env, engine)?;
             let migrations = crate::special::zos_forms::migration_map_from_value(&args[5])?;
             let class =
                 crate::zos::class::update_class(&env, &name, parents, slots, migrations, None)?;
@@ -2070,7 +2070,11 @@ fn vector_value(value: &Value) -> Result<&Vector<Value>, EvalError> {
 /// Slot definitions carried by the meta face's slot metadata: a vector
 /// of maps with `name`, `initargs` and `accessor` (and an optional
 /// `type` — ADR-068's declared slot type).
-fn interpreter_slots(value: &Value) -> Result<Vec<crate::zos::object::SlotDefinition>, EvalError> {
+fn interpreter_slots(
+    value: &Value,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<Vec<crate::zos::object::SlotDefinition>, EvalError> {
     let mut slots = Vec::new();
     for slot in vector_value(value)? {
         let fields = match slot {
@@ -2090,13 +2094,38 @@ fn interpreter_slots(value: &Value) -> Result<Vec<crate::zos::object::SlotDefini
             Some(value) => optional_string(value)?,
             None => None,
         };
+        let has_initform = matches!(
+            fields.get(&keyword("has-initform")),
+            Some(Value::Boolean(true))
+        );
+        let (initform, initform_sexp, initform_env) = if has_initform {
+            let init_val = field("initform")?;
+            let node = SyntaxNode::from_value(init_val)
+                .ok_or_else(|| EvalError::invalid_form("malformed interpreter slot initform"))?;
+            validate_node(&node, engine)?;
+            let sexp = node.to_sexp()?;
+            (
+                Some(Value::from(sexp.clone())),
+                Some(sexp),
+                Some(env.clone()),
+            )
+        } else {
+            (None, None, None)
+        };
+        let definition_site = match fields.get(&keyword("span")) {
+            Some(value) => span(value, engine)?,
+            None => None,
+        };
         slots.push(crate::zos::object::SlotDefinition {
             doc: Default::default(),
             name: string(field("name")?)?.into(),
             initargs: strings(field("initargs")?)?.into_iter().collect(),
             accessor: optional_string(field("accessor")?)?,
             type_name,
-            initform: None,
+            initform,
+            initform_sexp,
+            initform_env,
+            definition_site,
         });
     }
     Ok(slots)

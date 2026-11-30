@@ -11,7 +11,7 @@ use crate::gc::Gc;
 use crate::special::TailResult;
 use crate::value::{NativeFn, Value};
 use crate::zos::gf::{DispatchResult, GFObject, Method};
-use crate::zos::object::{Class, ClassRef, ZosObject};
+use crate::zos::object::{ClassRef, ZosObject};
 use std::sync::Arc;
 
 /// Apply a ZOS heap object to already-evaluated arguments.
@@ -201,56 +201,5 @@ fn build_around_wrappers(
 /// instance is upgraded to its class's current revision first, so the
 /// dispatch sees the revision the instance now presents.
 pub fn value_class_ref(v: &Value, engine: &dyn EvalEngine) -> Result<ClassRef, EvalError> {
-    if let Value::Object(o) = v {
-        if let Some(instance) = o
-            .inner()
-            .as_any()
-            .downcast_ref::<crate::value::ZosInstance>()
-        {
-            // A failing migration function is reported here — the
-            // instance stays on its old revision and the call fails.
-            crate::zos::class::ensure_migrated(instance, engine)?;
-            return Ok(crate::zos::class::instance_view_class(instance));
-        }
-        return Ok(o.header().class.clone());
-    }
-    let name = value_class_name(v);
-    Ok(Gc::new(Class {
-        version: None,
-        doc: Default::default(),
-        name: name.clone(),
-        superclasses: Vec::new(),
-        slots: Vec::new(),
-        cpl: vec![name],
-    }))
-}
-
-/// Get the class name string for any Value.
-fn value_class_name(v: &Value) -> String {
-    match v {
-        Value::Nil => "Nil".into(),
-        Value::Boolean(_) => "Boolean".into(),
-        Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
-        Value::Rational(_) => "Rational".into(),
-        Value::Float(_) => "Float".into(),
-        Value::Complex(_) => "Complex".into(),
-        Value::String(_) => "String".into(),
-        Value::Symbol(_) => "Symbol".into(),
-        Value::Keyword(_) => "Keyword".into(),
-        Value::List(_, _) => "List".into(),
-        Value::Vector(_) => "Vector".into(),
-        Value::Map(_) => "Map".into(),
-        Value::Set(_) => "Set".into(),
-        Value::Function(_) => "Function".into(),
-        Value::NativeFunction(_) => "NativeFunction".into(),
-        Value::Macro(_) => "Macro".into(),
-        Value::Char(_) => "Character".into(),
-        Value::Condition(_) => "Condition".into(),
-        Value::Package(_) => "Package".into(),
-        Value::Object(o) => o.header().class.name.clone(),
-        Value::Buffer(_) => "Buffer".into(),
-        Value::Future(_) => "Future".into(),
-        Value::Channel(_) => "Channel".into(),
-        Value::Continuation(_) => "Continuation".into(),
-    }
+    crate::zos::class::value_class_ref(v, engine)
 }

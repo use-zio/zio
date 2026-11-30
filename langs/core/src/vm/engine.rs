@@ -2588,10 +2588,18 @@ fn exec_module_meta<'a>(
         }
         Instruction::Class(n) => {
             let forms = metadata_forms(pop_stack(&mut state.stack)?)?;
+            let span = instruction_source_span(
+                &state.module,
+                state.fn_index,
+                state.fault_pc,
+                state.source_id,
+            );
             if *n == 0 {
                 state.stack.push(
-                    crate::special::zos_forms::do_defclass(&forms, &None, &state.env, engine)?
-                        .into_value(),
+                    crate::special::zos_forms::do_defclass_at(
+                        &forms, &None, span, &state.env, engine,
+                    )?
+                    .into_value(),
                 );
             } else if *n == 1 {
                 // ADR-068: the transactional redefinition. The compiler
@@ -2601,8 +2609,8 @@ fn exec_module_meta<'a>(
                 let migrations =
                     crate::special::zos_forms::migration_map_from_value(&migrations_value)?;
                 state.stack.push(
-                    crate::special::zos_forms::do_update_class_with_migrations(
-                        &forms, migrations, &None, &state.env, engine,
+                    crate::special::zos_forms::do_update_class_with_migrations_at(
+                        &forms, migrations, &None, span, &state.env, engine,
                     )?
                     .into_value(),
                 );

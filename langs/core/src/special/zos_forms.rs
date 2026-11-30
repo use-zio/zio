@@ -18,6 +18,16 @@ pub fn do_defclass(
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    do_defclass_at(args, doc, args.first().and_then(Sexp::span), env, engine)
+}
+
+pub fn do_defclass_at(
+    args: &[Sexp],
+    doc: &FormDoc,
+    fallback_span: Option<crate::span::Span>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
@@ -44,7 +54,7 @@ pub fn do_defclass(
     if slots_idx >= args.len() {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
-    let slots = parse_slot_definitions(&args[slots_idx], engine)?;
+    let slots = parse_slot_definitions(&args[slots_idx], fallback_span, env, engine)?;
 
     // The class identity, the revision chain and the transaction live in
     // the ZOS layer (ADR-068): `defclass` on a name that already denotes
@@ -85,6 +95,24 @@ pub fn do_update_class_with_migrations(
     env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
+    do_update_class_with_migrations_at(
+        args,
+        migrations,
+        doc,
+        args.first().and_then(Sexp::span),
+        env,
+        engine,
+    )
+}
+
+pub fn do_update_class_with_migrations_at(
+    args: &[Sexp],
+    migrations: Vec<(String, Value)>,
+    doc: &FormDoc,
+    fallback_span: Option<crate::span::Span>,
+    env: &Gc<Env>,
+    engine: &dyn EvalEngine,
+) -> Result<TailResult, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
@@ -99,7 +127,7 @@ pub fn do_update_class_with_migrations(
     };
     let (super_names, _) = split_class_operands(&args[1..])?;
     let resolved_supers = crate::zos::class::resolve_super_names(env, &super_names);
-    let slots = parse_slot_definitions(&args[2], engine)?;
+    let slots = parse_slot_definitions(&args[2], fallback_span, env, engine)?;
 
     let class = crate::zos::class::update_class(
         env,
@@ -148,8 +176,13 @@ fn split_class_operands(tail: &[Sexp]) -> Result<(Vec<String>, usize), EvalError
 }
 
 /// Parse a slot definition list into slot definitions.
+///
+/// ADR-085: `:initform <expr>` is stored unevaluated (never evaluated at
+/// `defclass` definition time); it is evaluated at `make-instance` time.
 fn parse_slot_definitions(
     slots_sexp: &Sexp,
+    fallback_span: Option<crate::span::Span>,
+    env: &Gc<Env>,
     engine: &dyn EvalEngine,
 ) -> Result<Vec<SlotDefinition>, EvalError> {
     let slot_list: Vec<Sexp> = match slots_sexp {
@@ -191,12 +224,14 @@ fn parse_slot_definitions(
         };
 
         let mut initargs = Vec::new();
+        let mut initform = None;
+        let mut initform_sexp = None;
         let mut accessor = None;
         let mut type_name = None;
         let mut i = 1;
         while i < slot_items.len() {
             match &slot_items[i] {
-                Sexp::Keyword(k, _) if k == "initarg" || k == ":initarg" => {
+                Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "initarg" || k == ":initarg" => {
                     i += 1;
                     if i < slot_items.len() {
                         if let Sexp::Keyword(k, _) = &slot_items[i] {
@@ -205,6 +240,18 @@ fn parse_slot_definitions(
                             initargs.push(s.clone());
                         }
                     }
+                    i += 1;
+                }
+                Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "initform" || k == ":initform" => {
+                    i += 1;
+                    if i >= slot_items.len() {
+                        return Err(EvalError::invalid_form(format!(
+                            "slot '{slot_name}' :initform requires an expression"
+                        )));
+                    }
+                    let expr = slot_items[i].clone();
+                    initform = Some(Value::from(expr.clone()));
+                    initform_sexp = Some(expr);
                     i += 1;
                 }
                 Sexp::Keyword(k, _) | Sexp::Symbol(k, _) if k == "accessor" || k == ":accessor" => {
@@ -239,13 +286,18 @@ fn parse_slot_definitions(
             }
         }
 
+        let definition_site = slot_sexp.span().or(fallback_span);
+        let initform_env = initform.as_ref().map(|_| env.clone());
         // ADR-080: the `;;` block written immediately above a slot form
         // is that slot's documentation.
         let slot_doc = crate::reader::doc::attached(engine, slot_sexp.span());
         slots.push(SlotDefinition {
             name: slot_name,
             initargs,
-            initform: None,
+            initform,
+            initform_sexp,
+            initform_env,
+            definition_site,
             accessor,
             type_name,
             doc: std::cell::RefCell::new(slot_doc),

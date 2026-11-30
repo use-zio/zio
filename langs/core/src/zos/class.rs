@@ -125,23 +125,303 @@ pub fn make_builtin_classes() -> Vec<ClassRef> {
     classes
 }
 
-/// Check if a class is a subclass of (or equal to) another, by name.
-pub fn is_subclass_of(c: &ClassRef, target: &ClassRef) -> bool {
-    is_subclass_of_name(c, &target.name)
+/// Resolve a class reference to its active revision: the revision pinned by
+/// an in-flight generic call if one is active for this identity, otherwise the
+/// identity's committed revision (ADR-068 / ADR-085).
+pub fn committed_class(class: &ClassRef) -> ClassRef {
+    match class.version.as_ref() {
+        Some(version) => {
+            let current = version.identity.current();
+            match pinned_version(&version.identity) {
+                Some(pinned) => {
+                    let mut cursor = Some(current.clone());
+                    while let Some(rev) = cursor {
+                        let Some(v) = rev.version.as_ref() else {
+                            break;
+                        };
+                        if v.number == pinned {
+                            return rev;
+                        }
+                        cursor = v.previous.clone();
+                    }
+                    current
+                }
+                None => current,
+            }
+        }
+        None => class.clone(),
+    }
 }
 
-/// Subclass check against a specializer name, without materializing a
-/// throwaway class per dispatch check.
-pub fn is_subclass_of_name(c: &ClassRef, name: &str) -> bool {
-    if c.name == name {
+/// Canonical built-in class hierarchy entry for a non-object value type
+/// (with `TObject` as root, matching `make_builtin_classes`).
+pub fn builtin_class_ref(name: &str) -> ClassRef {
+    let tobject = Gc::new(Class {
+        version: None,
+        doc: Default::default(),
+        name: "TObject".into(),
+        superclasses: Vec::new(),
+        slots: Vec::new(),
+        cpl: vec!["TObject".into()],
+    });
+    if name == "TObject" {
+        return tobject;
+    }
+    Gc::new(Class {
+        version: None,
+        doc: Default::default(),
+        name: name.to_string(),
+        superclasses: vec![tobject],
+        slots: Vec::new(),
+        cpl: vec![name.to_string(), "TObject".into()],
+    })
+}
+
+/// Canonical class name for any `Value`.
+pub fn value_class_name(v: &Value) -> String {
+    match v {
+        Value::Nil => "Nil".into(),
+        Value::Boolean(_) => "Boolean".into(),
+        Value::Integer(_) | Value::BigInt(_) => "Integer".into(),
+        Value::Rational(_) => "Rational".into(),
+        Value::Float(_) => "Float".into(),
+        Value::Complex(_) => "Complex".into(),
+        Value::String(_) => "String".into(),
+        Value::Symbol(_) => "Symbol".into(),
+        Value::Keyword(_) => "Keyword".into(),
+        Value::List(_, _) => "List".into(),
+        Value::Vector(_) => "Vector".into(),
+        Value::Map(_) => "Map".into(),
+        Value::Set(_) => "Set".into(),
+        Value::Function(_) => "Function".into(),
+        Value::NativeFunction(_) => "NativeFunction".into(),
+        Value::Macro(_) => "Macro".into(),
+        Value::Char(_) => "Character".into(),
+        Value::Condition(_) => "Condition".into(),
+        Value::Package(_) => "Package".into(),
+        Value::Object(o) => o.header().class.name.clone(),
+        Value::Buffer(_) => "Buffer".into(),
+        Value::Future(_) => "Future".into(),
+        Value::Channel(_) => "Channel".into(),
+        Value::Continuation(_) => "Continuation".into(),
+    }
+}
+
+/// Resolve the effective `ClassRef` of any `Value`, lazily migrating ZOS
+/// instances to their class's committed revision (respecting ADR-068 pins).
+pub fn value_class_ref(v: &Value, engine: &dyn EvalEngine) -> Result<ClassRef, EvalError> {
+    if let Value::Object(o) = v {
+        if let Some(instance) = o
+            .inner()
+            .as_any()
+            .downcast_ref::<crate::value::ZosInstance>()
+        {
+            if instance.header.flags.contains(ObjectFlags::CLASS_OBJECT) {
+                return Ok(committed_class(&instance.header.class));
+            }
+            ensure_migrated(instance, engine)?;
+            return Ok(instance_view_class(instance));
+        }
+        return Ok(committed_class(&o.header().class));
+    }
+    Ok(builtin_class_ref(&value_class_name(v)))
+}
+
+fn class_identity_matches(candidate: &ClassRef, target: &ClassRef) -> bool {
+    match (&candidate.version, &target.version) {
+        (Some(cv), Some(tv)) => ptr_eq(&cv.identity, &tv.identity),
+        (None, None) => candidate.name == target.name,
+        _ => false,
+    }
+}
+
+fn is_class_or_subclass_inner(
+    candidate: &ClassRef,
+    target: &ClassRef,
+    visited: &mut std::collections::HashSet<usize>,
+) -> bool {
+    let candidate = committed_class(candidate);
+    if !visited.insert(candidate.cell_id()) {
+        return false;
+    }
+    if class_identity_matches(&candidate, target) {
         return true;
     }
-    for sc in &c.superclasses {
-        if is_subclass_of_name(sc, name) {
+    if candidate.superclasses.is_empty() {
+        return target.version.is_none() && candidate.cpl.iter().any(|n| n == &target.name);
+    }
+    for sc in &candidate.superclasses {
+        if is_class_or_subclass_inner(sc, target, visited) {
             return true;
         }
     }
     false
+}
+
+/// Check if a class is a subclass of (or equal to) another, by identity + C3 chain.
+pub fn is_subclass_of(c: &ClassRef, target: &ClassRef) -> bool {
+    let target = committed_class(target);
+    let mut visited = std::collections::HashSet::new();
+    is_class_or_subclass_inner(c, &target, &mut visited)
+}
+
+fn is_subclass_of_name_inner(
+    c: &ClassRef,
+    name: &str,
+    visited: &mut std::collections::HashSet<usize>,
+) -> bool {
+    let c = committed_class(c);
+    if !visited.insert(c.cell_id()) {
+        return false;
+    }
+    if c.name == name {
+        return true;
+    }
+    if c.superclasses.is_empty() {
+        return c.cpl.iter().any(|entry| entry == name);
+    }
+    for sc in &c.superclasses {
+        if is_subclass_of_name_inner(sc, name, visited) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Subclass check against a specializer or class name, walking the C3
+/// inheritance chain through committed revisions.
+pub fn is_subclass_of_name(c: &ClassRef, name: &str) -> bool {
+    let mut visited = std::collections::HashSet::new();
+    is_subclass_of_name_inner(c, name, &mut visited)
+}
+
+/// Single canonical type-check entry point (ADR-085 决定 2):
+/// checks class identity + C3 inheritance chain (CPL) against the committed
+/// class revision (ADR-068). Works for both ZOS instances and built-in types.
+pub fn is_a(value: &Value, target: &Value, engine: &dyn EvalEngine) -> Result<bool, EvalError> {
+    let value_class = value_class_ref(value, engine)?;
+    match target {
+        Value::Object(o) => {
+            let target_class = committed_class(&o.header().class);
+            Ok(is_subclass_of(&value_class, &target_class))
+        }
+        Value::Symbol(name) => {
+            if let Some(Value::Object(o)) = engine.env().get(name) {
+                if o.header().flags.contains(ObjectFlags::CLASS_OBJECT)
+                    || o.header().class.name == *name
+                {
+                    let target_class = committed_class(&o.header().class);
+                    return Ok(is_subclass_of(&value_class, &target_class));
+                }
+            }
+            Ok(is_subclass_of_name(&value_class, name))
+        }
+        other => Err(EvalError::type_error(
+            "class object or symbol",
+            other.value_type(),
+        )),
+    }
+}
+
+/// Collect all effective slot definitions for `class`, walking the C3
+/// precedence chain (most specific first) and resolving each ancestor to
+/// its committed revision.
+pub fn effective_slots(class: &ClassRef) -> Vec<SlotDefinition> {
+    fn collect_reachable(
+        cls: &ClassRef,
+        by_name: &mut HashMap<String, ClassRef>,
+        visited_ptrs: &mut std::collections::HashSet<usize>,
+    ) {
+        let resolved = committed_class(cls);
+        if !visited_ptrs.insert(resolved.cell_id()) {
+            return;
+        }
+        by_name
+            .entry(resolved.name.clone())
+            .or_insert_with(|| resolved.clone());
+        for sc in &resolved.superclasses {
+            collect_reachable(sc, by_name, visited_ptrs);
+        }
+    }
+
+    fn append_remaining(
+        cls: &ClassRef,
+        seen_names: &mut std::collections::HashSet<String>,
+        visited: &mut Vec<ClassRef>,
+        visited_ptrs: &mut std::collections::HashSet<usize>,
+    ) {
+        let resolved = committed_class(cls);
+        if !visited_ptrs.insert(resolved.cell_id()) {
+            return;
+        }
+        if seen_names.insert(resolved.name.clone()) {
+            visited.push(resolved.clone());
+        }
+        for sc in &resolved.superclasses {
+            append_remaining(sc, seen_names, visited, visited_ptrs);
+        }
+    }
+
+    let root = committed_class(class);
+    let mut by_name = HashMap::new();
+    let mut visited_ptrs = std::collections::HashSet::new();
+    collect_reachable(&root, &mut by_name, &mut visited_ptrs);
+
+    let mut visited: Vec<ClassRef> = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+    for name in &root.cpl {
+        if let Some(cls) = by_name.get(name) {
+            if seen_names.insert(cls.name.clone()) {
+                visited.push(cls.clone());
+            }
+        }
+    }
+    let mut rem_ptrs = std::collections::HashSet::new();
+    append_remaining(&root, &mut seen_names, &mut visited, &mut rem_ptrs);
+
+    let mut effective: Vec<SlotDefinition> = Vec::new();
+    for cls in &visited {
+        for slot in &cls.slots {
+            if let Some(existing) = effective.iter_mut().find(|s| s.name == slot.name) {
+                for initarg in &slot.initargs {
+                    if !existing.initargs.contains(initarg) {
+                        existing.initargs.push(initarg.clone());
+                    }
+                }
+                if existing.initform.is_none() && slot.initform.is_some() {
+                    existing.initform = slot.initform.clone();
+                    existing.initform_sexp = slot.initform_sexp.clone();
+                    existing.initform_env = slot.initform_env.clone();
+                }
+            } else {
+                effective.push(slot.clone());
+            }
+        }
+    }
+    effective
+}
+
+/// ADR-085 槽协议五态读取入口:
+/// 1. 不存在（不在类的有效槽表中）→ `slot not found: <name>`
+/// 2. 存在未绑定（在类的有效槽表中，但实例无值）→ `UninitializedBinding`（同族 ADR-062）
+/// 3. nil（绑定值为 `Value::Nil`）→ 返回 `Ok(Value::Nil)`
+/// 4. 只读 / 5. 被拒 → Tier1 载体未达（无槽写入口 / 无槽级授权策略）
+pub fn read_instance_slot(
+    instance: &crate::value::ZosInstance,
+    slot_name: &str,
+) -> Result<Value, EvalError> {
+    let class = instance_view_class(instance);
+    let effective = effective_slots(&class);
+    let Some(slot_def) = effective.iter().find(|s| s.name == slot_name) else {
+        return Err(EvalError::custom(format!("slot not found: {slot_name}")));
+    };
+    match instance_view_slot(instance, slot_name) {
+        Some(val) => Ok(val),
+        None => Err(EvalError::uninitialized_binding(
+            slot_name,
+            slot_def.definition_site,
+        )),
+    }
 }
 
 /// Compute C3 linearization for a class given its superclasses.
@@ -679,6 +959,7 @@ fn apply_plan(
         .and_then(|version| version.migration.as_ref());
     let old = slot_map(slots);
     let mut next: HashMap<String, Value> = HashMap::new();
+    let active_slots = effective_slots(revision);
     if let Some(plan) = plan {
         for (name, function) in &plan.functions {
             let value = crate::bytecode::call_value(function.clone(), vec![old.clone()], engine)
@@ -689,12 +970,12 @@ fn apply_plan(
             // have is the acknowledgement of that removal — its result
             // is dropped, but the function still runs so the program can
             // archive the value elsewhere.
-            if revision.slots.iter().any(|slot| slot.name == *name) {
+            if active_slots.iter().any(|slot| slot.name == *name) {
                 next.insert(name.clone(), value);
             }
         }
     }
-    for slot in &revision.slots {
+    for slot in &active_slots {
         if next.contains_key(&slot.name) {
             continue;
         }

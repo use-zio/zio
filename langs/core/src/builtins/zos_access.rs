@@ -23,7 +23,7 @@ static SLOT_VALUE_META: NativeMetadata = NativeMetadata {
     rest: None,
     doc: "(slot-value instance slot) — 返回实例 instance 中槽 slot 的值。
 slot 用 keyword 或符号命名；instance 必须是 ZOS 实例对象，
-槽不存在时报错。
+槽不存在时报错 slot not found，存在但未绑定时报错 UninitializedBinding。
 
   (slot-value obj :name)
   ;; => 槽 :name 的值",
@@ -33,13 +33,25 @@ slot 用 keyword 或符号命名；instance 必须是 ZOS 实例对象，
 static MAKE_INSTANCE_META: NativeMetadata = NativeMetadata {
     params: &["class"],
     rest: Some("initarg val ..."),
-    doc: "(make-instance class initarg val ...) — 创建 class 的实例并按 initarg 对填充槽。
+    doc: "(make-instance class initarg val ...) — 创建 class 的实例并按 initarg 对与 :initform 初始化槽。
 class 可以是类对象或绑定了类对象的符号（按当前环境查找）；
-第一个参数之后必须是交替出现的槽名（keyword 或符号）与值，
-参数个数必须是奇数。槽名与值不成对时多余的名字被忽略。
+initarg 优先于 :initform，重复 initarg 后者覆盖，未知 initarg 报错，
+未提供 initarg 且有 :initform 的槽在此时求值，既无 initarg 也无 :initform 的槽保持未绑定。
 
   (make-instance 'Point :x 1 :y 2)
   ;; => Point 实例",
+    category: "zos-access",
+};
+
+static IS_A_META: NativeMetadata = NativeMetadata {
+    params: &["value", "class"],
+    rest: None,
+    doc: "(is-a value class) — 判断值 value 是否属于类 class（或其 C3 继承链包含 class）。
+class 可以是类对象或类名符号（含内置类名如 Integer、String、TObject）；
+对类重定义后的实例按已提交版本判定，返回布尔值 true 或 false。
+
+  (is-a 42 'Integer)
+  ;; => true",
     category: "zos-access",
 };
 
@@ -161,8 +173,8 @@ pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
         // ADR-068 决定 3: reading a slot is a touch — the instance is
         // upgraded to its class's current revision first.
         crate::zos::class::ensure_migrated(inst, engine)?;
-        crate::zos::class::instance_view_slot(inst, &slot_name)
-            .ok_or_else(|| EvalError::custom(format!("slot not found: {slot_name}")))
+        // ADR-085 槽协议五态读取（不存在 / 存在未绑定 / nil；只读与被拒在 Tier1 载体未达）
+        crate::zos::class::read_instance_slot(inst, &slot_name)
     } else {
         Err(EvalError::type_error("ZosInstance", "non-instance object"))
     }
@@ -200,10 +212,11 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
         Some(version) => version.identity.current(),
         None => class_ref,
     };
+    let effective = crate::zos::class::effective_slots(&class_ref);
 
-    let mut instance = crate::value::ZosInstance::new(class_ref.clone());
-
-    // Process initargs
+    // 1. Validate initargs against effective slots (match by :initarg or
+    // slot name); repeated initargs are deterministic with last-wins.
+    let mut supplied: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     let mut i = 1;
     while i < args.len() {
         let key = match &args[i] {
@@ -216,14 +229,58 @@ pub fn make_instance_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value
                 ));
             }
         };
-        i += 1;
-        if i < args.len() {
-            instance.slots.insert(key, args[i].clone());
-            i += 1;
+        let target_slot = effective
+            .iter()
+            .find(|slot| slot.initargs.iter().any(|arg| arg == &key))
+            .or_else(|| effective.iter().find(|slot| slot.name == key))
+            .ok_or_else(|| {
+                EvalError::custom(format!(
+                    "unknown initarg :{key} for class {}",
+                    class_ref.name
+                ))
+            })?;
+        supplied.insert(target_slot.name.clone(), args[i + 1].clone());
+        i += 2;
+    }
+
+    let mut instance = crate::value::ZosInstance::new(class_ref);
+
+    // 2. Populate slots: initarg overrides initform; remaining slots with
+    // `:initform` evaluate it at make-instance time (failure aborts
+    // construction); slots with neither remain UNBOUND.
+    for slot in &effective {
+        if let Some(val) = supplied.remove(&slot.name) {
+            instance.slots.insert(slot.name.clone(), val);
+        } else if let Some(sexp) = slot.initform_as_sexp()? {
+            let eval_env = slot.initform_env.as_ref().unwrap_or_else(|| engine.env());
+            let mut result = engine.eval_expr(&sexp, eval_env, false)?;
+            let val = loop {
+                match result {
+                    crate::special::TailResult::Value(v) => break v,
+                    crate::special::TailResult::TailCall(func, call_args) => {
+                        result = crate::eval::apply(func, call_args, engine)?;
+                    }
+                    crate::special::TailResult::Recur(_) => {
+                        return Err(EvalError::recur_without_loop());
+                    }
+                }
+            };
+            crate::mvalues::clear();
+            instance.slots.insert(slot.name.clone(), val);
         }
     }
 
     Ok(Value::object(Box::new(instance)))
+}
+
+/// (is-a value class-or-name) → boolean
+pub fn is_a_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    Ok(Value::Boolean(crate::zos::class::is_a(
+        &args[0], &args[1], engine,
+    )?))
 }
 
 // ── ZOS Reflection API ─────────────────────────────────────────
@@ -410,6 +467,12 @@ pub fn register(env: &Gc<Env>) {
         "make-instance".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("make-instance", make_instance_fn).with_metadata(&MAKE_INSTANCE_META),
+        )),
+    );
+    env.set(
+        "is-a".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("is-a", is_a_fn).with_metadata(&IS_A_META),
         )),
     );
     env.set(

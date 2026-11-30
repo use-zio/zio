@@ -1077,19 +1077,28 @@
     (let [name (get xs 0)]
       (if (= (get name :kind) :symbol) true
         (zi-e-type s "symbol" (str "slot name: " (zi-e-kind name))))
-      (loop [i 1 initargs [] accessor nil type-name nil]
+      (loop [i 1 initargs [] accessor nil type-name nil has-initform false initform nil]
         (if (>= i (count xs)) {:name (get name :value) :initargs initargs :accessor accessor
-                               :type type-name}
+                               :type type-name :has-initform has-initform :initform initform
+                               :span (get slot :span nil)}
           (let [option (get xs i) next (get xs (+ i 1) nil)]
             (cond
-              ((and (= (get option :kind) :keyword) (= (get option :value) "initarg"))
+              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
+                    (= (get option :value) "initarg"))
                 (recur (+ i 2)
                   (if (or (= (zi-e-get next :kind) :keyword) (= (zi-e-get next :kind) :symbol))
-                    (vector-conj initargs (get next :value)) initargs) accessor type-name))
+                    (vector-conj initargs (get next :value)) initargs)
+                  accessor type-name has-initform initform))
+              ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
+                    (= (get option :value) "initform"))
+                (if (>= (+ i 1) (count xs))
+                  (zi-e-fail s :invalid-form (str "slot '" (get name :value) "' :initform requires an expression"))
+                  (recur (+ i 2) initargs accessor type-name true next)))
               ((and (or (= (get option :kind) :keyword) (= (get option :kind) :symbol))
                     (= (get option :value) "accessor"))
                 (recur (+ i 2) initargs
-                  (if (= (zi-e-get next :kind) :symbol) (get next :value) accessor) type-name))
+                  (if (= (zi-e-get next :kind) :symbol) (get next :value) accessor)
+                  type-name has-initform initform))
               ;; ADR-068: the declared slot type — part of the class
               ;; contract, so a redefinition that changes it is an
               ;; incompatible change.
@@ -1097,8 +1106,9 @@
                     (= (get option :value) "type"))
                 (recur (+ i 2) initargs accessor
                   (if (or (= (zi-e-get next :kind) :symbol) (= (zi-e-get next :kind) :keyword))
-                    (get next :value) type-name)))
-              (else (recur (+ i 1) initargs accessor type-name)))))))))
+                    (get next :value) type-name)
+                  has-initform initform))
+              (else (recur (+ i 1) initargs accessor type-name has-initform initform)))))))))
 (defun zi-e-update-class [s args migrations]
   ;; ADR-068: the transactional redefinition. The migration map is
   ;; evaluated first; the transaction itself runs in the ZOS layer (the

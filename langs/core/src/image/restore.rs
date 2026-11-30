@@ -774,6 +774,9 @@ impl Builder<'_> {
                         })
                         .unwrap_or_default(),
                     initform,
+                    initform_sexp: None,
+                    initform_env: None,
+                    definition_site: None,
                     accessor: def["accessor"].as_str().map(str::to_string),
                     type_name: def["type"].as_str().map(str::to_string),
                     doc: std::cell::RefCell::new(crate::doc::from_payload(&def["doc"])),
