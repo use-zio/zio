@@ -17,10 +17,13 @@ supply_facts() {
   tests="$(cargo test --locked --workspace -- --list | awk '/: test$/ { count += 1 } END { print count + 0 }')"
   natives="$( (grep -rn 'NativeFn::new(' langs/core/src/builtins/ || true) | wc -l | tr -d ' ')"
 
-  # Repo build first, installed binary second, ZIO_BIN override last.
-  local zio_bin
-  if [ -x target/debug/zio-cli ]; then
-    zio_bin="${ZIO_BIN:-target/debug/zio-cli}"
+  # Repo build first (respecting CARGO_TARGET_DIR), installed binary second, ZIO_BIN override last.
+  local zio_bin target_dir
+  target_dir="${CARGO_TARGET_DIR:-target}"
+  if [ -x "$target_dir/debug/zio-cli" ]; then
+    zio_bin="${ZIO_BIN:-$target_dir/debug/zio-cli}"
+  elif [ -x "$target_dir/release/zio-cli" ]; then
+    zio_bin="${ZIO_BIN:-$target_dir/release/zio-cli}"
   else
     zio_bin="${ZIO_BIN:-zio}"
   fi
