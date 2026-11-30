@@ -171,7 +171,9 @@ pub fn run_payload_with(
             crate::bytecode::execute_module(&ctx, &module)
                 .map_err(|error| EvalError::custom(format!("cannot execute {name}: {error}")))?
         }
-        EntrySpec::Image { zioge, json, entry, .. } => {
+        EntrySpec::Image {
+            zioge, json, entry, ..
+        } => {
             // The old name keeps only the conversion boundary: a payload
             // still carrying the legacy JSON graph is refused with the
             // rebuild guidance, never executed.
@@ -354,9 +356,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         .map(|c| c as u8)
         .collect();
     let body = match cleaned.iter().position(|&c| c == b'=') {
-        Some(pad_start) if cleaned[pad_start..].iter().all(|&c| c == b'=') => {
-            &cleaned[..pad_start]
-        }
+        Some(pad_start) if cleaned[pad_start..].iter().all(|&c| c == b'=') => &cleaned[..pad_start],
         None => &cleaned[..],
         Some(_) => return Err("padding character inside the body".to_string()),
     };

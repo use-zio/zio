@@ -945,11 +945,12 @@ impl PartialEq for Value {
             // normalization makes the representation unique per chain, so
             // `(a b . c)` equals only itself.
             (Value::List(a, at), Value::List(b, bt)) => {
-                a == b && match (at, bt) {
-                    (None, None) => true,
-                    (Some(x), Some(y)) => x == y,
-                    _ => false,
-                }
+                a == b
+                    && match (at, bt) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => x == y,
+                        _ => false,
+                    }
             }
             (Value::Rational(a), Value::Rational(b)) => a == b,
             // Ratios are normalized (integers absorbed), so an exact
@@ -1551,7 +1552,10 @@ mod tests {
         let b = Value::Symbol("b".into());
         let c = Value::Symbol("c".into());
         // (a . nil) ≡ (a)
-        assert_eq!(Value::dotted(vector![a.clone()], Value::Nil), Value::list([a.clone()]));
+        assert_eq!(
+            Value::dotted(vector![a.clone()], Value::Nil),
+            Value::list([a.clone()])
+        );
         // (a . (b . c)) ≡ (a b . c)
         let inner = Value::dotted(vector![b.clone()], c.clone());
         assert_eq!(
@@ -1619,8 +1623,8 @@ mod tests {
     #[test]
     fn test_object_clone_deep_copies_anonymous_instances() {
         let class = Gc::new(crate::zos::object::Class {
-version: None,
-name: "point".into(),
+            version: None,
+            name: "point".into(),
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec!["point".into()],

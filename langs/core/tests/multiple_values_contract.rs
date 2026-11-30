@@ -127,14 +127,8 @@ fn multiple_value_bind_binds_in_order_with_nil_padding() {
         "(multiple-value-bind (a b) (values nil) (list a b))",
         "(nil nil)",
     );
-    faces_value(
-        "(multiple-value-list (values nil))",
-        "(nil)",
-    );
-    faces_value(
-        "(multiple-value-list (values))",
-        "nil",
-    );
+    faces_value("(multiple-value-list (values nil))", "(nil)");
+    faces_value("(multiple-value-list (values))", "nil");
 }
 
 #[test]
@@ -183,9 +177,18 @@ fn conditionals_preserve_multiple_values() {
 #[test]
 fn conditional_tests_do_not_leak_values_into_the_selected_branch() {
     for (probe, expected) in [
-        ("(multiple-value-list (if (values false :unused) :yes :no))", "(:no)"),
-        ("(multiple-value-list (if (values false :unused) :yes))", "(nil)"),
-        ("(multiple-value-list (if (values true :unused) (values :a :b) :no))", "(:a :b)"),
+        (
+            "(multiple-value-list (if (values false :unused) :yes :no))",
+            "(:no)",
+        ),
+        (
+            "(multiple-value-list (if (values false :unused) :yes))",
+            "(nil)",
+        ),
+        (
+            "(multiple-value-list (if (values true :unused) (values :a :b) :no))",
+            "(:a :b)",
+        ),
     ] {
         for (face, result) in faces(probe) {
             assert_eq!(result.unwrap().to_string(), expected, "{face}: {probe}");
@@ -215,7 +218,11 @@ fn dynamic_wind_cleanup_does_not_distort_values() {
         "(do (def log (make-cell [])) (multiple-value-bind (a b) (dynamic-wind (fn [] (cell-set! log (vector-conj (cell-get log) :before))) (fn [] (values 1 2)) (fn [] (cell-set! log (vector-conj (cell-get log) :after)))) (list a b (cell-get log))))",
     );
     assert!(r.error.is_none(), "vm wind×values failed: {:?}", r.error);
-    assert!(format!("{:?}", r.value).contains("1"), "vm wind×values: {:?}", r.value);
+    assert!(
+        format!("{:?}", r.value).contains("1"),
+        "vm wind×values: {:?}",
+        r.value
+    );
 }
 
 #[test]
@@ -226,8 +233,10 @@ fn funcall_and_apply_preserve_values_of_the_callee() {
     // whose state does not carry the pending register — see
     // meta_direct_calls_preserve_values below for what the meta face
     // pins instead.
-    let probe_fn = "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (funcall #'two) (list a b)))";
-    let probe_apply = "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (apply #'two []) (list a b)))";
+    let probe_fn =
+        "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (funcall #'two) (list a b)))";
+    let probe_apply =
+        "(do (defun two [] (values 1 2)) (multiple-value-bind (a b) (apply #'two []) (list a b)))";
     for (face, result) in faces(probe_fn).into_iter().filter(|(f, _)| *f != "meta") {
         let value = result.unwrap_or_else(|e| panic!("{face}: {probe_fn} failed: {e}"));
         assert!(format!("{value}").contains("(1 2)"), "{face}: {value}");
@@ -348,15 +357,13 @@ fn non_tail_consumption_seals_the_register_for_exit_display() {
     // only. Pinned as the documented meta exit channel, not a leak: the
     // non-tail case must still show exactly "1" (never stale secondaries).
     {
-        let value =
-            interpreter::eval_source(&ctx, "mv-seal-meta", seal_probe).expect("meta seal");
+        let value = interpreter::eval_source(&ctx, "mv-seal-meta", seal_probe).expect("meta seal");
         assert_eq!(
             zio_core::mvalues::exit_display(&value),
             "1",
             "meta: exit must not render stale secondaries"
         );
-        let value =
-            interpreter::eval_source(&ctx, "mv-tail-meta", tail_probe).expect("meta tail");
+        let value = interpreter::eval_source(&ctx, "mv-tail-meta", tail_probe).expect("meta tail");
         assert_eq!(
             zio_core::mvalues::exit_display(&value),
             "1",
@@ -405,8 +412,15 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
         "mv-handle-body",
         "(multiple-value-bind (a b) (handle (values 1 2) ((fetch resume) :unused)) (list a b))",
     );
-    assert!(r.error.is_none(), "vm handle body×values failed: {:?}", r.error);
-    assert_eq!(r.value.expect("handler returned a value").to_string(), "(1 2)");
+    assert!(
+        r.error.is_none(),
+        "vm handle body×values failed: {:?}",
+        r.error
+    );
+    assert_eq!(
+        r.value.expect("handler returned a value").to_string(),
+        "(1 2)"
+    );
     let r = session().eval(
         "mv-handle-resume",
         // The handler clause's `resume` is a protocol-provided *function
@@ -417,7 +431,10 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
         "(multiple-value-bind (a b) (handle (perform (fetch)) ((fetch resume) (funcall resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
-    assert_eq!(r.value.expect("effect resumed with a value").to_string(), "(1 nil)");
+    assert_eq!(
+        r.value.expect("effect resumed with a value").to_string(),
+        "(1 nil)"
+    );
 }
 
 #[test]
@@ -453,7 +470,11 @@ fn multi_value_reentry_via_multiple_value_call_delivers_the_full_set() {
         "mv-cc-mv",
         "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) (multiple-value-call (cell-get k) (values 8 9))) nil)) (cell-get out))",
     );
-    assert!(r.error.is_none(), "vm mv-call re-entry failed: {:?}", r.error);
+    assert!(
+        r.error.is_none(),
+        "vm mv-call re-entry failed: {:?}",
+        r.error
+    );
     assert_eq!(
         r.value.expect("mv re-entry produced a value").to_string(),
         "(:second 8 9)",
@@ -471,9 +492,15 @@ fn plain_invoke_argument_position_truncates_per_adr066() {
         "mv-cc-trunc",
         "(do (def k (make-cell nil)) (def pass (make-cell :first)) (def out (make-cell nil)) (multiple-value-bind (a b) (call-cc (fn [cc] (cell-set! k cc) :body)) (cell-set! out (list (cell-get pass) a b)) (if (= (cell-get pass) :first) (do (cell-set! pass :second) ((cell-get k) (values 8 9))) nil)) (cell-get out))",
     );
-    assert!(r.error.is_none(), "vm truncating re-entry failed: {:?}", r.error);
+    assert!(
+        r.error.is_none(),
+        "vm truncating re-entry failed: {:?}",
+        r.error
+    );
     assert_eq!(
-        r.value.expect("truncating re-entry produced a value").to_string(),
+        r.value
+            .expect("truncating re-entry produced a value")
+            .to_string(),
         "(:second 8 nil)",
         "the operand position must truncate to the primary"
     );
@@ -483,7 +510,10 @@ fn plain_invoke_argument_position_truncates_per_adr066() {
 
 #[test]
 fn values_head_call_works_everywhere() {
-    faces_value("(defn three [] (values 1 2 3)) (multiple-value-list (three))", "(1 2 3)");
+    faces_value(
+        "(defn three [] (values 1 2 3)) (multiple-value-list (three))",
+        "(1 2 3)",
+    );
     faces_value(
         "(do (defun divmod (a b) (values (/ a b) (mod a b))) (multiple-value-call + (divmod 17 5)))",
         "5",

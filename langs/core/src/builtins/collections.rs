@@ -451,12 +451,8 @@ fn map_entries(map: &HashMap<Value, Value>) -> Vector<Value> {
 /// map entry.
 fn pair_of(value: &Value) -> Option<(Value, Value)> {
     match value {
-        Value::Vector(items) if items.len() == 2 => {
-            Some((items[0].clone(), items[1].clone()))
-        }
-        Value::List(items, None) if items.len() == 2 => {
-            Some((items[0].clone(), items[1].clone()))
-        }
+        Value::Vector(items) if items.len() == 2 => Some((items[0].clone(), items[1].clone())),
+        Value::List(items, None) if items.len() == 2 => Some((items[0].clone(), items[1].clone())),
         _ => None,
     }
 }
@@ -721,10 +717,7 @@ pub fn cons(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
-    Ok(Value::dotted(
-        im::vector![args[0].clone()],
-        args[1].clone(),
-    ))
+    Ok(Value::dotted(im::vector![args[0].clone()], args[1].clone()))
 }
 
 /// `(car list)` — the first element of a list or pair.
@@ -821,7 +814,7 @@ pub fn append(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
             Value::List(_, Some(_)) => {
                 return Err(EvalError::custom(
                     "append accepts a proper list before the last argument",
-                ))
+                ));
             }
             other => {
                 return Err(EvalError::type_error("proper list", other.value_type()));
@@ -879,7 +872,7 @@ pub fn member(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
         Value::List(_, Some(_)) => {
             return Err(EvalError::custom(
                 "member is undefined for an improper list",
-            ))
+            ));
         }
         other => return Err(EvalError::type_error("list", other.value_type())),
     };
@@ -1337,7 +1330,11 @@ impl DefaultOrder {
 }
 
 /// The default order over two elements of the same domain.
-fn compare_default(a: &Value, b: &Value, order: DefaultOrder) -> Result<std::cmp::Ordering, EvalError> {
+fn compare_default(
+    a: &Value,
+    b: &Value,
+    order: DefaultOrder,
+) -> Result<std::cmp::Ordering, EvalError> {
     match order {
         // The numeric tower has its own comparison (exactness rules
         // included); map it onto the std ordering.
@@ -1455,7 +1452,9 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
             for i in 1..items.len() {
                 let mut j = i;
                 while j > 0 {
-                    if compare_default(&items[j], &items[j - 1], domain)? == std::cmp::Ordering::Less {
+                    if compare_default(&items[j], &items[j - 1], domain)?
+                        == std::cmp::Ordering::Less
+                    {
                         items.swap(j - 1, j);
                         j -= 1;
                     } else {

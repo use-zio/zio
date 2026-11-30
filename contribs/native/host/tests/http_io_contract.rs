@@ -46,9 +46,12 @@ fn config(max_queue: usize, timeout_ms: u64, max_body: usize) -> HttpConfig {
 fn echo(body: &[u8]) -> HttpResponse {
     HttpResponse {
         status: 200,
-        headers: [("content-type".to_string(), "application/octet-stream".to_string())]
-            .into_iter()
-            .collect(),
+        headers: [(
+            "content-type".to_string(),
+            "application/octet-stream".to_string(),
+        )]
+        .into_iter()
+        .collect(),
         body: body.to_vec(),
     }
 }
@@ -58,7 +61,9 @@ fn echo(body: &[u8]) -> HttpResponse {
 fn serve_echo(server: &mut Server, timeout: Duration) -> Option<Vec<u8>> {
     server.next(timeout).expect("next").map(|request| {
         let body = request.body.clone();
-        server.reply(request.id, echo(&request.body)).expect("reply");
+        server
+            .reply(request.id, echo(&request.body))
+            .expect("reply");
         body
     })
 }
@@ -76,13 +81,11 @@ fn serve_with(
 
 /// A raw client connection: write a full request, read the response to
 /// EOF (every exchange ends `Connection: close`), return (status, body).
-fn raw_roundtrip(
-    address: std::net::SocketAddr,
-    request: &str,
-    body: &[u8],
-) -> (u16, Vec<u8>) {
+fn raw_roundtrip(address: std::net::SocketAddr, request: &str, body: &[u8]) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(address).expect("connect");
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let head = format!("{request}\r\nContent-Length: {}\r\n\r\n", body.len());
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(body).unwrap();
@@ -146,7 +149,10 @@ fn the_whole_buffer_roundtrip_is_byte_exact() {
 
     assert_eq!(echoed_body, expected, "server-side echo is byte-exact");
     assert_eq!(client_status, 200);
-    assert_eq!(client_body, expected, "the client received every byte back, identical");
+    assert_eq!(
+        client_body, expected,
+        "the client received every byte back, identical"
+    );
 }
 
 #[test]
@@ -158,11 +164,11 @@ fn a_chunked_upload_roundtrips_byte_exact() {
 
     let client = thread::spawn(move || {
         let mut stream = TcpStream::connect(address).expect("connect");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         // Chunked framing the transport-owned client would never send.
-        let head = format!(
-            "POST /chunked HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
-        );
+        let head = format!("POST /chunked HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
         stream.write_all(head.as_bytes()).unwrap();
         for chunk in body.chunks(7000) {
             write!(stream, "{:x}\r\n", chunk.len()).unwrap();
@@ -176,7 +182,10 @@ fn a_chunked_upload_roundtrips_byte_exact() {
     let echoed_body = serve_echo(&mut server, Duration::from_secs(5)).expect("one request");
     let (status, echoed) = client.join().unwrap();
     assert_eq!(status, 200);
-    assert_eq!(echoed, expected, "chunked upload is byte-exact through the pump");
+    assert_eq!(
+        echoed, expected,
+        "chunked upload is byte-exact through the pump"
+    );
     assert_eq!(echoed_body, expected);
 }
 
@@ -204,8 +213,11 @@ fn next_returns_only_after_the_whole_body_arrived() {
     let body = pattern(3000);
     stream
         .write_all(
-            format!("POST /dribble HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len())
-                .as_bytes(),
+            format!(
+                "POST /dribble HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
         )
         .unwrap();
     let mut sent_last_chunk_at = None;
@@ -276,7 +288,9 @@ fn a_slow_but_live_client_is_served_within_the_deadline() {
 
     let client = thread::spawn(move || {
         let mut stream = TcpStream::connect(address).expect("connect");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         // Dribble the HEAD over ~600ms — well inside the 3s deadline.
         let head = format!("POST /slow HTTP/1.1\r\nContent-Length: {}\r\n", body.len());
         for piece in head.as_bytes().chunks(24) {
@@ -289,7 +303,9 @@ fn a_slow_but_live_client_is_served_within_the_deadline() {
         read_response(&mut stream)
     });
 
-    serve_with(&mut server, Duration::from_secs(6), |request| echo(&request.body));
+    serve_with(&mut server, Duration::from_secs(6), |request| {
+        echo(&request.body)
+    });
     let (status, echoed) = client.join().unwrap();
     assert_eq!(status, 200, "a slow-but-live client is served");
     assert_eq!(echoed, expected, "and byte-exact");
@@ -322,8 +338,11 @@ fn a_stalled_client_times_out_and_the_server_serves_the_next_request() {
     // The server answers the next client as if nothing happened: the
     // client and the pump must overlap (a pump that starts after the
     // client deadlocks the exchange deadline).
-    let client = thread::spawn(move || raw_roundtrip(address, "POST /after HTTP/1.1", b"still-alive"));
-    serve_with(&mut server, Duration::from_secs(3), |request| echo(&request.body));
+    let client =
+        thread::spawn(move || raw_roundtrip(address, "POST /after HTTP/1.1", b"still-alive"));
+    serve_with(&mut server, Duration::from_secs(3), |request| {
+        echo(&request.body)
+    });
     let (status, echoed) = client.join().unwrap();
     assert_eq!(status, 200, "the server is alive after the stall");
     assert_eq!(echoed, b"still-alive");
@@ -366,7 +385,9 @@ fn a_disconnected_client_is_pruned_and_the_server_serves_on() {
     // The next client is served as if nothing happened (client and pump
     // overlap, as above).
     let client = thread::spawn(move || raw_roundtrip(address, "POST /next HTTP/1.1", b"fresh"));
-    serve_with(&mut server, Duration::from_secs(3), |request| echo(&request.body));
+    serve_with(&mut server, Duration::from_secs(3), |request| {
+        echo(&request.body)
+    });
     let (status, echoed) = client.join().unwrap();
     assert_eq!(status, 200, "the server serves on after a disconnect");
     assert_eq!(echoed, b"fresh");
@@ -386,7 +407,9 @@ fn concurrent_requests_are_all_served_byte_exact() {
             let payload = format!("payload-{i}").repeat(50);
             thread::spawn(move || {
                 let mut stream = TcpStream::connect(address).expect("connect");
-                stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(8)))
+                    .unwrap();
                 let head = format!(
                     "POST /ssr-{i} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
                     payload.len()
@@ -400,7 +423,9 @@ fn concurrent_requests_are_all_served_byte_exact() {
 
     // Serve every request the queue holds.
     for _ in 0..8 {
-        serve_with(&mut server, Duration::from_secs(8), |request| echo(&request.body));
+        serve_with(&mut server, Duration::from_secs(8), |request| {
+            echo(&request.body)
+        });
     }
     for client in clients {
         let (i, payload, (status, echoed)) = client.join().unwrap();
@@ -421,7 +446,8 @@ fn the_digest_gate_commits_only_on_match_and_cleans_up_on_miss() {
     // the declared digest against the received bytes; the commit file
     // exists ONLY on match, and the miss leaves no temporary residue.
     fn checksum(body: &[u8]) -> u64 {
-        body.iter().fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as u64))
+        body.iter()
+            .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as u64))
     }
 
     let dir = std::env::temp_dir().join(format!("zio-http-io-{}", std::process::id()));
@@ -467,11 +493,16 @@ fn the_digest_gate_commits_only_on_match_and_cleans_up_on_miss() {
             } else {
                 // 摘要不匹配 → 拒绝提交；staging 清理。
                 let _ = std::fs::remove_file(&tmp);
-                let declared = request.headers.get("x-checksum").cloned().unwrap_or_default();
+                let declared = request
+                    .headers
+                    .get("x-checksum")
+                    .cloned()
+                    .unwrap_or_default();
                 HttpResponse {
                     status: 422,
                     headers: Default::default(),
-                    body: format!("digest mismatch: declared {declared:?} actual {actual}").into_bytes(),
+                    body: format!("digest mismatch: declared {declared:?} actual {actual}")
+                        .into_bytes(),
                 }
             }
         });
@@ -485,7 +516,11 @@ fn the_digest_gate_commits_only_on_match_and_cleans_up_on_miss() {
         if declared_ok {
             assert_eq!(status, 200, "a matching digest commits");
             assert!(commit_path.exists(), "the commit landed");
-            assert_eq!(std::fs::read(&commit_path).unwrap(), body, "bytes committed intact");
+            assert_eq!(
+                std::fs::read(&commit_path).unwrap(),
+                body,
+                "bytes committed intact"
+            );
         } else {
             assert_eq!(status, 422, "a digest mismatch refuses the commit");
             assert!(!commit_path.exists(), "nothing committed on a mismatch");

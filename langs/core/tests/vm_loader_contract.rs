@@ -194,16 +194,28 @@ fn file_module_wrapped_export_form_exports_like_inline() {
     };
 
     // :refer 路径（缺陷报错形态是 does not export owned binding double）。
-    let value = run("use-wrapped-refer", "(require :wrapped :refer [double]) (double 21)");
+    let value = run(
+        "use-wrapped-refer",
+        "(require :wrapped :refer [double]) (double 21)",
+    );
     assert_eq!(value, Value::Integer(42));
     // 限定名路径。
-    let value = run("use-wrapped-qualified", "(require :wrapped) (wrapped/double 21)");
+    let value = run(
+        "use-wrapped-qualified",
+        "(require :wrapped) (wrapped/double 21)",
+    );
     assert_eq!(value, Value::Integer(42));
     // 包裹体内 (export …) 调用收集的导出同样有效（R-MOD-02 并集）。
-    let value = run("use-export-call", "(require :export-call :refer [triple]) (triple 7)");
+    let value = run(
+        "use-export-call",
+        "(require :export-call :refer [triple]) (triple 7)",
+    );
     assert_eq!(value, Value::Integer(21));
     // :as 别名 map 路径。
-    let value = run("use-wrapped-as", "(require :wrapped :as w) ((get w :double) 21)");
+    let value = run(
+        "use-wrapped-as",
+        "(require :wrapped :as w) ((get w :double) 21)",
+    );
     assert_eq!(value, Value::Integer(42));
     // 重复 require 幂等，仍取缓存模块。
     let value = run(
@@ -224,9 +236,10 @@ fn plain_file_top_level_export_convention_still_works() {
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
     let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
-    let value = bytecode::compile_source(&ctx, "use-plain", "(require :plain :refer [quad]) (quad 3)")
-        .and_then(|m| bytecode::execute_module(&ctx, &m))
-        .unwrap_or_else(|e| panic!("plain file export refused: {e:?}"));
+    let value =
+        bytecode::compile_source(&ctx, "use-plain", "(require :plain :refer [quad]) (quad 3)")
+            .and_then(|m| bytecode::execute_module(&ctx, &m))
+            .unwrap_or_else(|e| panic!("plain file export refused: {e:?}"));
     assert_eq!(value, Value::Integer(12));
 }
 

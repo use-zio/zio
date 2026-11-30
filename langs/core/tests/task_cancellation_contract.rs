@@ -66,8 +66,7 @@ fn cancellation_is_cooperative_the_fiber_decides_when_to_stop() {
     // before the victim ever runs. The victim's loop probes
     // scope-cancelled? at each iteration, exits early, and leaves its
     // wind extent through the normal path — the after thunk runs.
-    let value = run(
-        r#"(def sched (scheduler-new))
+    let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
 (defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
@@ -90,8 +89,7 @@ fn cancellation_is_cooperative_the_fiber_decides_when_to_stop() {
     (fn [] (note :exit)))
   nil))
 (scheduler-run! sched)
-(cell-get log)"#,
-    );
+(cell-get log)"#);
     assert_eq!(
         log_of(&value),
         [":canceler-ran", ":enter", ":saw-cancel", ":exit"],
@@ -105,8 +103,7 @@ fn without_a_check_the_computation_runs_to_completion() {
     // No probe, no park: the cancellation is never observed. The fiber
     // computes to the end and leaves its extent normally.
     // Non-preemption is the boundary, pinned from the victim's side.
-    let value = run(
-        r#"(def sched (scheduler-new))
+    let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
 (defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
@@ -126,8 +123,7 @@ fn without_a_check_the_computation_runs_to_completion() {
     (fn [] (note :exit)))
   nil))
 (scheduler-run! sched)
-(cell-get log)"#,
-    );
+(cell-get log)"#);
     assert_eq!(
         log_of(&value),
         [":canceler-ran", ":enter", ":result-was", ":exit"],
@@ -144,8 +140,7 @@ fn a_suspended_fiber_harvested_mid_computation_never_resumes() {
     // the cancel lands): the yield re-queues it BEHIND the canceler, so
     // the canceler's first activation harvests it out of the ready
     // queue. Chunk 2 never runs, the extent's after never runs.
-    let value = run(
-        r#"(def sched (scheduler-new))
+    let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
 (defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
@@ -166,8 +161,7 @@ fn a_suspended_fiber_harvested_mid_computation_never_resumes() {
   (note :canceler-ran)
   nil))
 (scheduler-run! sched)
-(cell-get log)"#,
-    );
+(cell-get log)"#);
     assert_eq!(
         log_of(&value),
         [":enter", ":chunk1", ":canceler-ran"],
@@ -184,8 +178,7 @@ fn cancel_at_the_root_harvests_the_subtree_and_spares_cousins() {
     // root harvests the subtree (child+leaf: their timers are pruned —
     // run! does not wait out their 60s sleeps) and the cousin's timer
     // survives untouched.
-    let value = run(
-        r#"(def sched (scheduler-new))
+    let value = run(r#"(def sched (scheduler-new))
 (def root (scope-new sched 0))
 (def child (scope-new sched root))
 (def leaf (scope-new sched child))
@@ -216,8 +209,7 @@ fn cancel_at_the_root_harvests_the_subtree_and_spares_cousins() {
   nil))
 (scheduler-run! sched)
 (note :run-complete)
-(cell-get log)"#,
-    );
+(cell-get log)"#);
     assert_eq!(
         log_of(&value),
         [
@@ -242,8 +234,7 @@ fn an_in_flight_host_call_completes_and_the_next_check_observes_the_cancel() {
     // compute their results, the fiber notes them, and the NEXT check
     // point sees the cancellation — the fiber stops itself there,
     // cleanup intact.
-    let value = run(
-        r#"(def sched (scheduler-new))
+    let value = run(r#"(def sched (scheduler-new))
 (def scope (scope-new sched 0))
 (def log (make-cell []))
 (defn note [x] (cell-set! log (vector-conj (cell-get log) x)))
@@ -265,8 +256,7 @@ fn an_in_flight_host_call_completes_and_the_next_check_observes_the_cancel() {
     (fn [] (note :exit)))
   nil))
 (scheduler-run! sched)
-(cell-get log)"#,
-    );
+(cell-get log)"#);
     assert_eq!(
         log_of(&value),
         [":enter", ":host-result", ":host-ok", ":saw-cancel", ":exit"],

@@ -478,14 +478,18 @@ fn check_sqlite(
 
     // 兼容状态：版本表。
     if let Some(version) = &plan.version {
-        let sql = format!("SELECT \"{}\" FROM \"{}\" LIMIT 1", version.column, version.table);
+        let sql = format!(
+            "SELECT \"{}\" FROM \"{}\" LIMIT 1",
+            version.column, version.table
+        );
         let observed: Result<String, rusqlite::Error> = connection.query_row(&sql, [], |row| {
-            row.get::<_, rusqlite::types::Value>(0).map(|value| match value {
-                rusqlite::types::Value::Text(text) => text,
-                rusqlite::types::Value::Integer(number) => number.to_string(),
-                rusqlite::types::Value::Real(number) => number.to_string(),
-                _ => String::new(),
-            })
+            row.get::<_, rusqlite::types::Value>(0)
+                .map(|value| match value {
+                    rusqlite::types::Value::Text(text) => text,
+                    rusqlite::types::Value::Integer(number) => number.to_string(),
+                    rusqlite::types::Value::Real(number) => number.to_string(),
+                    _ => String::new(),
+                })
         });
         match observed {
             Ok(value) => {
@@ -728,7 +732,11 @@ fn postgres_safe_identity(conninfo: &str) -> String {
 fn postgres_password_of(conninfo: &str) -> Option<String> {
     postgres::Config::from_str(conninfo)
         .ok()
-        .and_then(|config| config.get_password().map(|p| String::from_utf8_lossy(p).into_owned()))
+        .and_then(|config| {
+            config
+                .get_password()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+        })
 }
 
 /// 把错误文本脱敏：抹掉密码子串与任何连接串原文。
@@ -763,13 +771,14 @@ fn check_postgres(
         schema_version: None,
         checks: Vec::new(),
     };
-    let mut client = postgres::Client::connect(&target.target, postgres::NoTls).map_err(|error| {
-        EvalError::custom(format!(
-            "connection-failed: {path}: postgres {} : {}",
-            identity,
-            sanitize_db_error(&error.to_string(), &target.target)
-        ))
-    })?;
+    let mut client =
+        postgres::Client::connect(&target.target, postgres::NoTls).map_err(|error| {
+            EvalError::custom(format!(
+                "connection-failed: {path}: postgres {} : {}",
+                identity,
+                sanitize_db_error(&error.to_string(), &target.target)
+            ))
+        })?;
     // 只读事务：check 对外部数据零写入；只写 SELECT。
     client
         .simple_query("BEGIN TRANSACTION READ ONLY")
@@ -787,21 +796,19 @@ fn check_postgres(
             "SELECT \"{}\" FROM \"{}\" LIMIT 1",
             version.column, version.table
         );
-        let rows = client
-            .query(&sql, &[])
-            .map_err(|error| {
-                let text = sanitize_db_error(&error.to_string(), &target.target);
-                if text.contains("does not exist") {
-                    EvalError::custom(format!(
-                        "schema-incompatible: {path}: version table {} missing: {text}",
-                        version.table
-                    ))
-                } else {
-                    EvalError::custom(format!(
-                        "schema-incompatible: {path}: version check failed: {text}"
-                    ))
-                }
-            })?;
+        let rows = client.query(&sql, &[]).map_err(|error| {
+            let text = sanitize_db_error(&error.to_string(), &target.target);
+            if text.contains("does not exist") {
+                EvalError::custom(format!(
+                    "schema-incompatible: {path}: version table {} missing: {text}",
+                    version.table
+                ))
+            } else {
+                EvalError::custom(format!(
+                    "schema-incompatible: {path}: version check failed: {text}"
+                ))
+            }
+        })?;
         let observed: String = match rows.first() {
             Some(row) => {
                 let value: Option<String> = row.get(0);
@@ -994,7 +1001,8 @@ fn check_postgres(
         state.checks.push(CheckOutcome {
             category: "snapshot",
             name: "sha256".to_string(),
-            detail: "declared in contract; artifact restore happens at prepare, not checked here".to_string(),
+            detail: "declared in contract; artifact restore happens at prepare, not checked here"
+                .to_string(),
         });
     }
     // 结束只读事务并显式断开（关闭路径可观察：失败类型化）。

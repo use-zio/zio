@@ -295,12 +295,13 @@ impl Encoder {
                 serde_json::json!({ "value": r.to_string(), "kind": "rational" }),
             )),
             Value::Complex(c) => {
-                let mut side = |side: &Value, sub: String| -> Result<serde_json::Value, EvalError> {
-                    match self.value_inner(side, &sub)? {
-                        Encoded::Inline(payload) => Ok(payload),
-                        Encoded::Ref(id) => Ok(serde_json::json!({ "$ref": id })),
-                    }
-                };
+                let mut side =
+                    |side: &Value, sub: String| -> Result<serde_json::Value, EvalError> {
+                        match self.value_inner(side, &sub)? {
+                            Encoded::Inline(payload) => Ok(payload),
+                            Encoded::Ref(id) => Ok(serde_json::json!({ "$ref": id })),
+                        }
+                    };
                 Ok(Encoded::Inline(serde_json::json!({
                     "kind": "complex",
                     "real": side(&c.0, format!("{path}.real"))?,

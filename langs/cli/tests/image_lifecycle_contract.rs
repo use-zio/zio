@@ -51,10 +51,8 @@ struct Sandbox {
 impl Sandbox {
     fn fresh(tag: &str) -> Sandbox {
         let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let root = std::env::temp_dir().join(format!(
-            "zio-lifecycle-{tag}-{}-{id}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("zio-lifecycle-{tag}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("create sandbox");
         Sandbox { root }
@@ -241,10 +239,8 @@ fn build_container(
         .stack_size(134_217_728)
         .spawn(move || {
             use zio_core::bootstrap::{self, ModuleRoots};
-            use zio_core::image::zioge::{
-                parse_zdata, save_zioge, HookEntry, ImageKind, SaveSpec,
-            };
             use zio_core::image::ImageLimits;
+            use zio_core::image::zioge::{HookEntry, ImageKind, SaveSpec, parse_zdata, save_zioge};
 
             let ctx = bootstrap::language_context(ModuleRoots::empty())
                 .expect("fixture language context");
@@ -480,10 +476,8 @@ fn check_missing_required_resource_fails_with_category_and_zero_residue() {
     let grants: &[(&str, &str)] = &[("P4_API_KEY", "sk-super-secret-value")];
     let mut args = check_command(&image, &bindings);
     args.push(work.root.display().to_string());
-    let (output, pid) = work.run_tracked(
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-        grants,
-    );
+    let (output, pid) =
+        work.run_tracked(&args.iter().map(String::as_str).collect::<Vec<_>>(), grants);
     assert!(
         !output.status.success(),
         "check unexpectedly succeeded: {}",
@@ -501,7 +495,11 @@ fn check_missing_required_resource_fails_with_category_and_zero_residue() {
 
     // The bound database is untouched and no archive staging survives
     // the check (staging is created for verification and cleaned).
-    assert_eq!(db_digest_before, sha256_file(&db), "check left the db changed");
+    assert_eq!(
+        db_digest_before,
+        sha256_file(&db),
+        "check left the db changed"
+    );
     assert_eq!(
         archive_staging_count_for(pid),
         0,
@@ -512,7 +510,11 @@ fn check_missing_required_resource_fails_with_category_and_zero_residue() {
 #[test]
 fn check_env_type_mismatch_is_typed() {
     let work = Sandbox::fresh("check-type");
-    let sha = make_archive(&work.path("assets.tar.gz"), "data.txt", "asset payload for p4");
+    let sha = make_archive(
+        &work.path("assets.tar.gz"),
+        "data.txt",
+        "asset payload for p4",
+    );
     let image = build_container(
         &work.root,
         "app-int",
@@ -543,10 +545,7 @@ fn check_env_type_mismatch_is_typed() {
         args.remove(pos);
         args.remove(pos - 1); // its --env flag
     }
-    let text = work.run_err(
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-        grants,
-    );
+    let text = work.run_err(&args.iter().map(String::as_str).collect::<Vec<_>>(), grants);
     assert!(text.contains("invalid-input"), "{text}");
     assert!(text.contains("app-env"), "{text}");
     assert!(text.contains("integer"), "{text}");
@@ -652,13 +651,18 @@ fn prepare_refuses_marker_columns_outside_the_declared_schema() {
     // The marker column "flags" is not among the declared columns: the
     // seeded table could not hold its own marker, which is a plan-time
     // shape rejection, never a mid-execute backend surprise.
-    let contract = r#"{:id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
+    let contract =
+        r#"{:id "store" :kind "database" :required true :driver "sqlite" :permissions ["read"]
   :schema {:version {:table "meta" :column "version" :expected "3"}
            :tables ["users"]
            :columns {"users" ["id"]}}
   :datasets [{:name "users" :marker {:column "flags" :value "on"}}]}"#
-        .to_string();
-    let sha = make_archive(&work.path("assets.tar.gz"), "data.txt", "asset payload for p4");
+            .to_string();
+    let sha = make_archive(
+        &work.path("assets.tar.gz"),
+        "data.txt",
+        "asset payload for p4",
+    );
     let image = build_container(
         &work.root,
         "marker",
@@ -681,10 +685,7 @@ fn prepare_refuses_marker_columns_outside_the_declared_schema() {
     )
     .expect("write bindings");
     let args = prepare_command(&work, &image, &bindings, &[]);
-    let text = work.run_err(
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-        &[],
-    );
+    let text = work.run_err(&args.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
     assert!(text.contains("invalid-input"), "{text}");
     assert!(text.contains("marker column"), "{text}");
     assert!(
@@ -846,7 +847,11 @@ fn run_fails_closed_on_missing_resources_and_never_prepares() {
 #[test]
 fn run_executes_hooks_in_depends_order_before_the_entry() {
     let work = Sandbox::fresh("run-hooks");
-    let sha = make_archive(&work.path("assets.tar.gz"), "data.txt", "asset payload for p4");
+    let sha = make_archive(
+        &work.path("assets.tar.gz"),
+        "data.txt",
+        "asset payload for p4",
+    );
     let image = build_container(
         &work.root,
         "hooked",
@@ -931,7 +936,11 @@ fn run_injects_env_binding_under_the_contract_name() {
 #[test]
 fn hook_failure_cleans_staging_and_keeps_persistent_data() {
     let work = Sandbox::fresh("run-hook-fail");
-    let sha = make_archive(&work.path("assets.tar.gz"), "data.txt", "asset payload for p4");
+    let sha = make_archive(
+        &work.path("assets.tar.gz"),
+        "data.txt",
+        "asset payload for p4",
+    );
     let image = build_container(
         &work.root,
         "hookfail",
@@ -983,12 +992,19 @@ fn hook_failure_cleans_staging_and_keeps_persistent_data() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(text.contains("hooks/boom.zio"), "failure did not name the hook: {text}");
+    assert!(
+        text.contains("hooks/boom.zio"),
+        "failure did not name the hook: {text}"
+    );
     assert!(text.contains("hook-explosion"), "{text}");
 
     // Readiness failed: the entry never ran, the persistent database is
     // byte-identical, and the staging created for this run is gone.
-    assert_eq!(digest_before, sha256_file(&db), "hook failure damaged the database");
+    assert_eq!(
+        digest_before,
+        sha256_file(&db),
+        "hook failure damaged the database"
+    );
     assert_eq!(
         archive_staging_count_for(pid),
         0,
@@ -1000,20 +1016,11 @@ fn hook_failure_cleans_staging_and_keeps_persistent_data() {
 fn run_env_image_without_entry_requires_eval() {
     let work = Sandbox::fresh("run-no-entry");
     let image = build_container(&work.root, "bare", "(def unused 1)", &[], &[], &[]);
-    let text = work.run_err(
-        &["image", "run", &image.display().to_string()],
-        &[],
-    );
+    let text = work.run_err(&["image", "run", &image.display().to_string()], &[]);
     assert!(text.contains("no entry"), "{text}");
     assert!(text.contains("--eval"), "{text}");
     let stdout = work.run_ok(
-        &[
-            "image",
-            "run",
-            &image.display().to_string(),
-            "--eval",
-            "41",
-        ],
+        &["image", "run", &image.display().to_string(), "--eval", "41"],
         &[],
     );
     assert!(stdout.contains("41"), "{stdout}");
@@ -1036,7 +1043,13 @@ fn run_hook_budget_is_enforced() {
         }],
     );
     let text = work.run_err(
-        &["image", "run", &image.display().to_string(), "--eval", "status"],
+        &[
+            "image",
+            "run",
+            &image.display().to_string(),
+            "--eval",
+            "status",
+        ],
         &[],
     );
     assert!(

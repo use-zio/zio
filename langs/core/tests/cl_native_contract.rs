@@ -206,10 +206,7 @@ fn paren_lambda_list_params_with_defaults_and_keys() {
         "(flet ((f (x &optional (y 2)) x)) (f 1 2 3))",
         "too-many-args",
     );
-    faces_error(
-        "(flet ((f (&key a) a)) (f :b 1))",
-        "invalid-keyword-arg",
-    );
+    faces_error("(flet ((f (&key a) a)) (f :b 1))", "invalid-keyword-arg");
 }
 
 // ── 5. lambda alias ─────────────────────────────────────────────────
@@ -229,10 +226,7 @@ fn lambda_is_a_function_value_through_every_door() {
 
 #[test]
 fn lambda_takes_the_paren_lambda_list() {
-    faces_value(
-        "((lambda (x &optional (m 10)) (* x m)) 3)",
-        "30",
-    );
+    faces_value("((lambda (x &optional (m 10)) (* x m)) 3)", "30");
     faces_error(
         "((lambda (x &optional (m 10)) (* x m)) 3 4 5)",
         "too-many-args",
@@ -258,9 +252,6 @@ fn nested_labels_shadow_inward() {
 
 #[test]
 fn flet_and_labels_bodies_allow_multiple_forms() {
-    faces_value(
-        "(flet ((f [x] (* x 2))) nil (f 4))",
-        "8",
-    );
+    faces_value("(flet ((f [x] (* x 2))) nil (f 4))", "8");
     faces_value("(labels ((f [x] x)) (f :last))", ":last");
 }

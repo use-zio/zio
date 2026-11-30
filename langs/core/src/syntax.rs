@@ -398,7 +398,11 @@ impl SyntaxNode {
     /// immediately above a form is that form's documentation. A
     /// non-def form keeps its documentation here — evaluation never
     /// lifts it onto a value.
-    pub fn from_sexp_with_docs(sexp: &Sexp, source: &str, source_id: crate::span::SourceId) -> Self {
+    pub fn from_sexp_with_docs(
+        sexp: &Sexp,
+        source: &str,
+        source_id: crate::span::SourceId,
+    ) -> Self {
         let mut node = SyntaxNode::from_sexp_with_idents(sexp);
         attach_docs(&mut node, source, source_id);
         node
@@ -548,8 +552,7 @@ impl SyntaxNode {
             // The exact text re-parses into a normalized ratio; malformed
             // or integer-valued texts are typed rejections, never floats.
             NodeKind::Rational => {
-                let ratio = parse_exact_ratio(text())
-                    .map_err(|reason| invalid(&reason))?;
+                let ratio = parse_exact_ratio(text()).map_err(|reason| invalid(&reason))?;
                 Sexp::Rational(ratio, span)
             }
             NodeKind::Complex => Sexp::Complex(
@@ -695,7 +698,11 @@ impl SyntaxNode {
         // Rational is an atom whose exact text must re-parse.
         let container = matches!(
             self.kind,
-            NodeKind::List | NodeKind::Vector | NodeKind::Map | NodeKind::Dotted | NodeKind::Complex
+            NodeKind::List
+                | NodeKind::Vector
+                | NodeKind::Map
+                | NodeKind::Dotted
+                | NodeKind::Complex
         );
         if container || self.kind == NodeKind::Nil {
             if self.value.is_some() {
@@ -771,8 +778,12 @@ pub fn inspect_source(
     source: &str,
 ) -> Result<Vec<SyntaxNode>, crate::error::ReaderError> {
     let id = source_map.register(name.into(), source.into());
-    crate::reader::reader::read_program_with_source(source, id)
-        .map(|forms| forms.iter().map(|sexp| SyntaxNode::from_sexp_with_docs(sexp, source, id)).collect())
+    crate::reader::reader::read_program_with_source(source, id).map(|forms| {
+        forms
+            .iter()
+            .map(|sexp| SyntaxNode::from_sexp_with_docs(sexp, source, id))
+            .collect()
+    })
 }
 
 pub fn register(env: &Gc<crate::env::Env>) {

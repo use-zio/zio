@@ -28,13 +28,14 @@ use std::sync::{Arc, Mutex};
 
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::bytecode;
+use zio_core::im::vector;
 use zio_core::observer::TeachingObserver;
 use zio_core::value::Value;
-use zio_core::im::vector;
 
 // ── helpers ─────────────────────────────────────────────────────
 
-const SUM_TAIL: &str = "(defn sum [n acc]\n  (if (= n 0)\n      acc\n      (sum (- n 1) (+ acc n))))\n";
+const SUM_TAIL: &str =
+    "(defn sum [n acc]\n  (if (= n 0)\n      acc\n      (sum (- n 1) (+ acc n))))\n";
 const SUM_PLAIN: &str = "(defn sum [n]\n  (if (= n 0)\n      0\n      (+ n (sum (- n 1)))))\n";
 
 fn context() -> zio_core::context::EvalContext {
@@ -122,18 +123,12 @@ fn the_wire_shows_tail_versus_non_tail_recursion() {
     // The program includes its own top-level call so the module executes
     // to a value; the `sum` function record under inspection is the same
     // either way.
-    let tail_module = bytecode::compile_source(
-        &ctx,
-        "sum-tail.zio",
-        &format!("{SUM_TAIL}(sum 6 0)"),
-    )
-    .expect("tail");
-    let plain_module = bytecode::compile_source(
-        &ctx,
-        "sum-plain.zio",
-        &format!("{SUM_PLAIN}(sum 6)"),
-    )
-    .expect("plain");
+    let tail_module =
+        bytecode::compile_source(&ctx, "sum-tail.zio", &format!("{SUM_TAIL}(sum 6 0)"))
+            .expect("tail");
+    let plain_module =
+        bytecode::compile_source(&ctx, "sum-plain.zio", &format!("{SUM_PLAIN}(sum 6)"))
+            .expect("plain");
 
     // The wire is the portable face: it must round-trip through the
     // loader byte-identically (the same canonical property self-build
@@ -208,10 +203,7 @@ struct FrameRecording {
 }
 
 impl TeachingObserver for FrameRecording {
-    fn on_teaching_call(
-        &self,
-        event: &zio_core::observer::TeachingCall,
-    ) {
+    fn on_teaching_call(&self, event: &zio_core::observer::TeachingCall) {
         self.calls.lock().unwrap().push((
             event.name.clone(),
             event.line,
@@ -237,12 +229,8 @@ fn the_teaching_port_shows_frame_depth_and_tail_flag() {
     // not the reader/compiler machinery the run also runs.
     let recording = Arc::new(FrameRecording::default());
     let ctx = context();
-    let module = bytecode::compile_source(
-        &ctx,
-        "sum-tail.zio",
-        &format!("{SUM_TAIL}(sum 6 0)"),
-    )
-    .expect("compile");
+    let module = bytecode::compile_source(&ctx, "sum-tail.zio", &format!("{SUM_TAIL}(sum 6 0)"))
+        .expect("compile");
     ctx.observation.attach_teaching(recording.clone());
     bytecode::execute_module(&ctx, &module).expect("run");
 
@@ -354,8 +342,7 @@ fn the_teaching_port_shows_non_tail_depth_climb() {
 
 #[test]
 fn script_and_repl_faces_agree_on_the_same_definitions() {
-    let definition =
-        "(defn sum [n acc] (if (= n 0) acc (sum (- n 1) (+ acc n))))";
+    let definition = "(defn sum [n acc] (if (= n 0) acc (sum (- n 1) (+ acc n))))";
 
     // Script face: one program, definitions then calls.
     let script_ctx = context();
@@ -382,14 +369,18 @@ fn script_and_repl_faces_agree_on_the_same_definitions() {
     bytecode::run_source(&repl_ctx, "repl:1", definition).expect("repl def");
     let first = bytecode::run_source(&repl_ctx, "repl:2", "(sum 1000 0)").expect("repl call 1");
     let second = bytecode::run_source(&repl_ctx, "repl:3", "(sum 10 0)").expect("repl call 2");
-    assert_eq!((first, second), (Value::Integer(500_500), Value::Integer(55)));
+    assert_eq!(
+        (first, second),
+        (Value::Integer(500_500), Value::Integer(55))
+    );
 }
 
 // ── capture: the wire records what a closure reads ──────────────
 
 #[test]
 fn the_wire_records_what_a_closure_captures() {
-    let source = "(defn make-adder [n]\n  (fn [x] (+ x n)))\n(def add5 (make-adder 5))\n(add5 37)\n";
+    let source =
+        "(defn make-adder [n]\n  (fn [x] (+ x n)))\n(def add5 (make-adder 5))\n(add5 37)\n";
     let ctx = context();
     let compiled = bytecode::compile_source(&ctx, "adder.zio", source).expect("compile");
     // Inspect the ARTIFACT shape: round-trip through the loader first

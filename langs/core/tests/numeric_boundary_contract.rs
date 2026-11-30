@@ -167,18 +167,14 @@ fn exact_division_and_floor_remainder_hold() {
         "[(/ 5 2) (/ -5 2) (mod -9223372036854775808 -1)]",
         Value::Vector(Arc::new(
             vec![
-                Value::Rational(Arc::new(
-                    num_rational::Ratio::new(
-                        num_bigint::BigInt::from(5),
-                        num_bigint::BigInt::from(2),
-                    ),
-                )),
-                Value::Rational(Arc::new(
-                    num_rational::Ratio::new(
-                        num_bigint::BigInt::from(-5),
-                        num_bigint::BigInt::from(2),
-                    ),
-                )),
+                Value::Rational(Arc::new(num_rational::Ratio::new(
+                    num_bigint::BigInt::from(5),
+                    num_bigint::BigInt::from(2),
+                ))),
+                Value::Rational(Arc::new(num_rational::Ratio::new(
+                    num_bigint::BigInt::from(-5),
+                    num_bigint::BigInt::from(2),
+                ))),
                 Value::Integer(0),
             ]
             .into(),

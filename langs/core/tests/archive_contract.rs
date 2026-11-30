@@ -3,8 +3,8 @@
 //! rejection names its reason; acceptance is only over validated bytes.
 
 use zio_core::archive::{
-    sha256_hex, validate_entry_name, write_archive, ArchiveBuilder, ArchiveEntry, ArchiveLimits,
-    ArchiveReader,
+    ArchiveBuilder, ArchiveEntry, ArchiveLimits, ArchiveReader, sha256_hex, validate_entry_name,
+    write_archive,
 };
 
 fn entry(name: &str, bytes: &[u8]) -> ArchiveEntry {
@@ -46,10 +46,7 @@ fn roundtrip_reads_entries_by_name_on_demand() {
     );
     assert!(reader.contains("z-last.txt"));
     assert!(!reader.contains("missing.txt"));
-    assert_eq!(
-        reader.names(),
-        vec!["a.txt", "dir/sub.bin", "z-last.txt"]
-    );
+    assert_eq!(reader.names(), vec!["a.txt", "dir/sub.bin", "z-last.txt"]);
 }
 
 // ── Path rules ───────────────────────────────────────────────────
@@ -158,10 +155,7 @@ fn compression_bombs_fail_closed() {
     let entries = vec![entry("zeros.bin", vec![0u8; 200 << 10].as_slice())];
     let bytes = write_archive(&entries, "test").unwrap();
     let error = ArchiveReader::open(bytes.clone(), "test").unwrap_err();
-    assert!(
-        error.to_string().contains("compression ratio"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("compression ratio"), "{error}");
     // A caller that genuinely needs high ratios raises the cap explicitly.
     let permissive = ArchiveLimits {
         max_compression_ratio: 5000,
@@ -204,9 +198,7 @@ fn unsupported_compression_methods_are_rejected() {
     let patched = patch_central_method(&bytes, 12);
     let error = ArchiveReader::open(patched, "test").unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("unsupported compression method"),
+        error.to_string().contains("unsupported compression method"),
         "{error}"
     );
 }

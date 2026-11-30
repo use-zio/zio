@@ -60,16 +60,12 @@ pub trait IoHost: Send + Sync {
     /// Read one mirror resource by archive entry name. A miss is a
     /// not-found error and never falls back to the host filesystem.
     fn read_resource(&self, _name: &str) -> Result<Vec<u8>, EvalError> {
-        Err(EvalError::custom(
-            "host does not mount a resource mirror",
-        ))
+        Err(EvalError::custom("host does not mount a resource mirror"))
     }
 
     /// Every mirror resource entry name, sorted.
     fn list_resources(&self) -> Result<Vec<String>, EvalError> {
-        Err(EvalError::custom(
-            "host does not mount a resource mirror",
-        ))
+        Err(EvalError::custom("host does not mount a resource mirror"))
     }
 }
 
@@ -236,7 +232,11 @@ impl FileTable {
             self.entries.insert(path.to_string(), data);
             return Ok(());
         };
-        let replaced = self.entries.get(path).map(|old| old.len() as u64).unwrap_or(0);
+        let replaced = self
+            .entries
+            .get(path)
+            .map(|old| old.len() as u64)
+            .unwrap_or(0);
         let after = self.used - replaced + data.len() as u64;
         if after > quota {
             return Err(EvalError::quota_exceeded(self.used, quota));

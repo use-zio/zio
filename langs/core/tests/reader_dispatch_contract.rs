@@ -230,7 +230,17 @@ fn meta_reader_agrees_with_native_reader_on_dispatch_forms() {
 
 #[test]
 fn meta_reader_refuses_unknown_dispatch_like_the_native_reader() {
-    for source in ["#car", "#tag", "#1", "#", "# ", "# car", "(list #)", "##x", "#js@scope/name"] {
+    for source in [
+        "#car",
+        "#tag",
+        "#1",
+        "#",
+        "# ",
+        "# car",
+        "(list #)",
+        "##x",
+        "#js@scope/name",
+    ] {
         let ctx = ctx();
         let source_id = ctx
             .source_map

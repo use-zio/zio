@@ -80,7 +80,11 @@ fn let_binds_in_parallel_seeing_the_outer_binding() {
     assert_faces_value(&ctx, "(let [x 1 y x] y)", "99");
     assert_faces_value(&ctx, "(let (x 1 y x) y)", "99");
     // A sibling reference with no outer binding is a typed miss.
-    assert_faces_error(&ctx, "(let ((x 1) (y never-bound)) y)", "symbol not found: never-bound");
+    assert_faces_error(
+        &ctx,
+        "(let ((x 1) (y never-bound)) y)",
+        "symbol not found: never-bound",
+    );
 }
 
 #[test]
@@ -108,7 +112,11 @@ fn grouped_shape_is_the_primary_surface() {
 fn grouped_sections_validate_their_members() {
     let (ctx, _io) = context();
     // A grouped pair must be a two-element list.
-    assert_faces_error(&ctx, "(let ((x 1) (y)) y)", "grouped binding pair must be (name init)");
+    assert_faces_error(
+        &ctx,
+        "(let ((x 1) (y)) y)",
+        "grouped binding pair must be (name init)",
+    );
     assert_faces_error(
         &ctx,
         "(let ((x 1) [y 2]) y)",
@@ -186,7 +194,11 @@ fn loop_keeps_parallel_entry_and_the_strict_symbol_contract() {
         "(loop ((i 0)) 1 (recur 1))",
         "loop body must be a single expression",
     );
-    assert_faces_error(&ctx, "(loop (([a b] [1 2])) a)", "binding name must be a symbol");
+    assert_faces_error(
+        &ctx,
+        "(loop (([a b] [1 2])) a)",
+        "binding name must be a symbol",
+    );
 }
 
 #[test]
@@ -201,7 +213,11 @@ fn sibling_dependency_requires_let_star_in_the_generated_wraps() {
         "(1 10 42)",
     );
     // flet/labels wrap the same way.
-    assert_faces_value(&ctx, "(flet ((f (x &rest r) (list x r))) (f 1 2 3))", "(1 (2 3))");
+    assert_faces_value(
+        &ctx,
+        "(flet ((f (x &rest r) (list x r))) (f 1 2 3))",
+        "(1 (2 3))",
+    );
     // Pattern-param wraps chain temps the same way.
     assert_faces_value(&ctx, "((fn [[a b] r] (list a b r)) [1 2] 9)", "(1 2 9)");
 }

@@ -77,10 +77,7 @@ fn into_appends_in_order_for_both_targets() {
     for from in ["(list 1 2)", "[1 2]"] {
         assert_eq!(
             run(&format!("(into (list) {from})")),
-            Value::from_spine(Arc::new(vector![
-                Value::Integer(1),
-                Value::Integer(2)
-            ])),
+            Value::from_spine(Arc::new(vector![Value::Integer(1), Value::Integer(2)])),
             "(into () {from})"
         );
         assert_eq!(
@@ -99,8 +96,14 @@ fn into_appends_in_order_for_both_targets() {
     assert_eq!(run("(into [] (list))"), ints(&[]));
     assert_eq!(run("(into [] [])"), ints(&[]));
     assert_eq!(run("(into [0 1] [])"), ints(&[0, 1]));
-    assert_eq!(run("(into (list 0) (list))"), Value::from_spine(Arc::new(vector![Value::Integer(0)])));
-    assert_eq!(run("(into (list 0) nil)"), Value::from_spine(Arc::new(vector![Value::Integer(0)])));
+    assert_eq!(
+        run("(into (list 0) (list))"),
+        Value::from_spine(Arc::new(vector![Value::Integer(0)]))
+    );
+    assert_eq!(
+        run("(into (list 0) nil)"),
+        Value::from_spine(Arc::new(vector![Value::Integer(0)]))
+    );
     // An empty list to is a real value, not nil — appending to it
     // must not walk into it (the old code took its car).
     assert_eq!(
@@ -116,7 +119,11 @@ fn into_appends_in_order_for_both_targets() {
 #[test]
 fn into_rejects_non_sequential_targets_and_sources() {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
-    for source in ["(into \"x\" [1])", "(into [] \"xy\")", "(into (list) \"xy\")"] {
+    for source in [
+        "(into \"x\" [1])",
+        "(into [] \"xy\")",
+        "(into (list) \"xy\")",
+    ] {
         let error = bytecode::run_source(&ctx, "rej.zio", source).expect_err(source);
         // The vector target rejections come from the natives as
         // `type error`; the list target types its own from-check with
@@ -140,19 +147,25 @@ fn cross_width_integer_keys_hit_both_ways() {
         "{KEYS_DEF}(def m {{machine-5 \"machine\"}})\n\
          [(get m bignum-5) (get m machine-5)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::String("machine".into()),
-        Value::String("machine".into()),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::String("machine".into()),
+            Value::String("machine".into()),
+        ]))
+    );
 
     let value = run(&format!(
         "{KEYS_DEF}(def m {{bignum-5 \"wide-repr\"}})\n\
          [(get m machine-5) (get m bignum-5)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::String("wide-repr".into()),
-        Value::String("wide-repr".into()),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::String("wide-repr".into()),
+            Value::String("wide-repr".into()),
+        ]))
+    );
 
     // `assoc` merges the representations into ONE slot, and the keys
     // of a literal map holding both count as one key.
@@ -178,10 +191,13 @@ fn cross_width_integer_keys_hit_both_ways() {
     let value = run(&format!(
         "{KEYS_DEF}[(equal? machine-5 bignum-5) (= machine-5 bignum-5)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::Boolean(true),
-        Value::Boolean(true),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::Boolean(true),
+            Value::Boolean(true),
+        ]))
+    );
 }
 
 #[test]
@@ -192,16 +208,23 @@ fn beyond_machine_width_stays_a_distinct_key() {
         "{KEYS_DEF}(def m {{wide \"w\"}})\n\
          [(get m wide) (get m (+ 18446744073709551615 1)) (contains? m machine-5)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::String("w".into()),
-        Value::String("w".into()),
-        Value::Boolean(false),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::String("w".into()),
+            Value::String("w".into()),
+            Value::Boolean(false),
+        ]))
+    );
 
     // And the wide key in a machine-keyed map is simply absent.
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
-    let error = bytecode::run_source(&ctx, "wide.zio", &format!("{KEYS_DEF}(get {{machine-5 \"m\"}} wide)"))
-        .expect_err("wide key must not hit a machine slot");
+    let error = bytecode::run_source(
+        &ctx,
+        "wide.zio",
+        &format!("{KEYS_DEF}(get {{machine-5 \"m\"}} wide)"),
+    )
+    .expect_err("wide key must not hit a machine slot");
     assert!(error.to_string().contains("key not found"), "{error}");
 }
 
@@ -215,11 +238,14 @@ fn persistent_updates_leave_the_original_intact() {
          (def extended (assoc base machine-5 \"updated\"))\n\
          [(get base wide) (get extended wide) (get extended machine-5)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::String("wide".into()),
-        Value::String("wide".into()),
-        Value::String("updated".into()),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::String("wide".into()),
+            Value::String("wide".into()),
+            Value::String("updated".into()),
+        ]))
+    );
 
     // Vectors: conj also shares — the original holds its length.
     let value = run(&format!(
@@ -227,11 +253,14 @@ fn persistent_updates_leave_the_original_intact() {
          (def v2 (vector-conj v 3))\n\
          [(count v) (count v2) (get v 0)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::Integer(2),
-        Value::Integer(3),
-        Value::Integer(1),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::Integer(2),
+            Value::Integer(3),
+            Value::Integer(1),
+        ]))
+    );
 }
 
 #[test]
@@ -248,9 +277,12 @@ fn a_delivered_cell_is_visible_through_the_shared_structure() {
          (deliver cell 99)\n\
          [(deref (get m machine-5)) before (get m wide)]"
     ));
-    assert_eq!(value, Value::Vector(Arc::new(vector![
-        Value::Integer(99),
-        Value::Keyword("undelivered".into()),
-        Value::String("wide".into()),
-    ])));
+    assert_eq!(
+        value,
+        Value::Vector(Arc::new(vector![
+            Value::Integer(99),
+            Value::Keyword("undelivered".into()),
+            Value::String("wide".into()),
+        ]))
+    );
 }

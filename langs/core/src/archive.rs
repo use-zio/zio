@@ -108,7 +108,9 @@ pub fn validate_entry_name(name: &str, what: &str) -> Result<(), EvalError> {
         }
     }
     if RESERVED_NAMES.contains(&name) || RESERVED_PREFIXES.iter().any(|p| name.starts_with(p)) {
-        return fail(format!("reserved name or prefix (reserved: {RESERVED_NAMES:?}, prefixes: {RESERVED_PREFIXES:?})"));
+        return fail(format!(
+            "reserved name or prefix (reserved: {RESERVED_NAMES:?}, prefixes: {RESERVED_PREFIXES:?})"
+        ));
     }
     Ok(())
 }
@@ -175,26 +177,26 @@ pub fn write_archive(entries: &[ArchiveEntry], what: &str) -> Result<Vec<u8>, Ev
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     let cursor = std::io::Cursor::new(Vec::new());
     let mut writer = ZipWriter::new(cursor);
-        for entry in &entries {
-            let options = SimpleFileOptions::default()
-                .last_modified_time(FIXED_TIME)
-                .compression_method(compression_for(entry.bytes.len()))
-                .large_file(true);
-            writer
-                .start_file(entry.name.as_str(), options)
-                .map_err(|error| {
-                    EvalError::invalid_form(format!(
-                        "archive write failed for {:?}: {error} ({what})",
-                        entry.name
-                    ))
-                })?;
-            writer.write_all(&entry.bytes).map_err(|error| {
+    for entry in &entries {
+        let options = SimpleFileOptions::default()
+            .last_modified_time(FIXED_TIME)
+            .compression_method(compression_for(entry.bytes.len()))
+            .large_file(true);
+        writer
+            .start_file(entry.name.as_str(), options)
+            .map_err(|error| {
                 EvalError::invalid_form(format!(
                     "archive write failed for {:?}: {error} ({what})",
                     entry.name
                 ))
             })?;
-        }
+        writer.write_all(&entry.bytes).map_err(|error| {
+            EvalError::invalid_form(format!(
+                "archive write failed for {:?}: {error} ({what})",
+                entry.name
+            ))
+        })?;
+    }
     writer
         .finish()
         .map_err(|error| {
@@ -256,12 +258,9 @@ impl ArchiveReader {
         let mut total: u64 = 0;
         let mut seen: Vec<String> = Vec::with_capacity(self.archive.len());
         for index in 0..self.archive.len() {
-            let file = self
-                .archive
-                .by_index_raw(index)
-                .map_err(|error| {
-                    EvalError::invalid_form(format!("archive entry {index}: {error} ({what})"))
-                })?;
+            let file = self.archive.by_index_raw(index).map_err(|error| {
+                EvalError::invalid_form(format!("archive entry {index}: {error} ({what})"))
+            })?;
             let name = file.name().to_string();
             let path = format!("{what} entry {name:?}");
             match file.compression() {

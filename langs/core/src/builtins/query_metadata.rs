@@ -142,8 +142,9 @@ fn native_metadata(native: &NativeFn) -> HashMap<Value, Value> {
                     .map(|r| Value::String(r.to_string()))
                     .unwrap_or(Value::Nil),
             );
-            let (doc_text, examples) =
-                crate::reader::doc::doc_and_examples(meta.doc.lines().map(str::to_string).collect());
+            let (doc_text, examples) = crate::reader::doc::doc_and_examples(
+                meta.doc.lines().map(str::to_string).collect(),
+            );
             if doc_text.trim().is_empty() {
                 map.insert(keyword("doc"), Value::Nil);
                 map.insert(keyword("documentation"), keyword("missing"));
@@ -267,12 +268,18 @@ fn fill_object_doc(map: &mut HashMap<Value, Value>, carried: Option<&crate::doc:
         map.insert(keyword("doc"), Value::Nil);
     } else {
         map.insert(keyword("documentation"), keyword("available"));
-        map.insert(keyword("doc"), Value::String(doc_text.trim_end().to_string()));
+        map.insert(
+            keyword("doc"),
+            Value::String(doc_text.trim_end().to_string()),
+        );
     }
     map.insert(
         keyword("examples"),
         Value::Vector(Arc::new(
-            examples.iter().map(|block| example_map(block, Value::Nil)).collect(),
+            examples
+                .iter()
+                .map(|block| example_map(block, Value::Nil))
+                .collect(),
         )),
     );
 }
@@ -456,7 +463,10 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
 /// code keeps its shape.
 fn example_map(block: &[String], source: Value) -> Value {
     let mut map = HashMap::new();
-    map.insert(keyword("text"), Value::String(crate::reader::doc::dedent(block)));
+    map.insert(
+        keyword("text"),
+        Value::String(crate::reader::doc::dedent(block)),
+    );
     map.insert(keyword("source"), source);
     Value::Map(map)
 }
@@ -481,7 +491,10 @@ fn fill_source_docs(
     // which itself defaults to Org.
     let doc_format = block
         .format
-        .or(crate::reader::doc::file_doc_format(&info.file.source, info.file.id)?)
+        .or(crate::reader::doc::file_doc_format(
+            &info.file.source,
+            info.file.id,
+        )?)
         .unwrap_or(crate::doc::DocFormat::Org);
     map.insert(
         keyword("doc-format"),
@@ -567,7 +580,10 @@ fn fill_docs(
         map.insert(keyword("doc"), Value::Nil);
     } else {
         map.insert(keyword("documentation"), keyword("available"));
-        map.insert(keyword("doc"), Value::String(doc_text.trim_end().to_string()));
+        map.insert(
+            keyword("doc"),
+            Value::String(doc_text.trim_end().to_string()),
+        );
     }
     map.insert(
         keyword("examples"),

@@ -101,23 +101,23 @@ fn without_the_grant_all_six_natives_refuse_with_capability_denied() {
     let dummy = Value::Integer(0);
     for (name, args) in [
         ("host/experiment-create", vec![Value::Nil]),
-        ("host/experiment-run", vec![dummy.clone(), dummy.clone(), dummy.clone()]),
+        (
+            "host/experiment-run",
+            vec![dummy.clone(), dummy.clone(), dummy.clone()],
+        ),
         ("host/experiment-observe", vec![dummy.clone()]),
         ("host/experiment-cancel", vec![dummy.clone()]),
         ("host/experiment-reset", vec![dummy.clone()]),
         ("host/experiment-close", vec![dummy]),
     ] {
-        let error = call(&ctx, name, args)
-            .expect_err(&format!("{name} 在未授予 experiments 时必须拒绝"));
+        let error =
+            call(&ctx, name, args).expect_err(&format!("{name} 在未授予 experiments 时必须拒绝"));
         let text = format!("{error}");
         assert!(
             text.contains("capability-denied"),
             "{name} 的拒绝必须是 capability-denied，得到：{text}"
         );
-        assert!(
-            text.contains("experiments"),
-            "拒绝消息指名被拒能力：{text}"
-        );
+        assert!(text.contains("experiments"), "拒绝消息指名被拒能力：{text}");
     }
 }
 
@@ -131,14 +131,15 @@ fn create_then_run_returns_a_completed_outcome_with_the_observation() {
         ("max_duration_ms", Value::Integer(5_000)),
         ("max_output_bytes", Value::Integer(4096)),
     ]);
-    let handle = create(
-        &ctx,
-        budgets_spec("(def base 40)", budgets),
-    );
+    let handle = create(&ctx, budgets_spec("(def base 40)", budgets));
     let outcome = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("add".into()), Value::String("(+ base 2)".into())],
+        vec![
+            handle.clone(),
+            Value::String("add".into()),
+            Value::String("(+ base 2)".into()),
+        ],
     )
     .expect("run");
     let json = json_of(&outcome);
@@ -161,7 +162,10 @@ fn create_then_run_returns_a_completed_outcome_with_the_observation() {
         "实际消耗被记录"
     );
     let budgets_json = record.get("budgets").expect("预算如实记录");
-    assert_eq!(budgets_json.get("fuel").and_then(Json::as_u64), Some(1_000_000));
+    assert_eq!(
+        budgets_json.get("fuel").and_then(Json::as_u64),
+        Some(1_000_000)
+    );
     assert_eq!(
         budgets_json.get("max_duration_ms").and_then(Json::as_u64),
         Some(5_000)
@@ -189,7 +193,11 @@ fn the_runner_is_a_subprocess_distinct_from_the_host_process() {
     let outcome = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("step".into()), Value::String("1".into())],
+        vec![
+            handle.clone(),
+            Value::String("step".into()),
+            Value::String("1".into()),
+        ],
     )
     .expect("run");
     let json = json_of(&outcome);
@@ -218,13 +226,19 @@ fn steps_share_one_session_across_runs() {
     )
     .expect("run 1");
     assert_eq!(
-        json_of(&first).pointer("/record/exit_class").and_then(Json::as_str),
+        json_of(&first)
+            .pointer("/record/exit_class")
+            .and_then(Json::as_str),
         Some("Completed")
     );
     let second = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("read".into()), Value::String("(cell-get cell)".into())],
+        vec![
+            handle.clone(),
+            Value::String("read".into()),
+            Value::String("(cell-get cell)".into()),
+        ],
     )
     .expect("run 2");
     assert_eq!(
@@ -249,7 +263,10 @@ fn observe_is_a_cached_surface_and_a_fresh_session_observes_nil() {
     let handle = create(&ctx, seed_source_spec("(def cell (make-cell 1))"));
     let fresh = call(&ctx, "host/experiment-observe", vec![handle.clone()])
         .expect("新鲜会话的 observe 是 nil，不是错误");
-    assert!(matches!(fresh, Value::Nil), "尚无观察 → nil，得到 {fresh:?}");
+    assert!(
+        matches!(fresh, Value::Nil),
+        "尚无观察 → nil，得到 {fresh:?}"
+    );
 
     call(
         &ctx,
@@ -308,18 +325,26 @@ fn reset_restores_the_initial_environment() {
         ],
     )
     .expect("run");
-    let reset = call(&ctx, "host/experiment-reset", vec![handle.clone()])
-        .expect("reset 对活会话返回 nil");
-    assert!(matches!(reset, Value::Nil), "reset 返回 nil，得到 {reset:?}");
+    let reset =
+        call(&ctx, "host/experiment-reset", vec![handle.clone()]).expect("reset 对活会话返回 nil");
+    assert!(
+        matches!(reset, Value::Nil),
+        "reset 返回 nil，得到 {reset:?}"
+    );
     let out = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("read".into()), Value::String("(cell-get cell)".into())],
+        vec![
+            handle.clone(),
+            Value::String("read".into()),
+            Value::String("(cell-get cell)".into()),
+        ],
     )
     .expect("run after reset");
     let json = json_of(&out);
     assert_eq!(
-        json.pointer("/observation/value_text").and_then(Json::as_str),
+        json.pointer("/observation/value_text")
+            .and_then(Json::as_str),
         Some("5"),
         "reset 后宏/定义消失，回到初始环境"
     );
@@ -337,12 +362,18 @@ fn reset_restores_the_initial_environment() {
 fn after_close_every_operation_is_a_typed_session_dead_refusal() {
     let ctx = context(true);
     let handle = create(&ctx, seed_source_spec("(def x 1)"));
-    let closed = call(&ctx, "host/experiment-close", vec![handle.clone()])
-        .expect("close 对活会话返回 nil");
-    assert!(matches!(closed, Value::Nil), "close 返回 nil，得到 {closed:?}");
+    let closed =
+        call(&ctx, "host/experiment-close", vec![handle.clone()]).expect("close 对活会话返回 nil");
+    assert!(
+        matches!(closed, Value::Nil),
+        "close 返回 nil，得到 {closed:?}"
+    );
     let dummy_source = Value::String("1".into());
     for (name, args) in [
-        ("host/experiment-run", vec![handle.clone(), dummy_source.clone(), dummy_source.clone()]),
+        (
+            "host/experiment-run",
+            vec![handle.clone(), dummy_source.clone(), dummy_source.clone()],
+        ),
         ("host/experiment-observe", vec![handle.clone()]),
         ("host/experiment-cancel", vec![handle.clone()]),
         ("host/experiment-reset", vec![handle.clone()]),
@@ -435,19 +466,28 @@ fn cancel_from_another_thread_reaches_a_blocked_run() {
 fn the_cancel_native_kills_the_group_and_the_session_stays_dead() {
     let ctx = context(true);
     let handle = create(&ctx, seed_source_spec("(def x 1)"));
-    let cancelled = call(&ctx, "host/experiment-cancel", vec![handle.clone()])
-        .expect("cancel 返回 nil");
-    assert!(matches!(cancelled, Value::Nil), "cancel 返回 nil，得到 {cancelled:?}");
+    let cancelled =
+        call(&ctx, "host/experiment-cancel", vec![handle.clone()]).expect("cancel 返回 nil");
+    assert!(
+        matches!(cancelled, Value::Nil),
+        "cancel 返回 nil，得到 {cancelled:?}"
+    );
     // 组已被杀：第一笔 run 观察到组死亡，结构化 Cancelled（与 P6-b
     // runner 合同一致——死亡事实可观察，不假装会话还活着）。
     let outcome = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("after".into()), Value::String("1".into())],
+        vec![
+            handle.clone(),
+            Value::String("after".into()),
+            Value::String("1".into()),
+        ],
     )
     .expect("run 对被杀会话返回结构化结果");
     assert_eq!(
-        json_of(&outcome).pointer("/record/exit_class").and_then(Json::as_str),
+        json_of(&outcome)
+            .pointer("/record/exit_class")
+            .and_then(Json::as_str),
         Some("Cancelled"),
         "取消后的 run 是结构化 Cancelled，不是 panic"
     );
@@ -455,11 +495,17 @@ fn the_cancel_native_kills_the_group_and_the_session_stays_dead() {
     let outcome = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("again".into()), Value::String("1".into())],
+        vec![
+            handle.clone(),
+            Value::String("again".into()),
+            Value::String("1".into()),
+        ],
     )
     .expect("run");
     assert_eq!(
-        json_of(&outcome).pointer("/record/exit_class").and_then(Json::as_str),
+        json_of(&outcome)
+            .pointer("/record/exit_class")
+            .and_then(Json::as_str),
         Some("SessionDead"),
         "死亡记录后的 run 是 SessionDead"
     );
@@ -502,7 +548,11 @@ fn outcome_field_names_match_the_mcp_payload_shape() {
     let outcome = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("step".into()), Value::String("1".into())],
+        vec![
+            handle.clone(),
+            Value::String("step".into()),
+            Value::String("1".into()),
+        ],
     )
     .expect("run");
     let json = json_of(&outcome);
@@ -514,8 +564,15 @@ fn outcome_field_names_match_the_mcp_payload_shape() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, vec!["observation", "record"], "outcome 顶层键与 MCP 一致");
-    let record = json.get("record").and_then(Json::as_object).expect("record 对象");
+    assert_eq!(
+        keys,
+        vec!["observation", "record"],
+        "outcome 顶层键与 MCP 一致"
+    );
+    let record = json
+        .get("record")
+        .and_then(Json::as_object)
+        .expect("record 对象");
     for field in [
         "pid",
         "request_id",
@@ -539,7 +596,10 @@ fn outcome_field_names_match_the_mcp_payload_shape() {
 fn malformed_spec_and_arguments_are_typed_rejections() {
     let ctx = context(true);
     // budgets 字段类型错误。
-    let bad_budgets = budgets_spec("(def x 1)", values::map([("fuel", Value::String("many".into()))]));
+    let bad_budgets = budgets_spec(
+        "(def x 1)",
+        values::map([("fuel", Value::String("many".into()))]),
+    );
     let error = call(&ctx, "host/experiment-create", vec![bad_budgets]).expect_err("预算类型错误");
     assert!(
         format!("{error}").contains("invalid-input"),
@@ -551,7 +611,11 @@ fn malformed_spec_and_arguments_are_typed_rejections() {
     let error = call(
         &ctx,
         "host/experiment-run",
-        vec![handle.clone(), Value::String("step".into()), Value::Integer(1)],
+        vec![
+            handle.clone(),
+            Value::String("step".into()),
+            Value::Integer(1),
+        ],
     )
     .expect_err("source 类型错误");
     assert!(

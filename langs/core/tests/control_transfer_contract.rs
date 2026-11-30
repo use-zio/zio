@@ -102,7 +102,11 @@ fn normal_return_runs_enter_body_exit_once() {
     let Value::Vector(items) = &value else {
         panic!("expected [result log], got {value:?}");
     };
-    assert_eq!(items[0], Value::Keyword("ok".into()), "the body's value returns");
+    assert_eq!(
+        items[0],
+        Value::Keyword("ok".into()),
+        "the body's value returns"
+    );
     assert_eq!(
         log_of(&items[1]),
         [":enter", ":body", ":work", ":exit"],
@@ -149,8 +153,7 @@ fn a_continuation_reentry_reruns_the_extent_hooks_of_an_exited_extent() {
     // exited), continues AFTER the call-cc point (the pre-capture body
     // does not re-run), re-runs after, and the body's cell shows BOTH
     // visits — the mutation is visible to the re-entered computation.
-    let value = run(
-        "(do (def visits (make-cell 0))
+    let value = run("(do (def visits (make-cell 0))
              (def saved nil)
              (def log3 (make-cell []))
              (defn note3 [x] (cell-set! log3 (vector-conj (cell-get log3) x)))
@@ -168,8 +171,7 @@ fn a_continuation_reentry_reruns_the_extent_hooks_of_an_exited_extent() {
              (if saved
                (do (def k3 saved) (set! saved nil) (re-enter-by-continuation))
                nil)
-             [r3 (cell-get log3) (cell-get visits)])",
-    );
+             [r3 (cell-get log3) (cell-get visits)])");
     let Value::Vector(items) = &value else {
         panic!("expected [result log visits], got {value:?}");
     };
@@ -181,8 +183,13 @@ fn a_continuation_reentry_reruns_the_extent_hooks_of_an_exited_extent() {
     assert_eq!(
         log_of(&items[1]),
         [
-            ":enter", ":body", ":body-end", ":exit", // first pass
-            ":enter", ":body-end", ":exit", // re-entry: before again, body resumes at the call-cc point
+            ":enter",
+            ":body",
+            ":body-end",
+            ":exit", // first pass
+            ":enter",
+            ":body-end",
+            ":exit", // re-entry: before again, body resumes at the call-cc point
         ],
         "the exited extent's hooks re-run; the captured prefix does not"
     );
@@ -229,8 +236,7 @@ fn an_effect_resume_continues_from_the_perform_point_without_rerunning_the_exten
 
 #[test]
 fn nested_extents_exit_inner_first_and_re_run_nothing_on_resume() {
-    let value = run(
-        "(do (def log4 (make-cell []))
+    let value = run("(do (def log4 (make-cell []))
              (defn note4 [x] (cell-set! log4 (vector-conj (cell-get log4) x)))
              (defn resume-effect [r] (funcall r [:resumed :x]))
              (dynamic-wind
@@ -243,8 +249,7 @@ fn nested_extents_exit_inner_first_and_re_run_nothing_on_resume() {
                                   ((query what r) (note4 :handling) (resume-effect r))))
                    (fn [] (note4 :inner-exit))))
                (fn [] (note4 :outer-exit)))
-             (cell-get log4))",
-    );
+             (cell-get log4))");
     assert_eq!(
         log_of(&value),
         [
@@ -263,12 +268,10 @@ fn nested_extents_exit_inner_first_and_re_run_nothing_on_resume() {
 fn a_resume_delivers_a_single_value_into_a_multiple_value_context() {
     // ADR-050: the resume path delivers single values — the clause may
     // produce a multiple value, the perform point receives its primary.
-    let value = run(
-        "(multiple-value-bind (a b)
+    let value = run("(multiple-value-bind (a b)
             (handle (perform (query :mv))
                     ((query what r) (funcall r (values :primary :dropped))))
-          [a b])",
-    );
+          [a b])");
     let Value::Vector(items) = &value else {
         panic!("expected [a b], got {value:?}");
     };
@@ -294,8 +297,7 @@ fn cancellation_harvests_a_parked_fiber_without_its_extent_cleanup() {
     // trade-off is recorded in the task chapter's acceptance record, not
     // hidden here. The canceler itself completes and the timer is pruned
     // (run! does not wait out the victim's 60s sleep).
-    let value = run(
-        "(do (def sched (scheduler-new))
+    let value = run("(do (def sched (scheduler-new))
              (def scope (scope-new sched 0))
              (def log5 (make-cell []))
              (defn note5 [x] (cell-set! log5 (vector-conj (cell-get log5) x)))
@@ -314,8 +316,7 @@ fn cancellation_harvests_a_parked_fiber_without_its_extent_cleanup() {
                nil))
              (scheduler-run! sched)
              (note5 :run-complete)
-             (cell-get log5))",
-    );
+             (cell-get log5))");
     assert_eq!(
         log_of(&value),
         [":enter", ":canceler-wakes", ":run-complete"],
@@ -333,8 +334,7 @@ fn a_parked_extent_does_not_block_other_fibers() {
     // and leaves it properly. The park snapshot owns only the fiber's
     // own dynamic frames — a whole-chain capture (the old behavior) made
     // every other fiber's return a scope-discarding error.
-    let value = run(
-        "(do (def sched (scheduler-new))
+    let value = run("(do (def sched (scheduler-new))
              (def log6 (make-cell []))
              (defn note6 [x] (cell-set! log6 (vector-conj (cell-get log6) x)))
              (scheduler-spawn! sched (fn []
@@ -348,8 +348,7 @@ fn a_parked_extent_does_not_block_other_fibers() {
                (note6 :second-done)
                nil))
              (scheduler-run! sched)
-             (cell-get log6))",
-    );
+             (cell-get log6))");
     assert_eq!(
         log_of(&value),
         [":enter", ":second-done", ":victim-wakes", ":exit"],

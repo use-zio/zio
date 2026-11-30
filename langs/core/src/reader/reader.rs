@@ -43,9 +43,7 @@ fn strip_spans(sexp: Sexp) -> Sexp {
             Sexp::BigInt(b, _) => Sexp::BigInt(b, None),
             Sexp::Rational(r, _) => Sexp::Rational(r, None),
             Sexp::Float(f, _) => Sexp::Float(f, None),
-            Sexp::Complex(a, b, _) => {
-                Sexp::Complex(Box::new(go(*a)), Box::new(go(*b)), None)
-            }
+            Sexp::Complex(a, b, _) => Sexp::Complex(Box::new(go(*a)), Box::new(go(*b)), None),
             Sexp::String(s, _) => Sexp::String(s, None),
             Sexp::Symbol(sym, _) => Sexp::Symbol(sym, None),
             Sexp::Keyword(k, _) => Sexp::Keyword(k, None),
@@ -213,7 +211,8 @@ fn read_from_tokens(
                     return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                 }
                 // Reader macro: 'x → (quote x)
-                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                let (inner, _) =
+                    read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol("quote".into(), Some(span_of(start, start)));
@@ -239,7 +238,8 @@ fn read_from_tokens(
                     "," => "unquote",
                     _ => "unquote-splicing",
                 };
-                let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                let (inner, _) =
+                    read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                 let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                 let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                 let sym = Sexp::Symbol(form.into(), Some(span_of(start, start)));
@@ -273,8 +273,13 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) =
-                                        read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                                    let (inner, _) = read_from_tokens(
+                                        tokens,
+                                        source_id,
+                                        input,
+                                        depth + 1,
+                                        package_refs,
+                                    )?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -304,8 +309,13 @@ fn read_from_tokens(
                                         .at(span_of(start, BytePos(input.len()))));
                                 }
                                 _ => {
-                                    let (inner, _) =
-                                        read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                                    let (inner, _) = read_from_tokens(
+                                        tokens,
+                                        source_id,
+                                        input,
+                                        depth + 1,
+                                        package_refs,
+                                    )?;
                                     last_end = inner.span().map(|s| s.end).unwrap_or(last_end);
                                     items.push_back(inner);
                                 }
@@ -327,7 +337,8 @@ fn read_from_tokens(
                         {
                             return Err(ReaderError::MissingQuoteExpr.at(span_of(start, end)));
                         }
-                        let (inner, _) = read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                        let (inner, _) =
+                            read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
                         let inner_end = tokens.peek().map_or(BytePos(input.len()), |t| t.start);
                         let inner_span = inner.span().unwrap_or(span_of(start, inner_end));
                         // ADR-044: #' reads as (function expr) — the
@@ -396,8 +407,13 @@ fn read_from_tokens(
                                         )
                                         .at(span_of(start, end)));
                                     }
-                                    let (inner, _) =
-                                        read_from_tokens(tokens, source_id, input, depth + 1, package_refs)?;
+                                    let (inner, _) = read_from_tokens(
+                                        tokens,
+                                        source_id,
+                                        input,
+                                        depth + 1,
+                                        package_refs,
+                                    )?;
                                     if !matches!(
                                         inner,
                                         Sexp::Integer(_, _)
@@ -455,8 +471,7 @@ fn read_from_tokens(
                             }
                         }
                         let name = tokens.next().ok_or_else(|| {
-                            ReaderError::UnexpectedEOF
-                                .at(span_of(start, BytePos(input.len())))
+                            ReaderError::UnexpectedEOF.at(span_of(start, BytePos(input.len())))
                         })?;
                         let value = match name.text.as_str() {
                             "inf" => f64::INFINITY,
@@ -481,8 +496,7 @@ fn read_from_tokens(
                                     .at(span_of(start, BytePos(input.len()))));
                             }
                         }
-                        let float =
-                            Sexp::Float(value, Some(span_of(f_start, end)));
+                        let float = Sexp::Float(value, Some(span_of(f_start, end)));
                         if let Some(parent) = stack.last_mut() {
                             push_form(parent, float)?;
                         } else {
@@ -579,7 +593,9 @@ fn read_from_tokens(
                     return Err(ReaderError::UnterminatedBlockComment
                         .at(span_of(start, BytePos(input.len()))));
                 }
-                if token.text.starts_with('#') && !(package_refs && is_package_reference(&token.text)) {
+                if token.text.starts_with('#')
+                    && !(package_refs && is_package_reference(&token.text))
+                {
                     // ADR-034: only a known dispatch may start with `#`;
                     // the lexer atomized this token, so it is an unknown
                     // dispatch (`#car`, `#1`, …).
@@ -591,19 +607,20 @@ fn read_from_tokens(
                 // list — or inside [ ] / { } — it is not a dot at all.
                 if token.text == "." {
                     let Some(frame) = stack.last_mut() else {
-                        return Err(ReaderError::UnexpectedToken(".".into())
-                            .at(span_of(start, end)));
+                        return Err(
+                            ReaderError::UnexpectedToken(".".into()).at(span_of(start, end))
+                        );
                     };
                     if frame.open != "(" {
-                        return Err(ReaderError::DottedTailOutsideParenList
-                            .at(span_of(start, end)));
+                        return Err(ReaderError::DottedTailOutsideParenList.at(span_of(start, end)));
                     }
                     if frame.items.is_empty() {
                         return Err(ReaderError::NothingBeforeDot.at(span_of(start, end)));
                     }
                     if frame.dot != Dot::None {
-                        return Err(ReaderError::UnexpectedToken(".".into())
-                            .at(span_of(start, end)));
+                        return Err(
+                            ReaderError::UnexpectedToken(".".into()).at(span_of(start, end))
+                        );
                     }
                     frame.dot = Dot::Wanted;
                     continue;
@@ -758,7 +775,9 @@ fn parse_rational_literal(token: &str) -> Result<Option<Sexp>, ReaderError> {
         d = -d;
     }
     if d == num_bigint::BigInt::from(0u8) {
-        return Err(ReaderError::RationalLiteralDivisionByZero(token.to_string()));
+        return Err(ReaderError::RationalLiteralDivisionByZero(
+            token.to_string(),
+        ));
     }
     let mut value = num_rational::Ratio::new(n, d);
     if sign < 0 {

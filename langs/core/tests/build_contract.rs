@@ -5,7 +5,7 @@
 //! having: an artifact states which build produced it, and a field the
 //! build cannot know says so instead of inventing a value.
 
-use zio_core::build::{epoch_to_iso8601, is_commit_hash, BuildInfo, UNKNOWN};
+use zio_core::build::{BuildInfo, UNKNOWN, epoch_to_iso8601, is_commit_hash};
 use zio_core::bundle::Bundle;
 
 fn sample() -> BuildInfo {
@@ -104,10 +104,13 @@ fn a_payload_written_before_the_stamp_still_decodes() {
     let json = r#"{"format":"zio-bundle","version":1,"entry":{"kind":"source","name":"main.zio","text":"(+ 1 2)"},"modules":{}}"#;
     let decoded = Bundle::decode(json).expect("an unstamped payload still decodes");
     assert!(decoded.build.is_none());
-    assert_eq!(decoded.entry, zio_core::bundle::EntrySpec::Source {
-        name: "main.zio".to_string(),
-        text: "(+ 1 2)".to_string(),
-    });
+    assert_eq!(
+        decoded.entry,
+        zio_core::bundle::EntrySpec::Source {
+            name: "main.zio".to_string(),
+            text: "(+ 1 2)".to_string(),
+        }
+    );
 }
 
 #[test]

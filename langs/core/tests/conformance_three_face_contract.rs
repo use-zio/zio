@@ -82,10 +82,7 @@ impl Face {
     }
 }
 
-fn context_for(
-    root: &Path,
-    case_dir: &Path,
-) -> (EvalContext, Arc<CapturingIoHost>) {
+fn context_for(root: &Path, case_dir: &Path) -> (EvalContext, Arc<CapturingIoHost>) {
     let io = Arc::new(CapturingIoHost::new());
     // 模块根与 CLI 的 script_ctx 同构：工作区根 + 用例自身目录，脚本
     // 可能 require 同目录的伴随文件。
@@ -94,8 +91,7 @@ fn context_for(
         io.as_ref(),
     )
     .expect("virtual module roots");
-    let ctx = bootstrap::language_context_with_io(roots, io.clone())
-        .expect("language context");
+    let ctx = bootstrap::language_context_with_io(roots, io.clone()).expect("language context");
     // `load` 的相对路径按用例目录解析（与 run_script 的 source_dir 一致）。
     *ctx.source_dir.borrow_mut() = Some(case_dir.to_path_buf());
     (ctx, io)
@@ -154,16 +150,32 @@ fn observe(root: &Path, case: &Case<'_>, face: Face) -> Result<(), String> {
 const FACE_GAPS: &[(&str, Face, &str)] = &[
     // call/cc 是指令 VM 的机制面专属（ADR-021：AST 求值器是 stage-0
     // 机制，没有可复原的帧链）：AST 两面按设计拒绝，用例只能 VM 面绿。
-    ("07-control/003-call-cc-vm-surface.zio", Face::Bootstrap, "call/cc 需要 VM 帧链，AST 面按设计拒绝（ADR-021）"),
-    ("07-control/003-call-cc-vm-surface.zio", Face::Interpreter, "call/cc 需要 VM 帧链，meta 面按设计拒绝（ADR-021）"),
+    (
+        "07-control/003-call-cc-vm-surface.zio",
+        Face::Bootstrap,
+        "call/cc 需要 VM 帧链，AST 面按设计拒绝（ADR-021）",
+    ),
+    (
+        "07-control/003-call-cc-vm-surface.zio",
+        Face::Interpreter,
+        "call/cc 需要 VM 帧链，meta 面按设计拒绝（ADR-021）",
+    ),
     // meta 面 require 的两处挂账：interpreter/module :require op +
     // evaluator.zio zi-e-require 手工安装导出，未经 Env::set_imported
     // 的冲突检测（R-MOD-05），也看不到「正在定义中的内联模块」
     // （R-MOD-01 的 circular require 检测在装载器 begin_loading，而
     // meta 面内联模块注册进表前 require 就先走文件装载器）。修齐
     // 方向：让 zi-e-require 走 do_require 的同一条安装路径。
-    ("10-modules/003-import-conflict.zio", Face::Interpreter, "meta 面 require 无 import conflict 检测（R-MOD-05 挂账）"),
-    ("10-modules/004-circular-require.zio", Face::Interpreter, "meta 面 require 对定义中的内联模块不可见（R-MOD-01 挂账）"),
+    (
+        "10-modules/003-import-conflict.zio",
+        Face::Interpreter,
+        "meta 面 require 无 import conflict 检测（R-MOD-05 挂账）",
+    ),
+    (
+        "10-modules/004-circular-require.zio",
+        Face::Interpreter,
+        "meta 面 require 对定义中的内联模块不可见（R-MOD-01 挂账）",
+    ),
 ];
 
 #[test]
@@ -203,9 +215,7 @@ fn all_conformance_cases_run_on_all_three_faces() {
         if *face == Face::Bytecode {
             continue;
         }
-        let registered = FACE_GAPS
-            .iter()
-            .any(|(f, g, _)| *f == *file && *g == *face);
+        let registered = FACE_GAPS.iter().any(|(f, g, _)| *f == *file && *g == *face);
         if !registered {
             unregistered.push(format!(
                 "face {} 分歧未登记：{} — {}",

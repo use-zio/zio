@@ -15,9 +15,7 @@ use std::time::Duration;
 
 use zio_core::experiment::{ExperimentBudgets, ExperimentConfig, ExperimentSession};
 use zio_core::harness::{Capability, CapabilitySet};
-use zio_host::runner::{
-    RunnerBudgets, RunnerCapabilities, RunnerObservation, RunnerSeed,
-};
+use zio_host::runner::{RunnerBudgets, RunnerCapabilities, RunnerObservation, RunnerSeed};
 
 fn main() {
     let stdin = std::io::stdin();
@@ -30,7 +28,10 @@ fn main() {
             Ok(value) => value,
             Err(_) => std::process::exit(2), // 协议违约：立即终止。
         };
-        let id = request.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let id = request
+            .get("id")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
         let op = request
             .get("op")
             .and_then(serde_json::Value::as_str)
@@ -42,7 +43,10 @@ fn main() {
                     continue;
                 }
                 let seed: RunnerSeed = serde_json::from_value(
-                    request.get("seed").cloned().unwrap_or(serde_json::Value::Null),
+                    request
+                        .get("seed")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null),
                 )
                 .unwrap_or_default();
                 let budgets: RunnerBudgets = serde_json::from_value(
@@ -77,8 +81,7 @@ fn main() {
                     .get("name")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("run");
-                let Some(source) = request.get("source").and_then(serde_json::Value::as_str)
-                else {
+                let Some(source) = request.get("source").and_then(serde_json::Value::as_str) else {
                     refuse(id, "ProtocolError", "run requires source");
                     continue;
                 };
@@ -167,7 +170,9 @@ fn build_config(
 
 /// core 观察面 → 线格式（RunnerObservation）。值文本已在会话侧有界
 /// 截断；输出行有帽；错误类别名是结构化字段。
-fn observation_to_wire(observation: &zio_core::experiment::ExperimentObservation) -> RunnerObservation {
+fn observation_to_wire(
+    observation: &zio_core::experiment::ExperimentObservation,
+) -> RunnerObservation {
     RunnerObservation {
         value_text: observation.value_text.clone(),
         output: observation.run.output.clone(),
@@ -195,13 +200,7 @@ fn acknowledge(id: u64) {
 }
 
 fn refuse(id: u64, kind: &str, message: &str) {
-    respond(
-        id,
-        false,
-        Some(kind),
-        Some(message),
-        None,
-    );
+    respond(id, false, Some(kind), Some(message), None);
 }
 
 fn respond(

@@ -176,7 +176,11 @@ fn the_continuation_escape_capability_is_a_session_bit() {
     // A session without the bit does not hold it — the barrier stays
     // fail-closed by default.
     let plain = Session::new(CapabilitySet::empty(), SessionDefaults::default());
-    assert!(!plain.capabilities().contains(Capability::ContinuationEscape));
+    assert!(
+        !plain
+            .capabilities()
+            .contains(Capability::ContinuationEscape)
+    );
 }
 
 // ---- Slice 2: real EvalRuntime, output capture, budgets, image restore ----
@@ -427,8 +431,7 @@ fn session_files_persist_across_runs_of_one_session() {
     // run, read back in a later run) that motivated the session-level
     // substrate; before it, every run saw an empty virtual FS and the
     // write reported success while the read failed.
-    let caps =
-        CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
+    let caps = CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
     let s = Session::new(caps, SessionDefaults::default());
     let written = s.eval("write-it", r#"(spit "canary.txt" "hello-mcp")"#);
     assert!(
@@ -450,8 +453,7 @@ fn session_files_do_not_leak_across_sessions() {
     // Session-level, not process-level: another session starts from an
     // empty virtual FS. Session isolation is the boundary; the process
     // is not.
-    let caps =
-        CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
+    let caps = CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
     let writer = Session::new(caps.clone(), SessionDefaults::default());
     let written = writer.eval("write-it", r#"(spit "canary.txt" "secret")"#);
     assert!(

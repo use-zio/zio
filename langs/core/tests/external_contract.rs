@@ -19,7 +19,9 @@ fn limits() -> ImageLimits {
 }
 
 fn contract_text(entries: &str) -> String {
-    format!("{{:schema 1 :format \"zioge\" :format-version 1 :kind \"env\" :runtime \"0.6.0\" :snapshot {{:path \"snapshot/graph.json\" :sha256 \"ab\" :nodes 0}} :contents [] :external [{entries}]}}")
+    format!(
+        "{{:schema 1 :format \"zioge\" :format-version 1 :kind \"env\" :runtime \"0.6.0\" :snapshot {{:path \"snapshot/graph.json\" :sha256 \"ab\" :nodes 0}} :contents [] :external [{entries}]}}"
+    )
 }
 
 // ── Typed contract entries ───────────────────────────────────────
@@ -126,7 +128,11 @@ fn field_shape_errors_are_typed_per_kind() {
     // env :name must be a string.
     let text = contract_text(r#"{:id "e" :kind "env" :name 7}"#);
     let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
-    assert!(format!("{error}").contains(":name must be a string"), "{}", error);
+    assert!(
+        format!("{error}").contains(":name must be a string"),
+        "{}",
+        error
+    );
 
     // interface and requirements are maps when present.
     let text = contract_text(r#"{:id "e" :kind "env" :interface "jdbc"}"#);
@@ -140,9 +146,7 @@ fn field_shape_errors_are_typed_per_kind() {
 
 #[test]
 fn duplicate_ids_and_bad_shapes_are_named_rejections() {
-    let text = contract_text(
-        r#"{:id "x" :kind "env" :name "A"} {:id "x" :kind "env" :name "B"}"#,
-    );
+    let text = contract_text(r#"{:id "x" :kind "env" :name "A"} {:id "x" :kind "env" :name "B"}"#);
     let error = zio_core::image::zioge::parse_manifest(&text, "m").unwrap_err();
     let message = format!("{error}");
     assert!(message.contains("duplicate"), "{message}");
@@ -173,7 +177,10 @@ fn external_entries_round_trip_through_emit_and_parse() {
     let reparsed = parse_manifest(&emitted, "m2").expect("reparse");
     assert_eq!(reparsed, parsed, "emit→parse is a fixed point");
     assert_eq!(reparsed.external, Some(entries));
-    assert_eq!(parse_manifest(&emit_manifest(&reparsed), "m3").unwrap(), reparsed);
+    assert_eq!(
+        parse_manifest(&emit_manifest(&reparsed), "m3").unwrap(),
+        reparsed
+    );
 }
 
 // ── SaveSpec.external ────────────────────────────────────────────
@@ -183,17 +190,24 @@ fn save_validates_the_external_entries_it_is_given() {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
     let root = bootstrap::eval_source(&ctx, "r.zio", "[1]").unwrap();
 
-    let valid = vec![zio_core::image::zioge::parse_zdata(
-        r#"{:id "db-main" :kind "env" :name "LOGICAL_DB" :type "string"}"#,
-        "spec",
-    )
-    .expect("shaped entry")];
+    let valid = vec![
+        zio_core::image::zioge::parse_zdata(
+            r#"{:id "db-main" :kind "env" :name "LOGICAL_DB" :type "string"}"#,
+            "spec",
+        )
+        .expect("shaped entry"),
+    ];
     let spec = SaveSpec {
         external: valid,
         ..SaveSpec::default()
     };
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &spec)
-        .expect("save with external");
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &spec,
+    )
+    .expect("save with external");
     let product = open_zioge(bytes, &limits(), "save").expect("open");
     let entries = product.manifest.external.expect("external survives save");
     assert_eq!(entries.len(), 1);
@@ -201,11 +215,13 @@ fn save_validates_the_external_entries_it_is_given() {
     assert_eq!(entries[0].kind, ExternalKind::Env);
 
     // A malformed entry is rejected at save time, not silently carried.
-    let invalid = vec![zio_core::image::zioge::parse_zdata(
-        r#"{:id "db-main" :kind "env" :name "X" :password "hunter2"}"#,
-        "spec",
-    )
-    .expect("data parses")];
+    let invalid = vec![
+        zio_core::image::zioge::parse_zdata(
+            r#"{:id "db-main" :kind "env" :name "X" :password "hunter2"}"#,
+            "spec",
+        )
+        .expect("data parses"),
+    ];
     let error = save_zioge(
         &ctx,
         &[("root".to_string(), Value::Nil)],
@@ -230,9 +246,12 @@ fn one_env_entry() -> Vec<ExternalEntry> {
         required: true,
         interface: None,
         requirements: None,
-        fields: [("name".to_string(), zio_core::image::zioge::ZData::Str("LOGICAL_DB".into()))]
-            .into_iter()
-            .collect(),
+        fields: [(
+            "name".to_string(),
+            zio_core::image::zioge::ZData::Str("LOGICAL_DB".into()),
+        )]
+        .into_iter()
+        .collect(),
     }]
 }
 
@@ -242,9 +261,11 @@ fn entries_for(entries: &[ExternalEntry]) -> Vec<ExternalEntry> {
 
 #[test]
 fn bindings_parse_their_frozen_shape() {
-    let bindings =
-        parse_bindings(r#"{:schema 1 :bindings {"db-main" {:provider "env" :ref "DB_URL"}}}"#, "b")
-            .expect("bindings parse");
+    let bindings = parse_bindings(
+        r#"{:schema 1 :bindings {"db-main" {:provider "env" :ref "DB_URL"}}}"#,
+        "b",
+    )
+    .expect("bindings parse");
     assert_eq!(bindings.bindings.len(), 1);
     let binding = bindings.bindings.get("db-main").expect("db-main");
     assert_eq!(binding.provider, Provider::Env);
@@ -281,16 +302,25 @@ fn bindings_parse_their_frozen_shape() {
 
     // Shape errors: schema, bindings map, entry map, ref type.
     let error = parse_bindings("{:schema 2 :bindings {}}", "b").unwrap_err();
-    assert!(format!("{error}").contains("unsupported bindings schema"), "{}", error);
+    assert!(
+        format!("{error}").contains("unsupported bindings schema"),
+        "{}",
+        error
+    );
     let error = parse_bindings("{:schema 1 :bindings []}", "b").unwrap_err();
-    assert!(format!("{error}").contains(":bindings must be a keyword map"), "{}", error);
+    assert!(
+        format!("{error}").contains(":bindings must be a keyword map"),
+        "{}",
+        error
+    );
     let error = parse_bindings(r#"{:schema 1 :bindings {"db" "env"}}"#, "b").unwrap_err();
     assert!(
         format!("{error}").contains("must be a keyword map"),
         "{}",
         error
     );
-    let error = parse_bindings(r#"{:schema 1 :bindings {"db" {:provider "env"}}}"#, "b").unwrap_err();
+    let error =
+        parse_bindings(r#"{:schema 1 :bindings {"db" {:provider "env"}}}"#, "b").unwrap_err();
     assert!(
         format!("{error}").contains(":ref must be a non-empty string"),
         "{}",
@@ -409,7 +439,10 @@ fn public_key_entries_bind_through_the_public_key_provider_only() {
     };
     let error = validate_bindings(&bindings, &entries_for(&entries), "bind").unwrap_err();
     let message = format!("{error}");
-    assert!(message.contains("provider") && message.contains("public-key"), "{message}");
+    assert!(
+        message.contains("provider") && message.contains("public-key"),
+        "{message}"
+    );
 
     // 值域：public-key 在 provider 枚举里可解析（emit→parse 稳定）。
     let parsed = parse_bindings(

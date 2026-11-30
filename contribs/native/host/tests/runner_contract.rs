@@ -31,10 +31,7 @@ static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 
 fn temp_dir(tag: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let path = std::env::temp_dir().join(format!(
-        "zio-runner-{tag}-{}-{id}",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("zio-runner-{tag}-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&path).expect("create runner cwd");
     path
 }
@@ -115,11 +112,7 @@ fn spawn_run_roundtrip_records_identity() {
     let record = &outcome.record;
     assert!(record.pid > 0, "记录进程 pid");
     assert_eq!(record.pid, runner.pid());
-    assert_eq!(
-        record.budgets.fuel,
-        Some(1_000_000),
-        "预算如实记录"
-    );
+    assert_eq!(record.budgets.fuel, Some(1_000_000), "预算如实记录");
     assert!(record.fuel_spent > 0, "实际消耗被记录");
     assert_eq!(record.exit_class, ExitClass::Completed);
     runner.close();
@@ -141,19 +134,37 @@ fn steps_share_one_runner_process() {
         "同一 runner 进程 = 同一实验会话：绑定与状态跨步存续"
     );
     let out = runner.run("read", "(cell-get cell)");
-    assert_eq!(out.observation.as_ref().expect("obs").value_text.as_deref(), Some("12"));
+    assert_eq!(
+        out.observation.as_ref().expect("obs").value_text.as_deref(),
+        Some("12")
+    );
     runner.close();
 }
 
 #[test]
 fn runner_processes_are_isolated() {
     let seed_source = "(def cell (make-cell 0))";
-    let a = spawn_runner("iso-a", seed_source, budgets_none(), caps_empty(), fast_limits());
-    let b = spawn_runner("iso-b", seed_source, budgets_none(), caps_empty(), fast_limits());
+    let a = spawn_runner(
+        "iso-a",
+        seed_source,
+        budgets_none(),
+        caps_empty(),
+        fast_limits(),
+    );
+    let b = spawn_runner(
+        "iso-b",
+        seed_source,
+        budgets_none(),
+        caps_empty(),
+        fast_limits(),
+    );
     a.run("mutate", "(cell-set! cell 7)");
     let va = a.run("read-a", "(cell-get cell)");
     let vb = b.run("read-b", "(cell-get cell)");
-    assert_eq!(va.observation.as_ref().expect("obs").value_text.as_deref(), Some("7"));
+    assert_eq!(
+        va.observation.as_ref().expect("obs").value_text.as_deref(),
+        Some("7")
+    );
     assert_eq!(
         vb.observation.as_ref().expect("obs").value_text.as_deref(),
         Some("0"),
@@ -175,9 +186,16 @@ fn reset_in_runner_restores_initial_state() {
     runner.run("mutate", "(cell-set! cell 99)");
     runner.reset().expect("reset");
     let out = runner.run("read", "(cell-get cell)");
-    assert_eq!(out.observation.as_ref().expect("obs").value_text.as_deref(), Some("5"));
+    assert_eq!(
+        out.observation.as_ref().expect("obs").value_text.as_deref(),
+        Some("5")
+    );
     let out = runner.run("revision", "(list 1 2)");
-    assert_eq!(out.observation.as_ref().expect("obs").revision, 2, "重置后修订从 0 重新计");
+    assert_eq!(
+        out.observation.as_ref().expect("obs").revision,
+        2,
+        "重置后修订从 0 重新计"
+    );
     runner.close();
 }
 
@@ -190,14 +208,20 @@ fn observe_on_runner_replays_nothing() {
         caps_empty(),
         fast_limits(),
     );
-    runner.run("step", "(cell-set! cell (+ (cell-get cell) 1)) (cell-get cell)");
+    runner.run(
+        "step",
+        "(cell-set! cell (+ (cell-get cell) 1)) (cell-get cell)",
+    );
     let first = runner.observe().expect("observe").expect("observation");
     let second = runner.observe().expect("observe").expect("observation");
     assert_eq!(first.value_text, second.value_text);
     assert_eq!(first.revision, second.revision);
     let out = runner.run("check", "(cell-get cell)");
-    assert_eq!(out.observation.as_ref().expect("obs").value_text.as_deref(), Some("1"),
-        "重复观察没有把步骤重放一遍");
+    assert_eq!(
+        out.observation.as_ref().expect("obs").value_text.as_deref(),
+        Some("1"),
+        "重复观察没有把步骤重放一遍"
+    );
     runner.close();
 }
 
@@ -246,7 +270,10 @@ fn granted_read_does_not_fall_back_to_host_fs() {
     // 工作区内写入可读。
     runner.run("write", "(spit \"note.txt\" \"in-jail\")");
     let out = runner.run("read-back", "(slurp \"note.txt\")");
-    assert_eq!(out.observation.as_ref().expect("obs").value_text.as_deref(), Some("\"in-jail\""));
+    assert_eq!(
+        out.observation.as_ref().expect("obs").value_text.as_deref(),
+        Some("\"in-jail\"")
+    );
     runner.close();
 }
 
@@ -285,7 +312,10 @@ fn main_process_env_is_invisible_to_runner() {
     // /bin/sh 不讲 NDJSON：直接读原始字节直到 EOF。
     let mut collected = Vec::new();
     loop {
-        match child.read_raw(Duration::from_secs(5)).expect("read env output") {
+        match child
+            .read_raw(Duration::from_secs(5))
+            .expect("read env output")
+        {
             zio_proc::RawRead::Bytes(bytes) => collected.extend_from_slice(&bytes),
             zio_proc::RawRead::Eof => break,
             zio_proc::RawRead::Timeout => break,
@@ -296,10 +326,7 @@ fn main_process_env_is_invisible_to_runner() {
         !env_text.contains(&unique),
         "主进程环境变量泄漏进子进程：{unique} 出现在 env 输出里"
     );
-    assert!(
-        !env_text.contains("top-secret-value"),
-        "秘密值泄漏进子进程"
-    );
+    assert!(!env_text.contains("top-secret-value"), "秘密值泄漏进子进程");
     assert!(
         env_text.contains("ZIO_ALLOWED=visible"),
         "白名单授予的环境变量按约可见：{env_text}"
@@ -323,13 +350,7 @@ fn fault_lifetime_timeout_without_any_cooperative_budget() {
         lifetime: Duration::from_secs(4),
         ..fast_limits()
     };
-    let runner = spawn_runner(
-        "timeout",
-        "(def x 1)",
-        budgets_none(),
-        caps_empty(),
-        limits,
-    );
+    let runner = spawn_runner("timeout", "(def x 1)", budgets_none(), caps_empty(), limits);
     let started = std::time::Instant::now();
     let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
     let elapsed = started.elapsed();
@@ -356,16 +377,13 @@ fn fault_cpu_rlimit_kills_runaway() {
         max_cpu_seconds: 3,
         ..fast_limits()
     };
-    let runner = spawn_runner(
-        "cpu",
-        "(def x 1)",
-        budgets_none(),
-        caps_empty(),
-        limits,
-    );
+    let runner = spawn_runner("cpu", "(def x 1)", budgets_none(), caps_empty(), limits);
     let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
     assert!(
-        matches!(outcome.record.exit_class, ExitClass::ProcessDied | ExitClass::TimedOut),
+        matches!(
+            outcome.record.exit_class,
+            ExitClass::ProcessDied | ExitClass::TimedOut
+        ),
         "CPU 烧死被结构化记录（{:?}）",
         outcome.record
     );
@@ -400,7 +418,12 @@ fn fault_host_cancel_kills_process_group() {
     });
     let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
     assert_eq!(outcome.record.exit_class, ExitClass::Cancelled);
-    assert_eq!(outcome.record.signal, Some(9), "组 SIGKILL：{:?}", outcome.record);
+    assert_eq!(
+        outcome.record.signal,
+        Some(9),
+        "组 SIGKILL：{:?}",
+        outcome.record
+    );
     // 取消后的会话已死：后续 run 是结构化拒绝，不是 panic。
     let outcome = runner.run("after", "1");
     assert_eq!(outcome.record.exit_class, ExitClass::SessionDead);
@@ -507,7 +530,7 @@ fn address_space_ceiling_is_a_documented_platform_gap_on_macos() {
 #[test]
 fn seed_image_restores_in_runner() {
     use zio_core::image::zioge::container_from_graph;
-    use zio_core::image::{encode_graph, ImageLimits};
+    use zio_core::image::{ImageLimits, encode_graph};
     use zio_core::value::Value;
 
     let image_bytes = container_from_graph(
@@ -586,7 +609,9 @@ fn frame_read_is_bounded_by_deadline() {
         close_inherited_fds: true,
     };
     let mut child = BoundedProcess::spawn(&config).expect("spawn sleep");
-    let read = child.read(Duration::from_millis(300)).expect("bounded read");
+    let read = child
+        .read(Duration::from_millis(300))
+        .expect("bounded read");
     assert!(matches!(read, ProcessRead::Timeout), "{read:?}");
     let _ = child.kill();
 }

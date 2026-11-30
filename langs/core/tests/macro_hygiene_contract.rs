@@ -61,12 +61,14 @@ fn a_fixed_temp_in_the_expansion_shadows_without_colliding() {
 
     // And a call-site name INSIDE the expansion's body resolves at the
     // call site — the names live in one lexical world.
-    let value = run(
-        "(def outer-seed 10)\n\
+    let value = run("(def outer-seed 10)\n\
          (defmacro reads-outer [expr] `(let [tmp ,expr] (+ tmp outer-seed)))\n\
-         (reads-outer 5)",
+         (reads-outer 5)");
+    assert_eq!(
+        value,
+        Value::Integer(15),
+        "expansion reads call-site bindings"
     );
-    assert_eq!(value, Value::Integer(15), "expansion reads call-site bindings");
 }
 
 #[test]
@@ -80,10 +82,9 @@ fn gensym_temps_avoid_the_shadow_entirely() {
     );
     assert_eq!(
         value,
-        Value::Vector(Arc::new(im::vector![
-            Value::Integer(28),
-            Value::Integer(7),
-        ])),
+        Value::Vector(Arc::new(
+            im::vector![Value::Integer(28), Value::Integer(7),]
+        )),
         "gensym temp never collides with a call-site binding"
     );
 }
@@ -95,22 +96,23 @@ fn macroexpand_shows_the_expansion_and_the_trap_is_real() {
     // macroexpand records what the macro produced — the fact about
     // this call, not the program text.
     let value = run("(defmacro inc-macro [x] `(+ ,x 1))\n(macroexpand '(inc-macro 41))");
-    assert_eq!(value, Value::from_spine(Arc::new(im::vector![
-        Value::Symbol("+".into()),
-        Value::Integer(41),
-        Value::Integer(1),
-    ])));
+    assert_eq!(
+        value,
+        Value::from_spine(Arc::new(im::vector![
+            Value::Symbol("+".into()),
+            Value::Integer(41),
+            Value::Integer(1),
+        ]))
+    );
 
     // The classic trap, counted: an expansion that splices its input
     // twice runs the input twice — the reason once-only macros bind a
     // temp first.
-    let value = run(
-        "(defmacro bad-twice [e] `(+ ,e ,e))\n\
+    let value = run("(defmacro bad-twice [e] `(+ ,e ,e))\n\
          (def calls 0)\n\
          (defmacro counted [e] `(do (set! calls (+ calls 1)) ,e))\n\
          (bad-twice (counted 5))\n\
-         calls",
-    );
+         calls");
     assert_eq!(value, Value::Integer(2), "the spliced input ran twice");
 }
 
@@ -155,7 +157,8 @@ fn an_exported_macro_expands_at_its_import_site() {
     )
     .expect("write module");
 
-    let ctx = language_context(ModuleRoots::new(vec![dir.clone()]).expect("roots")).expect("bootstrap");
+    let ctx =
+        language_context(ModuleRoots::new(vec![dir.clone()]).expect("roots")).expect("bootstrap");
     let value = bytecode::run_source(
         &ctx,
         "use.zio",

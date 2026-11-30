@@ -70,7 +70,7 @@ use zio_core::{
     SessionDefaults,
 };
 use zio_host::runner::{
-    CancelHandle, ExperimentRunner, ExitClass, RunnerBudgets, RunnerCapabilities, RunnerLimits,
+    CancelHandle, ExitClass, ExperimentRunner, RunnerBudgets, RunnerCapabilities, RunnerLimits,
     RunnerSeed,
 };
 
@@ -1255,9 +1255,7 @@ fn exit_class_name(class: &ExitClass) -> &'static str {
 
 /// 一次实验 run 的响应载荷：观察面（值/输出/错误/修订/消耗/截断标记）
 /// + runner 身份记录（pid/预算/实际消耗/退出类别/信号）。
-fn experiment_outcome_payload(
-    outcome: &zio_host::runner::ExperimentRunOutcome,
-) -> Json {
+fn experiment_outcome_payload(outcome: &zio_host::runner::ExperimentRunOutcome) -> Json {
     let observation = match &outcome.observation {
         Some(observation) => serde_json::to_value(observation).unwrap_or(Json::Null),
         None => Json::Null,

@@ -48,7 +48,9 @@ fn check_path_shape(path: &str, absolute: bool, what: &str) -> Result<(), EvalEr
         return fail(format!("{path:?} must be absolute"));
     }
     if !absolute && path.starts_with('/') {
-        return fail(format!("{path:?} is absolute; an archive entry name must be relative"));
+        return fail(format!(
+            "{path:?} is absolute; an archive entry name must be relative"
+        ));
     }
     if !absolute && path.ends_with('/') {
         return fail(format!("{path:?} ends with a directory placeholder"));
@@ -109,8 +111,7 @@ fn is_path_prefix(prefix: &str, path: &str) -> bool {
     if prefix == path {
         return true;
     }
-    path.starts_with(prefix)
-        && (prefix.ends_with('/') || path[prefix.len()..].starts_with('/'))
+    path.starts_with(prefix) && (prefix.ends_with('/') || path[prefix.len()..].starts_with('/'))
 }
 
 /// A read-only mirror mount over a validated archive (ADR-046 镜像挂载:
@@ -204,7 +205,9 @@ impl MirrorMount {
         } else {
             format!("{name}/")
         };
-        self.names().iter().any(|entry| entry.starts_with(&prefix) && entry.len() > prefix.len())
+        self.names()
+            .iter()
+            .any(|entry| entry.starts_with(&prefix) && entry.len() > prefix.len())
     }
 }
 
@@ -263,7 +266,11 @@ pub struct VfsHost {
 
 impl std::fmt::Debug for VfsHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let points: Vec<&str> = self.externals.iter().map(|(point, _)| point.as_str()).collect();
+        let points: Vec<&str> = self
+            .externals
+            .iter()
+            .map(|(point, _)| point.as_str())
+            .collect();
         f.debug_struct("VfsHost")
             .field("workspace", &self.workspace)
             .field("mirror", &self.mirror)
@@ -315,7 +322,11 @@ impl VfsHost {
         }
         if let Some(mirror) = &self.mirror {
             if let Some(entry) = mirror.entry_for(&normalized) {
-                return Ok(Route::Mirror { mirror, entry, path: normalized });
+                return Ok(Route::Mirror {
+                    mirror,
+                    entry,
+                    path: normalized,
+                });
             }
         }
         Ok(Route::Workspace(normalized))
@@ -342,7 +353,10 @@ enum Route<'a> {
         path: String,
     },
     /// An external host binding, addressed by the stripped path.
-    External { host: &'a Arc<dyn IoHost>, rest: String },
+    External {
+        host: &'a Arc<dyn IoHost>,
+        rest: String,
+    },
 }
 
 /// Strip `mount_point` off `path`, returning the binding-relative path
@@ -424,7 +438,11 @@ impl IoHost for VfsHost {
     fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, EvalError> {
         match self.route(path)? {
             Route::Workspace(key) => self.workspace.read_file_bytes(&key),
-            Route::Mirror { mirror, entry, path } => mirror.read(&entry).map_err(|_| {
+            Route::Mirror {
+                mirror,
+                entry,
+                path,
+            } => mirror.read(&entry).map_err(|_| {
                 // 镜像未命中是不存在错误；绝不回退宿主文件系统。
                 EvalError::custom(format!("cannot read {path}: no such file in mirror"))
             }),
@@ -442,9 +460,7 @@ impl IoHost for VfsHost {
 
     fn read_resource(&self, name: &str) -> Result<Vec<u8>, EvalError> {
         let Some(mirror) = &self.mirror else {
-            return Err(EvalError::custom(
-                "host does not mount a resource mirror",
-            ));
+            return Err(EvalError::custom("host does not mount a resource mirror"));
         };
         let name = normalize_entry_name(name)?;
         match mirror.read(&name) {
@@ -457,9 +473,7 @@ impl IoHost for VfsHost {
 
     fn list_resources(&self) -> Result<Vec<String>, EvalError> {
         let Some(mirror) = &self.mirror else {
-            return Err(EvalError::custom(
-                "host does not mount a resource mirror",
-            ));
+            return Err(EvalError::custom("host does not mount a resource mirror"));
         };
         Ok(mirror.names())
     }
@@ -468,7 +482,7 @@ impl IoHost for VfsHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::{write_archive, ArchiveEntry};
+    use crate::archive::{ArchiveEntry, write_archive};
 
     fn one_entry_mirror(mount_point: &str) -> MirrorMount {
         let bytes = write_archive(&[ArchiveEntry::new("res/a.txt", b"a")], "t").unwrap();
@@ -480,10 +494,16 @@ mod tests {
         let mirror = one_entry_mirror("/res/");
         assert_eq!(mirror.mount_point(), "/res");
         assert_eq!(mirror.route("res/a.txt"), "/res/res/a.txt");
-        assert_eq!(mirror.entry_for("/res/res/a.txt").as_deref(), Some("res/a.txt"));
+        assert_eq!(
+            mirror.entry_for("/res/res/a.txt").as_deref(),
+            Some("res/a.txt")
+        );
         // entry_for 是纯路由映射：路径在挂载点下就给出条目名，存在性由
         // contains 单独回答。
-        assert_eq!(mirror.entry_for("/res/res/b.txt").as_deref(), Some("res/b.txt"));
+        assert_eq!(
+            mirror.entry_for("/res/res/b.txt").as_deref(),
+            Some("res/b.txt")
+        );
         assert!(!mirror.contains("res/b.txt"));
         assert!(mirror.entry_for("/res").is_none());
     }

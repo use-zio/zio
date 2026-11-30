@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::{save, wire, ImageLimits};
+use super::{ImageLimits, save, wire};
 use crate::archive::{
-    validate_entry_name, write_archive, ArchiveEntry, ArchiveReader, ArchiveLimits,
+    ArchiveEntry, ArchiveLimits, ArchiveReader, validate_entry_name, write_archive,
 };
 use crate::error::EvalError;
 use crate::reader;
@@ -109,8 +109,9 @@ impl ZData {
 /// bindings files and any other restricted-data document built on the
 /// manifest's data model.
 pub fn parse_zdata(text: &str, what: &str) -> Result<ZData, EvalError> {
-    let forms = reader::read_program(text)
-        .map_err(|error| EvalError::invalid_form(format!("{what} is not valid zio data: {error}")))?;
+    let forms = reader::read_program(text).map_err(|error| {
+        EvalError::invalid_form(format!("{what} is not valid zio data: {error}"))
+    })?;
     if forms.len() != 1 {
         return Err(EvalError::invalid_form(format!(
             "{what}: expected exactly one data literal, found {}",
@@ -121,9 +122,7 @@ pub fn parse_zdata(text: &str, what: &str) -> Result<ZData, EvalError> {
 }
 
 fn sexp_to_zdata(sexp: &Sexp, what: &str) -> Result<ZData, EvalError> {
-    let fail = |reason: String| {
-        Err(EvalError::invalid_form(format!("{what}: {reason}")))
-    };
+    let fail = |reason: String| Err(EvalError::invalid_form(format!("{what}: {reason}")));
     match sexp {
         Sexp::Boolean(b) => Ok(ZData::Bool(*b)),
         Sexp::Integer(i, _) => Ok(ZData::Int(*i)),
@@ -142,9 +141,7 @@ fn sexp_to_zdata(sexp: &Sexp, what: &str) -> Result<ZData, EvalError> {
                     // accepted for names a keyword cannot spell.
                     Sexp::Keyword(name, _) | Sexp::String(name, _) => name.clone(),
                     other => {
-                        return fail(format!(
-                            "manifest key {other:?} is not a keyword or string"
-                        ));
+                        return fail(format!("manifest key {other:?} is not a keyword or string"));
                     }
                 };
                 map.insert(name, sexp_to_zdata(value, what)?);
@@ -176,7 +173,11 @@ fn quote_string(text: &str) -> String {
 
 /// Emit one key: keywords in house style, string keys quoted.
 fn emit_key(name: &str) -> String {
-    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !name.is_empty() {
+    if name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !name.is_empty()
+    {
         format!(":{name}")
     } else {
         quote_string(name)
@@ -211,9 +212,7 @@ pub fn emit_zdata(value: &ZData, indent: usize) -> String {
         ZData::Map(map) => {
             let entries: Vec<(String, String)> = map
                 .iter()
-                .map(|(key, value)| {
-                    (emit_key(key), emit_zdata(value, indent + 2 + key.len() + 1))
-                })
+                .map(|(key, value)| (emit_key(key), emit_zdata(value, indent + 2 + key.len() + 1)))
                 .collect();
             let inline = entries
                 .iter()
@@ -409,7 +408,9 @@ fn check_shape(value: &ZData, shape: FieldShape) -> bool {
 /// the surrounding document (`what`).
 pub fn parse_external(value: &ZData, what: &str) -> Result<Vec<ExternalEntry>, EvalError> {
     let items = value.as_vec().ok_or_else(|| {
-        EvalError::invalid_form(format!("{what}: :external must be a vector of keyword maps"))
+        EvalError::invalid_form(format!(
+            "{what}: :external must be a vector of keyword maps"
+        ))
     })?;
     let mut entries: Vec<ExternalEntry> = Vec::with_capacity(items.len());
     let mut seen: Vec<String> = Vec::with_capacity(items.len());
@@ -457,7 +458,7 @@ pub fn parse_external(value: &ZData, what: &str) -> Result<Vec<ExternalEntry>, E
                     None => {
                         return Err(EvalError::invalid_form(format!(
                             "{path}: :interface must be a keyword map"
-                        )))
+                        )));
                     }
                 },
                 "requirements" => match value.as_map() {
@@ -465,7 +466,7 @@ pub fn parse_external(value: &ZData, what: &str) -> Result<Vec<ExternalEntry>, E
                     None => {
                         return Err(EvalError::invalid_form(format!(
                             "{path}: :requirements must be a keyword map"
-                        )))
+                        )));
                     }
                 },
                 _ => {
@@ -576,9 +577,7 @@ const HOOK_KEYS: &[&str] = &["path", "sha256", "order", "depends"];
 /// 64-hex, dependencies reference declared hooks, and the graph is
 /// acyclic (Kahn). Duplicate paths are rejected.
 pub fn validate_hook_entries(hooks: &[HookEntry], what: &str) -> Result<(), EvalError> {
-    let fail = |reason: String| {
-        Err(EvalError::invalid_form(format!("{what}: hook: {reason}")))
-    };
+    let fail = |reason: String| Err(EvalError::invalid_form(format!("{what}: hook: {reason}")));
     let mut seen: Vec<&str> = Vec::with_capacity(hooks.len());
     for hook in hooks {
         if seen.contains(&hook.path.as_str()) {
@@ -606,7 +605,10 @@ pub fn validate_hook_entries(hooks: &[HookEntry], what: &str) -> Result<(), Eval
             ));
         }
         if hook.path.as_bytes().iter().any(|b| *b < 0x20) {
-            return fail(format!("hook path {:?} carries a control character", hook.path));
+            return fail(format!(
+                "hook path {:?} carries a control character",
+                hook.path
+            ));
         }
         for segment in rest.split('/') {
             if segment.is_empty() || segment == "." || segment == ".." {
@@ -656,7 +658,10 @@ pub fn validate_hook_entries(hooks: &[HookEntry], what: &str) -> Result<(), Eval
         if pending.len() == before {
             return fail(format!(
                 "hook dependency cycle among {:?}",
-                pending.iter().map(|hook| hook.path.as_str()).collect::<Vec<_>>()
+                pending
+                    .iter()
+                    .map(|hook| hook.path.as_str())
+                    .collect::<Vec<_>>()
             ));
         }
     }
@@ -696,19 +701,12 @@ pub fn parse_hooks(value: &ZData, what: &str) -> Result<Vec<HookEntry>, EvalErro
             .get("sha256")
             .and_then(ZData::as_str)
             .ok_or_else(|| {
-                EvalError::invalid_form(format!(
-                    "{what}: hook {path:?}: :sha256 must be a string"
-                ))
+                EvalError::invalid_form(format!("{what}: hook {path:?}: :sha256 must be a string"))
             })?
             .to_string();
-        let order = map
-            .get("order")
-            .and_then(ZData::as_int)
-            .ok_or_else(|| {
-                EvalError::invalid_form(format!(
-                    "{what}: hook {path:?}: :order must be an integer"
-                ))
-            })?;
+        let order = map.get("order").and_then(ZData::as_int).ok_or_else(|| {
+            EvalError::invalid_form(format!("{what}: hook {path:?}: :order must be an integer"))
+        })?;
         let depends = match map.get("depends") {
             Some(value) => value
                 .as_vec()
@@ -719,13 +717,11 @@ pub fn parse_hooks(value: &ZData, what: &str) -> Result<Vec<HookEntry>, EvalErro
                 })?
                 .iter()
                 .map(|item| {
-                    item.as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| {
-                            EvalError::invalid_form(format!(
-                                "{what}: hook {path:?}: :depends entries must be strings"
-                            ))
-                        })
+                    item.as_str().map(str::to_string).ok_or_else(|| {
+                        EvalError::invalid_form(format!(
+                            "{what}: hook {path:?}: :depends entries must be strings"
+                        ))
+                    })
                 })
                 .collect::<Result<Vec<_>, EvalError>>()?,
             None => Vec::new(),
@@ -810,8 +806,9 @@ const MANIFEST_KEYS: &[&str] = &[
 /// frozen field contract. Unknown keys, wrong shapes and kind/entry
 /// mismatches are named rejections.
 pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError> {
-    let forms = reader::read_program(text)
-        .map_err(|error| EvalError::invalid_form(format!("{what} is not valid zio data: {error}")))?;
+    let forms = reader::read_program(text).map_err(|error| {
+        EvalError::invalid_form(format!("{what} is not valid zio data: {error}"))
+    })?;
     if forms.len() != 1 {
         return Err(EvalError::invalid_form(format!(
             "{what}: expected exactly one data literal, found {}",
@@ -819,9 +816,9 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
         )));
     }
     let data = sexp_to_zdata(&forms[0], what)?;
-    let map = data
-        .as_map()
-        .ok_or_else(|| EvalError::invalid_form(format!("{what}: manifest must be a keyword map")))?;
+    let map = data.as_map().ok_or_else(|| {
+        EvalError::invalid_form(format!("{what}: manifest must be a keyword map"))
+    })?;
 
     for key in map.keys() {
         if !MANIFEST_KEYS.contains(&key.as_str()) {
@@ -848,9 +845,12 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
             "{what}: unknown format {format:?}; expected {ZIOGE_FORMAT:?}"
         )));
     }
-    let version = map.get("format-version").and_then(ZData::as_int).ok_or_else(|| {
-        EvalError::invalid_form(format!("{what}: :format-version must be an integer"))
-    })?;
+    let version = map
+        .get("format-version")
+        .and_then(ZData::as_int)
+        .ok_or_else(|| {
+            EvalError::invalid_form(format!("{what}: :format-version must be an integer"))
+        })?;
     if version != ZIOGE_VERSION as i64 {
         return Err(EvalError::invalid_form(format!(
             "{what}: unsupported format version {version}; expected {ZIOGE_VERSION}"
@@ -895,11 +895,9 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
             .ok_or_else(|| EvalError::invalid_form(format!("{what}: :features must be a vector")))?
             .iter()
             .map(|item| {
-                item.as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| {
-                        EvalError::invalid_form(format!("{what}: :features entries must be strings"))
-                    })
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    EvalError::invalid_form(format!("{what}: :features entries must be strings"))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
@@ -908,19 +906,22 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
         Some(value) => Some(
             value
                 .as_str()
-                .ok_or_else(|| EvalError::invalid_form(format!("{what}: :target must be a string")))?
+                .ok_or_else(|| {
+                    EvalError::invalid_form(format!("{what}: :target must be a string"))
+                })?
                 .to_string(),
         ),
         None => None,
     };
-    let snapshot = map
-        .get("snapshot")
-        .and_then(ZData::as_map)
-        .ok_or_else(|| EvalError::invalid_form(format!("{what}: :snapshot must be a keyword map")))?;
+    let snapshot = map.get("snapshot").and_then(ZData::as_map).ok_or_else(|| {
+        EvalError::invalid_form(format!("{what}: :snapshot must be a keyword map"))
+    })?;
     let snapshot_path = snapshot
         .get("path")
         .and_then(ZData::as_str)
-        .ok_or_else(|| EvalError::invalid_form(format!("{what}: :snapshot :path must be a string")))?
+        .ok_or_else(|| {
+            EvalError::invalid_form(format!("{what}: :snapshot :path must be a string"))
+        })?
         .to_string();
     let snapshot_sha256 = snapshot
         .get("sha256")
@@ -932,7 +933,9 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
     let snapshot_nodes = snapshot
         .get("nodes")
         .and_then(ZData::as_int)
-        .ok_or_else(|| EvalError::invalid_form(format!("{what}: :snapshot :nodes must be an integer")))? as u64;
+        .ok_or_else(|| {
+            EvalError::invalid_form(format!("{what}: :snapshot :nodes must be an integer"))
+        })? as u64;
     if snapshot_path != SNAPSHOT_ENTRY {
         return Err(EvalError::invalid_form(format!(
             "{what}: :snapshot :path must be {SNAPSHOT_ENTRY:?}, found {snapshot_path:?}"
@@ -954,12 +957,9 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
                     EvalError::invalid_form(format!("{what}: :contents :path must be a string"))
                 })?
                 .to_string();
-            let size = entry
-                .get("size")
-                .and_then(ZData::as_int)
-                .ok_or_else(|| {
-                    EvalError::invalid_form(format!("{what}: :contents :size must be an integer"))
-                })? as u64;
+            let size = entry.get("size").and_then(ZData::as_int).ok_or_else(|| {
+                EvalError::invalid_form(format!("{what}: :contents :size must be an integer"))
+            })? as u64;
             let sha256 = entry
                 .get("sha256")
                 .and_then(ZData::as_str)
@@ -967,11 +967,7 @@ pub fn parse_manifest(text: &str, what: &str) -> Result<ZiogeManifest, EvalError
                     EvalError::invalid_form(format!("{what}: :contents :sha256 must be a string"))
                 })?
                 .to_string();
-            Ok::<ContentEntry, EvalError>(ContentEntry {
-                path,
-                size,
-                sha256,
-            })
+            Ok::<ContentEntry, EvalError>(ContentEntry { path, size, sha256 })
         })
         .collect::<Result<Vec<_>, EvalError>>()?;
     let raw = |key: &str| -> Result<Option<ZData>, EvalError> {
@@ -1016,10 +1012,7 @@ pub fn emit_manifest(manifest: &ZiogeManifest) -> String {
     let mut map: BTreeMap<String, ZData> = BTreeMap::new();
     map.insert("schema".into(), ZData::Int(MANIFEST_SCHEMA));
     map.insert("format".into(), ZData::Str(ZIOGE_FORMAT.into()));
-    map.insert(
-        "format-version".into(),
-        ZData::Int(ZIOGE_VERSION as i64),
-    );
+    map.insert("format-version".into(), ZData::Int(ZIOGE_VERSION as i64));
     map.insert("kind".into(), ZData::Str(manifest.kind.as_str().into()));
     if let Some(entry) = &manifest.entry {
         map.insert("entry".into(), ZData::Str(entry.clone()));
@@ -1028,14 +1021,7 @@ pub fn emit_manifest(manifest: &ZiogeManifest) -> String {
     if !manifest.features.is_empty() {
         map.insert(
             "features".into(),
-            ZData::Vec(
-                manifest
-                    .features
-                    .iter()
-                    .cloned()
-                    .map(ZData::Str)
-                    .collect(),
-            ),
+            ZData::Vec(manifest.features.iter().cloned().map(ZData::Str).collect()),
         );
     }
     if let Some(target) = &manifest.target {
@@ -1050,7 +1036,10 @@ pub fn emit_manifest(manifest: &ZiogeManifest) -> String {
         "sha256".to_string(),
         ZData::Str(manifest.snapshot_sha256.clone()),
     );
-    snapshot.insert("nodes".to_string(), ZData::Int(manifest.snapshot_nodes as i64));
+    snapshot.insert(
+        "nodes".to_string(),
+        ZData::Int(manifest.snapshot_nodes as i64),
+    );
     map.insert("snapshot".into(), ZData::Map(snapshot));
     map.insert(
         "contents".into(),
@@ -1262,9 +1251,8 @@ pub fn open_zioge(
         what,
     )?;
     let manifest_bytes = reader.read(MANIFEST_NAME, what)?;
-    let manifest_text = String::from_utf8(manifest_bytes).map_err(|_| {
-        EvalError::invalid_form(format!("{what}: manifest is not valid UTF-8"))
-    })?;
+    let manifest_text = String::from_utf8(manifest_bytes)
+        .map_err(|_| EvalError::invalid_form(format!("{what}: manifest is not valid UTF-8")))?;
     let manifest = parse_manifest(&manifest_text, what)?;
     if !runtime_compatible(&manifest.runtime) {
         return Err(EvalError::invalid_form(format!(
@@ -1398,11 +1386,7 @@ pub fn container_from_graph(
 /// isolation — this parses and repacks, it never evaluates, initializes
 /// or grants anything — and the product is re-opened before returning so
 /// a conversion that would not restore is refused here.
-pub fn convert_legacy(
-    text: &str,
-    limits: &ImageLimits,
-    what: &str,
-) -> Result<Vec<u8>, EvalError> {
+pub fn convert_legacy(text: &str, limits: &ImageLimits, what: &str) -> Result<Vec<u8>, EvalError> {
     let graph = wire::Image::parse(text).map_err(|error| {
         EvalError::invalid_form(format!("{what}: not a legacy zio-image v1 graph: {error}"))
     })?;

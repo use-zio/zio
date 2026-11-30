@@ -348,8 +348,11 @@ fn special_form_function_read_is_catchable_as_symbol_not_found() {
     // VM face: the three-form e-binding has a pre-existing defect on
     // slot-resolve errors (ledger backlog), so catchability pins through
     // the two-form catch.
-    let vm_value = vm_eval("sf-catch", "(try #'defun (catch symbol-not-found \"guided\"))")
-        .unwrap_or_else(|e| panic!("vm: {e}"));
+    let vm_value = vm_eval(
+        "sf-catch",
+        "(try #'defun (catch symbol-not-found \"guided\"))",
+    )
+    .unwrap_or_else(|e| panic!("vm: {e}"));
     assert!(format!("{vm_value:?}").contains("guided"), "{vm_value:?}");
 }
 
@@ -376,7 +379,8 @@ fn bare_special_form_value_read_is_guided() {
 fn special_form_introspection_path_still_works() {
     // The guided hint points at a path that answers: describe-symbol on a
     // special-form name reports the special-form kind with a non-empty doc.
-    let src = "(list (get (describe-symbol 'defun) :kind) (nil? (get (describe-symbol 'defun) :doc)))";
+    let src =
+        "(list (get (describe-symbol 'defun) :kind) (nil? (get (describe-symbol 'defun) :doc)))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("sf-help", src)),
         ("vm", vm_eval("sf-help", src)),

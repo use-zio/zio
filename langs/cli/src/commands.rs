@@ -237,12 +237,8 @@ fn save_command(argv: &[String]) -> Result<(), EvalError> {
     if is_legacy {
         // The old extension remains writable only as the conversion
         // boundary: the graph is exactly what `zio image convert` reads.
-        let image = save::save_named_image_with(
-            &ctx,
-            &roots,
-            &ImageLimits::default(),
-            args.strip_doc,
-        )?;
+        let image =
+            save::save_named_image_with(&ctx, &roots, &ImageLimits::default(), args.strip_doc)?;
         let canonical = image.canonical()?;
         std::fs::write(&args.output, canonical.as_bytes()).map_err(|error| {
             EvalError::custom(format!("cannot write {}: {error}", args.output.display()))

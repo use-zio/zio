@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::EvalError;
-use crate::image::zioge::{parse_zdata, ExternalEntry, ExternalKind, ZData};
+use crate::image::zioge::{ExternalEntry, ExternalKind, ZData, parse_zdata};
 
 pub const BINDINGS_SCHEMA: i64 = 1;
 
@@ -102,9 +102,9 @@ const BINDING_KEYS: &[&str] = &["provider", "ref", "secret"];
 /// errors are named rejections carrying the binding id.
 pub fn parse_bindings(text: &str, what: &str) -> Result<Bindings, EvalError> {
     let data = parse_zdata(text, what)?;
-    let map = data
-        .as_map()
-        .ok_or_else(|| EvalError::invalid_form(format!("{what}: bindings must be a keyword map")))?;
+    let map = data.as_map().ok_or_else(|| {
+        EvalError::invalid_form(format!("{what}: bindings must be a keyword map"))
+    })?;
     for key in map.keys() {
         if key != "schema" && key != "bindings" {
             return Err(EvalError::invalid_form(format!(
@@ -121,10 +121,9 @@ pub fn parse_bindings(text: &str, what: &str) -> Result<Bindings, EvalError> {
             "{what}: unsupported bindings schema {schema}; expected {BINDINGS_SCHEMA}"
         )));
     }
-    let table = map
-        .get("bindings")
-        .and_then(ZData::as_map)
-        .ok_or_else(|| EvalError::invalid_form(format!("{what}: :bindings must be a keyword map")))?;
+    let table = map.get("bindings").and_then(ZData::as_map).ok_or_else(|| {
+        EvalError::invalid_form(format!("{what}: :bindings must be a keyword map"))
+    })?;
     let mut bindings = BTreeMap::new();
     for (id, entry) in table {
         if id.is_empty() {
@@ -133,9 +132,9 @@ pub fn parse_bindings(text: &str, what: &str) -> Result<Bindings, EvalError> {
             )));
         }
         let path = format!("{what}: binding {id:?}");
-        let entry_map = entry.as_map().ok_or_else(|| {
-            EvalError::invalid_form(format!("{path} must be a keyword map"))
-        })?;
+        let entry_map = entry
+            .as_map()
+            .ok_or_else(|| EvalError::invalid_form(format!("{path} must be a keyword map")))?;
         for key in entry_map.keys() {
             if !BINDING_KEYS.contains(&key.as_str()) {
                 return Err(EvalError::invalid_form(format!(
@@ -146,13 +145,10 @@ pub fn parse_bindings(text: &str, what: &str) -> Result<Bindings, EvalError> {
         let provider_text = entry_map
             .get("provider")
             .and_then(ZData::as_str)
-            .ok_or_else(|| {
-                EvalError::invalid_form(format!("{path}: :provider must be a string"))
-            })?
+            .ok_or_else(|| EvalError::invalid_form(format!("{path}: :provider must be a string")))?
             .to_string();
-        let provider = Provider::parse(&provider_text).map_err(|error| {
-            EvalError::invalid_form(format!("{path}: {error}"))
-        })?;
+        let provider = Provider::parse(&provider_text)
+            .map_err(|error| EvalError::invalid_form(format!("{path}: {error}")))?;
         let reference = entry_map
             .get("ref")
             .and_then(ZData::as_str)
@@ -191,20 +187,23 @@ pub fn validate_bindings(
     what: &str,
 ) -> Result<(), EvalError> {
     for (id, binding) in &bindings.bindings {
-        let entry = entries.iter().find(|entry| &entry.id == id).ok_or_else(|| {
-            EvalError::invalid_form(format!(
-                "{what}: binding {id:?} has no contract entry (declared: {})",
-                if entries.is_empty() {
-                    "none".to_string()
-                } else {
-                    entries
-                        .iter()
-                        .map(|entry| format!("{:?}", entry.id))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }
-            ))
-        })?;
+        let entry = entries
+            .iter()
+            .find(|entry| &entry.id == id)
+            .ok_or_else(|| {
+                EvalError::invalid_form(format!(
+                    "{what}: binding {id:?} has no contract entry (declared: {})",
+                    if entries.is_empty() {
+                        "none".to_string()
+                    } else {
+                        entries
+                            .iter()
+                            .map(|entry| format!("{:?}", entry.id))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ))
+            })?;
         let allowed: &[Provider] = match entry.kind {
             ExternalKind::Env => &[Provider::Env],
             ExternalKind::Archive => &[Provider::File],
@@ -264,16 +263,28 @@ mod tests {
     #[test]
     fn unknown_top_level_keys_are_rejected() {
         let error = parse_bindings("{:schema 1 :bindings {} :extra 1}", "b").unwrap_err();
-        assert!(format!("{error}").contains("unknown bindings key"), "{error}");
+        assert!(
+            format!("{error}").contains("unknown bindings key"),
+            "{error}"
+        );
     }
 
     #[test]
     fn empty_ids_and_refs_are_rejected() {
-        let error = parse_bindings(r#"{:schema 1 :bindings {"" {:provider "env" :ref "X"}}}"#, "b")
-            .unwrap_err();
+        let error = parse_bindings(
+            r#"{:schema 1 :bindings {"" {:provider "env" :ref "X"}}}"#,
+            "b",
+        )
+        .unwrap_err();
         assert!(format!("{error}").contains("non-empty"), "{error}");
-        let error = parse_bindings(r#"{:schema 1 :bindings {"db" {:provider "env" :ref ""}}}"#, "b")
-            .unwrap_err();
-        assert!(format!("{error}").contains(":ref must be a non-empty string"), "{error}");
+        let error = parse_bindings(
+            r#"{:schema 1 :bindings {"db" {:provider "env" :ref ""}}}"#,
+            "b",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error}").contains(":ref must be a non-empty string"),
+            "{error}"
+        );
     }
 }

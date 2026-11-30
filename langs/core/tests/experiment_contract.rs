@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use zio_core::experiment::{ExperimentBudgets, ExperimentConfig, ExperimentSession};
 use zio_core::image::zioge::container_from_graph;
-use zio_core::image::{encode_graph, ImageLimits};
+use zio_core::image::{ImageLimits, encode_graph};
 use zio_core::value::Value;
 use zio_core::{Capability, CapabilitySet};
 
@@ -99,10 +99,7 @@ fn seed_environment_starts_at_revision_zero() {
     assert!(!d.closed);
     assert_eq!(d.initial_environment, "seed-source");
     assert!(d.capabilities.is_empty(), "默认不授予任何能力");
-    assert!(
-        d.budgets.max_output_bytes.is_some(),
-        "描述如实携带预算面"
-    );
+    assert!(d.budgets.max_output_bytes.is_some(), "描述如实携带预算面");
     session.close();
 }
 
@@ -220,7 +217,10 @@ fn macro_redefinition_takes_effect() {
     // 宏在步骤（而非种子）里定义：种子是初始环境的一部分，重置会把
     // 种子里的定义带回来；步骤定义的宏随重置消失。
     let session = ExperimentSession::create(config("(def base 21)")).expect("create");
-    let first = value_of(&session.run("define+expand", "(defmacro twice [x] (list '+ x x)) (twice base)"));
+    let first = value_of(&session.run(
+        "define+expand",
+        "(defmacro twice [x] (list '+ x x)) (twice base)",
+    ));
     assert_eq!(first, "42", "第一个宏定义生效");
 
     // 重定义后新的展开生效（同一会话、持久环境）。
@@ -301,10 +301,7 @@ fn observation_marks_output_truncation() {
         "OutputTruncated 事件必须出现在观察里"
     );
     let total: usize = obs.run.output.iter().map(|line| line.len()).sum();
-    assert!(
-        total <= 4096,
-        "保留的输出不超过预算：{total} bytes"
-    );
+    assert!(total <= 4096, "保留的输出不超过预算：{total} bytes");
     assert!(!obs.run.output.is_empty(), "截断前的输出仍然可见");
     session.close();
 }
@@ -379,10 +376,7 @@ fn cancel_stops_a_running_step() {
         std::thread::sleep(Duration::from_millis(30));
         token.store(true, Ordering::SeqCst);
     });
-    let obs = session.run(
-        "runaway",
-        "(defn spin () (spin)) (spin)",
-    );
+    let obs = session.run("runaway", "(defn spin () (spin)) (spin)");
     canceller.join().expect("canceller");
     assert_eq!(error_kind(&obs), "Cancelled", "取消是类型化结果");
     assert!(obs.run.fuel_spent > 0, "取消前的真实消耗被记录");
@@ -485,10 +479,12 @@ fn close_releases_workspace_state() {
 fn seed_image_restores_initial_environment() {
     // 真实 .zioge 容器：编码一个含单根值 42 的图，写盘，再从它创建
     // 实验会话。restore 绑定根名（无名字段时 root-0），实验在其上运行。
-    let image_bytes =
-        container_from_graph(&encode_graph(&[Value::Integer(42)], &ImageLimits::default()).expect(
-            "encode",
-        ), &ImageLimits::default(), "experiment contract").expect("container");
+    let image_bytes = container_from_graph(
+        &encode_graph(&[Value::Integer(42)], &ImageLimits::default()).expect("encode"),
+        &ImageLimits::default(),
+        "experiment contract",
+    )
+    .expect("container");
     let path = temp_file("image", ".zioge");
     std::fs::write(&path, &image_bytes).expect("write image");
 

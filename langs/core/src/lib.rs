@@ -44,9 +44,9 @@ pub mod sexp;
 pub mod span;
 pub mod special;
 pub mod syntax;
-pub mod vfs;
 #[cfg(test)]
 mod testing;
+pub mod vfs;
 pub mod wasm;
 pub mod zos;
 pub use experiment::{

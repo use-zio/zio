@@ -99,7 +99,10 @@ impl IoHost for AuthorityIoHost {
     }
 
     fn file_exists(&self, path: &str) -> Result<bool, EvalError> {
-        Ok(self.entry_stat(path).map(|stat| stat.is_some()).unwrap_or(false))
+        Ok(self
+            .entry_stat(path)
+            .map(|stat| stat.is_some())
+            .unwrap_or(false))
     }
 
     fn canonicalize_path(&self, path: &str) -> Result<String, EvalError> {

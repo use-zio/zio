@@ -3,17 +3,17 @@
 //! payload is digested, and the P1 snapshot gaps (compiled macros,
 //! unnamed compiled functions) close here.
 
-use zio_core::archive::{sha256_hex, write_archive, ArchiveEntry};
+use zio_core::archive::{ArchiveEntry, sha256_hex, write_archive};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
+use zio_core::image::ImageLimits;
 use zio_core::image::restore::restore_image;
 use zio_core::image::wire::Image;
 use zio_core::image::zioge::{
-    convert_legacy, emit_manifest, open_zioge, parse_manifest, runtime_compatible, save_zioge,
-    ImageKind, SaveSpec, MANIFEST_NAME, SNAPSHOT_ENTRY,
+    ImageKind, MANIFEST_NAME, SNAPSHOT_ENTRY, SaveSpec, convert_legacy, emit_manifest, open_zioge,
+    parse_manifest, runtime_compatible, save_zioge,
 };
-use zio_core::image::ImageLimits;
 use zio_core::value::Value;
 
 fn context() -> EvalContext {
@@ -42,8 +42,7 @@ fn zioge_roundtrip_preserves_closures_and_shared_state() {
     bytecode::execute_module(&ctx, &module).unwrap();
     let root = ctx.env.get("c1").expect("c1 binding");
 
-    let bytes =
-        save_zioge(&ctx, &[("c1".to_string(), root)], &limits(), &spec()).expect("save");
+    let bytes = save_zioge(&ctx, &[("c1".to_string(), root)], &limits(), &spec()).expect("save");
     let product = open_zioge(bytes, &limits(), "roundtrip").expect("open");
     assert_eq!(product.manifest.kind, ImageKind::Env);
     assert!(product.manifest.entry.is_none());
@@ -61,7 +60,13 @@ fn zioge_roundtrip_preserves_closures_and_shared_state() {
 fn env_kind_manifest_carries_frozen_fields() {
     let ctx = context();
     let root = bootstrap::eval_source(&ctx, "r.zio", "{:a 1 :b \"x\"}").unwrap();
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &spec()).unwrap();
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     let product = open_zioge(bytes, &limits(), "fields").unwrap();
     let manifest = product.manifest;
     assert_eq!(manifest.snapshot_path, SNAPSHOT_ENTRY);
@@ -107,8 +112,13 @@ fn saves_are_deterministic_and_manifest_emission_is_stable() {
 fn tampered_payloads_fail_closed_on_digest() {
     let ctx = context();
     let root = bootstrap::eval_source(&ctx, "r.zio", "[1 2 3]").unwrap();
-    let bytes =
-        save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &spec()).unwrap();
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     // A valid baseline first.
     open_zioge(bytes.clone(), &limits(), "baseline").expect("baseline open");
 
@@ -133,8 +143,13 @@ fn tampered_payloads_fail_closed_on_digest() {
     // A manifest from a different product does not validate another
     // product's bytes either.
     let other_root = bootstrap::eval_source(&ctx, "r2.zio", "[9]").unwrap();
-    let other =
-        save_zioge(&ctx, &[("root".to_string(), other_root)], &limits(), &spec()).unwrap();
+    let other = save_zioge(
+        &ctx,
+        &[("root".to_string(), other_root)],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     let mut other_reader = zio_core::archive::ArchiveReader::open(other, "swap").unwrap();
     let other_snapshot = other_reader.read(SNAPSHOT_ENTRY, "swap").unwrap();
     let mismatched = write_archive(
@@ -147,8 +162,7 @@ fn tampered_payloads_fail_closed_on_digest() {
     .unwrap();
     let error = open_zioge(mismatched, &limits(), "swap").unwrap_err();
     assert!(
-        error.to_string().contains("digest mismatch")
-            || error.to_string().contains("size"),
+        error.to_string().contains("digest mismatch") || error.to_string().contains("size"),
         "{error}"
     );
 }
@@ -182,7 +196,10 @@ fn app_images_declare_entry_and_env_images_refuse_it() {
         },
     )
     .unwrap_err();
-    assert!(error.to_string().contains("requires a non-empty entry"), "{error}");
+    assert!(
+        error.to_string().contains("requires a non-empty entry"),
+        "{error}"
+    );
 
     // Env with an entry is unrepresentable too.
     let error = save_zioge(
@@ -196,7 +213,10 @@ fn app_images_declare_entry_and_env_images_refuse_it() {
         },
     )
     .unwrap_err();
-    assert!(error.to_string().contains("must not declare an entry"), "{error}");
+    assert!(
+        error.to_string().contains("must not declare an entry"),
+        "{error}"
+    );
 }
 
 // ── Runtime compatibility ────────────────────────────────────────
@@ -237,7 +257,13 @@ fn snapshot_graph_keeps_the_legacy_codec_identity() {
     let parsed = Image::parse(&text).expect("legacy parse still works");
     assert_eq!(parsed, graph);
 
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &spec()).unwrap();
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     let product = open_zioge(bytes, &limits(), "codec").unwrap();
     assert_eq!(product.graph.header.format, "zio-image");
     assert_eq!(product.manifest.runtime, product.graph.header.runtime);
@@ -260,14 +286,18 @@ fn restored_modules_answer_doc_queries_without_source_checkout() {
         ";; Module helpers.\n;; #+DOC_FORMAT: org\n\n;; (twice x)\n;; Doubles the value.\n(defun twice [x] (* 2 x))\n(export twice)\n",
     )
     .expect("write module");
-    let ctx = bootstrap::language_context(
-        bootstrap::ModuleRoots::new(vec![dir.clone()]).expect("roots"),
-    )
-    .expect("bootstrap");
+    let ctx =
+        bootstrap::language_context(bootstrap::ModuleRoots::new(vec![dir.clone()]).expect("roots"))
+            .expect("bootstrap");
     bootstrap::eval_source(&ctx, "q.zio", "(require :helpers)").expect("require");
 
-    let bytes = save_zioge(&ctx, &[("m".to_string(), Value::Integer(1))], &limits(), &spec())
-        .expect("save");
+    let bytes = save_zioge(
+        &ctx,
+        &[("m".to_string(), Value::Integer(1))],
+        &limits(),
+        &spec(),
+    )
+    .expect("save");
     let product = open_zioge(bytes, &limits(), "docs").unwrap();
     let record = product
         .graph
@@ -353,8 +383,13 @@ fn compiled_macros_restore_and_expand() {
         "precondition: the VM compiles defmacro into a closure"
     );
 
-    let bytes =
-        save_zioge(&ctx, &[("twice".to_string(), macro_val)], &limits(), &spec()).unwrap();
+    let bytes = save_zioge(
+        &ctx,
+        &[("twice".to_string(), macro_val)],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     let product = open_zioge(bytes, &limits(), "macro").unwrap();
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &limits())
@@ -374,8 +409,13 @@ fn native_binding_requirements_are_recorded_and_enforced() {
     // sqrt is a native binding: the image declares it, a context without
     // it cannot restore.
     let root = bootstrap::eval_source(&ctx, "r.zio", "(fn [x] (sqrt x))").unwrap();
-    let bytes =
-        save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &spec()).unwrap();
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     let product = open_zioge(bytes, &limits(), "native").unwrap();
     assert!(
         product
@@ -444,12 +484,9 @@ fn legacy_images_convert_explicitly_and_round_trip() {
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();
     let root = ctx.env.get("c").expect("binding");
-    let legacy = zio_core::image::save::save_named_image(
-        &ctx,
-        &[("c".to_string(), root)],
-        &limits(),
-    )
-    .unwrap();
+    let legacy =
+        zio_core::image::save::save_named_image(&ctx, &[("c".to_string(), root)], &limits())
+            .unwrap();
     assert_eq!(legacy.header.format, "zio-image");
     let legacy_text = legacy.canonical().unwrap();
 
@@ -472,7 +509,13 @@ fn legacy_conversion_refuses_non_legacy_input() {
     // a named rejection, never a silent double read.
     let ctx = context();
     let root = bootstrap::eval_source(&ctx, "r.zio", "[1]").unwrap();
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &spec()).unwrap();
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &spec(),
+    )
+    .unwrap();
     let error = convert_legacy(
         std::str::from_utf8(&bytes).unwrap_or("not utf8"),
         &limits(),
@@ -484,7 +527,10 @@ fn legacy_conversion_refuses_non_legacy_input() {
         "{error}"
     );
     let error = convert_legacy("{}", &limits(), "convert").unwrap_err();
-    assert!(error.to_string().contains("not a legacy zio-image"), "{error}");
+    assert!(
+        error.to_string().contains("not a legacy zio-image"),
+        "{error}"
+    );
 }
 
 // ── Recovery hooks (P4): typed manifest shape and save-side checks ──
@@ -522,7 +568,10 @@ fn hook_shape_violations_are_named_rejections() {
         r#"{:path "hooks/a.zio" :sha256 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" :order 1 :extra 1}"#,
     );
     let error = parse_manifest(&text, "m").unwrap_err();
-    assert!(format!("{error}").contains("unknown :hooks field"), "{error}");
+    assert!(
+        format!("{error}").contains("unknown :hooks field"),
+        "{error}"
+    );
 
     // Path outside the reserved hooks/ region.
     let text = manifest_with_hooks(
@@ -537,17 +586,17 @@ fn hook_shape_violations_are_named_rejections() {
     // Bad digest shape.
     let text = manifest_with_hooks(r#"{:path "hooks/a.zio" :sha256 "xyz" :order 1}"#);
     let error = parse_manifest(&text, "m").unwrap_err();
-    assert!(
-        format!("{error}").contains("64 lowercase hex"),
-        "{error}"
-    );
+    assert!(format!("{error}").contains("64 lowercase hex"), "{error}");
 
     // Dangling depends reference.
     let text = manifest_with_hooks(
         r#"{:path "hooks/a.zio" :sha256 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" :order 1 :depends ["hooks/ghost.zio"]}"#,
     );
     let error = parse_manifest(&text, "m").unwrap_err();
-    assert!(format!("{error}").contains("not a declared hook"), "{error}");
+    assert!(
+        format!("{error}").contains("not a declared hook"),
+        "{error}"
+    );
 
     // Dependency cycle.
     let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -573,8 +622,13 @@ fn save_records_hooks_and_verifies_their_sources() {
         depends: Vec::new(),
     }];
     save_spec.extra_entries = vec![ArchiveEntry::new("hooks/init.zio", source)];
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &save_spec)
-        .expect("save with hooks");
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &save_spec,
+    )
+    .expect("save with hooks");
     let product = open_zioge(bytes, &limits(), "open").expect("open");
     let hooks = product.manifest.hooks.expect("manifest records hooks");
     assert_eq!(hooks.len(), 1);
@@ -588,7 +642,10 @@ fn save_records_hooks_and_verifies_their_sources() {
         order: 1,
         depends: Vec::new(),
     }];
-    bad.extra_entries = vec![ArchiveEntry::new("hooks/init.zio", b"(println \"x\")".to_vec())];
+    bad.extra_entries = vec![ArchiveEntry::new(
+        "hooks/init.zio",
+        b"(println \"x\")".to_vec(),
+    )];
     let error =
         save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &bad).unwrap_err();
     assert!(format!("{error}").contains("digest mismatch"), "{error}");
@@ -601,19 +658,28 @@ fn save_records_hooks_and_verifies_their_sources() {
         order: 1,
         depends: Vec::new(),
     }];
-    let error = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &missing)
-        .unwrap_err();
-    assert!(
-        format!("{error}").contains("no container entry"),
-        "{error}"
-    );
+    let error = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &missing,
+    )
+    .unwrap_err();
+    assert!(format!("{error}").contains("no container entry"), "{error}");
 
     // Undeclared resources still cannot occupy the reserved hooks/ region.
     let mut squatter = spec();
-    squatter.extra_entries =
-        vec![ArchiveEntry::new("hooks/sneaky.zio", b"(println \"no\")".to_vec())];
-    let error = save_zioge(&ctx, &[("root".to_string(), root.clone())], &limits(), &squatter)
-        .unwrap_err();
+    squatter.extra_entries = vec![ArchiveEntry::new(
+        "hooks/sneaky.zio",
+        b"(println \"no\")".to_vec(),
+    )];
+    let error = save_zioge(
+        &ctx,
+        &[("root".to_string(), root.clone())],
+        &limits(),
+        &squatter,
+    )
+    .unwrap_err();
     assert!(
         format!("{error}").contains("reserved name or prefix"),
         "{error}"

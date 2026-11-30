@@ -368,11 +368,7 @@ fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
     let parked_stats = gc::thread_heap_stats();
 
     let done = s.resume(&info.token);
-    assert!(
-        done.error.is_none(),
-        "resume failed: {:?}",
-        done.error
-    );
+    assert!(done.error.is_none(), "resume failed: {:?}", done.error);
     assert_eq!(
         done.value,
         Some(Value::Integer(2)),

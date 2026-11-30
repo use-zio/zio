@@ -170,15 +170,9 @@ fn free_refs(expr: &Sexp, names: &HashSet<String>) -> Vec<String> {
                 );
                 found
             }
-            _ => items
-                .iter()
-                .flat_map(|sub| free_refs(sub, names))
-                .collect(),
+            _ => items.iter().flat_map(|sub| free_refs(sub, names)).collect(),
         },
-        Sexp::Vector(items, _) => items
-            .iter()
-            .flat_map(|sub| free_refs(sub, names))
-            .collect(),
+        Sexp::Vector(items, _) => items.iter().flat_map(|sub| free_refs(sub, names)).collect(),
         Sexp::Map(pairs, _) => pairs
             .iter()
             .flat_map(|(k, v)| {
@@ -302,7 +296,11 @@ fn workspace_sources_have_no_sibling_binding_violations() {
     for path in zio_sources(&root) {
         // Dockerfile.zio is Docker syntax wearing a .zio name — `#` is a
         // Docker comment, a Zio dispatch. Not a Zio source.
-        if path.file_name().map(|n| n == "Dockerfile.zio").unwrap_or(false) {
+        if path
+            .file_name()
+            .map(|n| n == "Dockerfile.zio")
+            .unwrap_or(false)
+        {
             continue;
         }
         let rel = path

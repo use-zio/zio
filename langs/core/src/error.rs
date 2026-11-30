@@ -665,10 +665,7 @@ impl EvalError {
 
     /// ADR-081: the `defmethod` target is bound, but to something that
     /// is not a generic function. Catchable as `type-error`.
-    pub fn not_a_generic_function(
-        name: impl Into<String>,
-        found: impl Into<String>,
-    ) -> Self {
+    pub fn not_a_generic_function(name: impl Into<String>, found: impl Into<String>) -> Self {
         EvalError::NotAGenericFunction {
             name: name.into(),
             found: found.into(),
@@ -1044,9 +1041,7 @@ impl EvalError {
         match self {
             Self::SymbolNotFound(s, _) => Self::SymbolNotFound(s, ctx),
             Self::GenericFunctionNotFound(s, _) => Self::GenericFunctionNotFound(s, ctx),
-            Self::NotAGenericFunction {
-                name, found, ..
-            } => Self::NotAGenericFunction {
+            Self::NotAGenericFunction { name, found, .. } => Self::NotAGenericFunction {
                 name,
                 found,
                 span: ctx,

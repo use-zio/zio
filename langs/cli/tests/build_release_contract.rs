@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use zio_core::archive::{sha256_hex, ArchiveEntry, write_archive};
+use zio_core::archive::{ArchiveEntry, sha256_hex, write_archive};
 use zio_core::bootstrap::{ModuleRoots, language_context};
 use zio_core::image::ImageLimits;
 use zio_core::image::restore::restore_image;
@@ -171,8 +171,8 @@ fn rebuilding_in_independent_directories_reproduces_the_artifact() {
 /// size and digest. Every other entry travels untouched — the runner
 /// stamp is the only difference between products.
 fn repack_with_runtime(bytes: Vec<u8>, runtime: &str) -> Vec<u8> {
-    let product = open_zioge(bytes, &ImageLimits::default(), "repack")
-        .expect("open the base container");
+    let product =
+        open_zioge(bytes, &ImageLimits::default(), "repack").expect("open the base container");
     let mut graph = product.graph;
     graph.header.runtime = runtime.to_string();
     let snapshot_text = graph.canonical().expect("canonical graph text");
@@ -243,7 +243,11 @@ fn a_compatible_runner_restores_and_an_incompatible_one_refuses() {
     ctx2.env.set("root".to_string(), roots[0].clone());
     let out = zio_core::bootstrap::eval_source(&ctx2, "use.zio", "((get root 1))")
         .expect("call restored closure");
-    assert_eq!(out, zio_core::value::Value::Integer(42), "restored world computes");
+    assert_eq!(
+        out,
+        zio_core::value::Value::Integer(42),
+        "restored world computes"
+    );
 
     // A different major.minor: the runner refuses BEFORE reading the
     // graph — the typed compatibility error, not a restore failure.
@@ -254,7 +258,10 @@ fn a_compatible_runner_restores_and_an_incompatible_one_refuses() {
         message.contains("runtime compatibility mismatch"),
         "named refusal: {message}"
     );
-    assert!(message.contains(&minor_bumped), "names the required runtime: {message}");
+    assert!(
+        message.contains(&minor_bumped),
+        "names the required runtime: {message}"
+    );
 
     // End to end through the real runner entry: `image inspect` is the
     // zero-execution door, and it fails closed on the foreign stamp.
@@ -275,13 +282,22 @@ fn a_compatible_runner_restores_and_an_incompatible_one_refuses() {
     // Rewriting the stamp on disk, then letting the CLI read the file —
     // the same bytes the library test accepted at same-major.minor.
     let raw = fs::read(dir.join("foreign.zioge")).expect("read");
-    fs::write(dir.join("patched.zioge"), repack_with_runtime(raw.clone(), &patch_bumped))
-        .expect("write patched");
-    fs::write(dir.join("foreign.zioge"), repack_with_runtime(raw, &minor_bumped))
-        .expect("write foreign");
+    fs::write(
+        dir.join("patched.zioge"),
+        repack_with_runtime(raw.clone(), &patch_bumped),
+    )
+    .expect("write patched");
+    fs::write(
+        dir.join("foreign.zioge"),
+        repack_with_runtime(raw, &minor_bumped),
+    )
+    .expect("write foreign");
 
     let patched_out = run_ok(&["image", "inspect", "patched.zioge"], &dir, &home);
-    assert!(patched_out.contains(&format!("runtime: {patch_bumped}")), "{patched_out}");
+    assert!(
+        patched_out.contains(&format!("runtime: {patch_bumped}")),
+        "{patched_out}"
+    );
 
     let foreign_err = run_err(&["image", "inspect", "foreign.zioge"], &dir, &home);
     assert!(

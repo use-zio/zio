@@ -749,7 +749,10 @@ fn experiment_lifecycle_over_the_wire() {
     let record = &step["record"];
     assert_eq!(record["exit_class"], json!("Completed"));
     assert!(record["pid"].as_u64().is_some(), "runner 身份记录 pid");
-    assert!(record["fuel_spent"].as_u64().expect("fuel") > 0, "实际消耗被记录");
+    assert!(
+        record["fuel_spent"].as_u64().expect("fuel") > 0,
+        "实际消耗被记录"
+    );
     assert_eq!(record["budgets"]["fuel"], json!(1000000), "预算如实记录");
 
     // 观察不重放。
@@ -770,7 +773,11 @@ fn experiment_lifecycle_over_the_wire() {
         json!({ "experiment_id": experiment_id, "source": "base" }),
     );
     assert_eq!(step["observation"]["value_text"], json!("40"));
-    assert_eq!(step["observation"]["revision"], json!(1), "重置后修订从 0 重计");
+    assert_eq!(
+        step["observation"]["revision"],
+        json!(1),
+        "重置后修订从 0 重计"
+    );
 
     // 关闭后同一 id 类型化拒绝。
     let closed = server.call_tool(
@@ -795,11 +802,15 @@ fn experiment_sessions_are_isolated_over_the_wire() {
     let a = server.call_tool(
         "experiment_create_session",
         json!({ "seed_source": seed, "capabilities": workspace_caps }),
-    )["experiment_id"].as_u64().expect("a");
+    )["experiment_id"]
+        .as_u64()
+        .expect("a");
     let b = server.call_tool(
         "experiment_create_session",
         json!({ "seed_source": seed, "capabilities": workspace_caps }),
-    )["experiment_id"].as_u64().expect("b");
+    )["experiment_id"]
+        .as_u64()
+        .expect("b");
 
     server.call_tool(
         "experiment_run",
@@ -814,7 +825,11 @@ fn experiment_sessions_are_isolated_over_the_wire() {
         json!({ "experiment_id": b, "source": "(cell-get cell)" }),
     );
     assert_eq!(va["observation"]["value_text"], json!("7"));
-    assert_eq!(vb["observation"]["value_text"], json!("0"), "不同实验互不影响");
+    assert_eq!(
+        vb["observation"]["value_text"],
+        json!("0"),
+        "不同实验互不影响"
+    );
 
     // 同会话步骤共享：工作区文件跨步存续。
     server.call_tool(
@@ -847,7 +862,9 @@ fn experiment_capability_denied_over_the_wire() {
         "类型化能力拒绝: {}",
         step
     );
-    let message = step["observation"]["error_message"].as_str().expect("message");
+    let message = step["observation"]["error_message"]
+        .as_str()
+        .expect("message");
     assert!(message.contains("FileRead"), "{message}");
     assert_eq!(step["record"]["exit_class"], json!("LanguageError"));
 }
@@ -885,10 +902,7 @@ fn experiment_cancel_over_the_wire() {
     );
     assert_eq!(cancelled["ok"], json!(true));
     assert!(
-        cancelled["note"]
-            .as_str()
-            .expect("note")
-            .contains("dead"),
+        cancelled["note"].as_str().expect("note").contains("dead"),
         "取消如实声明会话死亡: {cancelled}"
     );
 
@@ -907,7 +921,11 @@ fn experiment_cancel_over_the_wire() {
         json!("Cancelled"),
         "取消是结构化类别: {payload}"
     );
-    assert_eq!(payload["record"]["signal"], json!(9), "组 SIGKILL 信号如实记录");
+    assert_eq!(
+        payload["record"]["signal"],
+        json!(9),
+        "组 SIGKILL 信号如实记录"
+    );
 
     // 会话死亡后的 run：SessionDead 结构化拒绝（非 panic 冒充）。
     let after = server.call_tool(

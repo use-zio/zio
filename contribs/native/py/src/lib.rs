@@ -387,7 +387,9 @@ pub fn install(ctx: &EvalContext, policy: PyPolicy) {
             let module = string(&args[0])?;
             let function = string(&args[1])?;
             let arguments = match &args[2] {
-                Value::Vector(_) | Value::List(_, _) => zio_core::builtins::json::to_json(&args[2])?,
+                Value::Vector(_) | Value::List(_, _) => {
+                    zio_core::builtins::json::to_json(&args[2])?
+                }
                 other => {
                     return Err(EvalError::type_error("vector or list", other.value_type()));
                 }

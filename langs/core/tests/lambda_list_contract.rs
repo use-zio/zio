@@ -122,8 +122,14 @@ fn too_many_args_is_a_typed_condition_on_every_face() {
     // The uncaught-condition surface proves the guard signalled a real
     // condition (the old false green matched the error TEXT of a plain
     // symbol-not-found). All three faces, same category.
-    faces_error("(do (defun m (a &optional (b 7)) a) (m 1 2 3))", "uncaught-condition");
-    faces_error("(do (defun m (a &optional (b 7)) a) (m 1 2 3))", "too-many-args");
+    faces_error(
+        "(do (defun m (a &optional (b 7)) a) (m 1 2 3))",
+        "uncaught-condition",
+    );
+    faces_error(
+        "(do (defun m (a &optional (b 7)) a) (m 1 2 3))",
+        "too-many-args",
+    );
 }
 
 #[test]

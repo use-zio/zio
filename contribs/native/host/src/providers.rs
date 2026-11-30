@@ -23,19 +23,19 @@ pub mod database;
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
-use zio_core::archive_tar::{extract_tar_gz, GZIP_MAGIC, TarLimits};
+use zio_core::archive_tar::{GZIP_MAGIC, TarLimits, extract_tar_gz};
 use zio_core::bindings::Binding;
 use zio_core::error::EvalError;
 use zio_core::gc::{Gc, Trace};
+use zio_core::image::zioge::{ExternalEntry, ExternalKind};
 use zio_core::io::IoHost;
 use zio_core::value::{ObjectCell, Value};
-use zio_core::vfs::{normalize_vfs_path, ExternalMount};
+use zio_core::vfs::{ExternalMount, normalize_vfs_path};
 use zio_core::zos::object::{Class, ObjectFlags, ObjectHeader, ZosObject};
-use zio_core::image::zioge::{ExternalEntry, ExternalKind};
 
 use crate::HostPolicy;
 use database::DatabaseTarget;
@@ -77,8 +77,9 @@ impl SecretHandle {
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
-        
-            doc: Default::default(),});
+
+            doc: Default::default(),
+        });
         SecretHandle {
             header: ObjectHeader {
                 class,
@@ -186,8 +187,9 @@ impl PublicKeyHandle {
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
-        
-            doc: Default::default(),});
+
+            doc: Default::default(),
+        });
         PublicKeyHandle {
             header: ObjectHeader {
                 class,
@@ -282,7 +284,9 @@ fn pem_label_of(material: &[u8]) -> Result<Option<String>, String> {
     for line in text.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("-----BEGIN ") {
-            let label_text = rest.strip_suffix("-----").ok_or("unterminated BEGIN line")?;
+            let label_text = rest
+                .strip_suffix("-----")
+                .ok_or("unterminated BEGIN line")?;
             if label_text.is_empty() {
                 return Err("empty PEM label".into());
             }
@@ -636,7 +640,9 @@ impl ExternalResolver {
                 "invalid-input: {path}: public-key contract requires :{field}"
             ))
         };
-        let expected_fingerprint = entry.str_field("identity").ok_or_else(|| missing("identity"))?;
+        let expected_fingerprint = entry
+            .str_field("identity")
+            .ok_or_else(|| missing("identity"))?;
         if expected_fingerprint.len() != 64
             || !expected_fingerprint
                 .chars()
@@ -647,7 +653,9 @@ impl ExternalResolver {
                  (64 lowercase hex characters)"
             )));
         }
-        let algorithm = entry.str_field("algorithm").ok_or_else(|| missing("algorithm"))?;
+        let algorithm = entry
+            .str_field("algorithm")
+            .ok_or_else(|| missing("algorithm"))?;
         if !matches!(algorithm, "ed25519" | "rsa" | "ecdsa" | "x509") {
             return Err(EvalError::custom(format!(
                 "invalid-input: {path}: unsupported :algorithm {algorithm:?} (delivered: ed25519, rsa, ecdsa, x509)"
@@ -723,14 +731,14 @@ impl ExternalResolver {
                  contract identity {expected_fingerprint}"
             )));
         }
-        Ok(Resolved::PublicKey(Value::Object(Gc::new(ObjectCell::new(
-            Box::new(PublicKeyHandle::new(
+        Ok(Resolved::PublicKey(Value::Object(Gc::new(
+            ObjectCell::new(Box::new(PublicKeyHandle::new(
                 &entry.id,
                 algorithm,
                 &fingerprint,
                 material,
-            )),
-        )))))
+            ))),
+        ))))
     }
 
     // ── archive ──────────────────────────────────────────────────
@@ -756,12 +764,18 @@ impl ExternalResolver {
             ))
         };
         let sha256 = entry.str_field("sha256").ok_or_else(|| missing("sha256"))?;
-        if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        if sha256.len() != 64
+            || !sha256
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
             return Err(EvalError::custom(format!(
                 "invalid-input: {path}: :sha256 must be 64 lowercase hex characters"
             )));
         }
-        let max_bytes = entry.int_field("max-bytes").ok_or_else(|| missing("max-bytes"))?;
+        let max_bytes = entry
+            .int_field("max-bytes")
+            .ok_or_else(|| missing("max-bytes"))?;
         if max_bytes <= 0 {
             return Err(EvalError::custom(format!(
                 "invalid-input: {path}: :max-bytes must be positive"
@@ -778,7 +792,9 @@ impl ExternalResolver {
                 )));
             }
         }
-        let mount_point = entry.str_field("mount-point").ok_or_else(|| missing("mount-point"))?;
+        let mount_point = entry
+            .str_field("mount-point")
+            .ok_or_else(|| missing("mount-point"))?;
         let mount_point = normalize_vfs_path(mount_point).map_err(|error| {
             EvalError::custom(format!("invalid-input: {path}: :mount-point: {error}"))
         })?;
@@ -934,7 +950,11 @@ impl ExternalResolver {
                 )));
             }
         };
-        if self.read_roots.iter().any(|root| canonical.starts_with(root)) {
+        if self
+            .read_roots
+            .iter()
+            .any(|root| canonical.starts_with(root))
+        {
             Ok(canonical)
         } else {
             Err(EvalError::custom(format!(

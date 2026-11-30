@@ -218,9 +218,7 @@ pub fn install_image_resources(
                     .map_err(|_| EvalError::custom("resource reader poisoned"))?;
                 let bytes = reader
                     .read(name, "host/resource-read")
-                    .map_err(|error| {
-                        EvalError::custom(format!("resource-read: {error}"))
-                    })?;
+                    .map_err(|error| EvalError::custom(format!("resource-read: {error}")))?;
                 Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
             }
         }))),
@@ -237,9 +235,7 @@ pub fn install_image_resources(
                     .map_err(|_| EvalError::custom("resource reader poisoned"))?;
                 let bytes = reader
                     .read(name, "host/resource-bytes")
-                    .map_err(|error| {
-                        EvalError::custom(format!("resource-read: {error}"))
-                    })?;
+                    .map_err(|error| EvalError::custom(format!("resource-read: {error}")))?;
                 Ok(storage::buffer(bytes))
             }
         }))),

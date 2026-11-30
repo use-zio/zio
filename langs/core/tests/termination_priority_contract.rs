@@ -26,8 +26,7 @@ fn eval_with(defaults: SessionDefaults, source: &str) -> Result<String, String> 
     if let Some(error) = r.error {
         return Err(format!("{error}"));
     }
-    Ok(r
-        .value
+    Ok(r.value
         .map(|v| v.to_string())
         .unwrap_or_else(|| "nil".to_string()))
 }
@@ -54,9 +53,7 @@ fn budget_exhausted_in_cleanup_folds_under_the_original_error() {
     // consumes is what remains after the body's own failure.
     let error = eval_with(
         fuel(100_000),
-        &format!(
-            "{SPIN_DEF}(unwind-protect (error! 'boom \"original-failure\") (spin 5000))"
-        ),
+        &format!("{SPIN_DEF}(unwind-protect (error! 'boom \"original-failure\") (spin 5000))"),
     )
     .expect_err("budget must stop the cleanup");
     assert!(
@@ -83,9 +80,7 @@ fn budget_exhausted_exactly_before_the_cleanup_starts_folds_the_same_way() {
     // in the unwind — same observable contract.
     let error = eval_with(
         fuel(100_000),
-        &format!(
-            "{SPIN_DEF}(unwind-protect (error! 'boom \"original-failure\") (spin 50000))"
-        ),
+        &format!("{SPIN_DEF}(unwind-protect (error! 'boom \"original-failure\") (spin 50000))"),
     )
     .expect_err("budget must stop the cleanup");
     assert!(
@@ -166,11 +161,8 @@ fn cancel_flag_beats_everything_at_the_envelope() {
 
 #[test]
 fn fuel_ceiling_without_cleanups_reaches_the_host_bare() {
-    let error = eval_with(
-        fuel(300),
-        &format!("{SPIN_DEF}(spin 100000)"),
-    )
-    .expect_err("fuel ceiling must stop the run");
+    let error = eval_with(fuel(300), &format!("{SPIN_DEF}(spin 100000)"))
+        .expect_err("fuel ceiling must stop the run");
     assert!(
         error.contains("step limit") || error.contains("execution stopped"),
         "bare budget stop stays a bare budget error: {error}"

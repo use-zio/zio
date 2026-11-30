@@ -5,7 +5,6 @@
 //! 不符、超限、格式不符全部 fail-closed 且错误可区分；secret 明文、
 //! env 值与连接串凭据不出现在任何错误文案里。
 
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,17 +13,15 @@ use sha2::{Digest, Sha256};
 use zio_core::bindings::{parse_bindings, validate_bindings};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
-use zio_core::image::zioge::{
-    open_zioge, parse_external, parse_zdata, save_zioge, ExternalEntry, ZData,
-};
 use zio_core::image::ImageLimits;
+use zio_core::image::zioge::{
+    ExternalEntry, ZData, open_zioge, parse_external, parse_zdata, save_zioge,
+};
 use zio_core::io::{BufferIoHost, IoHost};
 use zio_core::vfs::VfsHost;
-use zio_host::providers::database::{bind_database, check_database, DatabaseDriver};
-use zio_host::providers::{
-    ExternalResolver, PublicKeyHandle, Resolved, SecretHandle,
-};
 use zio_host::HostPolicy;
+use zio_host::providers::database::{DatabaseDriver, bind_database, check_database};
+use zio_host::providers::{ExternalResolver, PublicKeyHandle, Resolved, SecretHandle};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -75,18 +72,14 @@ fn sha256_file(path: &Path) -> String {
 
 fn entry(text: &str) -> ExternalEntry {
     let data = parse_zdata(text, "contract").expect("entry data");
-    let entries =
-        parse_external(&ZData::Vec(vec![data]), "contract").expect("entry shape");
+    let entries = parse_external(&ZData::Vec(vec![data]), "contract").expect("entry shape");
     entries.into_iter().next().expect("one entry")
 }
 
 fn resolver(granted_env: &[&str], read_root: &Path) -> ExternalResolver {
     let policy = HostPolicy {
         read_roots: vec![read_root.to_path_buf()],
-        environment: granted_env
-            .iter()
-            .map(|name| name.to_string())
-            .collect(),
+        environment: granted_env.iter().map(|name| name.to_string()).collect(),
         ..Default::default()
     };
     ExternalResolver::new(&policy).expect("resolver")
@@ -101,7 +94,11 @@ fn resolve(
     let bindings = one_binding(&contract.id, provider, reference);
     validate_bindings(&bindings, std::slice::from_ref(contract), "bind")
         .expect("binding matches contract");
-    resolver.resolve(contract, bindings.get(&contract.id).expect("binding"), "resolve")
+    resolver.resolve(
+        contract,
+        bindings.get(&contract.id).expect("binding"),
+        "resolve",
+    )
 }
 
 /// 单条绑定文档：id 必须对应契约条目 id（未声明的 binding id 被拒绝）。
@@ -115,7 +112,6 @@ fn one_binding(id: &str, provider: &str, reference: &str) -> zio_core::bindings:
     document.push_str("\"}}}");
     parse_bindings(&document, "bindings").expect("bindings parse")
 }
-
 
 fn set_env(name: &str, value: &str) {
     // 测试进程内唯一的进程全局状态；变量名互不重叠。
@@ -172,7 +168,11 @@ fn env_contract(id: &str, name: &str, value_type: &str) -> ExternalEntry {
 
 /// 每个测试独立的环境变量名：测试并行运行，进程全局变量不共享。
 fn unique_var(tag: &str) -> String {
-    format!("ZIO_P3_TEST_{}_{}", tag, NEXT.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "ZIO_P3_TEST_{}_{}",
+        tag,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 #[test]
@@ -185,27 +185,35 @@ fn env_whitelist_injection_resolves_typed_values() {
     set_env(&var_tls, "true");
     let r = resolver(&[&var_a, &var_replicas, &var_tls], Path::new("/tmp"));
 
-    let Resolved::Env(value) =
-        resolve(&r, &env_contract("db-main", "LOGICAL_DB", "string"), "env", &var_a)
-            .expect("resolve")
-    else {
+    let Resolved::Env(value) = resolve(
+        &r,
+        &env_contract("db-main", "LOGICAL_DB", "string"),
+        "env",
+        &var_a,
+    )
+    .expect("resolve") else {
         panic!("expected env value");
     };
     assert_eq!(value.id, "db-main");
     assert_eq!(value.name, "LOGICAL_DB");
-    assert_eq!(value.value, zio_core::value::Value::String("postgres://db.example/app".into()));
+    assert_eq!(
+        value.value,
+        zio_core::value::Value::String("postgres://db.example/app".into())
+    );
 
-    let Resolved::Env(value) =
-        resolve(&r, &env_contract("replicas", "REPLICAS", "integer"), "env", &var_replicas)
-            .expect("resolve")
-    else {
+    let Resolved::Env(value) = resolve(
+        &r,
+        &env_contract("replicas", "REPLICAS", "integer"),
+        "env",
+        &var_replicas,
+    )
+    .expect("resolve") else {
         panic!("expected env value");
     };
     assert_eq!(value.value, zio_core::value::Value::Integer(12));
 
     let Resolved::Env(value) =
-        resolve(&r, &env_contract("tls", "TLS", "boolean"), "env", &var_tls)
-            .expect("resolve")
+        resolve(&r, &env_contract("tls", "TLS", "boolean"), "env", &var_tls).expect("resolve")
     else {
         panic!("expected env value");
     };
@@ -246,14 +254,24 @@ fn env_missing_and_ungranted_are_distinct_typed_failures() {
     let var = unique_var("MISSING");
     // 白名单里没有这个变量：capability-denied（授权问题）。
     let r = resolver(&[], Path::new("/tmp"));
-    let error = expect_error(resolve(&r, &env_contract("db", "DB", "string"), "env", &var));
+    let error = expect_error(resolve(
+        &r,
+        &env_contract("db", "DB", "string"),
+        "env",
+        &var,
+    ));
     assert!(error.contains("capability-denied"), "{error}");
     assert!(error.contains(&var), "{error}");
 
     // 白名单里给了但宿主环境里不存在：missing-required-resource（身份问题）。
     let r = resolver(&[&var], Path::new("/tmp"));
     unset_env(&var);
-    let error = expect_error(resolve(&r, &env_contract("db-b", "DB_B", "string"), "env", &var));
+    let error = expect_error(resolve(
+        &r,
+        &env_contract("db-b", "DB_B", "string"),
+        "env",
+        &var,
+    ));
     assert!(error.contains("missing-required-resource"), "{error}");
     assert!(error.contains("db-b"), "{error}");
     assert!(error.contains(&var), "{error}");
@@ -276,7 +294,9 @@ fn env_secret_flag_delivers_an_opaque_handle() {
         parse_bindings(&document, "bindings").unwrap()
     };
     validate_bindings(&bindings, std::slice::from_ref(&contract), "bind").unwrap();
-    let resolved = r.resolve(&contract, bindings.get(&contract.id).unwrap(), "resolve").expect("resolve");
+    let resolved = r
+        .resolve(&contract, bindings.get(&contract.id).unwrap(), "resolve")
+        .expect("resolve");
     let Resolved::Secret(handle_value) = resolved else {
         panic!("secret:true env binding must yield an opaque handle");
     };
@@ -291,7 +311,10 @@ fn env_secret_flag_delivers_an_opaque_handle() {
     assert_eq!(handle.plaintext(), "hunter2-do-not-print");
     // 不可序列化。
     let error = zio_core::builtins::json::to_json(&handle_value).unwrap_err();
-    assert!(format!("{error}").contains("unsupported JSON value"), "{error}");
+    assert!(
+        format!("{error}").contains("unsupported JSON value"),
+        "{error}"
+    );
     unset_env(&var_secret);
 }
 
@@ -304,16 +327,23 @@ fn secret_file_handle_is_opaque_and_redacted() {
     let r = resolver(&[], scratch.root());
 
     let contract = entry(r#"{:id "api-key" :kind "secret" :purpose "upstream auth"}"#);
-    let Resolved::Secret(handle_value) =
-        resolve(&r, &contract, "file", &scratch.root().join("api.key").to_string_lossy())
-            .expect("resolve")
-    else {
+    let Resolved::Secret(handle_value) = resolve(
+        &r,
+        &contract,
+        "file",
+        &scratch.root().join("api.key").to_string_lossy(),
+    )
+    .expect("resolve") else {
         panic!("expected secret handle");
     };
     assert_eq!(format!("{handle_value}"), "#<secret api-key>");
     assert!(!format!("{handle_value:?}").contains("file-secret-content"));
     let handle = SecretHandle::from_value(&handle_value).expect("handle");
-    assert_eq!(handle.plaintext(), "file-secret-content", "trailing newline stripped");
+    assert_eq!(
+        handle.plaintext(),
+        "file-secret-content",
+        "trailing newline stripped"
+    );
 
     // 缺失文件：missing-required-resource，带逻辑 id，无明文。
     let error = expect_error(resolve(
@@ -343,10 +373,13 @@ fn secret_handle_into_zioge_save_is_refused_with_object_path() {
     scratch.write("api.key", b"the-plaintext-value");
     let r = resolver(&[], scratch.root());
     let contract = entry(r#"{:id "api-key" :kind "secret"}"#);
-    let Resolved::Secret(handle) =
-        resolve(&r, &contract, "file", &scratch.root().join("api.key").to_string_lossy())
-            .expect("resolve")
-    else {
+    let Resolved::Secret(handle) = resolve(
+        &r,
+        &contract,
+        "file",
+        &scratch.root().join("api.key").to_string_lossy(),
+    )
+    .expect("resolve") else {
         panic!("expected handle");
     };
 
@@ -409,7 +442,9 @@ fn archive_resolves_verifies_and_mounts_read_only() {
     let error = vfs.read_file("/res/assets/nope.txt").unwrap_err();
     assert!(format!("{error}").contains("no such file"), "{error}");
     // 授予范围之外：挂载点以外的路径到不了绑定宿主。
-    let error = vfs.read_file(&scratch.root().join("assets.tar.gz").to_string_lossy()).unwrap_err();
+    let error = vfs
+        .read_file(&scratch.root().join("assets.tar.gz").to_string_lossy())
+        .unwrap_err();
     assert!(format!("{error}").contains("no such file"), "{error}");
 
     // 关闭即清理：所有引用释放后 staging 目录不残留。
@@ -477,7 +512,12 @@ fn archive_digest_and_budget_and_format_failures_are_distinct() {
     let contract = entry(&format!(
         r#"{{:id "assets" :kind "archive" :sha256 {sha:?} :max-bytes 1048576 :formats ["tar.gz"] :mount-point "/res"}}"#
     ));
-    let error = expect_error(resolve(&r, &contract, "file", &scratch.root().join("gone.tar.gz").to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "file",
+        &scratch.root().join("gone.tar.gz").to_string_lossy(),
+    ));
     assert!(error.contains("missing-required-resource"), "{error}");
     assert!(error.contains("assets"), "{error}");
 
@@ -486,7 +526,12 @@ fn archive_digest_and_budget_and_format_failures_are_distinct() {
     let outside_archive = outside.root().join("a.tar.gz");
     write_tar_gz(&outside_archive, &files);
     let contract = archive_entry(&outside_archive, "/res", 1 << 20);
-    let error = expect_error(resolve(&r, &contract, "file", &outside_archive.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "file",
+        &outside_archive.to_string_lossy(),
+    ));
     assert!(error.contains("capability-denied"), "{error}");
 }
 
@@ -510,7 +555,12 @@ fn archive_hostile_entries_never_land() {
 
     let contract = archive_entry(&archive_path, "/res", 1 << 20);
     let r = resolver(&[], scratch.root());
-    let error = expect_error(resolve(&r, &contract, "file", &archive_path.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "file",
+        &archive_path.to_string_lossy(),
+    ));
     assert!(error.contains("archive-verification-failed"), "{error}");
     assert!(error.contains("is a link"), "{error}");
     // 拒绝后不残留本进程的 staging 目录（并行测试可能在解包中途——
@@ -567,17 +617,24 @@ fn archive_mount_conflict_is_a_configuration_error() {
 fn zioge_with_env_contract() -> Vec<ExternalEntry> {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
     let root = bootstrap::eval_source(&ctx, "r.zio", "[1]").unwrap();
-    let external = vec![parse_zdata(
-        r#"{:id "db-main" :kind "env" :name "LOGICAL_DB" :type "string"}"#,
-        "spec",
-    )
-    .expect("entry")];
+    let external = vec![
+        parse_zdata(
+            r#"{:id "db-main" :kind "env" :name "LOGICAL_DB" :type "string"}"#,
+            "spec",
+        )
+        .expect("entry"),
+    ];
     let spec = zio_core::image::zioge::SaveSpec {
         external: external.clone(),
         ..Default::default()
     };
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root)], &ImageLimits::default(), &spec)
-        .expect("save");
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root)],
+        &ImageLimits::default(),
+        &spec,
+    )
+    .expect("save");
     let product = open_zioge(bytes, &ImageLimits::default(), "e2e").expect("open");
     product.manifest.external.expect("contract")
 }
@@ -655,10 +712,19 @@ fn negative_bindings_fail_with_distinguishable_errors() {
     let unknown_provider = format!("{error}");
 
     // 三类错误彼此可区分。
-    assert!(granted_denied.contains("capability-denied"), "{granted_denied}");
+    assert!(
+        granted_denied.contains("capability-denied"),
+        "{granted_denied}"
+    );
     assert!(missing.contains("missing-required-resource"), "{missing}");
-    assert!(type_error.contains("invalid-input") && type_error.contains("is not an integer"), "{type_error}");
-    assert!(unknown_provider.contains("unknown provider"), "{unknown_provider}");
+    assert!(
+        type_error.contains("invalid-input") && type_error.contains("is not an integer"),
+        "{type_error}"
+    );
+    assert!(
+        unknown_provider.contains("unknown provider"),
+        "{unknown_provider}"
+    );
     assert_ne!(granted_denied, missing);
     unset_env(&var);
 }
@@ -701,7 +767,10 @@ fn seed_sqlite(path: &Path, rows: i64, marker: bool) {
     connection.close().expect("close seed");
 }
 
-fn sqlite_target(entry: &ExternalEntry, reference: &str) -> zio_host::providers::database::DatabaseTarget {
+fn sqlite_target(
+    entry: &ExternalEntry,
+    reference: &str,
+) -> zio_host::providers::database::DatabaseTarget {
     let bindings = one_binding(&entry.id, "sqlite", reference);
     validate_bindings(&bindings, std::slice::from_ref(entry), "bind").unwrap();
     bind_database(entry, bindings.get(&entry.id).unwrap(), "bind").expect("bind")
@@ -756,7 +825,11 @@ fn sqlite_corrupt_file_is_connection_failed() {
     let scratch = Scratch::new("sqlite-corrupt");
     let db = scratch.write("corrupt.db", b"this is not a database at all");
     let contract = sqlite_entry("{}", "[]");
-    let error = match check_database(&sqlite_target(&contract, &db.to_string_lossy()), &contract, "check") {
+    let error = match check_database(
+        &sqlite_target(&contract, &db.to_string_lossy()),
+        &contract,
+        "check",
+    ) {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
@@ -780,7 +853,10 @@ fn sqlite_schema_incompatible_is_typed() {
         Ok(_) => panic!("must fail"),
     };
     assert!(error.contains("schema-incompatible"), "{error}");
-    assert!(error.contains(r#""3""#) && error.contains(r#""9""#), "{error}");
+    assert!(
+        error.contains(r#""3""#) && error.contains(r#""9""#),
+        "{error}"
+    );
 
     // 缺版本表。
     let contract = sqlite_entry(
@@ -791,7 +867,10 @@ fn sqlite_schema_incompatible_is_typed() {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
-    assert!(error.contains("schema-incompatible") && error.contains("missing"), "{error}");
+    assert!(
+        error.contains("schema-incompatible") && error.contains("missing"),
+        "{error}"
+    );
 
     // 缺必需表。
     let contract = sqlite_entry(r#"{:tables ["orders"]}"#, "[]");
@@ -799,7 +878,10 @@ fn sqlite_schema_incompatible_is_typed() {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
-    assert!(error.contains("schema-incompatible") && error.contains("orders"), "{error}");
+    assert!(
+        error.contains("schema-incompatible") && error.contains("orders"),
+        "{error}"
+    );
 
     // 缺必需列。
     let contract = sqlite_entry(r#"{:columns {"users" ["id" "phone"]}}"#, "[]");
@@ -807,7 +889,10 @@ fn sqlite_schema_incompatible_is_typed() {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
-    assert!(error.contains("schema-incompatible") && error.contains("phone"), "{error}");
+    assert!(
+        error.contains("schema-incompatible") && error.contains("phone"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -827,7 +912,10 @@ fn sqlite_missing_dataset_is_typed() {
     assert!(error.contains("users") && error.contains("99"), "{error}");
 
     // 标记行缺失。
-    let contract = sqlite_entry("{}", r#"[{:name "users" :marker {:column "email" :value "nobody@nowhere"}}]"#);
+    let contract = sqlite_entry(
+        "{}",
+        r#"[{:name "users" :marker {:column "email" :value "nobody@nowhere"}}]"#,
+    );
     let error = match check_database(&sqlite_target(&contract, &reference), &contract, "check") {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
@@ -841,7 +929,10 @@ fn sqlite_missing_dataset_is_typed() {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
-    assert!(error.contains("missing-dataset") && error.contains("table missing"), "{error}");
+    assert!(
+        error.contains("missing-dataset") && error.contains("table missing"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -855,7 +946,10 @@ fn sqlite_snapshot_mismatch_never_restores_automatically() {
         use rusqlite::Connection;
         let connection = Connection::open(&db).expect("reopen");
         connection
-            .execute("INSERT INTO users (id, email) VALUES (42, 'new@example')", [])
+            .execute(
+                "INSERT INTO users (id, email) VALUES (42, 'new@example')",
+                [],
+            )
             .expect("evolve");
         connection.close().expect("close");
     }
@@ -869,7 +963,11 @@ fn sqlite_snapshot_mismatch_never_restores_automatically() {
     };
     assert!(error.contains("snapshot-mismatch"), "{error}");
     // 不自动恢复：库文件原样未动。
-    assert_eq!(sha256_file(&db), digest_before, "restore is never automatic");
+    assert_eq!(
+        sha256_file(&db),
+        digest_before,
+        "restore is never automatic"
+    );
 
     // :memory: 目标：快照不适用；无 schema 要求时检查通过。
     let contract = sqlite_entry("{}", "[]");
@@ -890,7 +988,10 @@ fn sqlite_identifier_injection_is_typed_rejected() {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
-    assert!(error.contains("invalid-input") && error.contains("identifier"), "{error}");
+    assert!(
+        error.contains("invalid-input") && error.contains("identifier"),
+        "{error}"
+    );
 }
 
 // ── public-key provider ──────────────────────────────────────────
@@ -922,13 +1023,17 @@ fn public_key_material_resolves_when_fingerprint_matches() {
     let fingerprint = write_pem(
         &material,
         "PUBLIC KEY",
-        &["MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA", "aGVsbG8gc2lnbmluZyBtYXRlcmlhbA=="],
+        &[
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA",
+            "aGVsbG8gc2lnbmluZyBtYXRlcmlhbA==",
+        ],
     );
     let r = resolver(&[], scratch.root());
     let contract = public_key_entry(&fingerprint, "ed25519");
     let bindings = one_binding("signing", "public-key", &material.to_string_lossy());
     validate_bindings(&bindings, std::slice::from_ref(&contract), "bind").expect("binding");
-    let resolved = r.resolve(&contract, bindings.get("signing").unwrap(), "resolve")
+    let resolved = r
+        .resolve(&contract, bindings.get("signing").unwrap(), "resolve")
         .expect("resolve");
     let Resolved::PublicKey(handle_value) = resolved else {
         panic!("expected public-key handle");
@@ -941,7 +1046,10 @@ fn public_key_material_resolves_when_fingerprint_matches() {
     assert_eq!(handle.algorithm(), "ed25519");
     // 不可序列化。
     let error = zio_core::builtins::json::to_json(&handle_value).unwrap_err();
-    assert!(format!("{error}").contains("unsupported JSON value"), "{error}");
+    assert!(
+        format!("{error}").contains("unsupported JSON value"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -951,7 +1059,10 @@ fn public_key_failures_are_typed_and_distinguishable() {
     let fingerprint = write_pem(
         &material,
         "PUBLIC KEY",
-        &["MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA", "aGVsbG8gc2lnbmluZyBtYXRlcmlhbA=="],
+        &[
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA",
+            "aGVsbG8gc2lnbmluZyBtYXRlcmlhbA==",
+        ],
     );
     let r = resolver(&[], scratch.root());
     let reference = material.to_string_lossy().to_string();
@@ -960,13 +1071,21 @@ fn public_key_failures_are_typed_and_distinguishable() {
     let contract = public_key_entry(&"0".repeat(64), "ed25519");
     let error = expect_error(resolve(&r, &contract, "public-key", &reference));
     assert!(error.contains("public-key-verification-failed"), "{error}");
-    assert!(error.contains("fingerprint") && error.contains(&fingerprint), "{error}");
+    assert!(
+        error.contains("fingerprint") && error.contains(&fingerprint),
+        "{error}"
+    );
 
     // 格式坏：PEM 有 BEGIN 无 END。
     let broken = scratch.root().join("broken.pem");
     std::fs::write(&broken, "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgk\n").expect("write");
     let contract = public_key_entry(&sha256_file(&broken), "ed25519");
-    let error = expect_error(resolve(&r, &contract, "public-key", &broken.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &broken.to_string_lossy(),
+    ));
     assert!(error.contains("public-key-verification-failed"), "{error}");
     assert!(error.contains("not valid PEM or DER"), "{error}");
 
@@ -978,13 +1097,23 @@ fn public_key_failures_are_typed_and_distinguishable() {
     )
     .expect("write");
     let contract = public_key_entry(&sha256_file(&junk), "ed25519");
-    let error = expect_error(resolve(&r, &contract, "public-key", &junk.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &junk.to_string_lossy(),
+    ));
     assert!(error.contains("public-key-verification-failed"), "{error}");
 
     // 空材料：格式族拒绝。
     let empty = scratch.write("empty.pem", b"");
     let contract = public_key_entry(&sha256_file(&empty), "ed25519");
-    let error = expect_error(resolve(&r, &contract, "public-key", &empty.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &empty.to_string_lossy(),
+    ));
     assert!(error.contains("public-key-verification-failed"), "{error}");
 
     // 算法族不兼容：PKCS#1 RSA 标签配 ecdsa 声明。
@@ -995,7 +1124,12 @@ fn public_key_failures_are_typed_and_distinguishable() {
         &["MIIBCgKCAQEA", "cnNhIG1hdGVyaWFs"],
     );
     let contract = public_key_entry(&rsa_fingerprint, "ecdsa");
-    let error = expect_error(resolve(&r, &contract, "public-key", &rsa_material.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &rsa_material.to_string_lossy(),
+    ));
     assert!(error.contains("public-key-verification-failed"), "{error}");
     assert!(error.contains("algorithm"), "{error}");
 
@@ -1004,10 +1138,18 @@ fn public_key_failures_are_typed_and_distinguishable() {
     let private_fingerprint = write_pem(
         &private_material,
         "PRIVATE KEY",
-        &["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQEA", "cHJpdmF0ZSBtYXRlcmlhbA=="],
+        &[
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQEA",
+            "cHJpdmF0ZSBtYXRlcmlhbA==",
+        ],
     );
     let contract = public_key_entry(&private_fingerprint, "rsa");
-    let error = expect_error(resolve(&r, &contract, "public-key", &private_material.to_string_lossy()));
+    let error = expect_error(resolve(
+        &r,
+        &contract,
+        "public-key",
+        &private_material.to_string_lossy(),
+    ));
     assert!(error.contains("public-key-verification-failed"), "{error}");
     assert!(error.contains("private key material"), "{error}");
 
@@ -1064,8 +1206,8 @@ fn public_key_handle_into_zioge_save_is_refused_with_object_path() {
     let fingerprint = write_pem(&material, "PUBLIC KEY", &["c2lnbmluZyBtYXRlcmlhbA=="]);
     let r = resolver(&[], scratch.root());
     let contract = public_key_entry(&fingerprint, "ed25519");
-    let Resolved::PublicKey(handle) = resolve(&r, &contract, "public-key", &material.to_string_lossy())
-        .expect("resolve")
+    let Resolved::PublicKey(handle) =
+        resolve(&r, &contract, "public-key", &material.to_string_lossy()).expect("resolve")
     else {
         panic!("expected handle");
     };
@@ -1090,7 +1232,10 @@ fn postgres_entry(schema: &str, datasets: &str, extensions: &str) -> ExternalEnt
     ))
 }
 
-fn postgres_target(entry: &ExternalEntry, conninfo: &str) -> zio_host::providers::database::DatabaseTarget {
+fn postgres_target(
+    entry: &ExternalEntry,
+    conninfo: &str,
+) -> zio_host::providers::database::DatabaseTarget {
     let bindings = one_binding(&entry.id, "postgres", conninfo);
     validate_bindings(&bindings, std::slice::from_ref(entry), "bind").unwrap();
     bind_database(entry, bindings.get(&entry.id).unwrap(), "bind").expect("bind")
@@ -1102,13 +1247,19 @@ fn postgres_bind_rejects_driver_provider_mismatch_and_unknown_driver() {
     // 契约 driver sqlite 但绑定 provider postgres：bind 时拒绝。
     let bindings = one_binding("store", "postgres", "postgresql://h/db");
     let error = bind_database(&contract, bindings.get("store").unwrap(), "bind").unwrap_err();
-    assert!(format!("{error}").contains("does not match binding provider"), "{error}");
+    assert!(
+        format!("{error}").contains("does not match binding provider"),
+        "{error}"
+    );
 
     // 未知 driver：bind 时拒绝。
     let contract = entry(r#"{:id "store" :kind "database" :driver "oracle"}"#);
     let bindings = one_binding("store", "sqlite", "x.db");
     let error = bind_database(&contract, bindings.get("store").unwrap(), "bind").unwrap_err();
-    assert!(format!("{error}").contains("unsupported :driver"), "{error}");
+    assert!(
+        format!("{error}").contains("unsupported :driver"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1184,7 +1335,9 @@ impl PostgresFixture {
                     break;
                 }
                 if std::time::Instant::now() > deadline {
-                    println!("# postgres fixture: image pull did not complete in 120s — integration 未运行，待环境");
+                    println!(
+                        "# postgres fixture: image pull did not complete in 120s — integration 未运行，待环境"
+                    );
                     if let Ok(mut child) = pull {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -1246,8 +1399,8 @@ impl PostgresFixture {
 
     /// 夹具 schema：版本表、业务表、标记行、扩展。
     fn seed(&self) {
-        let mut client = postgres::Client::connect(&self.conninfo, postgres::NoTls)
-            .expect("fixture connect");
+        let mut client =
+            postgres::Client::connect(&self.conninfo, postgres::NoTls).expect("fixture connect");
         client
             .simple_query(
                 "CREATE TABLE zio_meta (version TEXT NOT NULL);
@@ -1264,15 +1417,18 @@ impl PostgresFixture {
     }
 
     fn exec(&self, sql: &str) {
-        let mut client = postgres::Client::connect(&self.conninfo, postgres::NoTls)
-            .expect("fixture connect");
+        let mut client =
+            postgres::Client::connect(&self.conninfo, postgres::NoTls).expect("fixture connect");
         client.simple_query(sql).expect("fixture exec");
     }
 }
 
 impl Drop for PostgresFixture {
     fn drop(&mut self) {
-        println!("# postgres fixture teardown: docker rm -f {}", self.container);
+        println!(
+            "# postgres fixture teardown: docker rm -f {}",
+            self.container
+        );
         let _ = Command::new("docker")
             .args(["rm", "-f", &self.container])
             .status();
@@ -1306,7 +1462,10 @@ fn postgres_integration_binding_checks_and_disconnection() {
     // 正向：三类状态全部通过（兼容 + 业务 + 快照声明）。
     let state = check_database(&target, &contract, "check").expect("check passes");
     assert_eq!(state.schema_version.as_deref(), Some("3"));
-    assert_eq!(state.connection, format!("127.0.0.1:{}/postgres", fixture.port));
+    assert_eq!(
+        state.connection,
+        format!("127.0.0.1:{}/postgres", fixture.port)
+    );
     assert!(state.connection.starts_with("127.0.0.1:"));
     assert!(!state.connection.contains("zioge_test"), "连接标识不含凭据");
     let categories: Vec<&str> = state.checks.iter().map(|check| check.category).collect();
@@ -1317,13 +1476,21 @@ fn postgres_integration_binding_checks_and_disconnection() {
     // check 只读不写：正向检查后行数不变。
     fixture.exec("INSERT INTO users (id, email) VALUES (99, 'extra@example')");
     let business = postgres_entry("{}", r#"[{:name "users" :rows 4}]"#, "[]");
-    let state = check_database(&postgres_target(&business, &fixture.conninfo), &business, "check")
-        .expect("4 rows pass");
+    let state = check_database(
+        &postgres_target(&business, &fixture.conninfo),
+        &business,
+        "check",
+    )
+    .expect("4 rows pass");
     assert!(state.checks.iter().any(|check| check.detail == "4 rows"));
 
     // 业务前置失败：行数不符。
     let wrong_rows = postgres_entry("{}", r#"[{:name "users" :rows 99}]"#, "[]");
-    let error = match check_database(&postgres_target(&wrong_rows, &fixture.conninfo), &wrong_rows, "check") {
+    let error = match check_database(
+        &postgres_target(&wrong_rows, &fixture.conninfo),
+        &wrong_rows,
+        "check",
+    ) {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };
@@ -1333,7 +1500,11 @@ fn postgres_integration_binding_checks_and_disconnection() {
     // 兼容状态失败：删列。
     fixture.exec("ALTER TABLE users DROP COLUMN email");
     let columns = postgres_entry(r#"{:columns {"users" ["id" "email"]}}"#, "[]", "[]");
-    let error = match check_database(&postgres_target(&columns, &fixture.conninfo), &columns, "check") {
+    let error = match check_database(
+        &postgres_target(&columns, &fixture.conninfo),
+        &columns,
+        "check",
+    ) {
         Err(error) => format!("{error}"),
         Ok(_) => panic!("must fail"),
     };

@@ -7,14 +7,16 @@
 
 use std::sync::Arc;
 
-use zio_core::archive::{write_archive, ArchiveEntry, ArchiveReader};
+use zio_core::archive::{ArchiveEntry, ArchiveReader, write_archive};
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
-use zio_core::image::zioge::{open_zioge, save_zioge, SaveSpec};
 use zio_core::image::ImageLimits;
+use zio_core::image::zioge::{SaveSpec, open_zioge, save_zioge};
 use zio_core::io::{BufferIoHost, IoHost, StdIoHost};
 use zio_core::value::Value;
-use zio_core::vfs::{normalize_entry_name, normalize_vfs_path, ExternalMount, MirrorMount, VfsHost};
+use zio_core::vfs::{
+    ExternalMount, MirrorMount, VfsHost, normalize_entry_name, normalize_vfs_path,
+};
 use zio_core::{Capability, CapabilitySet, RunResult, Session, SessionDefaults};
 
 // ── Fixtures ─────────────────────────────────────────────────────
@@ -98,14 +100,18 @@ fn buffer_host_byte_fidelity_roundtrip() {
 #[test]
 fn text_api_names_non_utf8_bytes() {
     let io = BufferIoHost::new();
-    io.write_file_bytes("payload.bin", &[0xFF, 0xFE, 0x00, 0x80]).unwrap();
+    io.write_file_bytes("payload.bin", &[0xFF, 0xFE, 0x00, 0x80])
+        .unwrap();
     let err = io.read_file("payload.bin").unwrap_err();
     match &err {
         EvalError::EncodingError { path, .. } => assert_eq!(path, "payload.bin"),
         other => panic!("expected a typed encoding error, got {other:?}"),
     }
     // 字节读回不受影响：文件没有被动过。
-    assert_eq!(io.read_file_bytes("payload.bin").unwrap(), vec![0xFF, 0xFE, 0x00, 0x80]);
+    assert_eq!(
+        io.read_file_bytes("payload.bin").unwrap(),
+        vec![0xFF, 0xFE, 0x00, 0x80]
+    );
 }
 
 #[test]
@@ -114,8 +120,12 @@ fn text_files_still_round_trip_through_the_text_api() {
     let io = BufferIoHost::new();
     io.write_file("notes.txt", "héllo NFC ✓").unwrap();
     assert_eq!(io.read_file("notes.txt").unwrap(), "héllo NFC ✓");
-    assert_eq!(io.read_file_bytes("notes.txt").unwrap(), "héllo NFC ✓".as_bytes());
-    io.write_file_bytes("notes.txt", "héllo NFC ✓".as_bytes()).unwrap();
+    assert_eq!(
+        io.read_file_bytes("notes.txt").unwrap(),
+        "héllo NFC ✓".as_bytes()
+    );
+    io.write_file_bytes("notes.txt", "héllo NFC ✓".as_bytes())
+        .unwrap();
     assert_eq!(io.read_file("notes.txt").unwrap(), "héllo NFC ✓");
 }
 
@@ -133,9 +143,10 @@ fn std_host_byte_api_round_trips() {
 fn session_byte_natives_round_trip_across_runs() {
     let caps = CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
     let s = Session::new(caps, SessionDefaults::default());
-    let write = expect_value(
-        s.eval("write-it", "(spit-bytes \"img.png\" (bytes [137 80 78 71 13 10 26 10]))"),
-    );
+    let write = expect_value(s.eval(
+        "write-it",
+        "(spit-bytes \"img.png\" (bytes [137 80 78 71 13 10 26 10]))",
+    ));
     assert_eq!(write, Value::Nil);
     let first = expect_value(s.eval("read-first", "(buffer-get (slurp-bytes \"img.png\") 0)"));
     assert_eq!(first, Value::Integer(137));
@@ -167,10 +178,19 @@ fn byte_natives_respect_the_capability_gate() {
 fn mirror_mount_serves_exact_bytes_and_text() {
     let mirror = Arc::new(test_mirror("/mirror"));
     let vfs = VfsHost::new(BufferIoHost::new(), Some(mirror), Vec::new()).unwrap();
-    assert_eq!(vfs.read_file_bytes("/mirror/res/x.png").unwrap(), png_bytes());
-    assert_eq!(vfs.read_file("/mirror/res/readme.txt").unwrap(), "hello mirror");
+    assert_eq!(
+        vfs.read_file_bytes("/mirror/res/x.png").unwrap(),
+        png_bytes()
+    );
+    assert_eq!(
+        vfs.read_file("/mirror/res/readme.txt").unwrap(),
+        "hello mirror"
+    );
     // 绝对路径先归一（`.`/`..` 解析）再路由。
-    assert_eq!(vfs.read_file_bytes("/mirror/./res/x.png").unwrap(), png_bytes());
+    assert_eq!(
+        vfs.read_file_bytes("/mirror/./res/x.png").unwrap(),
+        png_bytes()
+    );
     assert!(vfs.file_exists("/mirror/res/x.png").unwrap());
     assert!(!vfs.file_exists("/mirror/res/nope.png").unwrap());
 }
@@ -190,7 +210,9 @@ fn mirror_miss_is_not_found_and_never_falls_back_to_the_host() {
     assert!(format!("{miss}").contains("no such file"), "{miss}");
     assert!(!matches!(miss, EvalError::ReadOnlyPath { .. }), "{miss}");
     // 镜像外路径落在内存工作区，同样触不到宿主。
-    let outside = vfs.read_file_bytes(probe.to_string_lossy().as_ref()).unwrap_err();
+    let outside = vfs
+        .read_file_bytes(probe.to_string_lossy().as_ref())
+        .unwrap_err();
     assert!(format!("{outside}").contains("no such file"), "{outside}");
     std::fs::remove_file(&probe).unwrap();
 }
@@ -205,7 +227,9 @@ fn mirror_writes_are_typed_read_only_and_workspace_still_writes() {
         other => panic!("expected typed ReadOnlyPath, got {other:?}"),
     }
     // 只读由挂载决定，不由条目存在与否决定。
-    let err = vfs.write_file_bytes("/mirror/res/new.bin", b"x").unwrap_err();
+    let err = vfs
+        .write_file_bytes("/mirror/res/new.bin", b"x")
+        .unwrap_err();
     assert!(matches!(err, EvalError::ReadOnlyPath { .. }), "{err}");
     // 对照：非挂载路径仍可写。
     vfs.write_file("/notes.txt", "mine").unwrap();
@@ -218,7 +242,10 @@ fn mirror_paths_are_case_sensitive() {
     let vfs = VfsHost::new(BufferIoHost::new(), Some(mirror), Vec::new()).unwrap();
     let err = vfs.read_file("/mirror/res/README.txt").unwrap_err();
     assert!(format!("{err}").contains("no such file"), "{err}");
-    assert_eq!(vfs.read_file("/mirror/res/readme.txt").unwrap(), "hello mirror");
+    assert_eq!(
+        vfs.read_file("/mirror/res/readme.txt").unwrap(),
+        "hello mirror"
+    );
 }
 
 // ── 资源视图：条目寻址、排序、授权分离 ───────────────────────────
@@ -301,9 +328,14 @@ fn quota_refuses_writes_with_typed_errors() {
     ws.write_file_bytes("a.bin", &[0u8; 10]).unwrap();
     ws.write_file_bytes("c.bin", &[0u8; 22]).unwrap();
     let err = ws.write_file_bytes("d.bin", b"x").unwrap_err();
-    assert!(matches!(err, EvalError::QuotaExceeded { used: 32, .. }), "{err}");
+    assert!(
+        matches!(err, EvalError::QuotaExceeded { used: 32, .. }),
+        "{err}"
+    );
     // 文本写入同样受限。
-    let err = ws.write_file("e.txt", "this text is definitely longer than four bytes").unwrap_err();
+    let err = ws
+        .write_file("e.txt", "this text is definitely longer than four bytes")
+        .unwrap_err();
     assert!(matches!(err, EvalError::QuotaExceeded { .. }), "{err}");
     // fork 共享同一份文件表与配额。
     let fork = ws.fork_with_shared_files();
@@ -314,8 +346,8 @@ fn quota_refuses_writes_with_typed_errors() {
 #[test]
 fn session_workspace_quota_surfaces_through_spit() {
     let caps = CapabilitySet::with(Capability::FileWrite);
-    let s = Session::new(caps, SessionDefaults::default())
-        .with_workspace(BufferIoHost::with_quota(8));
+    let s =
+        Session::new(caps, SessionDefaults::default()).with_workspace(BufferIoHost::with_quota(8));
     let ok = expect_value(s.eval("write-small", "(spit \"a.txt\" \"12345\")"));
     assert_eq!(ok, Value::Nil);
     let over = expect_error(s.eval("write-over", "(spit \"b.txt\" \"123456\")"));
@@ -346,7 +378,8 @@ fn mount_conflicts_are_rejected() {
         mount_point: "/res/sub".to_string(),
         host: Arc::new(BufferIoHost::new()),
     };
-    let err = VfsHost::new(BufferIoHost::new(), Some(Arc::new(mirror)), vec![external]).unwrap_err();
+    let err =
+        VfsHost::new(BufferIoHost::new(), Some(Arc::new(mirror)), vec![external]).unwrap_err();
     assert!(format!("{err}").contains("mount conflict"), "{err}");
     let dup1 = ExternalMount {
         mount_point: "/host".to_string(),
@@ -460,7 +493,8 @@ fn require_never_loads_code_from_the_mirror() {
         ArchiveEntry::new("res/x.png", png_bytes()),
     ];
     let bytes = write_archive(&entries, "boundary").unwrap();
-    let mirror = MirrorMount::new(ArchiveReader::open(bytes, "boundary").unwrap(), "/mirror").unwrap();
+    let mirror =
+        MirrorMount::new(ArchiveReader::open(bytes, "boundary").unwrap(), "/mirror").unwrap();
     let caps = CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);
     let s = Session::new(caps, SessionDefaults::default())
         .with_mounts(Some(mirror), Vec::new())
@@ -486,8 +520,13 @@ fn zioge_product_mounts_and_serves_resources_end_to_end() {
         ],
         ..SaveSpec::default()
     };
-    let bytes = save_zioge(&ctx, &[("root".to_string(), root)], &ImageLimits::default(), &spec)
-        .expect("save");
+    let bytes = save_zioge(
+        &ctx,
+        &[("root".to_string(), root)],
+        &ImageLimits::default(),
+        &spec,
+    )
+    .expect("save");
     let product = open_zioge(bytes, &ImageLimits::default(), "e2e").expect("open");
     // 挂载在根：条目名直接成为 VFS 路径。
     let mirror = MirrorMount::new(product.archive, "/").expect("mount");

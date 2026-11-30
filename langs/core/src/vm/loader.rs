@@ -503,8 +503,8 @@ pub fn serialize_module(module: &Value) -> Result<String, EvalError> {
 /// never `:unknown` (there was never a doc). The symbol identity and
 /// the signature are untouched.
 pub fn strip_wire_docs(text: &str) -> Result<String, EvalError> {
-    let mut wire: serde_json::Value = serde_json::from_str(text)
-        .map_err(|error| EvalError::custom(format!("wire: {error}")))?;
+    let mut wire: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| EvalError::custom(format!("wire: {error}")))?;
     if let Some(functions) = wire
         .get_mut("functions")
         .and_then(|value| value.as_array_mut())

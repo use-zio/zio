@@ -104,10 +104,7 @@ fn bare_inf_and_nan_names_stay_symbols() {
 #[test]
 fn dispatch_refuses_everything_but_the_four_canonical_names() {
     for bad in ["#f(1.5)", "#f()", "#f(INF)", "#f(nan 1)", "#f(inf"] {
-        assert!(
-            reader::read(bad).is_err(),
-            "{bad} must be a typed refusal"
-        );
+        assert!(reader::read(bad).is_err(), "{bad} must be a typed refusal");
     }
 }
 
@@ -126,7 +123,10 @@ fn arithmetic_composes_with_the_dispatch_values() {
             assert_eq!(bits[0], f64::INFINITY.to_bits());
             assert_eq!(bits[1], f64::NEG_INFINITY.to_bits());
             // IEEE: inf * 0 is the NaN family, not an error.
-            assert_eq!(bits[2] & !0x000f_ffff_ffff_ffff, f64::NAN.to_bits() & !0x000f_ffff_ffff_ffff);
+            assert_eq!(
+                bits[2] & !0x000f_ffff_ffff_ffff,
+                f64::NAN.to_bits() & !0x000f_ffff_ffff_ffff
+            );
         }
         other => panic!("expected a vector, got {other:?}"),
     }

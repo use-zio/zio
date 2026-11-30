@@ -89,7 +89,8 @@ fn granted_directories_read_and_write_through_the_mount() {
     );
     // 字节面同一内容。
     assert_eq!(
-        vfs.read_file_bytes(&format!("{write_point}/out.txt")).unwrap(),
+        vfs.read_file_bytes(&format!("{write_point}/out.txt"))
+            .unwrap(),
         b"written"
     );
     // 目录判定：挂载点本身与根内目录成立。
@@ -111,7 +112,10 @@ fn read_roots_refuse_writes() {
         .unwrap_err();
     assert!(format!("{error}").contains("capability-denied"), "{error}");
     // 原文件未被触碰。
-    assert_eq!(std::fs::read_to_string(read_root.0.join("secret.txt")).unwrap(), "read only");
+    assert_eq!(
+        std::fs::read_to_string(read_root.0.join("secret.txt")).unwrap(),
+        "read only"
+    );
 }
 
 #[test]
@@ -126,7 +130,10 @@ fn paths_outside_every_grant_never_reach_the_binding_host() {
     let vfs = VfsHost::new(BufferIoHost::new(), None, mounts).unwrap();
 
     let path = format!("{}/outside.txt", outside.0.to_string_lossy());
-    assert!(Path::new(&path).exists(), "precondition: outside file exists");
+    assert!(
+        Path::new(&path).exists(),
+        "precondition: outside file exists"
+    );
     let error = vfs.read_file(&path).unwrap_err();
     assert!(format!("{error}").contains("no such file"), "{error}");
     // 授权根内的父遍历在归一化后只能落回授权范围：/write/../x 不是
@@ -166,7 +173,10 @@ fn sessions_assemble_the_mounts_behind_the_capability_gate() {
         .unwrap();
     assert_eq!(text, Value::String("host data".into()));
     let bytes = s
-        .eval("bytes", &format!("(slurp-bytes \"{write_point}/data.txt\")"))
+        .eval(
+            "bytes",
+            &format!("(slurp-bytes \"{write_point}/data.txt\")"),
+        )
         .value
         .unwrap();
     match &bytes {
@@ -174,7 +184,10 @@ fn sessions_assemble_the_mounts_behind_the_capability_gate() {
         other => panic!("expected a buffer, got {other}"),
     }
     // 写根可写、读根写入被能力边界拒绝。
-    let write = s.eval("write", &format!("(spit \"{write_point}/out.txt\" \"via session\")"));
+    let write = s.eval(
+        "write",
+        &format!("(spit \"{write_point}/out.txt\" \"via session\")"),
+    );
     assert!(write.error.is_none(), "{:?}", write.error);
     assert_eq!(
         std::fs::read_to_string(write_root.0.join("out.txt")).unwrap(),

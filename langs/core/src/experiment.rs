@@ -43,8 +43,8 @@ use parking_lot::RwLock;
 use crate::context::EvalContext;
 use crate::error::EvalError;
 use crate::harness::{
-    Capability, CapabilityEnforcingIoHost, BudgetedIoHost, ObserverEvent, DEFAULT_RUN_DEPTH,
-    RunId, RunResult, SessionId,
+    BudgetedIoHost, Capability, CapabilityEnforcingIoHost, DEFAULT_RUN_DEPTH, ObserverEvent, RunId,
+    RunResult, SessionId,
 };
 use crate::io::{BufferIoHost, IoHost};
 use crate::value::Value;
@@ -356,12 +356,8 @@ impl ExperimentSession {
         // 深度上限、墙钟截止。取消令牌在上下文创建时已武装。
         live.ctx
             .set_step_ceiling(self.config.budgets.steps.unwrap_or(0));
-        live.ctx.set_depth_ceiling(
-            self.config
-                .budgets
-                .depth
-                .unwrap_or(DEFAULT_RUN_DEPTH),
-        );
+        live.ctx
+            .set_depth_ceiling(self.config.budgets.depth.unwrap_or(DEFAULT_RUN_DEPTH));
         if let Some(limit) = self.config.budgets.max_duration {
             live.ctx.observation.set_deadline(limit);
         }
@@ -405,7 +401,9 @@ impl ExperimentSession {
             Some(value) => bounded_value_text(value, self.config.budgets.max_output_bytes),
             None => (None, false),
         };
-        let error_kind = error.as_ref().map(|error| error_kind_name(error).to_string());
+        let error_kind = error
+            .as_ref()
+            .map(|error| error_kind_name(error).to_string());
         let observation = ExperimentObservation {
             run: RunResult {
                 value,
@@ -591,15 +589,10 @@ fn build_live(
     })
 }
 
-fn arm_budgets(
-    ctx: &mut EvalContext,
-    budgets: &ExperimentBudgets,
-    cancel_flag: &Arc<AtomicBool>,
-) {
+fn arm_budgets(ctx: &mut EvalContext, budgets: &ExperimentBudgets, cancel_flag: &Arc<AtomicBool>) {
     ctx.set_step_ceiling(budgets.steps.unwrap_or(0));
     ctx.set_depth_ceiling(budgets.depth.unwrap_or(DEFAULT_RUN_DEPTH));
-    ctx.observation
-        .set_cancel_token(cancel_flag.clone());
+    ctx.observation.set_cancel_token(cancel_flag.clone());
     if let Some(limit) = budgets.max_duration {
         ctx.observation.set_deadline(limit);
     }

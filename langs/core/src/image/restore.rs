@@ -128,9 +128,12 @@ pub fn restore_image(
             env,
             exports: record.exports.clone(),
             source,
-            doc: std::cell::RefCell::new(record.doc.clone().map(|text| {
-                crate::doc::Doc::new(text, crate::doc::DocFormat::Unknown)
-            })),
+            doc: std::cell::RefCell::new(
+                record
+                    .doc
+                    .clone()
+                    .map(|text| crate::doc::Doc::new(text, crate::doc::DocFormat::Unknown)),
+            ),
         });
     }
     // P1c (ADR-045): bind every restored artifact's provenance to this

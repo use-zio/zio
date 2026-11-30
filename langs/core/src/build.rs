@@ -162,8 +162,7 @@ use stamped;
 
 /// Whether a string is a full commit hash (git SHA-1 or SHA-256).
 pub fn is_commit_hash(value: &str) -> bool {
-    (value.len() == 40 || value.len() == 64)
-        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    (value.len() == 40 || value.len() == 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Format a Unix timestamp as ISO-8601 UTC (`2026-11-17T07:30:00Z`).

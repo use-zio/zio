@@ -70,8 +70,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                         // paren follows; `#foo` still atomizes whole.
                         let mut lookahead = chars.clone();
                         lookahead.next(); // the C/c or F/f
-                        let followed_by_paren =
-                            lookahead.peek().map(|&(_, c)| c) == Some('(');
+                        let followed_by_paren = lookahead.peek().map(|&(_, c)| c) == Some('(');
                         if followed_by_paren {
                             tokens.push(Token::new("#".to_string(), start));
                         } else {

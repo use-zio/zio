@@ -472,15 +472,13 @@ fn an_observed_instance_dispatches_by_the_committed_revision() {
 
 #[test]
 fn class_metadata_reflects_the_committed_revision() {
-    let v = run(
-        "(defclass PointV1 () ((pos :initarg :pos)))\n\
+    let v = run("(defclass PointV1 () ((pos :initarg :pos)))\n\
          (def old (make-instance 'PointV1 :pos 1))\n\
          (defclass Base () ())\n\
          (update-class PointV1 (Base) ((pos :initarg :pos) (label :initarg :label))\n\
            {:label (fn (old) (get old :pos))})\n\
          (def new (make-instance 'PointV1 :label \"l\"))\n\
-         [(class-precedence-list old) (class-precedence-list new) (class-slots old) (class-slots new)]",
-    );
+         [(class-precedence-list old) (class-precedence-list new) (class-slots old) (class-slots new)]");
     let Value::Vector(items) = &v else {
         panic!("expected the metadata vector, got {v:?}");
     };

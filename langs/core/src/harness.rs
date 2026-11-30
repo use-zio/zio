@@ -248,9 +248,8 @@ impl Drop for BarrierEscapeGuard {
 /// Publish the session's continuation-barrier exception for the duration
 /// of a run.
 fn barrier_escape(capabilities: &CapabilitySet) -> BarrierEscapeGuard {
-    let previous = crate::barrier::set_escape_allowed(
-        capabilities.contains(Capability::ContinuationEscape),
-    );
+    let previous =
+        crate::barrier::set_escape_allowed(capabilities.contains(Capability::ContinuationEscape));
     BarrierEscapeGuard { previous }
 }
 

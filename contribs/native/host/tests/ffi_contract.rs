@@ -87,10 +87,7 @@ fn rs_aliases_rebind_the_same_native_as_host_names() {
             alias_fn.is_some(),
             "{alias} 未绑定（宿主裁剪的 rs/ 名不得谎称存在）"
         );
-        assert!(
-            target_fn.is_some(),
-            "{target} 未绑定"
-        );
+        assert!(target_fn.is_some(), "{target} 未绑定");
         assert!(
             Arc::ptr_eq(&alias_fn.unwrap(), &target_fn.unwrap()),
             "{alias} 与 {target} 必须是同一 NativeFunction"
@@ -148,7 +145,9 @@ fn cross_boundary_refusals_keep_the_frozen_shapes() {
     let getenv = ctx.env.get("host/getenv").unwrap();
     let error = values::invoke(getenv, vec![Value::String("PATH".into())], &ctx).unwrap_err();
     assert!(
-        error.to_string().contains("capability-denied: environment PATH"),
+        error
+            .to_string()
+            .contains("capability-denied: environment PATH"),
         "getenv 白名单外拒绝形态不符: {error}"
     );
     // 白名单内的环境变量可读

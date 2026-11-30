@@ -30,10 +30,12 @@ fn pure_values_encode_without_reference_nodes() {
     assert_eq!(image.header.format, "zio-image");
     assert_eq!(image.roots.len(), 3);
     // Scalars are self-contained: no env/function/resource records.
-    assert!(image
-        .nodes
-        .iter()
-        .all(|n| matches!(n.kind.as_str(), "integer" | "string" | "boolean")));
+    assert!(
+        image
+            .nodes
+            .iter()
+            .all(|n| matches!(n.kind.as_str(), "integer" | "string" | "boolean"))
+    );
     assert!(image.resources.is_empty());
 }
 

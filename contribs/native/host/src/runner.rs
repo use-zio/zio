@@ -367,11 +367,9 @@ impl ExperimentRunner {
     /// record——绝不 panic 冒充。
     pub fn run(&self, name: &str, source: &str) -> ExperimentRunOutcome {
         let request_id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let dead_record = |runner: &ExperimentRunner, class, detail: String| {
-            ExperimentRunOutcome {
-                observation: None,
-                record: runner.record(request_id, 0, class, None, Some(detail)),
-            }
+        let dead_record = |runner: &ExperimentRunner, class, detail: String| ExperimentRunOutcome {
+            observation: None,
+            record: runner.record(request_id, 0, class, None, Some(detail)),
         };
         if self.dead.load(Ordering::SeqCst) {
             return dead_record(
@@ -382,7 +380,11 @@ impl ExperimentRunner {
         }
         let mut guard = self.proc.lock();
         let Some(proc) = guard.as_mut() else {
-            return dead_record(self, ExitClass::SessionDead, "runner process is gone".into());
+            return dead_record(
+                self,
+                ExitClass::SessionDead,
+                "runner process is gone".into(),
+            );
         };
         let frame = json!({ "id": request_id, "op": "run", "name": name, "source": source });
         if let Err(error) = proc.write(&frame) {
@@ -449,7 +451,9 @@ impl ExperimentRunner {
     pub fn close(&self) {
         let mut guard = self.proc.lock();
         if let Some(mut proc) = guard.take() {
-            let _ = proc.write(&json!({ "id": self.next_id.fetch_add(1, Ordering::SeqCst), "op": "close" }));
+            let _ = proc.write(
+                &json!({ "id": self.next_id.fetch_add(1, Ordering::SeqCst), "op": "close" }),
+            );
             let _ = proc.kill();
         }
         self.dead.store(true, Ordering::SeqCst);
@@ -553,7 +557,9 @@ impl ExperimentRunner {
                 0,
                 ExitClass::ProtocolViolation,
                 None,
-                Some(format!("response id {response_id} does not match request {request_id}")),
+                Some(format!(
+                    "response id {response_id} does not match request {request_id}"
+                )),
             );
             return ExperimentRunOutcome {
                 observation: None,
@@ -573,10 +579,7 @@ impl ExperimentRunner {
                 };
                 (observation.fuel_spent, class)
             }
-            None => (
-                0,
-                ExitClass::ProtocolViolation,
-            ),
+            None => (0, ExitClass::ProtocolViolation),
         };
         let record = self.record(
             request_id,
@@ -662,7 +665,10 @@ impl ExperimentRunner {
                     format!(
                         "runner exited with code {:?} signal {signal:?}; stderr tail: {}",
                         exit.code,
-                        String::from_utf8_lossy(&exit.stderr).chars().take(200).collect::<String>()
+                        String::from_utf8_lossy(&exit.stderr)
+                            .chars()
+                            .take(200)
+                            .collect::<String>()
                     ),
                 )
             }

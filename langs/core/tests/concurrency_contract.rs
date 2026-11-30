@@ -68,10 +68,7 @@ fn deref_future_call_of_a_defined_thunk_keeps_the_value() {
 #[test]
 fn future_call_error_is_the_call_error_on_every_face() {
     let (ctx, _io) = context();
-    for (face, result) in eval_on_faces(
-        &ctx,
-        "(future-call (fn [] (error \"boom\")))",
-    ) {
+    for (face, result) in eval_on_faces(&ctx, "(future-call (fn [] (error \"boom\")))") {
         let error = result.unwrap_err().to_string();
         assert!(
             error.contains("boom"),

@@ -62,7 +62,9 @@ pub fn take() -> Option<Arc<Vector<Value>>> {
 /// top-level exit). Reading does not clear: the exit display observes the
 /// protocol without consuming it.
 pub fn peek_len() -> Option<usize> {
-    VALUES_PENDING.with(|cell| cell.take()).map(|values| values.len())
+    VALUES_PENDING
+        .with(|cell| cell.take())
+        .map(|values| values.len())
 }
 
 /// Format the top-level exit display from the live register (ADR-050 §7):

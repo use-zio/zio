@@ -113,8 +113,9 @@ pub fn extract_tar_gz(
         .entries()
         .map_err(|error| EvalError::invalid_form(format!("{what}: archive unreadable: {error}")))?;
     for entry in iterator {
-        let mut entry = entry
-            .map_err(|error| EvalError::invalid_form(format!("{what}: archive entry unreadable: {error}")))?;
+        let mut entry = entry.map_err(|error| {
+            EvalError::invalid_form(format!("{what}: archive entry unreadable: {error}"))
+        })?;
         entries += 1;
         if entries > limits.max_entries {
             return Err(EvalError::invalid_form(format!(
@@ -124,7 +125,9 @@ pub fn extract_tar_gz(
         }
         let path = entry
             .path()
-            .map_err(|error| EvalError::invalid_form(format!("{what}: archive entry path: {error}")))?
+            .map_err(|error| {
+                EvalError::invalid_form(format!("{what}: archive entry path: {error}"))
+            })?
             .to_path_buf();
         validate_tar_path(&path, what)?;
         allow(&path)?;
@@ -133,7 +136,10 @@ pub fn extract_tar_gz(
             tar::EntryType::Directory => {
                 let target = staging.join(&path);
                 std::fs::create_dir_all(&target).map_err(|error| {
-                    EvalError::custom(format!("{what}: cannot create {}: {error}", target.display()))
+                    EvalError::custom(format!(
+                        "{what}: cannot create {}: {error}",
+                        target.display()
+                    ))
                 })?;
                 continue;
             }
@@ -168,13 +174,16 @@ pub fn extract_tar_gz(
         let target = staging.join(&path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                EvalError::custom(format!("{what}: cannot create {}: {error}", parent.display()))
+                EvalError::custom(format!(
+                    "{what}: cannot create {}: {error}",
+                    parent.display()
+                ))
             })?;
         }
         let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|error| EvalError::invalid_form(format!("{what}: archive entry {}: {error}", path.display())))?;
+        entry.read_to_end(&mut bytes).map_err(|error| {
+            EvalError::invalid_form(format!("{what}: archive entry {}: {error}", path.display()))
+        })?;
         if bytes.len() as u64 > limits.max_entry_bytes {
             return Err(EvalError::invalid_form(format!(
                 "{what}: archive entry {} inflated size {} exceeds limit {}",
@@ -184,7 +193,10 @@ pub fn extract_tar_gz(
             )));
         }
         std::fs::write(&target, &bytes).map_err(|error| {
-            EvalError::custom(format!("{what}: cannot write {}: {error}", target.display()))
+            EvalError::custom(format!(
+                "{what}: cannot write {}: {error}",
+                target.display()
+            ))
         })?;
         // Preserve the archive's mode bits: a launcher entry is only a
         // launcher if it stays executable.

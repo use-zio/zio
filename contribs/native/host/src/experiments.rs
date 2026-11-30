@@ -81,9 +81,7 @@ fn runner_error(op: &str, error: RunnerError) -> EvalError {
         RunnerError::Dead => EvalError::custom(
             "resource-closed: experiment session is dead (SessionDead)".to_string(),
         ),
-        other => EvalError::custom(format!(
-            "backend-failed: experiment {op} failed: {other}"
-        )),
+        other => EvalError::custom(format!("backend-failed: experiment {op} failed: {other}")),
     }
 }
 
@@ -152,8 +150,9 @@ impl ExperimentHandle {
             superclasses: Vec::new(),
             slots: Vec::new(),
             cpl: vec![class_name],
-        
-            doc: Default::default(),});
+
+            doc: Default::default(),
+        });
         ExperimentHandle {
             header: ObjectHeader {
                 class,
@@ -392,9 +391,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             let seed_image = field(object, "seed_image", &["seed-image"])?;
             let seed = match (seed_source, seed_image) {
                 (Some(_), Some(_)) => {
-                    return Err(invalid(
-                        "seed_source and seed_image are mutually exclusive",
-                    ));
+                    return Err(invalid("seed_source and seed_image are mutually exclusive"));
                 }
                 (None, None) => {
                     return Err(invalid(
@@ -553,9 +550,8 @@ fn resolve_handle(
     value: &Value,
     registry: &ExperimentRegistry,
 ) -> Result<Arc<ExperimentRunner>, EvalError> {
-    let handle = ExperimentHandle::from_value(value).ok_or_else(|| {
-        invalid(format!("expected opaque {EXPERIMENT_HANDLE_KIND} resource"))
-    })?;
+    let handle = ExperimentHandle::from_value(value)
+        .ok_or_else(|| invalid(format!("expected opaque {EXPERIMENT_HANDLE_KIND} resource")))?;
     registry
         .get(handle.id())
         .ok_or_else(|| session_dead(handle.id()))

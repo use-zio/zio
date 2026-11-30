@@ -387,18 +387,14 @@ pub fn is_eql(a: &Value, b: &Value) -> bool {
 /// case-insensitively.
 pub fn is_equalp(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::String(x), Value::String(y)) => {
-            x.to_lowercase() == y.to_lowercase()
-        }
+        (Value::String(x), Value::String(y)) => x.to_lowercase() == y.to_lowercase(),
         (Value::Integer(_), Value::Float(_))
         | (Value::Float(_), Value::Integer(_))
         | (Value::BigInt(_), Value::Float(_))
         | (Value::Float(_), Value::BigInt(_))
         | (Value::Rational(_), Value::Float(_))
         | (Value::Float(_), Value::Rational(_)) => numeric_cross_type_eq(a, b),
-        (Value::Complex(x), Value::Complex(y)) => {
-            is_equalp(&x.0, &y.0) && is_equalp(&x.1, &y.1)
-        }
+        (Value::Complex(x), Value::Complex(y)) => is_equalp(&x.0, &y.0) && is_equalp(&x.1, &y.1),
         (Value::List(x, xt), Value::List(y, yt)) => {
             x.len() == y.len()
                 && x.iter().zip(y.iter()).all(|(a, b)| is_equalp(a, b))
@@ -459,7 +455,10 @@ fn float_exact_ratio(f: f64) -> Option<num_rational::Ratio<num_bigint::BigInt>> 
 fn exact_ratio(v: &Value) -> Option<num_rational::Ratio<num_bigint::BigInt>> {
     use num_bigint::BigInt;
     match v {
-        Value::Integer(i) => Some(num_rational::Ratio::new(BigInt::from(*i), BigInt::from(1u8))),
+        Value::Integer(i) => Some(num_rational::Ratio::new(
+            BigInt::from(*i),
+            BigInt::from(1u8),
+        )),
         Value::BigInt(b) => Some(num_rational::Ratio::new((**b).clone(), BigInt::from(1u8))),
         Value::Rational(r) => Some((**r).clone()),
         _ => None,
@@ -1026,7 +1025,9 @@ pub fn register(env: &Gc<Env>) {
     // one with case-insensitive strings.
     env.set(
         "eq".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("eq", eq).with_metadata(&EQ_ALIAS_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("eq", eq).with_metadata(&EQ_ALIAS_META),
+        )),
     );
     env.set(
         "eql".into(),
