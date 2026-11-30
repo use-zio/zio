@@ -212,7 +212,7 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
 - **模块语法是** `(module :name :export [a b] body…)`，**不是** `(:export …)`。
 - **`Class` 字面量新增字段后**，所有构造点（`image/mod.rs`、`image/restore.rs`、`wasm.rs`、`providers.rs`、`experiments.rs`、各测试）都要补 `version: None`。
 - **`SaveSpec` 缺 `strip_doc`**（ADR-080 遗留）会让 `zio-cli` 测试目标编译失败。
-- **rustfmt 门在 HEAD 上已经是红的**：`cargo fmt --all -- --check` 在本批次之前就有 **74 个文件**不合规（HEAD 原样即不合规，例如 `langs/core/src/archive.rs` 有整块错误缩进），而 CI（`.github/workflows/ci.yml`）有 `cargo fmt --all -- --check` 这一关。本批次**只格式化了本轮新增/修改的 11 个文件**（已核验其 HEAD 版本是干净的 ⇒ 违规是本轮引入），**没有顺手格式化那 74 个预存在文件**（避免冲掉无关改动）。下一个 agent 若要修 fmt 债，建议单独一个提交。
+- **rustfmt 门在 HEAD 上已经是红的**：`cargo fmt --all -- --check` 在本批次**之前**就有 **463 个文件**不合规（HEAD 原样即不合规），而 CI（`.github/workflows/ci.yml`）有 `cargo fmt --all -- --check` 这一关。**本批次 149 个触碰文件与违规清单交集为 0**（本批新增/修改的文件全部 fmt 干净），**没有顺手格式化那批预存在文件**（避免冲掉无关改动）。下一个 agent 若要修 fmt 债，建议单独一个提交——那是 463 个文件的活，量很大，别混进语义批次。
 - **rustfmt 必须带对 edition**：workspace 是 `edition = "2024"`，`rustfmt --edition 2021` 会在含 let-chains 的文件上直接报错（`let chains are only allowed in Rust 2024 or later`）。
 - **重建 wasm 产物后必须跑探针**——本轮就是靠它挖出 ADR-080 的三面缺口（见 §4.1）。探针写法（Node 加载 web 目标产物）：
   ```js
