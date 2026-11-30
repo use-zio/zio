@@ -209,6 +209,7 @@ fn sql_parameters_blob_and_wal_survive_reopen_and_competing_cas() {
 }
 
 #[test]
+#[cfg(unix)]
 fn exact_binary_atomic_io_and_symlink_authority() {
     use std::os::unix::fs::symlink;
     let dir = Scratch::new();
@@ -266,6 +267,7 @@ fn exact_binary_atomic_io_and_symlink_authority() {
 }
 
 #[test]
+#[cfg(unix)]
 fn held_root_descriptors_ignore_replacement_symlinks_and_sql_sidecars_refuse_them() {
     use std::os::unix::fs::symlink;
     let dir = Scratch::new();

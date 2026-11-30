@@ -25,7 +25,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -948,6 +947,23 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
 
 const CACHE_INTEGRITY: &str = ".zio-integrity.zio";
 
+/// The executable bit of an entry. Unix reads it from the mode bits;
+/// Windows has no such bit in the filesystem metadata, so the answer is
+/// "not executable" there — the pack format's functional mode stays a
+/// Unix concept and the launcher bit is carried by the archive itself.
+fn is_executable(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
 /// Walk a tree collecting relative paths: files → (sha256, exec bit),
 /// directory paths, symlink paths. Symlinks are reported, never
 /// followed — the extractor lays none down and the gate accepts none.
@@ -974,7 +990,7 @@ fn scan_tree(
             scan_tree(base, &path, files, dirs, links)?;
         } else {
             let sha256 = sha256_file(&path)?;
-            let exec = meta.permissions().mode() & 0o111 != 0;
+            let exec = is_executable(&meta);
             files.insert(rel, (sha256, exec));
         }
     }
@@ -1902,7 +1918,7 @@ fn compare_trees(expected: &Path, actual: &Path, name: &str, version: &str) -> R
 /// plain files normalize to 0o644. The executable classification is
 /// the bit that has to survive pack → unpack for `bin/` launchers.
 fn functional_mode(metadata: &fs::Metadata) -> u32 {
-    if metadata.is_dir() || metadata.permissions().mode() & 0o111 != 0 {
+    if metadata.is_dir() || is_executable(metadata) {
         0o755
     } else {
         0o644

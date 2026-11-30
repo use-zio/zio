@@ -7,7 +7,6 @@
 //! an acceptance record can cite them verbatim.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -465,8 +464,7 @@ fn mcp_launcher_roundtrips_the_locked_binary() {
     .expect("write PACK.zio");
     let stub = staging.join("bin/zio-mcp");
     fs::write(&stub, "#!/bin/sh\necho '{\"jsonrpc\":\"2.0\",\"id\":1}'\n").expect("write stub");
-    let perms = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(&stub, perms).expect("make stub executable");
+    set_mode(&stub, 0o755);
 
     let archive_path = sandbox.registry.join("pack-mcp-0.5.0.tar.gz");
     let stdout = sandbox.run_ok(
@@ -539,6 +537,21 @@ fn force_mtime(path: &Path, epoch_secs: u64) {
     .expect("pin mtime");
 }
 
+/// Set a Unix mode on a fixture file. Windows filesystem metadata carries
+/// no mode bits, so there is nothing to set there: the pack format's
+/// functional mode is a Unix concept, and the fixtures that exercise it
+/// are Unix-gated contracts.
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod fixture");
+}
+
+#[cfg(not(unix))]
+fn set_mode(path: &Path, mode: u32) {
+    let _ = (path, mode);
+}
+
 fn pack_dir_and_sha(sandbox: &Sandbox, staging: &Path, out: &Path) -> String {
     let stdout = sandbox.run_ok(
         &[
@@ -583,8 +596,7 @@ fn build_rill_staging_a(root: &Path) {
     .expect("copy the real rill library");
     fs::create_dir_all(root.join("bin")).expect("create bin dir");
     fs::write(root.join("bin/zio-mcp"), "#!/bin/sh\necho stub\n").expect("write stub");
-    let exec = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(root.join("bin/zio-mcp"), exec).expect("make stub executable");
+    set_mode(&root.join("bin/zio-mcp"), 0o755);
 }
 
 /// Layout B: creation order fully inverted, mtimes pinned to unrelated
@@ -594,8 +606,7 @@ fn build_rill_staging_a(root: &Path) {
 fn build_rill_staging_b(root: &Path) {
     fs::create_dir_all(root.join("bin")).expect("create bin dir");
     fs::write(root.join("bin/zio-mcp"), "#!/bin/sh\necho stub\n").expect("write stub");
-    fs::set_permissions(root.join("bin/zio-mcp"), fs::Permissions::from_mode(0o700))
-        .expect("chmod stub");
+    set_mode(&root.join("bin/zio-mcp"), 0o700);
     force_mtime(&root.join("bin/zio-mcp"), 2_000_000_000);
     fs::create_dir_all(root.join("rill")).expect("create rill dir");
     fs::copy(
@@ -603,12 +614,10 @@ fn build_rill_staging_b(root: &Path) {
         root.join("rill/cli.zio"),
     )
     .expect("copy the real rill library");
-    fs::set_permissions(root.join("rill/cli.zio"), fs::Permissions::from_mode(0o600))
-        .expect("chmod module");
+    set_mode(&root.join("rill/cli.zio"), 0o600);
     force_mtime(&root.join("rill/cli.zio"), 1_000);
     fs::write(root.join("PACK.zio"), RILL_PACK_ZIO).expect("write PACK.zio");
-    fs::set_permissions(root.join("PACK.zio"), fs::Permissions::from_mode(0o640))
-        .expect("chmod manifest");
+    set_mode(&root.join("PACK.zio"), 0o640);
     force_mtime(&root.join("PACK.zio"), 1_500_000_000);
 }
 
@@ -661,22 +670,28 @@ fn pack_is_deterministic_and_installs_runnable_entries() {
         fs::read(workspace_root().join("libs/rill/cli.zio")).expect("read source module"),
         "installed module bytes equal the source"
     );
-    let stub_mode = fs::metadata(cached.join("bin/zio-mcp"))
-        .expect("stub installed")
-        .permissions()
-        .mode();
-    assert!(
-        stub_mode & 0o111 != 0,
-        "executable entry stays executable through pack+install"
-    );
-    let module_mode = fs::metadata(cached.join("rill/cli.zio"))
-        .expect("module installed")
-        .permissions()
-        .mode();
-    assert!(
-        module_mode & 0o111 == 0,
-        "plain module stays non-executable through pack+install"
-    );
+    // The executable bit is a Unix filesystem fact: Windows metadata
+    // carries no mode bits, so the assertion has nothing to read there.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let stub_mode = fs::metadata(cached.join("bin/zio-mcp"))
+            .expect("stub installed")
+            .permissions()
+            .mode();
+        assert!(
+            stub_mode & 0o111 != 0,
+            "executable entry stays executable through pack+install"
+        );
+        let module_mode = fs::metadata(cached.join("rill/cli.zio"))
+            .expect("module installed")
+            .permissions()
+            .mode();
+        assert!(
+            module_mode & 0o111 == 0,
+            "plain module stays non-executable through pack+install"
+        );
+    }
 
     let script = sandbox.project.join("app.zio");
     fs::write(
@@ -949,6 +964,7 @@ fn install_rejects_cache_grown_outside_the_manifest() {
 }
 
 #[test]
+#[cfg(unix)]
 fn install_rejects_symlinked_cache_entry() {
     let sandbox = Sandbox::fresh();
     seed_rill_registry(&sandbox, None);

@@ -280,6 +280,7 @@ fn granted_read_does_not_fall_back_to_host_fs() {
 // ── 环境零共享（主进程 SSR 环境对子进程不可见） ───────────────────
 
 #[test]
+#[cfg(unix)]
 fn main_process_env_is_invisible_to_runner() {
     // 独特变量名：本测试进程注入，任何泄漏都可见。
     let unique = format!("ZIO_RUNNER_LEAK_PROBE_{}", std::process::id());
@@ -369,6 +370,7 @@ fn fault_lifetime_timeout_without_any_cooperative_budget() {
 }
 
 #[test]
+#[cfg(unix)]
 fn fault_cpu_rlimit_kills_runaway() {
     // Give initialization CPU headroom under parallel tests. The unbounded
     // loop still has to hit the CPU cap before the wall-clock limit.
@@ -418,6 +420,7 @@ fn fault_host_cancel_kills_process_group() {
     });
     let outcome = runner.run("spin", "(defn spin () (spin)) (spin)");
     assert_eq!(outcome.record.exit_class, ExitClass::Cancelled);
+    #[cfg(unix)]
     assert_eq!(
         outcome.record.signal,
         Some(9),
@@ -568,6 +571,7 @@ fn seed_image_restores_in_runner() {
 // ── 关闭 ──────────────────────────────────────────────────────────
 
 #[test]
+#[cfg(unix)]
 fn close_reaps_the_process_group() {
     let runner = spawn_runner(
         "close",
@@ -579,6 +583,7 @@ fn close_reaps_the_process_group() {
     let pid = runner.pid();
     runner.close();
     // 组已死：kill(-pid, 0) 报 ESRCH（进程不存在）。
+    // 该探针问的是 POSIX 进程组，Windows 没有对应物。
     let rc = unsafe { libc::kill(-(pid as i32), 0) };
     assert_eq!(rc, -1, "close 后进程组不复存在");
     assert_eq!(
@@ -590,6 +595,7 @@ fn close_reaps_the_process_group() {
 // 确认 ProcessRead 仍被引用（帧协议经由它；直接使用在 ExperimentRunner
 // 内部，这里显式引用防止误删）。
 #[test]
+#[cfg(unix)]
 fn frame_read_is_bounded_by_deadline() {
     // /bin/sleep 不响应：帧读在 deadline 到期返回结构化 Timeout 路径
     // （宿主把超时映射为 TimedOut/ProcessDied，见上方合同）。

@@ -7,9 +7,19 @@
 //! the language server and any JSON-RPC peer. A truncated frame is an
 //! error; clean EOF is a status. Both distinguish themselves so callers
 //! can decide whether to retry, reconnect or shut down.
+//!
+//! Two backends carry the same contract:
+//!
+//! * Unix puts stdin into non-blocking mode and polls it, so a read can
+//!   give up on its deadline without blocking the eval thread.
+//! * Windows has no `poll` and no way to make a pipe read return "not
+//!   yet", so a background reader thread hands the bytes over a bounded
+//!   channel instead; the deadline is enforced on the channel wait.
+//!
+//! The bounded channel is also the backpressure: a peer that writes
+//! faster than the consumer reads stops at the pipe, on both backends.
 
-use std::io::{self, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Write};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -17,6 +27,14 @@ use parking_lot::Mutex;
 use serde_json::Value as Json;
 
 use super::framing;
+
+#[cfg(unix)]
+use std::io::{BufReader, Read};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+
+#[cfg(not(unix))]
+use std::io::Read;
 
 struct Caps {
     ndjson_line: usize,
@@ -31,11 +49,30 @@ const CAPS: Caps = Caps {
     rpc_body: 1 << 20,
 };
 
+/// Outcome of a single read attempt; matches the wire envelope callers expect.
+pub(crate) enum Frame {
+    Value(Json),
+    Timeout,
+    Eof,
+}
+
+fn bad(message: impl AsRef<str>) -> zio_core::error::EvalError {
+    zio_core::error::EvalError::custom(format!("protocol-violation: stdio: {}", message.as_ref()))
+}
+
+fn into_io(error: io::Error) -> zio_core::error::EvalError {
+    zio_core::error::EvalError::custom(format!("backend-failed: stdio: {error}"))
+}
+
+// ── Unix backend ─────────────────────────────────────────────────
+
+#[cfg(unix)]
 struct State {
     reader: BufReader<std::io::Stdin>,
     eof: bool,
 }
 
+#[cfg(unix)]
 impl State {
     fn new() -> Self {
         let stdin = std::io::stdin();
@@ -54,12 +91,7 @@ impl State {
     }
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
-
-fn state() -> &'static Mutex<State> {
-    &*STATE
-}
-
+#[cfg(unix)]
 fn nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -68,6 +100,7 @@ fn nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn poll_fd(fd: std::os::fd::RawFd, events: i16, timeout: Duration) -> std::io::Result<bool> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -97,26 +130,12 @@ fn poll_fd(fd: std::os::fd::RawFd, events: i16, timeout: Duration) -> std::io::R
     }
 }
 
-/// Outcome of a single read attempt; matches the wire envelope callers expect.
-pub(crate) enum Frame {
-    Value(Json),
-    Timeout,
-    Eof,
-}
-
-fn bad(message: impl AsRef<str>) -> zio_core::error::EvalError {
-    zio_core::error::EvalError::custom(format!("protocol-violation: stdio: {}", message.as_ref()))
-}
-
-fn into_io(error: io::Error) -> zio_core::error::EvalError {
-    zio_core::error::EvalError::custom(format!("backend-failed: stdio: {error}"))
-}
-
 /// Bounded NDJSON frame read over the host's stdin.
 ///
 /// - clean EOF before any byte: `Frame::Eof`
 /// - clean EOF after a partial line: `protocol-violation` (truncated frame)
 /// - line longer than the cap: `protocol-violation`
+#[cfg(unix)]
 pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::EvalError> {
     let mut state = state().lock();
     if state.eof {
@@ -172,6 +191,7 @@ pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::E
 
 /// Content-Length framed read; delegates to `framing::read_content_length`
 /// so the wire format matches every other JSON-RPC peer in the project.
+#[cfg(unix)]
 pub(crate) fn read_rpc(timeout: Duration) -> Result<Frame, zio_core::error::EvalError> {
     let mut state = state().lock();
     if state.eof {
@@ -210,6 +230,196 @@ pub(crate) fn read_rpc(timeout: Duration) -> Result<Frame, zio_core::error::Eval
         }
         Err(error) => Err(into_io(error)),
     }
+}
+
+// ── Windows backend ──────────────────────────────────────────────
+
+/// The bytes the background reader has read but the consumer has not
+/// taken yet, plus the channel the reader hands them over on.
+#[cfg(not(unix))]
+struct State {
+    rx: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    buffer: Vec<u8>,
+    eof: bool,
+}
+
+/// What one wait for more bytes produced.
+#[cfg(not(unix))]
+enum Refill {
+    /// More bytes arrived.
+    More,
+    /// The deadline passed before any byte arrived.
+    TimedOut,
+    /// The stream ended.
+    End,
+}
+
+#[cfg(not(unix))]
+impl State {
+    fn new() -> Self {
+        // A bounded channel: the reader stops when the consumer falls
+        // behind, and the peer stops at the pipe behind it. An
+        // unbounded queue would let a chatty peer grow the host's
+        // memory without limit.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(8);
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stdin.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(Ok(chunk[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                        break;
+                    }
+                }
+            }
+            // Dropping the sender is the end-of-stream signal.
+        });
+        Self {
+            rx,
+            buffer: Vec::new(),
+            eof: false,
+        }
+    }
+
+    /// Wait for more bytes, bounded by the deadline.
+    fn refill(&mut self, deadline: Instant) -> Result<Refill, zio_core::error::EvalError> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(Refill::TimedOut);
+        }
+        match self.rx.recv_timeout(remaining) {
+            Ok(Ok(chunk)) => {
+                self.buffer.extend_from_slice(&chunk);
+                Ok(Refill::More)
+            }
+            Ok(Err(error)) => Err(into_io(error)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(Refill::TimedOut),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                self.eof = true;
+                Ok(Refill::End)
+            }
+        }
+    }
+}
+
+/// Where the header terminator `\r\n\r\n` starts, if the buffer holds
+/// a complete header block.
+#[cfg(not(unix))]
+fn header_end(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+/// Bounded NDJSON frame read over the host's stdin.
+///
+/// - clean EOF before any byte: `Frame::Eof`
+/// - clean EOF after a partial line: `protocol-violation` (truncated frame)
+/// - line longer than the cap: `protocol-violation`
+#[cfg(not(unix))]
+pub(crate) fn read_ndjson(timeout: Duration) -> Result<Frame, zio_core::error::EvalError> {
+    let mut state = state().lock();
+    if state.eof {
+        return Ok(Frame::Eof);
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(newline) = state.buffer.iter().position(|byte| *byte == b'\n') {
+            if newline + 1 > CAPS.ndjson_line {
+                return Err(bad("NDJSON frame exceeds byte limit"));
+            }
+            let frame: Vec<u8> = state.buffer.drain(..=newline).collect();
+            let value = serde_json::from_slice(&frame)
+                .map_err(|error| bad(format!("invalid NDJSON frame: {error}")))?;
+            return Ok(Frame::Value(value));
+        }
+        if state.buffer.len() > CAPS.ndjson_line {
+            return Err(bad("NDJSON frame exceeds byte limit"));
+        }
+        match state.refill(deadline)? {
+            Refill::More => (),
+            Refill::TimedOut => return Ok(Frame::Timeout),
+            Refill::End => {
+                if state.buffer.is_empty() {
+                    return Ok(Frame::Eof);
+                }
+                return Err(bad("truncated NDJSON frame at EOF"));
+            }
+        }
+    }
+}
+
+/// Content-Length framed read; the wire format is the one every other
+/// JSON-RPC peer in the project speaks, checked by the same
+/// `framing` helpers the Unix backend uses.
+#[cfg(not(unix))]
+pub(crate) fn read_rpc(timeout: Duration) -> Result<Frame, zio_core::error::EvalError> {
+    let mut state = state().lock();
+    if state.eof {
+        return Ok(Frame::Eof);
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        match header_end(&state.buffer) {
+            Some(index) => {
+                let headers = &state.buffer[..index + 4];
+                if headers.len() > CAPS.rpc_headers {
+                    return Err(bad("frame headers exceed byte limit"));
+                }
+                let length = framing::content_length(headers, CAPS.rpc_body).map_err(into_io)?;
+                let total = index + 4 + length;
+                if state.buffer.len() >= total {
+                    let body = state.buffer[index + 4..total].to_vec();
+                    state.buffer.drain(..total);
+                    let value = serde_json::from_slice::<Json>(&body)
+                        .map_err(|error| bad(format!("invalid JSON frame: {error}")))?;
+                    framing::validate_rpc(&value).map_err(into_io)?;
+                    return Ok(Frame::Value(value));
+                }
+            }
+            None => {
+                if state.buffer.len() > CAPS.rpc_headers {
+                    return Err(bad("frame headers exceed byte limit"));
+                }
+            }
+        }
+        match state.refill(deadline)? {
+            Refill::More => (),
+            Refill::TimedOut => return Ok(Frame::Timeout),
+            Refill::End => {
+                // A clean end of stream is not a frame and not an error;
+                // the caller decides what a closed peer means.
+                if state.buffer.is_empty() {
+                    return Ok(Frame::Eof);
+                }
+                return Err(bad("truncated frame at EOF"));
+            }
+        }
+    }
+}
+
+// ── Shared state and writers ─────────────────────────────────────
+
+#[cfg(unix)]
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
+
+#[cfg(not(unix))]
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
+
+#[cfg(unix)]
+fn state() -> &'static Mutex<State> {
+    &*STATE
+}
+
+#[cfg(not(unix))]
+fn state() -> &'static Mutex<State> {
+    &*STATE
 }
 
 pub(crate) fn write_ndjson(value: &Json) -> Result<(), zio_core::error::EvalError> {

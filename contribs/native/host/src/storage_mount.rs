@@ -17,7 +17,7 @@ use zio_core::error::EvalError;
 use zio_core::io::IoHost;
 use zio_core::vfs::ExternalMount;
 
-use super::filesystem::Authority;
+use super::filesystem::{Authority, EntryKind, EntryStat};
 use crate::HostPolicy;
 
 /// 绑定在一个授权根（`base`）下的文件宿主。路径一律是 VfsHost 剥离
@@ -55,7 +55,7 @@ impl AuthorityIoHost {
     /// 授权根内不可达即视为不存在。挂载保证路径已落在授予范围内
     /// （Authority 的 openat 边界兜底），所以错误在这里只可能是缺父
     /// 目录之类的"缺席"，与虚拟工作区的 no-such-file 约定一致。
-    fn entry_stat(&self, path: &str) -> Option<Option<libc::stat>> {
+    fn entry_stat(&self, path: &str) -> Option<Option<EntryStat>> {
         let entry = self
             .authority
             .entry(&self.resolve(path).ok()?, false, false)
@@ -115,7 +115,7 @@ impl IoHost for AuthorityIoHost {
         Ok(self
             .entry_stat(path)
             .flatten()
-            .map(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+            .map(|stat| stat.kind == EntryKind::Directory)
             .unwrap_or(false))
     }
 

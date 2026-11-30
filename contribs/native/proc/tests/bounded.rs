@@ -2,11 +2,34 @@
 //! spawn discipline, the frame contract, the deadlines and the group
 //! kill. Everything here runs on `/bin/sh` — the discipline must hold
 //! for the plainest child that exists.
+//!
+//! The contract is a POSIX one: the children are POSIX shells, the
+//! kill is a POSIX process-group kill, and the exit status reports a
+//! POSIX signal. Windows has no `/bin/sh` and no process group, so the
+//! whole file is Unix-only — a Windows run of it would fail on the
+//! missing shell, not on a defect.
+
+#![cfg(unix)]
 
 use std::time::Duration;
 
 use serde_json::json;
 use zio_proc::{BoundedProcess, BoundedSpawnConfig, ProcBackend, ProcError, ProcessRead, RawRead};
+
+/// Is the process group led by `pid` still alive? A zero signal means
+/// "does the group exist"; the answer is what the group-kill contracts
+/// below measure. Unix-only: the probe asks about a process group, and
+/// Windows has none.
+#[cfg(unix)]
+fn group_alive(pid: u32) -> bool {
+    unsafe { libc::kill(-(pid as i32), 0) == 0 }
+}
+
+/// Is the group leader itself still alive?
+#[cfg(unix)]
+fn leader_alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
 
 fn config(argv: &[&str], lifetime: Duration) -> BoundedSpawnConfig {
     BoundedSpawnConfig {
@@ -242,15 +265,11 @@ fn drop_kills_the_whole_process_group() {
         pid = process.pid();
         // The group must still be alive at hand-off, or the test below
         // would pass vacuously.
-        assert_eq!(
-            unsafe { libc::kill(pid as i32, 0) },
-            0,
-            "group leader died early"
-        );
+        assert!(leader_alive(pid), "group leader died early");
     } // Drop: no shutdown call, no kill call.
     let mut gone = false;
     for _ in 0..200 {
-        if unsafe { libc::kill(-(pid as i32), 0) } != 0 {
+        if !group_alive(pid) {
             gone = true;
             break;
         }
@@ -274,7 +293,7 @@ fn kill_reaches_children_in_the_group() {
     assert_eq!(exit.signal, Some(9));
     let mut gone = false;
     for _ in 0..200 {
-        if unsafe { libc::kill(-(pid as i32), 0) } != 0 {
+        if !group_alive(pid) {
             gone = true;
             break;
         }

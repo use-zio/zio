@@ -8,7 +8,7 @@ mod mount;
 #[path = "storage_vfs.rs"]
 mod vfs;
 use crate::{HostPolicy, values};
-use filesystem::Authority;
+use filesystem::{Authority, EntryKind};
 pub use mount::external_mounts;
 use parking_lot::Mutex;
 use rusqlite::types::{Value as SqlValue, ValueRef};
@@ -69,12 +69,12 @@ struct Authorizer {
     internal: Cell<bool>,
 }
 unsafe extern "C" fn authorize(
-    data: *mut libc::c_void,
+    data: *mut std::ffi::c_void,
     action: i32,
-    first: *const libc::c_char,
-    second: *const libc::c_char,
-    _database: *const libc::c_char,
-    _trigger: *const libc::c_char,
+    first: *const std::ffi::c_char,
+    second: *const std::ffi::c_char,
+    _database: *const std::ffi::c_char,
+    _trigger: *const std::ffi::c_char,
 ) -> i32 {
     let authorizer = unsafe { &*data.cast::<Authorizer>() };
     if matches!(
@@ -156,16 +156,13 @@ fn open_database(
 ) -> Result<Value, EvalError> {
     let read_only = force_read_only || !authority.writable(path)?;
     let entry = authority.entry(path, !read_only, !read_only)?;
-    if entry.name.to_bytes() == b"." {
+    if entry.is_root() {
         return Err(EvalError::custom(
             "invalid-input: database path must name a regular file",
         ));
     }
     let metadata = entry.metadata()?;
-    if metadata
-        .as_ref()
-        .is_some_and(|s| s.st_mode & libc::S_IFMT != libc::S_IFREG)
-    {
+    if metadata.as_ref().is_some_and(|s| s.kind != EntryKind::File) {
         return Err(EvalError::custom(
             "invalid-input: database path must name a regular file",
         ));
@@ -522,7 +519,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                 ))),
                 "host/remove" => {
                     let entry = authority.entry(path, true, false)?;
-                    if entry.name.to_bytes() == b"." {
+                    if entry.is_root() {
                         return Err(EvalError::custom(
                             "capability-denied: cannot remove capability root",
                         ));
@@ -538,21 +535,17 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
                     match entry.metadata()? {
                         None => Ok(Value::Nil),
                         Some(stat) => {
-                            let kind = match stat.st_mode & libc::S_IFMT {
-                                libc::S_IFREG => "file",
-                                libc::S_IFDIR => "directory",
-                                _ => "other",
+                            let kind = match stat.kind {
+                                EntryKind::File => "file",
+                                EntryKind::Directory => "directory",
+                                EntryKind::Other => "other",
                             };
-                            let modified = stat
-                                .st_mtime
-                                .checked_mul(1000)
-                                .and_then(|n| n.checked_add(stat.st_mtime_nsec / 1_000_000))
-                                .ok_or_else(|| {
-                                    EvalError::custom("invalid-input: file timestamp out of range")
-                                })?;
+                            let modified = stat.modified_ms.ok_or_else(|| {
+                                EvalError::custom("invalid-input: file timestamp out of range")
+                            })?;
                             Ok(values::map([
                                 ("type", Value::Keyword(kind.into())),
-                                ("size", Value::Integer(stat.st_size)),
+                                ("size", Value::Integer(stat.size)),
                                 ("modified-ms", Value::Integer(modified)),
                             ]))
                         }

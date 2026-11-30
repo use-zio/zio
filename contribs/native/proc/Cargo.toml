@@ -12,5 +12,11 @@ name = "zio_proc"
 path = "src/lib.rs"
 
 [dependencies]
-libc = "0.2"
 serde_json = "1"
+
+# Unix-only: the process group, the rlimits and the exec-boundary
+# descriptor hygiene are libc calls, and the Windows backend has no
+# counterpart for any of them. Gating the dependency keeps the Windows
+# build free of a crate it cannot use.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

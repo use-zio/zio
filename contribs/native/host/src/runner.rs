@@ -226,15 +226,21 @@ impl std::fmt::Display for RunnerError {
 #[derive(Clone, Debug)]
 pub struct CancelHandle {
     flag: Arc<AtomicBool>,
+    #[cfg(unix)]
     pid: u32,
+    #[cfg(not(unix))]
+    proc_cancel: zio_proc::CancelToken,
 }
 
 impl CancelHandle {
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
         unsafe {
             libc::kill(-(self.pid as i32), libc::SIGKILL);
         }
+        #[cfg(not(unix))]
+        self.proc_cancel.cancel();
     }
 }
 
@@ -245,6 +251,8 @@ pub struct ExperimentRunner {
     budgets: RunnerBudgets,
     limits: RunnerLimits,
     proc: Mutex<Option<BoundedProcess>>,
+    #[cfg(not(unix))]
+    proc_cancel: zio_proc::CancelToken,
     next_id: AtomicU64,
     cancel_flag: Arc<AtomicBool>,
     dead: AtomicBool,
@@ -300,6 +308,8 @@ impl ExperimentRunner {
         };
         let mut proc = BoundedProcess::spawn(&config).map_err(RunnerError::Spawn)?;
         let pid = proc.pid();
+        #[cfg(not(unix))]
+        let proc_cancel = proc.cancel_token();
         let request = json!({
             "id": 1,
             "op": "init",
@@ -333,6 +343,8 @@ impl ExperimentRunner {
             budgets: budgets.clone(),
             limits,
             proc: Mutex::new(Some(proc)),
+            #[cfg(not(unix))]
+            proc_cancel,
             next_id: AtomicU64::new(2),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             dead: AtomicBool::new(false),
@@ -353,7 +365,10 @@ impl ExperimentRunner {
     pub fn cancel_handle(&self) -> CancelHandle {
         CancelHandle {
             flag: self.cancel_flag.clone(),
+            #[cfg(unix)]
             pid: self.pid,
+            #[cfg(not(unix))]
+            proc_cancel: self.proc_cancel.clone(),
         }
     }
 

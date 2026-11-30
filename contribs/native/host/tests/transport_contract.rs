@@ -1,9 +1,14 @@
 use serde_json::json;
 use std::io::Cursor;
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
+#[cfg(unix)]
 use zio_host::HostPolicy;
-use zio_host::transport::{Process, ProcessConfig, ProcessRead, framing};
+use zio_host::transport::framing;
+#[cfg(unix)]
+use zio_host::transport::{Process, ProcessConfig, ProcessRead};
 
 #[test]
 fn content_length_distinguishes_eof_from_truncation_and_refuses_ambiguous_lengths() {
@@ -28,6 +33,7 @@ fn content_length_distinguishes_eof_from_truncation_and_refuses_ambiguous_length
     );
 }
 
+#[cfg(unix)]
 fn policy() -> HostPolicy {
     HostPolicy {
         process: true,
@@ -44,6 +50,7 @@ fn policy() -> HostPolicy {
 }
 
 #[test]
+#[cfg(unix)]
 fn process_start_never_falls_back_when_a_jail_is_not_declared() {
     let config = ProcessConfig::from_json(
         json!({"executable":"/bin/sh", "argv":["-c","echo should-not-run"]}),
@@ -54,6 +61,7 @@ fn process_start_never_falls_back_when_a_jail_is_not_declared() {
 }
 
 #[test]
+#[cfg(unix)]
 fn jail_canaries_symlink_escape_and_network_are_absent_or_namespace_is_refused() {
     let root = std::env::temp_dir().join(format!("zio-host-jail-contract-{}", std::process::id()));
     std::fs::create_dir_all(root.join("scratch")).unwrap();
