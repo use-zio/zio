@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 pub mod bytecode;
+pub mod cffi;
 pub mod value;
 mod vm;
 #[doc(hidden)]

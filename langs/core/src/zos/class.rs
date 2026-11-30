@@ -71,6 +71,7 @@ impl ClassRegistry {
             Value::Continuation(_) => self
                 .find_by_name("Continuation")
                 .unwrap_or_else(|| top.clone()),
+            Value::OpaqueHandle(_) => top.clone(),
         }
     }
 }
@@ -204,6 +205,7 @@ pub fn value_class_name(v: &Value) -> String {
         Value::Future(_) => "Future".into(),
         Value::Channel(_) => "Channel".into(),
         Value::Continuation(_) => "Continuation".into(),
+        Value::OpaqueHandle(_) => "OpaqueHandle".into(),
     }
 }
 

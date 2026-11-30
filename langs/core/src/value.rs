@@ -670,6 +670,13 @@ pub enum Value {
     /// Invocable only within the run that captured it; see
     /// `vm::engine::Continuation` for the captured state.
     Continuation(Gc<crate::vm::engine::Continuation>),
+    /// An opaque C allocation (ADR-082 decision 4). The value is a
+    /// host-owned handle: the collector never frees it, and dropping the
+    /// value never releases the C object. Release goes through the
+    /// generated bridge's explicit free primitive; after that, any use
+    /// is a typed rejection and the value is refused by the image
+    /// encoder (ADR-032: active external resources do not enter images).
+    OpaqueHandle(Arc<crate::cffi::OpaqueHandle>),
 }
 
 /// ADR-040 hard gate: the value stays pointer-handle sized. Operand stack
@@ -721,6 +728,7 @@ impl Clone for Value {
                 Value::Rational(r) => Value::Rational(r.clone()),
                 Value::Complex(c) => Value::Complex(c.clone()),
                 Value::Continuation(c) => Value::Continuation(c.clone()),
+                Value::OpaqueHandle(h) => Value::OpaqueHandle(h.clone()),
                 Value::Object(_) => unreachable!("handled above"),
             },
         }
@@ -973,6 +981,7 @@ impl PartialEq for Value {
             (Value::Future(a), Value::Future(b)) => crate::gc::ptr_eq(a, b),
             (Value::Channel(a), Value::Channel(b)) => crate::gc::ptr_eq(a, b),
             (Value::Continuation(a), Value::Continuation(b)) => crate::gc::ptr_eq(a, b),
+            (Value::OpaqueHandle(a), Value::OpaqueHandle(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -1065,6 +1074,7 @@ impl Hash for Value {
             Value::Future(f) => f.cell_id().hash(state),
             Value::Channel(c) => c.cell_id().hash(state),
             Value::Continuation(c) => c.cell_id().hash(state),
+            Value::OpaqueHandle(h) => Arc::as_ptr(h).hash(state),
         }
     }
 }
@@ -1083,7 +1093,10 @@ unsafe impl Trace for Value {
             | Value::NativeFunction(_)
             | Value::Buffer(_)
             | Value::BigInt(_)
-            | Value::Rational(_) => {}
+            | Value::Rational(_)
+            // ADR-082: the handle's contents are host-side (kind, id,
+            // freed flag); there is no Zio value behind it to trace.
+            | Value::OpaqueHandle(_) => {}
             Value::List(l, t) => {
                 l.trace(visit);
                 if let Some(t) = t {
@@ -1198,6 +1211,7 @@ impl Value {
             Value::Future(_) => "future",
             Value::Channel(_) => "channel",
             Value::Continuation(_) => "continuation",
+            Value::OpaqueHandle(_) => "cffi-handle",
         }
     }
 }
@@ -1351,6 +1365,7 @@ impl std::fmt::Display for Value {
             Value::Future(_) => write!(f, "#<future>"),
             Value::Channel(_) => write!(f, "#<channel>"),
             Value::Continuation(_) => write!(f, "#<continuation>"),
+            Value::OpaqueHandle(h) => write!(f, "#<cffi-handle {} {}>", h.kind(), h.id()),
         }
     }
 }

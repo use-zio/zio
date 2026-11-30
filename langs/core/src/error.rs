@@ -380,6 +380,18 @@ pub enum EvalError {
         path: String,
         span: SpanContext,
     },
+    /// A CFFI Tier1 contract rejection (ADR-082). The failure is at the
+    /// generated C bridge, not in Zio program semantics: an unsupported
+    /// declared type, an ownership declaration that cannot be honored,
+    /// a use-after-free / double-free of an opaque handle, or a
+    /// forbidden cross-thread callback. `kind` is the fixed vocabulary
+    /// (`type`, `ownership`, `manifest`, `use-after-free`,
+    /// `double-free`, `cross-thread`); Display renders `cffi-{kind}: …`.
+    Cffi {
+        kind: &'static str,
+        message: String,
+        span: SpanContext,
+    },
     Custom(String, SpanContext),
 }
 
@@ -561,11 +573,16 @@ impl std::fmt::Display for EvalError {
             CapabilityDenied {
                 capability,
                 span: ctx,
-            } => with_loc(f, format_args!("capability denied: {capability}"), ctx),
+            } => with_loc(f, format_args!("capability-denied: {capability}"), ctx),
             EvalError::ContinuationBarrier {
                 boundary,
                 span: ctx,
             } => with_loc(f, format_args!("continuation barrier: {boundary}"), ctx),
+            EvalError::Cffi {
+                kind,
+                message,
+                span: cffi_span,
+            } => with_loc(f, format_args!("cffi-{kind}: {message}"), cffi_span),
             EvalError::Condition {
                 condition,
                 span: ctx,
@@ -826,12 +843,24 @@ impl EvalError {
 
     /// A continuation escaped its barrier domain (ADR-065 decision 1;
     /// ADR-079 §9.3). `boundary` is the host entry keyword
-    /// (`:host-callback`, `:js-callback`, `:py-sidecar`, `:wasm-export`);
-    /// `span` is the capture point, attached by the caller.
+    /// (`:host-callback`, `:js-callback`, `:py-sidecar`, `:wasm-export`,
+    /// `:c-callback`); `span` is the capture point, attached by the
+    /// caller.
     pub fn continuation_barrier(boundary: &str, span: SpanContext) -> Self {
         EvalError::ContinuationBarrier {
             boundary: boundary.to_string(),
             span,
+        }
+    }
+
+    /// A CFFI Tier1 rejection (ADR-082). `kind` is the fixed vocabulary
+    /// (`type`, `ownership`, `manifest`, `use-after-free`,
+    /// `double-free`, `cross-thread`); Display renders `cffi-{kind}: …`.
+    pub fn cffi(kind: &'static str, message: impl Into<String>) -> Self {
+        EvalError::Cffi {
+            kind,
+            message: message.into(),
+            span: SpanContext::DUMMY,
         }
     }
 
@@ -981,7 +1010,8 @@ impl EvalError {
             | Paused { span, .. }
             | ReadOnlyPath { span, .. }
             | QuotaExceeded { span, .. }
-            | EncodingError { span, .. } => span,
+            | EncodingError { span, .. }
+            | Cffi { span, .. } => span,
             FuturePark { span, .. } | FutureDeadlock { span, .. } => span,
         }
     }
@@ -1162,6 +1192,11 @@ impl EvalError {
                 span: ctx,
             },
             Self::EncodingError { path, .. } => Self::EncodingError { path, span: ctx },
+            Self::Cffi { kind, message, .. } => Self::Cffi {
+                kind,
+                message,
+                span: ctx,
+            },
             Self::Custom(s, _) => Self::Custom(s, ctx),
         }
     }
@@ -1212,7 +1247,8 @@ impl EvalError {
             | Self::Paused { span, .. }
             | Self::ReadOnlyPath { span, .. }
             | Self::QuotaExceeded { span, .. }
-            | Self::EncodingError { span, .. } => span,
+            | Self::EncodingError { span, .. }
+            | Self::Cffi { span, .. } => span,
             Self::FuturePark { span, .. } | Self::FutureDeadlock { span, .. } => span,
         };
         if context.span.is_none() {

@@ -160,7 +160,7 @@ fn sessions_assemble_the_mounts_behind_the_capability_gate() {
         .with_mounts(None, mounts.clone())
         .unwrap();
     let error = expect_error(denied.eval("read", &format!("(slurp \"{write_point}/data.txt\")")));
-    assert!(error.contains("capability denied: FileRead"), "{error}");
+    assert!(error.contains("capability-denied: FileRead"), "{error}");
 
     // 授予读写能力后照常工作。
     let caps = CapabilitySet::from_bits([Capability::FileRead, Capability::FileWrite]);

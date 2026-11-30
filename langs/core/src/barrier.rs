@@ -44,6 +44,10 @@ pub enum Boundary {
     PySidecar,
     /// The WebAssembly export face (string / JSON text only).
     WasmExport,
+    /// The C callback face (ADR-082 decision 6): C calls into Zio
+    /// through a generated bridge callback. Tier1 forbids cross-thread
+    /// callbacks, but the barrier domain is the same dynamic range.
+    CCallback,
 }
 
 impl Boundary {
@@ -56,16 +60,19 @@ impl Boundary {
             Boundary::JsCallback => ":js-callback",
             Boundary::PySidecar => ":py-sidecar",
             Boundary::WasmExport => ":wasm-export",
+            Boundary::CCallback => ":c-callback",
         }
     }
 }
 
-/// The whole vocabulary, in the ADR-079 §9.3 order.
-pub const BOUNDARIES: [Boundary; 4] = [
+/// The whole vocabulary, in the ADR-079 §9.3 order. ADR-082 decision 6
+/// appends the C callback face; the original four words are unchanged.
+pub const BOUNDARIES: [Boundary; 5] = [
     Boundary::HostCallback,
     Boundary::JsCallback,
     Boundary::PySidecar,
     Boundary::WasmExport,
+    Boundary::CCallback,
 ];
 
 /// Monotonic domain identity. Global (not thread-local): the identity

@@ -4201,7 +4201,8 @@ pub(crate) fn attach_instruction_span(
         | EvalError::Paused { span, .. }
         | EvalError::ReadOnlyPath { span, .. }
         | EvalError::QuotaExceeded { span, .. }
-        | EvalError::EncodingError { span, .. } => span,
+        | EvalError::EncodingError { span, .. }
+        | EvalError::Cffi { span, .. } => span,
     };
     if context.span.is_some() {
         return error;

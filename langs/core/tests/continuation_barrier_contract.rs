@@ -131,10 +131,11 @@ fn the_boundary_vocabulary_is_uniform_across_the_four_faces() {
     }
 }
 
-/// The four words are fixed: one per FFI face, and the vocabulary only
-/// grows with a new face.
+/// The words are fixed: one per FFI face, and the vocabulary only grows
+/// with a new face. ADR-082 decision 6 appends the C callback face; the
+/// original four words are unchanged.
 #[test]
-fn the_boundary_vocabulary_is_the_four_fixed_words() {
+fn the_boundary_vocabulary_is_five_fixed_words() {
     let words: Vec<&str> = barrier::BOUNDARIES
         .iter()
         .map(|boundary| boundary.keyword())
@@ -145,7 +146,8 @@ fn the_boundary_vocabulary_is_the_four_fixed_words() {
             ":host-callback",
             ":js-callback",
             ":py-sidecar",
-            ":wasm-export"
+            ":wasm-export",
+            ":c-callback"
         ]
     );
 }

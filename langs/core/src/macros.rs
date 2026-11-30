@@ -151,6 +151,9 @@ pub fn value_to_sexp(value: &Value) -> Result<Sexp, EvalError> {
         Value::Continuation(_) => Err(EvalError::macro_error(
             "macro returned a continuation value",
         )),
+        Value::OpaqueHandle(_) => Err(EvalError::macro_error(
+            "macro returned an opaque C handle value",
+        )),
     }
 }
 

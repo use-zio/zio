@@ -2078,7 +2078,8 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::WithCleanupError { span, .. }
         | EvalError::ReadOnlyPath { span, .. }
         | EvalError::QuotaExceeded { span, .. }
-        | EvalError::EncodingError { span, .. } => span,
+        | EvalError::EncodingError { span, .. }
+        | EvalError::Cffi { span, .. } => span,
         EvalError::UninitializedBinding { span, .. } => span,
         EvalError::NotAGenericFunction { span, .. } => span,
         EvalError::FuturePark { span, .. } | EvalError::FutureDeadlock { span, .. } => span,

@@ -483,6 +483,9 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         ReadOnlyPath { span, .. } => (ErrorPayload::Custom, span),
         QuotaExceeded { span, .. } => (ErrorPayload::Custom, span),
         EncodingError { span, .. } => (ErrorPayload::Custom, span),
+        // ADR-082: the CFFI Tier1 rejection is typed; this contract does
+        // not build a C bridge, so it records the payload shape only.
+        Cffi { span, .. } => (ErrorPayload::Custom, span),
         // ADR-067: the deref park request never surfaces through an
         // envelope (the VM turns it into a park slice); the typed
         // self-deref deadlock does surface and keeps its future id.

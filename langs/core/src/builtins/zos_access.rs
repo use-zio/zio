@@ -315,6 +315,7 @@ pub fn class_of_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
         Value::Future(_) => "Future".into(),
         Value::Continuation(_) => "Continuation".into(),
         Value::Channel(_) => "Channel".into(),
+        Value::OpaqueHandle(_) => "OpaqueHandle".into(),
     };
     Ok(Value::Symbol(class_name))
 }

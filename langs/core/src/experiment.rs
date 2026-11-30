@@ -679,6 +679,7 @@ fn error_kind_name(error: &EvalError) -> &'static str {
         EvalError::ReadOnlyPath { .. } => "ReadOnlyPath",
         EvalError::QuotaExceeded { .. } => "QuotaExceeded",
         EvalError::EncodingError { .. } => "EncodingError",
+        EvalError::Cffi { .. } => "Cffi",
         _ => "Eval",
     }
 }

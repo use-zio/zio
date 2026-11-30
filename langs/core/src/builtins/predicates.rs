@@ -226,6 +226,7 @@ pub fn type_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
         Value::Buffer(_) => "buffer",
         Value::Future(_) => "future",
         Value::Channel(_) => "channel",
+        Value::OpaqueHandle(_) => "cffi-handle",
     };
     Ok(Value::Keyword(kw.to_string()))
 }
