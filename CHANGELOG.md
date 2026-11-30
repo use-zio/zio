@@ -3,7 +3,15 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
-## 0.7.3 — 未发布
+## 0.7.4 — 未发布
+
+- **语言地基批次二语义内核十项落地**（提交 40e2035，2026-11-30）：**ADR-061** 宏卫生层（syntax object 卫生 + `defsyntax` 保留字）；**ADR-062** 一等未初始化绑定——作用域内前向引用报 `uninitialized-binding`，顶层前向引用报 `symbol-not-found`；**ADR-065** 续体跨宿主 barrier（四关卡，错误形态 `{:type :continuation-barrier :boundary …}`）；**ADR-067** future-call 走调度器 fiber（deref park / 自 deref 类型化死锁 / 无调度器宿主降级）；**ADR-068** 类重定义改为 `update-class` 事务化提交 + 实例惰性迁移；**ADR-069** 独立 Set 值类型；**ADR-072** 严格 Lisp-2 头位分层；**ADR-079** wind/unwind 义务矩阵 + dispatch-marker 修复；**ADR-080** docstring 注释归附制（`(documentation x)` / `(set-documentation x doc)` / `--strip-doc`）；**ADR-086** letfn 绑函数命名空间（展开改 `labels`）。
+- **ADR-081 AMOP 开放点边界**（Wave C 第一项）：`defmethod` 目标解析两形态类型化——名字不存在报 `symbol-not-found`，绑定到非泛型函数报 `type-error` 并给出 `defgeneric` 指引；扩展是追加式、方法集全局共享、在途调用按进入时快照、歧义类型化拒绝保留、内建 GF 扩展点默认关闭。
+- **可观察差异（迁移提示）**：①**头位只查函数槽**——值槽里的函数、续体、泛型函数一律改用 `funcall`；②**类重定义不再就地改写**——槽结构增删或改类型须用 `update-class` 并给迁移函数 `(fn (old) new-value)`，缺迁移函数即拒绝并回滚；③**模块内不得裸头位调用模块本地值槽里的泛型函数**（用 `funcall`）。
+- 新合同 11 组（syntax_object_hygiene 13 / uninitialized_binding 14 / continuation_barrier 14 + js 3 + py 2 + wasm 4 / future 13 / update_class 10 / collections_set 15 / lisp2_strict_head 19 / docstring 14 / amop 6），全部三面跑。
+- 迭代期整包回归 **70 套件 / 979 测试 / 0 失败**（跳过 self-hosting 四条全量门用例）；合并前全量门结果见 `docs/plan/v0.8-program.md` 的「任务汇总与交接队列」。
+
+## 0.7.3 — 未发布（已并入 0.7.4，无独立发行）
 
 - 落地裁决批次一（提交 975e5fd，2026-11-28）：**ADR-070** 非有限浮点 `#f(inf)` 系 dispatch 读法严格往返（reader/打印/语法节点/meta 标量/wire-image 全链）；**ADR-071** 除零定版为正式合同（单参乘法逆 + 二元/精确除零报错）；**ADR-066** 多值传播——非尾消费封印（VM 编译器标记 + AST 消费点 + meta funcall 拦截）、尾转发三面一致、exit 显示不再泄漏；**ADR-063** unwind-protect 清理至多一次（重入放电 + 边界补执行）；**ADR-064** 终止优先合同（清理内预算耗尽单层折叠、终止直达宿主）；**ADR-073** 续体携带多值（`multiple-value-call` 重入全值投递，镜像边界保持单值）。新合同 nonfinite_float_contract（10 测）、termination_priority_contract（6 测）、multiple_values_contract 扩至 28 测、conformance 新增 6 例三面跑。实现期发现的两处预存在引擎缺口（逃逸通路 extent 钩子覆盖、restart 形状折叠收敛）按 ADR-074 决定 3 登记 00 章另行走账。
 - 对齐 Rust workspace、npm 包与站点的构建身份。

@@ -1,6 +1,6 @@
 # Releasing Zio
 
-The workspace and npm manifests identify this checkout as **0.7.3**. The newest local tag at the start of the architecture reset was `v0.5.0`. Version 0.7.3 is **unreleased** in this checkout. See the [implementation baseline](implementation-baseline.md) for completed checks and the [historical release notes](history/release-before-architecture-reset.md) for prior builds and publication records.
+The workspace and npm manifests identify this checkout as **0.7.4**. The newest local tag at the start of the architecture reset was `v0.5.0`. Version 0.7.4 is **unreleased** in this checkout. See the [implementation baseline](implementation-baseline.md) for completed checks and the [historical release notes](history/release-before-architecture-reset.md) for prior builds and publication records.
 
 ## Pre-release checks
 

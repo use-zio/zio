@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "zio-cli"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "flate2",
  "im",
@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "zio-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "criterion",
  "flate2",
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "zio-host"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "flate2",
  "libc",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "zio-js"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "rquickjs",
  "zio-core",
@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "zio-lang"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "parking_lot",
  "pyo3",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "zio-lsp"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "zio-core",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "zio-mcp"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "parking_lot",
  "serde",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "zio-proc"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libc",
  "serde_json",
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "zio-py"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "zio-core",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "zio-wasi"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "zio-core",
 ]
