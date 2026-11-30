@@ -160,22 +160,10 @@ const FACE_GAPS: &[(&str, Face, &str)] = &[
         Face::Interpreter,
         "call/cc 需要 VM 帧链，meta 面按设计拒绝（ADR-021）",
     ),
-    // meta 面 require 的两处挂账：interpreter/module :require op +
-    // evaluator.zio zi-e-require 手工安装导出，未经 Env::set_imported
-    // 的冲突检测（R-MOD-05），也看不到「正在定义中的内联模块」
-    // （R-MOD-01 的 circular require 检测在装载器 begin_loading，而
-    // meta 面内联模块注册进表前 require 就先走文件装载器）。修齐
-    // 方向：让 zi-e-require 走 do_require 的同一条安装路径。
-    (
-        "10-modules/003-import-conflict.zio",
-        Face::Interpreter,
-        "meta 面 require 无 import conflict 检测（R-MOD-05 挂账）",
-    ),
-    (
-        "10-modules/004-circular-require.zio",
-        Face::Interpreter,
-        "meta 面 require 对定义中的内联模块不可见（R-MOD-01 挂账）",
-    ),
+    // ADR-083 决议 1/3：meta 面 zi-e-require 已走 do_require 的同一条
+    // 安装路径（circular require 守卫 + set_imported 冲突检测），原挂账
+    // 的 10-modules/003（R-MOD-05）与 004（R-MOD-01）两条缺口已闭合并
+    // 摘除；模块面现无已登记分歧。
 ];
 
 #[test]

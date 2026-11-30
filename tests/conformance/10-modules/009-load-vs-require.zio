@@ -1,0 +1,8 @@
+;; R-MOD-09 load 与 require 的分工：load 求值进当前 env、不注册模块
+;; （module-exports 仍 :unloaded）；require 注册进模块表（:found）。
+[(get (module-exports :loadmod.helper) :status)
+ (do (load "loadmod/helper.zio") n)
+ (get (module-exports :loadmod.helper) :status)
+ (do (require :loadmod.helper) (get (module-exports :loadmod.helper) :status))]
+;; 期望: [:not-loaded 7 :not-loaded :found]
+

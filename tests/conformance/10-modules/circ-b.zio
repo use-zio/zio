@@ -1,0 +1,4 @@
+;; circ-b 反向 require circ-a，与 circ-a.zio 构成装载环。
+(require :circ-a)
+(defn b-two [] 2)
+(export b-two)

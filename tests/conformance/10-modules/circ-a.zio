@@ -1,0 +1,4 @@
+;; circ-a 装载中 require circ-b（R-MOD-07 循环依赖的另一臂）。
+(require :circ-b)
+(defn a-one [] (circ-b/b-two))
+(export a-one)

@@ -1037,6 +1037,22 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             env.set_fn(name.into(), args[3].clone());
             Ok(args[3].clone())
         }
+        // ADR-083 决议 3: require/:refer installs go through the same
+        // conflict-checked path as the AST face's do_require — import
+        // provenance recorded, collisions typed, re-require idempotent.
+        "set-imported" => {
+            arity(args, 5)?;
+            let name = string(&args[2])?;
+            let source = string(&args[4])?;
+            let re_import = env.is_required(&source);
+            env.set_imported(name.to_string(), args[3].clone(), &source, re_import)?;
+            Ok(args[3].clone())
+        }
+        "note-required" => {
+            arity(args, 3)?;
+            env.note_required(string(&args[2])?);
+            Ok(Value::Nil)
+        }
         _ => Err(EvalError::invalid_form(
             "unknown interpreter environment operation",
         )),
@@ -1508,6 +1524,19 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
     minimum(args, 2)?;
     let env = state.env(&args[1], engine)?;
     match keyword_text(&args[0])? {
+        "begin-defining" => {
+            arity(args, 3)?;
+            // ADR-083 决议 1: the meta face marks a module body mid-definition
+            // exactly like the AST/VM faces, so `require` of this name inside
+            // the body is the shared circular error, never a loader miss.
+            engine.begin_module_definition(&module_name(string(&args[2])?)?);
+            Ok(Value::Nil)
+        }
+        "end-defining" => {
+            arity(args, 3)?;
+            engine.end_module_definition(&module_name(string(&args[2])?)?);
+            Ok(Value::Nil)
+        }
         "push-exports" => {
             arity(args, 2)?;
             engine.push_module_exports();
@@ -1556,6 +1585,16 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
         "require" => {
             arity(args, 3)?;
             let name = module_name(string(&args[2])?)?;
+            // ADR-024 细则循环政策 (ADR-083 决议 1/2): a module
+            // mid-definition is not loadable on any face — this catches
+            // self-reference and definition-time cycles with the same typed
+            // message the AST face raises, never a misleading loader miss.
+            if engine.is_module_defining(&name) {
+                return Err(EvalError::custom(format!(
+                    "circular require: module {} is still being defined",
+                    name.join(".")
+                )));
+            }
             let module = if let Some(module) = engine.find_module(&name) {
                 module
             } else {
@@ -1580,6 +1619,10 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                 );
             }
             Ok(map([
+                // ADR-083 决议 3: the display name rides back so the
+                // evaluator installs imports with do_require's exact
+                // provenance source.
+                ("name", Value::String(module.display_name())),
                 ("exports", Value::Map(exports)),
                 (
                     "names",

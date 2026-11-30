@@ -998,9 +998,16 @@
                       (vector-conj (get f :values) value))]
           (zi-e-quasi-next state (put f :values values))))
       ((= op :module)
+        ;; ADR-083 决议 3: the export surface is the union of the :export
+        ;; clause and body (export …) declarations — deduped to match the
+        ;; AST/VM faces' union semantics.
         (let* [declared (interpreter/module :take-exports (get f :inner))
-              exports (reduce vector-conj (get f :exports) declared)]
+              exports (reduce (fn [out name]
+                                (if (zi-e-vector-contains out name) out
+                                  (vector-conj out name)))
+                (get f :exports) declared)]
           (interpreter/module :register (get f :inner) (get f :name) exports nil (get f :form-span nil))
+          (interpreter/module :end-defining (get f :inner) (get f :name))
           (zi-e-value state value)))
       (else (zi-e-fail state :invalid-form "invalid evaluator continuation")))))
 
@@ -1022,7 +1029,11 @@
           inner (interpreter/env :new (get s :env))
           f (put (put (put (put (zi-e-frame s :module) :inner inner) :exports exports)
                :name (get name-node :value)) :form-span (zi-e-form-span s))]
+      ;; ADR-083 决议 1: the body runs with the module marked defining, so a
+      ;; require of this name inside the body is the shared typed circular
+      ;; error — the meta face matches the AST/VM faces.
       (interpreter/module :push-exports inner)
+      (interpreter/module :begin-defining inner (get name-node :value))
       (zi-e-sequence (zi-e-push s f) (zi-e-tail args (if has-exports 3 1)) inner false))))
 (defun zi-e-export [s args]
   (let* [nodes (if (and (= (count args) 1) (zi-e-sequential (get args 0)))
@@ -1062,17 +1073,27 @@
           module (interpreter/module :require (get s :env) (get name-node :value))
           exports (get module :exports)
           names (if (nil? (get options 1)) (get module :names) (get options 1))]
+      ;; ADR-083 决议 3: installs go through do_require's exact path —
+      ;; conflict-checked set-imported with import provenance (source = the
+      ;; registered module's display name), then note-required so a
+      ;; re-require refreshes idempotently instead of colliding.
       (loop [i 0]
         (if (= i (count names)) nil
           (let [name (get names i)]
             (zi-e-check-export s exports name (get name-node :value))
-            (interpreter/env :set (get s :env) name (get exports name))
+            (interpreter/env :set-imported (get s :env) name (get exports name) (get module :name))
             (recur (+ i 1)))))
       (if (get options 0)
-        (interpreter/env :set (get s :env) (get options 0)
+        (interpreter/env :set-imported (get s :env) (get options 0)
           (reduce (fn [out name] (put out (interpreter/scalar :keyword name) (get exports name)))
-            {} (get module :names))) nil)
+            {} (get module :names)) (get module :name)) nil)
+      (interpreter/env :note-required (get s :env) (get module :name))
       (zi-e-value s nil))))
+(defun zi-e-vector-contains [v x]
+  (loop [i 0]
+    (if (= i (count v)) false
+      (if (= x (get v i)) true
+        (recur (+ i 1))))))
 (defun zi-e-check-export [s exports name module-name]
   (if (loop [i 0 ks (keys exports)]
         (if (= i (count ks)) false (if (= name (get ks i)) true (recur (+ i 1) ks)))) true

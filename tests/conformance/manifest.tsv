@@ -53,6 +53,15 @@
 10-modules/003-import-conflict.zio|error|import conflict: requiring m.y would install v
 10-modules/004-circular-require.zio|error|circular require: module m.c is still being defined
 10-modules/005-unexported-hidden.zio|error|symbol not found: hidden
+10-modules/006-qualified-access.zio|output|[10 15]
+10-modules/007-circular-file-require.zio|error|circular require detected
+10-modules/008-module-roots.zio|output|21
+10-modules/009-load-vs-require.zio|output|[:not-loaded 7 :not-loaded :found]
+10-modules/010-inline-export-qualified.zio|output|[36 1]
+10-modules/circ-a.zio|error|circular require detected
+10-modules/circ-b.zio|error|circular require detected
+10-modules/loadmod/helper.zio|output|7
+10-modules/modroot/inner/calc.zio|output|
 11-errors/001-unknown-catch-category.zio|error|unknown condition type `nope` in catch
 11-errors/002-non-symbol-catch-category.zio|error|catch condition type must be a symbol or keyword
 11-errors/003-typed-catch-division-by-zero.zio|output|42

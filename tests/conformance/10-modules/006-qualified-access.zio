@@ -1,0 +1,5 @@
+;; R-MOD-06 限定名：qualified 访问已加载模块的显式导出，同名拼写按模块
+;; 各自解析（ADR-083 决议 1：三面一致）。
+(module :m.q :export [double] (defun double [x] (* 2 x)))
+(module :m.r :export [double] (defun double [x] (* 3 x)))
+[(m.q/double 5) (m.r/double 5)]

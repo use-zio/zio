@@ -1,0 +1,4 @@
+;; R-MOD-08 路径与根序：多段模块名 :modroot.inner.calc 沿授权根解析为
+;; modroot/inner/calc.zio（用例目录即一个授权根）。
+(require :modroot.inner.calc)
+(modroot.inner.calc/triple 7)

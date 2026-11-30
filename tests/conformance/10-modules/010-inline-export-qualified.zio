@@ -1,0 +1,4 @@
+;; ADR-083 裁决 7 双面用例：内联 module 的导出面（:export 子句）与限定
+;; 调用在 AST/meta/VM 三面可观察行为一致。
+(module :eq.m :export [sq] (defun sq [x] (* x x)))
+[(eq.m/sq 6) (count (get (module-exports :eq.m) :exports))]

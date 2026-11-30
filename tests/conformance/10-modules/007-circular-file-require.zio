@@ -1,0 +1,3 @@
+;; R-MOD-07 循环依赖（文件装载环）：circ-a 装载中 require circ-b，circ-b
+;; 反向 require circ-a——装载栈命中的是装载器 begin_loading 的类型化错误。
+(require :circ-a)

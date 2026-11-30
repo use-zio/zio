@@ -1,0 +1,3 @@
+;; R-MOD-08 路径与根序：多段模块名沿授权根按 a/b/c.zio 解析。
+(defn triple [x] (* 3 x))
+(export triple)
