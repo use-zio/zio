@@ -224,3 +224,15 @@
   类对象经 =defclass= 的名字绑定获得，无独立 find-class 入口。
 - *待补用例*：R-ZOS-01/02/03/04/06 各至少一条（目录建议
   tests/conformance/09-objects-zos/）。
+- *VERIFY-ZOS-2（docstring 覆盖面只到 AST 面）→ 待修（2026-11-30 实测）*：
+  ADR-080 的注释归附与 =(documentation x)= / =(set-documentation x doc)=
+  **只在 AST 面实现**（=langs/core/src/special/mod.rs= +
+  =langs/core/src/reader/doc.rs=）。meta 面与 VM 面既不归附注释块，
+  也没有这两个访问器——实测同一段源码 =(def seed 0) ;; the doc of f
+  (def f 1) (documentation 'f)=：AST 面读到 ="the doc of f"=，meta 面与
+  VM 面报 =symbol not found: documentation=。既有
+  =docstring_contract.rs=（14 测）只跑 =bootstrap::eval_source=（AST
+  面），故未抓到。**规范不变**——语言合同本就是三面一致要求；这是实现
+  缺口，补齐排进下一批（与 ADR-061 语法对象阶段耦合：非 def 形式的 doc
+  本就只住语法对象）。站点 wasm 产物走 VM 面，故该缺口在 playground
+  上直接可见。

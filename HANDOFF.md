@@ -7,7 +7,7 @@
 
 ## 0. 一句话状态
 
-语义内核（批次二）全部落地，Wave C 第一项（ADR-081）落地，**整包回归全绿**；工作树**全部未提交**，停在分支 `wip/v0.8-program-checkpoint` 的 HEAD `ece0419` 之上。下一项按序是 **ADR-085（类型层级与槽协议五态）**。
+语义内核（批次二）全部落地，Wave C 第一项（ADR-081）落地，**整包回归全绿**；全部成果**已提交并推送**到 `origin/wip/v0.8-program-checkpoint`（版本 0.7.4，wasm 产物已重建）。收尾时用 wasm 探针又挖出一个真实实现缺口：**ADR-080 docstring 只覆盖 AST 面**（见 §4.1）。下一项按序是 **ADR-080 三面补齐 → ADR-085（类型层级与槽协议五态）**。
 
 ---
 
@@ -105,7 +105,29 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
 
 继承授权口径：「按推荐顺序开工、完成所有计划、定期检查进度、可以用子 agent」。
 
-### 4.1 下一项：ADR-085 类型层级与槽协议五态
+### 4.1 第 0 项（新发现，优先做）：ADR-080 三面补齐
+
+**这是本轮用站点 wasm 产物探针挖出来的真实实现缺口**，已登记进规范（09 章 VERIFY-ZOS-2、00 章「实现覆盖面」）、adrs.org ADR-080 状态行、计划的任务汇总段。
+
+**事实**：ADR-080 的注释归附与 `(documentation x)` / `(set-documentation x doc)` **只在 AST 面实现**。同一段源码
+
+```
+(def seed 0)
+;; the doc of f
+(def f 1)
+(documentation 'f)
+```
+
+三面实测：**AST 面 → `"the doc of f"`**；**meta 面 → `symbol not found: documentation`**；**VM 面 → `symbol not found: documentation`**。
+
+- 根因：AST 面靠 `langs/core/src/special/mod.rs` 的特殊形式处理 + `langs/core/src/reader/doc.rs` 的 reader 归附；meta 面（`interpreter.rs` / `assets/interpreter/evaluator.zio`）与 VM 面（`assets/compiler/compiler.zio` / `vm/engine.rs`）**零处**实现。
+- 为什么既有合同没抓到：`langs/core/tests/docstring_contract.rs`（14 测）只调 `bootstrap::eval_source`（**单面**）。
+- 影响面：站点 playground 的 wasm 走 VM 面 → `(documentation x)` 在站上直接不可用；任何以 doc 为输入的工具链在 meta/VM 面拿不到 doc。
+- **规范不变**：语言合同本就是三面一致要求，这是实现缺口不是规范让步。
+
+**落点预估**：meta 面 `assets/interpreter/evaluator.zio` + `src/interpreter.rs`；VM 面 `assets/compiler/compiler.zio`（发射 doc 载荷）+ `src/vm/engine.rs`（落到值上）+ `special/mod.rs` 同形访问器；`docstring_contract.rs` 改三面跑（**这一步就是防回归的关键**）。与 ADR-061 语法对象阶段耦合——非 def 形式的 doc 本就只住语法对象，先把 def 族在两面打通。
+
+### 4.2 下一项：ADR-085 类型层级与槽协议五态
 
 裁决已冻结（`docs/design/drafts/adr-085-type-hierarchy-slots.org` 第 53 行合同清单），落地要点：
 
@@ -122,14 +144,14 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
 **新合同**：新建 `langs/core/tests/type_hierarchy_contract.rs`（七条，三面全跑）。
 ⚠️ **可观察行为变化**：现状「未绑定读出 nil」变成「读出 `UninitializedBinding`」，属修正，但会改变既有类实例读法 —— 合并说明里必须点名。
 
-### 4.2 之后
+### 4.3 之后
 
 | 顺序 | ADR | 内容 | 合同清单锚点 |
 | --- | --- | --- | --- |
-| 2 | ADR-082 | CFFI Tier1（C ABI 面第一层合同：映射集 + 所有权 + 授权 + 回调入屏障清单） | `cffi_contract.rs` 八条；落地不得早于 065 屏障合同（已落地） |
-| 3 | ADR-083 | module 合同冻结（两执行面等价 + 显式失败 + 导出面 + 授权面 + conformance 覆盖） | 见 `docs/design/drafts/adr-083-module-contract.org` |
-| 4 | ADR-084 | unbound-capability 解耦（唯一授予机制 + 统一 fail-closed + 解耦 + 显式 unbound） | 见 `docs/design/drafts/adr-084-unbound-capability.org` |
-| 5 | 诊断面 | ADR-062 的**警告级静态诊断**（诊断基础设施尚未建，依赖面先找齐） | `docs/design/spec/11-errors.org` |
+| 3 | ADR-082 | CFFI Tier1（C ABI 面第一层合同：映射集 + 所有权 + 授权 + 回调入屏障清单） | `cffi_contract.rs` 八条；落地不得早于 065 屏障合同（已落地） |
+| 4 | ADR-083 | module 合同冻结（两执行面等价 + 显式失败 + 导出面 + 授权面 + conformance 覆盖） | 见 `docs/design/drafts/adr-083-module-contract.org` |
+| 5 | ADR-084 | unbound-capability 解耦（唯一授予机制 + 统一 fail-closed + 解耦 + 显式 unbound） | 见 `docs/design/drafts/adr-084-unbound-capability.org` |
+| 6 | 诊断面 | ADR-062 的**警告级静态诊断**（诊断基础设施尚未建，依赖面先找齐） | `docs/design/spec/11-errors.org` |
 
 每项落地后必须同步四份文件（**单写者归主 agent**：spec / plan / adrs.org / 书）：
 `docs/design/spec/*.org`（章节合同）、`docs/design/adrs.org`（状态行）、`docs/plan/v0.8-program.md` + `docs/plan/foundation-program.md`（队列与波次）、`docs/book/language-reference.org` + `docs/book/syntax-reference.org`（面向用户的语法/语义面）。
@@ -147,6 +169,7 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
 
 其他挂账：
 
+- **实现缺口 ③（docstring 只到 AST 面）**：见 §4.1，本轮新发现，已登记进规范与 ADR 状态行；补齐是下一批第 0 项。
 - ADR-062 的**警告级静态诊断**（诊断基础设施未建）。
 - 全量门（self-hosting 自举 ~72 分钟）只在合并阶段跑，迭代期一律 `--skip`。
 - ADR-069 Set 全链已落地但合同在 `collections_set_contract.rs`；ADR-080 docstring 值字段落地排期读 ADR-077 定稿。
@@ -181,6 +204,18 @@ RUST_MIN_STACK=134217728 cargo test -p zio-core --no-fail-fast --tests \
 - **`SaveSpec` 缺 `strip_doc`**（ADR-080 遗留）会让 `zio-cli` 测试目标编译失败。
 - **rustfmt 门在 HEAD 上已经是红的**：`cargo fmt --all -- --check` 在本批次之前就有 **74 个文件**不合规（HEAD 原样即不合规，例如 `langs/core/src/archive.rs` 有整块错误缩进），而 CI（`.github/workflows/ci.yml`）有 `cargo fmt --all -- --check` 这一关。本批次**只格式化了本轮新增/修改的 11 个文件**（已核验其 HEAD 版本是干净的 ⇒ 违规是本轮引入），**没有顺手格式化那 74 个预存在文件**（避免冲掉无关改动）。下一个 agent 若要修 fmt 债，建议单独一个提交。
 - **rustfmt 必须带对 edition**：workspace 是 `edition = "2024"`，`rustfmt --edition 2021` 会在含 let-chains 的文件上直接报错（`let chains are only allowed in Rust 2024 or later`）。
+- **重建 wasm 产物后必须跑探针**——本轮就是靠它挖出 ADR-080 的三面缺口（见 §4.1）。探针写法（Node 加载 web 目标产物）：
+  ```js
+  import { readFileSync } from 'node:fs';
+  const dir = './apps/site/public/wasm';
+  const mod = await import(`${dir}/zio_core.js`);
+  mod.initSync({ module: readFileSync(`${dir}/zio_core.wasm`) });  // web 目标：传字节走 initSync
+  console.log(mod.build_info());
+  const s = new mod.ZioSession();
+  console.log(s.eval('(* 6 7)'));      // 42
+  ```
+  `build_info()` 能直接看到 version / commit / ref / build_time —— **产物是否带对 stamp、页面页脚戳是否与 main sha 一致，就看这一行**。注意 wasm 走 **VM 面**：AST 面能跑的东西在 wasm 里可能没有（`(documentation x)` 就是这么没的）。
+- **多面合同要显式三面跑**：`docstring_contract.rs` 只调 `bootstrap::eval_source`（AST 面），14 条全绿却漏掉 meta/VM 两面的整块缺失。**新合同一律三面**（AST/meta/VM），单面合同当半个合同看。
 
 ---
 

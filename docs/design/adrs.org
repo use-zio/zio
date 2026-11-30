@@ -1967,7 +1967,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-080：docstring——注释归附制（地基战役 D 轨 D1）
 
-*状态：已采纳（语义裁决）；实现分阶段——注释归附合同冻结，值字段落地排期读 ADR-077 定稿；reader 归附面裁决并进 ADR-061 阶段二实现（附两护栏）。收编 ADR-047 注释归属为语言合同。五段全文存 [[drafts/adr-080-docstring.org][adr-080-docstring.org]]。*
+*状态：已采纳（语义裁决）；实现分阶段——注释归附合同冻结，值字段落地排期读 ADR-077 定稿；reader 归附面裁决并进 ADR-061 阶段二实现（附两护栏）。收编 ADR-047 注释归属为语言合同。五段全文存 [[drafts/adr-080-docstring.org][adr-080-docstring.org]]。**（2026-11-30 实测）实现覆盖面缺口**：注释归附与 =(documentation x)= / =(set-documentation x doc)= **只在 AST 面实现**，meta 面与 VM 面两者皆无（报 =symbol not found: documentation=）；既有 =docstring_contract.rs= 只跑 AST 面故未抓到。规范不变（语言合同本就要求三面一致），补齐排进下一批，见 09 章 VERIFY-ZOS-2。*
 
 *背景*：ADR-047 是*提取器合同*——文档合法性由约定定义，语言与运行时对归附注释一无所知：def 族求值后文档就地丢失（Function/Macro/GF/Class/Slot/Module 均无 doc 字段）、=documentation= 访问器不存在（查询面只有 describe/help/apropos 返回 map）、wire/image 不带 doc（无源文本的制品档永远无文档）、查询面 post-hoc 每次重读源码全文且 GF/类/槽零提取。头位字符串 docstring 被用户裁决否决（2026-11-29：多行文本不便捷、每个 def 形态都要让出参数位、伤语言干净度）；=doc:= 前缀复活顶撞 ADR-047 已裁决退役。
 
