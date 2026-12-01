@@ -143,6 +143,25 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 验证用例：待补用例
 - 相关决定：D09 合同 §5
 
+*** R-ERR-08 v1.0 错误即条件、正序宏化 try/catch 与重启（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 2；收口 OPEN-ERR-A 选方案 C 与 VERIFY-ERR-1）
+- 正文：*运行时错误统一走条件与效应*：所有非致命运行时 =EvalError= 构造
+  为 ZOS 条件类实例（=condition= ⊃ =error= ⊃ =type-error=/=arithmetic-error=
+  ⊃ =division-by-zero= / =unhandled-effect= …，用户可用 =defclass= 定义
+  子类），经 =(perform 'zio/error c)= 分发；对 =zio/error= 调用 =resume=
+  报类型化错误（恢复走 restart）。条件实例的 =:message= 为**纯文本**
+  （不含调试引号与行号尾缀），位置归 =:span=，载荷归 =:data=。
+  *全宏化与正序匹配*：=try=/=catch=/=finally=、=with-handlers=、
+  =restart-case=、=unwind-protect= 全部作为 =zio/core= 宏构筑在
+  =handle=/=perform=/=%with-extent= 之上；=catch= 严格按*书写正序*与
+  ZOS 类层级匹配（修复三面现行逆序匹配缺陷），移除魔术变量 =*error*=，
+  报错入口统一为 =error=（退役 =error!=）。
+- 适用：core 1.0（判词；0.7.x 现状见 R-ERR-01..07）
+- 实现锚点：待落地（langs/core/src/vm/engine.rs、error.rs、assets/std/core.zio）
+- 合同测试：待补合同（error_condition_v1_contract.rs + try_forward_order_contract.rs）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 2）；[[07-control.org][R-CTRL-08]]
+
 * 待裁决与待核实
 
 - *待裁决 OPEN-ERR-A 错误分类学*：现行系统没有正式的错误分类学——

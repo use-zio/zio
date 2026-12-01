@@ -263,6 +263,27 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-086]]（letfn 绑函数命名空间）；[[../adrs.org][ADR-059]]（决定 7 的 letfn 子句由 ADR-086 取代）；[[../adrs.org][ADR-072]]（严格 Lisp-2 头位解析）；[[../adrs.org][ADR-044]]（Lisp-2 与 #' 读法）
 
+*** R-EVAL-16 v1.0 彻底 Lisp-2 与 18 核心特殊形式（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 1、7）
+- 正文：*彻底 Lisp-2*（取代 [[../adrs.org][ADR-044]] 决定 2 的值槽回退）：
+  头位符号严格按「词法函数槽 → 当前模块函数槽 → 导入函数槽 → prelude
+  函数槽 → 类型化错误」解析，*永不回退读值槽*（摘除 eval.rs 全局层
+  可调用豁免段）。全部 211 个原生函数、=defn=（=defun= 永久别名，
+  改写函数槽）、=defgeneric=/=defmethod=、=defmacro=/=defsyntax=、
+  =flet=/=labels=/=letfn= 全部进函数槽；删除值槽中的重复旧实现
+  （=filter=/=str-join= 等）。参数位函数一律显式写 =#'=；线程宏新增
+  =(-> x (call f a))= → =(funcall f x a)= 调用值槽函数。*动态变量*：
+  =defvar=/=defparameter= 与 =(binding [*x* 1] …)= 走续体可捕获的
+  =Fluid= 帧。*核心特殊形式收敛为 18 个*：=quote=/=if=/=do=/=let=/=fn=/
+  =def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/
+  =defsyntax=/=module=/=require=/=export=/=handle=；其余移出为普通内置函数
+  或 =zio/core= 宏，解构与语法糖收敛至展开层单点完成。
+- 适用：core 1.0（判词；0.7.x 现状见 R-EVAL-12..14）
+- 实现锚点：待落地（langs/core/src/builtins/*.rs、eval.rs、special/*、vm/engine.rs、assets/std/core.zio、assets/compiler/compiler.zio）
+- 合同测试：待补合同（lisp2_pure_contract.rs + core_special_forms_contract.rs）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 1、7）；[[../adrs.org][ADR-072]]
+
 * 待裁决与待核实
 
 - *已裁决并已实现运行期合同（[[../adrs.org][ADR-062]]，2026-11-30）*：Env pending 状态、AST/meta/VM 三面 UninitializedBinding 读错误、定义点 span、defvar 条件初始化、VM begin-definition op 与 wire/compiler 配对、catch 类别 `uninitialized-binding` 均已集成主 checkout；`uninitialized_binding_contract.rs` 10 条与相关 toolchain/try-catch 合同定向通过。编译器警告级「定义前读取」静态诊断仍依赖诊断通道，按 ADR-062 分阶段排期；运行期条款 R-EVAL-10 已升级为必须级。

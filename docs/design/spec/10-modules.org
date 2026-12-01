@@ -222,6 +222,31 @@
 - 验证用例：tests/conformance/10-modules/（现 5 条；R-MOD-06/07/08/09 各补至少一条）
 - 相关决定：[[../adrs.org][ADR-083]]（module 合同冻结）；[[../adrs.org][ADR-021]]（唯一权威纪律）
 
+*** R-MOD-13 v1.0 全 / 路径、声明式模块头、双槽导入与遮蔽（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 4、5）
+- 正文：*全 / 路径统一*：包（=zio/rill=）、模块（=zio/rill/cli=，与
+  文件路径 =zio/rill/cli.zio= 零映射）、成员（=zio/rill/cli/run= 或
+  别名 =cli/run=）统一用 =/=，淘汰点分模块名 =:a.b=。表达式位置按
+  *最后一个 =/=* 切出成员名（单 =/= 为除法，=m//= 为模块 =m= 的 =/=）；
+  限定名遵守 Lisp-2 且只解析本文件已 =require= 的别名或完整模块路径
+  （禁止绕过 =require= 查全局 =ModuleTable=）。同包自引用同时支持
+  相对路径（=./util=、=../common=，禁止越过当前包根，内联模块拒绝）
+  与包根锚定（=self/config=）。*声明式无冒号模块头*：=(module M (edition 1)
+  (shape cl) (require …) (shadow […]) (export […]) (reexport …))= 仅接受
+  字面量、不求值。*导入导出*：=:as= 绝不导入裸名；=:refer :all= 须显式
+  声明，支持 =:exclude=/=:rename=；导出名连同函数槽/值槽/宏一并导出，
+  导入各自落回对应槽；=defsyntax= 自由标识符按定义模块卫生解析；新增
+  =::kw= / =::alias/kw= 命名空间关键字。*遮蔽优先级*：词法绑定 > 模块
+  顶层定义（遮蔽 prelude 允许、未列 =shadow= 给警告；与显式导入冲突
+  报错）> 显式 =:refer= > Shape 导出 > prelude。*退役与边界*：=defpackage=
+  系列移出 v1.0 核心；同名模块重注册仅在开发模式（REPL/=--watch=）允许，
+  正式运行报错；模块唯一身份为 =(包名, 主版本, sha256, 模块路径)=。
+- 适用：core 1.0（判词；0.7.x 现状见 R-MOD-01..12）
+- 实现锚点：待落地（langs/core/src/special/module_forms.rs、module.rs、env.rs、hygiene.rs、reader/reader.rs）
+- 合同测试：待补合同（module_v1_contract.rs + hygiene_defsite_contract.rs）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 4、5）；[[../adrs.org][ADR-083]]；[[../packages.org]]
+
 * 已知缺陷
 
 - *待补用例*：R-MOD-01/02/04/05/06/07/08/09 各至少一条（目录

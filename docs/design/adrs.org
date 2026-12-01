@@ -2101,3 +2101,22 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 9. *不做*：不引入双绑定（函数槽+值槽同绑）；不退役 letfn；不改 flet/labels；不动 ADR-059 决定 1 的 defn 迁移排期——但两条迁移同批收口更稳（决定 1 落地后 defn 名字同样不再是值，与本裁决口径一致）。
 10. *兼容面*：仓内 .zio 语料除 core.zio 的定义处外无 letfn 消费者，故无连带迁移；用户侧唯一可感知差异是「把 letfn 名字当值传」需写 =(map (function f) xs)=（Lisp-2 既定代价，flet/labels 已如此）。
 
+#+HTML: <a id="adr-087"></a>
+
+* ADR-087：Zio v1.0 核心语义冻结——彻底 Lisp-2、统一效应控制内核、/ 路径模块、外语模块与 Shape 兼容层
+
+*状态：已采纳（语义裁决，待分阶段落地，2026-12-01）。五段全文存 [[drafts/adr-087-v1-core-freeze.org][adr-087-v1-core-freeze.org]]；分阶段实施计划存 [[../plan/v1-core-freeze-program.md][v1-core-freeze-program.md]]。*
+
+*背景*：截至 v0.7.5，运行时底座已成型，但语言表面存在五类结构性分裂：①「1.5 层 Lisp-2」（211 原生函数 + defn + defgeneric 落值槽，core.zio 65 defun 落函数槽，词法变量遮蔽内建函数且 filter/str-join 同名异体）；②四套控制流并存且 try/catch 三面逆序匹配、perform/handle 缺 6 处底层能力尚不能用宏承载全部控制流；③8 个相等谓词冗余、= 违反传递性、Value::Object 克隆深拷贝且 identity=None 致碰撞、&optional/&key initform 急切求值；④require :as 默认全量污染裸名、跨模块抹平函数槽、点分 :a.b 模块名与 zio/rill 包名及 FFI 前缀分裂、defpackage 孤岛、WP-08 缺传递依赖与外语锁定；⑤59 个特殊形式在三面重复脱糖近三千行。定位明确为「通用且强大」，现有应用（server/groiz/loom）后续重写，不构成兼容约束。
+
+*决定*：
+
+1. *彻底 Lisp-2（取代 ADR-044 决定 2 值槽回退）*：头位符号严格按「词法函数槽 → 当前模块函数槽 → 导入函数槽 → prelude 函数槽 → 类型化错误」解析，永不回退读值槽。全部 211 原生函数、defn（改写函数槽）、defgeneric/defmethod、defmacro/defsyntax、flet/labels/letfn 全部进函数槽；删值槽重复旧实现。参数位函数一律写 =#'=；线程宏新增 =(-> x (call f a))= 调用值槽函数。参数表保留 CL 括号与向量双形态，但 =&optional=/=&key= 的 =initform= 改为按序惰性求值并卫生脱糖；=let= 维持并行、=let*= 顺序。
+2. *统一控制流内核（VM DynFrame 5→3 + 6 项补丁 + 全宏化）*：VM 动态帧收敛为 =EffectHandler=（深处理器，增 =:return= 子句）、可配置 =Extent=（=%with-extent {:policy :replay|:once-allow|:once-forbid}= 统一 =dynamic-wind=/=unwind-protect=/独占资源宏）、=Fluid=（=defvar=/=defparameter= + =binding= 动态变量，随续体捕获恢复）。续体默认可多次调用（multi-shot），新增 =discard=；清理按 =handle= 边界离开触发；保留静态 pc 表（无 =k=）与线性引用计数零拷贝快路径。补齐 6 处底层缺口：①子句执行前切出当前 handler 帧（防 re-perform 死循环）；②运行时原生错误构造为 ZOS 条件实例并走 =perform 'zio/error=（纯文本 =:message= + =:span=，移除 =*error*=）；③=handle= 增 =:return=；④=perform= 降为普通函数并补 =%handler-for=/=discard=；⑤=Wind=/=UnwindProtect= 合为可配置 =Extent=；⑥=map=/=reduce= 迁入 =core.zio= 字节码消除 S1 回调阻断。=try/catch/finally=（正序 + 类层级）、=with-handlers=、=restart-case=、=unwind-protect=、=with-open=/=with-lock=、=block=/=return-from=、=generator=/=yield=、=await= 全部由宏与普通函数构建。
+3. *相等谓词收敛与 Shape 兼容层*：核心相等谓词收敛为 3 个正交原语——=eq?=（身份，补齐 Object/Continuation 自反性）、===（结构相等与 Map/Set Hash 100% 绑定，=(= 1 1.0)= 为假，=(= 0.0 -0.0)= 为真，满足传递性）、====（跨类型数值相等）；其余移出核心。修复 =Value::Object= 克隆 O(1) 句柄共享与实例唯一 ID；补 =(quot a b)= 与 =json-stringify= 有理数处理。模块头支持 =(shape cl|clj|scheme)=：Shape 为标准模块，仅允许别名再导出、方言宏与 prelude 遮蔽声明，不得改命名空间/真值/数值/相等/读取器；v1 先交付 =cl= Shape。
+4. *全 =/= 路径与声明式模块（修订 ADR-054/055/083）*：包（=zio/rill=）、模块（=zio/rill/cli= = 文件路径）、成员（=cli/run= / =zio/rill/cli/run=）统一用 =/=，淘汰点分 =:a.b=，释放 =.= 给外语/对象成员链。表达式位置按最后一个 =/= 切成员，遵循 Lisp-2 与本文件导入边界（禁绕过 =require= 查全局表）。同包支持相对路径（=./util=、=../common=）与包根锚定（=self/config=）。模块头为无冒号声明式（=edition=/=shape=/=require=/=shadow=/=export=/=reexport=）；=:as= 绝不导入裸名；导入导出双槽保真；=defsyntax= 自由标识符按定义模块卫生解析；新增 =::kw= 命名空间关键字；=defpackage= 移出核心；同名重注册仅限开发模式。
+5. *工程级包锁定（修订 WP-08）*：支持传递依赖、依赖重命名、每包每主版本至多一份的多主版本共存与 =edition= 门控；模块身份 =(包名, 主版本, sha256, 模块路径)=；=zio.lock= 升 schema 2（增 =:deps=、=:edition=、=:foreign=）。
+6. *外语模块一等接入与 =.= 链式机制宏*：支持 =#js"lodash-es"= / =#py"numpy"= / =#c"sqlite3"= 单槽模块（须 =:as=），构建期 vendor 进 =:foreign= 锁定并受能力位门控；跨外语回调套用 ADR-065 barrier。提供独立机制宏 =(. obj a b (c 1) d)= 与 =(.! obj a b val)=、简写 =(.method obj a)= 与点链 =a.b.c=（头位保留 =this=）；完整兼容 =#'=（=#'_/fn= 包装导出、=#'obj.fn= 自动绑定 =this=、=#'.trim= 为未绑定方法选择器）。
+7. *核心特殊形式收敛（59→18）与唯一权威面*：冻结 18 核心特殊形式（=quote=/=if=/=do=/=let=/=fn=/=def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/=defsyntax=/=module=/=require=/=export=/=handle=）；解构与语法糖收敛至展开层单点完成；字节码 VM 为唯一 100% 语义权威面，Stage-0 AST 仅维护自举子集，=evaluator.zio= 降级为参考实现。
+
+

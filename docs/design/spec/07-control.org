@@ -143,6 +143,33 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-050]]（多值不改变返回边界）
 
+*** R-CTRL-08 v1.0 统一控制流内核与可配置 Extent 帧（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 2）
+- 正文：VM 动态帧（=DynFrame=）收敛为 3 种正交原语：①*=EffectHandler=*
+  （深处理器 =(handle body (:return [v] …) ((op [args… k]) …))=，
+  调用子句前将动态栈切至当前 handler 外侧，使子句内 re-perform 交给
+  外层）；②*=Extent=*（=(%with-extent {:policy P :before f :after g} thunk)=，
+  以底层 =:policy= 统一全部动态作用域重入语义：=:replay= 进出配对重放，
+  对应 =dynamic-wind=；=:once-allow= 最多执行一次 =after= 且允许重入，
+  对应 =unwind-protect=；=:once-forbid= 最多执行一次 =after= 且清理后
+  被续体重入时在入口报 =continuation-reentered-released-resource=，
+  对应 =with-open=/=with-lock=/=with-transaction= 等独占资源宏，上层宏
+  可透传覆盖策略）；③*=Fluid=*（=defvar=/=defparameter= + =binding=
+  动态变量帧，随续体捕获恢复，Fiber 继承创建时快照）。
+  *续体默认可多次调用（multi-shot）*：=perform= 降为普通函数（支持
+  运行时动态 op），新增 =resume=、=discard=（显式放弃续体并立即执行
+  退出清理）与 =%handler-for=（反射动态处理器）。清理按控制越过
+  =handle= 边界或 =discard= 触发（=perform= 交出控制至子句时不展开栈）。
+  保留静态无 =k= 的 pc 表快路径与线性引用计数零拷贝快路径。=map=/=reduce=
+  迁入 =core.zio= 字节码以消除 S1 原生回调阻断。=try=/=catch=/=finally=、
+  =with-handlers=、=restart-case=、=unwind-protect=、=block=/=return-from=、
+  =generator=/=yield=、=await= 全部由宏与普通函数构建。
+- 适用：core 1.0（判词；0.7.x 现状见 R-CTRL-05..07）
+- 实现锚点：待落地（langs/core/src/vm/engine.rs、assets/compiler/compiler.zio、assets/std/core.zio）
+- 合同测试：待补合同（effect_kernel_v1_contract.rs + extent_policy_contract.rs + control_macros_contract.rs）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 2）；[[../adrs.org][ADR-063]]；[[../adrs.org][ADR-043]]
+
 * 待核实
 
 - *待补用例*：R-CTRL-01/05/07 各至少一条（目录建议

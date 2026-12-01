@@ -157,6 +157,25 @@ Zio 提供两组拼写：Scheme 式 =eq?= / =eqv?= / =equal?=，与 CL 式别名
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-040]]
 
+*** R-VAL-11 v1.0 相等谓词收敛、对象身份与 Shape 兼容层（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 3）
+- 正文：v1.0 核心相等谓词收敛为 3 个正交原语：①=eq?=（身份相等，补齐
+  =Value::Object= 与 =Value::Continuation= 分支，保证对任意 =x= 自反性
+  =(eq? x x) => true=）；②===（结构值相等，与 Map/Set =Hash= 100% 绑定：
+  =(= a b)= ⇔ 同一键/成员，精确整数跨宽度相等，精确数与浮点不等即
+  =(= 1 1.0) => false=，=(= 0.0 -0.0) => true=，满足等价传递性）；③====
+  （跨类型数值相等，仅接受数值，非数值报 =type-error=，=(== 1 1.0)= 与
+  =(== 1/2 0.5)= 为真，=NaN= 不等于任何数）。=eqv?=/=eql=/=equal?=/=equal=/
+  =equalp=/=identical?= 移出核心，交由 Shape 模块（如 =zio/shape/cl=）
+  以别名再导出。*对象身份修复*：=Value::Object= 克隆改为 O(1) =Gc= 句柄
+  共享（不再深拷贝实例），每个实例分配单调唯一 ID（修复同类实例 =Hash=/
+  === 碰撞）。
+- 适用：core 1.0（判词；0.7.x 现状见 R-VAL-07..10）
+- 实现锚点：待落地（langs/core/src/value.rs、zos/object.rs、builtins/predicates.rs、builtins/numeric.rs）
+- 合同测试：待补合同（equality_v1_contract.rs + object_identity_contract.rs）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 3）
+
 * 待裁决与待核实
 
 - *已裁决·已落地 OPEN-VAL-A（[[../adrs.org][ADR-070]]，2026-11-28）*：

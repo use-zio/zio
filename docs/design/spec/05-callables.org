@@ -109,12 +109,17 @@
   =&rest=（收集余参成 list）、=&key=（关键词实参）。=&key= 收到未声明
   的键在*函数体执行前*抛 =invalid-keyword-arg= 条件（实测 =(h 1 :zz 9)=
   对 =(a &key k)= → =Error: uncaught-condition: invalid-keyword-arg at
-  line 2, col 1 :zz=）。括号形态不支持向量形态的解构语法。
-- 适用：core，全版本
+  line 2, col 1 :zz=）。括号形态不支持向量形态的解构语法。*v1.0 判词
+  （已裁决·落地中——[[../adrs.org][ADR-087]] 决定 1）*：=&optional= 与
+  =&key= 的 =initform= 必须按序*惰性求值*（仅当对应实参未传入时求值，
+  可引用前序参数），修复现行 =(get %args i default)= 急切求值缺陷；
+  脱糖引用卫生内部原语（=%arg-ref=/=%key-ref=），禁止生成裸 =get=/
+  =count= 符号，且收敛至展开层单点完成。
+- 适用：core，全版本（惰性求值与单点卫生脱糖为 1.0 判词）
 - 实现锚点：langs/core/src/special/patterns.rs:579-…（expand_lambda_list，Section Required/Optional/Rest/Key）、:766-778（invalid-keyword-arg）
-- 合同测试：待补合同
+- 合同测试：待补合同（lambda_list_lazy_initform_contract.rs）
 - 验证用例：待补用例
-- 相关决定：[[../adrs.org][ADR-044]]（B3）
+- 相关决定：[[../adrs.org][ADR-044]]（B3）；[[../adrs.org][ADR-087]]（决定 1）
 
 * 多值返回协议
 

@@ -219,6 +219,30 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-080]]（docstring 注释归附制）；[[../adrs.org][ADR-047]]（注释归属升格为语言合同）；[[../adrs.org][ADR-077]]（doc 载荷不进 sizeof(Value)）
 
+*** R-FFI-11 v1.0 外语模块一等接入与 . 链式机制宏（已裁决·落地中）
+
+- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 6）
+- 正文：*外语模块*：=(require [#js"lodash-es" :as _] [#py"numpy" :as np]
+  [#c"sqlite3" :as sql])= 将外语包作为单槽模块一等引入（保留 ADR-054
+  =#js/name= 简写）；须用 =:as=（静态可获导出清单时允许 =:refer=，禁止
+  =:refer :all=）。依赖在构建期 vendor 并锁定至 =zio.lock= 的 =:foreign=
+  节，运行时按 target（wasm 浏览器 ESM / native QuickJS / WASI 构建期
+  拒绝 browser-only）装配并受 =:ffi-js=/=:ffi-py=/=:ffi-c= 能力位门控。
+  *`.` 链式机制宏*：以独立机制宏 =(. obj a b (c 1 2) d)= 与 =(.! obj a b val)=
+  委托薄原语 =ffi/get=/=ffi/set!=/=ffi/invoke=/=ffi/new=（不扩充 18 核心
+  特殊形式）；提供简写 =(.method obj a b)= → =(. obj (method a b))= 与
+  点链符号 =a.b.c=（不以数字开头、不以 =.= 起止；值位展开为 =(. a b c)=，
+  头位 =(a.b.c x y)= 展开为 =(. a b (c x y))= 以保留 =this=）。*Lisp-2
+  `#'` 兼容*：=#'_/debounce= 包装外语模块导出；=#'obj.fn= / =#'(. obj fn)=
+  生成自动绑定 =this = obj= 的闭包；=#'.trim= 展开为未绑定方法选择器
+  =(fn [target & args] (apply #'ffi/invoke target "trim" args))=。跨外语
+  回调一律套用 R-FFI-07 continuation barrier；异步对象经 =(await p)= ≡
+  =(perform 'zio/await p)= 与 Fiber 调度器统一。
+- 适用：core 1.0（判词）
+- 实现锚点：待落地（langs/core/src/reader/reader.rs、assets/std/core.zio、langs/cli/src/pkg.rs、contribs/native/js/）
+- 合同测试：待补合同（ffi_module_v1_contract.rs + dot_interop_macro_contract.rs）
+- 相关决定：[[../adrs.org][ADR-087]]（决定 6）；[[../adrs.org][ADR-054]]；[[../adrs.org][ADR-065]]；[[../adrs.org][ADR-082]]
+
 * 待核实
 
 - *待补用例 → 已补（2026-11-27）*：R-FFI-01/02/06 由

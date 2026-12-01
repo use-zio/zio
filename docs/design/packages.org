@@ -156,10 +156,14 @@ zio mcp                         找锁定的 mcp 包并 exec 其 bin（stdio 直
 
 * 明确不做（WP-08 边界）
 
-- 不做传递依赖：pack 间依赖关系 v1 为空（真实需求出现前不加；schema 预留）。
-- 不做缓存 GC、不做依赖图冲突解析（deps 是平面 map，冲突 = 同名重复约束不成立）。
-- 不把 =load= 当包管理；不做假 registry 或空 resolver。
-- 不要求中央服务；不引入 dlopen。
+- （*WP-08 0.7.x 基线边界，已由 [[adrs.org][ADR-087]] 决定 5 修订为 v1.0 必做项*）传递依赖、依赖重命名、每包每主版本多版本共存、=edition= 门控与 =:foreign= 外语依赖锁定进入 =zio.lock= schema 2（见下方「v1.0 锁文件扩展」）。
+- 不做缓存 GC；不把 =load= 当包管理；不做假 registry 或空 resolver；不要求中央服务；不引入 dlopen。
+
+* v1.0 锁文件与模块路径扩展（已裁决·落地中——[[adrs.org][ADR-087]]）
+
+- *全 =/= 路径零映射*：包 =zio/rill= 的模块 =(module zio/rill/cli)= 对应 =zio/rill/cli.zio=，应用层用 =(require [zio/rill/cli :as cli])= 直接装载，不再做点分映射。
+- *依赖重命名与传递解析*：清单支持 ={:http {:package "vendor/http" :version "^2"}}= 分离本地名与包名；每个包按自身清单解析依赖；依赖图中同包同主版本收敛至最高兼容版本，不同主版本可共存（模块身份 =(包名, 主版本, sha256, 模块路径)=，歧义时源码可写 =vendor/http/client@2=）。
+- *=zio.lock= schema 2*：=:packs= 条目增 =:edition= 与 =:deps= 边；新增 =:foreign= 节按生态锁定外语依赖（如 ={:js {"lodash-es" {:version "4.17.21" :integrity "sha512-…"}}}=）；=--frozen= / =--offline= / =pkg verify= 一视同仁校验传递与外语条目。
 
 * 合同验收（WP-08）
 

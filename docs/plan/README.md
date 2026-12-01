@@ -8,6 +8,7 @@
 | [实现基线](implementation-baseline.md) | 按子系统索引实现和合同，标记下一阶段缺口。 |
 | [路线图](roadmap.md)与[工作包入口](work-packages.md) | 阶段前置、切片选择与验收要求。 |
 | [v0.8 语言标准与场景验证计划](v0.8-program.md) | 语言标准、CLI、场景 example、rill 自构建、registry 站与 ESP32 固件的六条线与阶段门。 |
+| [v1.0 核心语义冻结实施计划](v1-core-freeze-program.md) | 依据 ADR-087 推进彻底 Lisp-2、统一效应控制内核、`/` 路径模块、外语模块、Shape 层与特殊形式瘦身（59→18）的分阶段计划与合同门。 |
 | [语言地基战役蓝图](foundation-program.md) | 批次二之后的四波完整计划（语义内核→表示层三互锁→开放与边界→自描述与合同冻结）与 B 轨互锁合同。 |
 | [ESP32 里程碑 A 存档](esp32-milestone-a.md) | `zio-core` 交叉编译到 `riscv32imc-esp-espidf` 的环境、std 补丁与待合入清单。 |
 | [特性矩阵](feature-matrix.md) | 实现证据，分别记录源码、行为合同、本轮实跑与发行验证。 |
