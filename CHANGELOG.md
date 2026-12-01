@@ -3,7 +3,18 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
-## 0.7.4 — 未发布
+## 0.7.5 — 未发布
+
+- **CI 止血与格式债销账**：`tools/project-status.sh` 去除 `rg` 强依赖（GitHub `ubuntu-latest` 未预装 `rg` 导致 `build and test` 门必挂）、`apps/site/scripts/check-build-info.mjs` 不再硬编码版本号（改与 `Cargo.toml` workspace version 对账，修 `0.7.4 ≠ 0.7.3` 漂移）；独立提交清零 74 个文件的 `cargo fmt` 历史债，`cargo fmt --all -- --check` 全仓 0 违规；清掉 3 处编译期警告。
+- **测试提速（全仓回归 ~72 分钟 → ~1 分钟级）**：新增 `[profile.dev.package."*"] opt-level = 2` 与 `[profile.test]` 优化档；`langs/core/tests` 71 个测试文件在不改动路径的前提下由单二进制 `contracts` 统一链接（链接量降 ~70×，1,013 项合同 44.52s 跑完）；三面一致性套件并行化（`zio-core` >65s → 2.19s、`zio-cli` 64.44s → 0.69s，约 93×）；`self_hosting` 两条重型多阶段自举用例标 `#[ignore]`，由发布门 `--release -- --include-ignored` 显式运行。顺带修真实 GC 缺陷：`THREAD_HEAP` 包装为 `ThreadHeap(Rc<Heap>)`，线程退出 `Drop` 时主动收集，不再让线程退出后的 `env ↔ closure` 环引用永久钉住整堆。
+- **直观测试工具**：`langs/core/examples/face_probe.rs`（单次输出 AST / Meta / VM 三面结构化 JSON）；`tools/test-report.mjs`（终端 ANSI 看板 + 自包含交互 HTML 报告，本轮 73 例覆盖 01–12 章：PASS 66 / GAP 1 / FAIL 0）；`tools/live-lab.mjs` + `live-lab.html`（本地离线浏览器「四面实验室」，并排跑 AST / Meta / VM / WASM 同题结果与全套四面矩阵）。
+- **v0.8 地基五项 ADR 落地（三面合同全绿）**：**ADR-080** docstring 注释归附补齐 Meta / VM 两面（`documentation` / `set-documentation` 三面 14/14，WASM 实测通过）；**ADR-085** 类型层级与槽协议五态（`is-a` 唯一判定入口、未绑定槽读出 `uninitialized-binding`、`:initform` 构造期求值、`:initarg` 覆盖次序，`type_hierarchy_contract` 6/6）；**ADR-082** CFFI Tier1（`cffi.rs` 构建期桥、显式标量/串/缓冲/不透明句柄、`Boundary::CCallback` 入续体屏障，`cffi_contract` 9/9）；**ADR-083** module 合同冻结并闭合 meta `require` 两条 `FACE_GAPS` 挂账（模块面三面零分歧，`module_contract` 8/8）；**ADR-084** unbound-capability 解耦（`Capability::{Argv, Exit}` 并入 `CapabilitySet`，移除 `ScriptGrants`，缺权 fail-closed 报 `capability-denied`，`capability_contract` 6/6 + `script_grants_contract` 5/5）。`conformance` 三面套件扩至 73 例。
+- **多平台发布工程**：`release.yml` 修复 crates.io 拓扑发布缺 `zio-proc` / `zio-py` 的必挂阻断（按依赖序 `zio-core → zio-proc → zio-js → zio-py → zio-host → zio-lsp → zio-wasi → zio-mcp → zio-cli`）；`wasm` 单 job 构建复用到 npm 与 GitHub Release；构建矩阵补齐 **Windows**（`x86_64-pc-windows-msvc` zip，对齐 `@lszio/zio` 的 `install.js`）、**musl 静态包**（x86_64 / aarch64）、Python wheel Windows；新增 `.deb` / `.rpm`（`packaging/nfpm.yaml`）、Homebrew Formula 自动生成（`packaging/homebrew/zio.rb.tmpl`）、Docker 多架构镜像（`linux/amd64,linux/arm64`）。`zio-proc` / `zio-host` 完成 `#[cfg(unix)]` Windows 适配（Unix 行为零回退）。
+- **发布脚本**：`tools/bump-version.sh`（同步 workspace 版本、五条内部 crate 依赖要求、npm 两包、build-info 并支持 `--check`）与 `tools/release-check.sh`（版本同步 + status + fmt + build-info + WASM 探针 + `cargo package --list` 一键总检）。
+- 仓库收口：移除 9 个废弃工作树与 8 个已合并分支（释放 ~52.5 GB），主力开发统一到 `zio/`；删除临时 `HANDOFF.md`。
+- 迭代期全仓门实测：`cargo test --workspace` 1,513 项 Rust 测试 0 失败（含首次 `opt-level = 2` 冷编共 177s）、`zio-lang` Python 绑定、`lsp_probe`、`tools/release-check.sh` 全部通过。
+
+## 0.7.4 — 未发布（已并入 0.7.5，无独立发行）
 
 - **语言地基批次二语义内核十项落地**（提交 40e2035，2026-11-30）：**ADR-061** 宏卫生层（syntax object 卫生 + `defsyntax` 保留字）；**ADR-062** 一等未初始化绑定——作用域内前向引用报 `uninitialized-binding`，顶层前向引用报 `symbol-not-found`；**ADR-065** 续体跨宿主 barrier（四关卡，错误形态 `{:type :continuation-barrier :boundary …}`）；**ADR-067** future-call 走调度器 fiber（deref park / 自 deref 类型化死锁 / 无调度器宿主降级）；**ADR-068** 类重定义改为 `update-class` 事务化提交 + 实例惰性迁移；**ADR-069** 独立 Set 值类型；**ADR-072** 严格 Lisp-2 头位分层；**ADR-079** wind/unwind 义务矩阵 + dispatch-marker 修复；**ADR-080** docstring 注释归附制（`(documentation x)` / `(set-documentation x doc)` / `--strip-doc`）；**ADR-086** letfn 绑函数命名空间（展开改 `labels`）。
 - **ADR-081 AMOP 开放点边界**（Wave C 第一项）：`defmethod` 目标解析两形态类型化——名字不存在报 `symbol-not-found`，绑定到非泛型函数报 `type-error` 并给出 `defgeneric` 指引；扩展是追加式、方法集全局共享、在途调用按进入时快照、歧义类型化拒绝保留、内建 GF 扩展点默认关闭。
