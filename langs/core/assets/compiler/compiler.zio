@@ -270,9 +270,11 @@
       (let [el (get x i)]
         (cond
           ((= el '&)
+            (zc-require s (nil? rest) "vector destructuring accepts only one & marker")
             (zc-require s (> (count x) (+ i 1)) "vector destructuring & requires a rest pattern")
             (recur (+ i 2) fixed (get x (+ i 1)) as-name))
           ((= el :as)
+            (zc-require s (nil? as-name) "vector destructuring accepts only one :as marker")
             (zc-require s (> (count x) (+ i 1)) "vector destructuring :as requires a symbol")
             (zc-require s (symbol? (get x (+ i 1))) "vector destructuring :as must bind a symbol")
             (recur (+ i 2) fixed rest (get x (+ i 1))))
@@ -908,55 +910,115 @@
          closed (zc-emit called [:end-dynamic-wind])]
     closed))
 
-;; (handle body ((op pat... resume) body...) ...) — ADR-043 S1: effect
-;; handler scope. Compiler contract: `[:effect-handler n][:closure body]
-;; [:call 0][:end-effect-handler]` — the body runs in its own frame so
-;; its Return is the handle value, and the perform-time captures key off
-;; that frame's depth (the VM's EffectHandler arm asserts the shape).
-;; Clause bodies compile as closures over the handle form's scope; each
-;; clause receives the effect args (pattern params) plus the resume
-;; continuation as its last parameter. The [:call 0] is deliberately
-;; non-tail: [:end-effect-handler] must follow it.
-(defun zc-handle [s args tail]
-  (zc-check s (>= (count args) 2) "handle requires a body and at least one clause")
-  (let* [clause-loop (loop [i 1 state s entries []]
-                       (if (>= i (count args)) [state entries]
-                         (let [clause (compiler/form (get args i))]
-                           (zc-check state (if (list? clause) (> (count clause) 1) false)
-                             "handle clause must be ((op pat... resume) body...)")
-                           (let [head (compiler/form (get clause 0))]
-                             (zc-check state (if (list? head) (> (count head) 1) false)
-                               "handle clause head must be (op pat... resume)")
-                             (let [op (compiler/datum (get head 0))]
-                               (zc-check state (symbol? op) "handle clause op must be a symbol")
-                               (let* [params-form (slice (into [] head) 1 (count head))
-                                     body-forms (into [] (slice (into [] clause) 1 (count clause)))
-                                     registered (zc-register-function state nil params-form body-forms (get state :depth) false)]
-                                 (recur (+ i 1)
-                                   (first registered)
-                                   (vector-conj entries [op (second registered)]))))))))
-         with-clauses (first clause-loop)
-         entries (second clause-loop)
-         ;; The body closure ends with a deliver-pending site: a resumed
-         ;; slice lands there to hand the body value to the parked resume
-         ;; target (LIFO). The no-perform normal path hits it with an
-         ;; empty pending stack — DeliverPending is a no-op there — and
-         ;; falls through to the Return. The marker also compiles the
-         ;; body NON-tail: a tail call would replace the frame and jump
-         ;; past the delivery site.
-         body-registered (zc-register-function with-clauses nil []
-                           [(list 'zio--body-end (get args 0))]
-                           (get with-clauses :depth) false)
-         body-state (first body-registered)
-         body-index (second body-registered)
-         pushed (loop [j 0 state body-state]
-                  (if (>= j (count entries)) state
-                    (let [pair (get entries j)]
-                      (recur (+ j 1)
-                        (zc-emit (zc-constant state (first pair)) [:closure (second pair)])))))
+(defun zc-register-effect-clause [s params body depth]
+  (cond
+    ((zc-ll-paren-params? params)
+      (let* [d (zc-ll-desugar s params)
+             wrap (get d 1)
+             body1 (if (= (count wrap) 0) body
+                     [(cons 'let* (cons wrap (apply #'list body)))])]
+        (zc-register-function s nil (get d 0) body1 depth false)))
+    ((zc-has-pattern-params? params)
+      (let* [expanded (zc-expand-params s params)
+             body1 (zc-compose-body (get expanded 2) body)]
+        (zc-register-function s nil (get expanded 0) [body1] depth false)))
+    (else (zc-register-function s nil params body depth false))))
+(defun zc-handle-labeled [s args]
+  (zc-check s (>= (count args) 2) "invalid-handle-clause: handle needs a body and clause")
+  (let* [parsed (loop [i 1 state s entries [] return-index nil options-seen false]
+                  (if (>= i (count args)) [state entries return-index]
+                    (let* [node (get args i)
+                           parts (get node :children nil)
+                           tag (if (> (count parts) 0) (compiler/datum (first parts)) nil)]
+                      (cond
+                        ((= tag :options)
+                          (zc-check state (and (= i 1) (not options-seen) (= (count parts) 1))
+                            "invalid-handle-option: only an empty (:options) slot is supported")
+                          (recur (+ i 1) state entries return-index true))
+                        ((= tag :on)
+                          (zc-check state (>= (count parts) 5) "invalid-handle-clause: :on needs op, params, k, body")
+                          (let* [op (compiler/datum (get parts 1))
+                                 raw-params (get parts 2)
+                                 pk (get raw-params :kind nil)
+                                 pchildren (get raw-params :children nil)
+                                 params (if (and (= pk :list) (= (count pchildren) 0)) [] (compiler/form raw-params))
+                                 k (compiler/datum (get parts 3))
+                                 params (if (vector? params) (into [k] params)
+                                          (cons k params))
+                                 body (map (fn [f] (compiler/form f)) (slice parts 4 (count parts)))
+                                 duplicate (some (fn [entry] (= (first entry) op)) entries)]
+                            (zc-check state (or (symbol? op) (keyword? op)) "invalid-handle-clause: op must be literal symbol or keyword")
+                            (zc-check state (and (symbol? k) (not duplicate)) "duplicate-effect-clause or invalid-effect-parameters")
+                            (zc-check state (or (= pk :list) (= pk :vector)) "invalid-effect-parameters: params must be () or []")
+                            (let [registered (zc-register-effect-clause state params body (get state :depth))]
+                              (recur (+ i 1) (first registered)
+                                (vector-conj entries [op (second registered)]) return-index options-seen))))
+                        ((= tag :return)
+                          (zc-check state (and (nil? return-index) (= i (- (count args) 1)) (= (count parts) 3))
+                            "invalid-handle-clause: :return must be unique, final, and have a body")
+                          (let* [p (get parts 1)
+                                 names (get p :children nil)
+                                 _ (zc-check state (and (= (count names) 1) (or (= (get p :kind) :list) (= (get p :kind) :vector)))
+                                     "invalid-handle-clause: :return needs one binding")
+                                 name (compiler/datum (first names))
+                                 body (map (fn [f] (compiler/form f)) (slice parts 2 (count parts)))
+                                 registered (zc-register-function state nil [name] body (get state :depth) false)]
+                            (recur (+ i 1) (first registered) entries (second registered) options-seen)))
+                        (else (zc-fail state "invalid-handle-clause: expected :options, :on, or :return"))))))
+         with-clauses (get parsed 0)
+         entries (get parsed 1)
+         return-index (get parsed 2)
+         _ (zc-check with-clauses (or (> (count entries) 0) return-index)
+             "invalid-handle-clause: at least one :on or :return required")
+         body-reg (zc-register-function with-clauses nil []
+                    [(list 'zio--body-end (get args 0))] (get with-clauses :depth) false)
+         body-state (first body-reg)
+         body-index (second body-reg)
+         pushed (if return-index (zc-emit body-state [:closure return-index]) body-state)
+         pushed (reduce (fn [st pair] (zc-emit (zc-constant st (first pair)) [:closure (second pair)])) pushed entries)
          opened (zc-emit pushed [:effect-handler (count entries)])
-         called (zc-emit (zc-emit opened [:closure body-index]) [:call 0])]
-    (zc-emit called [:end-effect-handler])))
+         called (zc-emit (zc-emit opened [:closure body-index]) [:call 0])
+         closed (zc-emit called [:end-effect-handler])]
+    (if return-index (zc-emit closed [:call 1]) closed)))
+;; Legacy `((op args... k) body...)` source remains accepted until S7.
+(defun zc-handle [s args tail]
+  (let* [tag (if (> (count args) 1)
+              (let* [n (get args 1) cs (get n :children nil)]
+                (if (> (count cs) 0) (compiler/datum (first cs)) nil)) nil)]
+    (if (or (= tag :on) (= tag :options) (= tag :return))
+      (zc-handle-labeled s args)
+      (do
+        (zc-check s (>= (count args) 2) "handle requires a body and at least one clause")
+        (let* [clause-loop (loop [i 1 state s entries []]
+                             (if (>= i (count args)) [state entries]
+                               (let [clause (compiler/form (get args i))]
+                                 (zc-check state (if (list? clause) (> (count clause) 1) false)
+                                   "handle clause must be ((op pat... resume) body...)")
+                                 (let [head (compiler/form (get clause 0))]
+                                   (zc-check state (if (list? head) (> (count head) 1) false)
+                                     "handle clause head must be (op pat... resume)")
+                                   (let [op (compiler/datum (get head 0))]
+                                     (zc-check state (symbol? op) "handle clause op must be a symbol")
+                                     (let* [head-parts (get (get clause 0) :children nil)
+                                            user-params (map (fn [p] (compiler/form p)) (slice head-parts 1 (- (count head-parts) 1)))
+                                            resume-name (compiler/datum (get head-parts (- (count head-parts) 1)))
+                                            params-form (cons (symbol "%effect-k") (apply #'list user-params))
+                                            body-forms (map (fn [f] (compiler/form f)) (slice (get (get args i) :children) 1 (count (get (get args i) :children))))
+                                            wrapped [(cons 'let* (cons [resume-name (symbol "%effect-k")] (apply #'list body-forms)))]
+                                            registered (zc-register-function state nil params-form wrapped (get state :depth) false)]
+                                       (recur (+ i 1) (first registered)
+                                         (vector-conj entries [op (second registered)]))))))))
+               with-clauses (first clause-loop) entries (second clause-loop)
+               body-reg (zc-register-function with-clauses nil []
+                          [(list 'zio--body-end (get args 0))] (get with-clauses :depth) false)
+               body-state (first body-reg) body-index (second body-reg)
+               pushed (loop [j 0 st body-state]
+                        (if (>= j (count entries)) st
+                          (let [pair (get entries j)]
+                            (recur (+ j 1) (zc-emit (zc-constant st (first pair)) [:closure (second pair)])))))
+               opened (zc-emit pushed [:effect-handler (count entries)])
+               called (zc-emit (zc-emit opened [:closure body-index]) [:call 0])]
+          (zc-emit called [:end-effect-handler]))))))
 
 ;; Pending topology (ADR-043 S1): TWO deliver-pending sites per handle —
 ;; site 1 right after each [:perform] (the clause Return lands there and
@@ -968,25 +1030,27 @@
 ;; no-perform normal path, where DeliverPending is a no-op and the
 ;; body's Return flows out normally.
 
-;; (perform (op arg...)) — ADR-043 S1: raise a computational effect. The
-;; op symbol is interned as a constant and pushed first (callee-first
-;; layout, mirroring [:call]); args evaluate left-to-right; [:perform n]
-;; pops n args then the op. Never a tail jump — the clause call follows.
+;; `(perform (op arg...))` evaluates the operation expression first and
+;; each payload once from left to right. Effect ids retain their Value kind
+;; (Symbol and Keyword are deliberately distinct in the VM).
 (defun zc-perform [s args tail]
-  (zc-check s (= (count args) 1) "perform requires one call-shaped form")
-  (let [call (compiler/form (get args 0))]
-    (zc-check s (if (list? call) (> (count call) 0) false)
-      "perform requires a call-shaped (op arg...) form")
-    (let [op (compiler/datum (get call 0))]
-      (zc-check s (symbol? op) "perform op must be a symbol")
-      (let* [with-op (zc-constant s op)
-            with-args (zc-many with-op (zc-tail (into [] call) 1))
-            performed (zc-emit with-args [:perform (- (count call) 1)])]
-        ;; [:deliver-pending] follows the perform: it is reached only by a
-        ;; resumed slice (the clause's caller frame and the slice's current
-        ;; both land here) — the no-handler path raises before it, and the
-        ;; dispatch path transfers away from it.
-        (zc-emit performed [:deliver-pending])))))
+  (zc-check s (> (count args) 0) "perform requires an operation id")
+  (let* [first-node (get args 0)
+         first-children (get first-node :children nil)
+         legacy (and (= (count args) 1)
+                     (= (get first-node :kind nil) :list)
+                     (> (count first-children) 0)
+                     (or (and (symbol? (compiler/datum (first first-children)))
+                              (not (= (compiler/datum (first first-children)) 'quote)))
+                         (keyword? (compiler/datum (first first-children)))))
+         op-node (if legacy (first first-children) first-node)
+         payload (if legacy (slice first-children 1 (count first-children)) (slice args 1 (count args)))
+         with-op (if legacy (zc-constant s (compiler/datum op-node)) (zc-expr s op-node false))
+         with-args (reduce (fn [state form] (zc-expr state form false)) with-op payload)
+         performed (zc-emit with-args [:perform (count payload)])]
+    ;; DeliverPending is reached only by a resumed slice; dispatch and
+    ;; unhandled-effect paths transfer out before this instruction.
+    (zc-emit performed [:deliver-pending])))
 ;; (call-cc f) — WP-06 (ADR-023): capture the current continuation, call f
 ;; with it; the delivered value of a later (k v) becomes the value of this
 ;; call-cc expression. The compiler emits callee-first, so f's closure is
@@ -1218,33 +1282,46 @@
 (defun zc-defn [s doc-node args]
   ;; defn is the spelling alias of defun and writes the function slot.
   (zc-defun s doc-node args))
-;; ADR-044 B3: CL lambda-list desugar — the same shape the Rust special
-;; form builds: required params + a synthetic %args rest, with the wrap
-;; let extracting optionals / keys / the named rest from %args. Error
-;; strings are byte-identical to the Rust face (lisp2/defun contracts).
+;; CL lambda-list syntax is validated before its desugaring helpers run.
+(defun zc-ll-item-valid? [x]
+  (or (symbol? x)
+      (and (list? x) (= (count x) 2) (symbol? (get x 0)))))
 (defun zc-ll-split [s items]
-  (loop [items items i 0 required [] optionals [] rest-param nil keys [] section :required]
+  (loop [items items i 0 required [] optionals [] rest-param nil keys [] section :required
+         seen-optional false seen-rest false seen-key false]
     (if (= i (count items))
-      [required optionals rest-param keys]
+      (do
+        (zc-check s (or (not seen-rest) rest-param) "&rest requires exactly one parameter name")
+        [required optionals rest-param keys])
       (let [x (get items i)]
         (cond
-          ((and (symbol? x) (= x '&optional)) (recur items (+ i 1) required optionals rest-param keys :optional))
-          ((and (symbol? x) (= x '&rest)) (recur items (+ i 1) required optionals rest-param keys :rest))
-          ((and (symbol? x) (= x '&key)) (recur items (+ i 1) required optionals rest-param keys :key))
+          ((and (symbol? x) (= x '&optional))
+            (zc-check s (and (not seen-optional) (not seen-rest) (not seen-key)) "&optional is repeated or out of order")
+            (recur items (+ i 1) required optionals rest-param keys :optional true seen-rest seen-key))
+          ((and (symbol? x) (= x '&rest))
+            (zc-check s (and (not seen-rest) (not seen-key)) "lambda-list accepts at most one &rest parameter")
+            (recur items (+ i 1) required optionals rest-param keys :rest seen-optional true seen-key))
+          ((and (symbol? x) (= x '&key))
+            (zc-check s (not seen-key) "&key may appear only once")
+            (recur items (+ i 1) required optionals rest-param keys :key seen-optional seen-rest true))
           ((and (symbol? x) (str-starts-with? (str x) "&"))
             (zc-fail s (str "unknown lambda-list keyword " (str x) " (supported: &optional &rest &key)")))
           ((= section :required)
             (if (symbol? x)
-              (recur items (+ i 1) (conj required x) optionals rest-param keys section)
-              (zc-fail s "lambda-list parameter must be a symbol or (name initform), got non-symbol")))
+              (recur items (+ i 1) (conj required x) optionals rest-param keys section seen-optional seen-rest seen-key)
+              (zc-fail s "required lambda-list parameter must be a symbol")))
           ((= section :optional)
-            (recur items (+ i 1) required (conj optionals x) rest-param keys section))
+            (zc-check s (zc-ll-item-valid? x) "optional parameter must be a name or (name initform)")
+            (recur items (+ i 1) required (conj optionals x) rest-param keys section seen-optional seen-rest seen-key))
           ((= section :rest)
             (if (and (symbol? x) (nil? rest-param))
-              (recur items (+ i 1) required optionals x keys section)
-              (zc-fail s "lambda-list accepts at most one &rest parameter")))
+              (recur items (+ i 1) required optionals x keys :after-rest seen-optional seen-rest seen-key)
+              (zc-fail s "&rest requires exactly one simple parameter name")))
+          ((= section :after-rest)
+            (zc-fail s "only &key may follow the &rest parameter"))
           (else
-            (recur items (+ i 1) required optionals rest-param (conj keys x) section)))))))
+            (zc-check s (zc-ll-item-valid? x) "keyword parameter must be a name or (name initform)")
+            (recur items (+ i 1) required optionals rest-param (conj keys x) section seen-optional seen-rest seen-key)))))))
 (defun zc-ll-name-init [x]
   ;; (name initform) → [name init] ; bare symbol → [name nil]
   (if (list? x)
@@ -1258,6 +1335,18 @@
     (if (list? x)
       (if (> (count x) 0) (symbol? (get x 0)) false)
       false)))
+(defun zc-kw-start-form [n]
+  ;; First keyword marks the key tail; omitted optionals before it remain
+  ;; absent. The emitted expression is bounds checked before nth.
+  (loop [i (- n 1) start n]
+    (if (< i 0) start
+      (recur (- i 1)
+        (list (symbol "if")
+          (list (symbol ">") (list (symbol "count") (symbol "%args")) i)
+          (list (symbol "if")
+            (list (symbol "keyword?") (list (symbol "nth") (symbol "%args") i))
+            i start)
+          start)))))
 (defun zc-ll-desugar [s raw]
   (let* [items (compiler/datum raw)
          split (zc-ll-split s items)
@@ -1276,13 +1365,18 @@
                              init (if (nil? (get ni 1)) nil (get ni 1))]
                          (recur os (+ i 1)
                            (into out [(symbol name)
-                                      (list (symbol "%arg-ref") (symbol "%args") i
-                                        (list (symbol "fn") [] init))])))))
+                                      (list (symbol "if")
+                                        (list (symbol "and")
+                                          (list (symbol ">") (list (symbol "count") (symbol "%args")) i)
+                                          (list (symbol "keyword?") (list (symbol "nth") (symbol "%args") i)))
+                                        (list (symbol "fn") [] init)
+                                        (list (symbol "%arg-ref") (symbol "%args") i
+                                          (list (symbol "fn") [] init)))])))))
          tail-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
                       []
                       [(symbol "%tail")
                       (list (symbol "apply") (zc-function-ref "list")
-                         (list (symbol "slice") (symbol "%args") n-opt
+                         (list (symbol "slice") (symbol "%args") (zc-kw-start-form n-opt)
                            (list (symbol "count") (symbol "%args"))))])
          keys-pairs (if (= (count keys) 0) []
                       (into [(symbol "%keys")
@@ -1311,7 +1405,7 @@
                          [(symbol "%kw-guard")
                           (list (symbol "do")
                             (list (symbol "loop")
-                              (vector (symbol "i") n-opt)
+                              (vector (symbol "i") (zc-kw-start-form n-opt))
                               (list (symbol "if")
                                 (list (symbol "<") (symbol "i")
                                   (list (symbol "count") (symbol "%args")))
@@ -1336,7 +1430,7 @@
                                                 out)))))
                                       nil))
                                   (list (symbol "recur")
-                                    (list (symbol "+") (symbol "i") 1)))
+                                    (list (symbol "+") (symbol "i") 2)))
                                 nil))
                             nil)]))
          wrap (into (into (into (into opt-pairs tail-pairs) keys-pairs) rest-pairs) guard-pairs)]

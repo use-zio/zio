@@ -63,6 +63,105 @@ fn assert_text(value: &Value, needle: &str) {
 // ── 1. dispatch + resume as an ordinary callable ────────────────────────
 
 #[test]
+fn labeled_handle_accepts_raw_empty_paren_and_vector_parameter_lists() {
+    let paren = vm_value("(handle (perform (:ping)) (:on :ping () k (resume k :pong)))");
+    assert_text(&paren, "pong");
+    let vector = vm_value("(handle (perform (:ping)) (:on :ping [] k (funcall k :pong)))");
+    assert_text(&vector, "pong");
+}
+
+#[test]
+fn handles_effect_query_sees_outer_language_chain_not_scheduler_table() {
+    let value = vm_value(
+        "[(handle (handle (perform :q) \
+           (:on :q [] k [(%handles-effect? 'outer) (%handles-effect? :outer)])) \
+           (:on outer [] k (resume k false))) \
+         (%handles-effect? 'yield)]",
+    );
+    assert_text(&value, "true");
+    assert_text(&value, "false");
+}
+
+#[test]
+fn effect_symbol_and_keyword_ids_are_distinct() {
+    let value = vm_value(
+        "(handle [(perform (:ask)) (perform 'ask)] \
+         (:on :ask [] k (funcall k :keyword)) \
+         (:on ask () k (funcall k :symbol)))",
+    );
+    assert_text(&value, "keyword");
+    assert_text(&value, "symbol");
+}
+
+#[test]
+fn handle_rejects_nil_in_place_of_raw_empty_parameter_list() {
+    let error = vm_eval("fx", "(handle :body (:on :op nil k :result))").unwrap_err();
+    assert!(error.contains("invalid-effect-parameters"), "{error}");
+}
+
+#[test]
+fn labeled_handle_options_accept_only_empty_slot_and_reserved_options_are_named() {
+    let valid = vm_value("(handle {:a 7} (:options) (:return [v] v))");
+    assert_text(&valid, "7");
+    let error = vm_eval(
+        "fx",
+        "(handle :body (:options :restore-handler :reinstall) (:on :x [] k (funcall k nil)))",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("unsupported-handle-option") || error.contains("invalid-handle-option"),
+        "{error}"
+    );
+}
+
+#[test]
+fn effect_clause_cl_parameter_tables_exclude_k_and_accept_keyword_values() {
+    let value = vm_value(
+        "(handle (perform 'calc 3 :scale :fast) \
+         (:on calc (a &optional (b (+ a 1)) &key (scale 2)) k [a b scale]))",
+    );
+    assert_text(&value, "fast");
+}
+
+#[test]
+fn effect_resume_rejects_zero_or_multiple_arguments() {
+    for source in [
+        "(handle (perform :x) (:on :x [] k (funcall k)))",
+        "(handle (perform :x) (:on :x [] k (funcall k 1 2)))",
+    ] {
+        let error = vm_eval("fx", source).unwrap_err();
+        assert!(error.contains("wrong argument count"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn zio_error_effect_continuation_is_abortive() {
+    let error = vm_eval(
+        "fx",
+        "(handle (perform 'zio/error :failure) (:on zio/error [failure] k (funcall k nil)))",
+    )
+    .unwrap_err();
+    assert!(error.contains("effect-cannot-resume"), "{error}");
+}
+
+#[test]
+fn effect_clause_vector_destructuring_accepts_nested_payloads() {
+    let value = vm_value(
+        "(handle (perform :point [4 9]) \
+         (:on :point [[x y]] k [x y]))",
+    );
+    assert_text(&value, "4");
+    assert_text(&value, "9");
+}
+
+#[test]
+fn labeled_handle_return_clause_maps_normal_completion() {
+    let value = vm_value("(handle (+ 20 22) (:return [v] [:done v]))");
+    assert_text(&value, "done");
+    assert_text(&value, "42");
+}
+
+#[test]
 fn perform_dispatches_and_resume_returns_rest_of_body_value() {
     // Body is exactly the perform: rest-of-body from the perform point is
     // "return from body", so its value is the resume argument itself.
