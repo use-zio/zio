@@ -60,7 +60,7 @@ flowchart LR
    - 新建 `langs/core/tests/lambda_list_lazy_initform_contract.rs`：验证传入实参时不触发 `initform` 副作用、后序 `initform` 引用前序参数、外层遮蔽 `get`/`count` 不破坏脱糖。
 5. **退出条件**：上述新合同 + 既有 `lisp2_contract` + `lisp2_strict_head_contract` 全绿；`self-build` 字节相等。
 
-**Phase 1 本地验收**（Linux x86-64，基线 `5fcb5e3`）。默认并发下，core `contracts` 通过 1,028 项，测试进程峰值 RSS 约 1.66 GiB。workspace 通过 1,516 项，Python 绑定通过 13 项。workspace 本轮复用先前 release profile 的 self-hosting 4/4 结果。该轮自举发生在堆生命周期修复前，三阶段归一化产物逐字节相等，长度均为 1,939,695 字节。完整 CI Clippy、格式、项目状态、重建 WASM、Node 加载、原生 CLI、LSP 和 MCP smoke 的退出码均为 0。
+**Phase 1 本地验收**（Linux x86-64，基线 `5fcb5e3`）。core `contracts` 通过 1,028 项。两线程运行的峰值 RSS 约 1.66 GiB。取消继承的 `RUST_TEST_THREADS` 后，以默认并发重跑同一 workspace 合同二进制，1,028 项通过，峰值 RSS 约 5.75 GiB。workspace 在两线程下通过 1,516 项，Python 绑定通过 13 项。workspace 本轮复用先前 release profile 的 self-hosting 4/4 结果。该轮自举发生在堆生命周期修复前，三阶段归一化产物逐字节相等，长度均为 1,939,695 字节。完整 CI Clippy、格式、项目状态、重建 WASM、Node 加载、原生 CLI、LSP 和 MCP smoke 的退出码均为 0。
 
 两次先前的 workspace 运行由内核终止，`contracts` 的匿名 RSS 分别达到 12.4 GiB 与 14.6 GiB。前端临时句柄现随调用释放，线程退出时继续回收在 sweep 中刚失去根的环。两条堆生命周期回归先分别复现残留 79 个活单元和线程退出后的存活对象，再随完整套件通过。在线项目未同步。
 
