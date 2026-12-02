@@ -246,6 +246,20 @@ f 是 continuation 时经由 call_value 转交（调用被捕获的 resume 的�
     category: "collections",
 };
 
+static RESUME_META: NativeMetadata = NativeMetadata {
+    params: &["k", "value"],
+    rest: None,
+    doc: "(resume k value) — 将一个值交付给 effect continuation。只接受单值恢复；行为与 `funcall` / `apply` 的续体调用一致。",
+    category: "control",
+};
+
+static HANDLES_EFFECT_META: NativeMetadata = NativeMetadata {
+    params: &["op"],
+    rest: None,
+    doc: "(%handles-effect? op) — 查询当前语言 handler 链是否包含完全匹配的 Symbol 或 Keyword 操作 ID；不查询 Scheduler 登记。",
+    category: "control",
+};
+
 static GET_META: NativeMetadata = NativeMetadata {
     params: &["coll", "k", "default?"],
     rest: None,
@@ -1076,6 +1090,34 @@ pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalEr
 
 /// `(funcall f & args)` — call a function value with positional args, no
 /// spreading (ADR-044: the `#'f` companion).
+pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    if !matches!(args[0], Value::Continuation(_)) {
+        return Err(EvalError::type_error(
+            "effect continuation",
+            args[0].value_type(),
+        ));
+    }
+    crate::vm::engine::call_value(args[0].clone(), vec![args[1].clone()], engine)
+}
+
+pub fn handles_effect_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    if !matches!(args[0], Value::Symbol(_) | Value::Keyword(_)) {
+        return Err(EvalError::type_error(
+            "symbol or keyword",
+            args[0].value_type(),
+        ));
+    }
+    Ok(Value::Boolean(crate::vm::engine::handles_effect_current(
+        &args[0],
+    )))
+}
+
 pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
@@ -1585,6 +1627,19 @@ pub fn register(env: &Gc<Env>) {
         "funcall".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("funcall", funcall_fn).with_metadata(&FUNCALL_META),
+        )),
+    );
+    env.set_fn(
+        "resume".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("resume", resume_fn).with_metadata(&RESUME_META),
+        )),
+    );
+    env.set_fn(
+        "%handles-effect?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("%handles-effect?", handles_effect_fn)
+                .with_metadata(&HANDLES_EFFECT_META),
         )),
     );
     env.set_fn(

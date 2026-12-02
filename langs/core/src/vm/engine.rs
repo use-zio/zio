@@ -51,6 +51,14 @@ pub fn call_value(
             // runs FIRST — before the multiple-values register is read or
             // delivered (§9.5), so a refusal produces no delivery face.
             barrier_invoke_check(cont)?;
+            if cont.delimited && !cont.effect_resumable {
+                return Err(EvalError::invalid_form(
+                    "effect-cannot-resume: zio/error is abortive",
+                ));
+            }
+            if cont.delimited && args.len() != 1 {
+                return Err(EvalError::wrong_arg_count(1, args.len()));
+            }
             // `(k v)` through a native/HOF callback is still a control
             // transfer: the unwind runs abandoned cleanups and the owning
             // loop resumes (WP-06). ADR-073: extra values ride the same
@@ -463,7 +471,7 @@ pub(crate) enum DynFrame {
     /// `Perform` ends at this boundary. The exit continuation captures
     /// the state restored when the handler returns.
     EffectHandler {
-        clauses: Vec<(String, Value)>,
+        clauses: Vec<(Value, Value)>,
         owner: usize,
         /// Index of the body frame in `calls` once the body closure is
         /// invoked: `owner + 1` under the compiler contract
@@ -556,6 +564,8 @@ pub struct Continuation {
     /// call site (call-style resume). Full `call-cc` captures leave this
     /// false and transfer exactly as WP-06 defined.
     delimited: bool,
+    /// Whether a user effect continuation may be resumed. `zio/error` is abortive.
+    effect_resumable: bool,
     /// ADR-073: the multiple-values register state at capture. Re-entry
     /// restores it (mv forms take the full delivery; single-value
     /// positions take the primary — ADR-066). Effect-handler resumes and
@@ -835,6 +845,21 @@ impl VmDynamicState {
 std::thread_local! {
     static VM_DYN_FRAMES: RefCell<Option<(usize, Rc<VmDynamicState>)>> =
         const { RefCell::new(None) };
+}
+
+/// True only when the active language dynamic chain contains this exact
+/// Symbol or Keyword operation id; scheduler registrations are not queried.
+pub(crate) fn handles_effect_current(op: &Value) -> bool {
+    VM_DYN_FRAMES.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|(_, state)| {
+            state.frames.borrow().iter().any(|frame| match frame {
+                DynFrame::EffectHandler { clauses, .. } => {
+                    clauses.iter().any(|(candidate, _)| candidate == op)
+                }
+                _ => false,
+            })
+        })
+    })
 }
 
 /// One decision of the dynamic-frame walk during error unwinding.
@@ -1367,6 +1392,7 @@ fn exec_call<'a>(
                                 },
                                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                                 delimited: false,
+                                effect_resumable: true,
                                 values: crate::mvalues::peek(),
                                 boundary: None,
                             };
@@ -1540,6 +1566,14 @@ fn exec_call<'a>(
                 // is an invoke point — the refusal runs FIRST, before the
                 // multiple-values register is read or delivered (§9.5).
                 barrier_invoke_check(cont)?;
+                if cont.delimited && !cont.effect_resumable {
+                    return Err(EvalError::invalid_form(
+                        "effect-cannot-resume: zio/error is abortive",
+                    ));
+                }
+                if cont.delimited && args.len() != 1 {
+                    return Err(EvalError::wrong_arg_count(1, args.len()));
+                }
                 // Multi-shot invoke is a control transfer, not a
                 // call: unwind to the owning loop and resume the
                 // snapshot with the delivered value. ADR-073: the
@@ -1581,6 +1615,7 @@ fn exec_call<'a>(
                         },
                         dyn_frames: state.dyn_frames.frames.borrow().clone(),
                         delimited: false,
+                        effect_resumable: true,
                         values: crate::mvalues::peek(),
                         boundary: None,
                     };
@@ -1631,6 +1666,7 @@ fn exec_call<'a>(
                 },
                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                 delimited: false,
+                effect_resumable: true,
                 values: crate::mvalues::peek(),
                 // ADR-065 / ADR-079 §9.1 (gate 1): a capture inside a
                 // host call domain is marked with that domain.
@@ -1724,6 +1760,7 @@ fn capture_future_park(state: &mut RunState<'_>, future: Value) -> EvalError {
         },
         dyn_frames: own_frames,
         delimited: true,
+        effect_resumable: true,
         values: None,
         // ADR-065: a park slice is not a user `call-cc` capture, so it
         // carries no barrier mark — the invoke-point gate must not
@@ -1860,7 +1897,15 @@ fn exec_dynamic<'a>(
             let values = state.stack.drain(start..).collect::<Vec<_>>();
             let mut clauses = Vec::with_capacity(*n);
             for pair in values.chunks(2) {
-                let op = symbol_operand(&pair[0])?;
+                let op = match &pair[0] {
+                    Value::Symbol(_) | Value::Keyword(_) => pair[0].clone(),
+                    other => {
+                        return Err(EvalError::type_error(
+                            "symbol or keyword",
+                            other.value_type(),
+                        ));
+                    }
+                };
                 clauses.push((op, pair[1].clone()));
             }
             state
@@ -1913,11 +1958,12 @@ fn exec_dynamic<'a>(
                 .checked_sub(total)
                 .ok_or_else(|| EvalError::custom("perform stack underflow"))?;
             let op = match &state.stack[start] {
-                Value::Symbol(s) => s.clone(),
+                Value::Symbol(_) | Value::Keyword(_) => state.stack[start].clone(),
                 other => {
-                    return Err(EvalError::invalid_form(format!(
-                        "perform op must be a symbol, got {other:?}"
-                    )));
+                    return Err(EvalError::type_error(
+                        "symbol or keyword",
+                        other.value_type(),
+                    ));
                 }
             };
             let args: Vec<Value> = state.stack.drain(start + 1..).collect();
@@ -1945,14 +1991,19 @@ fn exec_dynamic<'a>(
                 // ADR-043 S2: no zio handler — a registered scheduler op
                 // parks the fiber (freeze). The slice is captured here so
                 // the wake resumes the perform point with the op's value.
-                let sched_resolves = crate::vm::scheduler::resolves_current(&op);
+                let scheduler_op = match &op {
+                    Value::Symbol(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                let sched_resolves =
+                    scheduler_op.is_some_and(crate::vm::scheduler::resolves_current);
                 if sched_resolves {
                     // The park slice captures the WHOLE fiber (skip 0):
                     // there is no handle boundary here — the fiber itself
                     // is the delimiter, and the wake reinstates everything
                     // from the bottom.
                     let holder = 0usize;
-                    let deadline = match op.as_str() {
+                    let deadline = match scheduler_op.unwrap_or_default() {
                         "sleep" => {
                             // The single argument is the duration in ms.
                             let ms = args.first().and_then(|v| match v {
@@ -2006,6 +2057,7 @@ fn exec_dynamic<'a>(
                         },
                         dyn_frames: own_frames,
                         delimited: true,
+                        effect_resumable: true,
                         // Effect-machinery captures stay single-value: the
                         // clause resume delivers its value through the
                         // ordinary call channel (mirror boundary, ADR-073
@@ -2019,9 +2071,14 @@ fn exec_dynamic<'a>(
                         .borrow_mut()
                         .truncate(state.dyn_base);
                     let park_args: im::Vector<Value> = args.into_iter().collect();
-                    return Err(EvalError::park_effect(slice, op, deadline, park_args));
+                    return Err(EvalError::park_effect(
+                        slice,
+                        scheduler_op.unwrap_or_default().to_owned(),
+                        deadline,
+                        park_args,
+                    ));
                 }
-                return Err(EvalError::unhandled_effect(&op));
+                return Err(EvalError::unhandled_effect(&op.to_string()));
             };
             // 1. The handle-exit continuation (pending target). Captured
             // once at this handler's FIRST perform — the holder frame (the
@@ -2082,6 +2139,7 @@ fn exec_dynamic<'a>(
                         current: exit_current,
                         dyn_frames: exit_dyn,
                         delimited: false,
+                        effect_resumable: true,
                         values: None,
                         boundary: None,
                     };
@@ -2138,6 +2196,7 @@ fn exec_dynamic<'a>(
                 },
                 dyn_frames: state.dyn_frames.frames.borrow().clone(),
                 delimited: true,
+                effect_resumable: !matches!(&op, Value::Symbol(name) if name == "zio/error"),
                 // Effect-machinery capture stays single-value (mirror
                 // boundary, ADR-073 decision 3).
                 values: None,
@@ -2147,8 +2206,9 @@ fn exec_dynamic<'a>(
             // The clause's caller is the live frame as-is (pc already on
             // DeliverPending), so the loop pushes it untouched.
             let resume = Value::Continuation(Gc::new(slice));
-            let mut call_args = args;
+            let mut call_args = Vec::with_capacity(args.len() + 1);
             call_args.push(resume);
+            call_args.extend(args);
             let arg_count = call_args.len();
             let compiled = match &clause_fn {
                 Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
@@ -3004,6 +3064,7 @@ pub(crate) fn run_loop<'a>(
                     },
                     dyn_frames: state.dyn_frames.frames.borrow().clone(),
                     delimited: false,
+                    effect_resumable: true,
                     values: crate::mvalues::peek(),
                     boundary: None,
                 };
