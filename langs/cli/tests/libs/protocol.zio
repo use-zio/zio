@@ -20,4 +20,4 @@
 (check "dispatch-dog" (say (make-instance dog)) "woof")
 (check "dispatch-cat" (say (make-instance cat)) "meow")
 (check "multi-arg" (greet (make-instance dog) "cat") "dog meets cat")
-(check "generic-function-name" (generic-function-name say) 'say)
+(check "generic-function-name" (generic-function-name #'say) 'say)

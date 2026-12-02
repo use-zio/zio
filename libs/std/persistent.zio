@@ -69,5 +69,5 @@
   (if (set? s)
     (reduce (fn [acc item] (set-disj acc item)) s items)
     (if (map? s)
-      (apply dissoc (cons s items))
+      (apply #'dissoc (cons s items))
       s)))

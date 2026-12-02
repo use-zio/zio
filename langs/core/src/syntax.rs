@@ -801,7 +801,7 @@ pub fn register(env: &Gc<crate::env::Env>) {
         doc: "syntax->data (node) — 语法节点 → 纯 s 表达式 datum；非法节点报 invalid_form。\n  ;; => (syntax->data (car (read-syntax \"(+ 1 2)\" \"p.zio\"))) => (+ 1 2)",
         category: "syntax",
     };
-    env.set(
+    env.set_fn(
         "read-syntax".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("read-syntax", |args, engine| {
@@ -829,7 +829,7 @@ pub fn register(env: &Gc<crate::env::Env>) {
             .with_metadata(&READ_SYNTAX_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "syntax->data".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("syntax->data", |args, _| {

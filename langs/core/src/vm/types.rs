@@ -61,28 +61,23 @@ pub struct ModuleArtifact {
 /// cached closure of this very module would pin the module through the
 /// closure's own artifact Arc, an uncollectable cycle (the
 /// heap-lifecycle contract catches exactly that shape).
-/// Namespace a global call-site slot resolves in (ADR-044).
+/// Namespace a global call-site slot resolves in (ADR-087).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotNs {
     /// Bare value reads (`[:global "name"]`).
     Value,
-    /// `(function x)` / `#'x` reads — function slots first, then the value
-    /// fallback (ADR-059 order, unchanged by ADR-072).
+    /// `(function x)` / `#'x` reads from function slots only.
     Fn,
-    /// ADR-072 strict call heads (`[:global-call "name"]`): function slots
-    /// first, then the global value tier with a callability check — a
-    /// non-callable hit (or no hit at all) is a typed rejection, never a
-    /// silent fallback.
+    /// Call heads resolve in function slots only; value slots never supply a
+    /// callable or trigger a fallback.
     Call,
 }
 
 pub struct GlobalSlot {
     /// The name this site looks up — the wire-visible payload.
     pub(crate) name: String,
-    /// Which namespace this site resolves in (ADR-044): `Value` sites are
-    /// bare symbol references (data chain only); `Fn` sites are head
-    /// positions and `(function x)` reads (function slots first, then the
-    /// value fallback that keeps defn names callable).
+    /// Which namespace this site resolves in: `Value` reads the data chain;
+    /// `Fn` and `Call` read the function chain exclusively.
     pub(crate) ns: SlotNs,
     /// Unique, never-reused site identity, keying the value entry in the
     /// capturing env's direct-mapped store.
@@ -102,13 +97,8 @@ pub struct GlobalSlot {
 pub(crate) struct SlotEvidence {
     pub(crate) path: Vec<(u64, u64)>,
     pub(crate) root: Option<(u64, u64)>,
-    /// The fn-slot epoch at capture (ADR-044): while unchanged, the fns
-    /// walks cannot newly hit and are skipped on re-resolve.
-    pub(crate) fn_epoch: u64,
-    /// Whether THIS capture's value came from the fns walk: a fns-sourced
-    /// capture must re-walk fns on every re-resolve (the value walk would
-    /// miss it — the wind-contract `not` regression).
-    pub(crate) from_fns: bool,
+    /// Engine-root chain generations visited after the captured lexical env.
+    pub(crate) root_path: Vec<(u64, u64)>,
 }
 
 /// Identity source for global call-site slots; ids are never reused, so a
@@ -480,25 +470,12 @@ pub enum Instruction {
     /// lookup — it never errors because of the cache.
     Global(u32),
     /// Read a global in the FUNCTION namespace (ADR-044): head positions
-    /// and `(function x)`. Same slot-table mechanism as `Global`; the slot's
-    /// `ns` makes the runtime resolution walk function slots first and then
-    /// fall back to values (defn names stay callable in head position).
+    /// and `(function x)`. The slot resolves through function slots only.
     /// Wire form stays `[:global-fn "name"]`.
-    ///
-    /// ADR-072 narrowed this instruction's role: it now serves only
-    /// `(function x)` / `#'x` reads (the ADR-059 resolution order with the
-    /// value fallback, unchanged). Call heads compile to
-    /// [`Instruction::GlobalCall`], whose slot resolves strictly.
     GlobalFn(u32),
-    /// ADR-072 strict Lisp-2: read a global at a CALL HEAD. Same slot-table
-    /// mechanism as `GlobalFn`, but the slot's `ns` (`SlotNs::Call`) makes
-    /// the runtime resolution walk function slots first, then the global
-    /// value tier with a callability check — callable values (defn names,
-    /// builtins, require imports) call; anything else raises the typed
-    /// `HeadValueHint` error instead of silently falling back. Lexical
-    /// frame slots never participate (the compiler emits
-    /// [`Instruction::HeadNotFunction`] for those sites). Wire form
-    /// `[:global-call "name"]`.
+    /// Read a global at a CALL HEAD. The `SlotNs::Call` walk resolves only
+    /// function slots; lexical function bindings compile to local loads.
+    /// Wire form stays `[:global-call "name"]`.
     GlobalCall(u32),
     /// ADR-072 strict Lisp-2: raise the typed head error for a symbol head
     /// the compiler knows is a LEXICAL value binding (let / loop / params

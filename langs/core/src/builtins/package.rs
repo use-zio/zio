@@ -309,7 +309,7 @@ pub fn register(env: &Gc<Env>) {
     let bind = |name: &str,
                 f: fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError>,
                 meta: &'static NativeMetadata| {
-        env.set(
+        env.set_fn(
             name.to_string(),
             Value::NativeFunction(Arc::new(NativeFn::new(name, f).with_metadata(meta))),
         );

@@ -85,7 +85,7 @@ pub fn register(ctx: &EvalContext) {
     let _env = ctx.env.clone();
     let base = crate::bootstrap::base_env(ctx);
     let register_into: &Gc<crate::env::Env> = &base;
-    register_into.set(
+    register_into.set_fn(
         "compiler/name".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/name", move |args, _| {
@@ -94,14 +94,14 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_NAME_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/position".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/position", move |args, _| compiler_position(args))
                 .with_metadata(&COMPILER_POSITION_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/form".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/form", |args, _| {
@@ -110,7 +110,7 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_FORM_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/datum".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/datum", |args, _| {
@@ -119,7 +119,7 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_DATUM_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/order-keys".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/order-keys", move |args, _| {
@@ -128,7 +128,7 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_ORDER_KEYS_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/float-bits".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/float-bits", move |args, _| {
@@ -137,7 +137,7 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_FLOAT_BITS_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/fail".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/fail", move |args, engine| {
@@ -152,7 +152,7 @@ pub fn register(ctx: &EvalContext) {
     // environment graph, and the collector could never see it die
     // (WP-05, ADR-031). Both hooks run with the installing engine, whose
     // root env is exactly the env the capture used to name.
-    register_into.set(
+    register_into.set_fn(
         "compiler/install-rules".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/install-rules", |args, engine| {
@@ -162,7 +162,7 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_INSTALL_RULES_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/install-macro".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/install-macro", |args, engine| {
@@ -172,7 +172,7 @@ pub fn register(ctx: &EvalContext) {
             .with_metadata(&COMPILER_INSTALL_MACRO_META),
         )),
     );
-    register_into.set(
+    register_into.set_fn(
         "compiler/attached-doc".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("compiler/attached-doc", |args, engine| {
@@ -214,6 +214,11 @@ pub fn bootstrap_compiler(ctx: &EvalContext) -> Result<(), EvalError> {
     Ok(())
 }
 
+fn call_frontend(function: Value, args: Vec<Value>, ctx: &EvalContext) -> Result<Value, EvalError> {
+    let _handles = crate::interpreter::HandleScope::enter();
+    call_value(function, args, ctx)
+}
+
 /// Run `source` against `ctx` through the compiled path (ADR-021: the
 /// VM is the sole semantic authority for scripts, the REPL and
 /// `require`; the AST evaluator remains only as the stage-0 mechanism
@@ -246,7 +251,7 @@ pub fn run_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Value, 
             EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
         })?;
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
-    let forms = call_value(
+    let forms = call_frontend(
         zi_read,
         vec![
             Value::String(source.into()),
@@ -333,7 +338,7 @@ fn run_forms(
         if let Some(request) = &pause_request {
             request.exec_gate.store(false, Ordering::Relaxed);
         }
-        let compiled = call_value(
+        let compiled = call_frontend(
             zio_compile.clone(),
             vec![
                 Value::String(name.into()),
@@ -422,7 +427,7 @@ pub fn resume_source(
         .source_map()
         .register(source_name.clone(), source_text.clone());
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
-    let forms = call_value(
+    let forms = call_frontend(
         zi_read,
         vec![
             Value::String(source_text.clone().into()),
@@ -462,7 +467,7 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
             EvalError::custom("zi-read is not bound; bootstrap_compiler was not called")
         })?;
     let _source_guard = CompilationSourceGuard::enter(ctx, source_id);
-    let forms = call_value(
+    let forms = call_frontend(
         zi_read,
         vec![
             Value::String(source.into()),
@@ -482,7 +487,7 @@ pub fn compile_source(ctx: &EvalContext, name: &str, source: &str) -> Result<Val
         .ok_or_else(|| {
             EvalError::custom("zio--compile is not bound; bootstrap_compiler was not called")
         })?;
-    let compiled = call_value(zio_compile, vec![Value::String(name.into()), forms], ctx)?;
+    let compiled = call_frontend(zio_compile, vec![Value::String(name.into()), forms], ctx)?;
     let Value::Map(mut module) = compiled else {
         return Err(EvalError::custom("compiler returned a non-module value"));
     };

@@ -716,6 +716,27 @@ mod loop_depth_tests {
         assert_eq!(RUN_LOOP_DEPTH.with(Cell::get), 0);
         assert!(state.dispatched.borrow().is_none());
     }
+
+    #[test]
+    fn value_slot_tracks_parent_generation_after_warm_resolution() {
+        let parent = Gc::new(Env::new(None));
+        parent.set("outer-value".into(), Value::Integer(1));
+        let child = Gc::new(Env::new(Some(parent.clone())));
+        let engine = crate::context::EvalContext::new(child.clone());
+        let slot = GlobalSlot::new("outer-value".into(), SlotNs::Value);
+
+        assert_eq!(
+            slot.resolve(&child, &engine).unwrap(),
+            Value::Integer(1),
+            "the first read captures the binding from the parent env"
+        );
+        parent.set("outer-value".into(), Value::Integer(2));
+        assert_eq!(
+            slot.resolve(&child, &engine).unwrap(),
+            Value::Integer(2),
+            "the child path must include the parent generation"
+        );
+    }
 }
 
 #[derive(Default)]
@@ -2552,7 +2573,7 @@ fn exec_module_meta<'a>(
             state.stack.push(
                 state
                     .env
-                    .get(name)
+                    .get_fn(name)
                     .ok_or_else(|| EvalError::custom("installed macro missing"))?,
             );
         }
@@ -4026,10 +4047,8 @@ pub(crate) fn install_macro_function(
         compiled: function.compiled.clone(),
         doc: std::cell::RefCell::new(function.doc.borrow().clone()),
     }));
-    // ADR-044: macros dual-install (function slot for head order, value
-    // slot for the legacy compile-time :lookup channel).
-    env.set_fn(name.clone(), value.clone());
-    env.set(name, value.clone());
+    // Compiled macros occupy the function namespace exclusively.
+    env.set_fn(name, value.clone());
     Ok(value)
 }
 
@@ -4251,6 +4270,7 @@ enum SlotTarget {
     Root {
         root: (u64, u64),
         root_env: Gc<Env>,
+        root_path: Vec<(u64, u64)>,
         value: Value,
     },
     /// Qualified `ns/name` module resolution — never cached: the module
@@ -4271,116 +4291,104 @@ fn resolve_slot_target(
     env: &Gc<Env>,
     path: &mut Vec<(u64, u64)>,
     ns: SlotNs,
-    skip_fns_walk: bool,
-) -> Result<(SlotTarget, bool), EvalError> {
+) -> Result<SlotTarget, EvalError> {
     path.clear();
     let root = engine.env();
-    // ADR-044: while the fn-slot epoch is unchanged since the site's last
-    // capture, no set_fn happened anywhere — the fns walks cannot newly
-    // hit and are skipped (the value walk below covers the fallback that
-    // makes defn names callable in head position).
-    let walk_fns = (ns == SlotNs::Fn || ns == SlotNs::Call) && !skip_fns_walk;
-    // The evidence path must cover every env the resolution walked. When
-    // the fns walk ran it pushed the chain; when it was skipped (epoch
-    // unchanged), the value walk must push instead — otherwise the path
-    // stays empty and the cache can never verify.
-    let push_value_path = ns == SlotNs::Value || !walk_fns;
+    let walk_fns = matches!(ns, SlotNs::Fn | SlotNs::Call);
     if walk_fns {
-        // ADR-044 head order: function slots across the whole lexical
-        // chain, then the global function slot (engine root), THEN the
-        // value fallback (defn names stay callable in head position).
+        // Function and call slots share the same strict function-only walk.
+
         let mut cursor: Option<&Gc<Env>> = Some(env);
         while let Some(scope) = cursor {
             path.push((scope.id(), scope.generation()));
-            if let Some(value) = scope.get_fn(name) {
-                return Ok((
-                    SlotTarget::Chain {
-                        capture: scope.clone(),
-                        value,
-                    },
-                    true,
-                ));
+            if let Some(value) = scope.get_fn_owned_checked(name)? {
+                return Ok(SlotTarget::Chain {
+                    capture: scope.clone(),
+                    value,
+                });
             }
             cursor = scope.parent_handle();
         }
-        if let Some(value) = root.get_fn(name) {
-            return Ok((
-                SlotTarget::Root {
+        let mut root_path = Vec::new();
+        let mut root_cursor: Option<&Gc<Env>> = Some(&root);
+        while let Some(scope) = root_cursor {
+            root_path.push((scope.id(), scope.generation()));
+            if let Some(value) = scope.get_fn_owned_checked(name)? {
+                return Ok(SlotTarget::Root {
                     root: (root.id(), root.generation()),
-                    root_env: root.clone(),
+                    root_env: scope.clone(),
+                    root_path,
                     value,
-                },
-                true,
-            ));
+                });
+            }
+            root_cursor = scope.parent_handle();
         }
     }
-    // Value fallback (all namespaces reach here; Fn/Call only after the
-    // function-slot walks missed). ADR-072: a Call slot resolves strictly —
-    // frame value slots reject outright, and a global-tier value hit is
-    // accepted only when it is callable (see is_head_callable); everything
-    // else is the typed HeadValueHint rejection, never a silent fallback.
-    // The strict walk reads each scope's OWN slot (get_owned) so the
-    // frame/global tier decision lands on the env that actually holds the
-    // binding; the lenient walks keep the inherited `get`.
-    let strict = ns == SlotNs::Call;
+    if ns != SlotNs::Value {
+        if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, name) {
+            return Ok(SlotTarget::Uncached(value));
+        }
+        return match ns {
+            SlotNs::Fn => {
+                if crate::special::is_special_form_name(name) {
+                    Err(EvalError::special_form_hint(name))
+                } else {
+                    Err(EvalError::function_hint(name))
+                }
+            }
+            SlotNs::Call => {
+                if env.get_checked(name)?.is_some()
+                    || root.get_checked(name)?.is_some()
+                    || crate::special::module_forms::resolve_qualified(engine, name).is_some()
+                {
+                    Err(EvalError::head_value_hint(name))
+                } else if crate::special::is_special_form_name(name) {
+                    Err(EvalError::special_form_hint(name))
+                } else {
+                    Err(EvalError::symbol_not_found(name))
+                }
+            }
+            SlotNs::Value => unreachable!(),
+        };
+    }
+    // Bare symbol reads resolve only in the value namespace.
     let mut cursor: Option<&Gc<Env>> = Some(env);
     while let Some(scope) = cursor {
-        if push_value_path {
-            path.push((scope.id(), scope.generation()));
-        }
-        let hit = if strict {
-            scope.get_owned_checked(name)?
-        } else {
-            scope.get_checked(name)?
-        };
+        path.push((scope.id(), scope.generation()));
+        let hit = scope.get_owned_checked(name)?;
         if let Some(value) = hit {
-            if strict && !accept_head_value(&value, scope) {
-                return Err(EvalError::head_value_hint(name));
-            }
-            return Ok((
-                SlotTarget::Chain {
-                    capture: scope.clone(),
-                    value,
-                },
-                false,
-            ));
+            return Ok(SlotTarget::Chain {
+                capture: scope.clone(),
+                value,
+            });
         }
         cursor = scope.parent_handle();
     }
-    if let Some(value) = root.get_checked(name)? {
-        if strict && !crate::eval::is_head_callable(&value) {
-            return Err(EvalError::head_value_hint(name));
-        }
-        return Ok((
-            SlotTarget::Root {
+    let mut root_path = Vec::new();
+    let mut root_cursor: Option<&Gc<Env>> = Some(&root);
+    while let Some(scope) = root_cursor {
+        root_path.push((scope.id(), scope.generation()));
+        if let Some(value) = scope.get_owned_checked(name)? {
+            return Ok(SlotTarget::Root {
                 root: (root.id(), root.generation()),
-                root_env: root.clone(),
+                root_env: scope.clone(),
+                root_path,
                 value,
-            },
-            false,
-        ));
+            });
+        }
+        root_cursor = scope.parent_handle();
     }
     if let Some(value) = crate::special::module_forms::resolve_qualified(engine, name) {
-        return Ok((SlotTarget::Uncached(value), false));
+        return Ok(SlotTarget::Uncached(value));
     }
     match ns {
-        // All resolution misses keep the WP-07 wording "symbol not found"
-        // (modules.rs and the toolchain contracts pin it; the Lisp-2
-        // semantics live in the resolution ORDER, not the message text —
-        // ADR-044 增补注). A special-form name is not a miss but a
-        // non-function read: the form dispatches by name and never sits
-        // in a slot, so `[:global-fn "defun"]` and friends get the
-        // introspection hint instead of a dead end.
         SlotNs::Fn => {
             if crate::special::is_special_form_name(name) {
                 Err(EvalError::special_form_hint(name))
             } else {
-                Err(EvalError::symbol_not_found(name))
+                Err(EvalError::function_hint(name))
             }
         }
-        // ADR-044: a value read of a defun name gets the #' hint (same
-        // symbol-not-found category); a special-form name gets the
-        // introspection hint.
         SlotNs::Value => {
             if !name.contains('/') && (env.get_fn(name).is_some() || root.get_fn(name).is_some()) {
                 Err(EvalError::function_hint(name))
@@ -4390,25 +4398,8 @@ fn resolve_slot_target(
                 Err(EvalError::symbol_not_found(name))
             }
         }
-        // ADR-072: a strict call head that found nothing in any namespace
-        // keeps the WP-07 miss (matching the AST face's eval_head, where
-        // special forms never reach the head walk because eval_list
-        // dispatches them first).
-        SlotNs::Call => Err(EvalError::symbol_not_found(name)),
+        SlotNs::Call => Err(EvalError::head_value_hint(name)),
     }
-}
-
-/// ADR-072 strict call-head acceptance for a value hit inside the runtime
-/// env chain. VM runtime envs are global-tier chains (lexical locals live
-/// in frame slots, invisible to this walk), so a hit is accepted when it
-/// is callable; a lexical FRAME env that somehow appears on the chain
-/// (restored images, host-built chains) rejects outright, matching the
-/// AST face's tier rule.
-fn accept_head_value(value: &Value, scope: &Env) -> bool {
-    if scope.is_frame() {
-        return false;
-    }
-    crate::eval::is_head_callable(value)
 }
 
 impl SlotEvidence {
@@ -4434,11 +4425,20 @@ impl SlotEvidence {
         match &self.root {
             Some((id, generation)) => {
                 let root = engine.env();
-                if root.id() == *id && root.generation() == *generation {
-                    Some(root.clone())
-                } else {
-                    None
+                if root.id() != *id || root.generation() != *generation {
+                    return None;
                 }
+                let mut cursor: Option<&Gc<Env>> = Some(&root);
+                let mut holder = None;
+                for (id, generation) in &self.root_path {
+                    let scope = cursor?;
+                    if scope.id() != *id || scope.generation() != *generation {
+                        return None;
+                    }
+                    cursor = scope.parent_handle();
+                    holder = Some(scope);
+                }
+                holder.cloned()
             }
             None => holder.cloned(),
         }
@@ -4468,43 +4468,33 @@ impl GlobalSlot {
         // re-capturing over and over (direct-mapped displacement, or a def
         // churn heavy in generations) pays no allocation — the fallback
         // path costs the same as the pre-slot by-name lookup.
-        // ADR-044: the fn-slot epoch rides on the evidence — a re-resolve
-        // with an unchanged epoch skips the fns walks entirely.
-        let (mut path, last_fn_epoch, last_from_fns) = match self.evidence.borrow_mut().take() {
-            Some(evidence) => (evidence.path, Some(evidence.fn_epoch), evidence.from_fns),
-            None => (Vec::new(), None, false),
-        };
-        let skip_fns_walk = match last_fn_epoch {
-            Some(epoch) => {
-                epoch == crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
-                    && !last_from_fns
-            }
-            None => false,
-        };
-        let (target, from_fns) =
-            resolve_slot_target(engine, &self.name, env, &mut path, self.ns, skip_fns_walk)?;
+        let mut path = self
+            .evidence
+            .borrow_mut()
+            .take()
+            .map_or_else(Vec::new, |evidence| evidence.path);
+        let target = resolve_slot_target(engine, &self.name, env, &mut path, self.ns)?;
         match target {
             SlotTarget::Chain { capture, value } => {
                 capture.set_slot_value(self.site, value.clone());
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: None,
-                    fn_epoch: crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
-                    from_fns,
+                    root_path: Vec::new(),
                 });
                 Ok(value)
             }
             SlotTarget::Root {
                 root,
                 root_env,
+                root_path,
                 value,
             } => {
                 root_env.set_slot_value(self.site, value.clone());
                 *self.evidence.borrow_mut() = Some(SlotEvidence {
                     path,
                     root: Some(root),
-                    fn_epoch: crate::env::FN_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
-                    from_fns,
+                    root_path,
                 });
                 Ok(value)
             }

@@ -107,10 +107,10 @@ fn a_method_added_in_one_module_is_visible_to_every_user_of_that_generic_functio
         "(module :amop-provider :export [render probe]\n\
            (defgeneric render (x))\n\
            (defmethod render ((x Integer)) :int)\n\
-           (def probe (fn [] (funcall render \"s\"))))\n\
+           (def probe (fn [] (funcall #'render \"s\"))))\n\
          (require :amop-provider :refer [render probe])\n\
          (defmethod render ((x String)) :str)\n\
-         [(probe) (funcall render 1) (funcall render \"s\")]",
+         [(funcall probe) (funcall #'render 1) (funcall #'render \"s\")]",
     );
     let Value::Vector(items) = &v else {
         panic!("expected the observation vector, got {v:?}");

@@ -56,7 +56,7 @@
                               (vector-conj datoms [(get item 0) (get item 1) (get item 2) :db/add])
                               datoms)))
             ((= op :db/retract)
-             (recur (+ i 1) (apply vector (filter (fn [d] (not (datalog--triple= d item))) datoms))))
+             (recur (+ i 1) (apply #'vector (filter (fn [d] (not (datalog--triple= d item))) datoms))))
             (else (error "invalid-input: transaction operation must be :db/add or :db/retract"))))))))
 
 ;; `datalog--variable?` — 判断 x 是否为名字以 ? 开头的符号（查询变量）。
@@ -98,7 +98,7 @@
 ;; 否则以 unsupported-query 报错。
 (defn datalog--clause [clause]
   (if (datalog--sequence clause)
-    (if (= (count clause) 3) (do (map datalog--term clause) clause)
+    (if (= (count clause) 3) (do (map #'datalog--term clause) clause)
       (error "unsupported-query: where clauses must be entity/attribute/value triples"))
     (error "unsupported-query: expected a datom pattern")))
 
@@ -181,7 +181,7 @@
                              [] bindings))
                    [initial] clauses)]
       (reduce (fn [rows binding]
-                (let* [row (apply vector (map (fn [term] (if (datalog--variable? term) (get binding term) term))
+                (let* [row (apply #'vector (map (fn [term] (if (datalog--variable? term) (get binding term) term))
                                              (get parsed :find)))]
                   (if (= (count (filter (fn [existing] (= row existing)) rows)) 0)
                     (vector-conj rows row) rows)))

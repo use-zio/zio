@@ -28,6 +28,10 @@ fn sym(name: &str) -> Sexp {
     Sexp::Symbol(name.to_string(), None)
 }
 
+fn function_ref(name: &str) -> Sexp {
+    list(vec![sym("function"), sym(name)])
+}
+
 fn list(items: Vec<Sexp>) -> Sexp {
     Sexp::List(items.into_iter().collect(), None)
 }
@@ -84,7 +88,7 @@ fn tail_as_list_form(coll: &str, n: usize) -> Sexp {
     call(
         "apply",
         vec![
-            sym("list"),
+            function_ref("list"),
             call(
                 "slice",
                 vec![sym(coll), Sexp::Integer(n as i64, None), count_form(coll)],
@@ -659,16 +663,12 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
     let list1 = |head: &str, arg: Sexp| Sexp::List(Vector::from(vec![sym(head), arg]), None);
     for (index, (name, init)) in optionals.iter().enumerate() {
         let default = init.clone().unwrap_or(Sexp::Nil);
+        let thunk = list(vec![sym("fn"), Sexp::Vector(Vector::new(), None), default]);
         pairs.push((
             name.clone(),
-            Sexp::List(
-                Vector::from(vec![
-                    sym("get"),
-                    sym("%args"),
-                    Sexp::Integer(index as i64, None),
-                    default,
-                ]),
-                None,
+            call(
+                "%arg-ref",
+                vec![sym("%args"), Sexp::Integer(index as i64, None), thunk],
             ),
         ));
     }
@@ -679,7 +679,7 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
             Sexp::List(
                 Vector::from(vec![
                     sym("apply"),
-                    sym("list"),
+                    function_ref("list"),
                     Sexp::List(
                         Vector::from(vec![
                             sym("slice"),
@@ -698,7 +698,7 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
         pairs.push((
             "%keys".into(),
             Sexp::List(
-                Vector::from(vec![sym("apply"), sym("hash-map"), sym("%tail")]),
+                Vector::from(vec![sym("apply"), function_ref("hash-map"), sym("%tail")]),
                 None,
             ),
         ));
@@ -708,16 +708,12 @@ pub fn expand_lambda_list(param_sexp: &Sexp) -> Result<FnParams, EvalError> {
     }
     for (name, init) in &keys {
         let default = init.clone().unwrap_or(Sexp::Nil);
+        let thunk = list(vec![sym("fn"), Sexp::Vector(Vector::new(), None), default]);
         pairs.push((
             name.clone(),
-            Sexp::List(
-                Vector::from(vec![
-                    sym("get"),
-                    sym("%keys"),
-                    Sexp::Keyword(name.clone(), None),
-                    default,
-                ]),
-                None,
+            call(
+                "%key-ref",
+                vec![sym("%keys"), Sexp::Keyword(name.clone(), None), thunk],
             ),
         ));
     }

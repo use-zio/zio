@@ -342,7 +342,7 @@ pub fn install(ctx: &EvalContext, policy: PyPolicy) {
     // a live session reattaches instead of doubling the authority.
     let start_session = Rc::clone(&session);
     let start_policy = policy.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "py/start".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("py/start", move |args, _| {
             arity(args, 0)?;
@@ -361,7 +361,7 @@ pub fn install(ctx: &EvalContext, policy: PyPolicy) {
     // persists across evals of the session.
     let eval_session = Rc::clone(&session);
     let eval_policy = policy.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "py/eval".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("py/eval", move |args, _| {
             arity(args, 1)?;
@@ -380,7 +380,7 @@ pub fn install(ctx: &EvalContext, policy: PyPolicy) {
     // a typed refusal and the session never sees a half-formed request.
     let call_session = Rc::clone(&session);
     let call_policy = policy.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "py/call".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("py/call", move |args, _| {
             arity(args, 3)?;
@@ -411,7 +411,7 @@ pub fn install(ctx: &EvalContext, policy: PyPolicy) {
     // session that is already closed (or was killed by a transport
     // failure) reports nil.
     let close = Rc::clone(&session);
-    ctx.env.set(
+    ctx.env.set_fn(
         "py/close".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("py/close", move |args, _| {
             arity(args, 0)?;

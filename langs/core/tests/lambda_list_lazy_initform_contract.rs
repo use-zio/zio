@@ -1,0 +1,49 @@
+//! Phase 1 lazy lambda-list initform contracts (ADR-087).
+
+use zio_core::bootstrap::{self, ModuleRoots};
+use zio_core::value::Value;
+use zio_core::{CapabilitySet, Session, SessionDefaults};
+
+fn eval_both(src: &str) -> [Result<Value, String>; 2] {
+    let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("language context");
+    let bootstrap =
+        bootstrap::eval_source(&ctx, "lambda-lazy.zio", src).map_err(|error| format!("{error}"));
+    let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
+    let result = session.eval("lambda-lazy.zio", src);
+    let vm = match result.error {
+        Some(error) => Err(format!("{error}")),
+        None => Ok(result.value.expect("VM evaluation must produce a value")),
+    };
+    [bootstrap, vm]
+}
+
+fn assert_both(src: &str, expected: &str) {
+    for (face, result) in ["bootstrap", "vm"].into_iter().zip(eval_both(src)) {
+        let value = result.unwrap_or_else(|error| panic!("{face}: {error}"));
+        assert_eq!(format!("{value:?}"), expected, "{face}");
+    }
+}
+
+#[test]
+fn supplied_optional_and_key_arguments_do_not_evaluate_initforms() {
+    assert_both(
+        "(def hits 0) (defun f (&optional (x (do (set! hits (+ hits 1)) 1)) &key (y (do (set! hits (+ hits 1)) 2))) [x y hits]) (f 8 :y 9)",
+        "Vector([Integer(8), Integer(9), Integer(0)])",
+    );
+}
+
+#[test]
+fn later_initforms_can_read_earlier_parameters() {
+    assert_both(
+        "(defun f (&optional (x 3) (y (+ x 4)) &key (z (+ y 5))) [x y z]) (f)",
+        "Vector([Integer(3), Integer(7), Integer(12)])",
+    );
+}
+
+#[test]
+fn initform_lowering_is_hygienic_under_get_and_count_shadowing() {
+    assert_both(
+        "(let [get 0 count 1] ((fn (x &optional (y 9) &key (z 12)) (+ x y z)) 2))",
+        "Integer(23)",
+    );
+}

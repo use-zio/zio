@@ -383,21 +383,20 @@ impl crate::zos::object::ZosObject for GFObject {
     }
 }
 
-/// ADR-081 决定 7: resolve a `defmethod` target by name in the value
-/// slot.
-///
-/// Two typed failures, kept apart on purpose: the name is not bound at
-/// all (`GenericFunctionNotFound`, catchable as `symbol-not-found`), or
-/// it IS bound to something that is not a generic function — a native, a
-/// plain function, a value (`NotAGenericFunction`, catchable as
-/// `type-error`, and the message points at `defgeneric`).
+/// ADR-087: resolve a `defmethod` target in the function namespace.
 pub fn resolve_method_target(
     env: &crate::gc::Gc<crate::env::Env>,
     name: &str,
 ) -> Result<Gc<GenericFunction>, EvalError> {
-    let value = env
-        .get(name)
-        .ok_or_else(|| EvalError::generic_function_not_found(name))?;
+    let value = match env.get_fn_checked(name)? {
+        Some(value) => value,
+        None => {
+            if let Some(value) = env.get_checked(name)? {
+                return Err(EvalError::not_a_generic_function(name, value.value_type()));
+            }
+            return Err(EvalError::generic_function_not_found(name));
+        }
+    };
     let Value::Object(object) = &value else {
         return Err(EvalError::not_a_generic_function(name, value.value_type()));
     };

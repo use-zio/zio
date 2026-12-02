@@ -194,7 +194,7 @@ pub fn install_image_resources(
         .map(|entry| entry.path.clone())
         .collect();
     let reader = Arc::new(Mutex::new(reader.archive));
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/resource-names".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/resource-names", {
             let names = names.clone();
@@ -206,7 +206,7 @@ pub fn install_image_resources(
             }
         }))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/resource-read".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/resource-read", {
             let reader = Arc::clone(&reader);
@@ -223,7 +223,7 @@ pub fn install_image_resources(
             }
         }))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/resource-bytes".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/resource-bytes", {
             let reader = Arc::clone(&reader);
@@ -288,8 +288,8 @@ fn install_rs_aliases(ctx: &EvalContext) {
         ("rs/tensor-call", "host/tensor-call"),
         ("rs/tensor-close", "host/tensor-close"),
     ] {
-        if let Some(native) = ctx.env.get(target) {
-            ctx.env.set(alias.into(), native);
+        if let Some(native) = ctx.env.get_fn(target) {
+            ctx.env.set_fn(alias.into(), native);
         }
     }
 }

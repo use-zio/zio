@@ -37,11 +37,11 @@ fn a_continuation_captured_in_a_host_callback_is_refused_out_of_domain() {
         let closure = args.first().cloned().unwrap_or(Value::Nil);
         bytecode::call_value(closure, vec![], engine)
     });
-    ctx.env.set("wasm-host-callback".into(), native);
+    ctx.env.set_fn("wasm-host-callback".into(), native);
     let error = bytecode::run_source(
         &ctx,
         "wasm-barrier.zio",
-        "(do (def k (wasm-host-callback (fn [] (call-cc (fn [c] c))))) (k :late))",
+        "(do (def k (wasm-host-callback (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
     )
     .expect_err("the out-of-domain re-entry must be refused");
     let message = format!("{error}");
@@ -63,7 +63,7 @@ fn a_normal_host_callback_is_not_harmed() {
     let native = zio_core::wasm::host_callback("wasm-host-echo", |args, _engine| {
         Ok(args.first().cloned().unwrap_or(Value::Nil))
     });
-    ctx.env.set("wasm-host-echo".into(), native);
+    ctx.env.set_fn("wasm-host-echo".into(), native);
     let value = bytecode::run_source(&ctx, "wasm-barrier.zio", "(wasm-host-echo :pong)")
         .expect("a normal callback must not be refused");
     assert_eq!(value, Value::Keyword("pong".into()));

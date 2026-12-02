@@ -163,12 +163,8 @@ impl EvalEngine for EvalContext {
         // current cells bound under their names in this engine's private
         // compiler env. No registry holds them between runs (WP-05).
         ["zi-read-one", "zi-e-step"].iter().any(|name| {
-            // B5 (ADR-044): bundle functions live in the function slot —
-            // head order, with the value fallback for pre-flip layouts.
-            let candidate = self
-                .compiler_env
-                .get_fn(name)
-                .or_else(|| self.compiler_env.get_owned(name));
+            // Compiler bundle entries occupy function slots exclusively.
+            let candidate = self.compiler_env.get_fn(name);
             matches!(candidate, Some(Value::Function(candidate))
                 if candidate.cell_id() == function.cell_id())
         })
@@ -409,98 +405,37 @@ fn eval_inner_observed(
 }
 
 // Scalar evaluation must not reserve the larger call branch's stack frame.
-/// ADR-072 strict Lisp-2 head-order resolution for a symbol in call
-/// position: function slots across the whole lexical chain → engine root
-/// function slot → THEN the value namespaces, strictly tiered —
-///
-/// 1. frame value slots (let / loop / params / flet-scope value bindings):
-///    a hit is a typed [`EvalError::HeadValueHint`] rejection. A lexical
-///    value binding never feeds a head call — the same call shape may not
-///    silently change meaning with environment state (ADR-072 决定 1).
-/// 2. global-tier value slots (root / base / module envs — every env on
-///    the chain that is not a frame, plus the engine root beyond it): a
-///    hit that IS callable (function, native, macro, continuation, ZOS
-///    apply-able object) calls; a non-callable global value is the same
-///    typed rejection with the funcall hint. This tier keeps defn names,
-///    builtins and require imports head-callable until ADR-059 决定 1
-///    (defn → function namespace) lands — separate acceptance.
-/// 3. qualified modules → wasm symbols → miss (`symbol not found`, the
-///    WP-07 wording, contract-pinned — ADR-044 增补注).
-///
-/// `#'x` / `(function x)` keeps the ADR-059 head order with the value
-/// fallback (`do_function`); only call heads are strict.
+/// ADR-087 strict Lisp-2 head resolution: function slots across the entire
+/// lexical chain, followed by qualified module functions. Value slots never
+/// supply a call head; function-valued variables must use `funcall`.
 fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if let Sexp::Symbol(name, span) = first {
-        if let Some(v) = env.get_fn(name) {
-            return Ok(v);
+        if let Some(value) = env.get_fn_checked(name)? {
+            return Ok(value);
         }
-        let root = engine.env();
-        if let Some(v) = root.get_fn(name) {
-            return Ok(v);
+        if let Some(value) = engine.env().get_fn(name) {
+            return Ok(value);
         }
-        // Strict value tiers: frame slots reject, global-tier slots must
-        // hold a callable. One walk covers both — every env reports which
-        // tier it belongs to (Env::is_frame, ADR-072). The walk takes the
-        // NEAREST value binding (lexical scope) and stops there: a frame
-        // hit is the typed rejection, a global-tier hit goes through the
-        // callability check.
-        let mut cursor = Some(env);
-        let mut global_hit: Option<Value> = None;
-        while let Some(scope) = cursor {
-            if let Some(v) = scope.get_owned_checked(name)? {
-                if scope.is_frame() {
-                    // A lexical value binding of the head name: the head
-                    // refers to it (Lisp-2 names are lexically scoped), it
-                    // is not callable in head position, and the walk does
-                    // NOT fall through to outer namespaces.
-                    return Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span));
-                }
-                global_hit = Some(v);
-                break;
-            }
-            cursor = scope.parent_handle();
-        }
-        // Engine root beyond the chain (REPL-style reads on a root the
-        // closures do not capture) — same global-tier rule.
-        if global_hit.is_none() {
-            if let Some(v) = root.get_checked(name)? {
-                global_hit = Some(v);
-            }
-        }
-        if let Some(v) = global_hit {
-            if is_head_callable(&v) {
-                return Ok(v);
-            }
-            return Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span));
-        }
-        if let Some(v) = crate::special::module_forms::resolve_qualified(engine, name) {
-            return Ok(v);
+        if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, name) {
+            return Ok(value);
         }
         #[cfg(feature = "wasm")]
-        if let Some(v) = crate::wasm::resolve_js_symbol(name) {
-            return Ok(v);
+        if let Some(value) = crate::wasm::resolve_js_symbol(name) {
+            return Ok(value);
         }
-        // All head misses keep the WP-07 wording "symbol not found"
-        // (contract-pinned); see ADR-044 增补注.
-        Err(EvalError::symbol_not_found(name.clone()).with_opt_span(*span))
+        if env.get_checked(name)?.is_some()
+            || engine.env().get_checked(name)?.is_some()
+            || crate::special::module_forms::resolve_qualified(engine, name).is_some()
+        {
+            Err(EvalError::head_value_hint(name.clone()).with_opt_span(*span))
+        } else if crate::special::is_special_form_name(name) {
+            Err(EvalError::special_form_hint(name.clone()).with_opt_span(*span))
+        } else {
+            Err(EvalError::symbol_not_found(name.clone()).with_opt_span(*span))
+        }
     } else {
-        eval_inner(first, env, false, engine).map(|t| t.into_value())
+        eval_inner(first, env, false, engine).map(|result| result.into_value())
     }
-}
-
-/// ADR-072: the global-tier head callable set — everything `apply` would
-/// accept (plus macros, which expand in head position; and ZOS objects,
-/// whose apply protocol decides). A non-member in the global value tier
-/// is the typed ADR-072 rejection, not a silent call attempt.
-pub(crate) fn is_head_callable(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::Function(_)
-            | Value::NativeFunction(_)
-            | Value::Macro(_)
-            | Value::Continuation(_)
-            | Value::Object(_)
-    )
 }
 
 fn eval_list(
@@ -924,11 +859,11 @@ mod tests {
     #[test]
     fn test_closure() {
         let ctx = make_ctx();
-        let s = test_read("(def make-adder (fn [x] (fn [y] (+ x y))))").unwrap();
+        let s = test_read("(defn make-adder [x] (fn [y] (+ x y)))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(def add10 (make-adder 10))").unwrap();
+        let s = test_read("(def add10 (funcall (function make-adder) 10))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
-        let s = test_read("(add10 5)").unwrap();
+        let s = test_read("(funcall add10 5)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(15));
     }
 
@@ -936,10 +871,10 @@ mod tests {
     fn test_recursion() {
         let ctx = make_ctx();
         let program = r#"
-            (def fib (fn [n]
+            (defn fib [n]
                 (if (< n 2)
                     n
-                    (+ (fib (- n 1)) (fib (- n 2))))))
+                    (+ (fib (- n 1)) (fib (- n 2)))))
         "#;
         let s = test_read(program).unwrap();
         eval_in_context(&s, &ctx).unwrap();
@@ -1027,7 +962,7 @@ mod tests {
     #[test]
     fn test_variadic_fn() {
         let ctx = make_ctx();
-        let s = test_read("(defn sum [& nums] (reduce + 0 nums))").unwrap();
+        let s = test_read("(defn sum [& nums] (reduce (function +) 0 nums))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(sum 1 2 3 4)").unwrap();
         assert_eq!(eval_in_context(&s, &ctx).unwrap(), Value::Integer(10));
@@ -1039,14 +974,18 @@ mod tests {
         assert_eq!(run("(nil? 42)").unwrap(), Value::Boolean(false));
         assert_eq!(run("(number? 42)").unwrap(), Value::Boolean(true));
         assert_eq!(run("(string? \"hello\")").unwrap(), Value::Boolean(true));
-        assert_eq!(run("(fn? +)").unwrap(), Value::Boolean(true));
+        assert_eq!(run("(fn? (function +))").unwrap(), Value::Boolean(true));
         assert_eq!(run("(list? (list 1 2))").unwrap(), Value::Boolean(true));
     }
 
     #[test]
     fn test_map_filter_reduce() {
+        let ctx = make_ctx();
+        let stdlib = include_str!("../assets/std/core.zio");
+        let stdlib = test_read(&format!("(do\n{stdlib}\n)")).unwrap();
+        eval_in_context(&stdlib, &ctx).unwrap();
         assert_eq!(
-            run("(map (fn [x] (* x 2)) [1 2 3])").unwrap(),
+            eval_in_context(&test_read("(map (fn [x] (* x 2)) [1 2 3])").unwrap(), &ctx).unwrap(),
             Value::from_spine(Arc::new(vector![
                 Value::Integer(2),
                 Value::Integer(4),
@@ -1054,10 +993,21 @@ mod tests {
             ]))
         );
         assert_eq!(
-            run("(filter (fn [x] (< x 3)) [1 2 3 4])").unwrap(),
-            Value::from_spine(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
+            eval_in_context(
+                &test_read("(filter (fn [x] (< x 3)) [1 2 3 4])").unwrap(),
+                &ctx
+            )
+            .unwrap(),
+            Value::Vector(Arc::new(vector![Value::Integer(1), Value::Integer(2)]))
         );
-        assert_eq!(run("(reduce + 0 [1 2 3 4])").unwrap(), Value::Integer(10));
+        assert_eq!(
+            eval_in_context(
+                &test_read("(reduce (function +) 0 [1 2 3 4])").unwrap(),
+                &ctx
+            )
+            .unwrap(),
+            Value::Integer(10)
+        );
     }
 
     #[test]
@@ -1084,10 +1034,17 @@ mod tests {
 
     #[test]
     fn test_new_builtins() {
+        let ctx = make_ctx();
+        let stdlib = include_str!("../assets/std/core.zio");
+        let stdlib = test_read(&format!("(do\n{stdlib}\n)")).unwrap();
+        eval_in_context(&stdlib, &ctx).unwrap();
         // apply
-        assert_eq!(run("(apply + (list 1 2 3))").unwrap(), Value::Integer(6));
         assert_eq!(
-            run("(apply list (list 1 2 3))").unwrap(),
+            run("(apply (function +) (list 1 2 3))").unwrap(),
+            Value::Integer(6)
+        );
+        assert_eq!(
+            run("(apply (function list) (list 1 2 3))").unwrap(),
             Value::from_spine(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
@@ -1136,7 +1093,11 @@ mod tests {
             Value::String("hello".to_string())
         );
         assert_eq!(
-            run("(str-join \", \" \"a\" \"b\" \"c\")").unwrap(),
+            eval_in_context(
+                &test_read("(str-join \", \" \"a\" \"b\" \"c\")").unwrap(),
+                &ctx,
+            )
+            .unwrap(),
             Value::String("a, b, c".to_string())
         );
         assert_eq!(
@@ -1194,7 +1155,7 @@ mod tests {
 
         // sort
         assert_eq!(
-            run("(sort < [3 1 2])").unwrap(),
+            run("(sort (function <) [3 1 2])").unwrap(),
             Value::Vector(Arc::new(vector![
                 Value::Integer(1),
                 Value::Integer(2),
@@ -1580,7 +1541,8 @@ mod tests {
         eval_in_context(&s, &ctx).unwrap();
 
         // Test dispatch
-        let s = test_read("(collide (make-instance car) (make-instance truck))").unwrap();
+        let s = test_read("(funcall (function collide) (make-instance car) (make-instance truck))")
+            .unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
         assert_eq!(
             result.to_string(),
@@ -1589,7 +1551,7 @@ mod tests {
         );
 
         // GF methods reflection
-        let s = test_read("(generic-function-methods collide)").unwrap();
+        let s = test_read("(generic-function-methods (function collide))").unwrap();
         let result = eval_in_context(&s, &ctx).unwrap();
         assert!(
             matches!(result, Value::List(_, _)),

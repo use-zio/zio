@@ -202,13 +202,13 @@ pub fn json_parse_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "json-stringify".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("json-stringify", json_stringify_fn).with_metadata(&JSON_STRINGIFY_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "json-parse".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("json-parse", json_parse_fn).with_metadata(&JSON_PARSE_META),

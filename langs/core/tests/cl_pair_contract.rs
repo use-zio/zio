@@ -184,8 +184,8 @@ fn quasiquote_keeps_the_tail_position() {
 
 #[test]
 fn apply_spreads_a_dotted_argument_list() {
-    faces_display("(apply + '(1 2 . 3))", "6");
-    faces_display("(apply list '(1 2 . 3))", "(1 2 3)");
+    faces_display("(apply #'+ '(1 2 . 3))", "6");
+    faces_display("(apply #'list '(1 2 . 3))", "(1 2 3)");
 }
 
 #[test]

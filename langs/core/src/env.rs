@@ -14,13 +14,6 @@ use im::Vector;
 /// freed-and-reallocated collision.
 static ENV_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Global function-slot epoch (ADR-044): bumped by every `set_fn`. Fn-slot
-/// call sites cache the epoch at capture; while it is unchanged, no fn
-/// binding exists anywhere that the walks could newly find, so the fns
-/// pass can be skipped and the site resolves through the value walk at the
-/// pre-Lisp-2 cost.
-pub(crate) static FN_EPOCH: AtomicU64 = AtomicU64::new(1);
-
 /// Direct-mapped breadth of an env's slot-value store (ADR-039): the number
 /// of distinct call sites one env can hold cached resolutions for before a
 /// capture replaces another's entry. A displaced site simply falls back to
@@ -54,6 +47,11 @@ pub struct Env {
     /// only one pointer; values stay out of `data` until initialization.
     #[allow(clippy::box_collection)]
     pending: RefCell<Option<Box<HashMap<String, Option<Span>>>>>,
+    /// Names whose function definition is reserved but not initialized.
+    /// Kept separate from value-slot pending state so a same-name `def`
+    /// cannot block a function read (and vice versa).
+    #[allow(clippy::box_collection)]
+    pending_fns: RefCell<Option<Box<HashMap<String, Option<Span>>>>>,
     /// Function-slot bindings (ADR-044 Lisp-2): written by `defun` /
     /// `defgeneric` / `defmethod` / `defmacro`, read by head-position
     /// resolution and `(function x)` — always BEFORE the value namespace
@@ -88,17 +86,10 @@ pub struct Env {
     /// skipped, not overwritten — ADR-024 细则 定义遮蔽导入).
     required: RefCell<HashSet<String>>,
     outer: Option<Gc<Env>>,
-    /// ADR-072 strict Lisp-2: TRUE when this env is a binding FRAME created
-    /// by a lexical construct — parameter binding (`Env::bind` /
-    /// `bind_variadic`), `let` / `let*` / `loop` scopes, `flet` / `labels`
-    /// scopes, `catch` / multiple-value-bind child scopes, and the meta
-    /// evaluator's `:new` frames. FALSE (the default) for the global tier:
-    /// the base env, user root, compiler env, module envs and the meta
-    /// implementation env. Head-position resolution walks frame value
-    /// slots only to REPORT a typed rejection (a frame value binding never
-    /// feeds a head call); the global tier keeps serving callable values
-    /// (builtins, defn names, module imports) until ADR-059 决定 1 moves
-    /// defn into the function namespace.
+    /// TRUE when this env is a lexical binding frame (parameters, let/loop,
+    /// flet/labels, catch, multiple-value-bind, or a meta-evaluator frame).
+    /// Function-head lookup ignores every value slot; function bindings are
+    /// stored separately in `fns` for all environment tiers.
     frame: Cell<bool>,
     /// Unique, never-reused identity (see `ENV_SEQ`). Read-only after
     /// construction; single-threaded heaps make plain `u64` sound.
@@ -183,6 +174,7 @@ impl Env {
         Self {
             data: RefCell::new(HashMap::new()),
             pending: RefCell::new(None),
+            pending_fns: RefCell::new(None),
             fns: RefCell::new(None),
             docs: RefCell::new(None),
             imports: RefCell::new(HashMap::new()),
@@ -240,6 +232,26 @@ impl Env {
             return;
         }
         self.pending
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .insert(key, definition_site);
+        self.bump();
+    }
+
+    /// Reserve a local function definition independently of a same-name
+    /// value definition. Function reads then report the pending function
+    /// state without hiding the value namespace.
+    pub fn reserve_fn_definition(&self, key: String, definition_site: Option<Span>) {
+        if self
+            .pending_fns
+            .borrow()
+            .as_ref()
+            .is_some_and(|bindings| bindings.contains_key(&key))
+        {
+            return;
+        }
+        self.imports.borrow_mut().remove(&key);
+        self.pending_fns
             .borrow_mut()
             .get_or_insert_with(Box::default)
             .insert(key, definition_site);
@@ -307,6 +319,10 @@ impl Env {
                 if let Some(bindings) = self.pending.borrow_mut().as_mut() {
                     bindings.remove(&key);
                 }
+                self.fns
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|fns| fns.remove(&key));
                 self.data.borrow_mut().insert(key, value);
                 self.bump();
                 Ok(true)
@@ -315,8 +331,9 @@ impl Env {
                 "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
             ))),
             None if self.data.borrow().contains_key(&key)
+                || self.is_pending_owned(&key)
                 || self
-                    .pending
+                    .pending_fns
                     .borrow()
                     .as_ref()
                     .is_some_and(|bindings| bindings.contains_key(&key))
@@ -332,6 +349,62 @@ impl Env {
             }
             None => {
                 self.data.borrow_mut().insert(key.clone(), value);
+                self.imports.borrow_mut().insert(key, source.to_string());
+                self.bump();
+                Ok(true)
+            }
+        }
+    }
+
+    /// Install a required export in the function namespace. The import
+    /// ledger is shared with value imports; local function definitions
+    /// clear it through `set_fn`.
+    pub fn set_imported_fn(
+        &self,
+        key: String,
+        value: Value,
+        source: &str,
+        re_import: bool,
+    ) -> Result<bool, EvalError> {
+        let existing_source = self.imports.borrow().get(&key).cloned();
+        match existing_source {
+            Some(from) if from == source => {
+                if let Some(bindings) = self.pending_fns.borrow_mut().as_mut() {
+                    bindings.remove(&key);
+                }
+                self.data.borrow_mut().remove(&key);
+                self.fns
+                    .borrow_mut()
+                    .get_or_insert_with(Box::default)
+                    .insert(key, value);
+                self.bump();
+                Ok(true)
+            }
+            Some(from) => Err(EvalError::custom(format!(
+                "import conflict: requiring {source} would install {key}, but {key} is already imported from {from}; use :as or a narrower :refer"
+            ))),
+            None if self.data.borrow().contains_key(&key)
+                || self.is_pending_owned(&key)
+                || self
+                    .pending_fns
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|bindings| bindings.contains_key(&key))
+                || self.get_fn_owned(&key).is_some() =>
+            {
+                if re_import {
+                    Ok(false)
+                } else {
+                    Err(EvalError::custom(format!(
+                        "import conflict: requiring {source} would install {key}, but {key} is already defined in this scope; use :as or a narrower :refer"
+                    )))
+                }
+            }
+            None => {
+                self.fns
+                    .borrow_mut()
+                    .get_or_insert_with(Box::default)
+                    .insert(key.clone(), value);
                 self.imports.borrow_mut().insert(key, source.to_string());
                 self.bump();
                 Ok(true)
@@ -436,16 +509,19 @@ impl Env {
         self.outer.as_ref().and_then(|outer| outer.get(key))
     }
 
-    /// Install a function-slot binding (ADR-044): `defun`/`defgeneric`/
-    /// `defmethod`/`defmacro`. Bumps the generation like every other
-    /// resolution-affecting mutation (ADR-039).
+    /// Install a function-slot binding (ADR-087): named functions, macros,
+    /// generics, local functions and native callables live here exclusively.
+    /// Completing a reserved definition clears its pending state.
     pub fn set_fn(&self, key: String, value: Value) {
         self.fns
             .borrow_mut()
             .get_or_insert_with(Box::default)
-            .insert(key, value);
+            .insert(key.clone(), value);
+        if let Some(pending) = self.pending_fns.borrow_mut().as_mut() {
+            pending.remove(&key);
+        }
+        self.imports.borrow_mut().remove(&key);
         self.bump();
-        FN_EPOCH.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Two-pass head-order read (ADR-044): this scope's function slot,
@@ -467,6 +543,35 @@ impl Env {
             return outer.get_fn(key);
         }
         None
+    }
+
+    /// Chain-walking function read that keeps ADR-062's typed pending
+    /// state: a reserved local definition in head position reports
+    /// UninitializedBinding instead of the Lisp-2 head rejection.
+    pub fn get_fn_checked(&self, key: &str) -> Result<Option<Value>, EvalError> {
+        if let Some(value) = self.get_fn_owned_checked(key)? {
+            return Ok(Some(value));
+        }
+        match &self.outer {
+            Some(outer) => outer.get_fn_checked(key),
+            None => Ok(None),
+        }
+    }
+
+    /// Read this scope's function slot and pending-definition state without
+    /// walking outward. Runtime resolution uses this while recording cache
+    /// evidence for each environment it actually visits.
+    pub fn get_fn_owned_checked(&self, key: &str) -> Result<Option<Value>, EvalError> {
+        let pending = self.pending_fns.borrow();
+        if let Some(bindings) = pending.as_ref() {
+            if bindings.contains_key(key) {
+                return Err(EvalError::uninitialized_binding(
+                    key,
+                    bindings.get(key).copied().flatten(),
+                ));
+            }
+        }
+        Ok(self.get_fn_owned(key))
     }
 
     /// Read only this scope's function slot.
@@ -630,6 +735,12 @@ impl Env {
             .as_mut()
             .and_then(|bindings| bindings.remove(key))
             .is_some();
+        let removed_pending_fn = self
+            .pending_fns
+            .borrow_mut()
+            .as_mut()
+            .and_then(|bindings| bindings.remove(key))
+            .is_some();
         let removed = self.data.borrow_mut().remove(key);
         // B5 (ADR-044): an undefine clears BOTH slots — a defun binding
         // vanishes with the name, not just a def one. The install path
@@ -641,7 +752,7 @@ impl Env {
             .borrow_mut()
             .as_mut()
             .and_then(|fns| fns.remove(key));
-        if removed.is_some() || removed_fn.is_some() || removed_pending {
+        if removed.is_some() || removed_fn.is_some() || removed_pending || removed_pending_fn {
             self.bump();
         }
         removed.or(removed_fn)

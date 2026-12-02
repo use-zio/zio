@@ -89,7 +89,7 @@ const RELEASE_SOURCE: &str = "\
   (let ((count (make-cell start)))
     (fn [step] (cell-set! count (+ (cell-get count) step)) (cell-get count))))
 (def shared (make-counter 40))
-(def root [shared (fn [] (shared 2))])
+(def root [shared (fn [] (funcall shared 2))])
 ";
 
 fn context() -> zio_core::context::EvalContext {

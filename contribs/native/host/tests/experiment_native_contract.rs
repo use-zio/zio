@@ -63,7 +63,7 @@ fn context(experiments: bool) -> EvalContext {
 fn call(ctx: &EvalContext, name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
     let native = ctx
         .env
-        .get(name)
+        .get_fn(name)
         .unwrap_or_else(|| panic!("{name} 未安装——install 必须绑定全部六个 natives"));
     values::invoke(native, args, ctx)
 }

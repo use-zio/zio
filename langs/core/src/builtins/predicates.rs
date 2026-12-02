@@ -863,79 +863,79 @@ const NAME_META: NativeMetadata = NativeMetadata {
 
 pub fn register(env: &Gc<Env>) {
     // Type predicates
-    env.set(
+    env.set_fn(
         "nil?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("nil?", is_nil).with_metadata(&NIL_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "boolean?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("boolean?", is_boolean).with_metadata(&BOOLEAN_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "number?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("number?", is_number).with_metadata(&NUMBER_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "integer?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("integer?", is_integer).with_metadata(&INTEGER_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "float?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("float?", is_float).with_metadata(&FLOAT_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bigint?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bigint?", is_bigint).with_metadata(&BIGINT_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "string?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("string?", is_string).with_metadata(&STRING_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "symbol?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("symbol?", is_symbol).with_metadata(&SYMBOL_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "keyword?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("keyword?", is_keyword).with_metadata(&KEYWORD_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "list?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("list?", is_list).with_metadata(&LIST_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "vector?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("vector?", is_vector).with_metadata(&VECTOR_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "map?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("map?", is_map).with_metadata(&MAP_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "fn?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("fn?", is_fn).with_metadata(&FN_Q_META),
@@ -943,19 +943,19 @@ pub fn register(env: &Gc<Env>) {
     );
     // ADR-069: the set is a value type of its own, so it gets its own
     // predicate next to `map?`.
-    env.set(
+    env.set_fn(
         "set?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("set?", is_set).with_metadata(&SET_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "function?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("function?", is_function_value).with_metadata(&FUNCTION_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "char?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char?", is_char).with_metadata(&CHAR_Q_META),
@@ -963,44 +963,44 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Characters
-    env.set(
+    env.set_fn(
         "char->integer".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char->integer", char_to_integer).with_metadata(&CHAR_TO_INTEGER_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "integer->char".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("integer->char", integer_to_char).with_metadata(&INTEGER_TO_CHAR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "char=?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char=?", char_eq).with_metadata(&CHAR_EQ_META),
         )),
     );
     // Character comparison (ADR-036)
-    env.set(
+    env.set_fn(
         "char<?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char<?", char_lt).with_metadata(&CHAR_LT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "char<=?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char<=?", char_le).with_metadata(&CHAR_LE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "char>?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char>?", char_gt).with_metadata(&CHAR_GT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "char>=?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char>=?", char_ge).with_metadata(&CHAR_GE_META),
@@ -1008,7 +1008,7 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Reflection
-    env.set(
+    env.set_fn(
         "type".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("type", type_fn).with_metadata(&TYPE_META),
@@ -1016,7 +1016,7 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Equivalence
-    env.set(
+    env.set_fn(
         "eq?".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("eq?", eq).with_metadata(&EQ_Q_META))),
     );
@@ -1024,35 +1024,35 @@ pub fn register(env: &Gc<Env>) {
     // compatibility macro layer) — `eq` is `eq?`, `equal` is `equal?`,
     // `eql` is the same-type numeric equality, `equalp` the cross-type
     // one with case-insensitive strings.
-    env.set(
+    env.set_fn(
         "eq".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("eq", eq).with_metadata(&EQ_ALIAS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "eql".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("eql", eql).with_metadata(&EQL_META))),
     );
-    env.set(
+    env.set_fn(
         "equalp".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("equalp", equalp).with_metadata(&EQUALP_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "eqv?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("eqv?", eqv).with_metadata(&EQV_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "equal?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("equal?", equal).with_metadata(&EQUAL_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "equal".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("equal", equal).with_metadata(&EQUAL_ALIAS_META),
@@ -1060,25 +1060,25 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Conversion
-    env.set(
+    env.set_fn(
         "str".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str", str_fn).with_metadata(&STR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "keyword".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("keyword", keyword_fn).with_metadata(&KEYWORD_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "name".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("name", name_fn).with_metadata(&NAME_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "symbol".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("symbol", symbol_fn).with_metadata(&SYMBOL_META),

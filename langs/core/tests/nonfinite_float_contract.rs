@@ -122,11 +122,9 @@ fn arithmetic_composes_with_the_dispatch_values() {
                 .collect();
             assert_eq!(bits[0], f64::INFINITY.to_bits());
             assert_eq!(bits[1], f64::NEG_INFINITY.to_bits());
-            // IEEE: inf * 0 is the NaN family, not an error.
-            assert_eq!(
-                bits[2] & !0x000f_ffff_ffff_ffff,
-                f64::NAN.to_bits() & !0x000f_ffff_ffff_ffff
-            );
+            // IEEE: inf * 0 is the NaN family, not an error. NaN's
+            // sign bit is not fixed by this arithmetic contract.
+            assert!(f64::from_bits(bits[2]).is_nan());
         }
         other => panic!("expected a vector, got {other:?}"),
     }
@@ -179,7 +177,7 @@ fn module_wire_round_trip_preserves_nonfinite_constants() {
 fn image_wire_round_trip_preserves_nonfinite_floats() {
     use zio_core::image::{ImageLimits, restore, save};
     let ctx1 = language_context(ModuleRoots::empty()).expect("bootstrap");
-    let roots = vec![
+    let roots = [
         Value::Float(f64::INFINITY),
         Value::Float(f64::NEG_INFINITY),
         Value::Float(f64::NAN),

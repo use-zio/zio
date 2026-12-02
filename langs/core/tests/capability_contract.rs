@@ -37,7 +37,7 @@ fn context_with(capabilities: CapabilitySet) -> EvalContext {
 /// call-site check is the only gate.
 fn install_host_argv(ctx: &EvalContext) {
     let granted = ctx.has_capability(Capability::Argv);
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/argv".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
             if !granted {

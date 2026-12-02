@@ -30,7 +30,7 @@ pub(super) fn bind(
     name: &str,
     function: impl Fn(&[Value], &dyn EvalEngine) -> Result<Value, EvalError> + 'static,
 ) {
-    ctx.env.set(
+    ctx.env.set_fn(
         name.into(),
         Value::NativeFunction(Arc::new(NativeFn::new(name, function))),
     );

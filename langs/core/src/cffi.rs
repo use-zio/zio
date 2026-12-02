@@ -105,8 +105,8 @@ impl CffiType {
                 };
                 if let Some(kind) = kind {
                     let kind = kind
-                        .trim_start_matches(|c: char| matches!(c, '(' | ':' | '<' | '_'))
-                        .trim_end_matches(|c: char| matches!(c, ')' | '>' | '_'));
+                        .trim_start_matches(['(', ':', '<', '_'])
+                        .trim_end_matches([')', '>', '_']);
                     if !kind.is_empty() {
                         return Ok(CffiType::OpaqueHandle(kind.to_string()));
                     }

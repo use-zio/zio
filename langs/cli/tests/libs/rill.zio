@@ -25,9 +25,9 @@
    ["run" "--task" "task.json" "--provider-config" "provider.json" "--max-turns" "2"]
    ["serve" "--bind" "127.0.0.1:8000" "--workers" "2"]])
 (check "all-command-schemas"
-       (apply vector (map (fn [args]
+       (apply #'vector (map (fn [args]
                             (get (rill-parse rill-grove-spec
-                                             (reduce vector-conj args ["--root" "/store"])) :command)) invocations))
+                                             (reduce #'vector-conj args ["--root" "/store"])) :command)) invocations))
        (get rill-grove-spec :command-order))
 (check "missing-command-requirement" (try (rill-parse rill-grove-spec ["checkpoint" "--root" "/store"]) false (catch any true)) true)
 (check "unknown-option" (try (rill-parse rill-grove-spec ["inspect" "--root" "/store" "--force"]) false (catch any true)) true)

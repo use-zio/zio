@@ -43,7 +43,7 @@ fn register_gc(env: &Gc<Env>) {
   ;; => {:live-cells 12 :total-allocated 34 :total-collected 22 :collections 1}",
     };
 
-    env.set(
+    env.set_fn(
         "gc-collect".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("gc-collect", |args, _engine| {
@@ -110,7 +110,7 @@ message 可省略（默认 \"error\"），只使用第一个参数并按显示�
   (error \"boom\")
   ;; => 错误信号，消息为 \"boom\"",
     };
-    env.set(
+    env.set_fn(
         "error".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("error", crate::special::zos_forms::do_error_fn)

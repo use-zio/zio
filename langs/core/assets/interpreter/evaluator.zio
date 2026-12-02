@@ -4,7 +4,7 @@
 (defun zi-e-get [x k] (if (nil? x) nil (get x k nil)))
 (defun zi-e-pop [xs] (let [tail (cdr xs)] (if (nil? tail) '() tail)))
 (defun zi-e-tail [xs n] (slice xs n (count xs)))
-(defun zi-e-list [xs] (apply list xs))
+(defun zi-e-list [xs] (apply #'list xs))
 (defun zi-e-key-name [x]
   (let [chars (interpreter/chars (str x))]
     (zi-r-text chars 1 (count chars))))
@@ -104,7 +104,7 @@
 ;; `(apply list (slice coll n (count coll)))` — the remaining tail as a
 ;; list, the same shape `fn`/`defn` bind for `& rest`.
 (defun zi-e-apply-list-data [coll n]
-  (list (symbol "apply") (symbol "list")
+  (list (symbol "apply") (list (symbol "function") (symbol "list"))
     (list (symbol "slice") coll n (zi-e-count-data coll))))
 (defun zi-e-get-nil-data [coll key]
   (list (symbol "get") coll key nil))
@@ -339,7 +339,7 @@
     (if (= i (count clauses))
       (let [err (zi-e-data-node (list (symbol "error!")
                                   (list (symbol "quote") (symbol "no-matching-arity"))
-                                  (apply list (cons (symbol "vector") (apply list arities)))
+                                  (apply #'list (cons (symbol "vector") (apply #'list arities)))
                                   (list (symbol "count") (symbol "%args"))))]
         (zi-e-mk-node :list nil
           (into [(zi-e-sym-node "cond")]
@@ -757,7 +757,7 @@
                        n (count values)
                        spine (slice values 0 (- n 1))
                        tail (get values (- n 1))]
-                  (apply list* (vector-conj spine tail))))
+                  (apply #'list* (vector-conj spine tail))))
               (else (get f :values))))
       (let* [node (get nodes 0)
             splice (and (= (get f :depth) 1) (not (= (get f :kind) :map))
@@ -863,7 +863,7 @@
     (if (or (list? items) (vector? items)) true
       (zi-e-type s "sequential" (zi-e-value-type items)))
     (zi-e-sort-next s
-      (put (put (put (put (zi-e-frame s :sort) :items (reduce vector-conj [] items))
+      (put (put (put (put (zi-e-frame s :sort) :items (reduce #'vector-conj [] items))
         :callable (if (= (count args) 2) (get args 0) nil)) :index 1) :at 1))))
 (defun zi-e-future [s args]
   (zi-e-arity s 1 (count args))
@@ -936,7 +936,7 @@
       ((= op :mv-list)
         (let [taken (get state :mv-pending nil)]
           (zi-e-value (dissoc state :mv-pending)
-            (if (vector? taken) (apply list taken) (list value)))))
+            (if (vector? taken) (apply #'list taken) (list value)))))
       ((= op :mv-nth)
         (if (= (get f :phase) :index)
           (do (zi-e-check state (and (integer? value) (>= value 0))
@@ -994,7 +994,7 @@
         (let [values (if (get f :splice false)
                       (do (if (or (list? value) (vector? value)) true
                             (zi-e-type state "sequential" (zi-e-value-type value)))
-                        (reduce vector-conj (get f :values) value))
+                        (reduce #'vector-conj (get f :values) value))
                       (vector-conj (get f :values) value))]
           (zi-e-quasi-next state (put f :values values))))
       ((= op :module)
@@ -1072,7 +1072,8 @@
                 (str "require: unexpected argument " (zi-e-kind option) ", expected :as or :refer")))))))
           module (interpreter/module :require (get s :env) (get name-node :value))
           exports (get module :exports)
-          names (if (nil? (get options 1)) (get module :names) (get options 1))]
+          names (if (nil? (get options 1)) (get module :names) (get options 1))
+          function-names (get module :function-names)]
       ;; ADR-083 决议 3: installs go through do_require's exact path —
       ;; conflict-checked set-imported with import provenance (source = the
       ;; registered module's display name), then note-required so a
@@ -1081,7 +1082,9 @@
         (if (= i (count names)) nil
           (let [name (get names i)]
             (zi-e-check-export s exports name (get name-node :value))
-            (interpreter/env :set-imported (get s :env) name (get exports name) (get module :name))
+            (interpreter/env
+              (if (zi-e-vector-contains function-names name) :set-imported-fn :set-imported)
+              (get s :env) name (get exports name) (get module :name))
             (recur (+ i 1)))))
       (if (get options 0)
         (interpreter/env :set-imported (get s :env) (get options 0)
@@ -1305,12 +1308,12 @@
          tail-pairs (if (if (nil? rest-p) (= (count keys) 0) false)
                       []
                       ['ll-tail
-                       (list 'apply 'list
+                       (list 'apply (list 'function 'list)
                          (list 'slice 'll-args n-opt
                            (list 'count 'll-args)))])
          keys-pairs (if (= (count keys) 0) []
                       (into ['ll-keys
-                             (list 'apply 'hash-map 'll-tail)]
+                             (list 'apply (list 'function 'hash-map) 'll-tail)]
                         (loop [ks keys out []]
                           (if (= (count ks) 0) out
                             (let* [ni (zi-ll-name-init (get ks 0))
@@ -1447,8 +1450,8 @@
         (let* [ll (zi-ll-desugar s (syntax->data (get args (- body-start 1))))
                required (get ll 0)
                wrap (get ll 1)
-               params-vec (into [] (map str required))
-               body-data (map syntax->data (zi-e-tail args body-start))
+               params-vec (into [] (map #'str required))
+               body-data (map #'syntax->data (zi-e-tail args body-start))
                ;; (fn (x)) with no body returns nil, matching the AST face.
                body-data (if (= (count body-data) 0) [nil] body-data)
                let-form (cons 'let* (cons (into [] wrap) body-data))
@@ -1488,8 +1491,8 @@
                              (let* [ll (zi-ll-desugar s (syntax->data params-node))
                                     required (get ll 0)
                                     wrap (get ll 1)
-                                    params-vec (into [] (map str required))
-                                    body-data (map syntax->data (zi-e-tail children 2))
+                                    params-vec (into [] (map #'str required))
+                                    body-data (map #'syntax->data (zi-e-tail children 2))
                                     body-data (if (= (count body-data) 0) [nil] body-data)
                                     let-form (cons 'let* (cons (into [] wrap) body-data))
                                     let-node (zi-expand-data let-form "lambda-list" nil)]
@@ -1513,7 +1516,7 @@
         (zi-e-check s (or (list? names-data) (nil? names-data)) "multiple-value-bind requires a list of binding names")
         (put s :mv-pending nil)
         (zi-e-node (zi-e-push s (put (put (zi-e-frame s :mv-bind)
-            :names (into [] (map str names-data))) :body (zi-e-tail args 2)))
+            :names (into [] (map #'str names-data))) :body (zi-e-tail args 2)))
           (get args 1) (get s :env) false)))
     ((= op "multiple-value-list")
       (zi-e-check s (= (count args) 1) "multiple-value-list requires one value form")
@@ -1540,19 +1543,18 @@
       ;; `defsyntax-rules` head with the definition span riding the head
       ;; node, so the hygiene layer attributes expansion-time failures to
       ;; this definition while defmacro keeps attributing to the call
-      ;; site. Dual-installed like defmacro (ADR-044).
+      ;; Function-space only, like defmacro.
       (zi-e-check s (>= (count args) 3) "defsyntax requires name, literals and at least one clause")
       (let [name (zi-e-symbol s (get args 0) op)]
         (let* [def-site (get (get args 0) :span)
                origin {:kind :source :by "" :call-site nil}
                head {:kind :symbol :value "defsyntax-rules" :children []
                      :span def-site :origin origin}
-               children (reduce vector-conj [head (get args 1)] (zi-e-tail args 2))
+               children (reduce #'vector-conj [head (get args 1)] (zi-e-tail args 2))
                rules {:kind :list :value nil :children children
                       :span def-site :origin origin}
                value (interpreter/macro name [] "_args" [rules] (get s :env))]
           (interpreter/env :set-fn (get s :env) name value)
-          (interpreter/env :set (get s :env) name value)
           (zi-e-value s value))))
     ((or (= op "defn") (= op "defun") (= op "fn") (= op "lambda") (= op "defmacro"))
       ;; Multi-arity clauses: the params slot is a list of clauses
@@ -1577,10 +1579,7 @@
             (if named
               (do
                 (interpreter/doc :attach-value value (zi-e-form-span s))
-                (if (= op "defmacro")
-                  (do (interpreter/env :set-fn (get s :env) name value)
-                      (interpreter/env :set (get s :env) name value))
-                  (interpreter/env (if (= op "defun") :set-fn :set) (get s :env) name value)))
+                (interpreter/env :set-fn (get s :env) name value))
               nil)
             (zi-e-value s value))
           (let* [rules (and (= op "defmacro") (= (zi-e-head (get args index)) "syntax-rules"))
@@ -1599,15 +1598,12 @@
               (if named
                 (do
                   (interpreter/doc :attach-value value (zi-e-form-span s))
-                  (if (= op "defmacro")
-                    (do (interpreter/env :set-fn (get s :env) name value)
-                        (interpreter/env :set (get s :env) name value))
-                    (interpreter/env (if (= op "defun") :set-fn :set) (get s :env) name value)))
+                    (interpreter/env :set-fn (get s :env) name value))
                 nil)
               (zi-e-value s value))))))
     ((= op "function")
-      ;; ADR-044: (function x) — symbol reads the function namespace
-      ;; (head order, value fallback included); (lambda …) evaluates.
+      ;; ADR-087: (function x) reads only the function namespace;
+      ;; function-valued locals are not reached through the value slot.
       (zi-e-arity s 1 (count args))
       (let [x (get args 0)]
         (if (= (get x :kind nil) :symbol)
@@ -1690,6 +1686,22 @@
       (zi-e-fail s :invalid-form
         (str op " requires the instruction VM (ADR-043); the AST evaluator is stage-0 mechanism only")))
     (else (zi-e-condition-special s op args))))
+(defun zi-e-list-form [s node]
+  (let [xs (get node :children)]
+    (if (= (count xs) 0)
+      (zi-e-value s nil)
+      (let [special (zi-e-special s (zi-e-head node) (zi-e-tail xs 1))]
+        (if special
+          special
+          (let [expanded (zi-e-expand-outer s node true)]
+            (if (= expanded node)
+              (zi-e-node
+                (zi-e-push s
+                  (put (put (zi-e-frame s :call-head)
+                    :args (zi-e-tail xs 1))
+                    :call node))
+                (get xs 0) (get s :env) false)
+              (zi-e-node s expanded (get s :env) (get s :tail)))))))))
 (defun zi-e-evaluate [s]
   (let* [node (get s :node) kind (get node :kind)]
     (cond
@@ -1722,13 +1734,7 @@
           "dotted pair in form position; quote it to use it as data"))
       ((= kind :vector) (zi-e-many s (get node :children) {:op :vector}))
       ((= kind :map) (zi-e-many s (get node :children) {:op :map}))
-      ((= kind :list)
-        (let [xs (get node :children)]
-          (if (= (count xs) 0) (zi-e-value s nil)
-            (let [special (zi-e-special s (zi-e-head node) (zi-e-tail xs 1))]
-              (if special special
-                (zi-e-node (zi-e-push s (put (put (zi-e-frame s :call-head)
-                  :args (zi-e-tail xs 1)) :call node)) (get xs 0) (get s :env) false))))))
+      ((= kind :list) (zi-e-list-form s node))
       (else (zi-e-value s (interpreter/scalar kind (get node :value nil)))))))
 ;; Evaluation/reading natives are intercepted by callable descriptor, not
 ;; spelling at the call site. Aliases and higher-order apply therefore cannot
@@ -1737,7 +1743,7 @@
   (loop [current node]
     (let [name (zi-e-head current)]
       (if name
-        (let* [binding (interpreter/env :lookup-callable 0 name)
+        (let* [binding (interpreter/env :lookup-callable (get s :env) name)
               descriptor (if (get binding 0) (interpreter/callable-info (get binding 1)) nil)]
           (if (= (zi-e-get descriptor :kind) :macro)
             (let [expanded (zi-expand descriptor (zi-e-tail (get current :children) 1) current)]
@@ -1793,7 +1799,7 @@
           ;; ADR-053: a dotted argument list spreads its tail as the last
           ;; argument.
           (zi-e-callback s (get args 0)
-            (reduce vector-conj (zi-e-apply-leading args (- (count args) 1) 1 [])
+            (reduce #'vector-conj (zi-e-apply-leading args (- (count args) 1) 1 [])
               (cond ((zi-e-dotted? values) (zi-e-dotted-args values))
                                            ((nil? values) [])
                                            (else values))))))

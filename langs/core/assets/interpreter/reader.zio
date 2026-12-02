@@ -49,7 +49,7 @@
       (else (recur (+ i 1) depth)))))
 (defun zi-r-text [chars start end]
   (loop [i start parts []]
-    (if (= i end) (apply str parts)
+    (if (= i end) (apply #'str parts)
       (recur (+ i 1) (vector-conj parts (zi-r-char chars i))))))
 (defun zi-r-token [chars start end eof]
   (let [entry (get chars start)]
@@ -113,7 +113,7 @@
           (if (= (mod slashes 2) 1)
             (interpreter/reader-error :string "unterminated literal" span)
             (loop [i 1 parts []]
-              (if (= i (- n 1)) (apply str parts)
+              (if (= i (- n 1)) (apply #'str parts)
                 (let [c (zi-r-char chars i)]
                   (if (= c "\\")
                     (if (>= (+ i 1) (- n 1))
@@ -194,7 +194,7 @@
             (cons (if map-kind (if (= (mod i 2) 0) ", " " ") " ") with-child)))))))
 (defun zi-r-display [node]
   (loop [todo (list node) parts []]
-    (if (nil? todo) (apply str parts)
+    (if (nil? todo) (apply #'str parts)
       (let* [item (car todo) tail (cdr todo)]
         (if (string? item) (recur tail (vector-conj parts item))
           (let* [kind (get item :kind) value (get item :value)]

@@ -596,7 +596,7 @@ fn resolve_form(items: &mut [HNode], session: &mut Session, scope: &mut Scope) {
             }
         }
         // (multiple-value-bind (n1 n2 ...) value-form body...)
-        Some(h) if h == "multiple-value-bind" => {
+        Some("multiple-value-bind") => {
             if items.len() >= 2 {
                 scope.push();
                 if let HNode::List(names) | HNode::Vector(names) = &mut items[1] {

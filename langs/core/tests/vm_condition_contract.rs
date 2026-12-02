@@ -158,12 +158,9 @@ fn recovery_and_dynamic_handler_selection_match_all_executors() {
             "",
         ),
         (
-            // ADR-072: a name bound in a lexical frame is a VALUE binding
-            // (`defn` binds the value slot; ADR-059 决定 1 moves defn into
-            // the function namespace as a separate acceptance), so the
-            // calls to it go through funcall — same discipline as the
-            // protocol-provided callables.
-            "(let [] (unwind-protect 0 (defn f [] (funcall g)) (defn g [] 42)) (funcall f))",
+            // ADR-087 Phase 1: `defn` binds the function slot, so its
+            // lexical references are quoted with #' and invoked by funcall.
+            "(let [] (unwind-protect 0 (defn f [] (funcall #'g)) (defn g [] 42)) (funcall #'f))",
             42,
             "",
         ),
@@ -278,7 +275,7 @@ fn dynamic_scopes_and_restart_callable_expire_after_exit() {
         );
         assert_eq!(actual.0, Ok(Value::Integer(0)), "{engine:?}");
         let stale = run(
-            "(let [saved nil] (restart-case (set! saved (find-restart 'gone)) (gone [] 42)) (saved))",
+            "(let [saved nil] (restart-case (set! saved (find-restart 'gone)) (gone [] 42)) (funcall saved))",
             engine,
         );
         assert!(
@@ -347,7 +344,7 @@ fn native_callback_into_another_context_does_not_inherit_dynamic_frames() {
     )
     .unwrap();
     let ctx = bootstrap::language_context(bootstrap::ModuleRoots::empty()).unwrap();
-    ctx.env.set(
+    ctx.env.set_fn(
         "isolated".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("isolated", move |_, _| {
             let isolated = bootstrap::language_context(bootstrap::ModuleRoots::empty())?;

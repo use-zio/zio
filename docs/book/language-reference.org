@@ -108,9 +108,9 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 
 =(def name expr)=​ 先求值 expr，再建立／替换当前作用域绑定并返回值；顶层 def 保留于会话，局部 def 不强制写入全局。​=(set! name expr)=​ 更新最近的已有绑定；若整条环境链没有该名称，则类型化报错 `cannot set! undefined variable`，不创建新绑定（与 Scheme／CL 一致）。闭包读取和更新的是所捕获的绑定。
 
-*双命名空间（Lisp-2，ADR-044）*​：每个环境分​*值槽*​与​*函数槽*​。​=(defun name …)=​ 写函数槽——库级命名函数的主面；​=(defn name …)=​ 是 defun 的永久别名，写值槽（Clojure 风格）。头位为符号时按序解析：词法函数绑定（flet/labels）→ 全局函数槽 → 值槽回退 → 类型化拒绝。两个后果：​*defun 名*​的头位调用无视词法值绑定（​=(let [f 42] (f 1))=​ 调用函数而非整数），裸值引用报 =unbound variable=​ 并提示 =#'f=​；​*defn 名*​保持 Lisp-1 行为（let 遮蔽头位生效、裸名可作值传给 map/reduce）。函数值引用用 =#'name=​ 或 =(function name)=​，调用用 =(funcall f …)=​，判别用 =function?=​。
+*双命名空间（Lisp-2，ADR-087）*：每个环境分值槽与函数槽。=defun= 与 =defn= 都写函数槽；=defn= 是 =defun= 的永久拼写别名。符号调用头只解析词法函数绑定、全局函数槽及显式导出的限定函数，不从值槽回退；同名值绑定不会遮蔽函数调用。若没有函数绑定，调用以可捕获的类型化错误拒绝，并提示通过 =funcall= 显式调用值。裸值引用只查值槽；引用命名函数必须写 =#'name= 或 =(function name)=，再用 =(funcall f …)= 调用。函数值可传给 HOF，例如 =(map #'inc [1 2])=；裸的 =inc= 不会自动转成函数值。​=#'(fn ...)= 是匿名函数值，​=function?=​ 判别函数值。
 
-同一局部作用域的后续 def／defn／defun 可被先前闭包引用，但​*预留不等于已执行*​：定义之前有外层同名绑定时读外层值；没有则报告未绑定符号，而非返回伪造的 nil。quasiquote 中匹配深度的 unquote／splicing 会执行，内部定义参与当前作用域；未激活的模板数据不会建立绑定。
+同一词法作用域中的局部 =def= 与 =defn= 在各自命名空间预留名称。初始化前读取该名称会报告未初始化；不回退到外层同名绑定。顶层定义仍按执行顺序逐步建立；quasiquote 中匹配深度的 unquote／splicing 会执行，未激活的模板数据不会建立绑定。
 
 *CL 极性三式*​：​=(defvar name expr)=​ 已绑定时不重置（已绑定则 initform 仍被求值但结果弃用——编译面的文档化分歧）；​=(defparameter name expr)=​ 每次求值并重置；​=(defconstant name expr)=​ 名须为符号。三者均写值槽，顶层语义与 def 的会话保留规则一致。
 
@@ -123,11 +123,11 @@ initializer 里创建的闭包捕获外层环境：fn 体引用兄弟绑定同�
 (collect 1 2 3)                ;; 预期 [1 (2 3)]
 #+END_SRC
 
-参数为符号列表／向量；​=& rest-name=​ 收集多余参数为​*列表*​，包括空列表。固定参数要求精确个数；rest 函数至少需要固定参数个数。​=fn=​／​=defn=​／​=defun=​ 多个 body 表达式按 =do=​ 顺序执行；无 body 的 =fn=​ 返回 =nil=​。函数是一等值，可传给 =map=​、​=reduce=​、​=apply=​ 等库函数；库函数签名另见库参考。
+参数为符号列表／向量；​=& rest-name=​ 收集多余参数为​*列表*​，包括空列表。固定参数要求精确个数；rest 函数至少需要固定参数个数。括号 lambda-list 支持 =&optional= 与 =&key= 的惰性 initform：实参已提供时不求值；缺省时按参数顺序求值，后续 initform 可读取先前绑定的参数。函数体多个表达式按 =do=​ 顺序执行；函数是一等值，可通过 =#'name=​ 显式传给 =map=、​=reduce=​、​=apply=​ 等库函数。
 
 *defun 双参数形态*​（名字后首个元素判别，语法不相交）：​*向量* =[a b]=​ → 单一向量参数表，或多个向量子句 =([a] body…) ([a b] body…)=​＝case-lambda 多 arity（按源序首匹配，零匹配报类型化 =no-matching-arity=​ 含期望 arity 集）；​*括号且首元素为符号* =(a &optional b &rest r)=​ → CL lambda-list：​=&optional=​ 带 initform（未给实参时求值）、​=&rest=​ 收集余参、​=&key=​ 关键词实参（未声明的键报 =invalid-keyword-arg=​）。向量形态支持解构（​={:keys …}=​／​=[a b & r :as all]=​），括号形态不支持。​=fn=​ 的子句/列表参数规则与 defun 向量形态一致；=lambda=​ 是 =fn=​ 的 CL 风格永久别名（三态参数同 fn），​=#'(lambda ...)=​ 与 =(function (lambda ...))=​ 可用；Multiple Values 为核心返回协议（ADR-050）：=values=​／​=multiple-value-bind=​／​=multiple-value-list=​／​=nth-value=​／​=multiple-value-call=​，默认每函数恰一值，单值上下文取主值；=flet=​／​=labels=​ 为原生特殊形式（flet 闭包捕获外层作用域＝CL 隔离，labels 绑定体内可自递归与相互递归），参数与 defun 同一三态判别，std.cl 的同名展开宏已退役（ADR-044 L1 增补注）。
 
-*局部函数绑定*​：​=(flet ([name fn]…) body…)=​ 槽位全部预留后闭包才编译（先引后定义可读外层同名值）；​=(labels ([name fn]…) body…)=​ 绑定体内可自递归与相互递归。两者与 let 的区别：绑定进入​*函数槽*——头位调用走函数解析序，同名值绑定不遮蔽。
+*局部函数绑定*​：​=(flet ((name params body...) ...) body...)=​ 中的闭包捕获外层作用域，因此函数体内看不到同组绑定。​=(labels ((name params body...) ...) body...)=​ 中的闭包捕获组内绑定，可以自递归或互递归。两者均只写函数槽。对应的函数值可用 =#'name=​ 读取，并交给 =funcall=​ 调用。
 
 函数 body 的最后表达式、​=do=​／​=let=​ 最后表达式、所选 =if=​／​=cond=​ 分支最后表达式以及 =and=​／​=or=​ 最后操作数可承接调用者尾位置。普通实参、测试条件和 initializer 不是尾位置。尾调用及其结果必须按语言控制流处理，而不是暴露内部控制标记。
 
@@ -260,26 +260,26 @@ try 顺序执行 body；成功返回最后结果，失败转入匹配的尾部 c
 
 ** 完整一等续体与动态范围
 
-=(call-cc f)=​ 捕获当前续体为一等值并把 =f=​ 应用于它。续体捕获​*当前顶层 form 的剩余计算*​（逐 form 装载语义的延续）：以 =(k v)=​ 调用时，​=v=​ 成为该 =call-cc=​ 表达式的值，计算从捕获点继续；跨 form 调用时，被捕获 form 的剩余部分在调用方内完成，其值同时是调用方 form 的值，后续 form 照常执行。续体可多次调用（multi-shot）——每次调用从快照恢复，环境是共享句柄，​=set!=​ 的效果跨调用持久；捕获前的副作用不回滚也不重跑。续体属于捕获它的运行：会话结束后调用被类型化拒绝。重入是普通执行，fuel 照常计费，预算耗尽照常终止。
+=(call-cc f)=​ 捕获当前顶层表单的剩余计算，并把续体传给函数值 =f=​。调用 =(funcall k v)=​ 时，=v=​ 成为该 =call-cc=​ 表达式的值，计算从捕获点继续。续体在捕获它的运行内可多次调用，每次恢复同一个快照。环境仍然共享，=set!=​ 的效果会保留，捕获前的副作用也不会重跑。运行结束后调用该续体会报类型化错误。重入继续消耗同一份执行预算。
 
-- =(call-cc f)=​：​=f=​ 接收一个参数（续体）。​=(k v)=​ 传递一个值，​=(k)=​ 传递 =nil=​，多于一个参数是结构化错误。续体不可序列化进镜像。
+- =(call-cc f)=​ 接收一个函数值。该函数的参数 =k=​ 是捕获的续体。用 =(funcall k v)=​ 传递一个值，用 =(funcall k)=​ 传递 =nil=​。续体不可序列化进镜像。
 - 续体只能由指令 VM 捕获与恢复（ADR-021）；元循环／AST 机制面显式拒绝该形式，不提供第二套语义。
 - 在 =unwind-protect=​ 范围内逃逸会先运行被放弃范围的 cleanup（由内向外），再从捕获点继续。
 
 #+BEGIN_SRC zio
-(def saved nil)
-(def r (call-cc (fn [k] (do (set! saved k) 1))))
-(if (= r 1) (saved 41) r)   ; resume delivers 41 into r
+(let [saved nil]
+  (let [r (call-cc (fn [k] (set! saved k) 1))]
+    (if (= r 1) (funcall saved 41) r)))  ; 41
 #+END_SRC
 
 =(dynamic-wind before thunk after)=​ 建立带进入／退出钩子的动态范围（WP-06 切片 2，ADR-023）：​=before=​ 求值后运行，随后执行 =thunk=​，其返回值即该形式的值；​=after=​ 在范围退出时运行。任何逃逸——错误、restart 转移、续体调用——对被放弃的范围先运行 =after=​（由内向外）；经续体从范围之外重入时，对重新建立的范围运行 =before=​（由外向内）。范围按激活识别：同一形式的两次激活是不同范围；在范围仍然活跃的调用点上调用续体（公共前缀）既不重跑 =before=​ 也不重跑 =after=​。钩子是普通的一等函数值，被捕获的续体连同钩子一起在堆上存活；​=before=​ 钩子的错误属于外围范围（此时范围尚未建立），​=after=​ 钩子的错误同样按普通错误传播。
 
 #+BEGIN_SRC zio
-(def trace nil)
-(def note (fn [x] (set! trace (conj trace x)) nil))
+(def trace [])
+(defn note [x] (set! trace (conj trace x)) nil)
 (def r (dynamic-wind
          (fn [] (note :before))
-         (fn [] (call-cc (fn [c] (c :delivered))))
+         (fn [] (call-cc (fn [c] (funcall c :delivered))))
          (fn [] (note :after))))
 trace   ; [:before :after] —— 同范围调用点不重跑钩子
 #+END_SRC

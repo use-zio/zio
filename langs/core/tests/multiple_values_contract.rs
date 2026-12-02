@@ -150,7 +150,7 @@ fn nth_value_reads_in_order_with_nil_out_of_range() {
 #[test]
 fn multiple_value_call_passes_every_value_as_arguments() {
     faces_value(
-        "(multiple-value-call list (values 1 2) (values 3) 4)",
+        "(multiple-value-call #'list (values 1 2) (values 3) 4)",
         "(1 2 3 4)",
     );
     // The callee may itself return multiple values (concatenated).
@@ -485,7 +485,7 @@ fn multi_value_reentry_via_multiple_value_call_delivers_the_full_set() {
 #[test]
 fn plain_invoke_argument_position_truncates_per_adr066() {
     // The invoke argument is a single-value position (ADR-066 decision
-    // 2): `(k (values 8 9))` delivers the primary only — the multi-value
+    // 2): `(funcall k (values 8 9))` delivers the primary only — the multi-value
     // channel is multiple-value-call, not the operand position.
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
@@ -515,7 +515,7 @@ fn values_head_call_works_everywhere() {
         "(1 2 3)",
     );
     faces_value(
-        "(do (defun divmod (a b) (values (/ a b) (mod a b))) (multiple-value-call + (divmod 17 5)))",
+        "(do (defun divmod (a b) (values (/ a b) (mod a b))) (multiple-value-call #'+ (divmod 17 5)))",
         "5",
     );
 }
@@ -561,7 +561,7 @@ fn a_barrier_refusal_leaves_no_dirty_values_register() {
     for (name, program) in [
         (
             "mv-barrier-plain",
-            "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (defn f [] (values 1 2)) (f) (k :late))",
+            "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (defn f [] (values 1 2)) (f) (funcall k :late))",
         ),
         (
             "mv-barrier-mv",

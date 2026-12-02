@@ -192,7 +192,7 @@ fn parse_script_grants(spec: &str) -> Result<CapabilitySet, EvalError> {
 fn install_script_bindings(ctx: &EvalContext, grants: &CapabilitySet, script_args: &[String]) {
     let argv_granted = grants.contains(Capability::Argv);
     let argv: Vec<String> = script_args.to_vec();
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/argv".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/argv", move |args, _| {
             if !argv_granted {
@@ -208,7 +208,7 @@ fn install_script_bindings(ctx: &EvalContext, grants: &CapabilitySet, script_arg
     );
 
     let exit_granted = grants.contains(Capability::Exit);
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/exit".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host/exit", move |args, _| {
             if !exit_granted {
@@ -279,7 +279,8 @@ impl BoundedRun {
 /// Look up a top-level binding in the context's environment.
 fn lookup(ctx: &EvalContext, name: &str) -> Result<Value, EvalError> {
     ctx.env
-        .get(name)
+        .get_fn(name)
+        .or_else(|| ctx.env.get(name))
         .ok_or_else(|| EvalError::custom(format!("entry not found: {name}")))
 }
 
@@ -765,7 +766,8 @@ fn run_app(launch: &AppLaunch, argv: &[String]) -> Result<Value, EvalError> {
     })?;
     let function = ctx
         .env
-        .get(&entry)
+        .get_fn(&entry)
+        .or_else(|| ctx.env.get(&entry))
         .ok_or_else(|| EvalError::custom(format!("application does not define {entry}")))?;
     let args = vec![string_vector(argv), launch.config(argv)];
     // Same trampoline as `call_entry`: an entry body ending in a call
@@ -822,8 +824,9 @@ fn run_app_image(
     // Application resources serve from the container itself (§11.4-1):
     // content JSON and static assets read through host/resource-*.
     zio_host::install_image_resources(&ctx, product)?;
-    // ADR-044 head order: the entry may be a defn (value slot) or a
-    // defun (function slot) — resolve like a head position would.
+    // A launcher-selected entry prefers the Lisp-2 function namespace,
+    // while preserving the explicit CLI contract for callable value-slot
+    // entries stored in existing applications and images.
     let function = ctx
         .env
         .get_fn(&entry_name)

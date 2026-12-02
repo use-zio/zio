@@ -53,7 +53,10 @@ pub fn restore_image(
                 resource.kind, resource.path
             )));
         }
-        let bound = ctx.env.get(&resource.name);
+        let bound = ctx
+            .env
+            .get_fn(&resource.name)
+            .or_else(|| ctx.env.get(&resource.name));
         let ok =
             matches!(&bound, Some(Value::NativeFunction(native)) if native.name() == resource.name);
         if !ok {
@@ -389,7 +392,7 @@ impl Builder<'_> {
             "macro" => self.macro_(id, &path)?,
             "native" => {
                 let name = node.payload["name"].as_str().unwrap_or_default();
-                match self.ctx.env.get(name) {
+                match self.ctx.env.get_fn(name).or_else(|| self.ctx.env.get(name)) {
                     Some(Value::NativeFunction(native)) => Value::NativeFunction(native),
                     _ => {
                         return Err(EvalError::invalid_form(format!(

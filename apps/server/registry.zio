@@ -108,7 +108,7 @@
   (reduce (fn [acc name]
             (let* [entry (or (get packs name nil) {})
                   versions (or (get entry :versions nil) {})
-                  vnames (sort registry--name< (keys versions))]
+                  vnames (sort #'registry--name< (keys versions))]
               (reduce (fn [acc2 v]
                         (let [rows (registry--version-rows (or (get versions v nil) {}))]
                           (reduce (fn [acc3 row]
@@ -120,7 +120,7 @@
                                   acc2 rows)))
                       acc vnames)))
           []
-          (sort registry--name< (keys packs))))
+          (sort #'registry--name< (keys packs))))
 
 ;; ── 页面 ──────────────────────────────────────────────────────────
 

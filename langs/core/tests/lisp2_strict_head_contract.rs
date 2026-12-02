@@ -1,21 +1,7 @@
-//! ADR-072 strict Lisp-2 head-position contract.
-//!
-//! The head of a compound expression resolves in the FUNCTION namespace
-//! only: function slots across the lexical chain, then the engine root's
-//! function slot, then — strictly tiered — the value namespaces. A lexical
-//! (frame) value binding of the head name never feeds a head call; the
-//! global value tier keeps serving callable values (defn names, builtins,
-//! require imports) until ADR-059 决定 1 moves defn into the function
-//! namespace (separate acceptance). Every other value hit — and every
-//! frame hit — is the typed `HeadValueHint` rejection carrying the funcall
-//! hint, catchable as `symbol-not-found`. A name that is neither function
-//! nor value keeps the WP-07 `symbol not found` miss. `#'x` keeps the
-//! ADR-059 order (value fallback included) — only call heads are strict.
-//!
-//! Pinned on BOTH authoritative faces: the Rust special-form evaluator
-//! (`bootstrap::eval_source`) and the VM (`Session::eval`, the ADR-021
-//! script authority) — the VM face through the self-hosted compiler's
-//! `[:global-call]` / `[:head-not-function]` emissions.
+//! ADR-087 strict Lisp-2: every symbol call head resolves in function
+//! slots only. Values are passed with `#'` and invoked with `funcall` or
+//! `apply`; defn and all builtins occupy function slots. Pinned on the AST
+//! bootstrap evaluator and the VM's self-hosted compiler path.
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::value::Value;
@@ -54,9 +40,7 @@ fn defun_head_direct_call_ok_on_both_faces() {
 
 #[test]
 fn defn_head_direct_call_ok_on_both_faces() {
-    // ADR-072 keeps the global value tier callable while defn still binds
-    // the value slot (ADR-059 决定 1 is a separate acceptance): a
-    // top-level defn name calls in head position exactly as before.
+    // defn is a function-slot binding, like defun.
     let src = "(defn add3 [x] (+ x 3))\n(add3 4)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s1-defn", src)),
@@ -173,44 +157,25 @@ fn global_non_callable_value_head_is_the_typed_rejection() {
 // ── 3. the shadow barrier: no silent cross-namespace fallback ───────────
 
 #[test]
-fn let_shadow_of_defn_head_is_the_typed_rejection() {
-    // Strict Lisp-2 does not fall back BECAUSE of shadowing: the head
-    // refers to the let binding (a value), so the call is the typed
-    // rejection — even though a callable global defn of the same name
-    // exists. Catchable as symbol-not-found on the AST face.
-    let src = "
-(defn f [x] (+ x 1))
-(let [f 42]
-  (try (f 1) (catch symbol-not-found e (get e :message))))";
-    let value = bootstrap_eval("s3-shadow", src).unwrap_or_else(|e| panic!("bootstrap: {e}"));
-    let text = format!("{value}");
-    assert!(
-        text.contains("value binding") && text.contains("funcall"),
-        "shadowed head must be the typed rejection: {text}"
-    );
-    // VM face: the same call is an error (message shape via the compiler's
-    // [:head-not-function] emission), not a silent fallback to the defn.
-    let vm_error = match vm_eval("s3-shadow", "(defn f [x] (+ x 1))\n(let [f 42] (f 1))") {
-        Ok(value) => panic!("vm: shadowed head must be rejected, got {value:?}"),
-        Err(error) => error,
-    };
-    assert!(
-        vm_error.contains("funcall"),
-        "vm: funcall hint missing: {vm_error}"
-    );
+fn let_value_shadow_does_not_hide_defn_function() {
+    let src = "(defn f [x] (+ x 1)) (let [f 42] (f 1))";
+    for (face, result) in [
+        ("bootstrap", bootstrap_eval("s3-shadow", src)),
+        ("vm", vm_eval("s3-shadow", src)),
+    ] {
+        let value = result.unwrap_or_else(|error| panic!("{face}: {error}"));
+        assert_eq!(format!("{value:?}"), "Integer(2)", "{face}");
+    }
 }
 
 #[test]
 fn head_name_neither_function_nor_value_keeps_the_miss() {
-    // A name bound NOWHERE keeps the current WP-07 wording — the strict
-    // clause must not widen into a different miss shape. Both faces catch
-    // it as symbol-not-found and surface the message.
     let src = "(try (nowhere 1) (catch symbol-not-found e (get e :message)))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s3-miss", src)),
         ("vm", vm_eval("s3-miss", src)),
     ] {
-        let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
+        let value = result.unwrap_or_else(|error| panic!("{face}: {error}"));
         let text = format!("{value}");
         assert!(
             text.contains("symbol not found") && text.contains("nowhere"),
@@ -265,13 +230,11 @@ fn macro_expansion_head_of_global_function_still_calls() {
     }
 }
 
-// ── 5. #' keeps the ADR-059 order (value fallback included) ─────────────
+// ── 5. function references: no value tier ───────────────────────────────
 
 #[test]
-fn function_form_keeps_value_fallback_for_defn_names() {
-    // #'x / (function x) is NOT strict: the ADR-059 resolution order
-    // (function slots, then the value fallback that keeps defn names
-    // referable) is unchanged by ADR-072.
+fn function_form_reads_defn_from_function_slot() {
+    // defn and defun are both names in the function namespace.
     let src = "
 (defun d [x] (* x 10))
 (defn n [x] (+ x 1))
@@ -287,16 +250,16 @@ fn function_form_keeps_value_fallback_for_defn_names() {
 }
 
 #[test]
-fn function_form_keeps_reading_let_bound_values() {
-    // ADR-059 order: the lexical value tier stays referable through #'
-    // even under strict head resolution.
-    let src = "(let [f (fn [x] (* x 3))] (funcall #'f 4))";
+fn function_form_rejects_let_bound_value_names() {
+    let src = "(let [f (fn [x] (* x 3))] #'f)";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("s5-letref", src)),
         ("vm", vm_eval("s5-letref", src)),
     ] {
-        let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
-        assert!(format!("{value:?}").contains("12"), "{face}: {value:?}");
+        assert!(
+            result.is_err(),
+            "{face}: function reference must reject a value binding"
+        );
     }
 }
 

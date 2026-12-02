@@ -45,7 +45,7 @@ fn escape_then_resume_returns_through_callcc() {
         r#"(do
              (def saved nil)
              (def r (call-cc (fn [k] (do (set! saved k) 1))))
-             (if (= r 1) (saved 41) (+ 1 r))
+             (if (= r 1) (funcall saved 41) (+ 1 r))
              [r (+ 1 r)])
 "#,
     );
@@ -71,7 +71,7 @@ fn cross_form_invocation_is_a_typed_rejection() {
         "cross-form",
         r#"(def saved nil)
            (def probe (call-cc (fn [c] (do (set! saved c) :first))))
-           (if (= probe :first) (saved :resumed) nil)
+           (if (= probe :first) (funcall saved :resumed) nil)
            probe
 "#,
     );
@@ -95,8 +95,8 @@ fn cross_form_invocation_through_a_function_is_rejected() {
         "cross-form-fn",
         r#"(def saved nil)
            (def probe (call-cc (fn [c] (do (set! saved c) :first))))
-           (def deliver (fn [v] (saved v)))
-           (if (= probe :first) (deliver :resumed) nil)
+           (def deliver (fn [v] (funcall saved v)))
+           (if (= probe :first) (funcall deliver :resumed) nil)
            probe
 "#,
     );
@@ -125,7 +125,7 @@ fn continuation_is_multi_shot() {
              (def entries 0)
              (def bump (fn [] (set! entries (+ entries 1)) entries))
              (def k nil)
-             (def result (call-cc (fn [c] (do (set! k c) (bump)))))
+             (def result (call-cc (fn [c] (do (set! k c) (funcall bump)))))
              (def visited result)
              (if (< result 3) (funcall k (+ result 1)) nil)
              [visited result entries])"#,
@@ -163,7 +163,7 @@ fn continuation_is_a_first_class_value() {
              (def k nil)
              (def probe (call-cc (fn [c] (do (set! k c) :captured))))
              (def invoke-later (fn [v] (funcall k v)))
-             (if (= probe :captured) (invoke-later :resumed) probe))"#,
+             (if (= probe :captured) (funcall invoke-later :resumed) probe))"#,
     );
     assert_eq!(out, Value::Keyword("resumed".into()));
 }
@@ -183,10 +183,10 @@ fn escape_runs_abandoned_cleanups_without_rewinding_effects() {
              (def r nil)
              (unwind-protect
                (do
-                 (unwind-protect (do (note :body) (def r (call-cc (fn [k] (funcall k :escaped)))))
-                                 (note :inner-cleanup))
-                 (note :after-inner))
-               (note :outer-cleanup))
+                 (unwind-protect (do (funcall note :body) (def r (call-cc (fn [k] (funcall k :escaped)))))
+                                 (funcall note :inner-cleanup))
+                 (funcall note :after-inner))
+               (funcall note :outer-cleanup))
              [log r])"#,
     );
     let _ = out;
@@ -208,8 +208,8 @@ fn escape_cleanup_order() {
              (def log [])
              (def note (fn [x] (set! log (conj log x)) nil))
              (def r (unwind-protect
-                      (call-cc (fn [k] (do (note :captured) (funcall k :escaped))))
-                      (note :cleanup)))
+                      (call-cc (fn [k] (do (funcall note :captured) (funcall k :escaped))))
+                      (funcall note :cleanup)))
              [log r])"#,
     );
     let items = match &out {
@@ -289,7 +289,7 @@ fn reentry_spends_fuel_and_exhaustion_stops_resumed_execution() {
              (if (= stage :start)
                  (funcall k (fn loop2 [] (loop2)))
                  nil)
-             (stage nil))"#,
+             (funcall stage nil))"#,
     );
     assert!(
         r.error.is_some(),
@@ -500,7 +500,7 @@ fn form_matrix_invoke_from_nested_function() {
              (def k nil)
              (def deliver (fn [v] (funcall k v)))
              (def probe (+ 100 (call-cc (fn [c] (do (set! k c) 1)))))
-             (if (= probe 101) (deliver 7) nil)
+             (if (= probe 101) (funcall deliver 7) nil)
              probe)"#,
     );
     assert_eq!(out, Value::Integer(107));

@@ -415,7 +415,7 @@ fn opaque_handles_cannot_enter_an_image() {
     // Level check: the savability table refuses active external state.
     assert_eq!(image::savability(&value), Savability::Refused);
 
-    let error = image::encode_graph(&[value.clone()], &ImageLimits::default())
+    let error = image::encode_graph(std::slice::from_ref(&value), &ImageLimits::default())
         .expect_err("a handle must not encode");
     let message = format!("{error}");
     assert!(
@@ -441,7 +441,7 @@ fn opaque_handles_cannot_enter_an_image() {
 
 fn callback_context(callback: Arc<CffiCallback>) -> EvalContext {
     let ctx = bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap");
-    ctx.env.set(
+    ctx.env.set_fn(
         "c-call".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("c-call", move |args, engine| {
             let function = args.first().cloned().unwrap_or(Value::Nil);
@@ -470,7 +470,7 @@ fn an_escaping_continuation_in_a_c_callback_hits_the_barrier() {
     let error = bytecode::run_source(
         &ctx,
         "c-callback-barrier",
-        "(do (def k (c-call (fn [] (call-cc (fn [c] c))))) (k :late))",
+        "(do (def k (c-call (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
     )
     .expect_err("the out-of-domain re-entry must be refused");
     let message = format!("{error}");

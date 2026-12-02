@@ -313,7 +313,7 @@ fn loaded_source_loads_its_own_sibling_before_cwd() {
     let fx = Fixture::new("load_sibling");
     fx.write(
         "pkgdir/numeric.zio",
-        "(load \"vector.zio\")\n(defn numa-sum [xs] (apply + xs))\n",
+        "(load \"vector.zio\")\n(defn numa-sum [xs] (apply #'+ xs))\n",
     );
     fx.write("pkgdir/vector.zio", "(def vector--tag \"sibling\")\n");
 
@@ -723,7 +723,7 @@ fn threading_threads_first_and_last_arguments() {
         // A bare form is called with the threaded value.
         ("(-> [1 2 3] rest (first))", "2"),
         // ->> threads as the last argument.
-        ("(->> [1 2 3] (map #'inc) (reduce + 0))", "9"),
+        ("(->> [1 2 3] (map #'inc) (reduce #'+ 0))", "9"),
         ("(->> 10 (- 3))", "-7"),
         // Zero forms is identity.
         ("(-> 7)", "7"),

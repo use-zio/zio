@@ -101,8 +101,8 @@ fn require_loads_the_module_and_exports_cover_the_set() {
     // ADR-044 L1 增补注: labels/flet retired with their shadowing macros —
     // native special forms are not module exports; the set shrinks 8 → 6.
     assert_faces_value(
-        "(count (filter #'some? [(some? dolist) (some? prog1) (some? prog2)
-                               (some? ignore-errors) (some? when-let) (some? if-let)]))",
+        "(count (filter #'some? [(some? #'dolist) (some? #'prog1) (some? #'prog2)
+                               (some? #'ignore-errors) (some? when-let) (some? if-let)]))",
         "6",
     );
 }
@@ -116,7 +116,7 @@ fn require_alias_map_exposes_the_exports() {
 
 #[test]
 fn require_qualified_fallback_exposes_the_exports() {
-    assert_faces_value("(require :std.cl) (some? std.cl/dolist)", "true");
+    assert_faces_value("(require :std.cl) (some? #'std.cl/dolist)", "true");
 }
 
 // ── defun ────────────────────────────────────────────────────────────
@@ -129,7 +129,7 @@ fn defun_defines_a_function() {
 #[test]
 fn defun_takes_a_rest_parameter_like_defn() {
     assert_faces_value(
-        "(defun join [sep & xs] (apply str (interpose sep xs))) (join \"-\" 1 2 3)",
+        "(defun join [sep & xs] (apply #'str (interpose sep xs))) (join \"-\" 1 2 3)",
         "\"1-2-3\"",
     );
 }

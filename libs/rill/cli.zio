@@ -15,7 +15,7 @@
 ;; command's options; command options with the same :name override global ones.
 (defn rill--options [root selected]
   (reduce (fn [out opt]
-            (vector-conj (apply vector (filter (fn [old] (not (= (get old :name nil) (get opt :name nil)))) out)) opt))
+            (vector-conj (apply #'vector (filter (fn [old] (not (= (get old :name nil) (get opt :name nil)))) out)) opt))
           (get root :options []) (if (nil? selected) [] (get selected :options []))))
 
 ;; (rill--option options flag) — looks up an option by --long or -short form; errors on
@@ -112,7 +112,7 @@
 
 ;; (rill--join separator parts) — variadic str-join over a collection of parts.
 (defn rill--join [separator parts]
-  (apply str-join (cons separator (apply list parts))))
+  (apply #'str-join (cons separator (apply #'list parts))))
 
 ;; (rill-help spec command) — renders a usage string for spec, or for one command when
 ;; given. Lists commands in :command-order (falls back to map key order, which is
@@ -180,7 +180,7 @@
 ;; (rill--required names) — copies the named rill-grove-options entries, each marked
 ;; :required true, as a command's option list.
 (defn rill--required [names]
-  (apply vector (map (fn [name]
+  (apply #'vector (map (fn [name]
                        (put (get (filter (fn [opt] (= (get opt :name nil) name)) rill-grove-options) 0)
                             :required true)) names)))
 

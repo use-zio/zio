@@ -326,8 +326,8 @@ fn every_q_and_some_walk_the_collection() {
         // some returns the first truthy result of f, not the element.
         ("(some #'even? [1 2 3])", "true"),
         ("(some (fn [x] (if (even? x) (* 10 x))) [1 2 3])", "20"),
-        ("(some nil? [nil])", "true"),
-        ("(some nil? [1 2])", "nil"),
+        ("(some #'nil? [nil])", "true"),
+        ("(some #'nil? [1 2])", "nil"),
         ("(some #'pos? [])", "nil"),
         ("(some #'pos? nil)", "nil"),
     ]);
@@ -490,19 +490,19 @@ fn hash_map_builds_a_map_and_refuses_odd_arguments() {
 fn apply_spreads_the_last_collection_after_leading_arguments() {
     assert_values(&[
         // The existing two-argument form keeps its meaning.
-        ("(apply + [1 2 3])", "6"),
+        ("(apply #'+ [1 2 3])", "6"),
         // ADR-053: the empty list IS nil, so the empty result prints
         // as nil — the old "()" spelling is retired.
-        ("(apply list)", "nil"),
+        ("(apply #'list)", "nil"),
         // ADR-036: leading arguments are spread, the final argument is
         // the spread collection.
-        ("(apply + 1 2 [3 4])", "10"),
-        ("(apply vector 1 [2 3])", "[1 2 3]"),
-        ("(apply + 1 [2])", "3"),
+        ("(apply #'+ 1 2 [3 4])", "10"),
+        ("(apply #'vector 1 [2 3])", "[1 2 3]"),
+        ("(apply #'+ 1 [2])", "3"),
     ]);
     // The final argument must still be a collection to spread.
-    expect_rejection("(apply + 1 2)", "type error");
-    expect_rejection("(apply + [1] 2)", "type error");
+    expect_rejection("(apply #'+ 1 2)", "type error");
+    expect_rejection("(apply #'+ [1] 2)", "type error");
     // No function at all is refused, like min/max's zero-argument rule.
     match run("(apply)") {
         Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
@@ -521,8 +521,8 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
         // Mixed widths order exactly through the shared `<`.
         ("(sort [2 1.5 3])", "[1.5 2 3]"),
         // The explicit two-argument form is unchanged.
-        ("(sort < [3 1 2])", "[1 2 3]"),
-        ("(sort > [3 1 2])", "[3 2 1]"),
+        ("(sort #'< [3 1 2])", "[1 2 3]"),
+        ("(sort #'> [3 1 2])", "[3 2 1]"),
         // The default order covers each homogeneous domain.
         ("(sort [\"b\" \"a\"])", "[\"a\" \"b\"]"),
         ("(sort [:b :a])", "[:a :b]"),
@@ -535,19 +535,19 @@ fn sort_defaults_to_ascending_and_takes_an_optional_comparator() {
     // Mixed default-order domains and unsupported values are refused.
     expect_rejection("(sort [1 \"a\"])", "type error");
     expect_rejection("(sort 5)", "type error");
-    expect_rejection("(sort < 5)", "type error");
+    expect_rejection("(sort #'< 5)", "type error");
     match run("(sort)") {
         Err(EvalError::WrongArgCountMin { min: 1, got: 0, .. }) => {}
         other => panic!("(sort) must refuse zero arguments, got {other:?}"),
     };
-    match run("(sort < [1] 2)") {
+    match run("(sort #'< [1] 2)") {
         Err(EvalError::WrongArgCountRange {
             min: 1,
             max: 2,
             got: 3,
             ..
         }) => {}
-        other => panic!("(sort < [1] 2) must refuse three arguments, got {other:?}"),
+        other => panic!("(sort #'< [1] 2) must refuse three arguments, got {other:?}"),
     };
 }
 
@@ -876,7 +876,7 @@ fn cond_thread_applies_only_truthy_steps() {
         ("(cond-> 5 (= 5) inc false (error \"never\"))", "6"),
         ("(cond->> 5 true (+ 1) false (* 2))", "6"),
         ("(= (cond->> [1 2 3] true (map #'inc)) '(2 3 4))", "true"),
-        ("(reduce + 0 (cond->> [1 2 3] true (map #'inc)))", "9"),
+        ("(reduce #'+ 0 (cond->> [1 2 3] true (map #'inc)))", "9"),
         // No truthy steps: the expression itself.
         ("(cond-> 5 false inc)", "5"),
     ]);
@@ -952,8 +952,8 @@ fn range_list_is_the_list_counterpart_of_range() {
         ("(cdr (range-list 1))", "nil"),
         ("(list? (range-list 3))", "true"),
         // Elements are exactly range's, both arities.
-        ("(= (apply vector (range-list 4)) (range 4))", "true"),
-        ("(= (apply vector (range-list 2 7)) (range 2 7))", "true"),
+        ("(= (apply #'vector (range-list 4)) (range 4))", "true"),
+        ("(= (apply #'vector (range-list 2 7)) (range 2 7))", "true"),
         ("(= (count (range-list 2 102)) 100)", "true"),
     ]);
     // Refusals are range's own typed errors, inherited by forwarding.
@@ -1213,7 +1213,7 @@ fn adr036_macros_expand_and_execute_on_the_compiled_vm_path() {
         ("(as-> 5 x (+ x 1) (* x 2))", Value::Integer(12)),
         ("(cond-> 5 true inc false (* 10))", Value::Integer(6)),
         (
-            "(reduce + 0 (cond->> [1 2 3] true (map #'inc)))",
+            "(reduce #'+ 0 (cond->> [1 2 3] true (map #'inc)))",
             Value::Integer(9),
         ),
         (

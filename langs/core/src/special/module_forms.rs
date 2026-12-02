@@ -330,13 +330,18 @@ pub fn do_require(
     // An empty export list exposes nothing, including explicit :refer.
     let target_syms = refer.unwrap_or_else(|| module.exports.clone());
     for name in &target_syms {
+        let function_slot = module.env.get_fn_owned(name).is_some();
         let value = module.exported(name).ok_or_else(|| {
             EvalError::custom(format!(
                 "module {} does not export owned binding {name}",
                 module.display_name()
             ))
         })?;
-        env.set_imported(name.clone(), value, &source, re_import)?;
+        if function_slot {
+            env.set_imported_fn(name.clone(), value, &source, re_import)?;
+        } else {
+            env.set_imported(name.clone(), value, &source, re_import)?;
+        }
     }
     if let Some(alias_name) = alias {
         let mut map = im::HashMap::new();
@@ -359,12 +364,34 @@ pub fn do_require(
 /// Resolve a `ns/name` symbol against loaded modules, used as a fallback
 /// when plain environment lookup fails. Only owned, explicitly exported
 /// symbols are visible; an empty export set exposes nothing.
-pub fn resolve_qualified(engine: &dyn EvalEngine, symbol: &str) -> Option<Value> {
+fn resolve_qualified_module(
+    engine: &dyn EvalEngine,
+    symbol: &str,
+) -> Option<(crate::module::Module, String)> {
     let (ns, name) = symbol.rsplit_once('/')?;
     if ns.is_empty() || name.is_empty() || ns.contains('/') {
         return None;
     }
-    let module_path: Vec<String> = ns.split('.').map(|p| p.to_string()).collect();
+    let module_path: Vec<String> = ns.split('.').map(|part| part.to_string()).collect();
     let module = engine.find_module(&module_path)?;
-    module.exported(name)
+    module
+        .exports
+        .iter()
+        .any(|export| export == name)
+        .then(|| (module, name.to_string()))
+}
+
+/// Resolve an explicitly exported module value, never a function-slot-only
+/// export. Call heads and `#'` use `resolve_qualified_fn` instead.
+pub fn resolve_qualified(engine: &dyn EvalEngine, symbol: &str) -> Option<Value> {
+    let (module, name) = resolve_qualified_module(engine, symbol)?;
+    module.env.get_owned(&name)
+}
+
+/// Resolve an explicitly exported module function, never a value-slot-only
+/// export. This keeps qualified names inside the same Lisp-2 boundary as
+/// unqualified identifiers.
+pub fn resolve_qualified_fn(engine: &dyn EvalEngine, symbol: &str) -> Option<Value> {
+    let (module, name) = resolve_qualified_module(engine, symbol)?;
+    module.env.get_fn_owned(&name)
 }

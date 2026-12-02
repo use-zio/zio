@@ -11,7 +11,7 @@ use crate::env::Env;
 use crate::error::EvalError;
 use crate::im::{HashMap, Vector};
 use crate::module::Module;
-use crate::special::module_forms::resolve_qualified;
+use crate::special::module_forms::{resolve_qualified, resolve_qualified_fn};
 use crate::value::{NativeFn, NativeMetadata, Value};
 
 use super::query_metadata::describe_value;
@@ -480,7 +480,9 @@ fn describe_named(engine: &dyn EvalEngine, name: &str) -> Result<HashMap<Value, 
     }
     // Qualified `module/name` resolves only explicit exports of an
     // already-loaded module; this never triggers a load.
-    if let Some(value) = resolve_qualified(engine, name) {
+    if let Some(value) =
+        resolve_qualified_fn(engine, name).or_else(|| resolve_qualified(engine, name))
+    {
         let module_ns = name
             .rsplit_once('/')
             .map(|(ns, _)| ns.split('.').collect::<Vec<_>>().join("."))
@@ -886,7 +888,7 @@ fn language_capabilities_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<
     // on first use). Presence never asserts authorization — an installed
     // engine without a granted capability still refuses.
     let env = _engine.env();
-    let engine_present = |name: &str| Value::Boolean(env.get(name).is_some());
+    let engine_present = |name: &str| Value::Boolean(env.get_fn(name).is_some());
     let mut engines = HashMap::new();
     engines.insert(map_key("js"), engine_present("js/new"));
     engines.insert(map_key("py"), engine_present("py/start"));
@@ -962,38 +964,38 @@ static LANGUAGE_CAPABILITIES_META: NativeMetadata = NativeMetadata {
 /// Install the query service bindings into the root environment.
 /// Additive only: existing registrations and signatures are untouched.
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "describe-symbol".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("describe-symbol", describe_symbol_fn)
                 .with_metadata(&DESCRIBE_SYMBOL_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "help".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("help", help_fn).with_metadata(&HELP_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "doc".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("doc", doc_fn).with_metadata(&DOC_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "apropos".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("apropos", apropos_fn).with_metadata(&APROPOS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "module-exports".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("module-exports", module_exports_fn).with_metadata(&MODULE_EXPORTS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "language-capabilities".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("language-capabilities", language_capabilities_fn)

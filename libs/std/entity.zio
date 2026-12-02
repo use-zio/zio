@@ -47,7 +47,7 @@
 (defn make-entity [type-sym & kvs]
   ;; defentity names the class "entity-<type>"; use the same name here.
   (let* [cls (symbol (str "entity-" (str type-sym)))
-         inst (apply make-instance (cons cls kvs))
+         inst (apply #'make-instance (cons cls kvs))
          id (if (nil? entity--identity-source)
               (do (set! entity--counter (+ entity--counter 1))
                   (str "entity-" type-sym "-" entity--counter))

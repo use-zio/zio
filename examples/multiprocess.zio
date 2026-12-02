@@ -47,9 +47,9 @@
                          "max-address-space" 1099511627776
                          "max-processes" 4096
                          "read-only-mounts" [{"source" "/usr" "target" "/usr"}]}))
-  (def ps (map worker [2 3 4 5]))
+  (def ps (map #'worker [2 3 4 5]))
   (def frames (map (fn [p] (get (host/process-read p 5000) :frame)) ps))
   (println "=== frames:" frames)
-  (println "=== total:" (apply + (map (fn [f] (get f "n")) frames)))
+  (println "=== total:" (apply #'+ (map (fn [f] (get f "n")) frames)))
   (def exits (map (fn [p] (get (host/process-wait p 5000) :code)) ps))
   (println "=== exits:" exits))

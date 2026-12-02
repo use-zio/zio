@@ -121,10 +121,12 @@ probes.push(async () => {
   const response = await request('tools/list', {});
   const names = (response.result?.tools ?? []).map((t) => t.name).sort();
   const expected = [
-    'cancel', 'close_session', 'compile', 'create_session',
-    'eval', 'pause', 'resume', 'run',
+    'cancel', 'close_session', 'compile', 'create_session', 'eval',
+    'experiment_cancel', 'experiment_close', 'experiment_create_session',
+    'experiment_describe', 'experiment_observe', 'experiment_reset',
+    'experiment_run', 'pause', 'resume', 'run',
   ];
-  assert('tools/list exposes the 8 execution tools', JSON.stringify(names) === JSON.stringify(expected), names.join(','));
+  assert('tools/list exposes the execution and experiment tools', JSON.stringify(names) === JSON.stringify(expected), names.join(','));
 });
 
 // The agent repair loop: a broken eval returns a typed error, a doc
@@ -179,12 +181,8 @@ probes.push(async () => {
   );
 });
 
-// Multi-capability session (CapabilitySet::from_bits): FileRead+FileWrite
-// granted together. Within ONE run the virtual substrate round-trips;
-// across runs it does not persist (each run builds a fresh BufferIoHost —
-// known gap, filed as an issue: grants say "file", substrate says
-// "single-run scratch"). The gate pins the same-run truth; the cross-run
-// gap is reported, not gated, until the issue lands.
+// Exercise FileRead and FileWrite in one evaluation, then record whether
+// the same MCP session can read the file in a subsequent evaluation.
 let capSession;
 probes.push(async () => {
   const created = await callTool('create_session', {
@@ -215,10 +213,8 @@ probes.push(async () => {
     source: '(slurp "canary.txt")',
   });
   const missed = crossRun.payload?.error?.message?.includes('no such file');
-  // Observation only: the file written last run is gone because the
-  // substrate is rebuilt per run. Not gated — this is the documented gap.
   console.log(
-    `OBS  cross-run file persistence absent (known gap, filed) — slurp says ${missed ? '"no such file" as expected' : JSON.stringify(crossRun.payload)}`,
+    `OBS  cross-run file read — ${missed ? 'file missing' : JSON.stringify(crossRun.payload)}`,
   );
 });
 

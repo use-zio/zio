@@ -72,13 +72,13 @@ pub fn monotonic_ms(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, E
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "now-ms".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("now-ms", now_ms).with_metadata(&NOW_MS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "monotonic-ms".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("monotonic-ms", monotonic_ms).with_metadata(&MONOTONIC_MS_META),

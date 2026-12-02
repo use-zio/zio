@@ -41,15 +41,12 @@ struct State {
     installing: Cell<bool>,
     raw_reader: Cell<bool>,
     source_ids: RefCell<HashSet<SourceId>>,
-    // Environment handle table (ADR-031): entries are strong heap handles —
-    // an interpreter environment is an addressable language object for the
-    // life of the session, and cycles it participates in are the
-    // collector's job, not weak references'.
+    // Mechanism descriptors use integer handles within one frontend call.
+    // The active call owns these roots, including across callbacks.
     environments: RefCell<Vec<Gc<Env>>>,
     environment_ids: RefCell<std::collections::HashMap<usize, usize>>,
     intrinsic_ids: HashSet<usize>,
     errors: RefCell<Vec<Option<EvalError>>>,
-    active: Cell<usize>,
     loader_scope: Rc<Cell<usize>>,
 }
 
@@ -57,16 +54,7 @@ impl State {
     fn retain_env(&self, env: &Gc<Env>) -> Value {
         let identity = env.cell_id();
         if let Some(index) = self.environment_ids.borrow().get(&identity) {
-            // Cell addresses can be reused after a cell is freed; confirm
-            // the recorded slot still names this env before reusing it.
-            if self
-                .environments
-                .borrow()
-                .get(index - 1)
-                .is_some_and(|known| known.cell_id() == identity)
-            {
-                return Value::Integer(*index as i64);
-            }
+            return Value::Integer(*index as i64);
         }
         let mut environments = self.environments.borrow_mut();
         environments.push(env.clone());
@@ -110,12 +98,7 @@ impl State {
             "zi-expand",
             "zi-expand-data",
         ] {
-            // B5 (ADR-044): bundle functions live in the function slot —
-            // head order, with the value fallback for pre-flip layouts.
-            let bound = self
-                .implementation
-                .get_fn(name)
-                .or_else(|| self.implementation.get_owned(name));
+            let bound = self.implementation.get_fn(name);
             if !matches!(bound, Some(Value::Function(_))) {
                 return Err(EvalError::invalid_form(format!(
                     "interpreter implementation missing {name}"
@@ -154,13 +137,10 @@ impl State {
         engine: &dyn EvalEngine,
     ) -> Result<Value, EvalError> {
         self.install(engine)?;
-        // B5 (ADR-044): bundle functions live in the function slot — head
-        // order, with the value fallback for pre-flip layouts.
         let function = self
             .implementation
             .get_fn(name)
-            .or_else(|| self.implementation.get_owned(name))
-            .ok_or_else(|| EvalError::symbol_not_found(name))?;
+            .ok_or_else(|| EvalError::function_hint(name))?;
         finish(crate::eval::apply(function, args, engine)?, engine)
     }
 
@@ -231,24 +211,87 @@ impl Drop for RestoreBool<'_> {
     }
 }
 
-struct Entry<'a>(&'a State);
-impl<'a> Entry<'a> {
-    fn enter(state: &'a State) -> Self {
-        state.active.set(state.active.get() + 1);
-        state.loader_scope.set(state.loader_scope.get() + 1);
-        Self(state)
+struct HandleCheckpoint {
+    state: Rc<State>,
+    env_len: usize,
+    error_len: usize,
+}
+
+thread_local! {
+    static HANDLE_CHECKPOINTS: RefCell<Option<Vec<HandleCheckpoint>>> = const { RefCell::new(None) };
+}
+
+/// Scope interpreter mechanism handles to a compiler or meta frontend call.
+/// A nested callback can use its caller's handles and releases its own on exit.
+pub(crate) struct HandleScope(Option<Vec<HandleCheckpoint>>);
+
+impl HandleScope {
+    pub(crate) fn enter() -> Self {
+        Self(HANDLE_CHECKPOINTS.with(|active| active.replace(Some(Vec::new()))))
+    }
+
+    fn track(state: &Rc<State>) {
+        HANDLE_CHECKPOINTS.with(|active| {
+            if let Some(checkpoints) = active.borrow_mut().as_mut() {
+                if !checkpoints
+                    .iter()
+                    .any(|entry| Rc::ptr_eq(&entry.state, state))
+                {
+                    checkpoints.push(HandleCheckpoint {
+                        state: state.clone(),
+                        env_len: state.environments.borrow().len(),
+                        error_len: state.errors.borrow().len(),
+                    });
+                }
+            }
+        });
     }
 }
+
+impl Drop for HandleScope {
+    fn drop(&mut self) {
+        let checkpoints = HANDLE_CHECKPOINTS.with(|active| active.replace(self.0.take()));
+        for checkpoint in checkpoints.into_iter().flatten() {
+            let mut ids = checkpoint.state.environment_ids.borrow_mut();
+            for env in checkpoint
+                .state
+                .environments
+                .borrow_mut()
+                .drain(checkpoint.env_len..)
+            {
+                ids.remove(&env.cell_id());
+            }
+            checkpoint
+                .state
+                .errors
+                .borrow_mut()
+                .truncate(checkpoint.error_len);
+        }
+    }
+}
+
+struct Entry<'a> {
+    state: &'a State,
+    _handles: HandleScope,
+}
+
+impl<'a> Entry<'a> {
+    fn enter(state: &'a Rc<State>) -> Self {
+        let handles = HandleScope::enter();
+        HandleScope::track(state);
+        state.loader_scope.set(state.loader_scope.get() + 1);
+        Self {
+            state,
+            _handles: handles,
+        }
+    }
+}
+
 impl Drop for Entry<'_> {
     fn drop(&mut self) {
-        self.0.loader_scope.set(self.0.loader_scope.get() - 1);
-        self.0.active.set(self.0.active.get() - 1);
-        if self.0.active.get() == 0 {
-            self.0.environments.borrow_mut().clear();
-            for error in self.0.errors.borrow_mut().iter_mut() {
-                *error = None;
-            }
-        }
+        self.state
+            .loader_scope
+            .set(self.state.loader_scope.get() - 1);
     }
 }
 
@@ -443,7 +486,7 @@ pub fn register(ctx: &EvalContext) {
     // scope is a fresh counter, and `require` inside a meta evaluation
     // would stop seeing the active meta scope.
     if matches!(
-        &crate::bootstrap::base_env(ctx).get_owned("zio-meta-eval"),
+        &crate::bootstrap::base_env(ctx).get_fn_owned("zio-meta-eval"),
         Some(Value::NativeFunction(f)) if f.name() == "zio-meta-eval"
     ) {
         return;
@@ -476,13 +519,14 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
             "future-call",
         ]
         .into_iter()
-        .filter_map(|name| match ctx.env.get(name) {
-            Some(Value::NativeFunction(function)) => Some(function.id()),
-            _ => None,
-        })
+        .filter_map(
+            |name| match ctx.env.get(name).or_else(|| ctx.env.get_fn(name)) {
+                Some(Value::NativeFunction(function)) => Some(function.id()),
+                _ => None,
+            },
+        )
         .collect(),
         errors: RefCell::new(Vec::new()),
-        active: Cell::new(0),
         loader_scope,
     });
     for name in [
@@ -515,6 +559,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
                 let state = weak
                     .upgrade()
                     .ok_or_else(|| EvalError::invalid_form("expired interpreter context"))?;
+                HandleScope::track(&state);
                 mechanism(&state, name, args.to_vec(), engine)
             })
             .with_metadata(interp_meta(name)),
@@ -522,9 +567,12 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         // Mechanism natives register in the shared base env (WP-02): the
         // compiled frontend resolves them through its lexical chain, and
         // user code still reaches them through the root env's parent.
-        crate::bootstrap::base_env(ctx).set(full_name.clone(), function.clone());
-        state.implementation.set(full_name, function);
+        // ADR-087: they are callables, so they occupy the FUNCTION slot —
+        // the interpreter assets head-call `interpreter/<name>`.
+        crate::bootstrap::base_env(ctx).set_fn(full_name.clone(), function.clone());
+        state.implementation.set_fn(full_name, function);
     }
+
     for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
         let state = state.clone();
         let meta = if evaluate {
@@ -532,7 +580,7 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         } else {
             &ZIO_META_READ_META
         };
-        crate::bootstrap::base_env(ctx).set(
+        crate::bootstrap::base_env(ctx).set_fn(
             name.into(),
             Value::NativeFunction(Arc::new(
                 NativeFn::new(name, move |args, engine| {
@@ -578,7 +626,7 @@ fn public_entry(
 ) -> Result<Value, EvalError> {
     register(ctx);
     let function = crate::bootstrap::base_env(ctx)
-        .get_owned(entry)
+        .get_fn(entry)
         .ok_or_else(|| EvalError::symbol_not_found(entry))?;
     finish(
         crate::eval::apply(
@@ -927,33 +975,25 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             arity(args, 3)?;
             let name = string(&args[2])?;
             let root = engine.env();
-            let value = env.get_fn(name).or_else(|| root.get_fn(name));
+            let value = env
+                .get_fn(name)
+                .or_else(|| root.get_fn(name))
+                .or_else(|| crate::special::module_forms::resolve_qualified_fn(engine, name));
             Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
             ])))
         }
-        // ADR-044: head-order lookup for the self-hosted faces — function
-        // slots across the lexical chain, then the engine root's function
-        // slot, then the value fallback (defn names), then engine root
-        // values, then qualified modules. ADR-072: this op keeps the
-        // ADR-059 order (value fallback included) because it serves BOTH
-        // call heads (evaluator.zio :call-head) and `(function x)` reads;
-        // strict call heads use `get-head-callable` below.
+        // Function reads and function-call heads resolve only through
+        // function slots, then qualified module functions.
         "lookup-callable" | "get-callable" => {
             arity(args, 3)?;
             let name = string(&args[2])?;
             let root = engine.env();
-            let mut value = env.get_fn(name).or_else(|| root.get_fn(name));
-            if value.is_none() {
-                value = env.get_checked(name)?;
-            }
-            if value.is_none() {
-                value = root.get_checked(name)?;
-            }
-            if value.is_none() {
-                value = crate::special::module_forms::resolve_qualified(engine, name);
-            }
+            let value = env
+                .get_fn(name)
+                .or_else(|| root.get_fn(name))
+                .or_else(|| crate::special::module_forms::resolve_qualified_fn(engine, name));
             if op == "lookup-callable" {
                 Ok(Value::Vector(Arc::new(vector![
                     Value::Boolean(value.is_some()),
@@ -968,53 +1008,31 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 if value.is_none() && crate::special::is_special_form_name(&name) {
                     return Err(EvalError::special_form_hint(name));
                 }
-                value.ok_or_else(|| EvalError::symbol_not_found(name))
+                value.ok_or_else(|| EvalError::function_hint(name))
             }
         }
-        // ADR-072 strict Lisp-2 head resolution for the self-hosted
-        // evaluator's call heads: function slots across the lexical chain,
-        // then the engine root's function slot, then the value namespaces
-        // STRICTLY tiered — a frame value binding (the meta evaluator's
-        // `:new` scopes) rejects with the funcall hint and never falls
-        // through; a global-tier value hit must be callable; qualified
-        // modules resolve as before. A bare miss keeps the WP-07 wording.
+        // Strict Lisp-2 call-head lookup: lexical/global function slots,
+        // then qualified module functions. Value bindings never participate.
         "get-head-callable" => {
             arity(args, 3)?;
             let name = string(&args[2])?;
             let root = engine.env();
-            if let Some(value) = env.get_fn(name) {
+            if let Some(value) = env.get_fn_checked(name)? {
                 return Ok(value);
             }
-            if let Some(value) = root.get_fn(name) {
+            if let Some(value) = root.get_fn_checked(name)? {
                 return Ok(value);
             }
-            let mut global_hit: Option<Value> = None;
-            let mut cursor: Option<Gc<Env>> = Some(env.clone());
-            while let Some(scope) = cursor {
-                if let Some(value) = scope.get_owned_checked(name)? {
-                    if scope.is_frame() {
-                        return Err(EvalError::head_value_hint(name));
-                    }
-                    global_hit = Some(value);
-                    break;
-                }
-                cursor = scope.parent();
-            }
-            if global_hit.is_none() {
-                if let Some(value) = root.get_checked(name)? {
-                    global_hit = Some(value);
-                }
-            }
-            if let Some(value) = global_hit {
-                if crate::eval::is_head_callable(&value) {
-                    return Ok(value);
-                }
-                return Err(EvalError::head_value_hint(name));
-            }
-            if let Some(value) = crate::special::module_forms::resolve_qualified(engine, name) {
+            if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, name) {
                 return Ok(value);
             }
-            Err(EvalError::symbol_not_found(name))
+            if env.get_checked(name)?.is_some() || root.get_checked(name)?.is_some() {
+                Err(EvalError::head_value_hint(name))
+            } else if crate::special::is_special_form_name(name) {
+                Err(EvalError::special_form_hint(name))
+            } else {
+                Err(EvalError::symbol_not_found(name))
+            }
         }
         "begin-define" => {
             arity(args, 4)?;
@@ -1040,12 +1058,16 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
         // ADR-083 决议 3: require/:refer installs go through the same
         // conflict-checked path as the AST face's do_require — import
         // provenance recorded, collisions typed, re-require idempotent.
-        "set-imported" => {
+        "set-imported" | "set-imported-fn" => {
             arity(args, 5)?;
             let name = string(&args[2])?;
             let source = string(&args[4])?;
             let re_import = env.is_required(&source);
-            env.set_imported(name.to_string(), args[3].clone(), &source, re_import)?;
+            if op == "set-imported-fn" {
+                env.set_imported_fn(name.to_string(), args[3].clone(), &source, re_import)?;
+            } else {
+                env.set_imported(name.to_string(), args[3].clone(), &source, re_import)?;
+            }
             Ok(args[3].clone())
         }
         "note-required" => {
@@ -1630,6 +1652,18 @@ fn module(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
                         module.exports.iter().cloned().map(Value::String).collect(),
                     )),
                 ),
+                (
+                    "function-names",
+                    Value::Vector(Arc::new(
+                        module
+                            .exports
+                            .iter()
+                            .filter(|name| module.env.get_fn_owned(name).is_some())
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    )),
+                ),
                 ("env", state.retain_env(&module.env)),
             ]))
         }
@@ -1689,7 +1723,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             let gf = GenericFunction::new(name.clone(), strings(&args[3])?.into_iter().collect());
             *gf.doc.borrow_mut() = crate::reader::doc::attached(engine, span(&args[4], engine)?);
             let generic = Value::object(Box::new(GFObject::new(gf)));
-            env.set(name, generic.clone());
+            env.set_fn(name, generic.clone());
             Ok(generic)
         }
         "method" => {

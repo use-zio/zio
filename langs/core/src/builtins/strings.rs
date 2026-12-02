@@ -9,26 +9,6 @@ use crate::gc::Gc;
 use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
 
-/// (str-join separator strings...) — join strings with separator.
-pub fn str_join(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() < 1 {
-        return Err(EvalError::wrong_arg_count_min(1, 0));
-    }
-    let sep = match &args[0] {
-        Value::String(s) => s.clone(),
-        other => return Err(EvalError::type_error("string", format!("{other}"))),
-    };
-    let parts: Vec<String> = args
-        .iter()
-        .skip(1)
-        .map(|v| match v {
-            Value::String(s) => s.clone(),
-            other => format!("{other}"),
-        })
-        .collect();
-    Ok(Value::String(parts.join(&sep)))
-}
-
 /// (str-split separator string) → vector — split string on separator.
 pub fn str_split(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {
@@ -229,20 +209,6 @@ static STRING_TO_CHAR_META: NativeMetadata = NativeMetadata {
 
   (string->char \"a\")
   ;; => #\\a",
-    category: "strings",
-};
-
-static STR_JOIN_META: NativeMetadata = NativeMetadata {
-    params: &["sep"],
-    rest: Some("part ..."),
-    doc: "(str-join sep part ...) — 用分隔符 sep 把各部分连接成一个字符串。
-sep 必须是字符串；其余部分中的字符串原样参与，其他值按其可读形式
-（Display）转为字符串。至少要有一个参数。
-
-  (str-join \", \" \"a\" \"b\")
-  ;; => \"a, b\"
-  (str-join \"-\" 1 :x)
-  ;; => \"1-:x\"",
     category: "strings",
 };
 
@@ -462,49 +428,43 @@ pub fn str_reverse(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Ev
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "char->string".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("char->string", char_to_string).with_metadata(&CHAR_TO_STRING_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "string->char".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("string->char", string_to_char).with_metadata(&STRING_TO_CHAR_META),
         )),
     );
-    env.set(
-        "str-join".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("str-join", str_join).with_metadata(&STR_JOIN_META),
-        )),
-    );
-    env.set(
+    env.set_fn(
         "str-split".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-split", str_split).with_metadata(&STR_SPLIT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-trim".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-trim", str_trim).with_metadata(&STR_TRIM_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-contains?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-contains?", str_contains).with_metadata(&STR_CONTAINS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-starts-with?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-starts-with?", str_starts_with).with_metadata(&STR_STARTS_WITH_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-ends-with?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-ends-with?", str_ends_with).with_metadata(&STR_ENDS_WITH_META),
@@ -513,49 +473,49 @@ pub fn register(env: &Gc<Env>) {
 
     // 0.3 L2: char-aware string operations (metadata-annotated batch —
     // the format model for later batches, full coverage lands with L7).
-    env.set(
+    env.set_fn(
         "str-upper".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-upper", str_upper).with_metadata(&STR_UPPER_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "string-upcase".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("string-upcase", string_upcase).with_metadata(&STRING_UPCASE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-lower".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-lower", str_lower).with_metadata(&STR_LOWER_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-capitalize".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-capitalize", str_capitalize).with_metadata(&STR_CAPITALIZE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-replace".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-replace", str_replace).with_metadata(&STR_REPLACE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-index-of".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-index-of", str_index_of).with_metadata(&STR_INDEX_OF_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "subs".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("subs", subs).with_metadata(&SUBS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "str-reverse".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("str-reverse", str_reverse).with_metadata(&STR_REVERSE_META),

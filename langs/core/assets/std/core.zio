@@ -30,7 +30,7 @@
 ;; returning {:x x :y y ...} plus (defun name-field [obj]) per field.
 (defmacro defstruct [name fields]
   ;; Accept [x y] or (x y); convert to list for uniform processing
-  (let* [flds (if (vector? fields) (apply list fields) fields)
+  (let* [flds (if (vector? fields) (apply (function list) fields) fields)
         build-result
         (fn [fld-list]
           (loop [r fld-list m {}]
@@ -38,7 +38,7 @@
               m
               (recur (cdr r)
                 (put m (keyword (car r)) (car r))))))
-        defn-form (list 'defn name (apply vector flds) (funcall build-result flds))
+        defn-form (list 'defn name (apply (function vector) flds) (funcall build-result flds))
         accessor-forms
         (map (fn [field]
           (let [acc-name (symbol (str name "-" field))]
@@ -111,7 +111,7 @@
     (if (= (count ks) 1)
       (update m (first ks) (fn [v] (apply f (cons v args))))
       (update m (first ks)
-        (fn [v] (apply #'update-in (cons v (cons (rest ks) (cons f args)))))))))
+        (fn [v] (apply (function update-in) (cons v (cons (rest ks) (cons f args)))))))))
 
 ;; (contains? coll key) → boolean — true when a map holds key or a
 ;; set holds the key as a member, or a vector index is in range;
@@ -144,7 +144,7 @@
     (if (first args)
       (if (= (count args) 1)
         (first args)
-        (apply #'and (rest args)))
+        (apply (function and) (rest args)))
       false)))
 
 ;; (or & args) — first truthy argument, else nil; returns nil with no
@@ -154,7 +154,7 @@
     nil
     (if (first args)
       (first args)
-      (apply #'or (rest args)))))
+      (apply (function or) (rest args)))))
 
 ;; ADR-061 phase 3: hygienic pattern macro — the template introduces no
 ;; bindings, so there is nothing to capture.
@@ -254,9 +254,9 @@
 ;; one vector first — a plain list wrap here would hand f the vector
 ;; itself as a positional argument.
 ;;
-;;   ((partial + 1) 2)
+;;   ((partial #'+ 1) 2)
 ;;   ; 预期 3
-;;   ((partial list 1) 2 3)
+;;   ((partial #'list 1) 2 3)
 ;;   ; 预期 (1 2 3)
 (defun partial [f & args]
   (fn [& more-args]
@@ -315,7 +315,7 @@
       (if (list? coll) nil [])
       (loop [i 0 acc []]
         (if (or (>= i n) (>= i (count coll)))
-          (if (list? coll) (apply list acc) acc)
+          (if (list? coll) (apply (function list) acc) acc)
           (recur (+ i 1) (vector-conj acc (get coll i))))))))
 
 ;; (drop n coll) — coll without its first n elements; kind follows
@@ -339,16 +339,16 @@
 ;; a macro value in the pred slot is the same typed refusal the
 ;; other higher-order natives give, not an expansion.
 ;;
-;;   (filter even? [1 2 3 4])
+;;   (filter #'even? [1 2 3 4])
 ;;   ; 预期 [2 4]
-;;   (filter odd? '(1 2 3))
+;;   (filter #'odd? '(1 2 3))
 ;;   ; 预期 (1 3)
 (defun filter [pred coll]
   (if (nil? coll)
     nil
     (loop [c coll acc []]
       (if (or (nil? c) (= (count c) 0))
-        (if (list? coll) (apply list acc) acc)
+        (if (list? coll) (apply (function list) acc) acc)
         (let [x (first c)]
           (recur (rest c)
                  (if (apply pred [x]) (vector-conj acc x) acc)))))))
@@ -359,9 +359,9 @@
 ;; refusals are range's own typed errors.
 (defun range-list [start & more]
   (if (= (count more) 0)
-    (apply list (range start))
+    (apply (function list) (range start))
     (if (= (count more) 1)
-      (apply list (range start (first more)))
+      (apply (function list) (range start (first more)))
       (error "range-list takes one or two arguments"))))
 
 ;; (reverse coll) → vector — the elements of coll (list or vector;
@@ -511,8 +511,10 @@
 ;; (-> x & forms) — thread x as the FIRST argument of each form.
 ;; (-> p (slot-value :x) inc) → (inc (slot-value p :x)); a bare form
 ;; is called with x: (-> coll first) → (first coll). No forms → x.
-(defsyntax -> ()
+(defsyntax -> (call)
   ((_ x) x)
+  ((_ x (call f arg ...) rest ...)
+    (-> (funcall f x arg ...) rest ...))
   ((_ x (f) rest ...)
     (-> (f x) rest ...))
   ((_ x (f arg rest2 ...) rest ...)
@@ -526,8 +528,10 @@
 ;; (->> x & forms) — thread x as the LAST argument of each form.
 ;; (->> [1 2 3] (map #'inc) (reduce #'+ 0)); bare forms append x as the
 ;; sole argument (function values pass as #'name, ADR-044). No forms → x.
-(defsyntax ->> ()
+(defsyntax ->> (call)
   ((_ x) x)
+  ((_ x (call f arg ...) rest ...)
+    (->> (funcall f arg ... x) rest ...))
   ((_ x (f) rest ...)
     (->> (f x) rest ...))
   ((_ x (f arg rest2 ...) rest ...)
@@ -801,7 +805,7 @@
     (let* [chars (core--string-chars fmt)
            wanted (core--format-scan chars 0)]
       (if (= wanted (count args))
-        (apply str (core--format-render chars 0 args))
+        (apply (function str) (core--format-render chars 0 args))
         (error (str "format wants " wanted " argument(s), got " (count args)))))
     (error "format requires a string format")))
 

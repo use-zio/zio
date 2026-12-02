@@ -92,7 +92,7 @@
                             ((> (count nested) 0) (package-manifest-form name child tag nested))
                             (else (package-manifest-error name child (str tag " has extra arguments"))))))
                       (range required length))]
-        {:declaration tag :arguments (apply vector args) :children (apply vector tail)
+        {:declaration tag :arguments (apply #'vector args) :children (apply #'vector tail)
          :span (get head :span)})))))
 
 (defn package-manifest-parse [nodes name]

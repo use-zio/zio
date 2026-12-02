@@ -31,6 +31,6 @@
    :spin spin
    :twice 'twice
    :box box
-   :describe describe-widget
+   :describe #'describe-widget
    :one scratch
    :two scratch})

@@ -46,7 +46,7 @@
 (defn tensor-kernel [backend op out inputs attributes]
   ;; Attributes cannot replace the selected operation, output or inputs.
   (tensor-call backend (put (put (put attributes :op op) :out out)
-                            :inputs (apply vector (map tensor-ref inputs)))))
+                            :inputs (apply #'vector (map tensor-ref inputs)))))
 
 ;; (tensor-unary backend op out input) — element-wise unary kernel on
 ;; one input tensor.
@@ -105,7 +105,7 @@
 ;; (tensor-drop backend inputs) — releases the referenced tensors from
 ;; the backend.
 (defn tensor-drop [backend inputs]
-  (tensor-call backend {:op "drop" :inputs (apply vector (map tensor-ref inputs))}))
+  (tensor-call backend {:op "drop" :inputs (apply #'vector (map tensor-ref inputs))}))
 
 ;; (tensor-backward backend loss gradient retain-graph) — backpropagates
 ;; from loss; gradient optionally seeds the loss gradient, and
@@ -124,14 +124,14 @@
 ;; (tensor-zero-grad backend inputs) — zeroes the gradients of the
 ;; referenced tensors.
 (defn tensor-zero-grad [backend inputs]
-  (tensor-call backend {:op "zero-grad" :inputs (apply vector (map tensor-ref inputs))}))
+  (tensor-call backend {:op "zero-grad" :inputs (apply #'vector (map tensor-ref inputs))}))
 
 ;; (tensor-adam backend name parameters config) — creates an Adam
 ;; optimizer named `name` over the referenced parameters with config
 ;; options (e.g. learning rate) merged in.
 (defn tensor-adam [backend name parameters config]
   (tensor-call backend (put (put (put config :op "adam-create") :name name)
-                            :parameters (apply vector (map tensor-ref parameters)))))
+                            :parameters (apply #'vector (map tensor-ref parameters)))))
 
 ;; (tensor-step backend optimizer) — applies one Adam update step.
 (defn tensor-step [backend optimizer]

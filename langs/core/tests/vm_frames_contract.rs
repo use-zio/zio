@@ -380,7 +380,7 @@ fn script_and_repl_faces_agree_on_the_same_definitions() {
 #[test]
 fn the_wire_records_what_a_closure_captures() {
     let source =
-        "(defn make-adder [n]\n  (fn [x] (+ x n)))\n(def add5 (make-adder 5))\n(add5 37)\n";
+        "(defn make-adder [n]\n  (fn [x] (+ x n)))\n(def add5 (make-adder 5))\n(funcall add5 37)\n";
     let ctx = context();
     let compiled = bytecode::compile_source(&ctx, "adder.zio", source).expect("compile");
     // Inspect the ARTIFACT shape: round-trip through the loader first

@@ -458,69 +458,69 @@ fn value_to_class_ref(
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "slot-value".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("slot-value", slot_value_fn).with_metadata(&SLOT_VALUE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "make-instance".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("make-instance", make_instance_fn).with_metadata(&MAKE_INSTANCE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "is-a".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("is-a", is_a_fn).with_metadata(&IS_A_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "class-of".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("class-of", class_of_fn).with_metadata(&CLASS_OF_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "class-name".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("class-name", class_name_fn).with_metadata(&CLASS_NAME_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "class-direct-superclasses".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("class-direct-superclasses", class_direct_superclasses_fn)
                 .with_metadata(&CLASS_DIRECT_SUPERCLASSES_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "class-precedence-list".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("class-precedence-list", class_precedence_list_fn)
                 .with_metadata(&CLASS_PRECEDENCE_LIST_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "class-slots".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("class-slots", class_slots_fn).with_metadata(&CLASS_SLOTS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "slot-definitions".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("slot-definitions", class_slots_fn).with_metadata(&SLOT_DEFINITIONS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "generic-function-name".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("generic-function-name", gf_name_fn).with_metadata(&GF_NAME_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "generic-function-methods".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("generic-function-methods", gf_methods_fn)

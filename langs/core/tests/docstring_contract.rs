@@ -412,13 +412,13 @@ fn the_accessor_reads_and_the_setter_writes() {
             Some("The original text."),
             "{face:?}"
         );
-        // The setter writes the documentation of a value (bare symbol).
+        // The setter writes the documentation of a function value (`#'`).
         run_on(
             face,
             &ctx,
             "doc-setter.zio",
             r#"
-(set-documentation documented "A rewritten text.")
+(set-documentation #'documented "A rewritten text.")
 "#,
         );
         assert_eq!(
@@ -426,7 +426,7 @@ fn the_accessor_reads_and_the_setter_writes() {
             Some("A rewritten text."),
             "{face:?}"
         );
-        // Quoted symbol target works too.
+        // A quoted symbol target works too.
         run_on(
             face,
             &ctx,
@@ -443,7 +443,7 @@ fn the_accessor_reads_and_the_setter_writes() {
             face,
             &ctx,
             "doc-setter-expr.zio",
-            r#"(set-documentation (identity documented) "An expr rewrite.")"#,
+            r#"(set-documentation (identity #'documented) "An expr rewrite.")"#,
         );
         assert_eq!(
             doc_of(face, &ctx, "documented").as_deref(),
@@ -455,13 +455,13 @@ fn the_accessor_reads_and_the_setter_writes() {
                 face,
                 &ctx,
                 "doc-read-expr.zio",
-                "(documentation (identity documented))"
+                "(documentation (identity #'documented))"
             ),
             Value::String("An expr rewrite.".into()),
             "{face:?}"
         );
         // The doc belongs to the value: an alias shares it.
-        run_on(face, &ctx, "doc-alias.zio", "(def alias documented)");
+        run_on(face, &ctx, "doc-alias.zio", "(def alias #'documented)");
         assert_eq!(
             doc_of(face, &ctx, "alias").as_deref(),
             Some("An expr rewrite."),
@@ -661,7 +661,7 @@ fn the_printed_value_carries_no_doc_and_the_formatted_source_keeps_its_attachmen
     for face in FACES {
         let ctx = context();
         run_on(face, &ctx, "doc-print.zio", source);
-        let value = ctx.env.get("documented").expect("bound");
+        let value = ctx.env.get_fn("documented").expect("bound");
         let printed = value.to_string();
         assert!(
             !printed.contains("The documented function."),
@@ -787,9 +787,10 @@ fn the_image_carries_the_doc_and_a_stripped_image_reports_missing() {
 (defn documented [x] x)
 "#,
     );
-    let value = ctx.env.get("documented").expect("bound");
-    let image = image::save::save_image(&ctx, &[value.clone()], &ImageLimits::default())
-        .expect("save image");
+    let value = ctx.env.get_fn("documented").expect("bound");
+    let image =
+        image::save::save_image(&ctx, std::slice::from_ref(&value), &ImageLimits::default())
+            .expect("save image");
     let node = image
         .nodes
         .iter()

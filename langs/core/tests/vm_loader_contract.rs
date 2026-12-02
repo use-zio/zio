@@ -90,7 +90,7 @@ fn function_values_cross_units_stay_callable() {
         "(defn mk [k] (fn [x] (+ x k))) (def add10 (mk 10))",
     )
     .unwrap();
-    let v = run_unit(&ctx, "b", "(add10 5)").unwrap();
+    let v = run_unit(&ctx, "b", "(funcall add10 5)").unwrap();
     assert_eq!(v, Value::Integer(15));
 }
 
@@ -246,7 +246,7 @@ fn plain_file_top_level_export_convention_still_works() {
 #[test]
 fn top_level_def_of_a_frontend_global_keeps_later_units_compiling() {
     let (ctx, _io) = context();
-    let first = run_unit(&ctx, "def-get", "(def get (fn [a] a)) (get :kept)")
+    let first = run_unit(&ctx, "def-get", "(defn get [a] a) (get :kept)")
         .unwrap_or_else(|e| panic!("defining get refused: {e:?}"));
     assert_eq!(first.to_string(), ":kept");
     // The next unit compiles through the frontend whose internal `(get …)`
@@ -284,7 +284,7 @@ fn user_macros_stay_visible_to_the_compiler_across_shadowing() {
     let value = run_unit(
         &ctx,
         "macro-under-shadow",
-        "(def count (fn [x] :user-count))\n\
+        "(defn count [x] :user-count)\n\
          (defmacro twice [x] (list 'do x x))\n\
          (def n 0)\n\
          (twice (set! n (+ n 1)))\n\

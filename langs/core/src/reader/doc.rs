@@ -246,8 +246,8 @@ pub fn scan_header_block(source: &str, source_id: SourceId) -> Result<Option<Doc
 /// default Org. Unknown values are a typed error at the offending line.
 pub fn file_doc_format(source: &str, source_id: SourceId) -> Result<Option<DocFormat>, EvalError> {
     let mut declared: Option<DocFormat> = None;
-    let mut line_no = 1usize;
-    for line in source.lines() {
+    for (line_index, line) in source.lines().enumerate() {
+        let line_no = line_index + 1;
         if !line.trim_start().starts_with(";;") {
             break;
         }
@@ -264,7 +264,6 @@ pub fn file_doc_format(source: &str, source_id: SourceId) -> Result<Option<DocFo
                 declared = Some(format);
             }
         }
-        line_no += 1;
     }
     Ok(declared)
 }

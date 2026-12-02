@@ -211,7 +211,7 @@ pub fn evaluate_with_engine(
 /// parent authority because the fresh context it gets does not
 /// inherit it.
 pub fn install(ctx: &EvalContext, _policy: &HostPolicy) {
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/evaluate-isolated".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/evaluate-isolated",
@@ -723,7 +723,7 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     builtins::json::register(&ctx.env);
     builtins::zos_access::register(&ctx.env);
     builtins::macroexpand::register(&ctx.env);
-    ctx.env.set(
+    ctx.env.set_fn(
         "error".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("error", error_native_fn))),
     );
@@ -733,73 +733,73 @@ fn install_isolated_bindings(ctx: &EvalContext) {
     // `print` / `println` / `prn` / `pprint` stay real — they route
     // through the bounded-output IoHost so the envelope can report
     // what was produced (and whether truncation happened).
-    ctx.env.set(
+    ctx.env.set_fn(
         "slurp".into(),
         Value::NativeFunction(Arc::new(refusal("slurp", "filesystem access"))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "spit".into(),
         Value::NativeFunction(Arc::new(refusal("spit", "filesystem access"))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "load".into(),
         Value::NativeFunction(Arc::new(refusal("load", "filesystem access"))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "read-string".into(),
         Value::NativeFunction(Arc::new(refusal("read-string", "filesystem access"))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "file-exists?".into(),
         Value::NativeFunction(Arc::new(refusal("file-exists?", "filesystem access"))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "read-line".into(),
         Value::NativeFunction(Arc::new(refusal("read-line", "stdio is not available"))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "chan".into(),
         Value::NativeFunction(Arc::new(refusal(
             "chan",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "send!".into(),
         Value::NativeFunction(Arc::new(refusal(
             "send!",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "recv!".into(),
         Value::NativeFunction(Arc::new(refusal(
             "recv!",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "promise".into(),
         Value::NativeFunction(Arc::new(refusal(
             "promise",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "deliver".into(),
         Value::NativeFunction(Arc::new(refusal(
             "deliver",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "deref".into(),
         Value::NativeFunction(Arc::new(refusal(
             "deref",
             "concurrency primitives are unavailable",
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "future-call".into(),
         Value::NativeFunction(Arc::new(refusal(
             "future-call",

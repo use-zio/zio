@@ -29,7 +29,7 @@
                             ;; fnargs is normalized to a list first — car/cdr
                             ;; and cons operate on lists, not vectors.
                             (let* [fname (car impl)
-                                   fnargs (apply list (car (cdr impl)))
+                                   fnargs (apply #'list (car (cdr impl)))
                                    body (cdr (cdr impl))
                                    first-arg (car fnargs)
                                    rest-args (cdr fnargs)

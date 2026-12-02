@@ -177,7 +177,7 @@
                [(get r 0) (get r 1) scope]))
          body (zi--expand-template-items items (+ index 1) bindings literals (get result 1) (get result 2))]
     [(put node :children
-       (reduce vector-conj (vector-conj leading (get result 0)) (get body 0)))
+       (reduce #'vector-conj (vector-conj leading (get result 0)) (get body 0)))
      (get body 1)]))
 
 (defun zi--expand-template-repeat [pattern bindings literals renames]
@@ -204,7 +204,7 @@
       ((and (>= (count items) 2) (zi--expand-member? ["def" "defmacro"] op))
         (let* [r (zi--expand-binder (get items 1) bindings literals renames scope)
                body (zi--expand-template-items items 2 bindings literals (get r 1) scope)]
-          [(put node :children (reduce vector-conj [head (get r 0)] (get body 0))) (get body 1)]))
+          [(put node :children (reduce #'vector-conj [head (get r 0)] (get body 0))) (get body 1)]))
       ((and (>= (count items) 3) (= op "defn"))
         (let [r (zi--expand-binder (get items 1) bindings literals renames scope)]
           (zi--expand-binding-form node 2 false bindings literals (get r 1) (get r 2) [head (get r 0)])))
@@ -216,7 +216,7 @@
             (if (if (< (+ i 1) (count items))
                   (zi--expand-symbol? (get items (+ i 1)) "...") false)
               (let [r (zi--expand-template-repeat (get items i) bindings literals names)]
-                (recur (+ i 2) (get r 1) (reduce vector-conj out (get r 0))))
+                (recur (+ i 2) (get r 1) (reduce #'vector-conj out (get r 0))))
               (let [r (zi--expand-template (get items i) bindings literals names scope)]
                 (recur (+ i 1) (get r 1) (vector-conj out (get r 0)))))))))))
 
@@ -293,7 +293,7 @@
                                (vector-conj out (get item :value)) out))
                      [] (get literal-node :children))
                  dummy (zi--expand-node :symbol "_" [] {:kind :generated :by "syntax-rules" :call-site nil})
-                 adjusted (zi--expand-node :list nil (reduce vector-conj [dummy] args)
+                 adjusted (zi--expand-node :list nil (reduce #'vector-conj [dummy] args)
                             {:kind :generated :by "syntax-rules" :call-site nil})]
             (loop [i 2]
               (if (= i (count items))
@@ -478,13 +478,13 @@
               ((and op (or (= op "let") (= op "let*") (= op "loop")) (>= (count children) 2))
                 (let* [r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope true)
                        body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2))
-                       new-children (reduce vector-conj [(get children 0) (get r1 0)] (get body 0))]
+                       new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))]
                   [(put node :children new-children) (get body 1)]))
               ;; (fn/lambda [p1 p2 ...] body...) — params bind for the form.
               ((and op (or (= op "fn") (= op "lambda")) (>= (count children) 2))
                 (let* [r1 (zi--hyg-resolve-binder-vector (get children 1) renames scope false)
                        body (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r1 1) (get r1 2))
-                       new-children (reduce vector-conj [(get children 0) (get r1 0)] (get body 0))]
+                       new-children (reduce #'vector-conj [(get children 0) (get r1 0)] (get body 0))]
                   [(put node :children new-children) (get body 1)]))
               ;; (defn/defun name [params] body...) — name and params
               ;; bind for the form.
@@ -492,7 +492,7 @@
                 (let* [r0 (zi--hyg-introduce (get children 1) renames (vector-conj scope {}))
                        r1 (zi--hyg-resolve-binder-vector (get children 2) (get r0 1) (get r0 2) false)
                        body (zi--hyg-resolve-items (zi--hyg-tail children 3) (get r1 1) (get r0 2))
-                       new-children (reduce vector-conj [(get children 0) (get r0 0) (get r1 0)] (get body 0))]
+                       new-children (reduce #'vector-conj [(get children 0) (get r0 0) (get r1 0)] (get body 0))]
                   [(put node :children new-children) (get body 1)]))
               ;; (def/defmacro/defsyntax name value...) — the defined
               ;; name is NOT visible to its own value expression.
@@ -500,13 +500,13 @@
                 (let* [scratch (vector-conj scope {})
                        r0 (zi--hyg-introduce (get children 1) renames scratch)
                        rest (zi--hyg-resolve-items (zi--hyg-tail children 2) renames scope)
-                       new-children (reduce vector-conj [(get children 0) (get r0 0)] (get rest 0))]
+                       new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))]
                   [(put node :children new-children) (get rest 1)]))
               ;; (multiple-value-bind (n1 n2 ...) value body...)
               ((and (= op "multiple-value-bind") (>= (count children) 2))
                 (let* [r0 (zi--hyg-resolve-binder-vector (get children 1) renames scope false)
                        rest (zi--hyg-resolve-items (zi--hyg-tail children 2) (get r0 1) (get r0 2))
-                       new-children (reduce vector-conj [(get children 0) (get r0 0)] (get rest 0))]
+                       new-children (reduce #'vector-conj [(get children 0) (get r0 0)] (get rest 0))]
                   [(put node :children new-children) (get rest 1)]))
               (else
                 (let [r (zi--hyg-resolve-items children renames scope)]
@@ -603,7 +603,7 @@
                                (vector-conj out (get item :value)) out))
                      [] (get literal-node :children))
                  dummy (zi--expand-node :symbol "_" [] {:kind :generated :by "defsyntax" :call-site nil})
-                 adjusted (zi--expand-node :list nil (reduce vector-conj [dummy] args-nodes)
+                 adjusted (zi--expand-node :list nil (reduce #'vector-conj [dummy] args-nodes)
                             {:kind :generated :by "defsyntax" :call-site nil})]
             ;; One fresh generation per expansion.
             (set! zi--hyg-generation (+ zi--hyg-generation 1))

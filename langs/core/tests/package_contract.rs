@@ -373,7 +373,7 @@ fn import_ledger_round_trips_through_the_image() {
     let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default())
         .expect("restore with ledger");
     ctx2.env.set("hold".into(), restored[0].clone());
-    let called = bootstrap::eval_source(&ctx2, "call-hold.zio", "(hold)").expect("call");
+    let called = bootstrap::eval_source(&ctx2, "call-hold.zio", "(funcall hold)").expect("call");
     assert_eq!(called, Value::Keyword("from-m".into()));
     // The encoded ledger must not be silently accepted when malformed.
     let mut broken = image.clone();

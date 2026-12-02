@@ -405,12 +405,17 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                     _ => return,
                 };
                 match head {
-                    "def" | "defn" => {
+                    "def" => {
                         if let Some(Sexp::Symbol(name, span)) = items.get(1) {
                             env.reserve_definition(name.clone(), *span);
                         }
-                        if head == "def" && items.len() > 2 {
+                        if items.len() > 2 {
                             reserve(&items[2], env);
+                        }
+                    }
+                    "defn" | "defun" => {
+                        if let Some(Sexp::Symbol(name, span)) = items.get(1) {
+                            env.reserve_fn_definition(name.clone(), *span);
                         }
                     }
                     "quasiquote" => {
@@ -418,7 +423,7 @@ pub(crate) fn reserve_local_definitions(exprs: &[Sexp], env: &Gc<Env>) {
                             reserve_quasi(template, 1, env);
                         }
                     }
-                    "fn" | "lambda" | "let" | "let*" | "loop" | "module" | "defun" | "defmacro"
+                    "fn" | "lambda" | "let" | "let*" | "loop" | "module" | "defmacro"
                     | "defsyntax" | "defmethod" | "quote" | "catch" => {}
                     "restart-case" => {
                         if items.len() > 1 {

@@ -134,7 +134,7 @@ fn loop_exit_in_other_non_tail_positions_keeps_subsequent_code() {
         &ctx,
         concat!(
             "(def f (fn [v w] [v w])) ",
-            "(f (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o))) 9)"
+            "(funcall f (loop [i 0 a 0 o 0] (if (< i 0) (recur (+ i 1) a o) (+ a o))) 9)"
         ),
         "[0 9]",
     );

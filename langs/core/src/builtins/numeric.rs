@@ -2551,167 +2551,167 @@ bound 必须是正整数，否则是错误；确定性 xorshift 源，不是密�
 
 pub fn register(env: &Gc<Env>) {
     // Arithmetic
-    env.set(
+    env.set_fn(
         "+".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("+", add).with_metadata(&ADD_META))),
     );
-    env.set(
+    env.set_fn(
         "-".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("-", sub).with_metadata(&SUB_META))),
     );
-    env.set(
+    env.set_fn(
         "*".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("*", mul).with_metadata(&MUL_META))),
     );
-    env.set(
+    env.set_fn(
         "/".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("/", div).with_metadata(&DIV_META))),
     );
-    env.set(
+    env.set_fn(
         "mod".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("mod", mod_fn).with_metadata(&MOD_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "rem".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("rem", rem_fn).with_metadata(&REM_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "floor".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("floor", floor).with_metadata(&FLOOR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "ceiling".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("ceiling", ceiling).with_metadata(&CEILING_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "truncate".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("truncate", truncate).with_metadata(&TRUNCATE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "round".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("round", round).with_metadata(&ROUND_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "1+".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("1+", one_plus).with_metadata(&ONE_PLUS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "complex-parts".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("complex-parts", complex_parts_fn).with_metadata(&COMPLEX_PARTS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "sqrt".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("sqrt", sqrt).with_metadata(&SQRT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "sin".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("sin", sin).with_metadata(&SIN_META))),
     );
-    env.set(
+    env.set_fn(
         "cos".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("cos", cos).with_metadata(&COS_META))),
     );
-    env.set(
+    env.set_fn(
         "tan".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("tan", tan).with_metadata(&TAN_META))),
     );
-    env.set(
+    env.set_fn(
         "asin".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("asin", asin).with_metadata(&ASIN_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "acos".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("acos", acos).with_metadata(&ACOS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "atan".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("atan", atan).with_metadata(&ATAN_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "atan2".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("atan2", atan2_fn).with_metadata(&ATAN2_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "exp".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("exp", exp).with_metadata(&EXP_META))),
     );
-    env.set(
+    env.set_fn(
         "log".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("log", log).with_metadata(&LOG_META))),
     );
-    env.set(
+    env.set_fn(
         "log10".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("log10", log10).with_metadata(&LOG10_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "pow".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("pow", pow).with_metadata(&POW_META))),
     );
-    env.set(
+    env.set_fn(
         "pi".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("pi", pi).with_metadata(&PI_META))),
     );
-    env.set(
+    env.set_fn(
         "e".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("e", e).with_metadata(&E_META))),
     );
-    env.set(
+    env.set_fn(
         "sinh".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("sinh", sinh).with_metadata(&SINH_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "cosh".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("cosh", cosh).with_metadata(&COSH_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "tanh".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("tanh", tanh).with_metadata(&TANH_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "abs".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("abs", abs).with_metadata(&ABS_META))),
     );
-    env.set(
+    env.set_fn(
         "min".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("min", min_fn).with_metadata(&MIN_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "max".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("max", max_fn).with_metadata(&MAX_META),
@@ -2719,41 +2719,41 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Comparison
-    env.set(
+    env.set_fn(
         "=".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("=", eq).with_metadata(&NUM_EQ_META))),
     );
-    env.set(
+    env.set_fn(
         "not=".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("not=", neq).with_metadata(&NEQ_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "<".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("<", lt).with_metadata(&LT_META))),
     );
-    env.set(
+    env.set_fn(
         ">".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(">", gt).with_metadata(&GT_META))),
     );
-    env.set(
+    env.set_fn(
         "<=".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("<=", le).with_metadata(&LE_META))),
     );
-    env.set(
+    env.set_fn(
         ">=".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(">=", ge).with_metadata(&GE_META))),
     );
 
     // Tower predicates (ADR-053)
-    env.set(
+    env.set_fn(
         "rational?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("rational?", rational_p).with_metadata(&RATIONAL_Q_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "complex?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("complex?", complex_p).with_metadata(&COMPLEX_Q_META),
@@ -2761,13 +2761,13 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Number / string conversions
-    env.set(
+    env.set_fn(
         "number->string".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("number->string", number_to_string).with_metadata(&NUMBER_TO_STRING_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "string->number".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("string->number", string_to_number).with_metadata(&STRING_TO_NUMBER_META),
@@ -2775,37 +2775,37 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Bit operations (ADR-036)
-    env.set(
+    env.set_fn(
         "bit-and".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bit-and", bit_and).with_metadata(&BIT_AND_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bit-or".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bit-or", bit_or).with_metadata(&BIT_OR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bit-xor".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bit-xor", bit_xor).with_metadata(&BIT_XOR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bit-not".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bit-not", bit_not).with_metadata(&BIT_NOT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bit-shift-left".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bit-shift-left", bit_shift_left).with_metadata(&BIT_SHIFT_LEFT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bit-shift-right".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bit-shift-right", bit_shift_right).with_metadata(&BIT_SHIFT_RIGHT_META),
@@ -2813,13 +2813,13 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Randomness (ADR-036)
-    env.set(
+    env.set_fn(
         "rand".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("rand", rand).with_metadata(&RAND_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "rand-int".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("rand-int", rand_int).with_metadata(&RAND_INT_META),

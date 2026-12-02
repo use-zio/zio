@@ -18,7 +18,7 @@ fn run(src: &str) -> (Result<Value, EvalError>, Vec<String>) {
     let ctx = language_context(ModuleRoots::empty()).expect("bootstrap");
     let trace: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let t = Arc::clone(&trace);
-    ctx.env.set(
+    ctx.env.set_fn(
         "log-cleanup!".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("log-cleanup!", move |args, _| {
             let msg = match args.first() {

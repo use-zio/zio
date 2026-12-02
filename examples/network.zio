@@ -38,7 +38,7 @@
 (def base (str "http://127.0.0.1:" port))
 
 (defn query-sum [query]
-  (apply + (map (fn [kv] (string->number (second kv)))
+  (apply #'+ (map (fn [kv] (string->number (second kv)))
                 (map (fn [kv] (str-split "=" kv))
                      (str-split "&" query)))))
 

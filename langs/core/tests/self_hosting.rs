@@ -44,6 +44,10 @@ fn the_compiler_compiles_itself_to_a_fixed_point() {
     // is stage 1's own compiler compiling the source again. Unequal
     // stages would mean every later build stands on sand.
     let build = bytecode::self_build(&context()).expect("self-build");
+    eprintln!(
+        "self-build normalized stage bytes: {:?}",
+        build.normalized.iter().map(String::len).collect::<Vec<_>>()
+    );
     assert_eq!(
         build.normalized[0], build.normalized[1],
         "stage 1 and stage 2 artifacts differ"
@@ -157,14 +161,8 @@ fn the_compiled_compiler_compiles_programs() {
 
     // A copied function with trusted spans is not the registered callback.
     // The frontend step lives in the private compiler env (WP-02).
-    // B5 (ADR-044): bundle functions live in the function slot — head
-    // order with the value slot as the pre-flip fallback.
-    let Value::Function(callback) = ctx
-        .compiler_env
-        .get_fn("zi-e-step")
-        .or_else(|| ctx.compiler_env.get("zi-e-step"))
-        .unwrap()
-    else {
+    // Frontend bundle functions occupy the function slot exclusively.
+    let Value::Function(callback) = ctx.compiler_env.get_fn("zi-e-step").unwrap() else {
         panic!("missing frontend step");
     };
     ctx.env.set(
@@ -187,8 +185,7 @@ fn the_compiled_compiler_compiles_programs() {
         serde_json::from_str(&bytecode::serialize_module(&stage1).unwrap()).unwrap();
     for function in incomplete["functions"].as_array_mut().unwrap() {
         for instruction in function["code"].as_array_mut().unwrap() {
-            // B5 (ADR-044): compiler helpers are defun — the artifact
-            // declares them through DefineFn ("define-fn"), not Define.
+            // Compiler helpers occupy function slots through DefineFn.
             if (instruction["op"] == "define" || instruction["op"] == "define-fn")
                 && instruction["arg"] == "zc-capture-plan"
             {
@@ -198,11 +195,9 @@ fn the_compiled_compiler_compiles_programs() {
     }
     let incomplete = bytecode::deserialize_module(&incomplete.to_string()).unwrap();
     let fresh = context();
-    // The stage-0 interpreted helpers must not serve compiled-compiler
-    // calls on ANY channel: pre-flip they were borrowed through the value
-    // slot, post-B5 (ADR-044) through the function slot — either way the
-    // borrow evaluates compiler.zio source on the AST, which the observer
-    // rejects. Attach it here too, not only to the main-test context.
+    // Stage-0 interpreted helpers must not serve compiled-compiler calls:
+    // borrowing them would evaluate compiler.zio on the AST, which the
+    // observer rejects. Attach it here as well as the main test context.
     fresh.attach_observer(Arc::new(NoInterpretedFrontend(fresh.source_map.clone())));
     if bytecode::install_compiled_compiler(&fresh, &incomplete).is_ok() {
         assert!(
@@ -223,7 +218,7 @@ fn compiled_and_interpreted_agree_on_behavior() {
         (defn total [xs] (loop [i 0 acc 0]
           (if (>= i (count xs)) acc (recur (+ i 1) (+ acc (nth xs i))))))
         (defn make-adder [k] (fn [x] (+ x k)))
-        {:labels (map classify [-1 0 1])
+        {:labels (map #'classify [-1 0 1])
          :sum (total [1 2 3 4])
          :closure ((make-adder 10) 5)
          :nested {:a [1 #(2 3)]}}

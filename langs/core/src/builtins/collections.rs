@@ -12,22 +12,88 @@ use crate::special::TailResult;
 use crate::value::{NativeFn, NativeMetadata, Value, is_truthy};
 use std::sync::Arc;
 
+fn force_thunk(thunk: Value, engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    let mut result = crate::eval::apply(thunk, Vec::new(), engine)?;
+    loop {
+        match result {
+            TailResult::Value(value) => return Ok(value),
+            TailResult::TailCall(function, args) => {
+                result = crate::eval::apply(function, args, engine)?;
+            }
+            _ => {
+                return Err(EvalError::custom(
+                    "unexpected control result in lambda-list initform",
+                ));
+            }
+        }
+    }
+}
+
+fn arg_ref_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let index = match &args[1] {
+        Value::Integer(index) if *index >= 0 => *index as usize,
+        Value::Integer(_) => {
+            return Err(EvalError::type_error(
+                "non-negative integer",
+                "negative integer",
+            ));
+        }
+        other => {
+            return Err(EvalError::type_error(
+                "non-negative integer",
+                other.value_type(),
+            ));
+        }
+    };
+    let value = match &args[0] {
+        Value::List(items, None) => items.get(index),
+        Value::Nil => None,
+        other => return Err(EvalError::type_error("argument list", other.value_type())),
+    };
+    match value {
+        Some(value) => Ok(value.clone()),
+        None => force_thunk(args[2].clone(), engine),
+    }
+}
+
+fn key_ref_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 3 {
+        return Err(EvalError::wrong_arg_count(3, args.len()));
+    }
+    let Value::Map(map) = &args[0] else {
+        return Err(EvalError::type_error("map", args[0].value_type()));
+    };
+    match map.get(&args[1]) {
+        Some(value) => Ok(value.clone()),
+        None => force_thunk(args[2].clone(), engine),
+    }
+}
 // ── Registration metadata (query service, ZIO-004) ─────────────────
 // Static metadata is bound to the NativeFn identity at its registration
 // site; the doc text follows `docs/libdoc-convention.md`, first line
 // `(name args) — summary`.
 
+static ARG_REF_META: NativeMetadata = NativeMetadata {
+    params: &["args", "index", "default-thunk"],
+    rest: None,
+    doc: "(%arg-ref args index default-thunk) — compiler internal: read an optional argument by position, evaluating the zero-argument default thunk only when the argument is absent.",
+    category: "compiler-internal",
+};
+
+static KEY_REF_META: NativeMetadata = NativeMetadata {
+    params: &["keys", "key", "default-thunk"],
+    rest: None,
+    doc: "(%key-ref keys key default-thunk) — compiler internal: read a keyword argument, evaluating the zero-argument default thunk only when the key is absent.",
+    category: "compiler-internal",
+};
+
 static MAP_META: NativeMetadata = NativeMetadata {
     params: &["f", "coll"],
     rest: Some("coll ..."),
     doc: "(map f coll coll ...) — apply f to the elements of one or more collections, position by position, and return a list holding the results, in order. Two or more collections walk together and stop at the shortest one (Clojure truncation). f is a function value: pass #'name or a fn. Example: (map #'inc [1 2 3]) => (2 3 4); (map #'+ [1 2] [3 4]) => (4 6).",
-    category: "collections",
-};
-
-static FILTER_META: NativeMetadata = NativeMetadata {
-    params: &["pred", "coll"],
-    rest: None,
-    doc: "(filter pred coll) — return a list of the elements of a list or vector for which pred is truthy, preserving order. Example: (filter even? [1 2 3 4]) => (2 4).",
     category: "collections",
 };
 
@@ -930,39 +996,6 @@ pub fn map_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
     Ok(Value::from_spine(Arc::new(result)))
 }
 
-pub fn filter_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::wrong_arg_count(2, args.len()));
-    }
-    let pred = args[0].clone();
-    let coll = args[1].clone();
-    let items = match &coll {
-        Value::List(v, _) => v,
-        Value::Vector(v) => v,
-        // ADR-069: a set is a collection — its members are the
-        // sequence the predicate walks.
-        Value::Set(set) => set.items(),
-        // ADR-053: nil is the empty list.
-        Value::Nil => return Ok(Value::Nil),
-        other => return Err(EvalError::type_error("sequential", other.value_type())),
-    };
-    let mut result = Vector::new();
-    for item in items.iter() {
-        let mut r = crate::eval::apply(pred.clone(), vec![item.clone()], engine)?;
-        let v = loop {
-            match r {
-                TailResult::Value(v) => break v,
-                TailResult::TailCall(f, a) => r = crate::eval::apply(f, a, engine)?,
-                _ => return Err(EvalError::custom("unexpected recur in filter")),
-            }
-        };
-        if is_truthy(&v) {
-            result.push_back(item.clone());
-        }
-    }
-    Ok(Value::from_spine(Arc::new(result)))
-}
-
 pub fn reduce_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
@@ -1469,21 +1502,21 @@ pub fn sort_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
 
 pub fn register(env: &Gc<Env>) {
     // Cons / List
-    env.set(
+    env.set_fn(
         "cons".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("cons", cons).with_metadata(&CONS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "car".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("car", car).with_metadata(&CAR_META))),
     );
-    env.set(
+    env.set_fn(
         "cdr".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("cdr", cdr).with_metadata(&CDR_META))),
     );
-    env.set(
+    env.set_fn(
         "list".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("list", list).with_metadata(&LIST_META),
@@ -1492,37 +1525,37 @@ pub fn register(env: &Gc<Env>) {
     // ADR-053 别名层/点对语义: the CL list natives, natively
     // registered — length, append, member (tail-returning), list*
     // (pair constructor) and mapcar (the CL spelling of map).
-    env.set(
+    env.set_fn(
         "length".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("length", length).with_metadata(&LENGTH_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "append".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("append", append).with_metadata(&APPEND_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "member".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("member", member).with_metadata(&MEMBER_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "list-parts".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("list-parts", list_parts_fn).with_metadata(&LIST_PARTS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "list*".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("list*", list_star).with_metadata(&LIST_STAR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "mapcar".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("mapcar", map_fn).with_metadata(&MAPCAR_META),
@@ -1530,43 +1563,37 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Sequence operations
-    env.set(
+    env.set_fn(
         "map".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("map", map_fn).with_metadata(&MAP_META),
         )),
     );
-    env.set(
-        "filter".into(),
-        Value::NativeFunction(Arc::new(
-            NativeFn::new("filter", filter_fn).with_metadata(&FILTER_META),
-        )),
-    );
-    env.set(
+    env.set_fn(
         "reduce".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("reduce", reduce_fn).with_metadata(&REDUCE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "apply".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("apply", apply_fn).with_metadata(&APPLY_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "funcall".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("funcall", funcall_fn).with_metadata(&FUNCALL_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "get".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("get", get_fn).with_metadata(&GET_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "count".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("count", count_fn).with_metadata(&COUNT_META),
@@ -1574,31 +1601,31 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // ── Map operations ─────────────────────────────────────────────────
-    env.set(
+    env.set_fn(
         "hash-map".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("hash-map", hash_map).with_metadata(&HASH_MAP_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "put".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("put", put_fn).with_metadata(&PUT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "keys".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("keys", keys_fn).with_metadata(&KEYS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "vals".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("vals", vals_fn).with_metadata(&VALS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "dissoc".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("dissoc", dissoc_fn).with_metadata(&DISSOC_META),
@@ -1606,19 +1633,19 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Vector operations
-    env.set(
+    env.set_fn(
         "vector".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("vector", vector_fn).with_metadata(&VECTOR_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "vector-conj".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("vector-conj", vector_conj_fn).with_metadata(&VECTOR_CONJ_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "conj".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("conj", conj).with_metadata(&CONJ_META),
@@ -1629,43 +1656,43 @@ pub fn register(env: &Gc<Env>) {
     // `(set a b c)`), `set?` the predicate, and `set-conj` /
     // `set-disj` / `set-contains?` the member operations the stdlib
     // and libs/std/persistent.zio share.
-    env.set(
+    env.set_fn(
         "set".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("set", set_fn).with_metadata(&SET_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "set-conj".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("set-conj", set_conj).with_metadata(&SET_CONJ_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "set-disj".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("set-disj", set_disj).with_metadata(&SET_DISJ_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "set-contains?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("set-contains?", set_contains).with_metadata(&SET_CONTAINS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "disj".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("disj", disj).with_metadata(&DISJ_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "into".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("into", into).with_metadata(&INTO_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "unique".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("unique", unique).with_metadata(&UNIQUE_META),
@@ -1673,22 +1700,34 @@ pub fn register(env: &Gc<Env>) {
     );
 
     // Sequence generation and sorting
-    env.set(
+    env.set_fn(
         "range".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("range", range_fn).with_metadata(&RANGE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "slice".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("slice", slice_fn).with_metadata(&SLICE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "sort".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("sort", sort_fn).with_metadata(&SORT_META),
+        )),
+    );
+    env.set_fn(
+        "%arg-ref".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("%arg-ref", arg_ref_fn).with_metadata(&ARG_REF_META),
+        )),
+    );
+    env.set_fn(
+        "%key-ref".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("%key-ref", key_ref_fn).with_metadata(&KEY_REF_META),
         )),
     );
 }

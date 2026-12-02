@@ -461,83 +461,83 @@ pub fn resource_list(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, E
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "print".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("print", print_fn).with_metadata(&PRINT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "println".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("println", println).with_metadata(&PRINTLN_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "prn".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("prn", prn).with_metadata(&PRN_META))),
     );
-    env.set(
+    env.set_fn(
         "read-line".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("read-line", read_line).with_metadata(&READ_LINE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "pprint".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("pprint", pprint_fn).with_metadata(&PPRINT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "file-exists?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("file-exists?", file_exists_fn).with_metadata(&FILE_EXISTS_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "read-string".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("read-string", read_string_fn).with_metadata(&READ_STRING_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "load".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("load", do_load).with_metadata(&LOAD_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "slurp".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("slurp", slurp).with_metadata(&SLURP_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "spit".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("spit", spit).with_metadata(&SPIT_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "slurp-bytes".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("slurp-bytes", slurp_bytes).with_metadata(&SLURP_BYTES_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "spit-bytes".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("spit-bytes", spit_bytes).with_metadata(&SPIT_BYTES_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "resource-slurp".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("resource-slurp", resource_slurp).with_metadata(&RESOURCE_SLURP_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "resource-list".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("resource-list", resource_list).with_metadata(&RESOURCE_LIST_META),

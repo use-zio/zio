@@ -54,7 +54,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     let engines = Engines::default();
 
     let engines_for_new = engines.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/new".into(),
         native("js/new", move |args, _| {
             expect(args, 0)?;
@@ -64,7 +64,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     );
 
     let engines_for_eval = engines.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/eval".into(),
         native("js/eval", move |args, _| {
             expect(args, 2)?;
@@ -77,7 +77,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     );
 
     let engines_for_call = engines.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/call".into(),
         native("js/call", move |args, _engine| {
             expect(args, 2)?;
@@ -95,7 +95,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     );
 
     let engines_for_call_this = engines.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/call-this".into(),
         native("js/call-this", move |args, _engine| {
             expect(args, 4)?;
@@ -116,7 +116,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     );
 
     let engines_for_get = engines.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/get".into(),
         native("js/get", move |args, _| {
             expect(args, 3)?;
@@ -129,7 +129,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     );
 
     let engines_for_set = engines.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/set".into(),
         native("js/set", move |args, _| {
             expect(args, 4)?;
@@ -146,7 +146,7 @@ pub fn register(ctx: Rc<EvalContext>) {
     // synchronous: a JS promise around it is the caller's business.
     let engines_for_on = engines.clone();
     let ctx_for_callbacks = Rc::clone(&ctx);
-    ctx.env.set(
+    ctx.env.set_fn(
         "js/on".into(),
         native("js/on", move |args, _engine| {
             expect(args, 3)?;

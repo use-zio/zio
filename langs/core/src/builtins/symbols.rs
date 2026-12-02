@@ -56,7 +56,7 @@ pub fn gensym(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "gensym".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("gensym", gensym).with_metadata(&GENSYM_META),

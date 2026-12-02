@@ -42,7 +42,7 @@ mod tests {
         let src = "
             (defn mk [k] (fn [x] (+ x k)))
             (def a (mk 10))
-            (a 5)
+            (funcall a 5)
         ";
         let v = run_source(&c, "t", src).unwrap();
         assert_eq!(v, Value::Integer(15));

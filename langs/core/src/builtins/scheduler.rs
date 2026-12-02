@@ -358,7 +358,7 @@ pub fn register(env: &Gc<Env>) {
         f: impl Fn(&[Value], &dyn crate::context::EvalEngine) -> Result<Value, EvalError> + 'static,
         meta: &'static NativeMetadata,
     ) {
-        env.set(
+        env.set_fn(
             name.into(),
             Value::NativeFunction(std::sync::Arc::new(
                 crate::value::NativeFn::new(name, f).with_metadata(meta),

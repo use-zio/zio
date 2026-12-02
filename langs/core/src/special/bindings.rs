@@ -48,8 +48,8 @@ pub fn do_defn(
     env: &Gc<Env>,
     _engine: &dyn EvalEngine,
 ) -> Result<TailResult, EvalError> {
-    let (name, definition_site) = match &args.first() {
-        Some(Sexp::Symbol(s, span)) => (s.clone(), *span),
+    let name = match &args.first() {
+        Some(Sexp::Symbol(s, _)) => s.clone(),
         Some(other) => {
             return Err(EvalError::invalid_form(format!(
                 "defn requires a symbol, got {}",
@@ -58,15 +58,12 @@ pub fn do_defn(
         }
         None => return Err(EvalError::wrong_arg_count_min(3, args.len())),
     };
-    // Multi-arity clauses: `(defn name ([x] …) ([x y] …))`. The params
-    // slot is a list of clauses; the single-arity shape `(defn name [x]
-    // …)` is untouched.
+    // Multi-arity clauses share the same slot as defun: defn is a
+    // permanent spelling alias, not a Lisp-1 compatibility form.
     if args.len() >= 2 && is_clause_list(&args[1]) {
         let fn_val = dispatcher_function(&args[1..], env)?;
-        // ADR-080: the attached doc lifts onto the function value.
         crate::doc::set_value_documentation(&fn_val, doc.clone());
-        env.begin_definition(name.clone(), definition_site);
-        env.set(name, fn_val.clone());
+        env.set_fn(name, fn_val.clone());
         return Ok(TailResult::Value(fn_val));
     }
     if args.len() < 3 {
@@ -74,7 +71,6 @@ pub fn do_defn(
     }
     let parsed = expand_fn_params(&args[1])?;
     let body = compose_body(&parsed.wrap, args[2..].to_vec())?;
-
     let fn_val = Value::Function(Gc::new(Function {
         params: parsed.params,
         rest_param: parsed.rest_param,
@@ -83,11 +79,8 @@ pub fn do_defn(
         compiled: None,
         doc: Default::default(),
     }));
-    // ADR-080: the attached doc lifts onto the function value — the doc
-    // belongs to the value, so every alias of it carries the doc.
     crate::doc::set_value_documentation(&fn_val, doc.clone());
-    env.begin_definition(name.clone(), definition_site);
-    env.set(name, fn_val.clone());
+    env.set_fn(name, fn_val.clone());
     Ok(TailResult::Value(fn_val))
 }
 
@@ -189,14 +182,8 @@ pub fn do_defmacro(
         compiled: None,
         doc: Default::default(),
     }));
-    // ADR-080: the attached doc lifts onto the macro value.
     crate::doc::set_value_documentation(&macro_val, doc.clone());
-    // ADR-044: macros are dual-installed — the function slot serves
-    // head-order resolution and `(function name)`; the value slot keeps
-    // every legacy macro channel (compile-time :lookup, macroexpand
-    // natives, image round-trips) working unchanged.
-    env.set_fn(name.clone(), macro_val.clone());
-    env.set(name, macro_val.clone());
+    env.set_fn(name, macro_val.clone());
     Ok(TailResult::Value(macro_val))
 }
 
@@ -207,8 +194,7 @@ pub fn do_defmacro(
 /// definition-site span riding the head symbol, so the hygiene layer
 /// can attribute expansion-time errors to the macro definition while
 /// `defmacro` keeps attributing to the call site (frozen contract).
-/// Dual-installed exactly like `defmacro` (ADR-044): expansion goes
-/// through `apply_macro`, which routes the head to the hygiene layer.
+/// Stored only in the function namespace (ADR-087).
 pub fn do_defsyntax(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -252,19 +238,16 @@ pub fn do_defsyntax(
         compiled: None,
         doc: Default::default(),
     }));
-    env.set_fn(name.clone(), macro_val.clone());
-    env.set(name, macro_val.clone());
+    env.set_fn(name, macro_val.clone());
     Ok(TailResult::Value(macro_val))
 }
 
 // ── defun (ADR-044 Lisp-2) ────────────────────────────────────────
 
-/// `(defun name [params] body…)` — writes the FUNCTION slot (the head
-/// namespace). B2 ships the vector form (single arity plus the L1
-/// clause-list multi-arity, same machinery as `defn`); the CL lambda-list
-/// paren form (`&optional`/`&rest`/`&key`) lands in B3. The head-position
-/// value of a defun is not a value-namespace binding: read it with
-/// `#'name` / `(function name)`.
+/// `(defun name [params] body…)` — binds the function namespace. The
+/// vector, multi-arity, and CL lambda-list forms share the parameter
+/// expansion machinery. `defn` is its permanent spelling alias. Read a
+/// named function with `#'name` / `(function name)`.
 pub fn do_defun(
     args: &[Sexp],
     doc: &FormDoc,
@@ -315,10 +298,8 @@ pub fn do_defun(
 
 // ── function (ADR-044) ────────────────────────────────────────────
 
-/// `(function x)` / `#'x` — the function-namespace read, resolved in head
-/// order: function-slot chain, then the value fallback (defn names stay
-/// referable), then qualified modules, then the engine root beyond the
-/// lexical chain. `(function (lambda …))` evaluates the lambda.
+/// `(function x)` / `#'x` reads only the function namespace. Function-valued
+/// variables remain in the value namespace and require explicit `funcall`.
 pub fn do_function(
     args: &[Sexp],
     env: &Gc<Env>,
@@ -326,20 +307,10 @@ pub fn do_function(
 ) -> Result<TailResult, EvalError> {
     match args.first() {
         Some(Sexp::Symbol(s, _)) => {
-            if let Some(value) = env.get_fn(s) {
+            if let Some(value) = env.get_fn_checked(s)?.or(engine.env().get_fn_checked(s)?) {
                 return Ok(TailResult::Value(value));
             }
-            if let Some(value) = env.get_checked(s)? {
-                return Ok(TailResult::Value(value));
-            }
-            if let Some(value) = crate::special::module_forms::resolve_qualified(engine, s) {
-                return Ok(TailResult::Value(value));
-            }
-            let root = engine.env();
-            if let Some(value) = root.get_fn(s) {
-                return Ok(TailResult::Value(value));
-            }
-            if let Some(value) = root.get_checked(s)? {
+            if let Some(value) = crate::special::module_forms::resolve_qualified_fn(engine, s) {
                 return Ok(TailResult::Value(value));
             }
             // A special-form name dispatches by name and never sits in a

@@ -41,9 +41,9 @@ fn normal_path_runs_hooks_around_the_body() {
         r#"(def trace [])
            (def note (fn [x] (set! trace (conj trace x)) nil))
            (def r (dynamic-wind
-                    (fn [] (note :before))
-                    (fn [] (note :body) :value)
-                    (fn [] (note :after))))
+                    (fn [] (funcall note :before))
+                    (fn [] (funcall note :body) :value)
+                    (fn [] (funcall note :after))))
            [trace r]"#,
     );
     let v = items(&out);
@@ -72,13 +72,13 @@ fn error_escape_runs_exit_hooks_innermost_first() {
            (def r (restart-case
                     (with-handlers ((boom (fn [c] (invoke-restart 'recover 42))))
                       (dynamic-wind
-                        (fn [] (note :in1))
+                        (fn [] (funcall note :in1))
                         (fn []
                           (dynamic-wind
-                            (fn [] (note :in2))
+                            (fn [] (funcall note :in2))
                             (fn [] (error! 'boom))
-                            (fn [] (note :out2))))
-                        (fn [] (note :out1))))
+                            (fn [] (funcall note :out2))))
+                        (fn [] (funcall note :out1))))
                     (recover [v] [v :recovered])))
            [trace r]"#,
     );
@@ -122,10 +122,10 @@ fn continuation_escape_and_reentry() {
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def saved nil)
              (def r (dynamic-wind
-                      (fn [] (note :before))
+                      (fn [] (funcall note :before))
                       (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
-                      (fn [] (note :after))))
-             (if (= r :body) (saved :resumed) nil)
+                      (fn [] (funcall note :after))))
+             (if (= r :body) (funcall saved :resumed) nil)
              trace)"#,
     );
     assert_eq!(
@@ -158,14 +158,14 @@ fn nested_reentry_runs_entry_hooks_outermost_first() {
              (def saved nil)
              (def resumed? false)
              (dynamic-wind
-               (fn [] (note :in-outer))
+               (fn [] (funcall note :in-outer))
                (fn []
                  (dynamic-wind
-                   (fn [] (note :in-inner))
+                   (fn [] (funcall note :in-inner))
                    (fn [] (call-cc (fn [c] (do (set! saved c) :body))))
-                   (fn [] (note :out-inner))))
-               (fn [] (note :out-outer)))
-             (if (not resumed?) (do (set! resumed? true) (saved :resumed)) nil)
+                   (fn [] (funcall note :out-inner))))
+               (fn [] (funcall note :out-outer)))
+             (if (not resumed?) (do (set! resumed? true) (funcall saved :resumed)) nil)
              trace)"#,
     );
     assert_eq!(
@@ -195,9 +195,9 @@ fn same_extent_invocation_re_runs_neither_hook() {
         r#"(def trace [])
            (def note (fn [x] (set! trace (conj trace x)) nil))
            (def r (dynamic-wind
-                    (fn [] (note :before))
+                    (fn [] (funcall note :before))
                     (fn [] (call-cc (fn [c] (funcall c :delivered))))
-                    (fn [] (note :after))))
+                    (fn [] (funcall note :after))))
            [trace r]"#,
     );
     let v = items(&out);
@@ -229,11 +229,11 @@ fn multi_shot_reentry_re_establishes_the_extent_each_time() {
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage (dynamic-wind
-                          (fn [] (note :in))
+                          (fn [] (funcall note :in))
                           (fn [] (call-cc (fn [c] (do (set! k c) :first))))
-                          (fn [] (note :out))))
-             (if (= stage :first) (k :second) nil)
-             (if (= stage :second) (k :third) nil)
+                          (fn [] (funcall note :out))))
+             (if (= stage :first) (funcall k :second) nil)
+             (if (= stage :second) (funcall k :third) nil)
              [stage (count trace)])"#,
     );
     let v = items(&out);
@@ -261,11 +261,11 @@ fn unwind_protect_and_wind_re_establish_together() {
              (def resumed? false)
              (def r (unwind-protect
                       (dynamic-wind
-                        (fn [] (note :wind-in))
+                        (fn [] (funcall note :wind-in))
                         (fn [] (call-cc (fn [c] (do (set! k c) :body))))
-                        (fn [] (note :wind-out)))
-                      (note :cleanup)))
-             (if (not resumed?) (do (set! resumed? true) (k :resumed)) nil)
+                        (fn [] (funcall note :wind-out)))
+                      (funcall note :cleanup)))
+             (if (not resumed?) (do (set! resumed? true) (funcall k :resumed)) nil)
              trace)"#,
     );
     // ADR-063: the wind hooks replay on re-entry (replayable extents),
@@ -301,10 +301,10 @@ fn escaped_extent_reenters_with_its_cleanup_already_discharged() {
              (def k nil)
              (def stage 0)
              (def r (unwind-protect
-                      (do (call-cc (fn [c] (set! k c))) (note :body-end))
-                      (note :cleanup)))
+                      (do (call-cc (fn [c] (set! k c))) (funcall note :body-end))
+                      (funcall note :cleanup)))
              (set! stage (+ stage 1))
-             (if (= stage 1) (k :reentry) nil)
+             (if (= stage 1) (funcall k :reentry) nil)
              trace)"#,
     );
     // First pass: body ends (:body-end), extent exits normally, cleanup
@@ -338,11 +338,11 @@ fn rooted_extent_survives_collection_and_re_enters() {
              (def note (fn [x] (set! trace (conj trace x)) nil))
              (def k nil)
              (def stage (dynamic-wind
-                          (fn [] (note :in))
+                          (fn [] (funcall note :in))
                           (fn [] (call-cc (fn [c] (do (set! k c) :first))))
-                          (fn [] (note :out))))
+                          (fn [] (funcall note :out))))
              (if (= stage :first)
-               (do (gc-collect) (k :second))
+               (do (gc-collect) (funcall k :second))
                nil)
              stage)"#,
     );
@@ -369,8 +369,8 @@ fn before_hook_error_opens_no_extent() {
                     (with-handlers ((early (fn [c] (invoke-restart 'skip))))
                       (dynamic-wind
                         (fn [] (error! 'early))
-                        (fn [] (note :body) :value)
-                        (fn [] (note :after-ran))))
+                        (fn [] (funcall note :body) :value)
+                        (fn [] (funcall note :after-ran))))
                     (skip [] :skipped)))
            [trace r]"#,
     );
@@ -422,9 +422,9 @@ fn wire_roundtrip_preserves_winds() {
     let src = r#"(def trace [])
                   (def note (fn [x] (set! trace (conj trace x)) nil))
                   (def r (dynamic-wind
-                           (fn [] (note :before))
+                           (fn [] (funcall note :before))
                            (fn [] :body)
-                           (fn [] (note :after))))
+                           (fn [] (funcall note :after))))
                   [trace r]"#;
     let io = std::sync::Arc::new(zio_core::io::BufferIoHost::default());
     let ctx = bootstrap::language_context_with_io(bootstrap::ModuleRoots::empty(), io)

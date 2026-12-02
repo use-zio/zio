@@ -3,7 +3,7 @@
 ;; AST / explicit compile_source + execute_module parity: toolchain_contract.rs.
 
 (defun make-adder [k] (fn [x] (+ x k)))
-(println ((make-adder 10) 5))
+(println (funcall (make-adder 10) 5))
 (println (let* [x 2 y (+ x 3)] (* x y)))
 (println (let [x 3] `(+ ,x 1)))
 (println (< 9007199254740993 9007199254740994))
@@ -16,7 +16,7 @@
 (defun make-counter []
   (let [n 0] (fn [] (do (set! n (+ n 1)) n))))
 (def counter (make-counter))
-(println [(counter) (counter)])
+(println [(funcall counter) (funcall counter)])
 
 ;; Ordinary arguments evaluate left to right; special-form and short-circuits.
 (def order [])

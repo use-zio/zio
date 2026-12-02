@@ -332,10 +332,18 @@ struct ThreadHeap(Rc<Heap>);
 
 impl Drop for ThreadHeap {
     fn drop(&mut self) {
-        // Reclaim unreachable cycles (e.g., env <-> closure) when a thread
-        // exits; otherwise those cells keep `Rc<Heap>` handles alive and
-        // pin the whole heap after the thread is gone.
-        self.0.collect();
+        // Dropping a swept cell can release an opaque native root into
+        // another cycle that this sweep had already marked. Keep collecting
+        // while each pass frees cells, stopping at any remaining host roots.
+        let mut live = self.0.cells.borrow().len();
+        while live != 0 {
+            self.0.collect();
+            let remaining = self.0.cells.borrow().len();
+            if remaining >= live {
+                break;
+            }
+            live = remaining;
+        }
     }
 }
 

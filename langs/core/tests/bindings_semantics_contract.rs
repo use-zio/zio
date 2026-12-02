@@ -170,8 +170,8 @@ fn initializer_closures_capture_the_outer_environment() {
     assert_faces_value(
         &ctx,
         "(def mk (fn [] (let ((c 0)) (fn [] (set! c (+ c 1)) c)))) \
-         (def f1 (mk)) (def f2 (mk)) \
-         [(f1) (f2) (f1) (f2)]",
+         (def f1 (funcall mk)) (def f2 (funcall mk)) \
+         [(funcall f1) (funcall f2) (funcall f1) (funcall f2)]",
         "[1 1 2 2]",
     );
 }

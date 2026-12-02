@@ -315,8 +315,8 @@ fn a_mixed_collection_has_no_default_order() {
     expect_rejection("(sort [#\\a])", "type error");
     // The explicit comparator is always available.
     assert_values(&[
-        ("(str (sort < [3 1 2]))", "\"[1 2 3]\""),
-        ("(str (sort > [3 1 2]))", "\"[3 2 1]\""),
+        ("(str (sort #'< [3 1 2]))", "\"[1 2 3]\""),
+        ("(str (sort #'> [3 1 2]))", "\"[3 2 1]\""),
         (
             "(str (sort (fn [a b] (< (mod a 3) (mod b 3))) [3 6 1 4]))",
             "\"[3 6 1 4]\"",

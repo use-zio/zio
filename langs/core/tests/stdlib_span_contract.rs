@@ -92,7 +92,7 @@ fn user_raised_errors_keep_their_own_position() {
 #[test]
 fn stdlib_error_inside_a_user_callback_names_the_callback_call_site() {
     let (ctx, _io) = context();
-    let src = "(defn probe [x] (nth [1 2] x))\n(map probe [5])\n";
+    let src = "(defn probe [x] (nth [1 2] x))\n(map #'probe [5])\n";
     for (face, result) in eval_on_faces(&ctx, src) {
         let error = result.unwrap_err().to_string();
         let expected = match face {

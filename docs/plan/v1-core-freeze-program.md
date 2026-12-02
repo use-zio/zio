@@ -6,6 +6,8 @@
 
 本文件记录将 Zio 从 `v0.7.5` 推进至 **v1.0 可用初版冻结语义** 的分阶段实施计划、源码改造面、先行的合同测试清单与阶段门。语言规范正文不写在此处；所有实现变更遵循 `AGENTS.md` 合同先行与五门验收纪律。
 
+**发行版本待决**。当前工作区、CHANGELOG 与 npm 版本沿用 `0.7.5`。ADR-087 的语言语义里程碑为 `v1.0`。[发行流程](release.md)中的 `v0.1.0` 候选流程涉及版本回退，须先裁决首发口径，再执行对应发行演练。
+
 ---
 
 ## 一、总览与阶段依赖
@@ -57,6 +59,10 @@ flowchart LR
    - 新建 `langs/core/tests/lisp2_pure_contract.rs`：验证 `(let [list 42] (list 1 2))`、`(map #'+ …)` vs `(map + …)` 拒绝、`defn`/`defgeneric` 进函数槽、`-> (call f a)`、`filter`/`str-join` 单一实现。
    - 新建 `langs/core/tests/lambda_list_lazy_initform_contract.rs`：验证传入实参时不触发 `initform` 副作用、后序 `initform` 引用前序参数、外层遮蔽 `get`/`count` 不破坏脱糖。
 5. **退出条件**：上述新合同 + 既有 `lisp2_contract` + `lisp2_strict_head_contract` 全绿；`self-build` 字节相等。
+
+**Phase 1 本地验收**（Linux x86-64，基线 `5fcb5e3`）。默认并发下，core `contracts` 通过 1,028 项，测试进程峰值 RSS 约 1.66 GiB。workspace 通过 1,516 项，Python 绑定通过 13 项。workspace 本轮复用先前 release profile 的 self-hosting 4/4 结果。该轮自举发生在堆生命周期修复前，三阶段归一化产物逐字节相等，长度均为 1,939,695 字节。完整 CI Clippy、格式、项目状态、重建 WASM、Node 加载、原生 CLI、LSP 和 MCP smoke 的退出码均为 0。
+
+两次先前的 workspace 运行由内核终止，`contracts` 的匿名 RSS 分别达到 12.4 GiB 与 14.6 GiB。前端临时句柄现随调用释放，线程退出时继续回收在 sweep 中刚失去根的环。两条堆生命周期回归先分别复现残留 79 个活单元和线程退出后的存活对象，再随完整套件通过。在线项目未同步。
 
 ---
 
@@ -149,6 +155,8 @@ flowchart LR
 1. **依赖合拢**：`apps/groiz` 与 `apps/loom` 解除 `../../loom/zio` 旧指针，统一指向 monorepo 根 `zio/`。
 2. **按 v1.0 语义重写**：`zio/apps/server`、`apps/groiz`、`apps/loom` 全面迁移至全 `/` 声明式模块、彻底 Lisp-2 `#'`、`try/catch` 宏与结构化条件（删除业务层手写 `*error*` 字符串剥壳与 `load` 拼接）。
 3. **端到端验收**：三大应用完整启动与业务集成测试通过，完成 v1.0 发行准备。
+
+`groiz` 与 `loom` 按仓库边界在各自仓库迁移。Phase 6 开始时应在上层工作区核对实际依赖指针，再落地第 1 项。
 
 ---
 

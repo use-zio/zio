@@ -17,6 +17,23 @@
              reserved (put (put s :locals (+ i 1)) :forward
                         (put (get s :forward) name [:local i]))]
         (zc-emit reserved [:declare i (str name) fallback])))))
+(defun zc-reserve-shadow [s name]
+  ;; flet/labels own a fresh function-storage slot even when the same name
+  ;; is already owned by a value parameter or outer local.
+  (let* [i (get s :locals)
+         fallback (get (get s :env) name [:global (str name)])
+         reserved (put (put s :locals (+ i 1)) :forward
+                    (put (get s :forward) name [:local i]))]
+    (zc-emit reserved [:declare i (str name) fallback])))
+(defun zc-reserve-function [s name]
+  (if (get (get s :fn-slots {}) name nil) s
+    (let* [i (get s :locals)
+           binding [:local i]
+           reserved (put (put s :locals (+ i 1)) :forward
+                     (put (get s :forward) name binding))
+           marked (put reserved :fn-slots
+                   (put (get reserved :fn-slots {}) name binding))]
+      (zc-emit marked [:declare i (str name) nil]))))
 ;; Definitions reserve an uninitialized lexical cell: the declaration is
 ;; visible throughout the activation and shadows the outer binding.
 (defun zc-reserve-definition [s name]
@@ -99,12 +116,12 @@
                   (zc-reserve-form
                     (if (symbol? name) (zc-reserve-definition def-state name) def-state)
                     (zc-get x 2))))
-              ((= op 'defn)
+              ((or (= op 'defn) (= op 'defun))
                 (let* [name (compiler/datum (zc-get x 1))
                        name-node (zc-get (get raw :children) 1)
                        name-position (zc-position name-node)
                        def-state (if name-position (put positioned :position name-position) positioned)]
-                  (if (symbol? name) (zc-reserve-definition def-state name) def-state)))
+                  (if (symbol? name) (zc-reserve-function def-state name) def-state)))
               ((= op 'quasiquote) (zc-reserve-quasi positioned (zc-get x 1) 1))
               ((or (= op 'fn) (= op 'let) (= op 'let*) (= op 'loop)
                    (= op 'module) (= op 'defmacro) (= op 'defmethod)

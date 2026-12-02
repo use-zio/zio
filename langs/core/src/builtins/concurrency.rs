@@ -340,43 +340,43 @@ pub fn recv_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalEr
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "future-call".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("future-call", future_call_fn).with_metadata(&FUTURE_CALL_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "promise".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("promise", promise_fn).with_metadata(&PROMISE_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "deliver".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("deliver", deliver_fn).with_metadata(&DELIVER_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "deref".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("deref", deref_fn).with_metadata(&DEREF_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "chan".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("chan", chan_fn).with_metadata(&CHAN_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "send!".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("send!", send_fn).with_metadata(&SEND_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "recv!".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("recv!", recv_fn).with_metadata(&RECV_META),

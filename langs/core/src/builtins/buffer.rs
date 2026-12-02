@@ -178,32 +178,32 @@ pub fn buffer_to_string_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<V
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "buffer->string".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("buffer->string", buffer_to_string_fn)
                 .with_metadata(&BUFFER_TO_STRING_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "bytes".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("bytes", bytes_fn).with_metadata(&BYTES_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "buffer-length".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("buffer-length", buffer_length_fn).with_metadata(&BUFFER_LENGTH_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "buffer-get".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("buffer-get", buffer_get_fn).with_metadata(&BUFFER_GET_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "buffer-set!".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("buffer-set!", buffer_set_fn).with_metadata(&BUFFER_SET_META),

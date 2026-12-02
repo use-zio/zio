@@ -201,7 +201,7 @@ fn compiled_functions_reference_their_module_once() {
     let result = bytecode::execute_module(&ctx, &module).expect("run");
     let _ = result;
     // Take the compiled function value out of the module's global install.
-    let function = ctx.env.get("f").expect("compiled f");
+    let function = ctx.env.get_fn("f").expect("compiled f");
     let Value::Function(function) = function else {
         panic!("expected compiled function");
     };
@@ -390,11 +390,11 @@ fn save_restore_round_trips_shared_mutable_binding() {
     bind(&ctx2, "get", get);
     bind(&ctx2, "bump", bump);
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "bump.zio", "(bump)").unwrap(),
+        bootstrap::eval_source(&ctx2, "bump.zio", "(funcall bump)").unwrap(),
         Value::Integer(1)
     );
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "get.zio", "(get)").unwrap(),
+        bootstrap::eval_source(&ctx2, "get.zio", "(funcall get)").unwrap(),
         Value::Integer(1),
         "setter and getter must share the restored binding cell"
     );
@@ -419,7 +419,7 @@ fn self_referential_environment_survives_the_round_trip() {
     assert_eq!(function.env.get("f"), Some(restored[0].clone()));
     bind(&ctx2, "spin", restored[0].clone());
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "call-spin.zio", "(spin)").unwrap(),
+        bootstrap::eval_source(&ctx2, "call-spin.zio", "(funcall spin)").unwrap(),
         restored[0],
         "calling the restored closure returns the same object"
     );
@@ -429,11 +429,11 @@ fn self_referential_environment_survives_the_round_trip() {
 fn restored_macro_expands_in_the_new_context() {
     let ctx1 = context();
     bootstrap::eval_source(&ctx1, "macro.zio", "(defmacro twice [e] `(+ ,e ,e))").expect("macro");
-    let macro_value = ctx1.env.get("twice").expect("twice");
+    let macro_value = ctx1.env.get_fn("twice").expect("twice");
     let image = save::save_image(&ctx1, &[macro_value], &ImageLimits::default()).expect("save");
     let ctx2 = context();
     let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
-    bind(&ctx2, "twice", restored[0].clone());
+    ctx2.env.set_fn("twice".into(), restored[0].clone());
     let expanded = bootstrap::eval_source(&ctx2, "expand.zio", "(macroexpand-1 '(twice 3))")
         .expect("macroexpand");
     assert_eq!(
@@ -486,7 +486,7 @@ fn class_dispatch_works_after_restore() {
             (defgeneric describe-widget [w])
             (defmethod describe-widget ((w Widget)) (slot-value w :label))
             (def box (make-instance Widget :label \"kept\"))
-            {:box box :describe describe-widget})",
+            {:box box :describe #'describe-widget})",
     )
     .expect("classes");
     let image = save::save_image(&ctx1, &[roots], &ImageLimits::default()).expect("save");
@@ -498,8 +498,8 @@ fn class_dispatch_works_after_restore() {
         "describe-widget",
         map_entry(&restored[0], "describe"),
     );
-    let dispatched =
-        bootstrap::eval_source(&ctx2, "dispatch.zio", "(describe-widget box)").expect("dispatch");
+    let dispatched = bootstrap::eval_source(&ctx2, "dispatch.zio", "(funcall describe-widget box)")
+        .expect("dispatch");
     assert_eq!(dispatched, Value::String("kept".into()));
 }
 
@@ -560,7 +560,7 @@ fn image_session_example_round_trips_end_to_end() {
     );
     let source = std::fs::read_to_string(example).expect("example source");
     let roots = bootstrap::eval_source(&ctx1, "image-session.zio", &source).expect("example");
-    let macro_value = ctx1.env.get("twice").expect("twice macro");
+    let macro_value = ctx1.env.get_fn("twice").expect("twice macro");
     let image = save::save_image(
         &ctx1,
         &[roots.clone(), macro_value],
@@ -576,18 +576,23 @@ fn image_session_example_round_trips_end_to_end() {
     bind(&ctx2, "get", map_entry(&restored[0], "get"));
     bind(&ctx2, "bump", map_entry(&restored[0], "bump"));
     bind(&ctx2, "spin", map_entry(&restored[0], "spin"));
-    bind(&ctx2, "twice", restored[1].clone());
+    ctx2.env.set_fn("twice".into(), restored[1].clone());
     bind(&ctx2, "box", map_entry(&restored[0], "box"));
     bind(&ctx2, "describe", map_entry(&restored[0], "describe"));
     bind(&ctx2, "one", map_entry(&restored[0], "one"));
     bind(&ctx2, "two", map_entry(&restored[0], "two"));
 
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "s1.zio", "(do (bump) (bump) (get))").unwrap(),
+        bootstrap::eval_source(
+            &ctx2,
+            "s1.zio",
+            "(do (funcall bump) (funcall bump) (funcall get))"
+        )
+        .unwrap(),
         Value::Integer(2)
     );
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "s2.zio", "(spin)").unwrap(),
+        bootstrap::eval_source(&ctx2, "s2.zio", "(funcall spin)").unwrap(),
         map_entry(&restored[0], "spin")
     );
     assert_eq!(
@@ -602,7 +607,7 @@ fn image_session_example_round_trips_end_to_end() {
         ))
     );
     assert_eq!(
-        bootstrap::eval_source(&ctx2, "s4.zio", "(describe box)").unwrap(),
+        bootstrap::eval_source(&ctx2, "s4.zio", "(funcall describe box)").unwrap(),
         Value::String("kept".into())
     );
     let Value::Buffer(cell) = map_entry(&restored[0], "one") else {

@@ -75,14 +75,17 @@ fn audit_defn_multi_clause_dispatches_by_argument_count() {
 
 #[test]
 fn audit_def_with_multi_clause_fn() {
-    assert_faces_value("(do (def g (fn ([] 0) ([x] x))) [(g) (g 5)])", "[0 5]");
+    assert_faces_value(
+        "(do (def g (fn ([] 0) ([x] x))) [(funcall g) (funcall g 5)])",
+        "[0 5]",
+    );
 }
 
 // ── 分发规则 ──────────────────────────────────────────────────────────
 
 #[test]
 fn single_clause_fn_form_is_a_multi_arity_of_one() {
-    assert_faces_value("(do (def f (fn ([x] (* x 10)))) (f 4))", "40");
+    assert_faces_value("(do (def f (fn ([x] (* x 10)))) (funcall f 4))", "40");
 }
 
 #[test]
@@ -119,11 +122,11 @@ fn zero_matching_arity_raises_the_typed_condition() {
     // The condition carries the expected arity vector and the actual
     // count; identical surface on all three faces.
     assert_faces_error(
-        "(do (def h (fn ([x] x) ([x y] (+ x y)))) (h 1 2 3))",
+        "(do (def h (fn ([x] x) ([x y] (+ x y)))) (funcall h 1 2 3))",
         "uncaught-condition: no-matching-arity",
     );
     assert_faces_error(
-        "(do (def h (fn ([x] x) ([x y] (+ x y)))) (h 1 2 3))",
+        "(do (def h (fn ([x] x) ([x y] (+ x y)))) (funcall h 1 2 3))",
         "[1 2] 3",
     );
     assert_faces_error("((fn ([x] x)))", "no-matching-arity");

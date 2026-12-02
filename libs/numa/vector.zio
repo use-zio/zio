@@ -63,7 +63,7 @@
 ;; shape-error otherwise.
 (defn vector--validate [a]
   (if (vector? a)
-    (do (map vector--finite a) a)
+    (do (map #'vector--finite a) a)
     (error "shape-error: expected a coordinate vector")))
 
 ;; (vector--same-shape a b) — validates both vectors and errors with
@@ -128,8 +128,8 @@
       0
       (if (= mb 0.0)
         0
-        (let* [x (apply vector (map (fn [v] (/ v ma)) a))
-               y (apply vector (map (fn [v] (/ v mb)) b))
+        (let* [x (apply #'vector (map (fn [v] (/ v ma)) a))
+               y (apply #'vector (map (fn [v] (/ v mb)) b))
                cosine (/ (vector--dot x y)
                          (* (sqrt (vector--norm x)) (sqrt (vector--norm y))))]
           (vector--round-bp (* cosine vector--scale)))))))

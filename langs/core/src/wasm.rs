@@ -374,7 +374,7 @@ pub fn host_callback(
 fn register_js_builtins(env: &Gc<Env>) {
     // (js/eval code_str) — result maps to Zio values; JS objects stay
     // first-class handles so -> can chain into them.
-    env.set(
+    env.set_fn(
         "js/eval".into(),
         Value::NativeFunction(
             NativeFn::new("js/eval", |args, _| {
@@ -395,7 +395,7 @@ fn register_js_builtins(env: &Gc<Env>) {
     );
 
     // (js/prop obj name) — property read; objects stay first-class.
-    env.set(
+    env.set_fn(
         "js/prop".into(),
         Value::NativeFunction(
             NativeFn::new("js/prop", |args, _| {
@@ -421,7 +421,7 @@ fn register_js_builtins(env: &Gc<Env>) {
     );
 
     // (js/set obj name value) — property write; returns true on success.
-    env.set(
+    env.set_fn(
         "js/set".into(),
         Value::NativeFunction(
             NativeFn::new("js/set", |args, _| {
@@ -449,7 +449,7 @@ fn register_js_builtins(env: &Gc<Env>) {
 
     // (js/call obj method & args) — invoke a method on a JS object with
     // Zio-typed arguments; the result maps back through js_to_value.
-    env.set(
+    env.set_fn(
         "js/call".into(),
         Value::NativeFunction(
             NativeFn::new("js/call", |args, _| {
@@ -492,7 +492,7 @@ fn register_js_builtins(env: &Gc<Env>) {
     );
 
     // (js/console-log msg)
-    env.set(
+    env.set_fn(
         "js/console-log".into(),
         Value::NativeFunction(
             NativeFn::new("js/console-log", |args, _| {
@@ -509,7 +509,7 @@ fn register_js_builtins(env: &Gc<Env>) {
     );
 
     // (js/dom-set-text selector text)
-    env.set(
+    env.set_fn(
         "js/dom-set-text".into(),
         Value::NativeFunction(
             NativeFn::new("js/dom-set-text", |args, _| {

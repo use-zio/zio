@@ -70,7 +70,7 @@ fn host_capture_native_in(boundary: Boundary) -> Value {
 /// A context whose `host-capture` native is installed.
 fn host_context(native: Value) -> EvalContext {
     let ctx = context();
-    ctx.env.set("host-capture".into(), native);
+    ctx.env.set_fn("host-capture".into(), native);
     ctx
 }
 
@@ -81,7 +81,7 @@ fn out_of_domain_error(native: Value) -> EvalError {
     bytecode::run_source(
         &ctx,
         "barrier",
-        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) (k :late))",
+        "(do (def k (host-capture (fn [] (call-cc (fn [c] c))))) (funcall k :late))",
     )
     .expect_err("the out-of-domain re-entry must be refused")
 }
@@ -157,7 +157,7 @@ fn the_boundary_vocabulary_is_five_fixed_words() {
 #[test]
 fn a_normal_callback_is_not_harmed() {
     let ctx = context();
-    ctx.env.set(
+    ctx.env.set_fn(
         "host-echo".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("host-echo", |args, _engine| {
             Ok(args.first().cloned().unwrap_or(Value::Nil))
@@ -287,7 +287,7 @@ fn a_later_run_reentry_is_refused_without_the_exception() {
         "barrier-later-run",
         r#"(def saved nil)
            (def probe (car (map (fn [x] (call-cc (fn [c] (do (set! saved c) x)))) [1])))
-           (if (= probe 1) (saved :resumed) nil)"#,
+           (if (= probe 1) (funcall saved :resumed) nil)"#,
     );
     let error = result
         .error
@@ -310,7 +310,7 @@ fn the_capability_exception_does_not_lift_the_ownership_check() {
         "barrier-later-run-escaped",
         r#"(def saved nil)
            (def probe (car (map (fn [x] (call-cc (fn [c] (do (set! saved c) x)))) [1])))
-           (if (= probe 1) (saved :resumed) nil)"#,
+           (if (= probe 1) (funcall saved :resumed) nil)"#,
     );
     let error = result
         .error
@@ -335,7 +335,7 @@ fn the_capability_exception_allows_the_out_of_domain_reentry() {
     let s = escaping_session();
     let result = s.eval(
         "barrier-escaped",
-        "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (k :late))",
+        "(do (def k (car (map (fn [x] (call-cc (fn [c] c))) [1]))) (funcall k :late))",
     );
     assert!(
         result.error.is_none(),

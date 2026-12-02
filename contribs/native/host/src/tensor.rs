@@ -253,7 +253,7 @@ fn resource(backend: Backend) -> Value {
 
 pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
     let policy = policy.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/tensor-start".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/tensor-start",
@@ -269,7 +269,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             },
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/tensor-call".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/tensor-call",
@@ -284,7 +284,7 @@ pub fn install(ctx: &EvalContext, policy: &HostPolicy) {
             },
         ))),
     );
-    ctx.env.set(
+    ctx.env.set_fn(
         "host/tensor-close".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "host/tensor-close",

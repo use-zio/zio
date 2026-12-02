@@ -39,4 +39,4 @@
         all
         (fetch-all next all)))))
 
-(println (json-stringify (map sym->entry (fetch-all 0 []))))
+(println (json-stringify (map #'sym->entry (fetch-all 0 []))))

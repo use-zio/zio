@@ -458,7 +458,7 @@ fn definition_name(sexp: &Sexp) -> Option<Option<String>> {
 /// The attachment rules live in the reader layer
 /// ([`crate::reader::doc`]) — one implementation, so the fallback and
 /// the attachment can never drift apart.
-
+///
 /// Join an example block, dedenting by its minimum indentation so nested
 /// code keeps its shape.
 fn example_map(block: &[String], source: Value) -> Value {

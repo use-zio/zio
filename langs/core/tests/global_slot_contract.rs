@@ -48,7 +48,7 @@ fn user_def_overrides_a_cached_native_between_executions() {
     // The same artifact re-executes (cache warm on `get`), then the user
     // shadows `get`; the next execution must adopt the user binding.
     assert_eq!(execute(&ctx, &unit).unwrap(), Value::Integer(1));
-    run_unit(&ctx, "shadow", "(def get (fn [m k] :user-get))").unwrap();
+    run_unit(&ctx, "shadow", "(defn get [m k] :user-get)").unwrap();
     assert_eq!(
         execute(&ctx, &unit).unwrap(),
         Value::Keyword("user-get".into())
@@ -262,7 +262,7 @@ fn compiler_bundle_still_compiles_and_runs_with_slots_active() {
     )
     .unwrap();
     assert_eq!(first, Value::Integer(2));
-    run_unit(&ctx, "shadow-map", "(def map (fn [& _] :user-map))").unwrap();
+    run_unit(&ctx, "shadow-map", "(defn map [& _] :user-map)").unwrap();
     let second = run_unit(
         &ctx,
         "macro-unit-2",

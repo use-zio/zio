@@ -318,7 +318,7 @@ pub(crate) fn install_rules(args: &[Value], env: Gc<Env>) -> Result<(), EvalErro
         compiled: None,
         doc: std::cell::RefCell::new(doc),
     }));
-    env.set(name.clone(), macro_val);
+    env.set_fn(name.clone(), macro_val);
     Ok(())
 }
 

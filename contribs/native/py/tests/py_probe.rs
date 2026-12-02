@@ -51,7 +51,7 @@ fn context() -> EvalContext {
 }
 
 fn call(name: &str, args: &[Value], ctx: &EvalContext) -> Result<Value, EvalError> {
-    match ctx.env.get(name) {
+    match ctx.env.get_fn(name) {
         Some(Value::NativeFunction(function)) => function.call(args, ctx),
         Some(other) => panic!("{name} must be a native function, got {other:?}"),
         None => panic!("{name} must be installed"),
@@ -195,7 +195,7 @@ fn python_exceptions_and_bad_requests_arrive_as_typed_errors() {
     // An argument with no JSON counterpart is refused before a frame is
     // written, and the session stays consistent. The opaque argument is
     // an existing native handle — the one value kind JSON can never carry.
-    let opaque = ctx.env.get("py/eval").expect("py/eval is installed");
+    let opaque = ctx.env.get_fn("py/eval").expect("py/eval is installed");
     let error = call(
         "py/call",
         &[

@@ -136,10 +136,10 @@ fn truthiness_and_short_circuit() {
 #[test]
 fn rest_higher_order_and_closures() {
     contract(
-        "(defn total [first & rest] (+ first (reduce + 0 rest)))\n\
+        "(defn total [first & rest] (+ first (reduce #'+ 0 rest)))\n\
          (defn adder [n] (fn [x] (+ n x)))\n\
-         [(total 1 2 3) (total 4) (apply total [4 5 6])\n\
-          (reduce + 0 (map (adder 10) [1 2 3])) ((adder 20) 2)]",
+         [(total 1 2 3) (total 4) (apply #'total [4 5 6])\n\
+          (reduce #'+ 0 (map (adder 10) [1 2 3])) ((adder 20) 2)]",
         integers(&[6, 4, 15, 36, 22]),
         "",
     );
@@ -702,18 +702,18 @@ fn local_definitions_shadow_outer_bindings() {
         contract(source, Value::Integer(1), "");
     }
     contract(
-        "(let [x 1] (defn x [] 2) (funcall x))",
+        "(let [x 1] (defn x [] 2) (funcall #'x))",
         Value::Integer(2),
         "",
     );
     contract("(defn f [x] (def x 2) x) (f 1)", Value::Integer(2), "");
     uninitialized_contract("(let [x 1] (let [] (def x (+ x 1)) x))", "x");
     uninitialized_contract(
-        "(let [x 1] (let [] (defn f [] x) (def before (funcall f)) (def x 2) [before (funcall f)]))",
+        "(let [x 1] (let [] (defn f [] x) (def before (funcall #'f)) (def x 2) [before (funcall #'f)]))",
         "x",
     );
     uninitialized_contract(
-        "(def g 1) (let [] (defn f [] g) (def before (funcall f)) (def g 2) [before (funcall f)])",
+        "(def g 1) (let [] (defn f [] g) (def before (funcall #'f)) (def g 2) [before (funcall #'f)])",
         "g",
     );
     contract(
@@ -731,34 +731,34 @@ fn local_definitions_shadow_outer_bindings() {
 #[test]
 fn local_forward_definitions_share_bindings() {
     contract(
-        "(let [] (defn f [] (funcall g)) (defn g [] 7) (funcall f))",
+        "(let [] (defn f [] (funcall #'g)) (defn g [] 7) (funcall #'f))",
         Value::Integer(7),
         "",
     );
     contract(
-        "(let [] (defn f [] g) (def g 7) (funcall f))",
+        "(let [] (defn f [] g) (def g 7) (funcall #'f))",
         Value::Integer(7),
         "",
     );
     contract(
         "(let []\n\
-           (defn even-local [n] (if (= n 0) true (funcall odd-local (- n 1))))\n\
-           (defn odd-local [n] (if (= n 0) false (funcall even-local (- n 1))))\n\
-           (funcall even-local 1000))",
+           (defn even-local [n] (if (= n 0) true (funcall #'odd-local (- n 1))))\n\
+           (defn odd-local [n] (if (= n 0) false (funcall #'even-local (- n 1))))\n\
+           (funcall #'even-local 1000))",
         Value::Boolean(true),
         "",
     );
     for source in [
-        "(let [] (defn f [] g) (if true (def g 7) nil) (funcall f))",
-        "(let [] (defn f [] g) (do (def g 7)) (funcall f))",
-        "(let [] (defn f [] g) `(,(def g 7)) (funcall f))",
-        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (funcall f))",
-        "(let [] (defn f [] g) `(,`(,(def g 7))) (funcall f))",
+        "(let [] (defn f [] g) (if true (def g 7) nil) (funcall #'f))",
+        "(let [] (defn f [] g) (do (def g 7)) (funcall #'f))",
+        "(let [] (defn f [] g) `(,(def g 7)) (funcall #'f))",
+        "(let [] (defn f [] g) `(,@(do (def g 7) [1])) (funcall #'f))",
+        "(let [] (defn f [] g) `(,`(,(def g 7))) (funcall #'f))",
     ] {
         contract(source, Value::Integer(7), "");
     }
     contract(
-        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (funcall f))",
+        "(def g 1) (let [] (defn f [] g) `(`(,(def g 7))) (funcall #'f))",
         Value::Integer(1),
         "",
     );
@@ -780,7 +780,7 @@ fn vm_non_tail_calls_return_and_unwind_without_rust_recursion() {
 fn forward_bindings_are_present_but_uninitialized_until_definition() {
     for source in [
         "(let [] g (def g 7))",
-        "(let [] (defn f [] (funcall g)) (funcall f) (defn g [] 7))",
+        "(let [] (defn f [] (funcall #'g)) (funcall #'f) (defn g [] 7))",
     ] {
         uninitialized_contract(source, "g");
     }

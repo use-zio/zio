@@ -116,19 +116,19 @@ pub fn macroexpand_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
 }
 
 pub fn register(env: &Gc<Env>) {
-    env.set(
+    env.set_fn(
         "eval".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("eval", eval_fn).with_metadata(&EVAL_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "macroexpand-1".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("macroexpand-1", macroexpand_1_fn).with_metadata(&MACROEXPAND_1_META),
         )),
     );
-    env.set(
+    env.set_fn(
         "macroexpand".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("macroexpand", macroexpand_fn).with_metadata(&MACROEXPAND_META),

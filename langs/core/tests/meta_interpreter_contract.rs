@@ -160,9 +160,9 @@ fn meta_reader_and_eval_aliases_keep_third_surface_through_higher_order_calls() 
         &ctx,
         "aliases.zio",
         "(defn through [f x] (funcall f x))
-         [(through eval '(+ 1 2)) (apply eval ['(+ 2 3)])
-          (first (map eval ['(+ 3 4)]))
-          (eval (apply read-string [\"(+ 4 5)\"])) (read-string \"\")]",
+         [(through #'eval '(+ 1 2)) (apply #'eval ['(+ 2 3)])
+          (first (map #'eval ['(+ 3 4)]))
+          (eval (apply #'read-string [\"(+ 4 5)\"])) (read-string \"\")]",
     )
     .unwrap();
     assert_eq!(
@@ -185,7 +185,7 @@ fn meta_macroexpand_callbacks_keep_expansion_effects_and_values() {
         "macro-callbacks.zio",
         "(defmacro echo [x] (println \"expand\") x)
          [(eval '(echo 42)) (= (macroexpand-1 '(echo 43)) 43)
-          (= (first (map macroexpand ['(echo 44)])) 44)]",
+          (= (first (map #'macroexpand ['(echo 44)])) 44)]",
     )
     .unwrap();
     assert_eq!(
@@ -270,10 +270,10 @@ fn dynamic_reader_failures_keep_the_call_site_location() {
 #[test]
 fn ordinary_higher_order_calls_reject_macro_values_without_expanding() {
     for call in [
-        "(map echo [42])",
-        "(filter echo [42])",
-        "(reduce echo 0 [42])",
-        "(apply echo [42])",
+        "(map #'echo [42])",
+        "(filter #'echo [42])",
+        "(reduce #'echo 0 [42])",
+        "(apply #'echo [42])",
     ] {
         let source = format!("(defmacro echo [x] (println \"expand\") x) {call}");
         for meta in [false, true] {
@@ -315,10 +315,10 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
     )]));
     let roots = bootstrap::ModuleRoots::new_with_io(vec!["/modules".into()], io.as_ref()).unwrap();
     let ctx = bootstrap::language_context_with_io(roots, io).unwrap();
-    let Value::NativeFunction(eval) = ctx.env.get("eval").unwrap() else {
+    let Value::NativeFunction(eval) = ctx.env.get_fn("eval").unwrap() else {
         panic!("native eval expected");
     };
-    ctx.env.set(
+    ctx.env.set_fn(
         "probe-stage".into(),
         Value::NativeFunction(Arc::new(zio_core::value::NativeFn::new(
             "probe-stage",
@@ -350,7 +350,7 @@ fn native_callbacks_and_module_initializers_keep_the_meta_engine() {
          (defgeneric identify [x])
          (defmethod identify ((x Guarded)) (probe-stage))
          (require :guarded)
-         [(target 1) (first (map target [1])) (target-m)
+         [(target 1) (first (map #'target [1])) (target-m)
           (identify (make-instance Guarded)) guarded/answer]",
     )
     .unwrap();
@@ -567,12 +567,12 @@ fn recursive_higher_order_calls_share_the_explicit_control_stack() {
         &ctx,
         "deep-hof.zio",
         "(defn map-hop [n]
-           (if (= n 0) 0 (+ 1 (first (map map-hop [(- n 1)])))))
+           (if (= n 0) 0 (+ 1 (first (map #'map-hop [(- n 1)])))))
          (defn reduce-hop [n]
            (if (= n 0) 0
              (+ 1 (reduce (fn [acc x] (reduce-hop (- x 1))) 0 [n]))))
          (defn apply-tail [n sum]
-           (if (= n 0) sum (apply apply-tail [(- n 1) (+ sum n)])))
+           (if (= n 0) sum (apply #'apply-tail [(- n 1) (+ sum n)])))
          [(map-hop 1000) (reduce-hop 1000) (apply-tail 3000 0)]",
     )
     .unwrap();

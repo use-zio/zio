@@ -57,7 +57,7 @@
 (println "=== def-logger macro (generating functions) ===")
 (defmacro def-logger [name level]
   `(defun ,name [& msg]
-     (println (str "[" ,level "] " (apply str msg)))))
+     (println (str "[" ,level "] " (apply (function str) msg)))))
 
 (def-logger log-info "INFO")
 (def-logger log-error "ERROR")

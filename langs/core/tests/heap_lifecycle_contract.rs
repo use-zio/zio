@@ -13,6 +13,59 @@ fn session() -> Session {
     Session::new(CapabilitySet::empty(), SessionDefaults::default())
 }
 
+#[test]
+fn compiling_a_macro_releases_its_environment_handles() {
+    let before = gc::thread_heap_stats().live_cells;
+    let ctx =
+        zio_core::bootstrap::language_context(zio_core::bootstrap::ModuleRoots::empty()).unwrap();
+    let value = zio_core::bytecode::run_source(
+        &ctx,
+        "macro-heap",
+        "(defmacro twice [x] (list (quote +) x x)) (twice 3)",
+    )
+    .unwrap();
+    assert_eq!(value, Value::Integer(6));
+    drop(ctx);
+    gc::force_collect();
+    assert_eq!(gc::thread_heap_stats().live_cells, before);
+}
+
+#[test]
+fn thread_exit_reclaims_cycles_unrooted_during_sweep() {
+    use std::sync::Arc;
+    use zio_core::env::Env;
+    use zio_core::gc::Gc;
+    use zio_core::value::NativeFn;
+
+    let witness = Arc::new(());
+    let weak = Arc::downgrade(&witness);
+    std::thread::spawn(move || {
+        let inner = Gc::new(Env::new(None));
+        inner.set_fn(
+            "witness".into(),
+            Value::NativeFunction(Arc::new(NativeFn::new("witness", move |_, _| {
+                let _keep_alive = &witness;
+                Ok(Value::Nil)
+            }))),
+        );
+        let outer = Gc::new(Env::new(None));
+        for env in [&inner, &outer] {
+            let ctx = zio_core::context::EvalContext::new(env.clone());
+            zio_core::bootstrap::eval_source(&ctx, "cycle", "(defn cycle [] (cycle))").unwrap();
+        }
+        outer.set_fn(
+            "hold".into(),
+            Value::NativeFunction(Arc::new(NativeFn::new("hold", move |_, _| {
+                let _keep_alive = &inner;
+                Ok(Value::Nil)
+            }))),
+        );
+    })
+    .join()
+    .unwrap();
+    assert!(weak.upgrade().is_none());
+}
+
 /// The recursive closure cycle (env → function → env) rooted only by the
 /// run's context is collected once that context is gone.
 #[test]
@@ -21,7 +74,7 @@ fn recursive_closure_cycle_is_collected() {
     let before = gc::thread_heap_stats();
     let result = s.eval(
         "self-cycle",
-        r#"(do (defn make [] (do (defn next [] (next)) next)) (make))"#,
+        r#"(do (defn make [] (do (defn next [] (next)) #'next)) (make))"#,
     );
     assert!(result.error.is_none(), "eval failed: {:?}", result.error);
     drop(result);
@@ -42,7 +95,7 @@ fn recursive_closure_cycle_is_collected() {
 #[test]
 fn rooted_cycles_survive_collection_until_the_root_goes() {
     let s = session();
-    let result = s.eval("cycle-root", r#"(do (defn next [] (next)) next)"#);
+    let result = s.eval("cycle-root", r#"(do (defn next [] (next)) #'next)"#);
     assert!(result.error.is_none(), "eval failed: {:?}", result.error);
     let rooted = result.value.unwrap();
     assert!(matches!(rooted, Value::Function(_)));
@@ -75,7 +128,7 @@ fn shared_value_is_kept_while_any_root_holds_it() {
     // local alias. Both are roots while the run result is held.
     let run = s.eval(
         "shared",
-        r#"(do (defn shared [x] x) [shared (fn [y] (shared y))])"#,
+        r#"(do (defn shared [x] x) [#'shared (fn [y] (shared y))])"#,
     );
     assert!(run.error.is_none(), "{:?}", run.error);
     let pair = run.value.unwrap();
@@ -352,7 +405,7 @@ fn a_paused_run_holds_its_subgraph_until_the_pause_drops() {
                          (let ((bump (do (defn next [] (next))
                                          (defn bump []
                                            (cell-set! calls (+ (cell-get calls) 1)))
-                                         bump)))
+                                         #'bump)))
                            (funcall bump)
                            (loop [n 0] (if (< n 20000000) (recur (+ n 1)) n))
                            (funcall bump)

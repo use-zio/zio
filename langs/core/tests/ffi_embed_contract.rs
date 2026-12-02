@@ -59,9 +59,9 @@ fn entry_three_call_value_invokes_function_values() {
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
     let ctx = bootstrap::language_context_with_io(roots, io).expect("language context");
-    // 解释面函数：顶层名字求值得到函数值
+    // 解释面函数：用 #' 从函数槽取出函数值。
     bootstrap::eval_source(&ctx, "mk", "(defn inc [x] (+ x 1))").unwrap();
-    let f = bootstrap::eval_source(&ctx, "name", "inc").expect("inc binding");
+    let f = bootstrap::eval_source(&ctx, "name", "#'inc").expect("inc binding");
     let value = zio_core::bytecode::call_value(f, vec![Value::Integer(41)], &ctx)
         .expect("call_value must invoke the interpreted fn");
     assert_eq!(value, Value::Integer(42));

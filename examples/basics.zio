@@ -40,10 +40,10 @@
 (defun make-adder [x]
   (fn [y] (+ x y)))
 (def add10 (make-adder 10))
-(println (add10 5))           ;; 15
+(println (funcall add10 5))   ;; 15
 
 ;; variadic
-(defun sum [& nums] (reduce + 0 nums))
+(defun sum [& nums] (reduce #'+ 0 nums))
 (println (sum 1 2 3 4 5))     ;; 15
 
 ;; ── Recursion ─────────────────────────────────────────────────
@@ -80,5 +80,5 @@
 (println "=== Higher-order ===")
 (println (map (fn [x] (* x 2)) [1 2 3]))        ;; (2 4 6)
 (println (filter (fn [x] (< x 3)) [1 2 3 4]))    ;; (1 2)
-(println (reduce + 0 [1 2 3 4]))                 ;; 10
-(println (apply + (list 1 2 3)))                  ;; 6
+(println (reduce #'+ 0 [1 2 3 4]))                ;; 10
+(println (apply #'+ (list 1 2 3)))                  ;; 6

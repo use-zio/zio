@@ -62,7 +62,7 @@ fn a_continuation_captured_in_a_registered_callback_is_refused_out_of_domain() {
         (def e (js/new 0))
         (js/on e "hostCallback" (fn [x] (call-cc (fn [c] (do (set! captured c) x)))))
         (js/eval e "hostCallback(7)")
-        (captured :late)
+        (funcall captured :late)
         "#,
     )
     .expect_err("the out-of-domain re-entry must be refused");

@@ -409,11 +409,8 @@ pub fn do_defgeneric(
     // ADR-080: the attached doc is the generic function's *general
     // contract* — the convention that holds for all of its methods.
     *gf.doc.borrow_mut() = doc.clone();
-    // B2 keeps generics in the value namespace: the head-position value
-    // fallback calls them, and defmethod's internal lookup reads the
-    // value slot. Moving ZOS to the function slot (with its lookup chain)
-    // is a B3+ decision.
-    env.set(name, Value::object(Box::new(GFObject::new(gf))));
+    // A generic function is a callable function-space binding.
+    env.set_fn(name, Value::object(Box::new(GFObject::new(gf))));
     Ok(TailResult::Value(Value::Nil))
 }
 

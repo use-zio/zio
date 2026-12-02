@@ -98,17 +98,17 @@ fn run_faces(src: &str) -> Vec<Result<Value, EvalError>> {
 
 #[test]
 fn partial_prepends_one_arg() {
-    assert_faces_value("((partial + 1) 2)", "3");
+    assert_faces_value("((partial #'+ 1) 2)", "3");
 }
 
 #[test]
 fn partial_prepends_two_args() {
-    assert_faces_value("((partial + 1 2) 3)", "6");
+    assert_faces_value("((partial #'+ 1 2) 3)", "6");
 }
 
 #[test]
 fn partial_preserves_argument_order() {
-    assert_faces_value("((partial list 1) 2 3)", "(1 2 3)");
+    assert_faces_value("((partial #'list 1) 2 3)", "(1 2 3)");
 }
 
 // ── nil as the empty sequence ────────────────────────────────────────
@@ -205,21 +205,21 @@ fn filter_edges() {
 
 #[test]
 fn map_two_collections_walk_together() {
-    assert_faces_value_outside_meta("(map + [1 2] [3 4])", "(4 6)");
-    assert_faces_value_outside_meta("(map list [1 2] '(3 4))", "((1 3) (2 4))");
+    assert_faces_value_outside_meta("(map #'+ [1 2] [3 4])", "(4 6)");
+    assert_faces_value_outside_meta("(map #'list [1 2] '(3 4))", "((1 3) (2 4))");
 }
 
 #[test]
 fn map_stops_at_the_shortest_collection() {
-    assert_faces_value_outside_meta("(map + [1 2] [3 4 5])", "(4 6)");
+    assert_faces_value_outside_meta("(map #'+ [1 2] [3 4 5])", "(4 6)");
     // ADR-053: the empty result IS nil — the empty list is nil, so the
     // old "()" spelling is retired.
-    assert_faces_value_outside_meta("(map + [1 2 3] [])", "nil");
+    assert_faces_value_outside_meta("(map #'+ [1 2 3] [])", "nil");
 }
 
 #[test]
 fn map_three_collections_and_single_collection_compat() {
-    assert_faces_value_outside_meta("(map list [1 2] '(3 4) [5 6])", "((1 3 5) (2 4 6))");
+    assert_faces_value_outside_meta("(map #'list [1 2] '(3 4) [5 6])", "((1 3 5) (2 4 6))");
     // single-collection map keeps the list result on every face
     assert_faces_value("(map #'inc [1 2 3])", "(2 3 4)");
 }

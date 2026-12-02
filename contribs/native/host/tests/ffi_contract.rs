@@ -81,8 +81,8 @@ fn rs_aliases_rebind_the_same_native_as_host_names() {
         ("rs/tensor-call", "host/tensor-call"),
         ("rs/tensor-close", "host/tensor-close"),
     ] {
-        let alias_fn = native_id(ctx.env.get(alias));
-        let target_fn = native_id(ctx.env.get(target));
+        let alias_fn = native_id(ctx.env.get_fn(alias));
+        let target_fn = native_id(ctx.env.get_fn(target));
         assert!(
             alias_fn.is_some(),
             "{alias} 未绑定（宿主裁剪的 rs/ 名不得谎称存在）"
@@ -103,7 +103,7 @@ fn rs_alias_adds_no_capability() {
     let ctx = scratch.context();
     let outside = Value::String("/etc/hosts".into());
     for name in ["host/read-bytes", "rs/read-bytes"] {
-        let native = ctx.env.get(name).unwrap();
+        let native = ctx.env.get_fn(name).unwrap();
         let error = values::invoke(native, vec![outside.clone()], &ctx).unwrap_err();
         assert!(
             error.to_string().contains("capability-denied: read"),
@@ -121,7 +121,7 @@ fn experiment_refuses_without_grant_and_execution_always_installs() {
     let ctx = scratch.context();
     let create = ctx
         .env
-        .get("host/experiment-create")
+        .get_fn("host/experiment-create")
         .expect("experiment 绑定应存在（fail-closed 是拒绝不是缺席）");
     let error = values::invoke(create, vec![Value::Nil], &ctx).unwrap_err();
     assert!(
@@ -129,7 +129,7 @@ fn experiment_refuses_without_grant_and_execution_always_installs() {
         "缺授权的 experiment-create 必须是 capability 拒绝: {error}"
     );
     assert!(
-        ctx.env.get("host/evaluate-isolated").is_some(),
+        ctx.env.get_fn("host/evaluate-isolated").is_some(),
         "execution arm 必须无条件安装"
     );
 }
@@ -142,7 +142,7 @@ fn cross_boundary_refusals_keep_the_frozen_shapes() {
     let scratch = Scratch::new();
     let ctx = scratch.context();
     // 环境白名单拒绝
-    let getenv = ctx.env.get("host/getenv").unwrap();
+    let getenv = ctx.env.get_fn("host/getenv").unwrap();
     let error = values::invoke(getenv, vec![Value::String("PATH".into())], &ctx).unwrap_err();
     assert!(
         error
@@ -152,7 +152,7 @@ fn cross_boundary_refusals_keep_the_frozen_shapes() {
     );
     // 白名单内的环境变量可读
     let value = values::invoke(
-        ctx.env.get("host/getenv").unwrap(),
+        ctx.env.get_fn("host/getenv").unwrap(),
         vec![Value::String("HOME".into())],
         &ctx,
     )
@@ -162,7 +162,7 @@ fn cross_boundary_refusals_keep_the_frozen_shapes() {
         "白名单内 getenv 应返回字符串值: {value}"
     );
     // type 不符按类型拒绝
-    let read = ctx.env.get("host/read-bytes").unwrap();
+    let read = ctx.env.get_fn("host/read-bytes").unwrap();
     let error = values::invoke(read, vec![Value::Integer(1)], &ctx).unwrap_err();
     assert!(
         error.to_string().contains("type error") && error.to_string().contains("string"),

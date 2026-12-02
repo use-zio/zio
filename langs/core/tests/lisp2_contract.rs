@@ -1,29 +1,26 @@
-//! 0.4 B2 Lisp-2 contract (ADR-044).
+//! 0.4 B2 Lisp-2 contract (ADR-044), narrowed by ADR-087 Phase 1.
 //!
-//! Dual namespaces with a two-pass head resolution order: lexical function
-//! bindings (whole chain) → global function slot → value fallback → typed
-//! rejection. Pinned on BOTH authoritative faces: the Rust special-form
-//! evaluator (`bootstrap::eval_source`) and the VM (`Session::eval`, the
-//! ADR-021 script authority).
+//! Dual namespaces: call heads and `#'` resolve ONLY in function slots
+//! (lexical chain, then the engine root). defn and defun both bind the
+//! function slot; values cross namespaces only through `#'` + funcall.
+//! Pinned on BOTH authoritative faces: the Rust special-form evaluator
+//! (`bootstrap::eval_source`) and the VM (`Session::eval`, the ADR-021
+//! script authority).
 //!
-//! Matrix (B0 audit §5):
+//! Matrix:
 //! 1. defun names: a lexical variable binding does NOT shadow the head
-//!    position (Lisp-2 property; inverts the Lisp-1 probe for defun only).
-//! 2. defn names: today's Lisp-1 behavior is preserved bit for bit — let
-//!    shadowing still breaks the head call, bare symbols still work as
-//!    values.
-//! 3. `#'x` / `(function x)`: function-slot read; value fallback keeps
-//!    defn names referable. `#'(lambda ...)` is a lambda value.
+//!    position (Lisp-2 property).
+//! 2. defn names: function-slot bindings like defun — head calls survive
+//!    let shadowing; bare value reads are the typed rejection.
+//! 3. `#'x` / `(function x)`: function-slot read only. `#'(lambda ...)`
+//!    is a lambda value; a value-only name is a typed rejection.
 //! 4. Bare value reference of a defun name is a typed rejection with a
 //!    `#'` hint, symbol-not-found category (catchable).
 //! 5. `funcall` calls function values; `function?` discriminates.
 //! 6. defun × call-cc in argument position (P1 blind-spot lesson).
-//! 7. defmacro still expands on both faces (macros now live in the
-//!    function slot; value-slot macros keep working through the fallback).
-//! 8. defgeneric heads still dispatch (the GF lives in the VALUE slot, so
-//!    its head call goes through R-EVAL-14's global-tier callable
-//!    carve-out — `Value::Object` is callable — not through the removed
-//!    lexical value fallback).
+//! 7. defmacro expands on both faces (macros live in the function slot).
+//! 8. defgeneric heads dispatch (the GF object is registered in the
+//!    function slot by defgeneric).
 //! 9. Cross-form defun: a later top-level form calls an earlier defun
 //!    through the VM's global slot path.
 
@@ -109,30 +106,28 @@ fn defun_value_position_is_a_typed_rejection_with_hint() {
     );
 }
 
-// ── 2. defn: the Lisp-1 alias face is preserved ─────────────────────────
+// ── 2. defn: a function-slot binding like defun ─────────────────────────
 
 #[test]
-fn defn_head_is_still_shadowed_by_let_on_both_faces() {
-    let src = "
-(defn f [x] (+ x 1))
-(try (let [f 42] (f 1)) (catch any \"shadowed\"))";
+fn defn_head_survives_lexical_value_shadowing_on_both_faces() {
+    let src = "(defn f [x] (+ x 1))\n(let [f 42] (f 1))";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l1-shadow", src)),
         ("vm", vm_eval("l2", src)),
     ] {
         let value = result.unwrap_or_else(|e| panic!("{face}: {e}"));
         assert!(
-            format!("{value:?}").contains("shadowed"),
-            "{face}: defn shadowing must be preserved: {value:?}"
+            format!("{value:?}").contains("2"),
+            "{face}: defn head must call through the function slot: {value:?}"
         );
     }
 }
 
 #[test]
-fn defn_names_still_pass_as_bare_values() {
+fn defn_names_pass_as_function_values() {
     let src = "
 (defn inc [x] (+ x 1))
-(map inc [1 2 3])";
+(map #'inc [1 2 3])";
     for (face, result) in [
         ("bootstrap", bootstrap_eval("l1-hof", src)),
         ("vm", vm_eval("l2", src)),
@@ -145,8 +140,8 @@ fn defn_names_still_pass_as_bare_values() {
 // ── 3. #' / (function x) ────────────────────────────────────────────────
 
 #[test]
-fn function_form_reads_both_namespaces_in_head_order() {
-    // function slot hit for defun names, value fallback for defn names.
+fn function_form_reads_defn_and_defun_from_function_slots() {
+    // Both names resolve through function slots only.
     let src = "
 (defun d [x] (* x 10))
 (defn n [x] (+ x 1))
@@ -247,7 +242,7 @@ fn defun_works_in_argument_and_initializer_positions() {
     }
 }
 
-// ── 6. macros: function slot + value fallback both expand ──────────────
+// ── 6. macros: function-slot macros expand on both faces ───────────────
 
 #[test]
 fn defmacro_still_expands_on_both_faces() {
@@ -269,8 +264,7 @@ fn defmacro_still_expands_on_both_faces() {
 fn defgeneric_head_call_still_dispatches() {
     let src = "(defclass animal nil ())\n(defgeneric speak (a))\n(defmethod speak ((a animal)) \"...\")\n(speak (make-instance animal))";
     // VM face only: make-instance on the AST face is a pre-existing gap
-    // (ledger backlog); generics are head-called through the value
-    // fallback exactly as before.
+    // (ledger backlog); the GF object is dispatched from the function slot.
     let value = vm_eval("l2-generic", src).unwrap_or_else(|e| panic!("vm: {e}"));
     assert!(format!("{value:?}").contains("..."), "{value:?}");
 }

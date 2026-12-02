@@ -19,7 +19,7 @@
        (rest lines)))
 
 (def values (map (fn [r] (get r :value)) readings))
-(def total (reduce + 0 values))
+(def total (reduce #'+ 0 values))
 (def max-v (reduce (fn [a b] (if (> b a) b a)) 0 values))
 
 (def report {:source data-path :count (count readings) :total total :max max-v})

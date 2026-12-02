@@ -36,13 +36,13 @@
            (if (near? value expected tolerance) "(ok)" "(FAILED)")))
 
 ;; Simpson 在 [0, π] 上对 sin 求积：解析值 2。
-(report "integral[0,pi] sin" (simpson sine 0.0 (pi) 1000) 2.0 1e-9)
+(report "integral[0,pi] sin" (simpson #'sine 0.0 (pi) 1000) 2.0 1e-9)
 
 ;; 高斯积分的 [0,1] 段：解析值 (√π/2)·erf(1) ≈ 0.7468241328124271。
-(report "integral[0,1] exp(-x^2)" (simpson gaussian 0.0 1.0 1000) 0.7468241328124271 1e-12)
+(report "integral[0,1] exp(-x^2)" (simpson #'gaussian 0.0 1.0 1000) 0.7468241328124271 1e-12)
 
 ;; 中心差分对 sin 在 0 处给出 cos 0 = 1。
-(report "d/dx sin @ 0" (derivative sine 0.0 1e-6) 1.0 1e-9)
+(report "d/dx sin @ 0" (derivative #'sine 0.0 1e-6) 1.0 1e-9)
 
 ;; 精确整数幂：pow 在整数底与非负整数指数上不经过浮点。
 (println "pow 2 10 exact =" (pow 2 10))

@@ -42,7 +42,7 @@ impl Drop for Scratch {
     }
 }
 fn call(ctx: &EvalContext, name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
-    values::invoke(ctx.env.get(name).unwrap(), args, ctx)
+    values::invoke(ctx.env.get_fn(name).unwrap(), args, ctx)
 }
 fn execute(
     ctx: &EvalContext,
@@ -91,7 +91,7 @@ fn callback_failure_rolls_back_and_nested_callback_operations_share_connection()
         let db = db.clone();
         move |_, engine| {
             values::invoke(
-                engine.env().get("host/db-execute").unwrap(),
+                engine.env().get_fn("host/db-execute").unwrap(),
                 vec![
                     db.clone(),
                     Value::String("UPDATE counters SET version=9".into()),

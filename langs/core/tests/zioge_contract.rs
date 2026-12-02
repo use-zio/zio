@@ -52,7 +52,7 @@ fn zioge_roundtrip_preserves_closures_and_shared_state() {
     assert_eq!(roots.len(), 1);
     ctx2.env.set("c1".to_string(), roots[0].clone());
     // The restored closure still computes.
-    let out = bootstrap::eval_source(&ctx2, "use.zio", "(c1 7)").unwrap();
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(funcall c1 7)").unwrap();
     assert_eq!(out, Value::Integer(17));
 }
 
@@ -334,7 +334,7 @@ fn unnamed_compiled_functions_restore_by_fn_index() {
     let module = bytecode::compile_source(
         &ctx,
         "anon.zio",
-        "(def make (fn [] (fn [x] (* x 2)))) (def g (make))",
+        "(def make (fn [] (fn [x] (* x 2)))) (def g (funcall make))",
     )
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();
@@ -360,7 +360,7 @@ fn unnamed_compiled_functions_restore_by_fn_index() {
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &limits()).expect("unnamed restore");
     ctx2.env.set("g".to_string(), roots[0].clone());
-    let out = bootstrap::eval_source(&ctx2, "use.zio", "(g 21)").unwrap();
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(funcall g 21)").unwrap();
     assert_eq!(out, Value::Integer(42));
 }
 
@@ -374,7 +374,7 @@ fn compiled_macros_restore_and_expand() {
     )
     .unwrap();
     bytecode::execute_module(&ctx, &module).unwrap();
-    let macro_val = ctx.env.get("twice").expect("twice macro");
+    let macro_val = ctx.env.get_fn("twice").expect("twice macro");
     let Value::Macro(macro_value) = &macro_val else {
         panic!("expected a macro value");
     };
@@ -398,7 +398,7 @@ fn compiled_macros_restore_and_expand() {
         panic!("expected a macro root");
     };
     assert!(restored.compiled.is_some(), "restored macro stays compiled");
-    ctx2.env.set("twice".to_string(), roots[0].clone());
+    ctx2.env.set_fn("twice".to_string(), roots[0].clone());
     let out = bootstrap::eval_source(&ctx2, "use.zio", "(twice 7)").unwrap();
     assert_eq!(out, Value::Integer(14));
 }
@@ -499,7 +499,7 @@ fn legacy_images_convert_explicitly_and_round_trip() {
     let ctx2 = context();
     let roots = restore_image(&ctx2, &product.graph, &limits()).expect("restore");
     ctx2.env.set("c".to_string(), roots[0].clone());
-    let out = bootstrap::eval_source(&ctx2, "use.zio", "(c 5)").unwrap();
+    let out = bootstrap::eval_source(&ctx2, "use.zio", "(funcall c 5)").unwrap();
     assert_eq!(out, Value::Integer(15));
 }
 

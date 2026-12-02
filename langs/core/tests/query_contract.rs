@@ -35,7 +35,7 @@ fn queries_do_not_invoke_targets_examples_or_module_loaders() {
     let ctx = context();
     let calls = Rc::new(Cell::new(0));
     let observed = calls.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "query-native-probe".into(),
         Value::NativeFunction(Arc::new(NativeFn::new(
             "query-native-probe",
@@ -128,7 +128,7 @@ fn documentation_keeps_original_revision_across_redefinition_and_aliases() {
     eval_source(
         &ctx,
         "same.zio",
-        "(def unrelated-seed 0)\n;; Original π documentation.\n(defn π [x] x)\n(def saved-π π)",
+        "(def unrelated-seed 0)\n;; Original π documentation.\n(defn π [x] x)\n(def saved-π #'π)",
     )
     .unwrap();
     let old = run(&ctx, "(describe-symbol 'saved-π)");
@@ -216,7 +216,7 @@ fn search_is_sorted_paged_and_matches_docs_without_leaking_stale_metadata() {
 #[test]
 fn unannotated_native_signature_is_unknown_not_zero_arity() {
     let ctx = context();
-    ctx.env.set(
+    ctx.env.set_fn(
         "undocumented-native".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("map", |_, _| Ok(Value::Nil)))),
     );
@@ -286,7 +286,7 @@ fn help_uses_host_output_without_invoking_the_described_function() {
 
 #[test]
 fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
-    let original = "(def unrelated-seed 0)\n;; Portable original documentation.\n(defn portable-q [x] x)\n(def saved-portable-q portable-q)";
+    let original = "(def unrelated-seed 0)\n;; Portable original documentation.\n(defn portable-q [x] x)\n(def saved-portable-q #'portable-q)";
     let producer = context();
     let module =
         zio_core::bytecode::compile_source(&producer, "portable-docs.zio", original).unwrap();
@@ -302,7 +302,7 @@ fn portable_callable_docs_use_embedded_source_without_running_the_zio_reader() {
     .unwrap();
     let reader_calls = Rc::new(Cell::new(0));
     let observed = reader_calls.clone();
-    ctx.env.set(
+    ctx.env.set_fn(
         "zi-read".into(),
         Value::NativeFunction(Arc::new(NativeFn::new("zi-read", move |_, _| {
             observed.set(observed.get() + 1);
@@ -717,10 +717,9 @@ fn every_root_native_and_special_form_is_documented() {
 
 #[test]
 fn defun_bindings_resolve_through_the_function_slot_with_source_docs() {
-    // ADR-044: `defun` installs into the function slot. The query service
-    // must resolve it in the interpreter's callable order (function slot
-    // first, value fallback) — a value-slot-only lookup misses the whole
-    // defun surface, stdlib included — and doc extraction must
+    // ADR-087 Phase 1: `defun` installs into the function slot. The query
+    // service must resolve that slot — a value-slot-only lookup misses the
+    // whole defun surface, stdlib included — and doc extraction must
     // recognize `defun` definition heads.
     let ctx = context();
     let description = run(&ctx, "(describe-symbol 'assoc)");

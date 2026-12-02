@@ -87,12 +87,16 @@ mod heap_lifecycle_contract;
 mod image_contract;
 #[path = "lambda_list_contract.rs"]
 mod lambda_list_contract;
+#[path = "lambda_list_lazy_initform_contract.rs"]
+mod lambda_list_lazy_initform_contract;
 #[path = "let_loop_tail_contract.rs"]
 mod let_loop_tail_contract;
 #[path = "lexer_literal_contract.rs"]
 mod lexer_literal_contract;
 #[path = "lisp2_contract.rs"]
 mod lisp2_contract;
+#[path = "lisp2_pure_contract.rs"]
+mod lisp2_pure_contract;
 #[path = "lisp2_strict_head_contract.rs"]
 mod lisp2_strict_head_contract;
 #[path = "macro_hygiene_contract.rs"]
