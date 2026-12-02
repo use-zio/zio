@@ -1233,7 +1233,10 @@
          artifacts (if (nil? rel) [] (get rel "artifacts" []))
          archives (filter (fn [a]
                             (let [n (get a "name" "")]
-                              (or (site--ends-with? n ".tar.gz") (site--ends-with? n ".zip"))))
+                              (and (or (str-starts-with? n "zio-linux-")
+                                       (str-starts-with? n "zio-macos-")
+                                       (str-starts-with? n "zio-windows-"))
+                                   (or (site--ends-with? n ".tar.gz") (site--ends-with? n ".zip")))))
                           artifacts)
          dl-url (fn [name]
                   (loop [i 0]
@@ -1243,17 +1246,10 @@
                        (or (get (get artifacts i nil) "download" nil)
                            (str "https://github.com/use-zio/zio/releases/download/" tag "/" name)))
                       (else (recur (+ i 1))))))
-         sha-of (fn [name]
-                  (loop [i 0]
-                    (cond
-                      ((= i (count artifacts)) nil)
-                      ((= (get (get artifacts i nil) "name" "") (str name ".sha256"))
-                       (get (get artifacts i nil) "sha256" nil))
-                      (else (recur (+ i 1))))))
          rows (str-join "\n"
                 (map (fn [a]
                        (let* [name (get a "name" "")
-                              sha (funcall sha-of name)]
+                              sha (get a "sha256" nil)]
                          (str "<tr><td><code>" (html--escape name) "</code></td>"
                               "<td>" (site--human-size (get a "bytes" 0)) "</td>"
                               "<td>" (if (nil? sha)
@@ -1264,7 +1260,7 @@
                               "<td><a class=\"btn btn-secondary\" href=\"" (html--escape (funcall dl-url name)) "\">下载</a></td></tr>")))
                      archives))
          hero-row (if (nil? rel)
-                    "<p class=\"doc-lead\">发行快照缺失（离线构建或首次部署）——产物清单见 GitHub Releases。</p>"
+                    "<p class=\"doc-lead\">发行产物见 <a href=\"https://github.com/use-zio/zio/releases\">GitHub Releases</a>。</p>"
                     (str "<p class=\"doc-lead\">当前发布 v" (html--escape version) " · 发布于 " (html--escape published)
                          " · <a href=\"https://github.com/use-zio/zio/releases/tag/" (html--escape tag) "\">GitHub Releases</a></p>"))
          body (str
@@ -1272,16 +1268,15 @@
                "<nav class=\"doc-crumbs\" aria-label=\"面包屑\"><a href=\"/\">首页</a> › <b>下载</b></nav>\n"
                "<header class=\"roadmap-head\"><h1>下载 Zio</h1>" hero-row "</header>\n"
                "<div class=\"dl-grid\">\n"
-               "<div class=\"dl-card\"><h3>npm 安装</h3><pre><code>npm install -g @lszio/zio</code></pre>"
-               "<p>全局安装 zio CLI（内含 stdlib 与文档）。</p></div>\n"
                "<div class=\"dl-card\"><h3>直接下载</h3>"
                (if (empty? archives)
-                 "<p>当前快照没有平台归档——见 GitHub Releases 页。</p>"
+                 "<p>平台归档准备完成后会列在这里。</p>"
                  (str "<pre><code>curl -LO "
                       (html--escape (funcall dl-url (get (get archives 0 nil) "name" "")))
                       "\ncurl -LO " (html--escape (funcall dl-url (str (get (get archives 0 nil) "name" "") ".sha256")))
                       "\nsha256sum -c " (html--escape (str (get (get archives 0 nil) "name" "") ".sha256"))
-                      "\ntar xzf " (html--escape (get (get archives 0 nil) "name" "")) "</code></pre>"))
+                      (if (site--ends-with? (get (get archives 0 nil) "name" "") ".zip") "\nunzip " "\ntar xzf ")
+                      (html--escape (get (get archives 0 nil) "name" "")) "</code></pre>"))
                "</div>\n"
                "</div>\n"
                (if (empty? archives)
@@ -1293,7 +1288,7 @@
                "</div>\n")]
     (html--site-page "/download" (get ctx :build-info {}) "zh"
                      "下载 — Zio"
-                     "安装 Zio CLI（npm 或平台归档）或在浏览器直接运行。"
+                     "下载 Zio CLI 的平台归档，或在浏览器直接运行。"
                      body site--base-scripts []
                      (site--star-ctx ctx "/download/"))))
 

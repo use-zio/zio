@@ -48,7 +48,7 @@
 
 ## 版本与合并纪律
 
-- 每个并入 main 的 PR，workspace 版本号至少 patch +1（`Cargo.toml` `[workspace.package]`；破坏性或规范级变化升 minor）。同步位：`[workspace.dependencies]` 五处版本要求、`contribs/node/zio-core/package.json`、`contribs/node/zio/package.json`、`node contribs/node/zio-core/scripts/build-info.mjs` 重生成身份文件、CHANGELOG 一节；改 `langs/` 源码时 wasm 用 `tools/build-wasm.sh` 重建后一并提交。
+- 普通 MR 不改版本号。发行 MR 明确目标版本并集中同步版本：`Cargo.toml` `[workspace.package]`、`[workspace.dependencies]` 内部版本要求、两个 Node `package.json`、`node contribs/node/zio-core/scripts/build-info.mjs` 生成身份文件及 CHANGELOG；发布 tag 必须与 workspace 版本一致。改 `langs/` 源码时仍用 `tools/build-wasm.sh` 重建并提交 WASM 产物。
 - patch 升级不破坏 zioge 兼容门（`runtime_compatible` = same major.minor）；升 minor 会使旧容器不兼容，升 minor 前确认这是本意。
 - 构建产物必须携带真实 git 信息（ADR-049）：部署后核对线上页脚的 commit 与刚合并的 main 头一致；`dev` 占位只允许出现在拿不到事实的场合，不允许成为部署常态。
 - 合并前跑一次全量门；迭代期只跑定向合同与 smoke。

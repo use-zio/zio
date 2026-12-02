@@ -5,121 +5,77 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag to build (e.g. v0.2.0)"
+      ref:
+        description: "Ref to rehearse (branch, tag, or commit); dispatch is always dry run"
         required: true
-      dry_run:
-        description: "Build everything but publish nothing"
-        type: boolean
-        default: false
+        default: release
+      tag:
+        description: "Expected tag name (for example v0.1.0)"
+        required: true
+
+concurrency:
+  group: release-${{ github.ref }}
 
 env:
   CARGO_TERM_COLOR: always
   RUST_MIN_STACK: 134217728
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   plan:
-    name: resolve release
+    name: Resolve and validate release
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.decide.outputs.tag }}
       version: ${{ steps.decide.outputs.version }}
       commit: ${{ steps.decide.outputs.commit }}
-      # GitHub expressions need the `${{ }}` form inside an `if:`; a bare
-      # `inputs.dry_run == true` compares two literals and is always
-      # false, which would make a dry run publish for real.
-      dry_run: ${{ inputs.dry_run == true }}
       prerelease: ${{ steps.decide.outputs.prerelease }}
-      npm_tag: ${{ steps.decide.outputs.npm_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag && (startsWith(inputs.tag, 'refs/tags/') && inputs.tag || format('refs/tags/{0}', inputs.tag)) || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+          fetch-depth: 0
 
-      # A tag that disagrees with the workspace version produces a
-      # release whose binaries announce the wrong version. That is a
-      # silent wrong answer, so it stops the build instead.
-      - name: Check the tag against the workspace version
+      - name: Validate tag, synchronized versions, and release ancestry
         id: decide
         env:
+          EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
         run: |
           set -euo pipefail
+          version="$(bash tools/bump-version.sh --check | sed -n 's/^version: //p')"
           tag="$RELEASE_TAG"
-          if [ "${tag#refs/tags/}" != "$tag" ]; then tag="${tag#refs/tags/}"; fi
-          version="$(awk -F'"' '/^version/ {print $2; exit}' Cargo.toml)"
-          echo "tag=$tag version=$version"
+          tag="${tag#refs/tags/}"
           if [ "$tag" != "v$version" ]; then
             echo "tag $tag does not match workspace version v$version" >&2
             exit 1
           fi
-          # One explicit classification for the 0.2.2 alpha instead of a
-          # release-configuration system: v0.2.2 is an alpha preview even
-          # without a `-` suffix, and any `-`-suffixed version is a
-          # prerelease too.
-          prerelease=false
-          if [ "$version" = "0.2.2" ] || [ "${tag#*-}" != "$tag" ]; then
-            prerelease=true
-          fi
-          npm_tag=latest
-          if [ "$prerelease" = true ]; then npm_tag=alpha; fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-          echo "npm_tag=$npm_tag" >> "$GITHUB_OUTPUT"
 
-  verify:
-    name: verify before publishing
-    needs: [plan]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --workspace --all-targets
-      - name: Workspace contracts (all features)
-        run: cargo test --locked --workspace --all-features --exclude zio-lang
-      - name: Self-hosting contracts (release, including multi-stage fixed-point)
-        run: cargo test --locked --release -p zio-core --test self_hosting -- --include-ignored
-      - name: Python binding contracts
-        run: cargo test --locked -p zio-lang
-      - name: Language server session
-        run: |
-          cargo build --locked -p zio-lsp
-          python3 tools/lsp_probe.py target/debug/zio-lsp
-      - name: Build provenance answers to the tag
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          COMMIT: ${{ needs.plan.outputs.commit }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          export ZIO_BUILD_COMMIT="$COMMIT" ZIO_BUILD_REF="$TAG" \
-            ZIO_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          info="$(cargo run -q -p zio-cli -- version --json)"
-          echo "$info"
-          node -e "
-            const assert = require('node:assert/strict');
-            const info = JSON.parse(process.argv[1]);
-            assert.equal(info.version, process.env.VERSION);
-            assert.equal(info.commit, process.env.COMMIT);
-            assert.equal(info.ref, process.env.TAG);
-            assert.notEqual(info.build_time, 'dev');
-          " "$info"
+          commit="$(git rev-parse HEAD)"
+          if [ "$EVENT_NAME" = push ]; then
+            git fetch --no-tags origin refs/heads/release:refs/remotes/origin/release
+            if ! git rev-list --first-parent origin/release | grep -Fx "$commit" >/dev/null; then
+              echo "$commit is not on origin/release first-parent history" >&2
+              exit 1
+            fi
+          fi
+
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
 
   native:
     name: ${{ matrix.target }}
-    needs: [plan, verify]
+    needs: [plan]
     runs-on: ${{ matrix.os }}
-    env:
-      CC_x86_64_unknown_linux_musl: musl-gcc
-      CC_aarch64_unknown_linux_musl: musl-gcc
     strategy:
       fail-fast: false
       matrix:
@@ -152,10 +108,9 @@ jobs:
             os: windows-latest
             archive: zio-windows-x86_64
             musl: false
-          # macOS and Windows carry honest platform narrowings where
-          # Linux-only mechanisms (namespace jails, POSIX process groups,
-          # rlimits) are not available: the language, toolchain, LSP,
-          # JS/Python bridges, and MCP server all build and run.
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,6 +118,7 @@ jobs:
 
       - name: Install musl toolchain
         if: matrix.musl
+        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
@@ -170,251 +126,106 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
         with:
-          key: ${{ matrix.target }}
+          python-version: "3.12"
 
-      - name: Stamp the build
+      - name: Stamp build time
         id: stamp
         shell: bash
         run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-      - name: Build
-        shell: bash
-        # zio-mcp ships in every archive: the tree is the distribution, and
-        # an MCP service the installed language never carried would be a
-        # capability it does not actually have.
-        run: cargo build --locked --release -p zio-cli -p zio-lsp -p zio-mcp --target ${{ matrix.target }}
-        env:
-          # Build provenance compiled into the binary (`zio version`); the
-          # installer records the same ref/time in manifest.json.
-          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
-          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
-          ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
-          ZIO_BUILD_TARGET: ${{ matrix.target }}
-
-      - name: Assemble the distribution
+      - name: Build and stage distribution
         shell: bash
         run: ./tools/install.sh "dist/${{ matrix.archive }}"
         env:
           ZIO_PROFILE: release
-          # The installer builds FOR this triple and installs from
-          # target/<triple>/release. Without it the archives would carry
-          # whichever binary the runner's host triple produced.
           ZIO_TARGET: ${{ matrix.target }}
           ZIO_BUILD_TARGET: ${{ matrix.target }}
           ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
 
-      - name: Package
+      - name: Native startup smoke
+        shell: bash
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          bin_dir = (Path('dist') / os.environ['ARCHIVE'] / 'bin').resolve()
+          suffix = '.exe' if os.name == 'nt' else ''
+          with TemporaryDirectory() as temp:
+              script = Path(temp) / 'smoke.zio'
+              script.write_text('(println (+ 20 22))\n', encoding='utf-8')
+              cli = bin_dir / f'zio{suffix}'
+              info = json.loads(subprocess.check_output([cli, 'version', '--json'], cwd=temp, timeout=30))
+              assert info['version'] == os.environ['VERSION'], info
+              assert info['commit'] == os.environ['COMMIT'], info
+              assert info['ref'] == os.environ['TAG'] and info['build_time'] != 'dev', info
+              output = subprocess.check_output([cli, script], cwd=temp, timeout=30)
+              assert output.strip() == b'42', output
+              subprocess.run([bin_dir / f'zio-lsp{suffix}'], cwd=temp, input=b'', timeout=30, check=True)
+              request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                  "protocolVersion": "2025-06-18", "capabilities": {},
+                  "clientInfo": {"name": "release-smoke", "version": "1"},
+              }}
+              output = subprocess.check_output([bin_dir / f'zio-mcp{suffix}'], cwd=temp,
+                  input=json.dumps(request) + '\n', text=True, timeout=30)
+              assert json.loads(output)['result']['serverInfo']['name'] == 'zio-mcp', output
+          PY
+
+      - name: Build Python wheel on supported native targets
+        if: ${{ !matrix.musl }}
+        shell: bash
+        run: |
+          python -m pip install "maturin>=1.7,<2.0"
+          maturin build --locked --release --target "${{ matrix.target }}" \
+            --manifest-path contribs/python/zio-lang/Cargo.toml --out dist/assets
+        env:
+          ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
+          ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
+          ZIO_BUILD_TARGET: ${{ matrix.target }}
+          ZIO_BUILD_PROFILE: release
+
+      - name: Package archive and checksum
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p dist/assets
           cd dist
           case "${{ matrix.os }}" in
             windows*)
-              archive="${{ matrix.archive }}.zip"
-              if command -v zip >/dev/null 2>&1; then
-                zip -r "$archive" "${{ matrix.archive }}"
-              elif command -v 7z >/dev/null 2>&1; then
-                7z a -tzip "$archive" "${{ matrix.archive }}" >/dev/null
-              else
-                powershell.exe -NoProfile -Command "Compress-Archive -Path '${{ matrix.archive }}' -DestinationPath '$archive' -Force"
-              fi
+              powershell.exe -NoProfile -Command "Compress-Archive -Path '${{ matrix.archive }}' -DestinationPath 'assets/${{ matrix.archive }}.zip' -Force"
+              cd assets
+              sha256sum "${{ matrix.archive }}.zip" > "${{ matrix.archive }}.zip.sha256"
               ;;
             *)
-              archive="${{ matrix.archive }}.tar.gz"
-              tar -czf "$archive" "${{ matrix.archive }}"
+              tar -czf "assets/${{ matrix.archive }}.tar.gz" "${{ matrix.archive }}"
+              cd assets
+              shasum -a 256 "${{ matrix.archive }}.tar.gz" > "${{ matrix.archive }}.tar.gz.sha256"
               ;;
           esac
-          # The checksum file is named after the archive it covers, so the
-          # name a client builds is the name that exists. The npm CLI
-          # fetches `<archive>.sha256`.
-          sha256sum "$archive" > "$archive.sha256" \
-            || shasum -a 256 "$archive" > "$archive.sha256"
-          ls -la
 
       - uses: actions/upload-artifact@v4
         with:
-          name: zio-${{ matrix.archive }}
-          path: |
-            dist/${{ matrix.archive }}.*
+          name: native-${{ matrix.archive }}
+          path: dist/assets
           if-no-files-found: error
-
-  linux-packages:
-    name: linux deb/rpm packages
-    needs: [plan, verify, native]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: zio-zio-linux-x86_64
-          path: dist
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: zio-zio-linux-aarch64
-          path: dist
-
-      - name: Install nfpm
-        run: |
-          set -euo pipefail
-          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.2/nfpm_2.41.2_Linux_x86_64.tar.gz \
-            | sudo tar -xz -C /usr/local/bin nfpm
-          nfpm --version
-
-      - name: Build .deb and .rpm packages
-        env:
-          ZIO_NFPM_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          stage="$(mktemp -d)"
-          trap 'rm -rf "$stage"' EXIT
-          mkdir -p dist/packages
-          for spec in \
-            zio-linux-x86_64:amd64 \
-            zio-linux-aarch64:arm64; do
-            archive="${spec%:*}"
-            arch="${spec#*:}"
-            tar -xzf "dist/$archive.tar.gz" -C "$stage"
-            export ZIO_NFPM_ARCH="$arch"
-            export ZIO_NFPM_STAGE="$stage/$archive"
-            nfpm package --config packaging/nfpm.yaml --packager deb --target dist/packages/
-            nfpm package --config packaging/nfpm.yaml --packager rpm --target dist/packages/
-          done
-          ls -la dist/packages
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zio-linux-packages
-          path: |
-            dist/packages/*.deb
-            dist/packages/*.rpm
-          if-no-files-found: error
-
-  python:
-    name: python wheel (${{ matrix.os }})
-    needs: [plan, verify]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-          - os: ubuntu-24.04-arm
-          - os: macos-latest
-          - os: macos-15-intel
-          - os: windows-latest
-    # The structural difference from native is abi3 (pyo3's abi3-py39):
-    # one cp39-abi3 wheel per OS/arch covers every Python 3.9+ interpreter,
-    # where a non-abi3 build would need a cp39/cp310/... matrix per runner.
-    #
-    # There is no PyPI publish step: this round the wheels ride the GitHub
-    # release only, and a future twine upload is a manual step until the
-    # package name decision is made.
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: python-wheel-${{ matrix.os }}
-
-      # abi3 still needs one interpreter to drive maturin; pin the floor
-      # (3.9) so the wheel is built against the oldest supported Python,
-      # matching abi3-py39 and requires-python.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"
-
-      - run: pip install "maturin>=1.7,<2.0"
-
-      # Wheels land in <workspace-root>/target/wheels/ — maturin walks up
-      # to the cargo workspace root, which is the checkout root here.
-      - name: Build the wheel
-        working-directory: contribs/python/zio-lang
-        run: maturin build --release
-
-      # Platform tags keep the filenames distinct (manylinux x86_64 vs
-      # aarch64, macos arm64 vs x86_64, win_amd64), so merge-multiple in
-      # github-release never collides.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zio-python-wheel-${{ matrix.os }}
-          path: target/wheels/*.whl
-          if-no-files-found: error
-
-  crates:
-    name: publish crates
-    needs: [plan, verify]
-    # Whole job is skipped on a dry run, unlike package-building jobs:
-    # `cargo publish` resolves each crate from the registry as it goes,
-    # so a local packaging dry-run cannot exercise the real dependency
-    # order and would be misleading. docs/plan/release.md describes the
-    # exception.
-    if: needs.plan.outputs.dry_run != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # Dependency order, and every package of the published library
-      # family. zio-core and zio-proc first (no internal deps), then
-      # zio-js/zio-py/zio-host/zio-lsp/zio-wasi, then zio-mcp, and
-      # zio-cli last. `zio-lang` (PyO3 wheel) is published as a wheel,
-      # not a crates.io crate.
-      #
-      # One package per step, because a release is re-run: crates.io
-      # rate-limits new crates, and `cargo publish` of a version already
-      # on the registry is an error rather than a no-op. So "already
-      # uploaded" is a skip, a rate limit is waited out, and anything
-      # else fails the job.
-      - name: Publish the crates
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_TOKEN }}
-        run: |
-          set -euo pipefail
-          for pkg in zio-core zio-proc zio-js zio-py zio-host zio-lsp zio-wasi zio-mcp zio-cli; do
-            for attempt in 1 2 3 4 5; do
-              if out="$(cargo publish --package "$pkg" 2>&1)"; then
-                echo "$pkg published"
-                break
-              fi
-              printf '%s\n' "$out"
-              case "$out" in
-                *"already uploaded"*|*"already exists"*)
-                  echo "$pkg is already at this version; nothing to publish"
-                  break ;;
-                *"Too Many Requests"*|*"status 429"*)
-                  echo "$pkg rate limited; waiting five minutes (attempt $attempt)"
-                  sleep 300 ;;
-                *)
-                  echo "$pkg failed to publish" >&2
-                  exit 1 ;;
-              esac
-              if [ "$attempt" = 5 ]; then
-                echo "$pkg did not publish within the retry budget" >&2
-                exit 1
-              fi
-            done
-          done
 
   wasm:
-    name: build wasm engine
-    needs: [plan, verify]
+    name: Build standalone WASM payload
+    needs: [plan]
     runs-on: ubuntu-latest
-    outputs:
-      build_time: ${{ steps.stamp.outputs.build_time }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -422,193 +233,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: wasm
-      - name: Stamp the build
-        id: stamp
+      - id: stamp
         run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-      - name: Install wasm-bindgen
-        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
-      - name: Build the browser engine
-        # The engine carries its own provenance (ADR-049): a page that
-        # loads this wasm reads the stamp out of the module itself.
-        run: ./tools/build-wasm.sh
+      - run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+      - name: Build and stage WASM payload
+        run: |
+          ./tools/build-wasm.sh
+          mkdir -p dist/zio-wasm
+          cp apps/site/public/wasm/zio_core.js apps/site/public/wasm/zio_core.d.ts \
+            apps/site/public/wasm/zio_core.wasm apps/site/public/wasm/zio_core.wasm.d.ts dist/zio-wasm/
         env:
           ZIO_BUILD_COMMIT: ${{ needs.plan.outputs.commit }}
           ZIO_BUILD_REF: ${{ needs.plan.outputs.tag }}
           ZIO_BUILD_TIME: ${{ steps.stamp.outputs.build_time }}
           ZIO_BUILD_TARGET: wasm32-unknown-unknown
-      - name: Stage WASM payload
-        run: |
-          set -euo pipefail
-          mkdir -p dist/zio-wasm
-          cp apps/site/public/wasm/zio_core.js \
-             apps/site/public/wasm/zio_core.d.ts \
-             apps/site/public/wasm/zio_core.wasm \
-             apps/site/public/wasm/zio_core.wasm.d.ts dist/zio-wasm/
       - uses: actions/upload-artifact@v4
         with:
-          name: zio-wasm
-          path: dist
+          name: wasm
+          path: dist/zio-wasm
           if-no-files-found: error
 
-  npm:
-    name: publish npm wasm package
-    needs: [plan, verify, wasm]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: zio-wasm
-          path: dist
-      - name: Stage the package
-        run: |
-          set -euo pipefail
-          mkdir -p dist/npm
-          cp contribs/node/zio-core/package.json dist/npm/
-          cp contribs/node/zio-core/README.md dist/npm/
-          cp dist/zio-wasm/zio_core.js \
-             dist/zio-wasm/zio_core.d.ts \
-             dist/zio-wasm/zio_core.wasm \
-             dist/zio-wasm/zio_core.wasm.d.ts dist/npm/
-          # The package states which build produced it. The stamp is
-          # generated here, not copied from the tree: the pipeline knows
-          # the tag and the commit this release was cut from.
-          ZIO_BUILD_COMMIT="${{ needs.plan.outputs.commit }}" \
-          ZIO_BUILD_REF="${{ needs.plan.outputs.tag }}" \
-          ZIO_BUILD_TIME="${{ needs.wasm.outputs.build_time }}" \
-          ZIO_BUILD_TARGET="wasm32-unknown-unknown" \
-          ZIO_BUILD_PROFILE="release" \
-            node contribs/node/zio-core/scripts/build-info.mjs
-          cp contribs/node/zio-core/build-info.json dist/npm/
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('dist/npm/package.json', 'utf8'));
-            pkg.version = '${{ needs.plan.outputs.version }}';
-            fs.writeFileSync('dist/npm/package.json', JSON.stringify(pkg, null, 2) + '\n');
-          "
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-      - name: Publish
-        if: needs.plan.outputs.dry_run != 'true'
-        working-directory: dist/npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        # A version is immutable on npm, and a re-run of a release reaches
-        # this step with the package already uploaded: publishing again is
-        # a 403, not a no-op, and the release would be red for a reason
-        # that is not a defect. A prerelease classifies under the
-        # `alpha` dist-tag instead of `latest`.
-        run: |
-          set -euo pipefail
-          name="$(node -p "require('./package.json').name")"
-          version="$(node -p "require('./package.json').version")"
-          if npm view "$name@$version" version >/dev/null 2>&1; then
-            echo "$name@$version is already published; nothing to do"
-          else
-            npm publish --access public --tag ${{ needs.plan.outputs.npm_tag }}
-          fi
-
-  npm-cli:
-    name: publish npm cli package
-    needs: [plan, verify, native]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-      - name: Stage the package
-        run: |
-          set -euo pipefail
-          mkdir -p dist/npm-cli
-          cp contribs/node/zio/package.json contribs/node/zio/README.md \
-             contribs/node/zio/install.js dist/npm-cli/
-          cp -R contribs/node/zio/bin dist/npm-cli/bin
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('dist/npm-cli/package.json', 'utf8'));
-            pkg.version = '${{ needs.plan.outputs.version }}';
-            fs.writeFileSync('dist/npm-cli/package.json', JSON.stringify(pkg, null, 2) + '\n');
-          "
-          node --check dist/npm-cli/install.js
-          node --check dist/npm-cli/bin/zio.js
-          node --check dist/npm-cli/bin/zio-lsp.js
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-      - name: Publish
-        if: needs.plan.outputs.dry_run != 'true'
-        working-directory: dist/npm-cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          name="$(node -p "require('./package.json').name")"
-          version="$(node -p "require('./package.json').version")"
-          if npm view "$name@$version" version >/dev/null 2>&1; then
-            echo "$name@$version is already published; nothing to do"
-          else
-            npm publish --access public --tag ${{ needs.plan.outputs.npm_tag }}
-          fi
-
-  docker:
-    name: docker image
-    needs: [plan, verify]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-      - name: Log in to GHCR
-        # No point authenticating when a dry run never pushes.
-        if: needs.plan.outputs.dry_run != 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/setup-qemu-action@v3
-      # The gha cache export needs the docker-container driver; the default
-      # docker driver refuses it outright ("Cache export is not supported
-      # for the docker driver"), which is how the first attempt at 0.2.0
-      # failed this job.
-      - uses: docker/setup-buildx-action@v3
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/use-zio/zio
-          # Disable the action's implicit semver latest; stable aliases
-          # are emitted explicitly below.
-          flavor: latest=false
-          tags: |
-            type=raw,value=${{ needs.plan.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.plan.outputs.prerelease != 'true' }}
-            type=raw,value=latest,enable=${{ needs.plan.outputs.prerelease != 'true' }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile.zio
-          platforms: linux/amd64,linux/arm64
-          # Dry runs still build the image; they just never push it.
-          push: ${{ needs.plan.outputs.dry_run != 'true' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
   github-release:
-    name: github release
-    needs: [plan, verify, native, python, wasm, linux-packages]
+    name: Assemble GitHub Release
+    needs: [plan, native, wasm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -620,27 +267,52 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Build and verify the official pack registry
+
+      - name: Check native archive checksums
+        working-directory: dist
+        run: sha256sum --check ./*.sha256
+
+      - name: Install nfpm
         run: |
           set -euo pipefail
-          pack_stage="$(mktemp -d)"
-          trap 'rm -rf "$pack_stage"' EXIT
-          pack_flags=()
-          for spec in \
-            zio-linux-x86_64:x86_64-unknown-linux-gnu \
-            zio-linux-aarch64:aarch64-unknown-linux-gnu \
-            zio-macos-aarch64:aarch64-apple-darwin \
-            zio-macos-x86_64:x86_64-apple-darwin; do
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.2/nfpm_2.41.2_Linux_x86_64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+      - name: Build .deb and .rpm packages
+        env:
+          ZIO_NFPM_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          for spec in zio-linux-x86_64:amd64 zio-linux-aarch64:arm64; do
             archive="${spec%:*}"
-            triple="${spec#*:}"
-            tar -xzf "dist/$archive.tar.gz" -C "$pack_stage" "$archive/bin/zio-mcp"
-            pack_flags+=(--mcp-target "$triple" --mcp-bin "$pack_stage/$archive/bin/zio-mcp")
+            arch="${spec#*:}"
+            tar -xzf "dist/$archive.tar.gz" -C "$stage"
+            export ZIO_NFPM_ARCH="$arch" ZIO_NFPM_STAGE="$stage/$archive"
+            nfpm package --config packaging/nfpm.yaml --packager deb --target dist/
+            nfpm package --config packaging/nfpm.yaml --packager rpm --target dist/
           done
-          tar -xzf dist/zio-linux-x86_64.tar.gz -C "$pack_stage" zio-linux-x86_64/bin/zio
-          pack_cli="$pack_stage/zio-linux-x86_64/bin/zio"
-          bash tools/build-registry-packs.sh --cli "$pack_cli" -o "$pack_stage" \
-            --mcp-version "$VERSION" --smoke-install "${pack_flags[@]}"
-          cp "$pack_stage"/registry/pack-*.tar.gz dist/
+
+      - name: Build official package packs from native release artifacts
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          flags=()
+          for spec in zio-linux-x86_64:x86_64-unknown-linux-gnu zio-linux-aarch64:aarch64-unknown-linux-gnu zio-macos-aarch64:aarch64-apple-darwin zio-macos-x86_64:x86_64-apple-darwin; do
+            archive="${spec%:*}"
+            target="${spec#*:}"
+            tar -xzf "dist/$archive.tar.gz" -C "$stage" "$archive/bin/zio-mcp"
+            flags+=(--mcp-target "$target" --mcp-bin "$stage/$archive/bin/zio-mcp")
+          done
+          tar -xzf dist/zio-linux-x86_64.tar.gz -C "$stage" zio-linux-x86_64/bin/zio
+          bash tools/build-registry-packs.sh --cli "$stage/zio-linux-x86_64/bin/zio" -o "$stage" \
+            --mcp-version "$VERSION" --smoke-install "${flags[@]}"
+          cp "$stage"/registry/pack-*.tar.gz dist/
           node -e '
             const fs = require("node:fs");
             const index = fs.readFileSync(process.argv[1], "utf8");
@@ -648,140 +320,88 @@ jobs:
             if (!index.startsWith(header)) throw new Error("unexpected pack index header");
             const source = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/{archive}`;
             fs.writeFileSync("dist/packs.zio", header + ` :source ${JSON.stringify(source)}\n` + index.slice(header.length));
-          ' "$pack_stage/registry/packs.zio"
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          TAG: ${{ needs.plan.outputs.tag }}
-      - name: Stage WASM notice
-        run: |
-          set -euo pipefail
-          test -f dist/zio-wasm/zio_core.wasm
-          printf 'Zio browser engine %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' \
-            '${{ needs.plan.outputs.version }}' '${{ needs.plan.outputs.tag }}' '${{ needs.plan.outputs.commit }}' \
-            > dist/zio-wasm/NOTICE.txt
-      - name: Generate Homebrew formula
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          node -e '
-            const fs = require("node:fs");
-            const readSha = (name) => {
-              const raw = fs.readFileSync(`dist/${name}.tar.gz.sha256`, "utf8").trim().split(/\s+/)[0];
-              if (!/^[0-9a-f]{64}$/i.test(raw)) throw new Error(`invalid sha256 for ${name}: ${raw}`);
-              return raw.toLowerCase();
-            };
-            const vars = {
-              VERSION: process.env.VERSION,
-              BASE_URL: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}`,
-              SHA256_MACOS_AARCH64: readSha("zio-macos-aarch64"),
-              SHA256_MACOS_X86_64: readSha("zio-macos-x86_64"),
-              SHA256_LINUX_AARCH64: readSha("zio-linux-aarch64"),
-              SHA256_LINUX_X86_64: readSha("zio-linux-x86_64"),
-            };
-            let out = fs.readFileSync("packaging/homebrew/zio.rb.tmpl", "utf8");
-            for (const [k, v] of Object.entries(vars)) {
-              out = out.replaceAll(`{{${k}}}`, v);
-            }
-            if (/\{\{[^}]+\}\}/.test(out)) {
-              throw new Error("unsubstituted template placeholder in dist/zio.rb");
-            }
-            fs.writeFileSync("dist/zio.rb", out);
-          '
-          ls -la dist
-      - name: Generate the release info
-        # One machine-readable file the site download page and any
-        # installer can read: what shipped, how big it is, and which bytes
-        # each artifact's sha256 must match. build_time comes from the
-        # archives' own manifest.json — the native matrix stamped it, and
-        # the matrix jobs ran minutes apart at most.
-        run: |
-          set -euo pipefail
-          first_archive="dist/zio-linux-x86_64.tar.gz"
-          inner="$(basename "$first_archive")"
-          inner="${inner%.tar.gz}"; inner="${inner%.zip}"
-          case "$first_archive" in
-            *.zip) manifest="$(unzip -p "$first_archive" "$inner/manifest.json")" ;;
-            *) manifest="$(tar -xzOf "$first_archive" "$inner/manifest.json")" ;;
-          esac
-          build_time="$(printf '%s' "$manifest" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>console.log(JSON.parse(s).build_time))')"
-          BUILD_TIME="$build_time" node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const crypto = require("crypto");
-            const walk = (dir, prefix = "") => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-              const full = path.join(dir, entry.name);
-              return entry.isDirectory() ? walk(full, prefix + entry.name + "/") : [prefix + entry.name];
-            });
-            const names = walk("dist").filter((name) => name !== "release-info.json").sort();
-            const artifacts = names.map((name) => {
-              const full = path.join("dist", name);
-              return {
-                name,
-                bytes: fs.statSync(full).size,
-                sha256: crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex"),
-              };
-            });
-            const info = {
-              name: "zio",
-              version: process.env.VERSION,
-              tag: process.env.TAG,
-              commit: process.env.COMMIT,
-              build_time: process.env.BUILD_TIME,
-              generated_at: new Date().toISOString(),
-              artifacts,
-            };
-            fs.writeFileSync("dist/release-info.json", JSON.stringify(info, null, 2) + "\n");
-            console.log(JSON.stringify({ ...info, artifacts: info.artifacts.length }));
-          '
+          ' "$stage/registry/packs.zio"
+
+      - name: Stage WASM notice and Homebrew formula
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ needs.plan.outputs.tag }}
           COMMIT: ${{ needs.plan.outputs.commit }}
-      - name: Publish
-        # A dry run stages every asset a release would carry (native
-        # archives, checksums, deb/rpm packages, Homebrew formula, abi3
-        # wheels, WASM payload, release info) without creating the release.
-        if: needs.plan.outputs.dry_run != 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.plan.outputs.tag }}
-          name: Zio ${{ needs.plan.outputs.version }}
-          generate_release_notes: true
-          draft: false
-          prerelease: ${{ needs.plan.outputs.prerelease }}
-          files: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/*.sha256
-            dist/*.whl
-            dist/*.deb
-            dist/*.rpm
-            dist/zio.rb
-            dist/packs.zio
-            dist/release-info.json
-            dist/zio-wasm/**
-      - name: Refresh the download-page snapshot
-        # Best effort: the site falls back to its committed snapshot, so
-        # this only saves a manual `fetch-release.mjs` run. A protected
-        # main branch turns the push into a failure that is not a
-        # release failure.
-        continue-on-error: true
-        if: needs.plan.outputs.dry_run != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch origin main
-          git checkout -B site-snapshot origin/main
-          node apps/site/scripts/fetch-release.mjs
-          if git diff --quiet apps/site/src/data/release-latest.json; then
-            echo "snapshot already current"
-            exit 0
+          test -f dist/zio_core.wasm
+          printf 'Zio browser engine %s\nSource: https://github.com/use-zio/zio/tree/%s\nCommit: %s\n' "$VERSION" "$TAG" "$COMMIT" > dist/zio-wasm-NOTICE.txt
+          node <<'JS'
+          const fs = require('node:fs');
+          const sha = (name) => {
+            const raw = fs.readFileSync(`dist/${name}.tar.gz.sha256`, 'utf8').trim().split(/\s+/)[0];
+            if (!/^[0-9a-f]{64}$/i.test(raw)) throw new Error(`invalid SHA-256: ${name}`);
+            return raw.toLowerCase();
+          };
+          const values = {
+            VERSION: process.env.VERSION,
+            BASE_URL: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}`,
+            SHA256_MACOS_AARCH64: sha('zio-macos-aarch64'), SHA256_MACOS_X86_64: sha('zio-macos-x86_64'),
+            SHA256_LINUX_AARCH64: sha('zio-linux-aarch64'), SHA256_LINUX_X86_64: sha('zio-linux-x86_64'),
+          };
+          let formula = fs.readFileSync('packaging/homebrew/zio.rb.tmpl', 'utf8');
+          for (const [key, value] of Object.entries(values)) formula = formula.replaceAll(`{{${key}}}`, value);
+          if (/\{\{[^}]+\}\}/.test(formula)) throw new Error('unexpanded Homebrew formula template');
+          fs.writeFileSync('dist/zio.rb', formula);
+          JS
+
+      - name: Generate checksummed release metadata
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          manifest="$(tar -xzOf dist/zio-linux-x86_64.tar.gz zio-linux-x86_64/manifest.json)"
+          BUILD_TIME="$(printf '%s' "$manifest" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).build_time))')"
+          export BUILD_TIME
+          node <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const names = fs.readdirSync('dist').sort();
+          const artifacts = names.map((name) => {
+            const file = path.join('dist', name);
+            return { name, bytes: fs.statSync(file).size,
+              sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
+              download: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/${encodeURIComponent(name)}` };
+          });
+          const info = { name: 'zio', version: process.env.VERSION, tag: process.env.TAG,
+            commit: process.env.COMMIT, build_time: process.env.BUILD_TIME, artifacts };
+          fs.writeFileSync('dist/release-info.json', JSON.stringify(info, null, 2) + '\n');
+          JS
+
+      - name: Save rehearsed release assets
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rehearsal-${{ needs.plan.outputs.tag }}
+          path: dist
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          LATEST: ${{ needs.plan.outputs.prerelease == 'false' }}
+        run: |
+          set -euo pipefail
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"; then
+            if [ "$draft" = false ]; then
+              echo "Release $TAG has already been published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Zio $VERSION" \
+              --generate-notes --prerelease="$PRERELEASE"
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apps/site/src/data/release-latest.json
-          git commit -m "chore(site): 刷新下载页发行快照（${{ needs.plan.outputs.tag }}）"
-          git push origin site-snapshot:main
+          gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$LATEST"

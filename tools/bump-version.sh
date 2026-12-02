@@ -254,14 +254,8 @@ bump_mode() {
     json_set_version "$pkg" "$new"
   done
 
-  # The lockfile carries the version of every workspace member, so it
-  # has to follow the bump. generate-lockfile re-resolves; when there
-  # is no network for it, cargo metadata resolves the same graph and
-  # writes the same lockfile.
-  if ! cargo generate-lockfile; then
-    printf 'bump-version: cargo generate-lockfile failed; falling back to cargo metadata\n' >&2
-    cargo metadata --format-version 1 >/dev/null
-  fi
+  # Update workspace entries while keeping the resolved third-party versions.
+  cargo update --workspace
 
   # The npm build identity states the version of the artifact it was
   # built from; regenerate it so the package does not claim to be an

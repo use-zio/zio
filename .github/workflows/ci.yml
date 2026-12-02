@@ -1,16 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
-  # The compiler walks form trees recursively and a test thread's 2 MiB
-  # is not enough for a whole program. Rust test threads are spawned
-  # with this size, so it is a real requirement, not a preference.
   RUST_MIN_STACK: 134217728
 
 concurrency:
@@ -18,14 +12,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: build and test
+  rust:
+    name: Rust, Python, and LSP
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
@@ -40,29 +33,16 @@ jobs:
       - name: Workspace contracts (all features)
         run: cargo test --locked --workspace --all-features --exclude zio-lang
 
-      # In-process PyO3 tests link libpython. The extension-module feature
-      # belongs to the maturin wheel build and disables that link.
+      - name: Self-hosting fixed point
+        run: cargo test --locked --release -p zio-core --test self_hosting -- --ignored
+
+      # In-process PyO3 tests link libpython; extension-module belongs to maturin.
       - name: Python binding contracts
         run: cargo test --locked -p zio-lang
 
       - name: Formatting
         run: cargo fmt --all -- --check
 
-      # `-D warnings` is the bar for anything that indicates a defect.
-      # The list below is style and idiom only. Each is named so a new
-      # one has to be argued for rather than arriving by accident, and
-      # the two that dominate are worth explaining:
-      #
-      #   arc_with_non_send_sync — the evaluation context is
-      #     deliberately `!Send` because it owns mutable registries, and
-      #     every `Arc` it hands out inherits that. Making it `Send`
-      #     would mean `Mutex`, which is a design change, not a lint fix.
-      #
-      #   redundant_closure_for_method_calls, needless_return, and the
-      #     rest — these rewrite a line without changing what it means.
-      #     Fixing them individually is churn in files this repository
-      #     is still migrating, and the rewrite hides the line that a
-      #     later review actually needs to read.
       - name: Clippy
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings \
@@ -101,72 +81,13 @@ jobs:
             -A clippy::map_unwrap_or \
             -A clippy::single_match_else
 
-  wasm:
-    name: wasm build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: wasm
-
-      # The build script shells out to `wasm-bindgen`, which is a separate
-      # binary from the compiler. Without it the step fails with a
-      # "command not found" that says nothing about the toolchain.
-      - name: Install wasm-bindgen
-        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
-
-      - name: Build the browser engine
-        run: ./tools/build-wasm.sh
-
-      # The site serves this artifact, so a stale engine is a silently
-      # broken playground rather than a failed build.
-      - name: Check the artifact exists
+      - name: Language server protocol session
         run: |
-          test -f apps/site/public/wasm/zio_core.js || {
-            echo "wasm glue missing: run ./tools/build-wasm.sh"; exit 1; }
-          test -f apps/site/public/wasm/zio_core.wasm || {
-            echo "wasm module missing: run ./tools/build-wasm.sh"; exit 1; }
+          cargo build --locked -p zio-lsp
+          python3 tools/lsp_probe.py target/debug/zio-lsp
 
-      - name: Show what the build changed
-        run: git status --porcelain -- apps/site/public/wasm || true
-
-  library-contracts:
-    name: library contracts
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p zio-cli --test lib_contract
-
-  npm-packages:
-    name: npm packages
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      # What npm publishes is the package's own root, not the repository
-      # layout it was written in. This is the check that would have caught
-      # @lszio/zio@0.2.0 requiring ../package.json: that resolves to the
-      # engine package next door here, and to nothing once published, so
-      # the CLI exited on its first invocation.
-      - run: node --test contribs/node/zio/package-contract.test.mjs
-      # The engine package states which build produced it (ADR-049). The
-      # contract checks the shape and that the site side and the package
-      # side read the same facts from the same tree.
-      - run: node --test contribs/node/zio-core/build-info.test.mjs
-
-  site-assets:
-    name: Zio site assets and build identity
+  web:
+    name: Web, WASM, and npm
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -174,14 +95,19 @@ jobs:
         with:
           node-version: "22"
       - uses: oven-sh/setup-bun@v2
-      - name: Build site assets
-        working-directory: apps/site
-        run: |
-          bun install --frozen-lockfile
-          bun scripts/build-assets.mjs
-      - run: node --test apps/site/src/lib/build-info.test.mjs
-      - run: node apps/site/scripts/check-build-info.mjs
-      - name: Check the shipped browser engine version
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+
+      - name: Install wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+
+      - name: Check shipped browser engine version
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
@@ -193,17 +119,22 @@ jobs:
           assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version);
           JS
 
-  language-server:
-    name: language server
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build -p zio-lsp
-      # Drives a real stdio session: a document with CJK, emoji and CRLF,
-      # a definition, a reference, and an `(eval ...)` that must never
-      # run. The canary check is the point of it.
-      - name: Protocol session
-        run: python3 tools/lsp_probe.py target/debug/zio-lsp
+      - name: Build browser engine
+        run: ./tools/build-wasm.sh
+
+      - name: npm package contracts
+        run: node --test contribs/node/zio/package-contract.test.mjs
+
+      - name: npm engine identity contracts
+        run: node --test contribs/node/zio-core/build-info.test.mjs
+
+      - name: Build site assets
+        working-directory: apps/site
+        run: |
+          bun install --frozen-lockfile
+          bun scripts/build-assets.mjs
+
+      - name: Site build identity contracts
+        run: |
+          node --test apps/site/src/lib/build-info.test.mjs
+          node apps/site/scripts/check-build-info.mjs
