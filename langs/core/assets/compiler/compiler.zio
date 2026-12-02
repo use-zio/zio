@@ -761,8 +761,8 @@
          success (zc-emit (zc-sequence opened body false) [:unhandler])
          jump-index (count (get success :code))
          initial (zc-emit success [:jump 0])
-         handlers (loop [i (- (count catches) 1) state initial targets [] exits []]
-                    (if (< i 0) [state targets exits]
+         handlers (loop [i 0 state initial targets [] exits []]
+                    (if (= i (count catches)) [state targets exits]
                       (let* [clause (compiler/form (get catches i))
                              kind (compiler/datum (zc-get clause 1))
                              ;; Validate the category exactly like the
@@ -799,7 +799,7 @@
                                          (zc-sequence scope (if (> (count clause) body-from) (zc-tail clause body-from) []) tail) state)
                                          :catch-depth (get s :catch-depth 0)) [:clear-error])
                              exit (count (get handled :code))]
-                        (recur (- i 1) (zc-emit handled [:jump 0])
+                        (recur (+ i 1) (zc-emit handled [:jump 0])
                           (vector-conj targets [type-name target binding]) (vector-conj exits exit)))))
          result (get handlers 0) end (count (get result :code))
          patched (reduce (fn [state i] (zc-patch state i [:jump end])) result (get handlers 2))]

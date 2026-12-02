@@ -746,15 +746,12 @@ pub fn do_try(
         return Err(EvalError::invalid_form("try requires a body"));
     }
 
-    // Parse: (try body (catch type handler-body) ...)
-    let body_exprs: Vec<Sexp> = args.iter().cloned().collect();
-
     // Separate body from catch clauses
-    let mut body_end = body_exprs.len();
+    let mut body_end = args.len();
     let mut catch_clauses: Vec<ParsedCatch> = Vec::new();
 
-    for i in (0..body_exprs.len()).rev() {
-        if let Sexp::List(list, _) = &body_exprs[i] {
+    for i in (0..args.len()).rev() {
+        if let Sexp::List(list, _) = &args[i] {
             if !list.is_empty() {
                 if let Sexp::Symbol(s, _) = &list[0] {
                     if s == "catch" {
@@ -769,15 +766,14 @@ pub fn do_try(
     }
 
     // Evaluate body
-    let body_slice = &body_exprs[..body_end];
-    let result = eval_last_body(body_slice, env, false, engine);
+    let result = eval_last_body(&args[..body_end], env, false, engine);
     match result {
         Ok(r) => Ok(r),
         // Restart transfers must reach their binding scope, not legacy catches.
         Err(e @ EvalError::RestartRequested { .. }) => Err(e),
         Err(e) => {
             let error_type = extract_error_type(&e);
-            for (catch_type, binding, handler) in &catch_clauses {
+            for (catch_type, binding, handler) in catch_clauses.iter().rev() {
                 if catch_type == "any" || catch_type == error_type {
                     let catch_env = Gc::new(Env::new(Some(env.clone())));
                     catch_env.mark_frame();

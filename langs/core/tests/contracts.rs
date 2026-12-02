@@ -59,6 +59,8 @@ mod condition_restart_contract;
 mod continuation_barrier_contract;
 #[path = "continuation_contract.rs"]
 mod continuation_contract;
+#[path = "control_macros_contract.rs"]
+mod control_macros_contract;
 #[path = "control_transfer_contract.rs"]
 mod control_transfer_contract;
 #[path = "destructuring_contract.rs"]

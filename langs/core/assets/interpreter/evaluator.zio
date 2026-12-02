@@ -577,8 +577,8 @@
             [end handlers]))))]
     (zi-e-sequence (zi-e-push s (put (zi-e-frame s :try) :handlers (get parsed 1)))
       (slice args 0 (get parsed 0)) (get s :env) false)))
-;; Catch clauses are searched in reverse source order, and errors remain
-;; typed native handles until caught or rethrown. Handler errors unwind outward.
+;; Errors remain typed native handles until caught or rethrown.
+;; Handler errors unwind outward.
 (defun zi-e-unwind [s error]
   (put (put s :mode :exit) :exit {:kind :error :error error}))
 ;; Dynamic scopes live on the target continuation stack. Native mechanisms
@@ -662,13 +662,14 @@
                   (put (put next :mode :exit) :exit exit))))
             ((and (= op :try) error (not (get error :restart-name nil)))
               (let* [handlers (get f :handlers)
-                    chosen (loop [i 0]
-                      (if (= i (count handlers)) nil
+                    ;; The parser collected clauses from the end of the form.
+                    chosen (loop [i (- (count handlers) 1)]
+                      (if (< i 0) nil
                         (let [h (get handlers i)]
                           (if (or (= (get h :type) "any")
                                   (= (get h :type) (get error :type-name
                                     (zi-e-key-name (get error :type))))) h
-                            (recur (+ i 1))))))]
+                            (recur (- i 1))))))]
                 (if chosen
                   (let [env (interpreter/env :new (get f :env))]
                     (interpreter/env :set env "*error*" (get error :message))

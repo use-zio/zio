@@ -246,7 +246,7 @@ Package 是一等身份值（WP-07 切片 2，ADR-024 细则 2）：内容 = 名
   (catch any *error*))
 #+END_SRC
 
-try 顺序执行 body；成功返回最后结果，失败转入匹配的尾部 catch。catch type 可为符号／关键字；类别包括 =symbol-not-found=​、​=type-error=​、​=wrong-arg-count=​、​=division-by-zero=​、通用 =error=​，​=any=​ 匹配全部。handler 有局部 =*error*=​ 字符串，不是结构化异常对象；无匹配则传播原错误。多个 catch 都匹配时，源码最后的匹配子句优先。try body 不承接外层尾位置，匹配 handler 的最后表达式可承接。
+try 顺序执行 body，成功时返回最后结果。发生错误时，按书写顺序查找尾部的 catch，执行首个匹配的子句。catch type 可为符号或关键字，类别包括 =symbol-not-found=​、=type-error=​、=wrong-arg-count=​、=division-by-zero=​ 和通用 =error=​。=any=​ 匹配全部。匹配子句可通过局部 =*error*=​ 读取消息字符串。无匹配时传播原错误。try body 不承接外层尾位置，匹配子句的最后表达式可承接。
 
 =invoke-restart=​ 产生控制转移，不是 legacy catch 的错误；即使 =catch any=​ 也不能截获它。所选 restart 子句自身报出的普通错误仍可被外层 catch 捕获。
 

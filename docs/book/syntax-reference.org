@@ -258,7 +258,7 @@ perform  handle
 
 | 形式 | 当前边界 |
 |---+---|
-| =(try body... (catch type handler...))= | =*error*=​ 是字符串；多个匹配 catch 当前源码最后的匹配子句优先 |
+| =(try body... (catch type handler...))= | 按书写顺序选择首个匹配的 =catch=​。局部 =*error*=​ 保存消息字符串。 |
 | =(error! 'name payload...)=​／​=signal-condition!= | 名称求值后为符号，payload 左到右；未恢复产生结构化 condition 错误 |
 | =(with-handlers ((name handler-fn) ...) body...)= | 最近动态 handler 优先；handler 普通返回表示拒绝处理，并非恢复 |
 | =(restart-case body (name [args...] body...) ...)= | 绑定本地、同步、固定参数恢复入口 |

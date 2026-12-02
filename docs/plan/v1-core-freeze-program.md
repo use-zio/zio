@@ -86,6 +86,8 @@ flowchart LR
    - `control_macros_contract.rs`：`try/catch` 正序匹配 + ZOS 自定义错误子类 + 纯文本 `:message`；`with-handlers` 信号点执行与拒绝穿透；`restart-case` + `find-restart` + `invoke-restart`；`block`/`return-from`；`generator`/`yield`；`collect-all`/`choose`。
 4. **退出条件**：3 套新合同 + 既有 `continuation_contract` / `continuation_barrier_contract` / `termination_priority_contract` 全绿；`self-build` 字节相等；Criterion 锚点基准无异常退化（±2% 门或有归因记录）。
 
+**已验证的阶段内进度**。`catch` 现按书写顺序选择首个匹配子句。`control_macros_contract.rs` 在修复前观察到 AST、元解释器和 VM 均选择后写子句。修复后，正序合同及类别、嵌套 handler、condition/restart 与 VM 清理合同共 36 项通过。统一动态帧、结构化条件和控制流宏化仍待推进。
+
 ---
 
 ### Phase 3：全 `/` 路径与声明式模块系统（预计 1 周）

@@ -654,7 +654,7 @@ fn nested_handlers_preserve_outer_error_binding() {
         vector([
             Value::Boolean(true),
             Value::Keyword("outer".into()),
-            Value::Integer(2),
+            Value::Integer(1),
         ]),
         "",
     );
