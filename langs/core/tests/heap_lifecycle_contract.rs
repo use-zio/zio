@@ -324,10 +324,10 @@ fn a_parked_task_root_releases_when_its_scope_is_cancelled() {
              ;; control: spawn → park → harvest, no cycle in the fiber env
              (scheduler-spawn! sched (fn []
                (scope-enter! sched scope1)
-               (perform (sleep 60000))
+               (perform 'sleep 60000)
                nil))
              (scheduler-spawn! sched (fn []
-               (perform (sleep 20))
+               (perform 'sleep 20)
                (scope-cancel! sched scope1)
                nil))
              (scheduler-run! sched)
@@ -338,10 +338,10 @@ fn a_parked_task_root_releases_when_its_scope_is_cancelled() {
              (scheduler-spawn! sched (fn []
                (scope-enter! sched scope2)
                (defn next [] (next))
-               (perform (sleep 60000))
+               (perform 'sleep 60000)
                nil))
              (scheduler-spawn! sched (fn []
-               (perform (sleep 20))
+               (perform 'sleep 20)
                (scope-cancel! sched scope2)
                nil))
              (scheduler-run! sched)

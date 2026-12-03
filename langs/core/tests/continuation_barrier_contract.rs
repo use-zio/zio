@@ -92,6 +92,87 @@ fn out_of_domain_error(native: Value) -> EvalError {
 /// captured the continuation (ADR-079 §9.3). The host face's word is
 /// `:host-callback`.
 #[test]
+fn effect_resume_captured_in_host_callback_is_marked_and_refused_after_exit() {
+    let ctx = host_context(host_capture_native());
+    let error = bytecode::run_source(
+        &ctx,
+        "effect-barrier",
+        "(let [saved (make-cell nil)]
+           (host-capture
+             (fn []
+               (handle (perform :inside-host)
+                 (:on :inside-host [] k (do (cell-set! saved k) :handled)))))
+           (funcall (cell-get saved) :late))",
+    )
+    .expect_err("effect continuation must retain the host capture boundary");
+    assert!(matches!(error, EvalError::ContinuationBarrier { .. }));
+    assert!(format!("{error}").contains(":host-callback"));
+}
+
+#[test]
+fn effect_resume_escape_override_lifts_only_gate_two_in_same_run() {
+    let ctx = host_context(host_capture_native());
+    let previous = barrier::set_escape_allowed(true);
+    let result = bytecode::run_source(
+        &ctx,
+        "effect-barrier-escape",
+        "(let [saved (make-cell nil)]
+           (host-capture
+             (fn []
+               (handle (do (perform :inside-host) :body-end)
+                 (:on :inside-host [] k (do (cell-set! saved k) :handled)))))
+           (funcall (cell-get saved) :late))",
+    );
+    barrier::set_escape_allowed(previous);
+    let value = result.expect("the exception should lift effect Gate 2 in the same run");
+    assert_eq!(value, Value::Keyword("body-end".into()));
+}
+
+#[test]
+fn effect_resume_keeps_owner_and_mirror_gates() {
+    let ctx = context();
+    bytecode::run_source(
+        &ctx,
+        "effect-owner-capture",
+        "(def saved-effect nil)
+         (handle (perform :capture)
+           (:on :capture [] k (do (set! saved-effect k) :captured)))",
+    )
+    .expect("same-run effect capture should succeed");
+    let continuation = ctx.env.get("saved-effect").expect("saved effect k");
+    assert!(matches!(continuation, Value::Continuation(_)));
+    assert_eq!(
+        zio_core::image::savability(&continuation),
+        zio_core::image::Savability::Refused,
+        "an effect continuation must not cross the mirror gate"
+    );
+    let encode_error =
+        zio_core::image::encode_graph(&[continuation], &zio_core::image::ImageLimits::default())
+            .expect_err("an effect continuation must not be image encoded");
+    assert!(format!("{encode_error}").contains("cannot be encoded"));
+
+    let error = bytecode::run_source(
+        &ctx,
+        "effect-owner-later-run",
+        "(funcall saved-effect :late)",
+    )
+    .expect_err("an effect continuation cannot cross runs");
+    assert!(format!("{error}").contains("continuation escaped its run"));
+    assert!(!format!("{error}").contains("continuation barrier"));
+
+    let previous = barrier::set_escape_allowed(true);
+    let escaped = bytecode::run_source(
+        &ctx,
+        "effect-owner-later-run-with-exception",
+        "(funcall saved-effect :late)",
+    )
+    .expect_err("ContinuationEscape must not lift effect Gate 3");
+    barrier::set_escape_allowed(previous);
+    assert!(format!("{escaped}").contains("continuation escaped its run"));
+    assert!(!format!("{escaped}").contains("continuation barrier"));
+}
+
+#[test]
 fn an_out_of_domain_reentry_is_a_typed_rejection() {
     let error = out_of_domain_error(host_capture_native());
     let message = format!("{error}");

@@ -10,7 +10,7 @@
 
 #+BEGIN_SRC zio
 (handle
-  (perform (ask :name))
+  (perform 'ask :name)
   (fn [req] (case (:kind req) :ask "zio" ...)))
 ;; 效应请求在 handle 处被解释——测试时换成 mock 解释器即可
 #+END_SRC

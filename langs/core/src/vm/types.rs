@@ -596,6 +596,15 @@ pub enum Instruction {
     /// `EndEffectHandler` pops the frame and the body value is the handle
     /// value. Closed by `EndEffectHandler` or by perform unwinding.
     EffectHandler(usize),
+    /// Attach the optional normal-completion clause closure to the newest
+    /// effect handler. The closure is evaluated at handler installation.
+    SetEffectHandlerReturn,
+    /// Prepare the current handler's `:return` clause as the callee for the
+    /// following ordinary `Call(1)`. The handler stays inactive until the
+    /// paired EndEffectHandlerReturn instruction.
+    RunEffectHandlerReturn,
+    /// Reactivate the handler after its `:return` clause completes.
+    EndEffectHandlerReturn,
     /// `(perform (op arg...))` — raise a computational effect (ADR-043
     /// S1). Pops `n` args then the op symbol (op evaluated first, args
     /// left-to-right); dispatches to the nearest dynamic EffectHandler

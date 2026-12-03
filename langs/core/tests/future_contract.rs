@@ -194,13 +194,13 @@ fn cancelling_the_thunk_scope_cancels_the_future_and_wakes_the_waiter() {
   (scope-enter! sched thunk-scope)
   (cell-set! box (future-call (fn []
     (scope-enter! sched thunk-scope)
-    (perform (sleep 30000))
+    (perform 'sleep 30000)
     :never-delivered)))))
 (scheduler-spawn! sched (fn []
   (scope-enter! sched waiter-scope)
   (deref (cell-get box))))
 (scheduler-spawn! sched (fn []
-  (perform (sleep 30))
+  (perform 'sleep 30)
   (scope-cancel! sched thunk-scope)))
 (try (scheduler-run! sched) (catch error (cell-set! err *error*)))
 (cell-get err)"#)

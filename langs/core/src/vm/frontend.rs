@@ -222,8 +222,13 @@ pub(crate) fn compiler_fail(
     args: &[Value],
     engine: &dyn EvalEngine,
 ) -> Result<EvalError, EvalError> {
-    if args.len() != 4 {
-        return Err(EvalError::wrong_arg_count(4, args.len()));
+    // P1-7: 4-arg legacy shape (name position kind message) and the 5-arg
+    // fine-grained shape (name position kind message associated-position).
+    // The five handle/effect categories surface as their own typed
+    // category (EvalError::CompilerDiagnostic) with an optional
+    // associated span (the conflict/first-occurrence site).
+    if args.len() != 4 && args.len() != 5 {
+        return Err(EvalError::wrong_arg_count_range(4, 5, args.len()));
     }
     let Value::String(name) = &args[0] else {
         return Err(EvalError::type_error("string", args[0].value_type()));
@@ -234,10 +239,30 @@ pub(crate) fn compiler_fail(
     let Value::String(message) = &args[3] else {
         return Err(EvalError::type_error("string", args[3].value_type()));
     };
+    let fine_category = match kind.as_str() {
+        "invalid-handle-clause" => Some(crate::error::CompilerDiagnosticKind::InvalidHandleClause),
+        "duplicate-effect-clause" => {
+            Some(crate::error::CompilerDiagnosticKind::DuplicateEffectClause)
+        }
+        "invalid-handle-option" => Some(crate::error::CompilerDiagnosticKind::InvalidHandleOption),
+        "unsupported-handle-option" => {
+            Some(crate::error::CompilerDiagnosticKind::UnsupportedHandleOption)
+        }
+        "invalid-effect-parameters" => {
+            Some(crate::error::CompilerDiagnosticKind::InvalidEffectParameters)
+        }
+        _ => None,
+    };
     let error = match kind.as_str() {
         "recur-not-tail" => EvalError::recur_not_tail(),
         "recur-without-loop" => EvalError::recur_without_loop(),
         "invalid-form" => EvalError::invalid_form(message),
+        _ if fine_category.is_some() => EvalError::CompilerDiagnostic {
+            category: fine_category.expect("checked above"),
+            message: message.clone(),
+            associated: None,
+            span: crate::error::SpanContext::DUMMY,
+        },
         _ => return Err(EvalError::invalid_form("unknown compiler error kind")),
     };
     let span = match &args[1] {
@@ -262,7 +287,37 @@ pub(crate) fn compiler_fail(
         },
         _ => None,
     };
-    Ok(error.with_opt_span(span))
+    // The associated span (P1-7: the conflict/first-occurrence site —
+    // e.g. duplicate-effect-clause's first op) rides the same provenance
+    // path as the main span so refront_expansion_span keeps it faithful.
+    let associated = if args.len() == 5 {
+        match &args[4] {
+            Value::Vector(position) if position.len() == 2 => match (&position[0], &position[1]) {
+                (Value::Integer(line), Value::Integer(col)) if *line > 0 && *col > 0 => {
+                    if let Some(source) = compilation_provenance(name, engine) {
+                        let source_id = source.bind(name, engine)?;
+                        source
+                            .spans
+                            .get()
+                            .and_then(|spans| spans.get(&(*line as usize, *col as usize)))
+                            .copied()
+                            .map(|mut span| {
+                                span.source_id = source_id;
+                                span
+                            })
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            Value::Nil => None,
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok(error.with_opt_span_and_associated(span, associated))
 }
 
 pub(crate) fn capture_from_wire(value: &serde_json::Value) -> Result<Value, EvalError> {

@@ -472,6 +472,12 @@ pub(crate) enum DynFrame {
     /// the state restored when the handler returns.
     EffectHandler {
         clauses: Vec<(Value, Value)>,
+        /// False while this handler's own clause is running. A clause is
+        /// dynamically outside the handler it handles, while its saved
+        /// continuation retains the active handler snapshot.
+        active: bool,
+        /// Optional normal-completion transform from a labeled `:return`.
+        return_clause: Option<Value>,
         owner: usize,
         /// Index of the body frame in `calls` once the body closure is
         /// invoked: `owner + 1` under the compiler contract
@@ -509,9 +515,20 @@ unsafe impl crate::gc::Trace for DynFrame {
                 after.trace(visit);
             }
             DynFrame::EffectHandler {
-                clauses, env, exit, ..
+                clauses,
+                env,
+                exit,
+                return_clause,
+                ..
             } => {
-                for (_, clause) in clauses {
+                for (op, clause) in clauses {
+                    // P1-8 ②: the clause key is a Value (the effect op);
+                    // visiting both halves keeps the trace honest for any
+                    // future op representation with GC edges.
+                    op.trace(visit);
+                    clause.trace(visit);
+                }
+                if let Some(clause) = return_clause {
                     clause.trace(visit);
                 }
                 env.trace(visit);
@@ -547,6 +564,12 @@ impl DynFrame {
 #[derive(Debug, Clone)]
 pub struct Continuation {
     run_token: u64,
+    /// P0-5 ②: the Gate-3 fiber half of the ownership stamp — the
+    /// scheduler fiber identity executing at capture (`None` = the top
+    /// level). The transfer acceptance refuses a continuation invoked
+    /// from a different fiber (or across the fiber/top-level edge),
+    /// independently of the escape exception.
+    fiber: Option<u64>,
     /// Outer suspended frames, bottom-first. Guards are not carried: the
     /// resuming loop re-arms depth for the whole chain (conservatively
     /// held until the run's loop exits).
@@ -589,6 +612,13 @@ impl Continuation {
         self.dyn_frames
             .iter()
             .any(|f| matches!(f, DynFrame::Wind { id: w, .. } if *w == id))
+    }
+
+    /// ADR-043 S1: whether this is a delimited effect slice (true for
+    /// captures at `Perform`; whole `call/cc` captures are false). The
+    /// `resume` builtin type-checks on this before delivering.
+    pub(crate) fn is_delimited(&self) -> bool {
+        self.delimited
     }
 }
 
@@ -663,6 +693,42 @@ unsafe impl crate::gc::Trace for Continuation {
 }
 
 static RUN_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+// P0-5 ④ probe support: the pending-resume depth of the active run(s) on
+// this thread. Effect pushes/pops are rare (effect machinery only), so a
+// thread-local depth/peak pair costs nothing on ordinary paths. Depth is
+// an aggregate across activations and resets only via
+// `effect_pending_probe_reset` — a probe resets before its measured run
+// and reads the peak after; it never drives behavior.
+thread_local! {
+    static EFFECT_PENDING_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static EFFECT_PENDING_PEAK: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Peak `pending_resumes` depth observed since the last probe reset.
+#[doc(hidden)]
+pub fn effect_pending_peak() -> usize {
+    EFFECT_PENDING_PEAK.with(|peak| peak.get())
+}
+
+/// Reset the pending-resume depth/peak probe (S2-P4 tail-chain O(1) probe).
+#[doc(hidden)]
+pub fn effect_pending_probe_reset() {
+    EFFECT_PENDING_DEPTH.with(|depth| depth.set(0));
+    EFFECT_PENDING_PEAK.with(|peak| peak.set(0));
+}
+
+fn effect_pending_push() {
+    EFFECT_PENDING_DEPTH.with(|depth| {
+        let next = depth.get() + 1;
+        depth.set(next);
+        EFFECT_PENDING_PEAK.with(|peak| peak.set(peak.get().max(next)));
+    });
+}
+
+fn effect_pending_pop() {
+    EFFECT_PENDING_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+}
 
 /// Identity of `dynamic-wind` extents. Each activation of
 /// `(dynamic-wind ...)` mints a fresh id, so the common-prefix test for
@@ -853,9 +919,9 @@ pub(crate) fn handles_effect_current(op: &Value) -> bool {
     VM_DYN_FRAMES.with(|slot| {
         slot.borrow().as_ref().is_some_and(|(_, state)| {
             state.frames.borrow().iter().any(|frame| match frame {
-                DynFrame::EffectHandler { clauses, .. } => {
-                    clauses.iter().any(|(candidate, _)| candidate == op)
-                }
+                DynFrame::EffectHandler {
+                    clauses, active, ..
+                } => *active && clauses.iter().any(|(candidate, _)| candidate == op),
                 _ => false,
             })
         })
@@ -1300,6 +1366,678 @@ fn exec_stack_ops<'a>(
     Ok(Outcome::Continue)
 }
 
+/// The perform dispatch shared by the `Perform` instruction and the S2
+/// function route (`#'perform` / `funcall` / `apply`, Plan A per ruling
+/// #622): walk the dynamic chain innermost-first for an EffectHandler
+/// clause matching `op`; nearest wins. Found: capture the delimited slice
+/// (the rest of the body from the perform point) and the handle-exit
+/// continuation (the pending resume target), park the latter, and invoke
+/// the clause closure with the effect args plus the resume value. The
+/// clause's caller is the live frame as-is, so its Return lands on the
+/// delivery site either to consume the slice completion (resume path) or
+/// to transfer into the parked handle-exit continuation (decline path).
+///
+/// `slice_pc_delta` advances the slice's resume pc past the delivery site
+/// a compiled perform emits right after itself (1 for the instruction
+/// route; the function route's call site has no such site, so 0).
+fn dispatch_perform<'a>(
+    state: &mut RunState<'a>,
+    engine: &'a dyn EvalEngine,
+    op: Value,
+    args: Vec<Value>,
+    slice_pc_delta: usize,
+) -> Result<Outcome<'a>, EvalError> {
+    let mut matched: Option<(Value, usize, usize)> = None;
+    {
+        let frames = state.dyn_frames.frames.borrow();
+        for (i, frame) in frames.iter().enumerate().rev() {
+            if let DynFrame::EffectHandler {
+                clauses,
+                body_depth,
+                active,
+                ..
+            } = frame
+            {
+                if *active {
+                    if let Some((_, clause)) = clauses.iter().rev().find(|(name, _)| name == &op) {
+                        matched = Some((clause.clone(), *body_depth, i));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let Some((clause_fn, body_depth, handler_idx)) = matched else {
+        // ADR-043 S2: no zio handler — a registered scheduler op
+        // parks the fiber (freeze). The slice is captured here so
+        // the wake resumes the perform point with the op's value.
+        let scheduler_op = match &op {
+            Value::Symbol(name) => Some(name.as_str()),
+            _ => None,
+        };
+        let sched_resolves = scheduler_op.is_some_and(crate::vm::scheduler::resolves_current);
+        if sched_resolves {
+            // The park slice captures the WHOLE fiber (skip 0):
+            // there is no handle boundary here — the fiber itself
+            // is the delimiter, and the wake reinstates everything
+            // from the bottom.
+            let holder = 0usize;
+            let deadline = match scheduler_op.unwrap_or_default() {
+                "sleep" => {
+                    // The single argument is the duration in ms.
+                    let ms = args.first().and_then(|v| match v {
+                        Value::Integer(n) if *n >= 0 => Some(*n as u64),
+                        _ => None,
+                    });
+                    ms.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms))
+                }
+                _ => None,
+            };
+            // The snapshot owns only THIS activation's dynamic frames:
+            // everything below `dyn_base` belongs to outer
+            // activations (the driving script, the driver's other
+            // fibers). Capturing the whole chain would steal a
+            // foreign extent into the fiber's snapshot — on wake the
+            // foreign frame reads as the fiber's own open scope and
+            // every later Return/TailCall in it is rejected (实测：
+            // 一个在 wind 内挂起的 fiber 会让同 run 的其他 fiber 无法
+            // 完成)。The chain drains down to dyn_base — the frozen
+            // extent rides in the snapshot, the same discipline the
+            // pause capture below applies to the whole chain (ADR-032).
+            let own_frames: Vec<DynFrame> = state
+                .dyn_frames
+                .frames
+                .borrow()
+                .iter()
+                .skip(state.dyn_base)
+                .cloned()
+                .collect();
+            let slice = Continuation {
+                run_token: state.dyn_frames.run_token.get(),
+                fiber: crate::vm::scheduler::current_fiber(),
+                frames: state
+                    .calls
+                    .iter()
+                    .skip(holder)
+                    .map(CapturedFrame::of)
+                    .collect(),
+                current: CapturedFrame {
+                    module: state.module.clone(),
+                    fn_index: state.fn_index,
+                    locals: state.locals.clone(),
+                    env: state.env.clone(),
+                    stack: state.stack.clone(),
+                    handlers: state.handlers.clone(),
+                    error_envs: state.error_envs.clone(),
+                    source_id: state.source_id,
+                    pc: state.pc + slice_pc_delta,
+                    call_pc: state.fault_pc,
+                },
+                dyn_frames: own_frames,
+                delimited: true,
+                effect_resumable: true,
+                // Effect-machinery captures stay single-value: the
+                // clause resume delivers its value through the
+                // ordinary call channel (mirror boundary, ADR-073
+                // decision 3).
+                values: None,
+                boundary: None,
+            };
+            state
+                .dyn_frames
+                .frames
+                .borrow_mut()
+                .truncate(state.dyn_base);
+            let park_args: im::Vector<Value> = args.into_iter().collect();
+            return Err(EvalError::park_effect(
+                slice,
+                scheduler_op.unwrap_or_default().to_owned(),
+                deadline,
+                park_args,
+            ));
+        }
+        return Err(EvalError::unhandled_effect(&op.to_string()));
+    };
+    // 1. The handle-exit continuation (pending target). Captured
+    // once at this handler's FIRST perform — the holder frame (the
+    // one holding the handle form) is live in `calls` then, and
+    // under the compiler contract it sits suspended at
+    // EndEffectHandler — and stored on the handler frame for every
+    // later perform of the same instance: a perform inside a
+    // reinstated slice has no holder frame in `calls`, but the
+    // exit never changes for the body extent.
+    let stored_exit: Option<Continuation> = {
+        let frames = state.dyn_frames.frames.borrow();
+        frames.get(handler_idx).and_then(|f| match f {
+            DynFrame::EffectHandler { exit, .. } => exit.as_ref().map(|e| (**e).clone()),
+            _ => None,
+        })
+    };
+    let (pending_exit, push_exit) = match stored_exit {
+        Some(exit) => (exit, false),
+        None => {
+            let holder = body_depth - 1;
+            let dyn_chain = state.dyn_frames.frames.borrow();
+            let exit_dyn: Vec<DynFrame> = dyn_chain.iter().take(handler_idx + 1).cloned().collect();
+            drop(dyn_chain);
+            let exit_current = {
+                // S1 boundary (WP-06 nested-loop capture): a perform
+                // inside a wind before/after thunk or a native HOF
+                // callback runs in a nested run_loop whose `calls`
+                // cannot see the holder frame — the handle exit is
+                // unreachable there. Typed refusal; S3 (Scope/pause
+                // alignment) revisits with the fiber work.
+                let frame = state.calls.get(holder).ok_or_else(|| {
+                    EvalError::invalid_form(
+                        "perform cannot reach its handle exit from a wind thunk or native callback (ADR-043 S1 boundary)",
+                    )
+                })?;
+                CapturedFrame {
+                    module: frame.module.clone(),
+                    fn_index: frame.fn_index,
+                    locals: frame.locals.clone(),
+                    env: frame.env.clone(),
+                    stack: frame.stack.clone(),
+                    handlers: frame.handlers.clone(),
+                    error_envs: frame.error_envs.clone(),
+                    source_id: frame.source_id,
+                    pc: frame.pc,
+                    call_pc: frame.call_pc,
+                }
+            };
+            let exit = Continuation {
+                run_token: state.dyn_frames.run_token.get(),
+                fiber: crate::vm::scheduler::current_fiber(),
+                frames: state
+                    .calls
+                    .iter()
+                    .take(holder)
+                    .map(CapturedFrame::of)
+                    .collect(),
+                current: exit_current,
+                dyn_frames: exit_dyn,
+                delimited: false,
+                effect_resumable: true,
+                values: None,
+                boundary: None,
+            };
+            // Store BEFORE the slice capture, so the slice's dyn
+            // snapshot carries the exit for later reinstatements.
+            {
+                let mut frames = state.dyn_frames.frames.borrow_mut();
+                if let Some(DynFrame::EffectHandler { exit: slot, .. }) =
+                    frames.get_mut(handler_idx)
+                {
+                    *slot = Some(Box::new(exit.clone()));
+                }
+            }
+            (exit, true)
+        }
+    };
+    if push_exit {
+        // One handle exit target per handler extent. Reperform from a
+        // resumed slice reuses the stored exit instead of pushing an
+        // identical clone on every tail iteration (S2-P4 O(1)).
+        effect_pending_push();
+        state.pending_resumes.push(pending_exit);
+    }
+    // 2. The delimited slice: rest of the body from the perform
+    // point. The captured frames START AT THE HOLDER frame (not
+    // at the body frame): including the holder keeps the depth
+    // coordinates absolute, so the dynamic frames' owner depths
+    // (a Wind's owner = the body frame's depth) line up with the
+    // restored `calls` exactly as they did at perform time — a
+    // body-thunk Return with an open Wind must not read as an
+    // unclosed scope. The holder frame never resumes inside the
+    // slice: the body-end delivery site always intercepts first,
+    // and the transfer unwind discards these frames (multi-shot
+    // clones survive).
+    let holder = body_depth - 1;
+    let slice = Continuation {
+        run_token: state.dyn_frames.run_token.get(),
+        fiber: crate::vm::scheduler::current_fiber(),
+        frames: state
+            .calls
+            .iter()
+            .skip(holder)
+            .map(CapturedFrame::of)
+            .collect(),
+        // pc = the instruction after the post-perform
+        // [:deliver-pending] (site 1): the slice is the rest of
+        // the body EXCLUDING the clause-return site — it runs to
+        // the body-end site (2), which hands the body value to
+        // the parked resume target.
+        current: CapturedFrame {
+            module: state.module.clone(),
+            fn_index: state.fn_index,
+            locals: state.locals.clone(),
+            env: state.env.clone(),
+            stack: state.stack.clone(),
+            handlers: state.handlers.clone(),
+            error_envs: state.error_envs.clone(),
+            source_id: state.source_id,
+            pc: state.pc + slice_pc_delta,
+            call_pc: state.fault_pc,
+        },
+        dyn_frames: state.dyn_frames.frames.borrow().clone(),
+        delimited: true,
+        effect_resumable: !matches!(&op, Value::Symbol(name) if name == "zio/error"),
+        // Effect-machinery capture stays single-value (mirror
+        // boundary, ADR-073 decision 3).
+        values: None,
+        boundary: capture_boundary_mark(
+            &state.module,
+            state.fn_index,
+            state.fault_pc,
+            state.source_id,
+        ),
+    };
+    // The saved slice keeps this handler active. The live clause
+    // chain suppresses it so a re-perform finds an outer handler.
+    if let Some(DynFrame::EffectHandler { active, .. }) =
+        state.dyn_frames.frames.borrow_mut().get_mut(handler_idx)
+    {
+        *active = false;
+    }
+    // 3. Invoke the clause closure: args = pattern args + resume.
+    // The clause's caller is the live frame as-is (pc already on
+    // DeliverPending), so the loop pushes it untouched.
+    let resume = Value::Continuation(Gc::new(slice));
+    let mut call_args = Vec::with_capacity(args.len() + 1);
+    call_args.push(resume);
+    call_args.extend(args);
+    let arg_count = call_args.len();
+    let compiled = match &clause_fn {
+        Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
+        _ => None,
+    };
+    if let Some((closure, callee_env)) = compiled {
+        let next_module = closure.module.clone();
+        let target = next_module
+            .functions
+            .get(closure.fn_index)
+            .ok_or_else(|| EvalError::custom("closure references missing function"))?;
+        let next_source = next_module
+            .source
+            .as_ref()
+            .map(|source| source.bind(&next_module.name, engine))
+            .transpose()?;
+        let mut next_locals = Vec::new();
+        if let Err(error) = bind_locals_iter(
+            target,
+            closure.captures.clone(),
+            call_args.into_iter(),
+            arg_count,
+            &mut next_locals,
+        ) {
+            // P1-6 ①: `%effect-kN` is an internal required slot, not a
+            // user parameter. The call frame needs it at slot 0, but its
+            // arity diagnostics must expose only the user's payload count.
+            return Err(match error {
+                EvalError::WrongArgCount {
+                    expected,
+                    got,
+                    span,
+                } => EvalError::WrongArgCount {
+                    expected: expected.saturating_sub(1),
+                    got: got.saturating_sub(1),
+                    span,
+                },
+                EvalError::MissingRequiredArg { min, got, span } => EvalError::MissingRequiredArg {
+                    min: min.saturating_sub(1),
+                    got: got.saturating_sub(1),
+                    span,
+                },
+                other => other,
+            });
+        }
+        let depth_guard = match engine.observation().enter_depth() {
+            Ok(guard) => guard,
+            Err(()) => {
+                return Err(EvalError::stack_depth_exhausted(
+                    engine.observation().depth_reached(),
+                    engine.observation().depth_ceiling(),
+                ));
+            }
+        };
+        return Ok(Outcome::Call {
+            module: next_module,
+            fn_index: closure.fn_index,
+            locals: next_locals,
+            env: callee_env,
+            source_id: next_source,
+            depth: depth_guard,
+        });
+    }
+    // Clause closures are compiled by the handle form; anything
+    // else here would need a nested run whose caller frame this
+    // dispatch cannot build — a typed rejection, not a fallback.
+    return Err(EvalError::invalid_form(
+        "handle clause must be a compiled function",
+    ));
+}
+
+/// Tail-resume can elide its caller snapshot only when the current VM
+/// activation owns a handler body frame. A native HOF callback runs in a
+/// nested run_loop that shares dyn frames but cannot return the resumed
+/// result through the outer handler's body; there the pending caller is
+/// still required even if `resume` is syntactically tail-positioned.
+fn tail_resume_has_local_handler(state: &RunState<'_>) -> bool {
+    state.dyn_frames.frames.borrow().iter().any(|frame| {
+        matches!(frame, DynFrame::EffectHandler { body_depth, .. }
+            if *body_depth <= state.calls.len())
+    })
+}
+
+/// The ADR-043 S1 call-style resume pending: the caller's rest, captured
+/// at the invocation site with the stack already in the post-call shape,
+/// so the delimited slice's body value flows back there as the call's
+/// result. Shared verbatim by the native call face, the compiled call
+/// face and the S2 in-frame funcall/apply dispatch (same shape, same
+/// single-value register read, same ownership fields).
+fn continuation_pending_target(state: &RunState<'_>) -> Continuation {
+    Continuation {
+        run_token: state.dyn_frames.run_token.get(),
+        fiber: crate::vm::scheduler::current_fiber(),
+        frames: state.calls.iter().map(CapturedFrame::of).collect(),
+        current: CapturedFrame {
+            module: state.module.clone(),
+            fn_index: state.fn_index,
+            locals: state.locals.clone(),
+            env: state.env.clone(),
+            stack: state.stack.clone(),
+            handlers: state.handlers.clone(),
+            error_envs: state.error_envs.clone(),
+            source_id: state.source_id,
+            pc: state.pc,
+            call_pc: state.fault_pc,
+        },
+        dyn_frames: state.dyn_frames.frames.borrow().clone(),
+        delimited: false,
+        effect_resumable: true,
+        values: crate::mvalues::peek(),
+        boundary: None,
+    }
+}
+
+/// Recognize only the registered core native primitive, not an arbitrary
+/// host NativeFunction that happens to reuse its display name. This keeps
+/// the frame-native call path and ADR-079 host-callback boundary aligned.
+fn is_core_native_primitive(nf: &crate::value::NativeFn, name: &str, category: &str) -> bool {
+    nf.name() == name
+        && nf
+            .metadata()
+            .is_some_and(|metadata| metadata.category == category)
+}
+
+/// Plan A (#622 裁定): `funcall`/`apply` are core Lisp-2 call primitives,
+/// not host callbacks. Their callee dispatches in THIS VM frame — the
+/// exact frame protocol of the direct-call face — so `perform`/`resume`/
+/// `%handles-effect?` traverse the outer `handle` on all four routes
+/// (direct, `#'`, `funcall`, `apply`). Nested funcall/apply levels
+/// flatten in-frame; a continuation callee still passes the ADR-079 §9.2
+/// gate-2 invoke-point check; native and interpreted callees keep the
+/// pre-S2 semantics (apply's non-expanding macro-value rejection, the
+/// barrier domain for natives, no cross-`run_loop` continuation bridge
+/// for HOF callbacks — those stay the ADR-043 S1 boundary until S6b
+/// moves `map`/`reduce` into core.zio bytecode).
+fn dispatch_call_primitive<'a>(
+    state: &mut RunState<'a>,
+    engine: &'a dyn EvalEngine,
+    record: &FunctionRecord,
+    start: usize,
+    tail: bool,
+    mut spread: bool,
+) -> Result<Outcome<'a>, EvalError> {
+    // ADR-050 §3: every call entry clears the register (the staleness
+    // bound) — same discipline as the faces below.
+    crate::mvalues::clear();
+    let mut raw: Vec<Value> = state.stack.drain(start..).collect();
+    // The primitive itself pops too: from here on the stack is the exact
+    // post-call shape, which is what every capture below snapshots.
+    pop_stack(&mut state.stack)?;
+    // `spread` is the unpacking mode of the level being consumed: false
+    // unpacks funcall's positional shape, true applies apply's
+    // last-collection spread. The primitive invoked at THIS call site
+    // sets the first mode (the `spread` parameter); a callee that is
+    // itself one of the two primitives flattens in-frame with its own
+    // mode (inductively the same values the nested builtin calls would
+    // produce).
+    let func;
+    let args;
+    loop {
+        if raw.is_empty() {
+            return Err(EvalError::wrong_arg_count_min(1, 0));
+        }
+        if spread && raw.len() > 1 {
+            // ADR-036/ADR-053, verbatim from the apply builtin: leading
+            // arguments pass through, the final list/vector/nil spreads.
+            let last = raw.pop().expect("len checked above");
+            match last {
+                Value::List(items, spine_tail) => {
+                    raw.extend(items.iter().cloned());
+                    if let Some(t) = spine_tail {
+                        raw.push((*t).clone());
+                    }
+                }
+                Value::Vector(items) => raw.extend(items.iter().cloned()),
+                Value::Nil => {}
+                other => {
+                    return Err(EvalError::type_error("list or vector", other.value_type()));
+                }
+            }
+        }
+        let head = raw.remove(0);
+        let head_primitive = match &head {
+            Value::NativeFunction(nf) if is_core_native_primitive(nf, "funcall", "collections") => {
+                Some(false)
+            }
+            Value::NativeFunction(nf) if is_core_native_primitive(nf, "apply", "collections") => {
+                Some(true)
+            }
+            _ => None,
+        };
+        match head_primitive {
+            Some(mode) => {
+                if raw.is_empty() {
+                    return Err(EvalError::wrong_arg_count_min(1, 0));
+                }
+                spread = mode;
+            }
+            None => {
+                func = head;
+                args = raw;
+                break;
+            }
+        }
+    }
+    match func {
+        Value::NativeFunction(ref nf) if is_core_native_primitive(nf, "perform", "effects") => {
+            // The native function value is callable, but this core
+            // primitive's effect must be dispatched from the live VM
+            // frame, outside the generic native-callback boundary.
+            if args.is_empty() {
+                return Err(EvalError::wrong_arg_count_min(1, 0));
+            }
+            let op = args[0].clone();
+            if !matches!(op, Value::Symbol(_) | Value::Keyword(_)) {
+                return Err(EvalError::type_error("symbol or keyword", op.value_type()));
+            }
+            dispatch_perform(state, engine, op, args[1..].to_vec(), 0)
+        }
+        Value::Continuation(_) => {
+            // The invoke-point face: call_value runs the ADR-079 §9.2
+            // gate-2 refusal, the zio/error abortive check and the
+            // delimited arg-count check, then raises the transfer whose
+            // pending target is captured HERE — the stack is already the
+            // post-call shape, exactly the call-site contract.
+            match call_value(func, args, engine) {
+                Err(EvalError::ContinuationTransfer {
+                    continuation,
+                    value,
+                    pending: None,
+                    span,
+                }) if continuation.delimited => {
+                    if tail && tail_resume_has_local_handler(state) {
+                        // A tail invocation whose handler body is in this
+                        // frame chain has no caller rest to preserve; omit
+                        // the pending target so tail effect chains stay O(1).
+                        return Err(EvalError::continuation_transfer(*continuation, *value));
+                    }
+                    let pending = continuation_pending_target(state);
+                    return Err(EvalError::ContinuationTransfer {
+                        continuation,
+                        value,
+                        pending: Some(Box::new(pending)),
+                        span,
+                    });
+                }
+                other => {
+                    let value = other?;
+                    if tail {
+                        return Ok(Outcome::Return(value));
+                    }
+                    state.stack.push(value);
+                    return Ok(Outcome::Continue);
+                }
+            }
+        }
+        Value::Function(ref f) if f.compiled.is_some() => {
+            // In-frame compiled dispatch — the direct call face's exact
+            // protocol (report, source bind, depth guard, Outcome), so a
+            // perform inside the callee sees the same frame chain the
+            // direct route sees.
+            let (closure, callee_env) = f
+                .compiled
+                .as_ref()
+                .map(|c| (Arc::clone(c), f.env.clone()))
+                .expect("compiled checked by the match guard");
+            let next_module = closure.module.clone();
+            let target = next_module
+                .functions
+                .get(closure.fn_index)
+                .ok_or_else(|| EvalError::custom("closure references missing function"))?;
+            let next_source = next_module
+                .source
+                .as_ref()
+                .map(|source| source.bind(&next_module.name, engine))
+                .transpose()?;
+            let arg_count = args.len();
+            report_compiled_call(
+                engine,
+                target.name.as_deref(),
+                tail,
+                &args,
+                &state.module.name,
+                record
+                    .debug
+                    .get(state.fault_pc)
+                    .copied()
+                    .flatten()
+                    .unwrap_or((0, 0)),
+                state.calls.len(),
+            );
+            if tail {
+                bind_locals_iter(
+                    target,
+                    closure.captures.clone(),
+                    args.into_iter(),
+                    arg_count,
+                    &mut state.locals,
+                )?;
+                state.stack.clear();
+                state.handlers.clear();
+                state.error_envs.clear();
+                state.source_id = next_source;
+                state.fn_index = closure.fn_index;
+                state.env = callee_env.clone();
+                state.pc = 0;
+                return Ok(Outcome::Tail {
+                    module: next_module,
+                });
+            }
+            let mut next_locals = Vec::new();
+            bind_locals_iter(
+                target,
+                closure.captures.clone(),
+                args.into_iter(),
+                arg_count,
+                &mut next_locals,
+            )?;
+            let depth_guard = match engine.observation().enter_depth() {
+                Ok(guard) => guard,
+                Err(()) => {
+                    return Err(EvalError::stack_depth_exhausted(
+                        engine.observation().depth_reached(),
+                        engine.observation().depth_ceiling(),
+                    ));
+                }
+            };
+            return Ok(Outcome::Call {
+                module: next_module,
+                fn_index: closure.fn_index,
+                locals: next_locals,
+                env: callee_env,
+                source_id: next_source,
+                depth: depth_guard,
+            });
+        }
+        _ => {
+            // Native, interpreted, object and macro-value callees keep
+            // the pre-S2 builtin semantics: eval::apply's dispatch and
+            // TailResult loop, the barrier domain for natives, the
+            // non-expanding macro-value rejection.
+            let mut step_result = crate::eval::apply(func, args, engine);
+            loop {
+                match step_result {
+                    Err(EvalError::PerformRequest(request)) => {
+                        // S2: perform as a function — dispatch with the
+                        // live frame so the four routes reach their
+                        // handle exit. The slice resumes after this call
+                        // site (no [:deliver-pending] site follows it).
+                        let crate::error::PerformRequest { op, args, .. } = *request;
+                        return dispatch_perform(state, engine, op, args, 0);
+                    }
+                    Err(EvalError::ContinuationTransfer {
+                        continuation,
+                        value,
+                        pending: None,
+                        span,
+                    }) if continuation.delimited => {
+                        if tail && tail_resume_has_local_handler(state) {
+                            return Err(EvalError::continuation_transfer(*continuation, *value));
+                        }
+                        let pending = continuation_pending_target(state);
+                        return Err(EvalError::ContinuationTransfer {
+                            continuation,
+                            value,
+                            pending: Some(Box::new(pending)),
+                            span,
+                        });
+                    }
+                    Err(EvalError::FuturePark { future, .. }) => {
+                        return Err(capture_future_park(state, *future));
+                    }
+                    Err(error) => return Err(error),
+                    Ok(TailResult::Value(v)) => {
+                        if tail {
+                            return Ok(Outcome::Return(v));
+                        }
+                        state.stack.push(v);
+                        return Ok(Outcome::Continue);
+                    }
+                    Ok(TailResult::Recur(_)) => {
+                        return Err(EvalError::custom("unexpected recur in funcall"));
+                    }
+                    Ok(TailResult::TailCall(next, next_args)) => {
+                        step_result = crate::eval::apply(next, next_args, engine);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Calls, tail calls, `call-cc` capture and `Return`. This family owns the
 /// frame-switch protocol: a compiled callee is bound here (P-3: straight
 /// off the operand stack's drain) and the switch is carried out through
@@ -1348,6 +2086,39 @@ fn exec_call<'a>(
             // run_loop with its own frame chain), so no VM state
             // is shared here.
             if start >= 1 {
+                // Plan A (#622 裁定): the two Lisp-2 call primitives
+                // dispatch in-frame, BEFORE the barrier domain — they are
+                // language call faces, not host callbacks. See
+                // dispatch_call_primitive.
+                if matches!(&state.stack[start - 1], Value::NativeFunction(nf)
+                    if is_core_native_primitive(nf, "funcall", "collections")
+                        || is_core_native_primitive(nf, "apply", "collections"))
+                {
+                    let spread = matches!(&state.stack[start - 1],
+                        Value::NativeFunction(nf)
+                            if is_core_native_primitive(nf, "apply", "collections"));
+                    return dispatch_call_primitive(state, engine, record, start, tail, spread);
+                }
+                if matches!(&state.stack[start - 1], Value::NativeFunction(nf)
+                    if is_core_native_primitive(nf, "perform", "effects"))
+                {
+                    // Preserve the normal native call's ADR-050 values
+                    // register staleness bound even though `perform`
+                    // dispatches before entering the native callback face.
+                    crate::mvalues::clear();
+                    // S2-P1: `#'perform` is a first-class core effect
+                    // primitive, not a host callback. Dispatch it in this
+                    // VM frame just like the `Perform` instruction so the
+                    // language call route does not open ADR-079's
+                    // HostCallback domain around the primitive itself.
+                    let mut values: Vec<Value> = state.stack.drain(start..).collect();
+                    pop_stack(&mut state.stack)?; // discard #'perform
+                    if values.is_empty() {
+                        return Err(EvalError::wrong_arg_count_min(1, 0));
+                    }
+                    let op = values.remove(0);
+                    return dispatch_perform(state, engine, op, values, 0);
+                }
                 if let Value::NativeFunction(nf) = &state.stack[start - 1] {
                     // ADR-050 §3: every native call entry clears the
                     // register (the staleness bound). The meta face keeps
@@ -1369,33 +2140,20 @@ fn exec_call<'a>(
                             pending: None,
                             span,
                         }) if continuation.delimited => {
-                            // ADR-043 S1: a delimited slice invoked through a
-                            // native (funcall, apply, a HOF callback) — the
-                            // pending capture happens here, at the VM call
-                            // site, with the stack restored to the post-call
-                            // shape first.
+                            if tail && tail_resume_has_local_handler(state) {
+                                return Err(EvalError::ContinuationTransfer {
+                                    continuation,
+                                    value,
+                                    pending: None,
+                                    span,
+                                });
+                            }
+                            // ADR-043 S1: retain the native callback's
+                            // caller target when the handler body is in a
+                            // different run_loop, even for syntactic tail
+                            // position; only an in-frame tail resume elides.
                             state.stack.truncate(start - 1);
-                            let pending = Continuation {
-                                run_token: state.dyn_frames.run_token.get(),
-                                frames: state.calls.iter().map(CapturedFrame::of).collect(),
-                                current: CapturedFrame {
-                                    module: state.module.clone(),
-                                    fn_index: state.fn_index,
-                                    locals: state.locals.clone(),
-                                    env: state.env.clone(),
-                                    stack: state.stack.clone(),
-                                    handlers: state.handlers.clone(),
-                                    error_envs: state.error_envs.clone(),
-                                    source_id: state.source_id,
-                                    pc: state.pc,
-                                    call_pc: state.fault_pc,
-                                },
-                                dyn_frames: state.dyn_frames.frames.borrow().clone(),
-                                delimited: false,
-                                effect_resumable: true,
-                                values: crate::mvalues::peek(),
-                                boundary: None,
-                            };
+                            let pending = continuation_pending_target(state);
                             return Err(EvalError::ContinuationTransfer {
                                 continuation,
                                 value,
@@ -1592,33 +2350,15 @@ fn exec_call<'a>(
                     resumed.values = Some(Arc::new(im::Vector::from_iter(args.iter().cloned())));
                 }
                 if cont.delimited {
-                    // ADR-043 S1 call-style resume: the caller's rest is
-                    // captured as the pending target, so the slice's body
-                    // value flows back here as the resume call's result.
-                    // The callee and args are already drained, so the
-                    // snapshot is the exact post-call shape and the
-                    // delivered value lands where the call's result goes.
-                    let pending = Continuation {
-                        run_token: state.dyn_frames.run_token.get(),
-                        frames: state.calls.iter().map(CapturedFrame::of).collect(),
-                        current: CapturedFrame {
-                            module: state.module.clone(),
-                            fn_index: state.fn_index,
-                            locals: state.locals.clone(),
-                            env: state.env.clone(),
-                            stack: state.stack.clone(),
-                            handlers: state.handlers.clone(),
-                            error_envs: state.error_envs.clone(),
-                            source_id: state.source_id,
-                            pc: state.pc,
-                            call_pc: state.fault_pc,
-                        },
-                        dyn_frames: state.dyn_frames.frames.borrow().clone(),
-                        delimited: false,
-                        effect_resumable: true,
-                        values: crate::mvalues::peek(),
-                        boundary: None,
-                    };
+                    // ADR-043 S1 call-style resume: capture the caller rest
+                    // only for non-tail invocations. In tail position, the
+                    // resumed body result is the caller result itself; the
+                    // extra pending target would grow linearly on a
+                    // tail-perform/resume chain (S2-P4).
+                    if tail && tail_resume_has_local_handler(state) {
+                        return Err(EvalError::continuation_transfer(resumed, delivered));
+                    }
+                    let pending = continuation_pending_target(state);
                     return Err(EvalError::continuation_transfer_pending(
                         resumed, delivered, pending,
                     ));
@@ -1651,6 +2391,7 @@ fn exec_call<'a>(
             let pending_callee = pop_stack(&mut state.stack)?;
             let continuation = Continuation {
                 run_token: state.dyn_frames.run_token.get(),
+                fiber: crate::vm::scheduler::current_fiber(),
                 frames: state.calls.iter().map(CapturedFrame::of).collect(),
                 current: CapturedFrame {
                     module: state.module.clone(),
@@ -1743,6 +2484,7 @@ fn capture_future_park(state: &mut RunState<'_>, future: Value) -> EvalError {
         .collect();
     let slice = Continuation {
         run_token: state.dyn_frames.run_token.get(),
+        fiber: crate::vm::scheduler::current_fiber(),
         frames: state.calls.iter().map(CapturedFrame::of).collect(),
         current: CapturedFrame {
             module: state.module.clone(),
@@ -1914,11 +2656,65 @@ fn exec_dynamic<'a>(
                 .borrow_mut()
                 .push(DynFrame::EffectHandler {
                     clauses,
+                    active: true,
+                    return_clause: None,
                     owner: state.calls.len(),
                     body_depth: state.calls.len() + 1,
                     env: state.env.clone(),
                     exit: None,
                 });
+        }
+        Instruction::SetEffectHandlerReturn => {
+            let return_clause = pop_stack(&mut state.stack)?;
+            let mut frames = state.dyn_frames.frames.borrow_mut();
+            let Some(DynFrame::EffectHandler {
+                return_clause: slot,
+                ..
+            }) = frames.last_mut()
+            else {
+                return Err(EvalError::invalid_form(
+                    "set-effect-handler-return outside its scope",
+                ));
+            };
+            *slot = Some(return_clause);
+        }
+        Instruction::RunEffectHandlerReturn => {
+            let Some(index) = state.dyn_frames.frames.borrow().iter().rposition(|frame| {
+                matches!(frame, DynFrame::EffectHandler { active: true, body_depth, .. }
+                    if *body_depth <= state.calls.len())
+            }) else {
+                return Err(EvalError::invalid_form(
+                    "run-effect-handler-return outside its scope",
+                ));
+            };
+            let return_clause = match &state.dyn_frames.frames.borrow()[index] {
+                DynFrame::EffectHandler { return_clause, .. } => return_clause.clone(),
+                _ => None,
+            }
+            .ok_or_else(|| EvalError::invalid_form("missing effect return clause"))?;
+            let value = pop_stack(&mut state.stack)?;
+            if let Some(DynFrame::EffectHandler { active, .. }) =
+                state.dyn_frames.frames.borrow_mut().get_mut(index)
+            {
+                *active = false;
+            }
+            state.stack.push(return_clause);
+            state.stack.push(value);
+        }
+        Instruction::EndEffectHandlerReturn => {
+            let Some(index) = state.dyn_frames.frames.borrow().iter().rposition(|frame| {
+                matches!(frame, DynFrame::EffectHandler { active: false, body_depth, .. }
+                    if *body_depth <= state.calls.len())
+            }) else {
+                return Err(EvalError::invalid_form(
+                    "end-effect-handler-return outside its scope",
+                ));
+            };
+            if let Some(DynFrame::EffectHandler { active, .. }) =
+                state.dyn_frames.frames.borrow_mut().get_mut(index)
+            {
+                *active = true;
+            }
         }
         Instruction::EndEffectHandler => {
             let mut frames = state.dyn_frames.frames.borrow_mut();
@@ -1968,295 +2764,14 @@ fn exec_dynamic<'a>(
             };
             let args: Vec<Value> = state.stack.drain(start + 1..).collect();
             state.stack.truncate(start);
-            let mut matched: Option<(Value, usize, usize)> = None;
-            {
-                let frames = state.dyn_frames.frames.borrow();
-                for (i, frame) in frames.iter().enumerate().rev() {
-                    if let DynFrame::EffectHandler {
-                        clauses,
-                        body_depth,
-                        ..
-                    } = frame
-                    {
-                        if let Some((_, clause)) =
-                            clauses.iter().rev().find(|(name, _)| name == &op)
-                        {
-                            matched = Some((clause.clone(), *body_depth, i));
-                            break;
-                        }
-                    }
-                }
-            }
-            let Some((clause_fn, body_depth, handler_idx)) = matched else {
-                // ADR-043 S2: no zio handler — a registered scheduler op
-                // parks the fiber (freeze). The slice is captured here so
-                // the wake resumes the perform point with the op's value.
-                let scheduler_op = match &op {
-                    Value::Symbol(name) => Some(name.as_str()),
-                    _ => None,
-                };
-                let sched_resolves =
-                    scheduler_op.is_some_and(crate::vm::scheduler::resolves_current);
-                if sched_resolves {
-                    // The park slice captures the WHOLE fiber (skip 0):
-                    // there is no handle boundary here — the fiber itself
-                    // is the delimiter, and the wake reinstates everything
-                    // from the bottom.
-                    let holder = 0usize;
-                    let deadline = match scheduler_op.unwrap_or_default() {
-                        "sleep" => {
-                            // The single argument is the duration in ms.
-                            let ms = args.first().and_then(|v| match v {
-                                Value::Integer(n) if *n >= 0 => Some(*n as u64),
-                                _ => None,
-                            });
-                            ms.map(|ms| {
-                                std::time::Instant::now() + std::time::Duration::from_millis(ms)
-                            })
-                        }
-                        _ => None,
-                    };
-                    // The snapshot owns only THIS activation's dynamic frames:
-                    // everything below `dyn_base` belongs to outer
-                    // activations (the driving script, the driver's other
-                    // fibers). Capturing the whole chain would steal a
-                    // foreign extent into the fiber's snapshot — on wake the
-                    // foreign frame reads as the fiber's own open scope and
-                    // every later Return/TailCall in it is rejected (实测：
-                    // 一个在 wind 内挂起的 fiber 会让同 run 的其他 fiber 无法
-                    // 完成)。The chain drains down to dyn_base — the frozen
-                    // extent rides in the snapshot, the same discipline the
-                    // pause capture below applies to the whole chain (ADR-032).
-                    let own_frames: Vec<DynFrame> = state
-                        .dyn_frames
-                        .frames
-                        .borrow()
-                        .iter()
-                        .skip(state.dyn_base)
-                        .cloned()
-                        .collect();
-                    let slice = Continuation {
-                        run_token: state.dyn_frames.run_token.get(),
-                        frames: state
-                            .calls
-                            .iter()
-                            .skip(holder)
-                            .map(CapturedFrame::of)
-                            .collect(),
-                        current: CapturedFrame {
-                            module: state.module.clone(),
-                            fn_index: state.fn_index,
-                            locals: state.locals.clone(),
-                            env: state.env.clone(),
-                            stack: state.stack.clone(),
-                            handlers: state.handlers.clone(),
-                            error_envs: state.error_envs.clone(),
-                            source_id: state.source_id,
-                            pc: state.pc + 1,
-                            call_pc: state.fault_pc,
-                        },
-                        dyn_frames: own_frames,
-                        delimited: true,
-                        effect_resumable: true,
-                        // Effect-machinery captures stay single-value: the
-                        // clause resume delivers its value through the
-                        // ordinary call channel (mirror boundary, ADR-073
-                        // decision 3).
-                        values: None,
-                        boundary: None,
-                    };
-                    state
-                        .dyn_frames
-                        .frames
-                        .borrow_mut()
-                        .truncate(state.dyn_base);
-                    let park_args: im::Vector<Value> = args.into_iter().collect();
-                    return Err(EvalError::park_effect(
-                        slice,
-                        scheduler_op.unwrap_or_default().to_owned(),
-                        deadline,
-                        park_args,
-                    ));
-                }
-                return Err(EvalError::unhandled_effect(&op.to_string()));
-            };
-            // 1. The handle-exit continuation (pending target). Captured
-            // once at this handler's FIRST perform — the holder frame (the
-            // one holding the handle form) is live in `calls` then, and
-            // under the compiler contract it sits suspended at
-            // EndEffectHandler — and stored on the handler frame for every
-            // later perform of the same instance: a perform inside a
-            // reinstated slice has no holder frame in `calls`, but the
-            // exit never changes for the body extent.
-            let stored_exit: Option<Continuation> = {
-                let frames = state.dyn_frames.frames.borrow();
-                frames.get(handler_idx).and_then(|f| match f {
-                    DynFrame::EffectHandler { exit, .. } => exit.as_ref().map(|e| (**e).clone()),
-                    _ => None,
-                })
-            };
-            let pending_exit = match stored_exit {
-                Some(exit) => exit,
-                None => {
-                    let holder = body_depth - 1;
-                    let dyn_chain = state.dyn_frames.frames.borrow();
-                    let exit_dyn: Vec<DynFrame> =
-                        dyn_chain.iter().take(handler_idx + 1).cloned().collect();
-                    drop(dyn_chain);
-                    let exit_current = {
-                        // S1 boundary (WP-06 nested-loop capture): a perform
-                        // inside a wind before/after thunk or a native HOF
-                        // callback runs in a nested run_loop whose `calls`
-                        // cannot see the holder frame — the handle exit is
-                        // unreachable there. Typed refusal; S3 (Scope/pause
-                        // alignment) revisits with the fiber work.
-                        let frame = state.calls.get(holder).ok_or_else(|| {
-                            EvalError::invalid_form(
-                                "perform cannot reach its handle exit from a wind thunk or native callback (ADR-043 S1 boundary)",
-                            )
-                        })?;
-                        CapturedFrame {
-                            module: frame.module.clone(),
-                            fn_index: frame.fn_index,
-                            locals: frame.locals.clone(),
-                            env: frame.env.clone(),
-                            stack: frame.stack.clone(),
-                            handlers: frame.handlers.clone(),
-                            error_envs: frame.error_envs.clone(),
-                            source_id: frame.source_id,
-                            pc: frame.pc,
-                            call_pc: frame.call_pc,
-                        }
-                    };
-                    let exit = Continuation {
-                        run_token: state.dyn_frames.run_token.get(),
-                        frames: state
-                            .calls
-                            .iter()
-                            .take(holder)
-                            .map(CapturedFrame::of)
-                            .collect(),
-                        current: exit_current,
-                        dyn_frames: exit_dyn,
-                        delimited: false,
-                        effect_resumable: true,
-                        values: None,
-                        boundary: None,
-                    };
-                    // Store BEFORE the slice capture, so the slice's dyn
-                    // snapshot carries the exit for later reinstatements.
-                    {
-                        let mut frames = state.dyn_frames.frames.borrow_mut();
-                        if let Some(DynFrame::EffectHandler { exit: slot, .. }) =
-                            frames.get_mut(handler_idx)
-                        {
-                            *slot = Some(Box::new(exit.clone()));
-                        }
-                    }
-                    exit
-                }
-            };
-            state.pending_resumes.push(pending_exit);
-            // 2. The delimited slice: rest of the body from the perform
-            // point. The captured frames START AT THE HOLDER frame (not
-            // at the body frame): including the holder keeps the depth
-            // coordinates absolute, so the dynamic frames' owner depths
-            // (a Wind's owner = the body frame's depth) line up with the
-            // restored `calls` exactly as they did at perform time — a
-            // body-thunk Return with an open Wind must not read as an
-            // unclosed scope. The holder frame never resumes inside the
-            // slice: the body-end delivery site always intercepts first,
-            // and the transfer unwind discards these frames (multi-shot
-            // clones survive).
-            let holder = body_depth - 1;
-            let slice = Continuation {
-                run_token: state.dyn_frames.run_token.get(),
-                frames: state
-                    .calls
-                    .iter()
-                    .skip(holder)
-                    .map(CapturedFrame::of)
-                    .collect(),
-                // pc = the instruction after the post-perform
-                // [:deliver-pending] (site 1): the slice is the rest of
-                // the body EXCLUDING the clause-return site — it runs to
-                // the body-end site (2), which hands the body value to
-                // the parked resume target.
-                current: CapturedFrame {
-                    module: state.module.clone(),
-                    fn_index: state.fn_index,
-                    locals: state.locals.clone(),
-                    env: state.env.clone(),
-                    stack: state.stack.clone(),
-                    handlers: state.handlers.clone(),
-                    error_envs: state.error_envs.clone(),
-                    source_id: state.source_id,
-                    pc: state.pc + 1,
-                    call_pc: state.fault_pc,
-                },
-                dyn_frames: state.dyn_frames.frames.borrow().clone(),
-                delimited: true,
-                effect_resumable: !matches!(&op, Value::Symbol(name) if name == "zio/error"),
-                // Effect-machinery capture stays single-value (mirror
-                // boundary, ADR-073 decision 3).
-                values: None,
-                boundary: None,
-            };
-            // 3. Invoke the clause closure: args = pattern args + resume.
-            // The clause's caller is the live frame as-is (pc already on
-            // DeliverPending), so the loop pushes it untouched.
-            let resume = Value::Continuation(Gc::new(slice));
-            let mut call_args = Vec::with_capacity(args.len() + 1);
-            call_args.push(resume);
-            call_args.extend(args);
-            let arg_count = call_args.len();
-            let compiled = match &clause_fn {
-                Value::Function(f) => f.compiled.as_ref().map(|c| (Arc::clone(c), f.env.clone())),
-                _ => None,
-            };
-            if let Some((closure, callee_env)) = compiled {
-                let next_module = closure.module.clone();
-                let target = next_module
-                    .functions
-                    .get(closure.fn_index)
-                    .ok_or_else(|| EvalError::custom("closure references missing function"))?;
-                let next_source = next_module
-                    .source
-                    .as_ref()
-                    .map(|source| source.bind(&next_module.name, engine))
-                    .transpose()?;
-                let mut next_locals = Vec::new();
-                bind_locals_iter(
-                    target,
-                    closure.captures.clone(),
-                    call_args.into_iter(),
-                    arg_count,
-                    &mut next_locals,
-                )?;
-                let depth_guard = match engine.observation().enter_depth() {
-                    Ok(guard) => guard,
-                    Err(()) => {
-                        return Err(EvalError::stack_depth_exhausted(
-                            engine.observation().depth_reached(),
-                            engine.observation().depth_ceiling(),
-                        ));
-                    }
-                };
-                return Ok(Outcome::Call {
-                    module: next_module,
-                    fn_index: closure.fn_index,
-                    locals: next_locals,
-                    env: callee_env,
-                    source_id: next_source,
-                    depth: depth_guard,
-                });
-            }
-            // Clause closures are compiled by the handle form; anything
-            // else here would need a nested run whose caller frame this
-            // dispatch cannot build — a typed rejection, not a fallback.
-            return Err(EvalError::invalid_form(
-                "handle clause must be a compiled function",
-            ));
+            // The dispatch itself is shared verbatim with the S2 function
+            // route (`#'perform` through the in-frame funcall/apply
+            // dispatch, 方案 A #622): only the operand source differs
+            // (this arm reads the stack; the function route receives
+            // evaluated values) and the slice's resume pc — the compiled
+            // perform sits just before the [:deliver-pending] site 1,
+            // a funcall'd perform resumes after its own call site.
+            return dispatch_perform(state, engine, op, args, 1);
         }
         Instruction::DeliverPending => {
             // ADR-043 S1: a delivery site. With a parked target (LIFO):
@@ -2266,6 +2781,7 @@ fn exec_dynamic<'a>(
             // no-perform normal path: a no-op, the value stays for the
             // following Return / EndEffectHandler.
             if let Some(pending) = state.pending_resumes.pop() {
+                effect_pending_pop();
                 let value = pop_stack(&mut state.stack)?;
                 return Err(EvalError::continuation_transfer(pending, value));
             }
@@ -3049,6 +3565,7 @@ pub(crate) fn run_loop<'a>(
                 let _ = engine.spend(pending);
                 let continuation = Continuation {
                     run_token: state.dyn_frames.run_token.get(),
+                    fiber: crate::vm::scheduler::current_fiber(),
                     frames: state.calls.iter().map(CapturedFrame::of).collect(),
                     current: CapturedFrame {
                         module: state.module.clone(),
@@ -3140,6 +3657,9 @@ pub(crate) fn run_loop<'a>(
                 | Instruction::DynamicWind
                 | Instruction::EndDynamicWind
                 | Instruction::EffectHandler(_)
+                | Instruction::SetEffectHandlerReturn
+                | Instruction::RunEffectHandlerReturn
+                | Instruction::EndEffectHandlerReturn
                 | Instruction::Perform(_)
                 | Instruction::EndEffectHandler
                 | Instruction::DeliverPending => exec_dynamic(&mut state, instr, engine),
@@ -3534,6 +4054,47 @@ pub(crate) fn run_loop<'a>(
                                     // rejection below.
                                     let owned =
                                         continuation.run_token == state.dyn_frames.run_token.get();
+                                    if !owned {
+                                        // P0-5 ②: effect continuations get
+                                        // the dedicated Gate-3 category; a
+                                        // whole call/cc continuation keeps
+                                        // its established generic rejection.
+                                        if continuation.delimited {
+                                            return Err(EvalError::EffectContinuationWrongRun {
+                                                detail:
+                                                    "continuation escaped its run — the capturing run has exited (ADR-023 L6 ownership)"
+                                                        .into(),
+                                                span: crate::error::SpanContext::DUMMY,
+                                            });
+                                        }
+                                        return Err(EvalError::custom(
+                                            "continuation escaped its run",
+                                        ));
+                                    }
+                                    // P0-5 ②: the Gate-3 wrong-fiber half.
+                                    // Captured in fiber A, invoked from fiber
+                                    // B — or across the fiber/top-level edge
+                                    // — refuses too, independently of the
+                                    // escape exception (ownership is gate 3).
+                                    let here = crate::vm::scheduler::current_fiber();
+                                    if continuation.fiber != here {
+                                        let label = |fiber: Option<u64>| match fiber {
+                                            Some(id) => format!("fiber {id}"),
+                                            None => "the top level".to_string(),
+                                        };
+                                        if continuation.delimited {
+                                            return Err(EvalError::EffectContinuationWrongFiber {
+                                                captured: label(continuation.fiber),
+                                                invoked: label(here),
+                                                span: crate::error::SpanContext::DUMMY,
+                                            });
+                                        }
+                                        return Err(EvalError::custom(format!(
+                                            "continuation escaped its fiber: captured in {}, invoked from {}",
+                                            label(continuation.fiber),
+                                            label(here)
+                                        )));
+                                    }
                                     if owned {
                                         // Multi-shot: the snapshot is cloned,
                                         // never consumed. The current frame's
@@ -3556,6 +4117,7 @@ pub(crate) fn run_loop<'a>(
                                             ..
                                         } = &error
                                         {
+                                            effect_pending_push();
                                             state.pending_resumes.push((**pending).clone());
                                         }
                                         let (restored, current, guard) = resume_continuation(
@@ -3583,7 +4145,15 @@ pub(crate) fn run_loop<'a>(
                                         caught = true;
                                         break;
                                     }
-                                    return Err(EvalError::custom("continuation escaped its run"));
+                                    // The !owned / wrong-fiber cases above
+                                    // return their typed refusals; this arm
+                                    // is unreachable for a transfer now.
+                                    return Err(EvalError::EffectContinuationWrongRun {
+                                        detail:
+                                            "continuation escaped its run — the capturing run has exited (ADR-023 L6 ownership)"
+                                                .into(),
+                                        span: crate::error::SpanContext::DUMMY,
+                                    });
                                 }
                                 return Err(error);
                             };
@@ -4258,6 +4828,10 @@ pub(crate) fn attach_instruction_span(
         EvalError::UninitializedBinding { span, .. } => span,
         EvalError::NotAGenericFunction { span, .. } => span,
         EvalError::ParkEffect(p) => &p.span,
+        EvalError::PerformRequest(p) => &p.span,
+        EvalError::EffectContinuationWrongRun { span, .. }
+        | EvalError::EffectContinuationWrongFiber { span, .. }
+        | EvalError::CompilerDiagnostic { span, .. } => span,
         EvalError::FuturePark { span, .. } | EvalError::FutureDeadlock { span, .. } => span,
         EvalError::NotAFunction { span, .. }
         | EvalError::WrongArgCount { span, .. }

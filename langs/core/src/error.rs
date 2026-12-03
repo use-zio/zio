@@ -135,6 +135,31 @@ impl std::fmt::Display for SpanContext {
     }
 }
 
+/// Closed set of the fine-grained S1 handle/effect compiler diagnostics
+/// (P1-7). The category is part of the typed error envelope, not only a
+/// prefix embedded in its message; catch/error objects can therefore expose
+/// the exact stable category name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompilerDiagnosticKind {
+    InvalidHandleClause,
+    DuplicateEffectClause,
+    InvalidHandleOption,
+    UnsupportedHandleOption,
+    InvalidEffectParameters,
+}
+
+impl CompilerDiagnosticKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidHandleClause => "invalid-handle-clause",
+            Self::DuplicateEffectClause => "duplicate-effect-clause",
+            Self::InvalidHandleOption => "invalid-handle-option",
+            Self::UnsupportedHandleOption => "unsupported-handle-option",
+            Self::InvalidEffectParameters => "invalid-effect-parameters",
+        }
+    }
+}
+
 /// Evaluation errors with optional source location.
 /// Display implementation includes span info when available.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +215,38 @@ pub enum EvalError {
     /// Catchable as `unhandled-effect` (and by `any`); the message names
     /// the effect op.
     UnhandledEffect(String, SpanContext),
+    /// S2 普通函数化 (方案 A, #622 裁定): `perform` 作为普通函数值被调用
+    /// (`#'perform` / `funcall` / `apply` 路由) 时, 函数体本身没有 VM 状态,
+    /// 于是携带已求值的 op 与实参沿错误通道上抛; 最近的 VM 调用站
+    /// (`exec_call` 的帧内 funcall/apply 分发) 把它转成 `Perform` 指令的
+    /// 同一分派机器. Native HOF 回调面 (map/reduce/sort、wind thunk) 捕获
+    /// 到它时按 ADR-043 S1 边界拒绝 — 那里的嵌套 run_loop 无法到达
+    /// handle exit. 与 `ParkEffect` 同样的装箱纪律 (result_large_err).
+    PerformRequest(Box<PerformRequest>),
+    /// P0-5 ②: Gate 3 归属诊断 — 续体所属的 run 已退出后的调用. 独立
+    /// 类型化类别 (不再是裸 custom), 独立于 ContinuationEscape 例外位.
+    EffectContinuationWrongRun {
+        detail: String,
+        span: SpanContext,
+    },
+    /// P0-5 ②: Gate 3 归属诊断 — 续体在 fiber A 捕获、在 fiber B (或在
+    /// 无 fiber 的顶层) 调用. 同样独立于例外位.
+    EffectContinuationWrongFiber {
+        captured: String,
+        invoked: String,
+        span: SpanContext,
+    },
+    /// P1-7: 编译期细粒度诊断 — 5 类 handle/effect 类别
+    /// (`invalid-handle-clause` / `duplicate-effect-clause` /
+    /// `invalid-handle-option` / `unsupported-handle-option` /
+    /// `invalid-effect-parameters`) 以独立类别上行, 主 span 标非法点,
+    /// 可选关联 span 标冲突/首处 (如 duplicate 的第一个 op).
+    CompilerDiagnostic {
+        category: CompilerDiagnosticKind,
+        message: String,
+        associated: Option<crate::span::Span>,
+        span: SpanContext,
+    },
     /// ADR-043 S2: a registered scheduler op with no zio handler — the
     /// fiber PARKS. Freeze semantics (ADR-032): no cleanups run, extents
     /// survive; the driver resumes the delimited slice with the op's
@@ -410,6 +467,16 @@ pub struct ParkedEffect {
     pub span: SpanContext,
 }
 
+/// The payload of a `perform` invocation through the function slot
+/// (`#'perform` / `funcall` / `apply`). The nearest VM call site converts
+/// it into the same dispatch the `Perform` instruction runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerformRequest {
+    pub op: Value,
+    pub args: Vec<Value>,
+    pub span: SpanContext,
+}
+
 /// Shared tail of every `EvalError::Display` arm that reports a span:
 /// format `head`, then the span location suffix. Output is byte-identical
 /// to the previous per-arm `write!(f, "…{}", ctx.location())` concatenation
@@ -479,6 +546,42 @@ impl std::fmt::Display for EvalError {
                 ctx,
             ),
             UnhandledEffect(op, ctx) => with_loc(f, format_args!("unhandled effect: {op}"), ctx),
+            PerformRequest(_) => write!(
+                f,
+                "internal: perform request escaped the VM call site without a dispatch"
+            ),
+            EffectContinuationWrongRun { detail, span: ctx } => with_loc(
+                f,
+                format_args!("effect-continuation-wrong-run: {detail}"),
+                ctx,
+            ),
+            EffectContinuationWrongFiber {
+                captured,
+                invoked,
+                span: ctx,
+            } => with_loc(
+                f,
+                format_args!(
+                    "effect-continuation-wrong-fiber: continuation captured in {captured} cannot be invoked from {invoked} (ADR-023 L6 ownership)"
+                ),
+                ctx,
+            ),
+            CompilerDiagnostic {
+                category,
+                message,
+                associated,
+                span: ctx,
+            } => match associated {
+                Some(site) => write!(
+                    f,
+                    "{}: {message} (related: line {}, col {}){}",
+                    category.as_str(),
+                    site.line,
+                    site.col,
+                    ctx.location()
+                ),
+                None => with_loc(f, format_args!("{}: {message}", category.as_str()), ctx),
+            },
             // Never surfaces: the scheduler driver converts the park
             // before any envelope reports it (ADR-043 S2).
             ParkEffect(..) => write!(f, "fiber parked on a scheduler effect"),
@@ -1013,6 +1116,10 @@ impl EvalError {
             | EncodingError { span, .. }
             | Cffi { span, .. } => span,
             FuturePark { span, .. } | FutureDeadlock { span, .. } => span,
+            PerformRequest(p) => &p.span,
+            EffectContinuationWrongRun { span, .. }
+            | EffectContinuationWrongFiber { span, .. }
+            | CompilerDiagnostic { span, .. } => span,
         }
     }
 
@@ -1100,6 +1207,32 @@ impl EvalError {
             // rebuilds the fiber from the captured call site.
             Self::FuturePark { .. } => self,
             Self::FutureDeadlock { future, .. } => Self::FutureDeadlock { future, span: ctx },
+            Self::PerformRequest(_) => {
+                // Internal channel: the nearest VM call site converts it
+                // before any user-visible surface. No span re-dress.
+                self
+            }
+            Self::EffectContinuationWrongRun { detail, .. } => {
+                Self::EffectContinuationWrongRun { detail, span: ctx }
+            }
+            Self::EffectContinuationWrongFiber {
+                captured, invoked, ..
+            } => Self::EffectContinuationWrongFiber {
+                captured,
+                invoked,
+                span: ctx,
+            },
+            Self::CompilerDiagnostic {
+                category,
+                message,
+                associated,
+                ..
+            } => Self::CompilerDiagnostic {
+                category,
+                message,
+                associated,
+                span: ctx,
+            },
             Self::NotAFunction { value, .. } => Self::NotAFunction { value, span: ctx },
             Self::WrongArgCount { expected, got, .. } => Self::WrongArgCount {
                 expected,
@@ -1209,6 +1342,35 @@ impl EvalError {
         }
     }
 
+    /// P1-7: set both the main and the associated (conflict/first
+    /// occurrence) span. The associated span only exists on
+    /// [`EvalError::CompilerDiagnostic`]; other categories keep their
+    /// shape and just take the main span.
+    pub fn with_opt_span_and_associated(
+        self,
+        span: Option<Span>,
+        associated: Option<Span>,
+    ) -> Self {
+        let dressed = self.with_opt_span(span);
+        match (dressed, associated) {
+            (
+                Self::CompilerDiagnostic {
+                    category,
+                    message,
+                    span,
+                    ..
+                },
+                Some(site),
+            ) => Self::CompilerDiagnostic {
+                category,
+                message,
+                associated: Some(site),
+                span,
+            },
+            (other, _) => other,
+        }
+    }
+
     /// Supply an enclosing location only when the raising expression has none.
     pub fn with_fallback_span(self, span: Option<Span>) -> Self {
         let context = match &self {
@@ -1250,6 +1412,10 @@ impl EvalError {
             | Self::EncodingError { span, .. }
             | Self::Cffi { span, .. } => span,
             Self::FuturePark { span, .. } | Self::FutureDeadlock { span, .. } => span,
+            Self::PerformRequest(p) => &p.span,
+            Self::EffectContinuationWrongRun { span, .. }
+            | Self::EffectContinuationWrongFiber { span, .. }
+            | Self::CompilerDiagnostic { span, .. } => span,
         };
         if context.span.is_none() {
             self.with_opt_span(span)

@@ -762,6 +762,9 @@ pub(crate) fn value_to_instruction(
                 ));
             }
         },
+        "set-effect-handler-return" if items.len() == 1 => Instruction::SetEffectHandlerReturn,
+        "run-effect-handler-return" if items.len() == 1 => Instruction::RunEffectHandlerReturn,
+        "end-effect-handler-return" if items.len() == 1 => Instruction::EndEffectHandlerReturn,
         "end-effect-handler" if items.len() == 1 => Instruction::EndEffectHandler,
         "deliver-pending" if items.len() == 1 => Instruction::DeliverPending,
         "values" => match (items.len(), arg(1)?) {
@@ -1562,6 +1565,15 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
             Value::Integer(*n as i64),
         ),
         Instruction::Perform(n) => vv(Value::Keyword("perform".into()), Value::Integer(*n as i64)),
+        Instruction::SetEffectHandlerReturn => {
+            v(Value::Keyword("set-effect-handler-return".into()))
+        }
+        Instruction::RunEffectHandlerReturn => {
+            v(Value::Keyword("run-effect-handler-return".into()))
+        }
+        Instruction::EndEffectHandlerReturn => {
+            v(Value::Keyword("end-effect-handler-return".into()))
+        }
         Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
         Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
         Instruction::Values(n) => vv(Value::Keyword("values".into()), Value::Integer(*n as i64)),

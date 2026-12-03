@@ -492,6 +492,15 @@ fn error_parts(error: &EvalError) -> (ErrorPayload, Option<Span>) {
         FuturePark { span, .. } => (ErrorPayload::Custom, span),
         FutureDeadlock { future, span } => (ErrorPayload::FutureDeadlock(*future), span),
         Custom(_, span) => (ErrorPayload::Custom, span),
+        // S2 普通函数化 (方案 A #622) + P0-5 ②: the perform request is an
+        // internal control channel (converted at the VM call site); the
+        // two Gate-3 ownership diagnostics and the P1-7 compile
+        // diagnostics surface as Custom payloads in this harness-only
+        // shape record (their contracts pin the structured text).
+        PerformRequest(p) => (ErrorPayload::Custom, &p.span),
+        EffectContinuationWrongRun { span, .. } => (ErrorPayload::Custom, span),
+        EffectContinuationWrongFiber { span, .. } => (ErrorPayload::Custom, span),
+        CompilerDiagnostic { span, .. } => (ErrorPayload::Custom, span),
     };
     (payload, context.span)
 }

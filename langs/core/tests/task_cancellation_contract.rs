@@ -151,7 +151,7 @@ fn a_suspended_fiber_harvested_mid_computation_never_resumes() {
     (fn [] (note :enter))
     (fn []
       (note :chunk1)
-      (perform (yield))
+      (perform 'yield)
       (note :chunk2)
       nil)
     (fn [] (note :exit)))
@@ -189,21 +189,21 @@ fn cancel_at_the_root_harvests_the_subtree_and_spares_cousins() {
 (scheduler-spawn! sched (fn []
   (scope-enter! sched child)
   (note :child-parked)
-  (perform (sleep 60000))
+  (perform 'sleep 60000)
   nil))
 (scheduler-spawn! sched (fn []
   (scope-enter! sched leaf)
   (note :leaf-parked)
-  (perform (sleep 60000))
+  (perform 'sleep 60000)
   nil))
 (scheduler-spawn! sched (fn []
   (scope-enter! sched cousin)
   (note :cousin-parked)
-  (perform (sleep 30))
+  (perform 'sleep 30)
   (note :cousin-done)
   nil))
 (scheduler-spawn! sched (fn []
-  (perform (sleep 40))
+  (perform 'sleep 40)
   (cancel-root)
   (note :canceler-ran)
   nil))

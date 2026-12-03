@@ -42,7 +42,7 @@ fn sleep_parks_the_fiber_and_the_wake_resumes_the_perform_point() {
         "(let [sched (scheduler-new)
                out (make-cell nil)]
            (scheduler-spawn! sched (fn []
-             (cell-set! out (do (perform (sleep 10)) :resumed))))
+             (cell-set! out (do (perform 'sleep 10) :resumed))))
            (scheduler-run! sched)
            [(cell-get out)])",
     );
@@ -59,14 +59,14 @@ fn yield_lets_other_spawned_fibers_interleave() {
         "(let [sched (scheduler-new)
                log (make-cell [])]
            (scheduler-spawn! sched (fn []
-             (perform (yield))
+             (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :a1))
-             (perform (yield))
+             (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :a2))))
            (scheduler-spawn! sched (fn []
-             (perform (yield))
+             (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :b1))
-             (perform (yield))
+             (perform 'yield)
              (cell-set! log (vector-conj (cell-get log) :b2))))
            (scheduler-run! sched)
            (cell-get log))",
@@ -88,12 +88,24 @@ fn yield_lets_other_spawned_fibers_interleave() {
 // ── 3. registered vs unregistered ops (domain split intact) ─────────────
 
 #[test]
+fn scheduler_registration_does_not_match_keyword_operation_ids() {
+    let value = vm_value(
+        "(let [sched (scheduler-new)]
+           (scheduler-spawn! sched (fn [] (perform :yield)))
+           (try (scheduler-run! sched) (catch any *error*)))",
+    );
+    let text = format!("{value:?}");
+    assert!(text.contains("unhandled effect"), "{text}");
+    assert!(text.contains(":yield"), "{text}");
+}
+
+#[test]
 fn unregistered_perform_still_raises_unhandled_effect() {
     // The scheduler exists but `boom` is not registered: the typed error
     // survives (the domain split is not weakened by the scheduler).
     let value = vm_value(
         "(let [sched (scheduler-new)]
-           (try (do (scheduler-spawn! sched (fn [] (perform (boom 1))))
+           (try (do (scheduler-spawn! sched (fn [] (perform 'boom 1)))
                     (scheduler-run! sched))
                 (catch any *error*)))",
     );
@@ -112,7 +124,7 @@ fn handle_still_wins_when_a_scheduler_is_present() {
         "(let [sched (scheduler-new)
                out (make-cell nil)]
            (scheduler-spawn! sched (fn []
-             (cell-set! out (handle (perform (sleep 5)) ((sleep ms r) (funcall r [:inline ms]))))))
+             (cell-set! out (handle (perform 'sleep 5) ((sleep ms r) (funcall r [:inline ms]))))))
            (scheduler-run! sched)
            [(cell-get out)])",
     );
@@ -123,7 +135,7 @@ fn handle_still_wins_when_a_scheduler_is_present() {
 
 #[test]
 fn perform_without_any_scheduler_is_still_a_typed_error() {
-    let value = vm_value("(try (perform (sleep 1)) (catch any *error*))");
+    let value = vm_value("(try (perform 'sleep 1) (catch any *error*))");
     let text = format!("{value:?}");
     assert!(text.contains("unhandled effect"), "{text}");
 }
@@ -137,7 +149,7 @@ fn scheduler_run_completes_all_spawned_fibers_and_counts_them() {
                done (make-cell 0)]
            (scheduler-spawn! sched (fn [] (cell-set! done (+ (cell-get done) 1))))
            (scheduler-spawn! sched (fn [] (cell-set! done (+ (cell-get done) 10))))
-           (scheduler-spawn! sched (fn [] (perform (yield)) (cell-set! done (+ (cell-get done) 100))))
+           (scheduler-spawn! sched (fn [] (perform 'yield) (cell-set! done (+ (cell-get done) 100))))
            [(scheduler-run! sched) (cell-get done)])",
     );
     // 3 fibers ran (run! returns the fiber count); the effects all landed.
@@ -191,7 +203,7 @@ fn dynamic_wind_extent_survives_the_park_and_resumes_inside() {
                trace (make-cell [])]
            (scheduler-spawn! sched (fn []
              (dynamic-wind (fn [] (cell-set! trace (vector-conj (cell-get trace) :enter)))
-                           (fn [] (perform (sleep 5)) (cell-set! trace (vector-conj (cell-get trace) :body)))
+                           (fn [] (perform 'sleep 5) (cell-set! trace (vector-conj (cell-get trace) :body)))
                            (fn [] (cell-set! trace (vector-conj (cell-get trace) :after))))))
            (scheduler-run! sched)
            (cell-get trace))",
@@ -252,10 +264,10 @@ fn fibre_inside_a_cancelled_scope_is_harvested() {
            (scheduler-spawn! sched (fn []
              (scope-enter! sched scope)
              (cell-set! trace (vector-conj (cell-get trace) :enter))
-             (perform (sleep 1000))
+             (perform 'sleep 1000)
              (cell-set! trace (vector-conj (cell-get trace) :never))))
            (scheduler-spawn! sched (fn []
-             (perform (sleep 10))
+             (perform 'sleep 10)
              (scope-cancel! sched scope)))
            [(scheduler-run! sched) (cell-get trace)])",
     );
@@ -308,7 +320,7 @@ fn handle_does_not_grant_uninjected_capabilities() {
     let session = Session::new(CapabilitySet::empty(), SessionDefaults::default());
     let r = session.eval(
         "cap-regression",
-        "(handle (perform (tick 1)) ((tick x r) (funcall r (slurp \"/etc/hostname\"))))",
+        "(handle (perform 'tick 1) ((tick x r) (funcall r (slurp \"/etc/hostname\"))))",
     );
     match (r.error, r.value) {
         (Some(error), _) => {

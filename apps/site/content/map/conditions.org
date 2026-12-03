@@ -11,7 +11,7 @@ condition/restart 把"出错"与"如何恢复"分离。抛出 condition 后程�
 #+BEGIN_SRC zio
 ;; 重启项在抛出点定义；handler 在外层选择
 (handle
-  (perform (restart-parse :fallback "0"))
+  (perform 'restart-parse :fallback "0")
   (fn [c]
     (case (condition-kind c)
       :parse-failure (invoke-restart c :fallback)

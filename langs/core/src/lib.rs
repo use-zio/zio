@@ -58,6 +58,9 @@ pub use harness::{
     Capability, CapabilitySet, CompileResult, Diagnostic, ObserverEvent, RunId, RunResult, Session,
     SessionDefaults, SessionId,
 };
+// S2-P4 尾链 O(1) 探针：pending_resumes 峰值深度（vm 模块私有，仅合同
+// 探针使用，故在此重导出）。
+pub use vm::engine::{effect_pending_peak, effect_pending_probe_reset};
 /// Return the embedded core standard library source.
 pub fn stdlib_source() -> &'static str {
     include_str!("../assets/std/core.zio")

@@ -428,7 +428,7 @@ fn handle_and_perform_deliver_values_through_normal_returns() {
         // ADR-072's strict Lisp-2 requires an explicit `funcall` to
         // invoke it — the same discipline CL applies to handler-passed
         // continuations.
-        "(multiple-value-bind (a b) (handle (perform (fetch)) ((fetch resume) (funcall resume (values 1 2)))) (list a b))",
+        "(multiple-value-bind (a b) (handle (perform 'fetch) ((fetch resume) (funcall resume (values 1 2)))) (list a b))",
     );
     assert!(r.error.is_none(), "vm handle resume failed: {:?}", r.error);
     assert_eq!(

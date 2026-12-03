@@ -729,7 +729,23 @@ pub fn apply(
             // of this call is a barrier domain (gate 1 marks a capture
             // inside it; gate 2 refuses an out-of-domain re-entry).
             let _barrier = crate::barrier::enter(crate::barrier::Boundary::HostCallback);
-            let result = nf.call(&args, engine)?;
+            let result = match nf.call(&args, engine) {
+                Ok(result) => result,
+                Err(EvalError::PerformRequest(_)) => {
+                    // S2 普通函数化 (方案 A #622): a perform through the
+                    // function slot reached a native HOF callback face
+                    // (map/reduce/sort, a wind thunk) — that callback
+                    // runs in a nested run_loop whose frame chain cannot
+                    // reach the handle exit. The typed ADR-043 S1
+                    // boundary, identical to the instruction face's
+                    // refusal there. S6b (map/reduce 迁 core.zio 字节码)
+                    // lifts the map/reduce instance of this boundary.
+                    return Err(EvalError::invalid_form(
+                        "perform cannot reach its handle exit from a wind thunk or native callback (ADR-043 S1 boundary)",
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
             Ok(TailResult::Value(result))
         }
         // Continuations only resume on the instruction VM (WP-06): the AST

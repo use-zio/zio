@@ -59,6 +59,16 @@ fn arg_ref_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
     }
 }
 
+fn key_present_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 2 {
+        return Err(EvalError::wrong_arg_count(2, args.len()));
+    }
+    let Value::Map(map) = &args[0] else {
+        return Err(EvalError::type_error("map", args[0].value_type()));
+    };
+    Ok(Value::Boolean(map.contains_key(&args[1])))
+}
+
 fn key_ref_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 3 {
         return Err(EvalError::wrong_arg_count(3, args.len()));
@@ -87,6 +97,13 @@ static KEY_REF_META: NativeMetadata = NativeMetadata {
     params: &["keys", "key", "default-thunk"],
     rest: None,
     doc: "(%key-ref keys key default-thunk) — compiler internal: read a keyword argument, evaluating the zero-argument default thunk only when the key is absent.",
+    category: "compiler-internal",
+};
+
+static KEY_PRESENT_META: NativeMetadata = NativeMetadata {
+    params: &["keys", "key"],
+    rest: None,
+    doc: "(%key-present? keys key) — compiler internal: test whether the keyword argument map contains a key.",
     category: "compiler-internal",
 };
 
@@ -1100,6 +1117,18 @@ pub fn resume_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
             args[0].value_type(),
         ));
     }
+    // P0-5 ③: `resume` is the effect-continuation delivery builtin
+    // (ADR-043 S1). A whole `call/cc` continuation is not an effect k —
+    // delivering through resume would fake a second resume surface for
+    // the WP-06 capture. Invoke call/cc continuations directly (`(k v)`,
+    // `funcall`) as before; resume stays effect-only.
+    if let Value::Continuation(cont) = &args[0]
+        && !cont.is_delimited()
+    {
+        return Err(EvalError::invalid_form(
+            "resume requires a delimited effect continuation; a call/cc whole continuation is invoked directly",
+        ));
+    }
     crate::vm::engine::call_value(args[0].clone(), vec![args[1].clone()], engine)
 }
 
@@ -1141,6 +1170,45 @@ pub fn funcall_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
             _ => return Err(EvalError::custom("unexpected recur in funcall")),
         }
     }
+}
+
+/// `(perform op arg ...)` — raise a computational effect as a normal
+/// function (S2 普通函数化, Plan A #622 裁定). The syntax face compiles
+/// `(perform …)` straight to the VM's `Perform` instruction; this slot
+/// makes `#'perform` a first-class function value so the direct, `#'`,
+/// `funcall` and `apply` routes stay semantically equivalent. The native
+/// body has no VM state, so it raises the evaluated op and arguments as a
+/// request along the error channel; the nearest VM call site (the
+/// in-frame funcall/apply dispatch) runs the same dispatch as the
+/// instruction. A native HOF callback face that catches the request has
+/// no handle exit in reach — the typed ADR-043 S1 boundary refusal.
+static PERFORM_META: NativeMetadata = NativeMetadata {
+    params: &["op"],
+    rest: Some("arg ..."),
+    doc: "(perform op arg ...) — raise the effect `op` with arguments, dispatching to the nearest dynamic handle clause. op is a symbol or keyword, evaluated first, then the arguments left to right. The clause receives the resumed value's deliverer k plus the arguments. Equivalent across direct call, #'perform, funcall, and apply. Example: (handle (perform :ask 7) (:on :ask [n] k (* n 2))) => 14.",
+    category: "effects",
+};
+
+pub fn perform_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Err(EvalError::wrong_arg_count_min(1, 0));
+    }
+    let op = match &args[0] {
+        Value::Symbol(_) | Value::Keyword(_) => args[0].clone(),
+        other => {
+            return Err(EvalError::type_error(
+                "symbol or keyword",
+                other.value_type(),
+            ));
+        }
+    };
+    Err(EvalError::PerformRequest(Box::new(
+        crate::error::PerformRequest {
+            op,
+            args: args[1..].to_vec(),
+            span: crate::error::SpanContext::DUMMY,
+        },
+    )))
 }
 
 // ── Collection Access ──────────────────────────────────────────────
@@ -1636,6 +1704,12 @@ pub fn register(env: &Gc<Env>) {
         )),
     );
     env.set_fn(
+        "perform".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("perform", perform_fn).with_metadata(&PERFORM_META),
+        )),
+    );
+    env.set_fn(
         "%handles-effect?".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("%handles-effect?", handles_effect_fn)
@@ -1783,6 +1857,12 @@ pub fn register(env: &Gc<Env>) {
         "%key-ref".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("%key-ref", key_ref_fn).with_metadata(&KEY_REF_META),
+        )),
+    );
+    env.set_fn(
+        "%key-present?".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("%key-present?", key_present_fn).with_metadata(&KEY_PRESENT_META),
         )),
     );
 }

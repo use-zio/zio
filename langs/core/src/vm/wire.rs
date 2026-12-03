@@ -154,6 +154,12 @@ pub(crate) enum WireInstruction {
     EndDynamicWind,
     #[serde(rename = "effect-handler")]
     EffectHandler(usize),
+    #[serde(rename = "set-effect-handler-return")]
+    SetEffectHandlerReturn,
+    #[serde(rename = "run-effect-handler-return")]
+    RunEffectHandlerReturn,
+    #[serde(rename = "end-effect-handler-return")]
+    EndEffectHandlerReturn,
     #[serde(rename = "perform")]
     Perform(usize),
     #[serde(rename = "end-effect-handler")]
@@ -563,6 +569,9 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::DynamicWind => WireInstruction::DynamicWind,
         Instruction::EndDynamicWind => WireInstruction::EndDynamicWind,
         Instruction::EffectHandler(n) => WireInstruction::EffectHandler(*n),
+        Instruction::SetEffectHandlerReturn => WireInstruction::SetEffectHandlerReturn,
+        Instruction::RunEffectHandlerReturn => WireInstruction::RunEffectHandlerReturn,
+        Instruction::EndEffectHandlerReturn => WireInstruction::EndEffectHandlerReturn,
         Instruction::Perform(n) => WireInstruction::Perform(*n),
         Instruction::EndEffectHandler => WireInstruction::EndEffectHandler,
         Instruction::DeliverPending => WireInstruction::DeliverPending,
@@ -677,6 +686,9 @@ pub(crate) fn wire_to_instruction(
         WireInstruction::DynamicWind => Instruction::DynamicWind,
         WireInstruction::EndDynamicWind => Instruction::EndDynamicWind,
         WireInstruction::EffectHandler(n) => Instruction::EffectHandler(*n),
+        WireInstruction::SetEffectHandlerReturn => Instruction::SetEffectHandlerReturn,
+        WireInstruction::RunEffectHandlerReturn => Instruction::RunEffectHandlerReturn,
+        WireInstruction::EndEffectHandlerReturn => Instruction::EndEffectHandlerReturn,
         WireInstruction::Perform(n) => Instruction::Perform(*n),
         WireInstruction::EndEffectHandler => Instruction::EndEffectHandler,
         WireInstruction::DeliverPending => Instruction::DeliverPending,
@@ -861,6 +873,9 @@ mod tests {
             Instruction::DynamicWind,
             Instruction::EndDynamicWind,
             Instruction::EffectHandler(0),
+            Instruction::SetEffectHandlerReturn,
+            Instruction::RunEffectHandlerReturn,
+            Instruction::EndEffectHandlerReturn,
             Instruction::Perform(1),
             Instruction::EndEffectHandler,
             Instruction::DeliverPending,
@@ -955,6 +970,9 @@ mod tests {
             "dynamic-wind",
             "end-dynamic-wind",
             "effect-handler",
+            "set-effect-handler-return",
+            "run-effect-handler-return",
+            "end-effect-handler-return",
             "perform",
             "end-effect-handler",
             "deliver-pending",
@@ -986,8 +1004,9 @@ mod tests {
         /// Pin of `Instruction`'s variant count (B2/ADR-044 added
         /// GlobalFn + DefineFn; B4 added DefineIfUnbound at 49; T2-S1
         /// ADR-043 added EffectHandler/Perform/EndEffectHandler/
-        /// DeliverPending; ADR-080 added 10 docstring instructions).
-        const VARIANT_COUNT: usize = 69;
+        /// DeliverPending; S1 added the three labeled `:return` operations;
+        /// ADR-080 added 10 docstring instructions).
+        const VARIANT_COUNT: usize = 72;
         let probes = probe_instructions();
         let wire_ops = probe_wire_ops();
         assert_eq!(

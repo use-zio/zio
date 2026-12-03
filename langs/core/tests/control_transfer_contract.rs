@@ -213,7 +213,7 @@ fn an_effect_resume_continues_from_the_perform_point_without_rerunning_the_exten
          (defn resume-effect [r] (funcall r [:resumed :x]))
          (do (def r (probe-with (fn []
                       (note :performing)
-                      (handle (perform (query :x))
+                      (handle (perform 'query :x)
                               ((query what r) (note :handling) (resume-effect r))))))
                     [r (cell-get log)])"
     ));
@@ -245,7 +245,7 @@ fn nested_extents_exit_inner_first_and_re_run_nothing_on_resume() {
                  (dynamic-wind
                    (fn [] (note4 :inner-enter))
                    (fn [] (note4 :body)
-                          (handle (perform (query :x))
+                          (handle (perform 'query :x)
                                   ((query what r) (note4 :handling) (resume-effect r))))
                    (fn [] (note4 :inner-exit))))
                (fn [] (note4 :outer-exit)))
@@ -269,7 +269,7 @@ fn a_resume_delivers_a_single_value_into_a_multiple_value_context() {
     // ADR-050: the resume path delivers single values — the clause may
     // produce a multiple value, the perform point receives its primary.
     let value = run("(multiple-value-bind (a b)
-            (handle (perform (query :mv))
+            (handle (perform 'query :mv)
                     ((query what r) (funcall r (values :primary :dropped))))
           [a b])");
     let Value::Vector(items) = &value else {
@@ -306,11 +306,11 @@ fn cancellation_harvests_a_parked_fiber_without_its_extent_cleanup() {
                (scope-enter! sched scope)
                (dynamic-wind
                  (fn [] (note5 :enter))
-                 (fn [] (perform (sleep 60000)) nil)
+                 (fn [] (perform 'sleep 60000) nil)
                  (fn [] (note5 :exit)))
                nil))
              (scheduler-spawn! sched (fn []
-               (perform (sleep 20))
+               (perform 'sleep 20)
                (note5 :canceler-wakes)
                (cancel-scope)
                nil))
@@ -340,11 +340,11 @@ fn a_parked_extent_does_not_block_other_fibers() {
              (scheduler-spawn! sched (fn []
                (dynamic-wind
                  (fn [] (note6 :enter))
-                 (fn [] (perform (sleep 100)) (note6 :victim-wakes) nil)
+                 (fn [] (perform 'sleep 100) (note6 :victim-wakes) nil)
                  (fn [] (note6 :exit)))
                nil))
              (scheduler-spawn! sched (fn []
-               (perform (sleep 20))
+               (perform 'sleep 20)
                (note6 :second-done)
                nil))
              (scheduler-run! sched)
@@ -405,17 +405,17 @@ fn events_name_the_mechanism_for_each_transfer_and_stats_record_the_run() {
                nil)
              ;; 4. effect resume
              (probe7 (fn []
-               (handle (perform (query :x))
+               (handle (perform 'query :x)
                        ((query what r) (resume-effect r)))))
              ;; 5. cancellation
              (def sched7 (scheduler-new))
              (def scope7 (scope-new sched7 0))
              (scheduler-spawn! sched7 (fn []
                (scope-enter! sched7 scope7)
-               (perform (sleep 60000))
+               (perform 'sleep 60000)
                nil))
              (scheduler-spawn! sched7 (fn []
-               (perform (sleep 20))
+               (perform 'sleep 20)
                (cancel-scope)
                nil))
              (scheduler-run! sched7)

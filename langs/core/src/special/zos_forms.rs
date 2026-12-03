@@ -850,6 +850,15 @@ pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
         | EvalError::MissingRequiredArg { .. } => "wrong-arg-count",
         EvalError::DivisionByZero { .. } => "division-by-zero",
         EvalError::UnhandledEffect(..) => "unhandled-effect",
+        // P0-5 ②: the two Gate-3 ownership diagnostics are their own
+        // catch categories (independent of the escape exception).
+        EvalError::EffectContinuationWrongRun { .. } => "effect-continuation-wrong-run",
+        EvalError::EffectContinuationWrongFiber { .. } => "effect-continuation-wrong-fiber",
+        // P1-7: compile-time diagnostics reach a runtime catch table only
+        // through a misuse path; the envelope keeps the specific category
+        // on the error text itself.
+        EvalError::CompilerDiagnostic { category, .. } => category.as_str(),
+        EvalError::PerformRequest(_) => "error",
         // ADR-067: the typed self-deref deadlock. Its *catch category* is
         // `error` (the seven named R-ERR-05 categories do not include
         // deadlock); the deadlock's own type rides the error object (see

@@ -2159,6 +2159,10 @@ fn error_context_mut(error: &mut EvalError) -> &mut SpanContext {
         | EvalError::Cffi { span, .. } => span,
         EvalError::UninitializedBinding { span, .. } => span,
         EvalError::NotAGenericFunction { span, .. } => span,
+        EvalError::PerformRequest(p) => &mut p.span,
+        EvalError::EffectContinuationWrongRun { span, .. }
+        | EvalError::EffectContinuationWrongFiber { span, .. }
+        | EvalError::CompilerDiagnostic { span, .. } => span,
         EvalError::FuturePark { span, .. } | EvalError::FutureDeadlock { span, .. } => span,
     }
 }
