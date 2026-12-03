@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust, Python, and LSP
+    name: Rust, LSP, and contribs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,67 +24,29 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build
-        run: cargo build --locked --workspace --all-targets
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      # fast 门禁（fmt + clippy + 单测）+ 全量合同 + LSP + contribs 独立门禁，
+      # 全部经 just 档位运行并产出整合报告（target/reports/latest.{md,json}）。
+      # 2h 自举固定点剥离到独立档位（just test-self-host），不进 CI。
+      - name: Gates via just (fmt, lint, build, contracts, LSP, contribs)
+        run: just report ci
 
       - name: Project status and evidence links
         run: bash tools/project-status.sh --check
 
-      - name: Workspace contracts (all features)
-        run: cargo test --locked --workspace --all-features --exclude zio-lang
-
-      - name: Self-hosting fixed point
-        run: cargo test --locked --release -p zio-core --test self_hosting -- --ignored
-
-      # In-process PyO3 tests link libpython; extension-module belongs to maturin.
-      - name: Python binding contracts
-        run: cargo test --locked -p zio-lang
-
-      - name: Formatting
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: |
-          cargo clippy --locked --workspace --all-targets -- -D warnings \
-            -A clippy::arc_with_non_send_sync \
-            -A clippy::too_many_arguments \
-            -A clippy::needless_return \
-            -A clippy::needless_for_each \
-            -A clippy::needless_borrow \
-            -A clippy::single_match \
-            -A clippy::collapsible_if \
-            -A clippy::collapsible_else_if \
-            -A clippy::collapsible_match \
-            -A clippy::type_complexity \
-            -A clippy::useless_conversion \
-            -A clippy::useless_format \
-            -A clippy::len_zero \
-            -A clippy::manual_clamp \
-            -A clippy::suspicious_map \
-            -A clippy::wrong_self_convention \
-            -A clippy::new_without_default \
-            -A clippy::question_mark \
-            -A clippy::unnecessary_to_owned \
-            -A clippy::iter_cloned_collect \
-            -A clippy::cmp_owned \
-            -A clippy::unnecessary_cast \
-            -A clippy::explicit_auto_deref \
-            -A clippy::module_inception \
-            -A clippy::vec_init_then_push \
-            -A clippy::redundant_locals \
-            -A clippy::redundant_closure \
-            -A clippy::redundant_closure_for_method_calls \
-            -A clippy::single_char_pattern \
-            -A clippy::single_char_add_str \
-            -A clippy::while_let_on_iterator \
-            -A clippy::err_expect \
-            -A clippy::map_unwrap_or \
-            -A clippy::single_match_else
-
-      - name: Language server protocol session
-        run: |
-          cargo build --locked -p zio-lsp
-          python3 tools/lsp_probe.py target/debug/zio-lsp
+      - name: Upload integrated report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-rust
+          path: |
+            target/reports/latest.md
+            target/reports/latest.json
+          if-no-files-found: ignore
 
   web:
     name: Web, WASM, and npm
@@ -104,29 +66,17 @@ jobs:
         with:
           key: wasm
 
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
       - name: Install wasm-bindgen
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
 
-      - name: Check shipped browser engine version
-        run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import { readFileSync } from 'node:fs';
-          import { getBuildInfo } from './apps/site/src/lib/build-info.mjs';
-          import { initSync, build_info } from './apps/site/public/wasm/zio_core.js';
-
-          initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') });
-          assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version);
-          JS
-
-      - name: Build browser engine
-        run: ./tools/build-wasm.sh
-
-      - name: npm package contracts
-        run: node --test contribs/node/zio/package-contract.test.mjs
-
-      - name: npm engine identity contracts
-        run: node --test contribs/node/zio-core/build-info.test.mjs
+      # build-wasm + 引擎版本身份断言 + npm 包合同，产出整合报告。
+      - name: WASM gates via just
+        run: just report wasm
 
       - name: Build site assets
         working-directory: apps/site
@@ -138,3 +88,13 @@ jobs:
         run: |
           node --test apps/site/src/lib/build-info.test.mjs
           node apps/site/scripts/check-build-info.mjs
+
+      - name: Upload integrated report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-web
+          path: |
+            target/reports/latest.md
+            target/reports/latest.json
+          if-no-files-found: ignore

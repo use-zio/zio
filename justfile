@@ -1,0 +1,171 @@
+# Zio 分层工程入口（M0 定稿）
+#
+# 档位一览：
+#   just check          日常开发默认门禁：fmt + lint + 快速单测（目标 < 2 min）
+#   just test-unit      核心单测（workspace 全部 --lib 目标）
+#   just test-all       全量回归：合同 + WASM + LSP + contribs（剥离 2h 自举）
+#   just test-self-host 三阶段自举固定点（独立档位，release 档，>1h）
+#   just build-wasm     重建浏览器 WASM 产物
+#   just report         运行指定档位并产出 target/reports/latest.{md,json}
+#   just release-check  发布前版本/产物一致性门禁
+#
+# 每个 verify 驱动的档位（check/test-all/test-self-host/release-check）都经
+# tools/verify.mjs 运行并产出单份整合报告；单门 recipe 可独立调用。
+# CI（.github/workflows/ci.yml）的每个 job 调用 `just report <profile>`。
+
+set positional-arguments
+
+# rustup 工具（cargo、wasm-bindgen 等）统一可见，避免非登录 shell PATH 缺失
+export PATH := env_var("HOME") + "/.cargo/bin:" + env_var("PATH")
+
+default: check
+
+# ── 基础工具 ─────────────────────────────────────────────────────────
+
+# 格式化（写回）
+fmt:
+    cargo fmt --all
+
+# 格式化检查（只读）
+fmt-check:
+    cargo fmt --all -- --check
+
+# Clippy lint：允许列表与 CI 完全一致（单一来源就是本文件）
+# result_large_err：S1/S2 合入后 EvalError 体积变大触发（211 处，集中在
+# contribs/native）；Box 化/收缩 EvalError 是 M1 error 表达层工作，届时摘除本条。
+lint:
+    cargo clippy --locked --workspace --all-targets -- -D warnings \
+        -A clippy::result_large_err \
+        -A clippy::arc_with_non_send_sync \
+        -A clippy::too_many_arguments \
+        -A clippy::needless_return \
+        -A clippy::needless_for_each \
+        -A clippy::needless_borrow \
+        -A clippy::single_match \
+        -A clippy::collapsible_if \
+        -A clippy::collapsible_else_if \
+        -A clippy::collapsible_match \
+        -A clippy::type_complexity \
+        -A clippy::useless_conversion \
+        -A clippy::useless_format \
+        -A clippy::len_zero \
+        -A clippy::manual_clamp \
+        -A clippy::suspicious_map \
+        -A clippy::wrong_self_convention \
+        -A clippy::new_without_default \
+        -A clippy::question_mark \
+        -A clippy::unnecessary_to_owned \
+        -A clippy::iter_cloned_collect \
+        -A clippy::cmp_owned \
+        -A clippy::unnecessary_cast \
+        -A clippy::explicit_auto_deref \
+        -A clippy::module_inception \
+        -A clippy::vec_init_then_push \
+        -A clippy::redundant_locals \
+        -A clippy::redundant_closure \
+        -A clippy::redundant_closure_for_method_calls \
+        -A clippy::single_char_pattern \
+        -A clippy::single_char_add_str \
+        -A clippy::while_let_on_iterator \
+        -A clippy::err_expect \
+        -A clippy::map_unwrap_or \
+        -A clippy::single_match_else
+
+# 全目标构建（contracts/LSP/CLI 的产物基础）
+build:
+    cargo build --locked --workspace --all-targets
+
+# ── 测试档位 ─────────────────────────────────────────────────────────
+
+# 核心单测：workspace 全部 --lib 目标（合同测试走 test-all）
+test-unit:
+    env RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features --lib
+
+# 日常开发默认门禁：fmt + lint + 快速单测，产出整合报告
+check:
+    node tools/verify.mjs --profile fast
+
+# 定向合同：just test-contract effect_contract（其余参数透传 cargo test --）
+test-contract *args:
+    env RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features -- "$@"
+
+# 全量回归：合同 + WASM + LSP + contribs（剥离 2h 自举，见 test-self-host）
+test-all:
+    node tools/verify.mjs --profile all
+
+# 三阶段自举固定点验证（独立档位：release 构建 + --ignored 自举合同）
+test-self-host:
+    node tools/verify.mjs --profile selfhost
+
+# 自举固定点原始命令（verify.mjs 的 selfhost 档调用；也可独立使用）
+test-self-host-raw:
+    env RUST_MIN_STACK=134217728 cargo test --locked --release -p zio-core --test self_hosting -- --ignored
+
+# 发布一致性断言：版本同步点 + WASM 引擎身份 + release CLI 在位
+release-consistency:
+    bash tools/bump-version.sh --check
+    node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio_core.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version, 'shipped wasm engine version must match the workspace version'); console.log('release consistency ok');"
+    test -x target/release/zio-cli
+
+# ── contribs 独立门禁（M0 起与默认快速门禁解耦） ────────────────────
+
+# Python 绑定（pyo3，standalone crate，自带 Cargo.lock）
+test-python:
+    env RUST_MIN_STACK=134217728 cargo test --locked --manifest-path contribs/python/zio-lang/Cargo.toml
+
+# contribs/tensor：纯 Python CPU 合同
+test-tensor:
+    python3 -m unittest discover -s contribs/tensor/tests
+
+# 两个 contribs 一起跑
+test-contribs: test-python test-tensor
+
+# ── 专项构建 ─────────────────────────────────────────────────────────
+
+# 重建浏览器 WASM 产物（页面加载的引擎，改 langs/core 后必须重建并提交）
+build-wasm:
+    ./tools/build-wasm.sh
+
+# WASM 门禁：构建引擎 + 版本身份断言 + npm 合同
+test-wasm:
+    ./tools/build-wasm.sh
+    node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; import { getBuildInfo } from './apps/site/src/lib/build-info.mjs'; import { initSync, build_info } from './apps/site/public/wasm/zio_core.js'; initSync({ module: readFileSync('apps/site/public/wasm/zio_core.wasm') }); assert.equal(JSON.parse(build_info()).version, getBuildInfo(process.cwd()).version); console.log('engine build-info identity ok');"
+    node --test contribs/node/zio/package-contract.test.mjs
+    node --test contribs/node/zio-core/build-info.test.mjs
+
+# LSP 门禁：构建 zio-lsp + 协议探针
+test-lsp:
+    cargo build --locked -p zio-lsp
+    python3 tools/lsp_probe.py target/debug/zio-lsp
+
+# Release CLI 构建
+build-cli:
+    cargo build --locked --release -p zio-cli
+
+# ── 基准 ─────────────────────────────────────────────────────────────
+
+# 跨语言控制组基准（先验证结果再计时）；SCALE<1 缩小负载供合同用途
+bench SCALE="1":
+    env ZIO_BENCH_SCALE="{{SCALE}}" ./tools/bench.sh --output benchmarks/bench.jsonl
+
+# ── 报告与发布 ───────────────────────────────────────────────────────
+
+# 运行指定档位并生成整合报告：fast | all | ci | wasm | selfhost | release
+report profile="fast":
+    node tools/verify.mjs --profile "{{profile}}"
+
+# 发布前门禁：版本同步 + release 档全量（含产物 SHA 与一致性断言）
+release-check:
+    bash tools/bump-version.sh --check
+    node tools/verify.mjs --profile release
+
+# 重新生成生成性状态清单（提交前跑；CI 用 --check 校验）
+status:
+    bash tools/project-status.sh > docs/plan/status.md
+
+status-check:
+    bash tools/project-status.sh --check
+
+# 清理整合报告与过期日志（不动构建缓存）
+clean-temp:
+    rm -rf target/reports
