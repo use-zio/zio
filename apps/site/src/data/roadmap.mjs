@@ -92,7 +92,7 @@ export const roadmapFeatures = [
     environments: ['native', 'browser', 'foreign'],
     description: '原生 QuickJS profile 已实验性交付，浏览器有独立 JS 互操作入口。方向是一个通用引擎协议，覆盖多运行时 profile，而非把 JavaScript 定义成 QuickJS。',
     limitation: '通用协议、Node / TypeScript、Rust / Python / Go 适配器与 inline / tagged source 尚未实现；现有浏览器 JS 入口不代表这些目标已支持。DOM 示例请使用独立 Playground。',
-    links: [{ label: '外语引擎合同', path: 'https://github.com/use-zio/zio/blob/main/docs/plan/history/specs/2026-10-19-zio-foreign-engine-adapter.md' }, { label: 'DOM Playground', path: '/playground/' }],
+    links: [{ label: '外语引擎合同（历史规格，git 历史）', path: 'https://github.com/use-zio/zio/blob/5f84d33/docs/plan/history/specs/2026-10-19-zio-foreign-engine-adapter.md' }, { label: 'DOM Playground', path: '/playground/' }],
   },
   {
     id: 'foreign-exports', title: '让宿主语言调用 Zio 模块', status: 'planned',

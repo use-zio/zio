@@ -3,7 +3,7 @@
 
 * ADR-087：Zio v1.0 核心语义冻结
 
-*状态*：*已采纳（语义裁决，待分阶段落地）*（2026-12-01，编号 087 无冲突，注册时现存最大号为 086）——注册文为 [[../adrs.org][adrs.org]] 的紧凑决定记录，本文保留完整五段裁决全文。配套分阶段实施计划存 [[../../plan/v1-core-freeze-program.md][docs/plan/v1-core-freeze-program.md]]。
+*状态*：*已采纳（语义裁决，待分阶段落地）*（2026-12-01，编号 087 无冲突，注册时现存最大号为 086）——注册文为 [[../adrs.org][adrs.org]] 的紧凑决定记录，本文保留完整五段裁决全文。配套分阶段实施状态见 docs/plan/current.md（原 v1-core-freeze-program.md 已收敛入 roadmap/current，git 历史 =5f84d33=）。
 
 *定调*：Zio v1.0 面向「通用且强大」的定位收口。底层原语追求**表达力最大、数量最少**（18 个核心特殊形式 + 3 种 VM 动态帧），日常控制流与方言习惯由宏与 Shape 层构筑。现有第三方业务应用（=apps/server=、=apps/groiz=、=apps/loom=）后续按新语义重写，不作为本裁决的兼容约束。
 

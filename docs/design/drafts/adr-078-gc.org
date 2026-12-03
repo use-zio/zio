@@ -8,7 +8,7 @@
 
 *评审记录*：2026-11-29 主 agent 互审通过——证据抽查（gc.rs 模块文档与 TRACE_CONTENDED、ADR-031「24 字节」行 adrs.org:849、heap_lifecycle_contract.rs:264/:325 双测）均实；开放问题 1 的方向判断成立（遗漏=保守泄漏，与模块文档及 ADR-031 同口径），gc.rs Trace 契约注释已由主 agent 当场修正——「双列审查」心智模型统一，风险表第 1 行的缓解落地；开放问题 2（句柄 16B vs 24B 口径漂移）维持登记，=size_of= 断言随实现合同钉住。
 
-本文是 [[../../plan/foundation-program.md][地基战役 B 轨]] 三份互锁 ADR 的 B2 件：本文裁决收集器轨道与堆表示政策，屏障面引用 [[adr-077-value-repr.org][ADR-077]] 不变量条文 3 的可变性分类（唯一依据，不另立），safepoint/rooting 与 ADR-079（B3 栈×续体，按蓝图排期读本文定稿后起草）共用同一套栈管理机制的两个消费方。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
+本文是地基战役 B 轨（原 docs/plan/foundation-program.md，git 历史 =5f84d33=）三份互锁 ADR 的 B2 件：本文裁决收集器轨道与堆表示政策，屏障面引用 [[adr-077-value-repr.org][ADR-077]] 不变量条文 3 的可变性分类（唯一依据，不另立），safepoint/rooting 与 ADR-079（B3 栈×续体，按蓝图排期读本文定稿后起草）共用同一套栈管理机制的两个消费方。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
 
 * 背景与问题
 
@@ -20,7 +20,7 @@
 
 1. *地基战役*：B 轨三份 ADR（077 值表示 / 078 GC / 079 栈×续体）互锁。B1（ADR-077，已定稿待注册）政策表把 aarch64 优化层的「指针以 ≤48 位承载」前提显式指给本文——本文若不提供句柄化，aarch64 行降级 enum-only（B1 政策表表列说明：这是互锁正向工作，不是冲突）。
 2. *纤程 safepoint*：ADR-067 fiber park 与 ADR-032 pause_resume 都把「快照持 Gc 句柄即显式外部根」（adrs.org:872）当作既成合同，但根集构成与 safepoint 放置原则从未成文——B3 栈捕获要消费这套机制，合同必须先钉住。
-3. *ESP32 RAM*：里程碑 A 已达成 rlib 交叉编译（[[../../plan/esp32-milestone-a.md][esp32-milestone-a.md]]），C3 无 PSRAM、S3+N8R8 才有 PSRAM；非移动分配的碎片风险从未被盘点进 RAM 账。
+3. *ESP32 RAM*：里程碑 A 已达成 rlib 交叉编译（[[esp32-milestone-a.md][esp32-milestone-a.md]]），C3 无 PSRAM、S3+N8R8 才有 PSRAM；非移动分配的碎片风险从未被盘点进 RAM 账。
 4. *结构错误不重演*：外部复盘文档把表示/GC/栈分头提案——互锁合同第 6 条点名「B2 的 safepoint/rooting 与 B3 的栈捕获是同一套栈管理机制的两个消费方」，本文负责把这条合同落成可核对的条文。
 
 ** 问题陈述
@@ -69,7 +69,7 @@
 
 ** safepoint 现状
 
-- *唯一收集触发点 = 分配点*（Gc::new → maybe_collect）+ 显式入口（gc-collect/force_collect/宿主 API）。返回点、循环背边不是收集点——纯栈操作与立即值算术不分配；2026-11-10 审计实测「循环内唯一 Gc 分配来自 inc Env」（[[../../plan/history/2026-11-10-sicp-triple-audit.md][sicp-triple-audit.md:479]]）。
+- *唯一收集触发点 = 分配点*（Gc::new → maybe_collect）+ 显式入口（gc-collect/force_collect/宿主 API）。返回点、循环背边不是收集点——纯栈操作与立即值算术不分配；2026-11-10 审计实测「循环内唯一 Gc 分配来自 inc Env」（sicp-triple-audit.md:479（原 docs/plan/history/，git 历史 =5f84d33=））。
 - *预算检查点不是 GC 安全点*：fuel 每 16 指令一块（=FUEL_BLOCK=16=，engine.rs:2283），暂停捕获仅最外层 run_loop 执行阶段（engine.rs:2529-2566、RUN_LOOP_DEPTH :577-579）——ADR-031 明文「预算检查点不缓存语言值，不新增暂停承诺」（adrs.org:841）。
 - *scheduler/parking 面*：fiber 经 =ParkEffect= 冻结通道停靠（vm/scheduler.rs:1-5），停靠态 = Continuation 快照存于 =SchedulerState=（Rust 存储）——即停靠=根；deref park 与 pause_resume 口径一致（ADR-067 决定 4）。
 - *GC 非主导成本已实证*：sicp 审计 §5.3 单项排除法将 GC 排除出主锚点因素（sicp-triple-audit.md:479）。
@@ -195,7 +195,7 @@
 | x86_64（native-64） | 基线轨（非移动标记清扫+强计数环回收） | Rc<Heap>+NonNull 裸指针（两指针字，64 位 sized T = 16B，待 size_of 断言钉住） | GC 非主锚点因素已实证（sicp-triple-audit.md:479）；分配点安全点已足；碎片压力无 |
 | aarch64（native-64） | 基线轨 | 同上 | *句柄层不交付 → B1 优化层前提不成立 → 本行按 B1 政策表执行 enum-only*（显式降级声明）。52 位 LVA 裸指针不进任何位级载荷——本政策下不存在位级载荷 |
 | wasm32（browser/wasm-wasi） | 基线轨 | 同上 | 宿主线性内存；wasm32 专用表示（u32 句柄索引）另立评估（B1 政策表 wasm32 行），不继承 native 方案 |
-| riscv32imc-esp-espidf | 基线轨 | 同上（32 位指针天然 ≤48 位，宽度裁剪动机不存在） | C3 无 PSRAM：按 wasm32 同款栈深上限（esp32-milestone-a.md:123）；无 PSRAM 目标走 ADR-076 精简 profile（只加载 stdlib 不含自举编译器，adrs.org:1904）；S3+N8R8 PSRAM 验证堆余量。*碎片为实测门槛*：非移动 per-cell Box 分配的长会话碎片若实测主导 RAM 余量，压缩轨（32 位索引句柄形态）是后手，走三门槛 ADR |
+| riscv32imc-esp-espidf | 基线轨 | 同上（32 位指针天然 ≤48 位，宽度裁剪动机不存在） | C3 无 PSRAM：按 wasm32 同款栈深上限（drafts/esp32-milestone-a.md:123）；无 PSRAM 目标走 ADR-076 精简 profile（只加载 stdlib 不含自举编译器，adrs.org:1904）；S3+N8R8 PSRAM 验证堆余量。*碎片为实测门槛*：非移动 per-cell Box 分配的长会话碎片若实测主导 RAM 余量，压缩轨（32 位索引句柄形态）是后手，走三门槛 ADR |
 | 语义面（全部目标） | 收集器不进语义面 | 不适用 | 可观察面唯一 = =(gc-collect)= 统计 + HeapStats/live_cell_types 诊断；GC 变更不得产生语义面可观察差异（互锁合同 1；heap_lifecycle/image/pause_resume/semantic 合同是判据） |
 
 表列说明：ESP32 行的碎片门槛与 wasm32 行的专用表示评估互不相干（后者是表示面、前者是收集器面）；两者都不阻塞 ADR-076 双轨排期。

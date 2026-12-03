@@ -43,9 +43,9 @@ cargo run -p zio-cli -- hello.zio
 | [`docs/design/`](docs/design/index.org) | 语言是什么，遵守什么合同，为什么作出这些架构决定？ | [语言地图](docs/design/language-map.org) · [架构](docs/design/zio-architecture.org) · [ADRs](docs/design/adrs.org) |
 | [`docs/book/`](docs/book/index.org) | 怎样读写 Zio 程序？ | [语法速查](docs/book/syntax-reference.org) · [详细语言参考](docs/book/language-reference.org) |
 | [`docs/blog/`](docs/blog/index.org) | 关键设计的动机、替代方案与代价是什么？ | [设计阐述索引](docs/blog/index.org) |
-| [`docs/plan/`](docs/plan/README.md) | 实现在哪里，接下来做什么，如何验证？ | [实现基线](docs/plan/implementation-baseline.md) · [路线图](docs/plan/roadmap.md) · [工作包](docs/plan/work-packages.md) · [基准方案](docs/plan/benchmarks.md) |
+| [`docs/plan/`](docs/plan/README.md) | 实现在哪里，接下来做什么，如何验证？ | [路线图](docs/plan/roadmap.md) · [当前里程碑](docs/plan/current.md) · [特性矩阵](docs/plan/feature-matrix.md) · [基准方案](docs/plan/benchmarks.md) |
 
-设计与决策不维护完成率、测试数或发布进度；这些只在 `docs/plan/` 中记录。旧规格、实现教程和验收记录保存在 [`docs/plan/history/`](docs/plan/history/README.md)，不能作为当前规范或本轮验收。`docs/` 语料是仓库内部内容，站点只发布产品面（入门、语法、参考与下载）。
+设计与决策不维护完成率、测试数或发布进度；这些只在 `docs/plan/` 中记录。旧规格、实现教程和验收记录已随 docs/plan 瘦身移出仓库（全文在 git 历史，`5f84d33` 及之前），不能作为当前规范或本轮验收。`docs/` 语料是仓库内部内容，站点只发布产品面（入门、语法、参考与下载）。
 
 ## 组成与边界
 
@@ -60,7 +60,7 @@ GROIZ、LOOM 等消费者持有自己的业务，不反向定义语言语义（a
 
 ## 参与开发
 
-先读 [`AGENTS.md`](AGENTS.md)，再从 [`docs/plan/README.md`](docs/plan/README.md) 和[工作包](docs/plan/work-packages.md)选择有明确前置与验收的切片。语言行为变更先更新设计和 ADR，再更新手册、实现与验收证据；文档迁移必须同步导航、站点和发行资源路径。
+先读 [`AGENTS.md`](AGENTS.md)，再从 [`docs/plan/README.md`](docs/plan/README.md) 和[当前里程碑](docs/plan/current.md)选择有明确前置与验收的切片。语言行为变更先更新设计和 ADR，再更新手册、实现与验收证据；文档迁移必须同步导航、站点和发行资源路径。
 
 ## 许可证
 

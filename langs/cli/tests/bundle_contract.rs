@@ -180,7 +180,7 @@ fn browser_bundle_runs_through_the_wasm_engine() {
     let wasm_dir = workspace_root().join("apps/site/public/wasm");
     let harness = Command::new("node")
         .current_dir(workspace_root())
-        .arg("tools/a01-browser-harness.mjs")
+        .arg("langs/cli/tests/browser-harness.mjs")
         .arg(wasm_dir.join("zio_core.js"))
         .arg(wasm_dir.join("zio_core.wasm"))
         .arg(&html)

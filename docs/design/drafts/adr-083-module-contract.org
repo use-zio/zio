@@ -5,7 +5,7 @@
 
 *状态*：*已注册进 adrs.org*（2026-11-29，编号 083 无冲突，注册时现存最大号为 082；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
 
-*定调*：地基战役 Wave D 第二项（[[../../plan/foundation-program.md][foundation-program.md]]）；D2 的目标是「冻结」——把模块这条面从「每条条款各自写现状」变成「一份可验收的合同」。
+*定调*：地基战役 Wave D 第二项（foundation-program.md（原 docs/plan/foundation-program.md，git 历史 =5f84d33=））；D2 的目标是「冻结」——把模块这条面从「每条条款各自写现状」变成「一份可验收的合同」。
 
 ** 背景与问题
 

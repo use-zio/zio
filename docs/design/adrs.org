@@ -8,7 +8,7 @@ Zio 是语言完备、执行高效、机制可扩展的通用 Lisp。本文决�
 
 七项目标共同约束本记录：模块化运行时；语言内探索与受控修改；ZOS／MOP；大部分模块以 Zio 实现并自举；现代包管理；JS／Rust／Zig 双向高层 FFI；跨平台。可扩展数值塔也是通用语言的目标，不由某个机器整数布局定义。
 
-设计正文见[[language-map.org][语言地图]]、[[zio-architecture.org][架构]]、[[eval-pipeline.org][执行管线]]、[[zos-spec.org][ZOS]]与[[ai-language-interaction.org][语言交互]]。本文保留 ADR-001～024 的来源编号，合并条目不再重复建立规范。实现基线、顺序与验收进入 [[../plan/README.md][plan]]；旧编号逐项去向见[[../plan/history/adr-migration.md][迁移记录]]，重写前全文保存在[[../plan/history/design/adrs.md][历史 ADR]]。
+设计正文见[[language-map.org][语言地图]]、[[zio-architecture.org][架构]]、[[eval-pipeline.org][执行管线]]、[[zos-spec.org][ZOS]]与[[ai-language-interaction.org][语言交互]]。本文保留 ADR-001～024 的来源编号，合并条目不再重复建立规范。实现基线、顺序与验收进入 [[../plan/README.md][plan]]；旧编号逐项去向与重写前全文见 git 历史（=docs/plan/history/= 已在 M0 瘦身移除，=git show 5f84d33= 可查）。
 
 #+HTML: <a id="adr-001"></a>
 
@@ -1231,9 +1231,9 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 
 *代价*​：VM 新增 handle 帧/perform 指令/fiber 停泊机制（wire 三层纪律照旧：serde rename＋canonical probe＋variant 计数断言）；effect_contract 矩阵面大（续体×wind×scope×capability 交互）；锚点风险集中于 fast path（专门设门）；multi-shot 的文档义务（时间分支警示）；fiber 树/Scope 树一致性检查是新不变量。S2/S3 触及 engine.rs 深水区——S1 先行保证语义面在最小机制上钉板，S2 只换分派后端不改表单语义。
 
-*约束*​：合同先行——effect_contract 红先于实现；五门照旧；wire 三层；​~RUST_MIN_STACK=134217728~​；三面落地照旧（Rust special forms＋compiler.zio/evaluator.zio 资产臂——S1 钉同步语义三面同构，S2 只换分派后端不改表单形状）；验收门含续体安全边界重审清单（run_token×fiber、帧序回归、栈序 callee×handle clause、amb O-4 在 effect 下的走向）。实施切片与台账见 [[../plan/history/0.4-campaign.md][plan/0.4-campaign.md]]（T2＝S1~S3）。
+*约束*​：合同先行——effect_contract 红先于实现；五门照旧；wire 三层；​~RUST_MIN_STACK=134217728~​；三面落地照旧（Rust special forms＋compiler.zio/evaluator.zio 资产臂——S1 钉同步语义三面同构，S2 只换分派后端不改表单形状）；验收门含续体安全边界重审清单（run_token×fiber、帧序回归、栈序 callee×handle clause、amb O-4 在 effect 下的走向）。实施切片与台账见历史台账（原 ../plan/history/0.4-campaign.md，git 历史 =5f84d33=）（T2＝S1~S3）。
 
-*实施增补注（S1~S3 关账，2026-11-13）*​：S1（585d976）＝VM-only（ADR-021 stage-0 先例）：EffectHandler/Perform/EndEffectHandler/DeliverPending 四指令进字节码与 wire（49→53，三件套照旧）；deliver 双位点——子句 Return 交付在 [:perform] 后，slice 完成交付经 =zio--body-end=​ 标记在 body-closure 收尾位；pending 按 LIFO 弹交（pending_exit 存 DynFrame.exit 供嵌套 perform 复用）；slice 帧捕获 skip(holder) 取绝对深度坐标；resume＝delimited slice 普通可调用（funcall 即续行），multi-shot 照 WP-06。S2（5a5740a）＝ParkEffect 冻结通道（复用 ADR-032 pause 形状：unwind 不跑 cleanup、不派发 condition、extent 不弃置）；Scheduler 状态住 thread-local 注册表（整数句柄），CURRENT 发布经 thread-local 而非穿帧；协作式 run_quiescent（ready 队列＋定时器线性选取——S2 毫秒 sleep 无需堆）；resumed 快照 dyn_base=0（整链归快照所有，修复 EndDynamicWind 在恢复 extent 内误判）。S3（a209af5）＝scope 树住 SchedulerState（id→parent）；取消标记子树＋收割 parked/timer/ready fiber；scope_exit 脱离子树；Fiber.scope 经 CURRENT_SCOPE 在 park 时戳记；enter/exit 与 dynamic-wind 语义对接（取消点在 extent 内 after 必跑）。​*已知边界（如实声明）*​：perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝；活动子句内 pause 丢弃 pending_resumes。二者挂 [[../plan/history/audit-remediation.md][历史审计整改记录]] 随 0.4+ 检讨。
+*实施增补注（S1~S3 关账，2026-11-13）*​：S1（585d976）＝VM-only（ADR-021 stage-0 先例）：EffectHandler/Perform/EndEffectHandler/DeliverPending 四指令进字节码与 wire（49→53，三件套照旧）；deliver 双位点——子句 Return 交付在 [:perform] 后，slice 完成交付经 =zio--body-end=​ 标记在 body-closure 收尾位；pending 按 LIFO 弹交（pending_exit 存 DynFrame.exit 供嵌套 perform 复用）；slice 帧捕获 skip(holder) 取绝对深度坐标；resume＝delimited slice 普通可调用（funcall 即续行），multi-shot 照 WP-06。S2（5a5740a）＝ParkEffect 冻结通道（复用 ADR-032 pause 形状：unwind 不跑 cleanup、不派发 condition、extent 不弃置）；Scheduler 状态住 thread-local 注册表（整数句柄），CURRENT 发布经 thread-local 而非穿帧；协作式 run_quiescent（ready 队列＋定时器线性选取——S2 毫秒 sleep 无需堆）；resumed 快照 dyn_base=0（整链归快照所有，修复 EndDynamicWind 在恢复 extent 内误判）。S3（a209af5）＝scope 树住 SchedulerState（id→parent）；取消标记子树＋收割 parked/timer/ready fiber；scope_exit 脱离子树；Fiber.scope 经 CURRENT_SCOPE 在 park 时戳记；enter/exit 与 dynamic-wind 语义对接（取消点在 extent 内 after 必跑）。​*已知边界（如实声明）*​：perform 在 wind before/after thunk 或原生 HOF 回调内无法到达 handle 出口（嵌套 run_loop 捕获边界）——类型化拒绝；活动子句内 pause 丢弃 pending_resumes。二者挂历史审计整改记录（原 ../plan/history/audit-remediation.md，git 历史 =5f84d33=）随 0.4+ 检讨。
 
 #+HTML: <a id="adr-044"></a>
 
@@ -1261,7 +1261,7 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 
 *理由*​：探针实证当前是 Lisp-1，与「以 CL 为主要参照」的定位矛盾且 docs 零记录——本 ADR 补上身份缺口。case-lambda 是 R7RS 标准：吸收 CL lambda-list ∪ Scheme case-lambda 正是「吸收方言优秀设计、统一语义多种表达」纲领的操作化。值回退解析序使迁移成本最小化：bootstrap ≈267 处 defn、站点 35 文件语料、loom/groiz 全部零改动继续有效，行为翻转只发生在 defun 名上。ZOS 已是括号参数，defun 主面统一表面；arity（糖）／类型（真 CLOS）分派边界清晰。T1 先于 T2 保证 ADR-043 的 handle clause 只定义一次。
 
-*代价（B2 实测增补）*​：锚点实测——=vm_execute_precompiled/sum_loop_unit=​ 交错三轮 +4.1~5.7%（中位 ~+5%），​=recursion_unit=​ +3.0%；二分实证（头位临时回退旧 =[:global]=​ 编译后回归不变）表明成本弥散于 Env 结构与 GC trace，而非头位解析机制。已落地的缓解：fn-epoch 快门（无 set_fn 时 fns 遍历整体跳过）、fns 惰性 Box（Env 增量 8B）、​=is_empty=​ 免哈希守卫。后续 PF-B2-1（原语级归因与回收）挂 [[../plan/history/audit-remediation.md][历史审计整改记录]]。原 ±2% 锚点门对 B2 按 P-4 先例以实测证据修订为「记录真实数字 + 优化项挂账」。
+*代价（B2 实测增补）*​：锚点实测——=vm_execute_precompiled/sum_loop_unit=​ 交错三轮 +4.1~5.7%（中位 ~+5%），​=recursion_unit=​ +3.0%；二分实证（头位临时回退旧 =[:global]=​ 编译后回归不变）表明成本弥散于 Env 结构与 GC trace，而非头位解析机制。已落地的缓解：fn-epoch 快门（无 set_fn 时 fns 遍历整体跳过）、fns 惰性 Box（Env 增量 8B）、​=is_empty=​ 免哈希守卫。后续 PF-B2-1（原语级归因与回收）挂历史审计整改记录（原 ../plan/history/audit-remediation.md，git 历史 =5f84d33=）。原 ±2% 锚点门对 B2 按 P-4 先例以实测证据修订为「记录真实数字 + 优化项挂账」。
 
 *其余代价*​：教学面两套参数语法并存，docs 须给三行决策规则（要解构→向量形态；要默认值／关键词→括号形态；要按类型分派→defmethod）。头位解析多一级函数槽查找：ADR-039 编译期槽缓存适配，运行时回退序实测锚点（±2% 门兜底）。​=#'=​ 语义翻转：现无有效消费者，语料 grep 兜底，迁移成本≈0。​=(let [f 42] (f 1))=​ 对 defun 名的行为翻转是 breaking：0.4 语义级大版本声明＋迁移指南。合同矩阵面扩大（defun/defn 双面 × 参数形态 × 控制交互）。
 
@@ -1282,7 +1282,7 @@ SICP 完备性实证审核（plan/history/2026-11-09-sicp-completeness-audit.md 
 6. *lambda 为 fn 永久别名*（三态参数同 fn）：=#'(lambda …)=​、​=(function (lambda …))=​、头位 =((lambda (x) …) v)=​ 可用；文档声明「fn 是主面，lambda 是 CL 风格别名」。
 7. *迁移顺序*：核心合同先行（cl_native_contract 新建，不加载 std.cl 三面矩阵）→ std.cl 宏退役同片 → lambda_list_contract VM 面解锁（B3.4 挂账闭合）→ 文档/站点语料更新 → Loom/Groiz 核对（零调用，指针随并）。
 
-*约束*​：合同先行——=lisp2_contract=​ 矩阵先于实现（阴影规则 defun/defn 双面探针、​=#'=​ 双向、头位解析序全分支、undefined function vs unbound variable 分型、funcall/apply×函数对象、defun×call-cc、defun×dynamic-wind、defun×let）；defun 参数形态矩阵覆盖实参位／initializer 位／嵌套 defun（P1 教训：尾位置自测全绿是盲区）。五门照旧：release 构建／定向合同／全量 =--workspace --all-features=​ 0 失败／self-build 字节相等／锚点 ±2%。不进入本 ADR：CL package 系统、setf 泛化位置、reader 宏自定义、macrolet（待办）、存量 API 批量改名、defgeneric 向量形态。实施切片与台账见 [[../plan/history/0.4-campaign.md][plan/0.4-campaign.md]]（T1＝B0~B6）。
+*约束*​：合同先行——=lisp2_contract=​ 矩阵先于实现（阴影规则 defun/defn 双面探针、​=#'=​ 双向、头位解析序全分支、undefined function vs unbound variable 分型、funcall/apply×函数对象、defun×call-cc、defun×dynamic-wind、defun×let）；defun 参数形态矩阵覆盖实参位／initializer 位／嵌套 defun（P1 教训：尾位置自测全绿是盲区）。五门照旧：release 构建／定向合同／全量 =--workspace --all-features=​ 0 失败／self-build 字节相等／锚点 ±2%。不进入本 ADR：CL package 系统、setf 泛化位置、reader 宏自定义、macrolet（待办）、存量 API 批量改名、defgeneric 向量形态。实施切片与台账见历史台账（原 ../plan/history/0.4-campaign.md，git 历史 =5f84d33=）（T1＝B0~B6）。
 
 #+HTML: <a id="adr-045"></a>
 
@@ -1448,7 +1448,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *状态：已采纳；L1/L2 交付（AST／VM／meta 三面合同矩阵）。*
 
-*背景*：libs/std/cl.zio 声明「multiple values (zio functions return one value)」；[[../plan/history/language-semantics-track.md][历史语义轨 L2]] 要求冻结返回协议与合同矩阵——区分零值、一个 nil、多个值，明确单值/多值上下文、主值、缺值补齐、取值顺序与 values／multiple-value-* 语义，以及尾调用、条件分支、非局部退出、清理和续体恢复如何保值，宿主调用、旧字节码和 zioge 的兼容／拒绝策略。0.7 站点交付（P7-a §11.4）要求不加载 std.cl 的原生多值实验。触点地图（2026-11-18 探查）：VM Return/native 直通/尾调用/续体投递/DeliverPending、AST TailResult 出口、meta zi-e-value 单值出口、Value 枚举（ADR-040 32 字节门）、wire 四面同步。
+*背景*：libs/std/cl.zio 声明「multiple values (zio functions return one value)」；历史语义轨 L2（原 ../plan/history/language-semantics-track.md，git 历史 =5f84d33=）要求冻结返回协议与合同矩阵——区分零值、一个 nil、多个值，明确单值/多值上下文、主值、缺值补齐、取值顺序与 values／multiple-value-* 语义，以及尾调用、条件分支、非局部退出、清理和续体恢复如何保值，宿主调用、旧字节码和 zioge 的兼容／拒绝策略。0.7 站点交付（P7-a §11.4）要求不加载 std.cl 的原生多值实验。触点地图（2026-11-18 探查）：VM Return/native 直通/尾调用/续体投递/DeliverPending、AST TailResult 出口、meta zi-e-value 单值出口、Value 枚举（ADR-040 32 字节门）、wire 四面同步。
 
 *决定*：
 
@@ -1896,14 +1896,14 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 *状态：已采纳。*
 
-*背景*：里程碑 A 已达成（zio-core rlib 为 =riscv32imc-esp-espidf= 编译通过，细节存档 esp32-milestone-a.md，仓库补丁待 CI 策略决定后合入）。板载 runtime 的约束是物理性的：无 PSRAM 芯片的 RAM 上限可能装不下完整运行时（风险表在案）。宿主机 QMK/ZMK codegen 不依赖板载 runtime，是确定可交付的用户价值；板载运行时是把自举闭环推进到设备的战略能力，不该因 RAM 风险放弃。
+*背景*：里程碑 A 已达成（zio-core rlib 为 =riscv32imc-esp-espidf= 编译通过，细节存档 docs/design/drafts/esp32-milestone-a.md，仓库补丁待 CI 策略决定后合入）。板载 runtime 的约束是物理性的：无 PSRAM 芯片的 RAM 上限可能装不下完整运行时（风险表在案）。宿主机 QMK/ZMK codegen 不依赖板载 runtime，是确定可交付的用户价值；板载运行时是把自举闭环推进到设备的战略能力，不该因 RAM 风险放弃。
 
 *决定*：
 
 1. 双轨并行，宿主机 codegen 为交付主线：Zio 编译到键位图/宏层（QMK/ZMK 目标），任何板子不需要板载 runtime，本轨不受硬件约束。
 2. 板载为验证线：ESP-IDF elf/QEMU 优先，实板以带 PSRAM 的目标（S3+N8R8）验证堆余量与 =esp_tinyusb= HID；无 PSRAM 目标的降级备案 =「只加载 stdlib 不含自举编译器」的精简 profile。
 3. 两轨互不阻塞：轨 2 的里程碑 B（Zio 驱动键盘出键码）可由任一轨达成——宿主机 codegen 出键位图刷入 QMK 即达成用户可见目标，板载 runtime 达成语言自举目标；两个里程碑分开记账。
-4. 仓库补丁（Cargo.toml target gate、eval.rs cfg、portable-atomic）在 CI 可验证策略决定后合入 main；此前存档于 esp32-milestone-a.md。
+4. 仓库补丁（Cargo.toml target gate、eval.rs cfg、portable-atomic）在 CI 可验证策略决定后合入 main；此前存档于 docs/design/drafts/esp32-milestone-a.md。
 
 #+HTML: <a id="adr-077"></a>
 
@@ -2105,7 +2105,7 @@ bundle 载荷结构新增字段（向后兼容可选）；站点、npm、CLI、W
 
 * ADR-087：Zio v1.0 核心语义冻结——彻底 Lisp-2、统一效应控制内核、/ 路径模块、外语模块与 Shape 兼容层
 
-*状态：已采纳（语义裁决，待分阶段落地，2026-12-01）。五段全文存 [[drafts/adr-087-v1-core-freeze.org][adr-087-v1-core-freeze.org]]；分阶段实施计划存 [[../plan/v1-core-freeze-program.md][v1-core-freeze-program.md]]。*
+*状态：已采纳（语义裁决，待分阶段落地，2026-12-01）。五段全文存 [[drafts/adr-087-v1-core-freeze.org][adr-087-v1-core-freeze.org]]；分阶段实施状态见 [[../plan/current.md][current.md]]（原 v1-core-freeze-program.md 已收敛入 roadmap/current，git 历史 =5f84d33= 可查）。*
 
 *背景*：截至 v0.7.5，运行时底座已成型，但语言表面存在五类结构性分裂：①「1.5 层 Lisp-2」（211 原生函数 + defn + defgeneric 落值槽，core.zio 65 defun 落函数槽，词法变量遮蔽内建函数且 filter/str-join 同名异体）；②四套控制流并存且 try/catch 三面逆序匹配、perform/handle 缺 6 处底层能力尚不能用宏承载全部控制流；③8 个相等谓词冗余、= 违反传递性、Value::Object 克隆深拷贝且 identity=None 致碰撞、&optional/&key initform 急切求值；④require :as 默认全量污染裸名、跨模块抹平函数槽、点分 :a.b 模块名与 zio/rill 包名及 FFI 前缀分裂、defpackage 孤岛、WP-08 缺传递依赖与外语锁定；⑤59 个特殊形式在三面重复脱糖近三千行。定位明确为「通用且强大」，现有应用（server/groiz/loom）后续重写，不构成兼容约束。
 

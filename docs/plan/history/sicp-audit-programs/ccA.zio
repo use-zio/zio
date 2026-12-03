@@ -1,1 +1,0 @@
-(println (+ 100 (call-cc (fn [k] (k 5)))))

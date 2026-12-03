@@ -4,7 +4,7 @@
 
 本章解释怎样写 Zio 表达式，以及这些形式怎样求值。语言由值、词法作用域、控制流和可观察行为定义，不由实现语言、源码目录或某次测试结果定义。
 
-第一次阅读可先用[[syntax-reference.org][语法速查]]中的八个独立程序建立直觉，再按主题查阅本章。这里的示例不引入规划中的新语法：目标语言、架构与决策见[[../design/index.org][设计文档]]；宿主可用性、实现限制和验收历史见[[../plan/README.md][计划]]及[[../plan/history/reference-notes.md][参考迁移记录]]。
+第一次阅读可先用[[syntax-reference.org][语法速查]]中的八个独立程序建立直觉，再按主题查阅本章。这里的示例不引入规划中的新语法：目标语言、架构与决策见[[../design/index.org][设计文档]]；宿主可用性、实现限制和验收历史见[[../plan/README.md][计划]]；参考迁移记录（原 docs/plan/history/reference-notes.md）见 git 历史（=git show 5f84d33=）。
 
 * 表达式与值
 

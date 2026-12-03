@@ -25,7 +25,6 @@
 // GitHub URLs.
 //
 // Run from apps/site:  bun scripts/md2org.mjs [--write]
-// Or from repo root:   bun tools/md2org.mjs [--write]   (delegates here)
 // Without --write it is read-only and only prints the conversion report.
 
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
@@ -92,7 +91,7 @@ for (const section of SECTIONS) {
   const srcRoot = join(ROOT, section.srcDir);
   const destRoot = join(ROOT, section.destDir);
   // The migration is one-shot: once the old trees are gone the map is empty
-  // and the tool is a no-op (imported by tools/test-org-cjk.mjs).
+  // and the tool is a no-op.
   if (!existsSync(srcRoot)) continue;
   for (const name of readdirSync(srcRoot)) {
     if (!name.endsWith('.md')) continue;
@@ -127,7 +126,8 @@ function plainText(node) {
 
 const processor = unified().use(remarkParse).use(remarkGfm);
 
-// Shared with tools/test-org-cjk.mjs, which drives the real serializer.
+// Shared serializer entry: parseMd is the single md→org parser this
+// repo keeps.
 export const parseMd = (md) => processor.parse(md);
 
 // headingIndex: old abs md path → [{ slug, text }] (deduped like GitHub)

@@ -5,7 +5,7 @@
 
 *状态*：*已注册进 adrs.org*（2026-11-29，编号 084 无冲突，注册时现存最大号为 083；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
 
-*定调*：地基战役 Wave D 第三项（[[../../plan/foundation-program.md][foundation-program.md]]）；本 ADR 收 0.7 战役挂账中「能力面未成文」的部分（use-zio/zio#67/#71 与 R-MOD-11 的授权面），与 [[../adrs.org][ADR-083]] 决定 6（脚本默认无授权）配套。
+*定调*：地基战役 Wave D 第三项（foundation-program.md（原 docs/plan/foundation-program.md，git 历史 =5f84d33=））；本 ADR 收 0.7 战役挂账中「能力面未成文」的部分（use-zio/zio#67/#71 与 R-MOD-11 的授权面），与 [[../adrs.org][ADR-083]] 决定 6（脚本默认无授权）配套。
 
 ** 背景与问题
 

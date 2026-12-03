@@ -5,7 +5,7 @@
 
 *状态*：*已注册进 adrs.org*（2026-11-29，编号 081 无冲突，注册时现存最大号为 080；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
 
-*定调*：地基战役 Wave C 第一项（[[../../plan/foundation-program.md][foundation-program.md]]）；AMOP 是「泛型函数能否被用户代码扩展」的开放点裁决，与 [[../adrs.org][ADR-068]]（类重定义事务化）同属「运行期改变分派」家族但粒度不同。
+*定调*：地基战役 Wave C 第一项（foundation-program.md（原 docs/plan/foundation-program.md，git 历史 =5f84d33=））；AMOP 是「泛型函数能否被用户代码扩展」的开放点裁决，与 [[../adrs.org][ADR-068]]（类重定义事务化）同属「运行期改变分派」家族但粒度不同。
 
 ** 背景与问题
 

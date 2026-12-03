@@ -5,7 +5,7 @@
 
 *状态*：*已注册进 adrs.org*（2026-11-29，编号 082 无冲突，注册时现存最大号为 081；状态「已采纳（语义裁决）」）——注册文为 adrs.org 的紧凑决定记录，本文保留五段全文。
 
-*定调*：地基战役 Wave C 第三项（[[../../plan/foundation-program.md][foundation-program.md]]）；CFFI 在既有文档里只有方向性提及（[[../adrs.org][ADR-020]] 决定、[[../adrs.org][ADR-057]] 决定 2），**具体形状从未批准**——本文是第一个成文的形状合同。
+*定调*：地基战役 Wave C 第三项（foundation-program.md（原 docs/plan/foundation-program.md，git 历史 =5f84d33=））；CFFI 在既有文档里只有方向性提及（[[../adrs.org][ADR-020]] 决定、[[../adrs.org][ADR-057]] 决定 2），**具体形状从未批准**——本文是第一个成文的形状合同。
 
 ** 背景与问题
 
@@ -13,7 +13,7 @@
 
 1. [[../adrs.org][ADR-020]]（双向高层 FFI）明写「具体 C ABI 形状、回调调度与新适配语法**不由本方向预先批准**」——形状没定，所以没做。
 2. [[../adrs.org][ADR-057]] 决定 2 把路径定死为「先交付**有显式合同的包装包**」，并点名「Zig 使用 C ABI 或 WASM」——C ABI 是既定备选，但排在包装包之后。
-3. 生态路线图把「一次承诺 Node/npm/Python/C ABI 全覆盖」列为**不做**项（[[../../plan/history/ecosystem-roadmap.md][ecosystem-roadmap.md]]）；WP-09 约束「不以 C ABI 名称本身冒充高层映射」。
+3. 生态路线图把「一次承诺 Node/npm/Python/C ABI 全覆盖」列为**不做**项（ecosystem-roadmap.md（原 docs/plan/history/，git 历史 =5f84d33=））；WP-09 约束「不以 C ABI 名称本身冒充高层映射」。
 4. [[../adrs.org][ADR-079]] 条文 9.2 留了硬义务：「新增可调用通道（**未来 CFFI 面**）必须进本清单」——invoke 点清单的完备性义务已经预留给 C 面。
 
 所以 CFFI 现在缺的不是「能不能做」，而是**第一层做到哪就停**。Tier1 的任务就是划这条线：给出一条正确、可验证、可停手的最小合同，而不是一份包罗万象的 C 绑定规范。

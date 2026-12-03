@@ -1,1 +1,0 @@
-(println (let [x (call-cc (fn [k] (k 5)))] (+ x 1)))

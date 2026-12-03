@@ -9,21 +9,26 @@ carry no current meaning.
 
 ## Recording a new baseline
 
-Record the default CLI (compile→VM) baseline with:
+Record benchmarks through the justfile entry, which wraps
+`tools/bench.sh`:
 
 ```bash
-tools/record-vm-baseline.sh --output benchmarks/vm-baseline.json
+just bench                    # full-size control-group run, JSONL to benchmarks/bench.jsonl
+just bench SCALE=0.00001      # shrunk run for contract/CI purposes
 ```
 
-The recorder builds `zio-cli` in release mode, **verifies each workload's
-printed result before any timing is recorded**, then takes three external
-wall-clock samples per workload (fresh process each: bootstrap + compile +
-execute) and records samples plus the median. It records the revision,
-machine and profile. A workload process failing, printing a wrong result,
-or producing an unparseable time aborts the recording without leaving an
-artifact — enforced by `tools/test-record-vm-baseline.sh`. The recorder's
-output is a fresh snapshot of its own run; it is not a comparison target
-and must not be read as one.
+`tools/bench.sh` builds `zio-cli` in release mode, **verifies each
+workload's printed result before any timing is recorded**, and takes
+three external wall-clock samples per workload (fresh process each:
+bootstrap + compile + execute). A workload process failing, printing a
+wrong result, or producing an unparseable time aborts the run with a
+non-zero exit and never leaves a half-written artifact. The output is a
+fresh snapshot of its own run; it is not a comparison target and must
+not be read as one. The former `tools/record-vm-baseline.sh` and its
+contract scripts were retired in the M0 cleanup — the Zio control row
+of `bench.sh` (`zio-vm-perform`) is the same compile→VM surface, so
+one runner now serves both; superseded baselines stay verbatim in
+[history/](history/README.md).
 
 ## `tools/bench.sh` — cross-language control group
 
@@ -50,11 +55,6 @@ shrinks the workloads for contract testing. The Zio section runs the
 production default entry (per-form compile→VM, fresh process), labelled
 `zio-vm-perform` — it is a cold-window control group, not a hot-VM
 measurement.
-
-`tools/test-benchmark-contract.sh` is the unified acceptance entry: it
-replays controlled non-zero exits, deadline overruns, wrong results and
-missing toolchains through the same classification path, runs a shrunk
-end-to-end bench, and runs Criterion in `--test` mode.
 
 ## Criterion (`langs/core/benches/zio_bench.rs`)
 

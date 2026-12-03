@@ -9,7 +9,7 @@
 | `tools/bench.sh` | 全语言统一冷进程外部时间窗；每个 workload 先校验打印结果再采信计时；failed/timed-out/invalid/skipped 显式分类（缺工具 skipped，其余失败使退出码非零）；`--measure-one` 合同钩子供受控分类回放；`--output` 落 JSONL（language/engine/status/双时间窗/result） |
 | `langs/core/benches/zio_bench.rs` | Criterion 组按执行面前缀：`stage0_ast/`（AST 求值含 reader）、`vm_compile/`、`vm_execute_precompiled/`（热 VM）、`production_run_source/`（生产入口），冷热不混 |
 | `langs/core/benches/capture_bench.rs` | ADR-079 捕获成本锚：VM call-cc、pause 与无捕获基线，深度 1/10/100/1000；pause 每次迭代在递归内重新 arm；11/29 与 11/30 测量记录在 `benchmarks/history/capture-anchors-*.md` |
-| `tools/record-vm-baseline.sh` | 默认 CLI 基线 recorder，engine=vm；先验证结果再计时；3 样本加中位数；失败不留工件；旧 `record-ast-baseline.sh` 已删除，调用全部迁移 |
+| `tools/bench.sh`（经 `just bench` 调用） | 默认 CLI 与全语言控制组统一入口，engine=vm；先验证结果再计时；冷进程外部时间窗；失败不留工件。原 `tools/record-vm-baseline.sh` 与其合同脚本已在 M0 瘦身收口退役，Zio 控制行 `zio-vm-perform` 即同一 compile→VM 面；旧 `record-ast-baseline.sh` 早已删除，调用全部迁移 |
 | `benchmarks/history/ast-baseline.json` | 历史快照，保持 engine=ast 原文，不与 VM 数字比较 |
 | `benchmarks/history/`（`vm-baseline.json`、`control-run-*.jsonl` 等） | WP-03 起的旧证据位，随 C09 迁入历史；控制组数据附环境记录 |
 

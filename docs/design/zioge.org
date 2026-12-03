@@ -117,4 +117,4 @@ hooks/…               可选恢复钩子（Zio 源码或编译模块）
 
 * 合同验收
 
-行为验收与证据登记在 [[../plan/history/next-release-zioge-live-site.md][zioge 计划]]的验收矩阵与性能预算表；镜像、I/O、外部契约与文档消费者各有独立合同测试。本文是语义合同，不报告实现进度。
+行为验收与证据登记在 zioge 计划（原 docs/plan/history/next-release-zioge-live-site.md，git 历史 =5f84d33=）的验收矩阵与性能预算表；镜像、I/O、外部契约与文档消费者各有独立合同测试。本文是语义合同，不报告实现进度。

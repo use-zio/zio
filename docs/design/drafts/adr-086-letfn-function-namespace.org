@@ -19,7 +19,7 @@
 
 ** 现状盘点（文件／行级证据）
 
-1. *letfn 是 stdlib 宏，不是特殊形式*：=langs/core/assets/std/core.zio:604-633= —— =(defmacro letfn [specs & body] …)=，展开为「单层并行 =let= 建 nil 槽 + =set!= 依序赋值 fn 值」（互递归裂缝的旧修复，见 =docs/plan/history/2026-11-21-cl-binding-forms-acceptance.md:57=）。
+1. *letfn 是 stdlib 宏，不是特殊形式*：=langs/core/assets/std/core.zio:604-633= —— =(defmacro letfn [specs & body] …)=，展开为「单层并行 =let= 建 nil 槽 + =set!= 依序赋值 fn 值」（互递归裂缝的旧修复，见 docs/plan/history/2026-11-21-cl-binding-forms-acceptance.md:57（git 历史 =5f84d33=））。
 2. *该展开把名字绑进**值槽***：=set!= 写的是值槽；因此 letfn 名字在头位不再是函数绑定。
 3. *严格 Lisp-2 的三层解析*：=langs/core/src/eval.rs:432-475= ——①词法帧层值绑定 → =HeadValueHint= 拒绝（**不落到外层**）；②全局层值槽 → 仅当值可调用时可头位调用（保留给 ADR-059 决定 1 的 defn 迁移前的过渡豁免）；③限定模块 → wasm 符号 → 未命中。
 4. *值读不回退到函数槽*：=langs/core/src/eval.rs:370-390= —— 名字只在函数槽时读值报 =FunctionHint=，消息是「unbound variable: f (f names a function; use #'f to reference it)」。这是 ADR-044 的既定 Lisp-2 读法。

@@ -21,7 +21,7 @@ set -uo pipefail
 # (a positive float; 1 = full size). Raw structured lines can be saved
 # with `--output PATH` (one JSON object per line, TSV on stdout).
 #
-# Contract hook used by tools/test-benchmark-contract.sh:
+# Contract hook for the classification contract (replayable via just bench / --measure-one):
 #   bench.sh --measure-one LABEL TIMEOUT_SECONDS EXPECTED_RESULT -- CMD...
 # classifies one controlled run with the same code path.
 

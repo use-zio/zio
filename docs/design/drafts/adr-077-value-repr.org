@@ -8,7 +8,7 @@
 
 *评审记录*：2026-11-29 主 agent 互审通过——现状盘点抽查（Value 24 变体/32B const 断言、NaN 规范化零现状、wire/FFI 载荷 NaN 注入面、wasm32/ESP32 cfg 面）均实；开放问题 1 的 mvalues.rs 陈旧注释已由主 agent 当场修正（代码按 ADR-073 无冲突）；ADR-080 评审新增一条互锁输入（开放问题 5）。
 
-本文是 [[../../plan/foundation-program.md][地基战役 B 轨]] 三份互锁 ADR 的锚：本文裁决语义面与表示面的解耦边界、canonical-NaN 不变量与各目标的 repr 政策；ADR-078（GC）的屏障故事引用本文的可变性分类，ADR-079（栈×续体）的捕获故事引用本文的栈值布局基线。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
+本文是地基战役 B 轨（原 docs/plan/foundation-program.md，git 历史 =5f84d33=）三份互锁 ADR 的锚：本文裁决语义面与表示面的解耦边界、canonical-NaN 不变量与各目标的 repr 政策；ADR-078（GC）的屏障故事引用本文的可变性分类，ADR-079（栈×续体）的捕获故事引用本文的栈值布局基线。三份必须作为一个设计单元一次裁决，禁止各自为政（互锁合同）。
 
 * 背景与问题
 
@@ -74,7 +74,7 @@ Value 全域改 u64：立即值装箱，指针塞 48 位载荷，标签区分类
 - *正确性*：两硬伤。①标签落在 quiet-NaN 区，带载荷 NaN 被误读为指针解引用（内存安全级错误）；即使修正标签区位，只要存在「落入 NaN 区」的标签位型而进入位型未规范化，缺口仍在——必须配 canonical-NaN 规范化不变量。②48 位载荷对 aarch64 52 位 VA 不通用；wasm32 无宿主指针；ESP32 32 位——它根本不是「全局」方案。
 - *性能*：Value 8B、可 Copy，操作数栈/快照 memmove 在 ADR-040 现状（32B）之上再降 4×，是纤程调度与栈捕获的下一理论杠杆（2026-11-08 语法性能审计的 72B→16–24B 全局 ~1.5–2.5× 估计已被 ADR-040 兑现大半；32B→8B 的剩余全局收益按 sicp-triple-audit.md:487 同源口径估 5–15%，plan/history/2026-11-08-syntax-performance-audit.md:133 为该估计出处）。但 String/Symbol/Keyword/Map/List/Vector/Gc 全是指针级——u64 化不省堆内空间，只省栈流量；Gc 句柄压进 u64 要求堆先句柄化（B2 前提）。
 - *可移植性*：全局一致的外表下藏着 per-target 指针宽度假设，恰恰破坏 ADR-029「跨平台以显式目标合同表达」。
-- *迁移半径*：~2.9k 处 Value:: 匹配/构造全改位运算；[[../../plan/history/2026-11-10-sicp-triple-audit.md][2026-11-10 三审]]已记录推迟理由：全 match 点位迁移量级 ≥ AR-06/AR-08 两次之和，且位技巧损害每个分支的可读性（sicp-triple-audit.md:487）。!Send 守卫全域蒸发。
+- *迁移半径*：~2.9k 处 Value:: 匹配/构造全改位运算；2026-11-10 三审（原 docs/plan/history/2026-11-10-sicp-triple-audit.md，git 历史 =5f84d33=）已记录推迟理由：全 match 点位迁移量级 ≥ AR-06/AR-08 两次之和，且位技巧损害每个分支的可读性（sicp-triple-audit.md:487）。!Send 守卫全域蒸发。
 
 ** 候选 B：维持 Rust enum 现状
 
@@ -174,7 +174,7 @@ canonicalization 是*内部不变量*，用户可见 NaN 语义一律不动：
 
 * 迁移影响盘点
 
-列法沿用 [[../../plan/v0.8-program.md][v0.8-program.md 批次二表]]（ADR-069 行的关键面列：value/reader/fmt/collections/predicates/wire/image/convert + libs/std）。量级参考：全仓 Value:: 引用 ~2.9k 处；核心文件见现状盘点。默认表示（enum）不需要迁移——本表是*表示层后续变更*（优化层立项、ADR-078/079 落地）的受影响面登记，按目录列全：
+列法沿用 v0.8-program.md 批次二表（原 docs/plan/v0.8-program.md，git 历史 =5f84d33=；ADR-069 行的关键面列：value/reader/fmt/collections/predicates/wire/image/convert + libs/std）。量级参考：全仓 Value:: 引用 ~2.9k 处；核心文件见现状盘点。默认表示（enum）不需要迁移——本表是*表示层后续变更*（优化层立项、ADR-078/079 落地）的受影响面登记，按目录列全：
 
 | 目录 | 文件与面 |
 | --- | --- |
