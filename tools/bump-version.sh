@@ -32,6 +32,10 @@ cd "$root"
 CARGO_TOML="Cargo.toml"
 NODE_CORE_PKG="contribs/node/zio-core/package.json"
 NODE_PKG="contribs/node/zio/package.json"
+# The python binding crate is standalone since the M0 decoupling (no longer
+# a workspace member), but its [package] version is still a copy of the
+# workspace version — maturin reads it through pyproject's dynamic version.
+PY_CARGO="contribs/python/zio-lang/Cargo.toml"
 PYPROJECT="contribs/python/zio-lang/pyproject.toml"
 # The internal crates that carry a version requirement next to their
 # path: a member published to crates.io cannot depend on a path
@@ -88,6 +92,23 @@ dependency_version() {
       }
     }
   ' "$CARGO_TOML"
+}
+
+# The standalone python crate's own [package] version.
+python_crate_version() {
+  awk '
+    /^[ \t]*\[[^]]+\][ \t]*$/ {
+      section = $0
+      gsub(/^[ \t]*\[|\][ \t]*$/, "", section)
+      next
+    }
+    section == "package" && /^[ \t]*version[ \t]*=/ {
+      if (match($0, /"[^"]*"/)) {
+        print substr($0, RSTART + 1, RLENGTH - 2)
+        exit
+      }
+    }
+  ' "$PY_CARGO"
 }
 
 # ── Reading and writing a package.json version ───────────────────
@@ -186,6 +207,13 @@ check_mode() {
     fi
   done
 
+  actual="$(python_crate_version)"
+  if [ "$actual" != "$expected" ]; then
+    printf 'version mismatch: %s [package] version = "%s" (expected "%s")\n' \
+      "$PY_CARGO" "$actual" "$expected" >&2
+    mismatches=$((mismatches + 1))
+  fi
+
   # The wheel reads its version from Cargo.toml (maturin, dynamic =
   # ["version"]). A hardcoded version here would put a second number
   # into the release, and Cargo itself rejects a project that declares
@@ -208,8 +236,8 @@ check_mode() {
     return 1
   fi
 
-  printf 'version %s is in sync across Cargo.toml, %s and the two npm packages\n' \
-    "$expected" "$CARGO_TOML"
+  printf 'version %s is in sync across the root Cargo.toml, %s, the two npm packages and %s\n' \
+    "$expected" "$CARGO_TOML" "$PY_CARGO"
   printf 'version: %s\n' "$expected"
 }
 
@@ -254,6 +282,20 @@ bump_mode() {
     json_set_version "$pkg" "$new"
   done
 
+  # The standalone python crate carries its own copy of the version; the
+  # rewrite is line-scoped to its [package] section, like the root file.
+  tmp="$(mktemp "$root/.bump-pycargo.XXXXXX")"
+  NEW_VERSION="$new" perl -pe '
+    if (/^[ \t]*\[[^]]+\][ \t]*$/) {
+      $section = $_;
+      $section =~ s/^[ \t]*\[|\][ \t\r\n]*$//g;
+    }
+    elsif ($section eq "package" && /^[ \t]*version[ \t]*=/) {
+      s/(version[ \t]*=[ \t]*")[^"]*(")/$1$ENV{NEW_VERSION}$2/;
+    }
+  ' "$PY_CARGO" > "$tmp"
+  mv "$tmp" "$PY_CARGO"
+
   # Update workspace entries while keeping the resolved third-party versions.
   cargo update --workspace
 
@@ -266,6 +308,7 @@ bump_mode() {
   printf '  %s [workspace.package] and the %s internal crate requirements\n' \
     "$CARGO_TOML" "$(printf '%s' "$DEP_CRATES" | wc -w | tr -d ' ')"
   printf '  %s\n  %s\n' "$NODE_CORE_PKG" "$NODE_PKG"
+  printf '  %s [package] (python binding crate)\n' "$PY_CARGO"
   printf '  Cargo.lock (regenerated)\n'
   printf '  contribs/node/zio-core/build-info.json (regenerated)\n'
 

@@ -1,11 +1,21 @@
 [package]
 name = "zio-lang"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
+# Standalone crate (decoupled from the workspace in M0): the version and
+# the other fields are NOT workspace-inherited any more. The version must
+# track [workspace.package] in the root Cargo.toml — tools/bump-version.sh
+# now owns that sync point, and pyproject.toml keeps dynamic = ["version"]
+# so the wheel cannot drift from this number.
+version = "0.7.5"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/use-zio/zio"
+authors = ["lszio"]
 description = "Python bindings for the Zio Lisp engine (pyo3)"
+
+# Standalone by design: the empty [workspace] table detaches this crate
+# from the repository root workspace (which also lists it under
+# `exclude`). It keeps its own Cargo.lock and target semantics.
+[workspace]
 
 [lib]
 name = "zio_lang"
@@ -23,7 +33,9 @@ path = "src/lib.rs"
 # requires-python = ">=3.9"（pyproject.toml）与这条特性对齐；3.8 已 EOL，
 # 不在支持面内。实测记录见 docs/plan/release.md 的「Python wheels」一节。
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "abi3-py39"] }
-zio-core = { workspace = true }
+# Path dep on the workspace's core crate, kept semantically identical to
+# the workspace entry (same version requirement, default-features off).
+zio-core = { version = "0.7.5", path = "../../../langs/core", default-features = false }
 parking_lot = "0.12"
 
 [features]

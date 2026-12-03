@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py", "contribs/python/zio-lang"]
+members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/native/js", "contribs/native/host", "contribs/native/proc", "contribs/language-server", "contribs/native/py"]
+# The python binding crate is deliberately NOT a workspace member (M0
+# decoupling): it carries its own Cargo.lock, is built/tested through
+# `just test-contribs` and the release wheel job, and must not drag
+# libpython/linking concerns into the default gates.
+exclude = ["contribs/python/zio-lang"]
 
 [workspace.package]
 version = "0.7.5"
