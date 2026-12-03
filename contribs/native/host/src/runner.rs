@@ -650,6 +650,16 @@ impl ExperimentRunner {
         request_id: u64,
         error: ProcError,
     ) -> ExperimentRunOutcome {
+        // 宿主取消后的进程死亡无论从哪个面浮出（ExitFailure/EOF/Backend/
+        // 写超时），都归 Cancelled——组杀就是原因。死亡面本身仍记进 detail。
+        let cancelled = self.cancel_flag.load(Ordering::SeqCst);
+        let died = |class_default: ExitClass| {
+            if cancelled {
+                ExitClass::Cancelled
+            } else {
+                class_default
+            }
+        };
         // 先取退出状态（若已死）再统一杀组收尸。
         let (class, signal, detail) = match &error {
             ProcError::OutputCapExceeded => (
@@ -688,7 +698,7 @@ impl ExperimentRunner {
                 )
             }
             ProcError::StderrCapExceeded => (
-                ExitClass::ProcessDied,
+                died(ExitClass::ProcessDied),
                 None,
                 "stderr exceeded its cap; session killed".to_string(),
             ),
@@ -703,12 +713,12 @@ impl ExperimentRunner {
                 "stream ended mid-frame".to_string(),
             ),
             ProcError::WriteDeadline => (
-                ExitClass::ProcessDied,
+                died(ExitClass::ProcessDied),
                 None,
                 "write deadline passed; session killed".to_string(),
             ),
             ProcError::Backend(backend) => (
-                ExitClass::ProcessDied,
+                died(ExitClass::ProcessDied),
                 None,
                 format!("transport backend failure: {backend:?}"),
             ),
