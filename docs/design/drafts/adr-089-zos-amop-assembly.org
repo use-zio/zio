@@ -1,0 +1,113 @@
+#+TITLE: ADR-089：ZOS 完整 AMOP、双轨局部装配、精简槽语法与缩写全大写命名规范
+#+DESCRIPTION: 确立 ZOS 完整 AMOP 五大协议族与快路径守门合同、词法静态与动态 Layer 双轨局部装配（Assembly）、精简 defclass 槽定义语法（:init/:arg/:scope :class，保留 :reader/:writer/:accessor），以及类型名缩写全大写命名规范。
+
+* ADR-089：ZOS 完整 AMOP、双轨局部装配、精简槽语法与缩写全大写命名规范
+
+*状态*：*已采纳（语义裁决，2026-12-04）*——正式登记见 [[../adrs.org::#adr-089][adrs.org#adr-089]]。本文为完整设计裁决全文。
+
+*定调*：补齐 [[../zos-spec.org][ZOS]] 从基础对象系统走向完整 AMOP 的最后三块拼图——*完整元对象协议*、*不影响外部的双轨局部装配（Assembly）*，以及*更精简一致的表面书写与命名规范*。本裁决在保持 [[../adrs.org][ADR-068]]（事务化类重定义）、[[../adrs.org][ADR-081]]（全局可见即可扩展）、[[../adrs.org][ADR-085]]（槽五态）与 [[../adrs.org::#adr-088][ADR-088]]（一等处理器与 Fluid 动态上下文）的前提下，提供高性能、可组合的局部演化能力。
+
+** 背景与问题
+
+截至 =ADR-081= / =ADR-085= / =ADR-087=，ZOS 已有 =defclass=、C3 线性化、多参数 =defgeneric=/=defmethod=、四段标准方法组合、=update-class= 事务重定义与只读反射入口，但面向长期可演化系统仍存在四处核心缺口：
+
+1. *AMOP 协议族尚未闭合*：缺少元类定制（=:metaclass=）、槽写入协议（=set-slot!=）、类级共享槽、自定义方法组合，以及面向实例/槽/分派的完整泛型元协议；同时需要明确“完整 AMOP 如何不拖慢默认热路径”。
+2. *全局方法表与局部装配的张力*：=ADR-081= 定版了方法集全局共享并把「方法集隔离需求」记为开放问题 #2；=ADR-087= 的 =Shape= 仅是模块级别名/宏层。实际工程中既需要 *局部生效、离开即恢复原生* 的语法/DSL 外壳，也需要 *不污染全局和并发 Fiber* 的局部行为/AOP/IO 切面装配。
+3. *CLOS 槽语法样板冗长*：现行 =defclass= 沿用 =:initarg=、=:initform=、=:allocation= 等长关键字，且几乎每个槽都要把名字重复两遍（=(host :initarg :host :initform "127.0.0.1")=）。
+4. *缩写大小写不统一*：既有文档与示例中 =IoStream= / =IOStream=、=TcpSocket= / =TCPSocket= 混写，缺少统一的语言级类型命名准则。
+
+** 裁决
+
+*** 1. 完整 AMOP 五大元协议族与快路径守门
+
+1. *元对象闭环*：标准元对象类族包括 =StandardObject=、=StandardClass=（自举闭环：=(class-of StandardClass)= 为 =StandardClass=）、=DirectSlotDefinition=、=EffectiveSlotDefinition=、=StandardGenericFunction=、=StandardMethod=、=MethodCombination= 与 =Layer=。
+2. *五大标准元协议族*（均为可按自定义元类或局部 Layer 扩展的泛型函数）：
+   - *类与继承协议*：=validate-superclass=、=compute-class-precedence-list=（默认 C3 线性化）、=compute-slots=、=compute-effective-slot-definition=、=finalize-inheritance=。
+   - *实例与槽协议*：=allocate-instance=、=initialize-instance=、=shared-initialize=、=slot-value-using-class=、=set-slot-value-using-class!=、=slot-bound?-using-class=、=slot-unbound=、=slot-missing=。公开槽写入原语为 =(set-slot! obj slot val)=，直接兑现 =ADR-085= 的只读槽拒绝合同（=setf= 泛化位置不强制进本阶段核心）。
+   - *泛型分派协议*：=compute-discriminating-function=、=compute-applicable-methods=、=compute-effective-method=、=add-method=、=remove-method=。
+   - *自定义方法组合协议*：=define-method-combination=，允许库定义限定符分组、排序与有效方法构造，遵守独立阶段、预算与版本检查，不得绕过权限或清理边界。
+   - *重定义与迁移协议*：衔接 =ADR-068= 事务化 =update-class=，提供 =make-instances-obsolete= 与 =update-instance-for-redefined-class= 协议钩子。
+3. *内置原生基础类守门与快路径位图*：
+   - 内置值类（=Integer=、=Float=、=Rational=、=Complex=、=String=、=Symbol=、=Keyword=、=Cons=、=Vector=、=Map=、=Set=、=Buffer=、=Function=、=Continuation= 等）的**物理存储布局永久锁定**，不可通过元类改写其内存表示或强制小整数装箱；仅允许在白名单策略或用户泛型函数上参与分派。
+   - 每个类与每个 =Layer= 维护**快路径位图（Fast-Path Bitmap）**。只要目标类与当前激活的 =Layer= 均未覆写 =slot-value-using-class= / =set-slot-value-using-class!= / =compute-applicable-methods=，VM 直接走固定槽偏移直读/直写与单态/多态内联缓存（PIC），零额外元协议调用税；一旦挂接自定义元方法，仅精准失效受影响类族的快路径位。
+   - 严禁通过 MOP 元编程获得未授予的宿主能力或原始内存访问。
+
+*** 2. 双轨局部装配：词法静态装配 + 动态 =Layer=（统一打包为 =Assembly=）
+
+为同时获得最高扩展性与极致运行效率，局部装配拆分为两条正交轨道，并由一等 =Assembly= 统一组合：
+
+1. *轨道 A：词法静态装配（编译期消解，零运行期开销）*
+   - 通过 =(with-syntax [spec...] body...)= 或 =Assembly= 的语法段，在词法块内局部装配：局部 =Shape= 别名、局部卫生宏/普通宏、以及 =ADR-090= 的 =#tag<...>#= 块展开器。
+   - 离开词法块后立即恢复外层/原生语法，不穿透进入已编译的外部模块，不引入全局可变 =*readtable*=。
+2. *轨道 B：动态 =Layer= 装配（Context-Oriented AMOP，复用 =ADR-088= 动态上下文）*
+   - 通过 =(deflayer Name (SuperLayers...))= 定义一等层对象（支持层继承）；通过 =(defmethod gf qualifier? (specs...) :in LayerName body...)= 将特化方法（含 =:around= / =:before= / =:after= / primary 及元协议钩子）挂入指定 =Layer=，不修改全局基础方法表。
+   - 通过 =(with-layers [L1 L2 ...] body...)=（后列优先，同构于嵌套）在当前动态作用域激活层集合；通过 =(without-layers [L1 ...] body...)= 或 =(without-layers :all body...)= 在局部恢复纯净分派。
+   - *与并发和续体一致*：当前激活层集合挂接在 =ADR-088= 的 =Fluid= 动态链上，自动随 Fiber 继承快照与定界续体切片保存与恢复；不影响其他并发 Fiber 或作用域外的任何调用点。
+   - *仅覆写行为，不篡改物理布局*：=Layer= 可覆写泛型方法、槽访问拦截、自定义方法组合与构造包装，但**不得局部修改既有实例的物理槽偏移或类结构版本**（结构变更仍归 =ADR-068= 事务化 =update-class=）。
+   - *O(1) 缓存与零层快路径*：活跃层集合全局 intern 为不可变 =u32= ID（空集合固定为 =0=）。=active_layer_id == 0= 时仅作单条整数判零，零分配直走基础 PIC；非零时方法分派缓存键为 =(active_layer_id, arg_class_versions...)=，仍为 O(1) 命中。
+   - *可观测性*：提供 =(active-layers)= 与 =(explain-dispatch gf args...)=（只读反射，不触发用户方法副作用）用于定位生效层与方法组合顺序。
+3. *统一容器 =Assembly=*
+   - =(defassembly Name (:syntax [...]) (:layers [...]) (:handlers [...]) (:tags {...}))= 将词法语法装配、动态 ZOS =Layer=、=ADR-088= 一等 =handler= 与 =ADR-090= 外语/DSL tag 展开器打包为可复用的装配单元。
+   - =(with-assembly [A1 A2 ...] body...)= 在同一词法+动态作用域内按序装配全部组件；离开作用域自动卸载动态层与处理器并还原词法语法。
+
+*** 3. 精简 ZOS 槽定义语法
+
+=defclass= 支持简化槽写法，消除历史样板，底层元对象语义与 =DirectSlotDefinition= / =ADR-068= / =ADR-080= / =ADR-085= 完全一致：
+
+| 语义 | Zio ZOS 主面写法 | 默认行为 | =zio/shape/cl= 兼容别名 |
+|---|---|---|---|
+| 裸符号槽 | =x=（等价 =(x)=） | 槽名 =x=，默认可由 =:x= 构造初始化 | 同左 |
+| 惰性默认值 | =:init expr= | 未提供时槽为未绑定（读报 =UninitializedBinding=）；提供时于 =make-instance= 惰性求值 | =:initform= |
+| 构造关键字参数 | =:arg :k= / =:arg [:k1 :k2]= / =:arg nil= | *默认自动推断为 =:<槽名>=*；显式写 =:arg nil= 禁止外部 =make-instance= 传参 | =:initarg= |
+| 声明类型 | =:type T= | 无限制（=Any=）；参与 =ADR-068= diff | =:type= |
+| 槽分配范围 | =:scope :instance= ／ =:scope :class= | 默认 =:instance= | =:allocation= |
+| 读写与必填约束 | =:readonly true= ／ =:required true= | 默认可读写、非必填；=:readonly= 写报类型化错误；=:required= 缺参构造即报类型化错误 | — |
+| 访问器生成 | =:reader fn= ／ =:writer fn= ／ =:accessor fn= | 保留经典命名，默认不生成额外具名函数（统一用 =slot-value= / =set-slot!=） | 保持同名 |
+
+类级选项（位于槽列表之后，可选）支持 =(:metaclass MetaClass)=、=(:default-initargs ...)= 与 =(:doc ...)=（同时继续支持 =ADR-080= 紧邻注释块归附）。
+
+#+BEGIN_SRC zio
+;; 最简数据类：自动接受 :x :y 构造参数
+(defclass Point ()
+  (x y))
+
+;; 带约束、私有内部槽、类级共享槽与自定义元类的完整形态
+(defclass TCPSocket (IOStream)
+  ((fd         :type Integer :required true :readonly true :reader socket-fd)
+   (host       :type String  :init "127.0.0.1" :arg [:host :addr] :accessor socket-host)
+   (port       :type Integer :required true :readonly true :reader socket-port)
+   (closed     :type Boolean :init false :arg nil)
+   (open-count :type Integer :init 0 :scope :class :arg nil))
+  (:metaclass AuditedClass))
+#+END_SRC
+
+*** 4. 类型与协议命名规范：缩写全大写（Acronym-Uppercase PascalCase）
+
+本规则适用于全语言与标准库的类、元类、协议、条件、效应类、=Layer= 与 =Assembly= 命名：
+
+1. *完整英文词仅首字母大写*：=Stream=、=Socket=、=Effect=、=Error=、=Class=、=Layer=、=Assembly=、=Buffer=、=Timeout=。
+2. *公认首字母缩写（≥2 字母）全大写*：=IO=、=FS=、=OS=、=ID=、=TCP=、=TLS=、=UDP=、=HTTP=、=HTTPS=、=JSON=、=URL=、=URI=、=UTF8=、=SQL=、=RPC=、=FFI=、=VM=、=AST=、=GC=、=MOP=、=ZOS=。
+   - 规范名：=IOStream=、=IOEffect=、=IOError=、=FSEffect=、=FSOpen=、=TCPSocket=、=TLSSocket=、=HTTPRequest=、=JSONCodec=、=FFIHandle=、=ASTNode=、=VMFrame=、=UserID=。
+   - 不规范（不得用于新定义）：=IoStream=、=IoEffect=、=IoError=、=TcpSocket=、=TlsSocket=、=HttpRequest=、=JsonCodec=。
+3. *词干截断非首字母缩写*：=Net=、=Sock=、=Std=、=Sync=、=Async= 保持首字母大写（如 =NetEffect=、=SockRead=、=SockTimeout=）。
+4. *函数、泛型函数、槽名、关键字、模块路径*：维持 Lisp 全小写 =kebab-case=（如 =io-stream?=、=read-bytes=、=set-slot!=、=:scope=、=zio/io/tcp=）。
+
+** 取代与影响关系
+
+- 扩充 [[../zos-spec.org][zos-spec.org]] 与 [[../spec/09-objects-zos.org][09-objects-zos.org]]：补齐 =R-ZOS-05=（=set-slot!=）、完整 AMOP 协议、局部装配 =Layer=/=Assembly= 与精简槽语法。
+- 响应 [[file:adr-081-amop.org][ADR-081]] 开放问题 #2（方法集局部隔离需求），在不破坏 =ADR-081= 默认全局可见性的前提下提供正交的局部层机制。
+- 修订 [[../spec/00-conventions.org][00-conventions.org]]：正式纳入缩写全大写类型命名规范。
+- 兼容迁移：旧槽关键字 =:initarg= / =:initform= / =:allocation= 在过渡期于核心 parser 可告警兼容并最终收口至 =zio/shape/cl=。
+
+** 验收合同要点
+
+1. *AMOP 闭环与快路径*：自定义元类覆写 =slot-value-using-class= / =set-slot-value-using-class!= / =compute-applicable-methods= 生效；未覆写类走直读快路径；基础原生类拒绝物理布局改写。
+2. *槽简写与五态*：裸符号槽自动推断 =:<name>= 构造参数；=:arg nil= 拒绝外部构造传入；=:required true= 缺参拒构造；=:readonly true= 允许读、拒绝 =set-slot!=；=:scope :class= 跨实例共享；=:init= 仍于实例化时惰性求值。
+3. *双轨局部装配*：=with-layers= 内命中层特化方法，作用域外及并行 Fiber 仍命中原实现；=without-layers= 可屏蔽外层；续体捕获与恢复保持捕获时活跃层快照；=explain-dispatch= 准确列出命中层与组合顺序且零副作用。
+4. *命名规范*：全部新建标准类、效应类、错误类与示例统一遵守缩写全大写规则。
+
+** 风险与开放问题
+
+1. *嵌套过深的动态层降低可读性*：通过强制一等命名 =deflayer=、禁止匿名动态层，以及内置 =(active-layers)= / =(explain-dispatch ...)= 缓解。
+2. *自定义方法组合与 =Layer= 交互*：层特化方法若在同一 GF 上引入新限定符，须与该 GF 当前的 =MethodCombination= 合法限定符集合一致，否则定义期拒绝。
+3. *元循环安全边界*：在自定义元类覆写自身元协议时，需通过 bootstrap 锚点防止无限递归分派，详细防护合同在 AMOP 实现前单独固化。

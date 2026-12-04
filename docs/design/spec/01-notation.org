@@ -215,6 +215,25 @@ reader 产出 [[02-values.org]] 之外的中间层 —— sexp/syntax 节点；�
   self_hosting.rs::compiled_and_interpreted_agree_on_behavior
 - 相关决定：来源映射合同见 [[../eval-pipeline.org]]（来源映射贯穿所有阶段）
 
+*** R-NOTA-14 固定词法外语／DSL 原始块（已裁决·待落地）
+
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-090][ADR-090]]）
+- 正文：扩展 R-NOTA-11 的 =#= dispatch 白名单，支持
+  =#<tag>(params?)<delim>...<close-delim>#= 固定词法原始块（如
+  =#js<...>#=、=#js(a b)<...>#=、=#py<...>#=、=#c<...>#=）；默认定界符为
+  =<= 与 =>#=，块内正文恰好含 =>#= 时对称升级为等长尖括号 =<<...>>#=、
+  =<<<...>>>#=。不引入 =@py{...}= 形态。Reader 层**必须不**执行任何用户
+  代码或外部编译器，也不内置外语词法分析器；Rust 原生 reader 与自举
+  =reader.zio= 统一产出携带原始 =Span= 与 =body-span= 的标准语法节点
+  =(%raw-block <tag> <params-or-nil> <raw-text> <span-meta>)=，由后续展开
+  阶段按当前词法作用域绑定的 Tag Handler（可经 ADR-089 =with-syntax= /
+  =with-assembly= 局部装配）处理；未闭合原始块是类型化 reader 错误。
+- 适用：core（ADR-090 目标合同）
+- 实现锚点：待落地（langs/core/src/reader/lexer.rs、reader.rs、langs/core/assets/interpreter/reader.zio）
+- 合同测试：待补合同（foreign_block_reader_contract.rs）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-090][ADR-090]]；[[../adrs.org::#adr-089][ADR-089]]
+
 * 待裁决与待核实
 
 - *待裁决 OPEN-NOTA-A（字符串转义集合）*：现行转义集合 =\n \t \r \\ \"=

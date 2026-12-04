@@ -277,12 +277,13 @@ langs/core/assets/compiler/compiler.zio。记法见 [[01-notation.org]]，值的
   =defvar=/=defparameter= 与 =(binding [*x* 1] …)= 走续体可捕获的
   =Fluid= 帧。*核心特殊形式收敛为 18 个*：=quote=/=if=/=do=/=let=/=fn=/
   =def=/=set!=/=function=/=flet=/=labels=/=loop=/=recur=/=defmacro=/
-  =defsyntax=/=module=/=require=/=export=/=handle=；其余移出为普通内置函数
+  =defsyntax=/=module=/=require=/=export=/=handler=（ADR-088 将 =handle=
+  换为构造一等处理器的 =handler=，总数仍为 18，保留 =handle= 作等义内联语法）；其余移出为普通内置函数
   或 =zio/core= 宏，解构与语法糖收敛至展开层单点完成。
 - 适用：core 1.0（判词；0.7.x 现状见 R-EVAL-12..14）
 - 实现锚点：待落地（langs/core/src/builtins/*.rs、eval.rs、special/*、vm/engine.rs、assets/std/core.zio、assets/compiler/compiler.zio）
 - 合同测试：待补合同（lisp2_pure_contract.rs + core_special_forms_contract.rs）
-- 相关决定：[[../adrs.org][ADR-087]]（决定 1、7）；[[../adrs.org][ADR-072]]
+- 相关决定：[[../adrs.org][ADR-087]]（决定 1、7）；[[file:../adrs.org::#adr-088][ADR-088]]；[[../adrs.org][ADR-072]]
 
 * 待裁决与待核实
 

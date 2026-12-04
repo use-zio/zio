@@ -243,6 +243,30 @@
 - 合同测试：待补合同（ffi_module_v1_contract.rs + dot_interop_macro_contract.rs）
 - 相关决定：[[../adrs.org][ADR-087]]（决定 6）；[[../adrs.org][ADR-054]]；[[../adrs.org][ADR-065]]；[[../adrs.org][ADR-082]]
 
+*** R-FFI-12 固定词法外语块（=#tag<...>#=）与编译期工具链收敛（已裁决·待落地）
+
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-090][ADR-090]]）
+- 正文：*固定词法外壳与展开*：源码支持 =#<tag>(params?)<delim>...<close-delim>#=
+  （如 =#js(a b)<...>#=、=#py<...>#=、=#c<...>#=，内部含 =>#= 时对称升级为
+  =<<...>>#=；不引入 =@py{...}=）。Reader 层零执行并产出带精确 =body-span=
+  的 =(%raw-block ...)=（见 [[01-notation.org][R-NOTA-14]]），在展开阶段按当前词法
+  作用域绑定的 Tag Handler（支持 ADR-089 =with-syntax= / =with-assembly=
+  局部替换）处理。通用外语块推荐显式参数头并在编译期封装为参数化外部函数，
+  运行期经 R-FFI-06 值/句柄契约传参，**严禁字符串拼接 =eval=**。
+  *执行模式与工具链收敛*：托管脚本模式（JS/Python）预编译并受对应能力位
+  （=:ffi-js= / =:ffi-py=）fail-closed 门控；需要外部编译器的 AOT 块（如
+  TS/C/Rust/Zig/Shader）统一收敛至项目清单（=package.zio=）与启动器授权的
+  Toolchain Profile，构建期按内容哈希缓存并将指纹/产物哈希锁定进
+  =zio.lock= 的 =:foreign= 节，打包制品（=.zioge= / WASI / browser）运行期
+  离线执行。候选代码、库、宏与 MOP 无权私自启动外部编译器；不兼容目标在构建
+  期按原始 =Span= 拒绝。跨界回调必须全部纳入 R-FFI-07 Continuation Barrier
+  并回映原始 =Span=。
+- 适用：core + 构建工具链（ADR-090 目标合同）
+- 实现锚点：待落地（langs/core/src/reader/、langs/cli/src/pkg.rs、contribs/native/）
+- 合同测试：待补合同（foreign_block_toolchain_contract.rs）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-090][ADR-090]]；[[../adrs.org::#adr-089][ADR-089]]；[[../adrs.org][ADR-087]]（决定 6）；[[../adrs.org][ADR-084]]
+
 * 待核实
 
 - *待补用例 → 已补（2026-11-27）*：R-FFI-01/02/06 由

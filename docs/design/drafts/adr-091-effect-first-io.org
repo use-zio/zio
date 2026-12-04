@@ -1,0 +1,145 @@
+#+TITLE: ADR-091：Effect-First 文件与流 IO 协议（统一 IOStream 与代数效应栈）
+#+DESCRIPTION: 确立以代数效应为核心抽象的 Zio 文件与流 IO 体系：ZOS 统一 IOStream 资源族、FSEffect/StreamEffect/NetEffect/ConsoleEffect 效应协议族、read-text/write-text 主面（保留 slurp/spit 兼容别名）与 with-file 作用域防重入清理、根级宿主 Handler 最小授权与 Tier 0/Tier 2 双速执行合同。
+
+* ADR-091：Effect-First 文件与流 IO 协议（统一 =IOStream= 与代数效应栈）
+
+*状态*：*已采纳（语义裁决，2026-12-04）*——正式登记见 [[../adrs.org::#adr-091][adrs.org#adr-091]]。本文为完整设计裁决全文。
+
+*定调*：兑现 Zio 引入代数效应的初衷——*将文件、流、控制台与网络 IO 彻底抽象为代数效应 + ZOS 统一协议*，使业务代码默认与具体 OS 文件系统、同步/异步引擎及运行平台解耦，同时借助 [[file:adr-088-effect-kernel-v2.org][ADR-088]] 的 Tier 0 / Tier 2 路径与 =Extent(:cleanup :once :reentry :deny)= 保证接近原生的性能、零泄漏与最小授权安全。
+
+** 背景与问题
+
+截至当前基线（[[../spec/12-stdlib.org][12-stdlib.org]] =R-LIB-10=），Zio 的文件 IO 仅提供整文件 =slurp= / =spit= / =slurp-bytes= / =spit-bytes= 与 =file-exists?= 五个原生函数，存在四处结构性不足：
+
+1. *IO 尚未走代数效应*：原生 IO 直接调入 Rust =IoHost=，业务代码无法通过外层 =handler= 或 =Assembly= 进行无侵入的内存虚拟文件系统单测、审计追踪、加密/限速代理、透明重定向或异步非阻塞调度。
+2. *能力缺口明显*：缺少流式打开与分块读写、追加写（=:append=）、随机定位（=seek=）、目录遍历（=list-dir=）、元数据查询（=stat=）、创建/删除/重命名等完整文件系统操作。
+3. *文件与网络流协议割裂*：文件、Socket、控制台、内存缓冲缺乏统一的 =IOStream= 抽象，导致缓冲、按行读取、流拷贝、编解码器无法复用同一套代码。
+4. *独占 OS 句柄与 multi-shot 续体的冲突需要明文约束*：若不将流作用域与 =ADR-088= 的 =Extent= 绑定，multi-shot 续体可能导致同一 OS 描述符重复关闭或关闭后非法重入。
+
+** 裁决
+
+*** 1. 三层正交 IO 架构
+
+1. *资源抽象层（ZOS =IOStream= 类层级，遵循 =ADR-089= 缩写全大写与精简槽语法）*：
+   - 根流类 =IOStream=（含 =closed= 内部状态槽 =:arg nil=），派生具体与装饰流：
+     - 宿主独占资源流：=FileStream=、=TCPSocket=、=TLSSocket=、=PipeStream=、=ConsoleStream=；
+     - 纯 Zio 组合/装饰流：=BufferedStream=、=UTF8Stream=、=LimitStream=、=MemoryStream=。
+   - 通用流操作（=read-chunk=、=write-all=、=read-line=、=each-line=、=copy-stream=、=flush=、=seek=、=close=）定义为 ZOS 泛型函数，一次编写即可同时适用于文件、Socket、HTTP 正文与内存缓冲。
+2. *效应协议层（ZOS =IOEffect= 类层级，走 =ADR-088= 实例分派）*：
+   - =Effect= → =IOEffect=：
+     - *=FSEffect=*（路径与目录操作）：
+       - =FSOpen=（=path=、=mode=：=:read= | =:write= | =:append= | =:read-write= | =:create-new=）→ 返回 =IOStream=（默认 =FileStream=）
+       - =FSStat=（=path=）→ 元数据 map（=:kind= =:size= =:readonly= =:mtime-ms=）
+       - =FSExists=（=path=）→ =Boolean=
+       - =FSListDir=（=path=）→ 条目名排序 vector
+       - =FSMkdir=（=path=、=recursive=）→ =nil=
+       - =FSRemove=（=path=、=recursive=）→ =nil=
+       - =FSRename=（=from=、=to=）→ =nil=
+     - *=StreamEffect=*（文件、Socket、Pipe、Console 共用）：
+       - =StreamRead=（=stream=、=max-bytes=）→ =Buffer=（长度为 0 表示 EOF）
+       - =StreamWrite=（=stream=、=bytes=）→ 实际写入字节数 =Integer=
+       - =StreamFlush=（=stream=）→ =nil=
+       - =StreamSeek=（=stream=、=offset=、=whence=：=:start= | =:current= | =:end=）→ 新偏移 =Integer=
+       - =StreamClose=（=stream=）→ =nil=（幂等）
+     - *=ConsoleEffect=*：=ConsoleWrite=（=target= =:stdout= | =:stderr=、=text=）、=ConsoleReadLine=。
+     - *=NetEffect=*：=TCPConnect=、=TCPListen=、=TCPAccept=（建连后返回的 =TCPSocket= 直接复用 =StreamEffect=）。
+   - *结构化错误族（=Error= → =IOError=）*：
+     - =FSError= → =FSNotFound=、=FSPermissionDenied=、=FSAlreadyExists=、=FSIsDirectory=、=FSQuotaExceeded=；
+     - =StreamError= → =StreamClosed=、=StreamEOF=、=EncodingError=；
+     - =NetError= → =SockTimeout=、=SockClosed=、=ConnectionRefused=。
+     - 宿主能力拒绝继续抛出独立的 =CapabilityDenied=（=ADR-084=），严禁降级或吞并成普通 =IOError=。
+3. *用户库面（=zio/io=，100% 构筑于 =perform= 与 ZOS 之上）*：
+   - *整文件读写主面*：
+     - =(read-text path)= → =String=（UTF-8）
+     - =(read-bytes path)= → =Buffer=
+     - =(write-text path s &key (mode :truncate))= → =nil=（支持 =:truncate= / =:append= / =:create-new= / =:atomic=）
+     - =(write-bytes path buf &key (mode :truncate))= → =nil=
+     - 保留 =(slurp path)=、=(slurp-bytes path)=、=(spit path s)=、=(spit-bytes path buf)= 为永久兼容别名，底层委托同一效应链路。
+   - *作用域安全流式读写*：=(with-file [f path mode-or-opts] body...)=（支持 =(:options :reentry :deny|:allow)= 覆写，默认 =:reentry :deny=）。
+   - *目录与元数据*：=(file-exists? path)=、=(stat path)=、=(list-dir path)=、=(mkdir path &key recursive)=、=(remove path &key recursive)=、=(rename from to)=。
+
+*** 2. 生命周期保护：=Extent(:cleanup :once :reentry :deny)= 防重入合同
+
+1. =with-file= 与 =with-open= 统一展开为 =FSOpen= + =ADR-088= 的 =%with-extent {:cleanup :once :reentry :deny :after (fn () (close f))}=。
+2. 无论正常返回、异常抛出还是外层效应直接中止，流句柄保证精确关闭一次（共享放电令牌）。
+3. 独占 OS 句柄（=FileStream= / =TCPSocket=）一旦关闭，任何逃逸续体试图重入该动态作用域时，在边界入口立即报类型化错误 =continuation-reentered-released-resource=，绝不允许对已关闭或已复用 OS =fd= 进行读写或二次关闭。
+4. 纯内存虚拟文件系统（如单测 =MemoryFS=）无独占 OS 句柄，可按需选择 =:reentry :allow= 甚至基于纯值 =&state= 的分支隔离快照，天然兼容 multi-shot 回溯测试。
+
+*** 3. 根级宿主 Handler、最小授权边界与双速执行
+
+1. *开箱即用的根级 =HostIOHandler=*：
+   - VM 与宿主会话启动时在最外层自动安装根级 =HostIOHandler=，底层衔接宿主注入的 =IoHost=、路径规范化授权根（防 symlink 逃逸）与 =CapabilitySet=（=FileRead= / =FileWrite= / =Network=）。
+   - 普通脚本与 REPL 无需手写 =handle= 即可直接调用 =read-text= / =with-file= / =slurp=。
+2. *最小授权铁律（不可旁路）*：
+   - 用户层自定义 =handler= 或 =Assembly= 只能 *拦截、虚拟化、缩小权限范围、或通过再次 =perform= 冒泡转发给外层 Handler*；任何用户代码、宏、MOP 或自定义 Handler 都无法凭空获得超过宿主授予范围的文件根或能力。
+3. *性能粒度、非阻塞保障与双速执行合同（衔接 =ADR-088= 四级编译）*：
+   - *块级效应 + 缓冲装饰*：=perform= 发生在块级/流操作边界，不发生在逐字节循环；高频小块或按行读写通过纯 Zio =BufferedStream= 在内存缓冲命中时零 =perform=，仅在缓冲空/满时触发一次块级 =StreamRead= / =StreamWrite=。
+   - *底层原语私有化（不阻塞保障）*：真实 OS 同步/异步宿主原语均由根级 Handler 或异步调度器私有持有，不直接暴露给业务代码；业务读写一律经 =zio/io= 走 =perform=，保证在异步调度器下*执行线程绝不被文件或网络 IO 阻塞*（网络走非阻塞 epoll/kqueue/io_uring，普通磁盘文件走 io_uring 或后台 IO 线程池卸载）。
+   - *同步 Tier 0 快路径*：同步 CLI 与脚本的根级 =HostIOHandler= 子句采用纯尾位 =(resume (%host-...))=，命中 =ADR-088= Tier 0（零续体捕获、原地桥接调用），使效应化 IO 在同步热路径下逼近原生直调性能。
+   - *异步 Tier 2 零拷贝路径*：在并发调度器与异步宿主中，调度器外层安装 =(&once StreamRead (ev) ...)= / =(&once FSOpen (ev) ...)= 异步 Handler，以 =#'resume= 零拷贝移交独占续体给宿主 reactor / IO 线程池（Tier 2），Fiber 挂起让出调度；IO 完成时经 =(funcall k buf)= 交付结果，失败时经 =(throw-to k err)= 注入结构化 =IOError=，任务取消时经 =(discard k)= 立即触发 =Extent= 关闭底层句柄。
+
+#+BEGIN_SRC zio
+;; 1. 业务代码：只依赖效应与统一 IOStream，零耦合具体存储或同步/异步引擎
+(defun copy-filtered [src dst pred]
+  (with-file [in  src :read]
+    (with-file [out dst :write]
+      (let [bin (make-instance BufferedStream :inner in)]
+        (each-line bin
+          (fn (line)
+            (when (funcall pred line)
+              (write-line out line))))))))
+
+;; 2. 生产直接跑：自动命中根级 HostIOHandler（同步 Tier 0 / 异步调度器 Tier 2）
+(copy-filtered "data/in.log" "data/err.log" (fn (l) (str-includes? l "ERROR")))
+
+;; 3. 单测无盘拦截：套一层基于 &state 的纯内存虚拟文件系统，业务代码零改动
+(handle
+  (copy-filtered "a.log" "b.log" (fn (l) (str-includes? l "ERR")))
+  (&state [files {"a.log" "OK\nERR: boom\n"}])
+  (FSOpen (ev)
+    (resume (make-memory-stream files (slot-value ev :path) (slot-value ev :mode))))
+  (StreamRead (ev)
+    (resume (memory-stream-read! (slot-value ev :stream) (slot-value ev :max-bytes))))
+  (StreamWrite (ev)
+    (resume (memory-stream-write! files (slot-value ev :stream) (slot-value ev :bytes))))
+  (StreamClose (ev)
+    (resume (memory-stream-close! (slot-value ev :stream))))
+  (&result (_) files))
+
+;; 4. 网络流复用与异步 Reactor（Tier 2 零拷贝移交）
+(with-tcp-connect [sock "example.com" 443 :timeout-ms 3000]
+  (let [tls (upgrade-tls sock :sni "example.com")]
+    (with-file [dst "response.raw" :write]
+      (write-all tls "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+      (flush tls)
+      (copy-stream tls dst))))
+
+(handler
+  (&once StreamRead (ev)
+    (let [k #'resume]
+      (reactor-read! (slot-value ev :stream) (slot-value ev :max-bytes)
+        (fn (res)
+          (if (is-a res IOError)
+            (throw-to k res)
+            (funcall k res)))))))
+#+END_SRC
+
+** 取代与影响关系
+
+- 扩展 [[../spec/12-stdlib.org][12-stdlib.org]]（=R-LIB-10=）：确立 =read-text= / =write-text= / =read-bytes= / =write-bytes= 为整文件主名，保留 =slurp= / =spit= / =slurp-bytes= / =spit-bytes= 兼容别名，补齐 =:append= / =with-file= / 目录与元数据效应合同。
+- 与 [[file:adr-088-effect-kernel-v2.org][ADR-088]] 互锁：消费实例分派、=Extent(:cleanup :once :reentry :deny)=、Tier 0 尾恢复快路径与 =(&once ...)= Tier 2 异步移交，以及 =throw-to= 结构化异常注入。
+- 与 [[file:adr-089-zos-amop-assembly.org][ADR-089]] 互锁：采用缩写全大写命名（=IOStream=、=IOEffect=、=IOError=、=FSEffect=、=TCPSocket=）、精简槽语法，并允许将 IO Handler 与 =IOStream= Layer 打包为可复用的 =Assembly=。
+- 镜像只读资源（=resource-slurp= / =resource-list=）继续走镜像数据面，不消耗文件系统能力。
+
+** 验收合同要点
+
+1. *全路径走效应*：拦截 =FSOpen= / =StreamRead= / =StreamWrite= 可同时拦截 =with-file=、=read-text=、=write-text= 以及别名 =slurp= / =spit=；缺外层自定义 Handler 时自动由根级 =HostIOHandler= 兜底。
+2. *补齐文件与流能力*：验证 =:read= / =:write= / =:append= / =:create-new=、=seek=、=flush=、=stat=、=list-dir=、=mkdir=、=remove=、=rename= 及 =BufferedStream= / =copy-stream= 在 =FileStream= 与 =MemoryStream= 上行为一致。
+3. *授权与错误处理*：越界路径与未授权能力一律抛 =CapabilityDenied=（不被吞为普通 =IOError=）；自定义 Handler 冒泡无法绕过宿主授权根；不存在文件报 =FSNotFound=、非法 UTF-8 报 =EncodingError=。
+4. *资源防重入与双速验证*：=with-file= 退出或异常时精确关闭一次，逃逸续体重入报 =continuation-reentered-released-resource=；同步根级 Handler 验证命中 Tier 0（零续体捕获），异步 =(&once ...)= 调度器验证命中 Tier 2 且多 Fiber 并发互不阻塞。
+
+** 风险与开放问题
+
+1. *字节码/宿主原生桥的缓冲边界*：大文件零拷贝读写（如 =copy-stream= 在两个真实 =FileStream= 之间）未来可通过 ZOS 多参数分派特化 =(defmethod copy-stream ((src FileStream) (dst FileStream)) ...)= 在保持效应语义前提下引入批量缓冲优化。
+2. *平台差异（WASM 浏览器 / WASI / 嵌入式）*：浏览器目标无传统本地文件系统，根级 =HostIOHandler= 对 =FSEffect= 默认 fail-closed 或绑定 OPFS 装配；WASI 目标直接映射预打开目录授权根。
+3. *文本编码扩展*：首版核心聚焦 UTF-8（非法序列报 =EncodingError=）；其他编码通过外挂 =IOStream= 装饰器库扩展，不膨胀核心特殊形式。

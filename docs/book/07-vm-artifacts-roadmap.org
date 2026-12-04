@@ -31,10 +31,10 @@
 | 循环 | 2 | =loop=、=recur= |
 | 宏定义 | 2 | =defmacro=、=defsyntax= |
 | 模块 | 3 | =module=、=require=、=export= |
-| 代数效应控制 | 1 | =handle= |
+| 代数效应控制 | 1 | =handler=（ADR-088） |
 
-其余 41 项全部有清晰归宿：
-- *降为普通内置函数*：=perform=、=resume=、=discard=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
+其余 41 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =funcall= 调用），并保留 =handle= 作等义内联语法：
+- *降为普通内置函数*：=perform=、=discard=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
 - *上移为 =zio/core= 宏*：=defun=/=defn=、=let*=、=letfn=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=（及内部 =unquote=/=unquote-splicing=）、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=；
 - *迁入 Shape 或彻底退役*：=lambda= 迁入 =zio/shape/cl=（核心头位仍接受 =(lambda ...)=）；=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*= 彻底退役。
 

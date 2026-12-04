@@ -1,0 +1,92 @@
+#+TITLE: ADR-092：四级分层调度架构——纤程、多核多 VM 线程、多进程隔离与分布式计算
+#+DESCRIPTION: 确立 Zio 面向并发、多核并行、强隔离与分布式计算的四级正交分层调度架构（L0 Fiber Reduction 软抢占 + L1 Share-Nothing 多 VM 线程池 + L2 多进程隔离池 + L3 基于 zioge 摘要的分布式 Actor/DAG），以代数效应与 Assembly 统一上层编程面并支持确定性仿真测试。
+
+* ADR-092：四级分层调度架构（Fiber / Thread / Process / Distributed）
+
+*状态*：*已采纳方向（架构裁决，2026-12-04）*——正式登记见 [[../adrs.org::#adr-092][adrs.org#adr-092]]。本文确定四级调度模型、物理边界、跨边界传值协议与效应抽象；编程主面（Task/Channel vs Actor 优先级）及 L3 发行形态留待实施前细化。
+
+*定调*：在严格遵守 [[../adrs.org::#adr-014][ADR-014]]（独立 VM + 消息传递）、[[../adrs.org::#adr-078][ADR-078]]（每线程非移动 GC 堆）、[[../adrs.org::#adr-064][ADR-064]]（预算独立记账）与 [[../zioge.org][zioge]]（不迁移活动栈）的前提下，构建从单线程万级纤程平滑扩展至多核、多进程与多机集群的四级分层调度体系，并以 [[file:adr-088-effect-kernel-v2.org][ADR-088]] 代数效应 + [[file:adr-089-zos-amop-assembly.org][ADR-089]] =Assembly= 统一上层调度协议。
+
+** 背景与问题
+
+截至当前基线，[[../spec/08-concurrency.org][08-concurrency.org]] 的调度器（=langs/core/src/vm/scheduler.rs=）仅为单线程 FIFO 协作式纤程驱动，面对生产级多核计算、不可信 FFI 隔离与分布式场景存在四项结构性缺口：
+
+1. *L0 缺乏软抢占与非阻塞 IO 融合*：纯计算死循环纤程会饿死同线程其他纤程；调度器休眠只等定时器，未与 [[file:adr-091-effect-first-io.org][ADR-091]] 的非阻塞 Reactor 与跨线程唤醒事件整合；子纤程未捕获错误直接中止外层 =run!=。
+2. *L1 多核并行缺失且不可走共享堆路线*：Zio 的每线程非移动 GC 堆（零写屏障、无全局 STW）决定了已启动 Fiber 的续体指向本线程堆，严禁像共享堆运行时那样将活动 Fiber 跨线程窃取。需要明确 Share-Nothing 多 VM 池如何实现负载均衡与大数据零拷贝。
+3. *L2 不可抢占外部调用与故障域缺乏硬隔离*：燃料与软抢占无法中断陷入死循环或崩溃的 C/Python/Native FFI 调用（[[file:adr-090-foreign-blocks-toolchain.org][ADR-090]]），必须有独立 OS 进程池与硬取消兜底。
+4. *L3 分布式调度缺少统一边界与代码分发契约*：不能假装网络透明或序列化活动闭包，需要确立基于静态制品摘要的代码分发、背压流控、租约与显式网络错误模型，同时避免把完整集群编排器塞进语言核心（[[../adrs.org::#adr-009][ADR-009]]）。
+
+** 裁决
+
+*** 1. 两条不可妥协的物理红线
+
+1. *绝不引入跨线程共享可变 VM 堆*：每个 OS Worker 线程独占一个 Zio VM 实例及其 per-thread GC 堆；跨 VM 交互仅通过显式消息传递、只读不可变共享或所有权转移完成。
+2. *已启动 Fiber 线程固定（Thread-Pinned），严禁跨线程/跨进程/跨节点迁移活动栈*：跨隔离域调度的单位永远是未启动的 =TaskSpec=（代码标识 + 可传递数据）或发往独立 Actor/Mailbox 的纯数据消息。
+
+*** 2. 四级正交分层调度模型
+
+#+BEGIN_SRC mermaid
+flowchart TD
+    App["业务代码（结构化并发 + Mailbox/Actor + 代数效应）"] --> Proto["统一调度效应协议（ScheduleEffect / ActorEffect）"]
+    Proto --> L0["L0 Fiber（同 VM 线程 · Reduction 软抢占 + Reactor）"]
+    Proto --> L1["L1 Worker 线程池（Share-Nothing 多 VM + 未启动任务窃取）"]
+    Proto --> L2["L2 Worker 进程池（OS 隔离 + UDS 控制面 / Shm 数据面）"]
+    Proto --> L3["L3 Cluster 节点层（zioge 摘要分发 + Actor/DAG 调度）"]
+    L0 --> IO["ADR-091 非阻塞 IO Reactor + 阻塞卸载池"]
+    L1 --> IO
+#+END_SRC
+
+| 层级 | 执行载体 | 状态共享 | 调度单位 | 通信与流控 | 抢占与故障边界 | 代码归属 |
+|---|---|---|---|---|---|---|
+| *L0 Fiber* | 单 VM 线程 | 同 VM 堆与类表 | 纤程（定界续体） | 内存有界 =Channel= / =Future= | Reduction 时间片软抢占；=TaskScope= 隔离错误 | =langs/core= |
+| *L1 Thread* | OS 线程池（每核 1 VM） | 仅共享只读制品与不可变大块 | 未启动 =TaskSpec= / =Actor= | 无锁队列 + =transfer!= 所有权转移 | 多核真并行；单 VM 异常不崩进程 | =langs/core=（非 wasm feature）+ 宿主 Runtime |
+| *L2 Process* | 独立 OS 进程池 | 零堆共享（显式 Shm 除外） | 隔离沙箱任务 / FFI Sidecar | UDS/Pipe 控制面 + Shm RingBuffer 数据面 | OS 硬抢占 + 宽限期后 =SIGKILL= 兜底 | 宿主适配（=contribs/=） |
+| *L3 Cluster* | 多机节点集群 | 零共享 | =TaskSpec(artifact_digest)= / 远程 =ActorRef= | 帧化网络传输 + Credit-Based 流控 | 显式 =ClusterError=（超时/失联/租约过期） | 可选标准库与宿主适配（=libs/= + =contribs/=） |
+
+*** 3. 各层调度核心机制
+
+1. *L0（同 VM 纤程调度）*：
+   - *双账本 Reduction 软抢占*：VM 在函数调用与循环回边分别扣减外层硬预算 =fuel=（[[../adrs.org::#adr-064][ADR-064]]）与纤程调度时间片 =slice_reductions=（默认约 4000 步）；时间片耗尽时在安全点以 =ADR-088= Tier 2 零拷贝移交续体 =yield= 回就绪队尾，消除纯计算饿死问题。
+   - *Reactor 融合事件循环*：调度器空闲时统一阻塞在 =reactor.poll(timeout)=，同时监听定时器、=ADR-091= 网络/文件 IO 完成事件与跨线程 Mailbox Waker，绝不因 IO 或外部消息轮询空转。
+   - *结构化并发 =TaskScope=*：绑定至 =ADR-088= =Extent(:cleanup :once :reentry :deny)=；父作用域退出前必等待或级联取消所有子 Fiber，被取消纤程通过 =(discard k)= 立即执行清理钩子关闭资源，子纤程失败按作用域监督策略上报而非直接击穿整个宿主进程。
+2. *L1（Share-Nothing 多核线程池）*：
+   - *三类固定池*：①*VM Worker Pool*（每核 1 线程 1 VM，共享只读 =Arc<CompiledModule>=）；②*IO Reactor*（非阻塞网络与定时）；③*Blocking / FFI Pool*（卸载同步磁盘 IO 与不可抢占外部调用，完成后唤醒原 VM 线程）。
+   - *两级队列与未启动任务窃取*：每个 Worker 持有仅本线程消费的 =local_fibers=（保持 GC 线程局部性）与支持工作窃取的 =spawn_deque=（仅存未启动 =TaskSpec=）。空闲 Worker 优先跑本地就绪纤程，其次消费本地未启动任务，最后窃取其他繁忙 Worker 的未启动任务。
+   - *跨线程三级 =Transferable= 协议*：
+     - *Tier A（O(1) 零拷贝只读共享）*：标量、不可变字符串/冻结字节块（=freeze=）、只读持久数据与编译模块引用；
+     - *Tier B（O(1) 显式所有权转移 =transfer!=）*：大型可变 =Buffer= 与 =numa= 数值张量，移交后发送方句柄立即标记为 =:detached=（后续访问报类型化错误），接收方无锁接管；
+     - *Tier C（结构深拷贝 / 拒绝）*：纯数据 ZOS 值对象按版本校验深拷贝；含可变捕获的闭包、续体、独占 =IOStream=/=FFIHandle= 默认报类型化错误 =NotTransferable=。
+3. *L2（多进程硬隔离池）*：
+   - *按能力 Profile 分组预热*：=ProcessPoolSupervisor= 维护按授权模板（如纯计算沙箱、Python/C FFI Sidecar）分组的预热子进程池，预载基础 =.zioge= 降低冷启动开销。
+   - *控制面/数据面分离*：UDS/Named Pipe 承载轻量级任务、取消与心跳帧；大载荷经共享内存环形缓冲（Shm RingBuffer）零拷贝传递描述符。
+   - *两段式硬取消*：先发逻辑取消帧等待短宽限期运行 =Extent= 清理；超时未响应（如陷入原生 C 死循环）立即 =SIGKILL= 并重建干净子进程。
+4. *L3（分布式计算调度）*：
+   - *内容寻址代码分发*：跨节点 =TaskSpec= 携带 ={:artifact <sha256> :entry <mod/fn> :args <wire-bytes> :budget {:ttl-ms ... :fuel ...} :grants <profile> :idempotency-key <key>}=；Worker 按摘要本地命中或拉取经校验的 =.zioge= / =.zioc= 制品执行，绝不序列化活动闭包或内存地址。
+   - *双轨拓扑*：①无状态批处理/DAG 采用 *Pull-Based Lease 调度*（Worker 按空闲槽位主动拉取任务，自带背压与租约失效幂等重试）；②有状态长驻服务采用 *ActorRef + 有界邮箱路由*（一致哈希/数据亲和放置、Credit-Based 流控、=monitor= 故障事件通知）。
+   - *分布式时间与失败显式化*：跨节点超时一律传递相对剩余 =ttl-ms=（不依赖多机时钟同步）；网络不可达、节点宕机、背压拒绝、制品不匹配均建模为结构化 =ClusterError=。
+
+*** 4. 统一调度效应协议、有界背压、权限衰减与可观测性
+
+1. *统一效应抽象*：并发与调度原语定义为 ZOS 效应族 =ScheduleEffect=（=TaskSpawn= / =TaskAwait= / =TaskCancel= / =TaskYield= / =TaskSleep= / =MailboxSend= / =MailboxRecv=）与 =ActorEffect=（=ActorSpawn= / =ActorMonitor=），外层通过 =ADR-089= =Assembly= 装配不同后端（=LocalFiberAssembly= / =ThreadPoolAssembly= / =ProcessSandboxAssembly= / =ClusterAssembly= / 单线程确定性仿真 =SimClusterAssembly=）。
+2. *默认有界背压*：=Channel= 与 =Actor= 邮箱默认有界，显式声明满队列策略（=:park= | =:drop-oldest= | =:reject-error=），禁止无限增长邮箱导致静默 OOM。
+3. *权限衰减铁律（Attenuation）*：任意层级派生的子任务与远程调用，其 =CapabilitySet= 只能是父级授权的子集，严禁通过跨线程/跨进程/跨节点消息实现提权。
+4. *因果追踪透传*：基于 =ADR-088= =Fluid= 自动携带 =TraceContext=（=trace-id=、=span-id=、=causality-clock=），跨 Fiber 自动继承，跨线程/进程/网络随消息信封透传，观测关闭时零构造开销。
+
+** 取代与影响关系
+
+- 细化 [[../adrs.org::#adr-014][ADR-014]] 的独立 VM + 消息传递并发方向，并升级 [[../spec/08-concurrency.org][08-concurrency.org]] 的目标合同（不篡改现行同步占位实测记录）。
+- 与 [[../adrs.org::#adr-064][ADR-064]] / [[../adrs.org::#adr-067][ADR-067]] / [[file:adr-088-effect-kernel-v2.org][ADR-088]] / [[file:adr-089-zos-amop-assembly.org][ADR-089]] / [[file:adr-091-effect-first-io.org][ADR-091]] 及 [[../zioge.org][zioge.org]] 互锁。
+- 严守 [[../adrs.org::#adr-009][ADR-009]] 核心边界：=langs/core= 仅包含 L0 调度器、=ScheduleEffect= 协议与 =Transferable= 边界契约；L2 进程池与 L3 分布式调度留在宿主与独立库层。
+
+** 验收合同要点（随各阶段落地分批钉板）
+
+1. *L0 阶段*：纯计算死循环纤程在 Reduction 时间片耗尽后自动让出、不饿死同线程 IO 与其他纤程；=TaskScope= 取消通过 =discard= 触发子纤程 =Extent= 清理；子纤程异常按监督策略隔离不炸毁宿主。
+2. *L1 阶段*：多核并行计算吞吐随核数扩展；未启动 =TaskSpec= 发生工作窃取且已启动 Fiber 始终保持原线程亲和；=transfer!= 后发送方访问立即报 detached 类型化错误；不可传递闭包/流句柄报 =NotTransferable=。
+3. *L2 阶段*：子进程内不可抢占原生死循环/崩溃在宽限期后被 =SIGKILL= 回收，主控进程保持健康；Shm 数据面往返校验无拷贝损坏；子进程越权访问被独立能力集与 OS 边界拒绝。
+4. *L3 阶段*：基于 =.zioge= 摘要的跨节点任务分发与哈希校验；确定性仿真器（=SimClusterAssembly=）在固定种子下 100% 复现丢包、乱序与租约重试场景；权限衰减与相对 TTL 传播验证通过。
+
+** 开放细化项（不阻断架构定调）
+
+1. *标准库编程主面优先级*：结构化并发 =Task + Channel= 与 Erlang 风格 =Actor + Supervision Tree= 共享同一效应协议，待实施前确定默认 prelude 暴露面。
+2. *纯函数任务语法糖*：L1/L3 除显式 ={:entry 'mod/fn :args [...]}= 外，是否增加编译期校验无可变捕获的便携任务字面量（如 =fn^=）。
+3. *L3 发行形态*：本仓库是否随工具链附带轻量化多机 Coordinator/Worker CLI，抑或仅提供协议库与单机仿真器、将完整集群编排留在独立仓库。

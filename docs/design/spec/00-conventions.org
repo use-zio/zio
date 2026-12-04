@@ -385,3 +385,20 @@ ADR-062 的编译器警告级静态诊断（决定 3）依赖警告通道基础�
 - =defmacro= 准引用示例注释（langs/core/src/special/data.rs:26-28）仍用
   已退役的 =~= 前缀（ADR-052 把 =~= 退役为普通符号字符），实现按逗号
   读法，注释滞后。
+
+* 标识符与类型命名规范（ADR-089）
+
+为消除跨文档与标准库的大小写分歧，全语言与标准库统一遵守以下命名规则（[[../adrs.org::#adr-089][ADR-089]]）：
+
+- *类型、类、元类、协议、条件、效应类、=Layer=、=Assembly=*：采用
+  *缩写全大写 PascalCase*——完整英文词仅首字母大写（如 =Stream=、
+  =Socket=、=Effect=、=Error=、=Buffer=、=Timeout=），公认首字母缩写
+  （≥2 字母）*全大写*（=IO=、=FS=、=OS=、=ID=、=TCP=、=TLS=、=UDP=、
+  =HTTP=、=JSON=、=URL=、=UTF8=、=SQL=、=RPC=、=FFI=、=VM=、=AST=、
+  =GC=、=MOP=、=ZOS=），如 =IOStream=、=IOEffect=、=IOError=、=FSEffect=、
+  =TCPSocket=、=TLSSocket=、=HTTPRequest=、=JSONCodec=、=FFIHandle=。
+  词干截断（如 =Net=、=Sock=、=Std=、=Sync=、=Async=）非首字母缩写，
+  保持首字母大写（=NetEffect=、=SockRead=、=SockTimeout=）。
+- *函数、泛型函数、槽名、关键字、模块路径*：维持 Lisp 全小写
+  =kebab-case=（如 =io-stream?=、=read-text=、=set-slot!=、=:scope=、
+  =zio/io/tcp=）。

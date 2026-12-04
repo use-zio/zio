@@ -3,7 +3,7 @@
 #+ORDER: 4
 
 #+BEGIN_QUOTE
-*阅读指南*：Zio =v0.1.0= 将异常、重启、资源清理、动态变量、生成器与异步统一归约到 *1 个核心特殊形式（=handle=）+ 3 种 VM 动态帧（=EffectHandler= / =Extent= / =Fluid=）*。本章先讲已实测可用的分支/循环与 S1/S2 代数效应，再清晰铺陈 M1 待收口的 =Extent= / =Fluid= / 控制流全宏化目标契约。
+*阅读指南*：先用当前 CLI 练习分支、循环与 S1/S2 标签化效应，再读 [[file:../design/adrs.org::#adr-088][ADR-088]] 已采纳的一等处理器设计，以及 Extent、Fluid 和条件重启的演进。
 #+END_QUOTE
 
 * 本章能力状态总表
@@ -17,7 +17,8 @@
 | 现行 =try/catch=（7 具名类别，正序匹配）与 =with-handlers=/=restart-case= | *当前已实测可用* | 当前仍由 VM 旧动态帧承载，待 M1 宏化到效应内核 |
 | 可配置 =Extent= 四格（=:cleanup= × =:reentry=）、=(discard k)= 与资源宏配置槽 | *v0.1 目标预期设计* | M1 S3 / S6c 收口 |
 | =DynFrame::Fluid= 动态变量与 Fiber 继承隔离（=binding=） | *v0.1 目标预期设计* | M1 S4 收口 |
-| 结构化 ZOS 错误走 =perform 'zio/error=、去除 =*error*=、=map=/=reduce= 字节码穿透、上层控制流全宏化 | *v0.1 目标预期设计* | M1 S5 / S6a / S6b / S6c / S7 收口 |
+| 结构化 ZOS 条件与控制流宏化 | *v0.1 目标预期设计* | 按 ADR-088 以条件实例分派 |
+| =handler=、=with-handler=、局部 =resume=、=&result= 与多值恢复 | *ADR-088 目标设计* | 目标示例见 3.2.4 |
 
 * 3.1 基础分支、顺序与 =loop=/=recur=
 
@@ -62,7 +63,7 @@
 
 代数效应把“发出需要处理的请求（=perform=）”与“决定怎样响应以及是否回到请求点继续执行（=handle= + =resume=）”彻底分离。
 
-** 3.2.1 =handle= 定案文法与核心语义（当前已实测可用）
+** 3.2.1 S1/S2 标签化 =handle= 文法与核心语义（当前已实测可用）
 
 #+BEGIN_SRC text
 (handle body
@@ -73,7 +74,7 @@
 
 必须掌握的六条关键规则：
 1. *主体在前，唯一单一表达式*：首参数恒为 =body=（多式用 =do=），至少写一个 =:on= 或 =:return= 子句。
-2. *配置槽 =(:options)=*：位于 =body= 之后、子句之前；=v0.1.0= 仅允许省略或空的 =(:options)=（传入预留键如 =:restore-handler= 或 =:resume-limit= 报 =unsupported-handle-option=）。
+2. *配置槽 =(:options)=*：位于 =body= 之后、子句之前；当前 CLI 仅允许省略或空的 =(:options)=（传入预留键如 =:restore-handler= 或 =:resume-limit= 报 =unsupported-handle-option=）。
 3. *关键字与符号效应 ID 严格隔离*：=:ask= 与 ='ask= 是两个完全独立的效应名。
 4. *参数表与独立续体 =k=*：=:on= 的 =params= 支持向量解构表 =[]=、空括号 =()= 与 CL 括号参数表；=k= 独立排在参数表后，不计入用户 arity，也对 =&optional= 的 =initform= 不可见。
 5. *外侧切出执行*：进入 =:on= 或 =:return= 子句前，VM 自动将动态帧切至当前 =handle= *外侧*——在子句内再次 =perform= 同名效应会向上交给外层处理器，绝不自捕获死循环。
@@ -122,11 +123,303 @@
 
 ** 3.2.3 续体捕获、回调穿透与 =Extent= / =Fluid= 边界
 
-- *捕获即深拷贝（ADR-079，当前已实测可用）*：VM 采用堆上连续帧链 + 操作数栈，续体捕获（=handle= / =call-cc= / =pause= / =park=）统一深拷贝帧段；若子句静态不引用 =k=，走零捕获异常快路径。尾位置 =perform= / =resume= 链保持 O(1) 栈深。
+- *当前帧表示*：续体捕获涉及帧段克隆。S1/S2 合同覆盖特定尾链；四级快路径见 ADR-088。
 - *回调穿透边界（2026-12-03 方案 A）*：
   - =funcall= / =apply= / =#'perform= 已下沉至 VM 帧内分发，无缝穿透外层 =handle=（*当前已实测可用*）。
   - =map= / =reduce= 当前仍为 Rust 原生函数，回调内 =perform= 会触及 native 边界报错；M1 S6b 将其迁入 =core.zio= 字节码后即可无缝穿透（*v0.1 目标预期设计*）。
   - =Extent= 钩子与外语/宿主 native 回调严守 Continuation Barrier，始终禁止越界逃逸。
+
+** 3.2.4 一等处理器、纯 CL 参数表与局部 =resume=（ADR-088 已采纳终版设计）
+
+[[file:../design/adrs.org::#adr-088][ADR-088]] 将代数效应内核重设计为*一等处理器*、*纯 CL 参数表 + 子句局部函数槽 =resume=*、*三态效应身份*与*四级自动低开销执行路径*（当前基线 CLI 仍运行 3.2.1 的 S1/S2 语法，下述文法与示例为已采纳终版目标，随 M1 排期落地）：
+
+#+BEGIN_SRC text
+(handler clause+)
+(handle body clause+)
+
+clause := (&shallow)
+        | (&state  state-bindings)
+        | (&result result-params form+)
+        | (op-expr params form+)
+        | (&once   op-expr params form+)
+        | (&else   params form+)
+
+params := (required* [&optional opt-spec*] [&rest rest-name]
+            [&key key-spec*])
+        | [pattern* [& rest-pattern]]
+
+state-bindings := ((name init) ...) | [name init ...]
+#+END_SRC
+
+核心语义速览（完整条款见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]] 与 [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-088 全文]]）：
+
+| 子句写法与 =resume= 使用方式 | 语义与恢复能力 | 目标执行路径 |
+|---|---|---|
+| 子句体不引用 =resume= / =#'resume= | *中止型*：先离界清理，再在外侧执行子句，返回值直接作为本次 =handle= 结果（跳过 =&result=） | Tier 1 零捕获弹栈 |
+| 仅在尾位置调用一次局部 =(resume ...)= 且不取 =#'resume= | *自动尾恢复*：将恢复值直接交回请求点，零续体分配 | Tier 0 零捕获原地调用 |
+| =(&once op-expr params form+)= | *显式线性单次*：任意 =#'resume= 别名合计至多成功恢复一次（如异步 IO / Socket），二次报 =effect-continuation-already-resumed= | Tier 2 独占段零拷贝移动 |
+| 多次调用 =(resume ...)= 或取 =#'resume= 逃逸 | *自由 Multi-Shot*：可保存、逃逸（经 =funcall=/=apply= 恢复）、多次分支恢复或显式 =(discard k)= | Tier 2（独占移动）/ Tier 3（局部复制 + CoW） |
+
+其他关键规则：
+- *一等构造与内联*：=(handler clause...)= 在构造点求值各 =op-expr= 一次并产出不可变值；=(with-handler h thunk)= 每次安装重新求值 =&state= 初值；=(handle body clause...)= 等义且主体恒居首位，编译器可内联省去分配。
+- *纯 CL 参数表与局部函数槽 =resume=*：参数表不再混入任何续体修饰标记，操作子句、=&result=、=&else= 均支持 =()= 与 =[]=（原始语法对象层区分空表 =()= 与字面 =nil=，传 =nil= 报 =invalid-effect-parameters=）。每个操作子句与 =&else= 体的局部函数槽自动绑定 =resume=（与 ZOS =call-next-method= 同源；参数 =initform= 中不可见）；当场恢复直接写 =(resume ...)=，需要把续体存起或传出时取 =#'resume=，外部按标准 Lisp-2 规矩经 =(funcall k ...)= / =(apply k ...)= 唤醒。
+- *=&result= 与 =&shallow= 规则*：四种元子句语法上位置自由（各至多一次），推荐按 =(&shallow)= / =(&state ...)= → =(&result ...)= → 操作子句 → =(&else ...)= 书写。深处理器的 =&result= 对原主体及每次恢复的正常完成生效；浅处理器（=&shallow=）作为一次性单步拦截器，命中任意效应子句或 =&else= 后本层分派与 =&result= 一并卸载，=&result= 仅在主体本步未触发效应而正常完成时执行唯一一次。
+- *三态效应身份*：=op-expr= 按普通表达式求值（关键字自求值、符号字面量须写 ='sym=、词法标签由 =(make-effect [name])= 分配）；ZOS 实例作 =(perform inst)= 首参须单参且继承内核根 =Effect=（=Condition= ⊂ =Effect=、=Error= ⊂ =Condition=），按 C3 CPL 判定可匹配且同层按书写正序选择；未命中则交本层 =&else=（接收原 =op= 与普通参数列表两项），再向外层查找。
+- *分支状态隔离 vs 普通可变绑定*：=&state= 声明的词法状态槽用普通 =set!= 更新；子句内更新留在当前激活槽中，每次 =(resume ...)= 从当前激活槽分叉独立分支槽，各分支互不污染（保证自动 Tier 0 与一般路径语义一致）；普通外层 =let= 中经 =set!= 修改的变量始终共享（不随续体回滚）。
+- *多值恢复、动态域注入与显式关闭*：局部 =(resume)= 交付一个 =nil=，=(resume x y)= 交付多值，已有非空多值用 =(multiple-value-call #'resume producer)= 转发；=(resume-with k thunk)= 在挂起点动态域内调用零参 =thunk= 并原样透传结果（含零值），=(throw-to k err)= 为在挂起点抛出错误的快捷函数，=(discard k)= 立即关闭句柄并结算挂起清理（子句内可直接传 =#'resume=）。
+
+#+BEGIN_SRC zio :eval never
+;; 【ADR-088 目标示例 1】一等 handler 复用 + 纯 CL 参数表 + 局部 resume + &state 与普通 set! 对比
+(let ((total 0))
+  (let ((search
+          (handler
+            (&state  ((acc 0)))
+            (&result (v) (list :branch v))
+            (:add    (x &optional (scale 1))
+                     (set! total (+ total 1))
+                     (set! acc (+ acc (* x scale)))
+                     (resume nil))        ;; 尾位单次 resume → 自动 Tier 0 零开销
+            (:get    ()
+                     (resume acc))        ;; () 即纯 0 参 → 自动 Tier 0 零开销
+            (:choose (a b)
+                     (list (resume a) (resume b))))))
+    (let ((res (with-handler search
+                 (fn ()
+                   (let ((x (perform :choose 1 2)))
+                     (perform :add x 10)
+                     (perform :get))))))
+      (println (list res total)))))
+;; 预期 stdout（acc 按分支隔离得 10 与 20，外层 total 跨分支共享累进为 2）:
+;; (((:branch 10) (:branch 20)) 2)
+#+END_SRC
+
+#+BEGIN_SRC zio :eval never
+;; 【ADR-088 目标示例 2】&shallow 单步拦截 + &once 线性恢复（命中 :yield 后本层 &result 同步卸载）
+(defun take-steps (n)
+  (handler
+    (&shallow)
+    ;; 仅当本步未触发 :yield、主体正常跑完时执行这唯一一次（无多层叠跑）
+    (&result (final-val) (list (list :finished final-val)))
+    (&once :yield (v)
+      (if (> n 0)
+        (cons v (with-handler (take-steps (- n 1))
+                  (fn () (resume :next))))
+        nil))))
+
+(println
+  (list
+    ;; 产 3 步、只取 2 步（第 3 步中止，跳过 &result）
+    (with-handler (take-steps 2)
+      (fn ()
+        (perform :yield 'a)
+        (perform :yield 'b)
+        (perform :yield 'c)
+        :end))
+    ;; 只产 1 步、正常结束（仅最后一层 &result 执行一次）
+    (with-handler (take-steps 5)
+      (fn ()
+        (perform :yield 'only)
+        :end))))
+;; 预期 stdout:
+;; ((a b) (only (:finished :end)))
+#+END_SRC
+
+#+BEGIN_SRC zio :eval never
+;; 【ADR-088 目标示例 3】三态效应身份（make-effect / 引用符号 / ZOS 类层级）+ &else 兜底代理
+(let ((counter-op (make-effect :counter)))
+  (println
+    (list
+      (handle
+        (list (perform counter-op)
+              (perform 'legacy-tag 7)
+              (perform :unknown 1 2))
+        (counter-op  ()        (resume 100))
+        ('legacy-tag (n)       (resume (* n 2)))
+        (&else       (op args) (resume (list :proxied op args))))
+      ;; ZOS 实例单参派发（须继承根类 Effect），按 C3 CPL + 书写正序匹配；未用 resume 自动中止
+      (handle
+        (perform (make-instance DivisionByZero :message "div by 0"))
+        (DivisionByZero (e) (list :div0 (slot-value e :message)))
+        (Error          (e) (list :err  (slot-value e :message)))))))
+;; 预期 stdout:
+;; ((100 14 (:proxied :unknown (1 2))) (:div0 "div by 0"))
+#+END_SRC
+
+#+BEGIN_SRC zio :eval never
+;; 【ADR-088 目标示例 4】多值 resume、#'resume 逃逸 + funcall、resume-with / throw-to 与 discard
+(println
+  (list
+    ;; 1. 多值恢复：(resume q r) 直接向挂起点投递两个值
+    (handle
+      (multiple-value-bind (q r) (perform :divmod 17 5)
+        (list q r))
+      (:divmod (a b)
+        (resume (quot a b) (rem a b))))
+
+    ;; 2. #'resume 逃逸为标准一等函数值，外部用 funcall 恢复
+    (let ((saved (handle (+ 10 (perform :pause))
+                   (:pause () #'resume))))
+      (funcall saved 32))
+
+    ;; 3. resume-with 在挂起点动态域内求值，挂起点内层 handle 可拦截其发出的效应
+    (handle
+      (handle (perform :ask-outer)
+        (:inner-tag () (resume :caught-by-inner)))
+      (:ask-outer ()
+        (resume-with #'resume (fn () (perform :inner-tag)))))
+
+    ;; 4. throw-to 快捷在挂起点注入异常（等价 resume-with + error）
+    (handle
+      (handle (perform :wait-io)
+        (Error (e) (list :caught (slot-value e :message))))
+      (&once :wait-io ()
+        (throw-to #'resume (make-instance Error :message "timeout"))))
+
+    ;; 5. discard 显式关闭续体并立刻结算其持有的 Extent 清理
+    (handle (perform :abort-after-cleanup)
+      (:abort-after-cleanup ()
+        (discard #'resume)
+        :closed))))
+;; 预期 stdout:
+;; ((3 2) 42 :caught-by-inner (:caught "timeout") :closed)
+#+END_SRC
+
+** 3.2.5 Effect-First 文件读写与网络操作实战（ADR-091 目标设计）
+
+[[file:../design/drafts/adr-091-effect-first-io.org][ADR-091]] 将文件、流、控制台与网络 IO 完整收口到 ADR-088 代数效应与 ADR-089 ZOS 协议之上：
+
+- *统一 =IOStream= 资源族*：=FileStream=、=TCPSocket=、=TLSSocket=、=BufferedStream=、=MemoryStream= 共享同一套 ZOS 流泛型操作（=read-chunk= / =write-all= / =read-line= / =each-line= / =copy-stream= / =flush= / =seek= / =close=）。
+- *效应协议与库面*：路径与目录走 =FSEffect=（=FSOpen= / =FSStat= / =FSExists= / =FSListDir= / =FSMkdir= / =FSRemove= / =FSRename=），流读写走通用 =StreamEffect=（=StreamRead= / =StreamWrite= / =StreamFlush= / =StreamSeek= / =StreamClose=），网络建连与监听走 =NetEffect=（=TCPConnect= / =TCPListen= / =TCPAccept=）。=zio/io= 以 =read-text= / =write-text= / =read-bytes= / =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=）为主名并保留 =slurp= / =spit= 兼容别名，提供 =(with-file ...)= 与 =(with-tcp-connect ...)= / =(with-tcp-listen ...)=。
+- *安全与双速执行*：=with-file= / =with-tcp-connect= 默认套用 =Extent(:cleanup :once :reentry :deny)= 防止独占 OS 句柄重复关闭或关闭后重入；VM 启动时安装根级 =HostIOHandler=（衔接授权根与 =CapabilitySet=），同步模式命中 Tier 0 零捕获快路径，异步调度器命中 =(&once ...)= Tier 2 零拷贝移交，单测时可在外层零改动替换为纯内存虚拟文件系统或 Mock 网络。
+
+#+BEGIN_SRC zio
+;; 【ADR-091 目标设计，待实现】示例 1：文件读写全谱（整文件、流式缓冲、随机 seek、目录元数据）
+(module app/io-demo
+  (require [zio/io :as io]))
+
+;; 1) 整文件读写（主名 read-text/write-text；slurp/spit 为永久兼容别名）
+(io/write-text "notes/todo.txt" "first line\n")
+(io/write-text "notes/todo.txt" "second line\n" :mode :append)
+(io/write-text "notes/config.json" "{\"port\":8080}" :mode :atomic)
+(let [txt (io/read-text "notes/todo.txt")
+      raw (io/read-bytes "assets/logo.png")]
+  (io/write-bytes "assets/logo-copy.png" raw)
+  txt)
+
+;; 2) 流式缓冲读写 + 随机 seek（with-file 自动套用 Extent :once/:deny）
+(io/with-file [in  "data/access.log" :read]
+  (io/with-file [out "data/errors.log" :append]
+    (let [bin (make-instance io/BufferedStream :inner in)]
+      (io/each-line bin
+        (fn (line)
+          (when (str-includes? line "ERROR")
+            (io/write-line out line))))
+      (io/flush out))))
+
+(io/with-file [f "data/index.bin" :read]
+  (io/seek f 128 :start)          ;; 跳到绝对偏移 128 字节
+  (io/read-chunk f 64))           ;; 读取 64 字节 Buffer
+
+;; 3) 目录与元数据操作（全部走 FSEffect，受宿主授权根约束）
+(io/mkdir "tmp/cache" :recursive true)
+(when (io/file-exists? "data/access.log")
+  (let [meta    (io/stat "data/access.log")
+        entries (io/list-dir "data")]
+    (when (> (get meta :size) 0)
+      (io/rename "tmp/cache/new.tmp" "tmp/cache/ready.bin"))
+    entries))
+#+END_SRC
+
+#+BEGIN_SRC zio
+;; 【ADR-091 目标设计，待实现】示例 2：用代数效应拦截文件 IO（只读沙箱、路径重写与缺省恢复）
+(defun load-user-profile [name]
+  (io/read-text (str name ".json")))
+
+;; A) 路径前缀重写 + 只读沙箱：拦截写请求报错，读请求重写路径后冒泡给外层 HostIOHandler
+(handle
+  (load-user-profile "alice")
+  (io/FSOpen (ev)
+    (let [mode (slot-value ev :mode)
+          path (slot-value ev :path)]
+      (if (not= mode :read)
+        (error (make-instance io/FSPermissionDenied :path path :message "read-only sandbox"))
+        (resume (perform (make-instance io/FSOpen
+                           :path (str "/sandbox/profiles/" path)
+                           :mode :read)))))))
+
+;; B) 缺省回退：文件不存在时直接提供默认配置并恢复业务流程
+(handle
+  (load-user-profile "guest")
+  (io/FSNotFound (_)
+    (resume "{\"role\":\"guest\"}")))
+#+END_SRC
+
+#+BEGIN_SRC zio
+;; 【ADR-091 目标设计，待实现】示例 3：TCP / TLS 网络客户端、服务端与统一 IOStream 复用
+;; 1) TCP 客户端（带 TLS 升级、缓冲读行与结构化错误捕获）
+(defun http-get-head [host port path]
+  (handle
+    (io/with-tcp-connect [sock host port :timeout-ms 3000]
+      (let [tls (io/upgrade-tls sock :sni host)
+            bin (make-instance io/BufferedStream :inner tls)]
+        (io/write-all tls (str "GET " path " HTTP/1.1\r\nHost: " host "\r\nConnection: close\r\n\r\n"))
+        (io/flush tls)
+        (io/read-line bin)))
+    (io/SockTimeout (e)
+      [:timeout (slot-value e :message)])
+    (io/ConnectionRefused (e)
+      [:refused (slot-value e :message)])))
+
+;; 2) 多连接 Echo 服务端（TCPSocket 与 FileStream 共用同一套 IOStream 协议）
+(defun run-echo-server [addr port]
+  (io/with-tcp-listen [listener addr port]
+    (loop []
+      (let [conn (io/tcp-accept listener)]
+        (spawn-fiber
+          (fn ()
+            (io/with-open [s conn]
+              (loop []
+                (let [buf (io/read-chunk s 4096)]
+                  (when (> (byte-len buf) 0)
+                    (io/write-all s buf)
+                    (recur)))))))
+        (recur)))))
+
+;; 3) 统一 IOStream 零粘合：直接把网络流拷贝进本地文件流
+(io/with-tcp-connect [net "example.com" 80]
+  (io/with-file [dst "downloads/index.raw" :write]
+    (io/write-all net "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+    (io/copy-stream net dst)))
+#+END_SRC
+
+#+BEGIN_SRC zio
+;; 【ADR-088/089/091 目标设计，待实现】示例 4：异步非阻塞 Reactor（Tier 2 零拷贝）+ Assembly 热替换
+;; 调度器外层以 (&once ...) 安装非阻塞事件循环，Fiber 挂起让出 CPU，就绪后零拷贝恢复
+(defun run-with-reactor [reactor thunk]
+  (with-handler
+    (handler
+      (&once io/TCPAccept (ev)
+        (reactor-register-accept! reactor (slot-value ev :listener) #'resume))
+      (&once io/StreamRead (ev)
+        (let [k #'resume]
+          (reactor-register-read! reactor
+            (slot-value ev :stream)
+            (slot-value ev :max-bytes)
+            (fn (res)
+              (if (is-a res io/IOError)
+                (throw-to k res)           ;; 在挂起点抛出 SockTimeout/SockClosed
+                (funcall k res))))))       ;; 零拷贝交付字节 Buffer
+      (&once io/StreamWrite (ev)
+        (reactor-register-write! reactor
+          (slot-value ev :stream)
+          (slot-value ev :bytes)
+          #'resume)))
+    thunk))
+
+;; 结合 ADR-089 Assembly：单测中一键切换为内存假网 + 计量层，外部零污染
+(with-assembly [MockNetAssembly]
+  (http-get-head "api.internal" 443 "/health"))
+#+END_SRC
 
 * 3.3 动态作用域清理（=Extent=）与动态变量（=Fluid=）
 
@@ -169,7 +462,7 @@
 | =:once= | =:deny= | 合法 | =:on-exit= 至多执行一次；释放后若续体试图重入立即报 =continuation-reentered-released-resource=（=with-open= / =with-lock= / =with-transaction= 默认） |
 | =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
 
-- *清理触发时机*：=perform= 交出控制权至 =:on= 子句时*不展开栈*（保证 =handler-bind= 在信号点执行）；仅当控制越过 =handle= 边界（直接返回/逃逸/预算终止）或调用 =(discard k)= 时按动态深度内到外执行全部存活 =Extent= 退出钩子，离界双错单层折叠为 =WithCleanupError { cause, cleanup, span }=。
+- *ADR-088 清理合同*：可恢复操作先暂挂，原激活继续时无需重跑钩子；中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌防止重复执行。
 - *资源宏配置槽*：置于绑定向量第 3 项，固定资源宏只接受 =:once=（传入 =:each-exit= 报 =invalid-resource-option=）：
 
 #+BEGIN_SRC zio
@@ -181,7 +474,7 @@
 ** 3.3.3 =Fluid= 动态变量（v0.1 目标预期设计，M1 S4）
 
 - =defvar= / =defparameter= 声明动态变量，=(binding [*log-level* :debug] body...)= 压入 =DynFrame::Fluid=。
-- 续体捕获与恢复保留对应时刻的动态绑定链；新建 Fiber 继承创建时刻的只读冻结快照，子 Fiber 内部重绑与修改绝不影响父 Fiber。
+- 新建 Fiber 继承创建时的只读冻结快照，子 Fiber 的重绑与父 Fiber 隔离。ADR-088 将切片的 Prompt 内 Fluid 叠放在目标调用点外链上。
 
 * 3.4 错误处理、Condition 与 Restart
 
@@ -220,17 +513,18 @@
 ** 3.4.2 统一结构化错误与控制流全宏化（v0.1 目标预期设计，M1 S5 / S6a / S6c）
 
 M1 收口后，全部错误与控制流统一归口到代数效应内核之上：
-- *结构化条件实例*：非致命运行时错误统一构造为 ZOS 条件类实例（=condition= ⊃ =error= ⊃ =type-error= / =arithmetic-error= ⊃ =division-by-zero= / =unhandled-effect= 等），通过 =(perform 'zio/error cond)= 分发。=:message= 为纯文本（不含调试引号与行号尾缀），位置归 =:span=，载荷归 =:data=；对 ='zio/error= 调用 =resume= 报 =effect-cannot-resume=。
+- *结构化条件实例*：非致命运行时错误统一构造为 ZOS 条件类实例（=Condition= → =Error= → =ArithmeticError= → =DivisionByZero= 等），按 ADR-088 用 =Effect= 根下的 =Condition= 实例分派。=:message= 为纯文本，位置归 =:span=，载荷归 =:data=。=error= 所发事件不可恢复，尝试恢复报 =effect-cannot-resume=。
 - *普通 =signal= vs =error=*：可继续条件 =(signal cond)= 一路未被处理时原地返回 =nil=、不触发清理；=(error cond)= 未被处理则以原条件逃逸并触发 =Extent= 清理（旧 =error!= 退役，魔术变量 =*error*= 移除）。
+- =with-handlers= 的回调使用原信号点的动态域，拒绝后继续向外查找。=(perform instance)= 要求唯一实参为 =Effect= 实例，普通对象仍可作为关键字效应的载荷。
 - *全部上层控制流宏化*：=try/catch/finally=（按 ZOS 类层级正序匹配）、=with-handlers=、=restart-case=、=unwind-protect=、=with-open=/=with-lock=/=with-transaction=、=block=/=return-from=、=generator=/=yield=、=await=（=(perform 'zio/await p)=）全部以 =zio/core= 宏实现（=dynamic-wind= 保留薄普通函数）。
 
 #+BEGIN_SRC zio
 ;; 【v0.1 目标预期设计 — M1 S5/S6c 收口】ZOS 类层级 try/catch/finally（无 *error*）
 (try
   (risky-compute x)
-  (catch division-by-zero e
+  (catch DivisionByZero e
     [:zero-div (slot-value e :message)])
-  (catch error e
+  (catch Error e
     [:other-error (slot-value e :message) (slot-value e :data)])
   (finally
     (release-temp!)))
@@ -245,7 +539,9 @@ M1 收口后，全部错误与控制流统一归口到代数效应内核之上�
 3. *Gate 3（归属校验，不可豁免）*：跨运行轮次（=run_token=）或跨 Fiber 调用续体一律报 =effect-continuation-wrong-run= / =effect-continuation-wrong-fiber=。
 4. *Gate 4（表示边界）*：续体不可序列化进 =.zioge= 静止镜像，也无 JSON / FFI 值形态。
 
+ADR-088 的 Gate 3 放行同一会话、同一 VM 堆和线程内经验证的纯定界切片。目标 Fiber 保有自己的外层 Fluid、预算、权限与取消归属，切片叠放内部 Fluid。一次性放电令牌随逻辑 Extent 共享。
+
 * 导航与权威参考
 
 - 上一章：[[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]]
-- 权威设计规范：[[file:../design/spec/07-control.org][spec/07-control]] · [[file:../design/spec/11-errors.org][spec/11-errors]] · [[file:../design/drafts/adr-079-stack-cont.org][ADR-079]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
+- 权威设计规范：[[file:../design/spec/07-control.org][spec/07-control]] · [[file:../design/spec/11-errors.org][spec/11-errors]] · [[file:../design/drafts/adr-079-stack-cont.org][ADR-079]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]] · [[file:../design/drafts/adr-088-effect-kernel-v2.org][ADR-088]]

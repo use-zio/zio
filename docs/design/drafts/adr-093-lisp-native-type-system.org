@@ -1,0 +1,155 @@
+#+TITLE: ADR-093：Lisp 原生渐进类型系统——一等类型代数、协议、统一 declare/the 与编译器特化
+#+DESCRIPTION: 修订 ADR-085 决定 1，确立零语法侵入的 Lisp 原生三层类型系统：L1 一等类型代数与 defprotocol 协议；L2 基于顶层/函数/块首统一 declare、表达式级 the、模块级 typecheck/safety 开关、Occurrence Typing 谓词流缩窄、可选 effects 检查与不可变容器 O(1) 类型证人缓存的渐进静态分析器；L3 VM 与 M4 自举原生后端类型特化。
+
+* ADR-093：Lisp 原生渐进类型系统（=deftype= / =defprotocol= / 统一 =declare= / =the=）
+
+*状态*：*已采纳（语义裁决，2026-12-04）*——正式登记见 [[../adrs.org::#adr-093][adrs.org#adr-093]]。显式修订 [[file:adr-085-type-hierarchy-slots.org][ADR-085]] 决定 1（从「不引入静态类型系统」升级为「动态基底 + 零语法侵入的可选渐进静态检查与编译器特化」），完整保留 =ADR-085= 的槽五态、唯一类型判定双入口与动态基底原则。
+
+*定调*：在不修改 Reader 词法、不破坏 =defun= / =fn= / =let= / =loop= 纯正 Lisp 样貌与宏同像性的前提下，构建 *一等类型代数（L1）+ 渐进可选静态检查器（L2）+ 编译器特化优化（L3）* 三层正交类型体系，统一服务对象约束、FFI 边界（[[file:adr-090-foreign-blocks-toolchain.org][ADR-090]]）、跨线程/分布式 =Transferable= 校验（[[file:adr-092-tiered-scheduling.org][ADR-092]]）、代数效应闭环（[[file:adr-088-effect-kernel-v2.org][ADR-088]] / [[file:adr-091-effect-first-io.org][ADR-091]]）、Agent/LSP 自描述（ADR-025）与 M4 原生后端性能。
+
+** 背景与问题
+
+截至 =ADR-085= 与 =ADR-087=～=092=，Zio 明确了动态类型基底与 ZOS/AMOP、代数效应、外语块与四级调度，但纯动态模型在长期演化中面临四处结构性缺口：
+
+1. *对象与协议缺口*：=defclass= 槽已有 =:type T=（[[file:adr-089-zos-amop-assembly.org][ADR-089]]）并参与 =ADR-068= 重定义 diff，但缺少参数化容器、联合/可空/枚举/精化类型，以及不依赖继承树的行为协议（=defprotocol=）。
+2. *跨边界契约缺口*：=#js(a b)<...>#= / =#c(n)<...>#= 外语块参数、跨线程/分布式 =Transferable= 消息边界与 Agent/LSP 元数据查询需要同一份一等、可静态检查亦可运行期校验的类型描述符。
+3. *代数效应完整性缺口*：调用方与工具链需要可选地声明并静态核对函数可能 =perform= 的效应（如纯函数 =:effects ()= 或 =:effects (FSEffect NetEffect)=），以防漏接关键效应或误将 IO 混入纯计算/跨线程任务。
+4. *长期性能与自举后端缺口*：32B 动态 =Value= 在热循环、=numa= 数值计算与 M4（C/QBE/WASM）原生代码生成中，缺少稳定的类型信息支撑拆箱与静态分派消解。
+
+同时，引入外语式内联语法（如 =[(x : Integer)] -> String= 或 =Vector<Int>=）会与 Zio 的 =->= 线程宏、关键字 =:k=、CL 参数表及 =let= 偶数绑定向量解构冲突，破坏同像性与宏生态。因此必须采用贴合 Lisp 语义的声明式路径。
+
+** 裁决
+
+*** 1. 四条设计铁律
+
+1. *零词法与核心特殊形式膨胀*：不改 Reader，不引入 =:= / =->= / =<T>= 类型语法；=ADR-087= 的 18 个核心特殊形式不变，类型相关形式（=deftype=、=defprotocol=、=extend-protocol=、=declare=、=the=）均以标准 S-表达式与编译期元信息通道承载；删除所有类型声明后，程序仍为合法的动态 Zio 代码。
+2. *严格遵守 Lisp-2 命名空间（=ADR-087=）*：函数槽签名显式使用 =#'fn-name=，值槽变量使用裸符号，绝不混淆函数槽与值槽。
+3. *类型即一等 ZOS 对象*：所有类型描述符与协议均是一等运行时对象，可组合、可反射、可由宏构造，作为静态检查、运行期契约、=defclass :type=、FFI 映射、=Transferable= 校验与文档查询的唯一事实源；命名遵循 =ADR-089= 缩写全大写 PascalCase 规范。
+4. *默认全动态、按模块渐进收紧*：默认 =typecheck :off=，不阻断 REPL 与快速原型；模块头声明 =(typecheck :off | :warn | :strict)= 与 =(safety :strict | :boundary | :trust)= 控制检查与边界策略。
+
+*** 2. L1：一等类型代数与行为协议（核心必做）
+
+扩展 =ADR-085= 的双判定入口为完整的类型描述符体系：
+
+1. *入口一 · 名义类（=is-a=）*：=Any=、=Never=、=Nil=、=Boolean=、=Integer=、=Float=、=Rational=、=Complex=、=String=、=Symbol=、=Keyword=、=Buffer= 及任意 ZOS =Class=（C3 线性化继承链）。
+2. *入口二 · 行为协议（=defprotocol= / =extend-protocol= / =satisfies?=）*：
+   - 按方法集合描述能力契约，不修改既有类继承树，支持对内置类与第三方类事后扩展；
+   - 与 ZOS 多参数泛型函数正交，=satisfies?= 与 =is-a= 语义分明（不混用）。
+3. *代数类型组合子*：
+   - 联合与可空：=(Or T1 T2 ...)=、=(? T)=（等价 =(Or T Nil)=）；
+   - 交集与否定：=(And T1 T2 ...)=、=(Not T)=；
+   - 字面量枚举：=(OneOf :read :write :append)=；
+   - 参数化容器与记录：=(Vector T)=、=(List T)=、=(Set T)=、=(Map K V)=、=(Tuple T1 T2 ...)=、=(MapShape {:host String :port Port :tls (? Boolean)})=；
+   - 函数与可选效应签名：=(Fn (ArgTypes...) RetType &key (:effects (E...)))=（纯 Lisp 前缀形态，不占 =->=）；
+   - 精化谓词：=(Where BaseType PredFn)=（例如 =Port=、=Immutable=、=Transferable=）。
+4. *定义形式*：
+   - =(deftype Name TypeExpr)= 定义一等具名类型（支持参数化类型宏/构造函数）；
+   - 运行期统一判定原语 =(type? val T)= 与断言 =(check-type val T)=（失败抛 =type-error=）。
+
+*** 3. 统一 =declare= 与 =the= 规则（顶层、函数与 =let=/=let*=/=loop=）
+
+保持 =defun=、=fn=、=defmethod=、=let=、=let*=、=loop= 的参数表与绑定向量原貌不变，通过块首 =declare= 与表达式级 =the= 承载全部类型、效应与优化声明：
+
+1. *统一 =declare= 子句词表*：
+
+   | 子句形式 | 适用位置 | 语义 |
+   |---|---|---|
+   | =(type T v1 v2 ...)= | 顶层 / 函数体 / =let= / =let*= / =loop= | 声明值槽变量类型为 =T= |
+   | =(ftype FnT #'f1 #'f2 ...)= | 顶层 / =flet= / =labels= / =letfn= | 声明函数槽签名为 =FnT=（严格 Lisp-2 =#'=） |
+   | =(returns T)= | 函数体 / =let= / =let*= / =loop= | 声明当前函数或块的返回类型 |
+   | =(effects (E1 E2 ...))= | 函数体 / =let= / =let*= / =loop= | 声明允许触发的效应集合（=()= 表示纯计算） |
+   | =(safety :strict \vert :boundary \vert :trust)= | 顶层 / 函数体 / 块首 | 覆写当前词法域的运行期检查策略 |
+   | =(ignore v1 ...)= / =(ignorable v1 ...)= | 函数体 / 块首 | 显式声明忽略未用绑定，抑制静态告警 |
+
+2. *顶层单目标简写*：
+   - =(declare #'foo FnT)= 等价 =(declare (ftype FnT #'foo))=；
+   - =(declare *var* T)= 等价 =(declare (type T *var*))=；
+   - 若模块顶层与 =defun= 内部同时声明同一函数，两者必须一致（冲突报编译期错误，不静默覆盖）。
+3. *函数与绑定块首的位置纪律*：
+   - 在 =defun= / =fn= / =defmethod= / =flet= / =labels= / =let= / =let*= / =loop= 中，=declare= 必须紧跟参数表或绑定向量之后、首条可执行表达式之前（允许连续多条 =declare=，禁止混插在 body 语句中间，且 =declare= 后必须至少有一条可执行 body 表达式，否则编译期报错）。
+   - 不在普通 =do= 块中接受 =declare=（仅模块顶层与绑定/函数体首合法）。
+4. *=let= / =let*= / =loop= 的精确作用域边界*：
+   - *=let=（并行绑定，ADR-051）*：初始化表达式在外层环境求值，块首 =(declare (type T x y))= 约束的是*新绑定出的 =x=、=y=*（初始化完成后、进入 body 前按 =safety= 策略校验或信任），不污染外层同名变量；天然兼容向量与 Map 解构绑定名。
+   - *=let*=（顺序绑定）*：对前序绑定 =x= 的类型声明在 =x= 绑定后立即生效，后续初始化表达式静态可见 =x : T=。
+   - *=loop=*：对循环变量的 =type= 声明同时约束初值与每一次 =recur= 传入的新值，直接为 VM 与 M4 后端提供无装箱循环寄存器信息。
+   - *自由变量声明（Free Declaration）*：若块首 =declare= 指向外层已有变量，则仅作为进入该词法块内的局部断言/窄化，离开块即失效。
+5. *表达式级 =(the T expr)=*：
+   - 求值 =expr= 并返回其值；用于单绑定简写（=(let [n (the Integer (count xs))] ...)=）、匿名中间表达式窄化与局部拆箱提示；运行期校验行为受当前词法 =safety= 策略控制。
+
+#+BEGIN_SRC zio
+(module app/net/client
+  (edition 1)
+  (typecheck :strict)
+  (safety :boundary)
+  (require [zio/io :as io]))
+
+(deftype Port (Where Integer (fn (n) (and (>= n 1) (<= n 65535)))))
+
+(defprotocol Serializable
+  (to-bytes (self)))
+
+;; 顶层 Lisp-2 函数签名声明（含可选效应）
+(declare #'fetch-banner
+  (Fn (String Port &key (:timeout-ms (? Integer))) String
+      :effects (NetEffect StreamEffect)))
+
+(defun fetch-banner (host port &key (timeout-ms 3000))
+  (with-tcp-connect [sock host port :timeout-ms timeout-ms]
+    (io/read-all-text sock)))
+
+;; 函数内与 let/loop 局部 declare + 表达式级 the
+(defun sum-from-pair (pair xs)
+  (declare (type (Vector Integer) xs)
+           (returns Integer)
+           (effects ()))
+  (let [[a b] pair
+        n     (the Integer (count xs))]
+    (declare (type Integer a b))
+    (loop [i 0 acc (+ a b)]
+      (declare (type Integer i acc)
+               (returns Integer)
+               (safety :trust))
+      (if (< i n)
+        (recur (+ i 1) (+ acc (the Integer (nth xs i))))
+        acc))))
+#+END_SRC
+
+*** 4. L2：渐进静态检查器、可选效应与 O(1) 容器证人
+
+1. *三级检查模式*：
+   - =:off=（默认）：关闭静态检查，仅执行显式 =defclass :type=、=check-type= 与边界 =safety= 合同；
+   - =:warn=：报告静态类型冲突、未窄化空值解引用与声明效应违背，不阻断运行；
+   - =:strict=：导出函数须有声明、禁止隐式 =Any= 逃逸、强制空值收窄，检查未通过则拒绝编译。
+2. *Occurrence Typing（谓词流敏感窄化）*：
+   - 检查器内置识别核心类型谓词（=string?=、=integer?=、=nil?=、=is-a=、=satisfies?=、=type?= 等），在 =if= / =when= / =cond= / =and= / =or= 分支内自动缩窄绑定类型（如将 =(? String)= 缩窄为 =String=），大幅降低 Lisp 惯用法误报。
+3. *可选效应闭环规则*：
+   - 函数声明中*未写 =:effects=* 时，即使在 =(typecheck :strict)= 模块中也默认视为*效应开放（放行）*，不强迫所有函数逐一列举效应；
+   - 一旦显式写了 =:effects (E...)=（含纯函数 =:effects ()=），检查器即在 =:warn= / =:strict= 下严格核对函数体内所有直接与间接调用的效应集合均为声明集合（或外层已安装的 =handle= 覆盖集合）的子集。
+4. *三级运行期边界策略与不可变容器 O(1) 类型证人*：
+   - =:strict=：全量运行期检查（含每处 =the=、槽写入与跨边界值）；
+   - =:boundary=（默认）：已静态验证模块内部免冗余检查，在动态↔静态调用边界、FFI 边界、跨线程/分布式边界与 =defclass :type= 写入点校验；
+   - =:trust=：信任声明跳过冗余运行期校验（类 SBCL 高性能模式，不得跳过宿主 =CapabilitySet= 安全门）。
+   - *不可变容器 O(1) 证人缓存*：由静态验证代码构造或首次过界校验通过的不可变持久化容器（=Vector= / =Map= / =Set=）可附带只读类型指纹缓存；此后跨越任意静态/动态、线程或 FFI 边界仅做 O(1) 指纹命中，消除大容器反复全量扫描的性能灾难。
+
+*** 5. L3：编译器与 M4 原生后端类型特化
+
+1. *数值拆箱与精确溢出守门*：经静态验证或 =(the Integer ...)= / =(declare (type Integer ...))= 标记的局部绑定与 =loop= 变量走拆箱寄存器快路径，并遵守 =ADR-028= 数值塔（算术溢出时按硬件标志安全提升至 =BigInt=，绝不静默回绕）。
+2. *槽直读与单态去虚化*：结合 =ADR-089= 类与 =Layer= 快路径位图，已知精确类且未覆写元方法时将 =slot-value= 特化为固定偏移直读、泛型调用直接内联。
+3. *原生布局与自举后端*：为 M4（C/QBE/WASM）代码生成提供定型结构体、连续数值数组（=numa=）与零拷贝 FFI 布局依据。
+
+** 取代与影响关系
+
+- *修订 [[file:adr-085-type-hierarchy-slots.org][ADR-085]] 决定 1*：将「不引入静态类型系统」修订为「维持动态类型基底，引入零语法侵入的可选渐进静态检查与编译器特化」；完整保留 =ADR-085= 槽五态、=is-a= + 协议双判定入口、=initform= 求值时机与 =type-error= 类别。
+- 衔接 [[file:adr-089-zos-amop-assembly.org][ADR-089]]（=defclass :type= 写入校验与快路径位图）、[[file:adr-088-effect-kernel-v2.org][ADR-088]] / [[file:adr-091-effect-first-io.org][ADR-091]]（可选 =:effects= 效应闭环）、[[file:adr-090-foreign-blocks-toolchain.org][ADR-090]]（外语块参数边界校验）与 [[file:adr-092-tiered-scheduling.org][ADR-092]]（=Transferable= 编译期/运行期守门）。
+
+** 验收合同要点（按三阶段随 M1–M4 分批钉板）
+
+1. *Stage 1（L1，M1）*：一等类型描述符构建与 =(type? v T)= / =(check-type v T)= 判定；=defprotocol= / =extend-protocol= / =satisfies?= 与 =is-a= 分离；=defclass :type= 在构造与 =set-slot!= 写入时按 =type-error= 拒绝非法值；=the= 表达式断言与返回保值。
+2. *Stage 2（L2，M2）*：顶层与函数/=let=/=let*=/=loop= 块首 =declare= 作用域规则（含并行 =let= vs 顺序 =let*=、解构绑定、自由声明、顶层与函数内声明冲突拒绝、空体拒绝）；Occurrence Typing 在 =if=/=when= 中自动窄化；未写 =:effects= 在 =:strict= 下放行、显式 =:effects ()= 拦截未处理 =perform=；不可变大 =Vector= 跨边界校验摊还 O(1)。
+3. *Stage 3（L3，M3–M4）*：热循环 =Integer=/=Float= 拆箱快路径及溢出提升 =BigInt= 正确性合同；精确类槽偏移直读与 =ADR-089= 快路径位图失效联动；基准测试证明拆箱路径相对通用装箱路径显著提速。
+
+** 风险与开放问题
+
+1. *热重定义与静态检查的交互*：开发态 REPL 使用 =ADR-068= =update-class= 改写类结构时，模块级静态缓存须按类修订号失效并触发增量重检。
+2. *高阶宏展开与诊断归位*：宏展开生成的 =declare= / =the= 报错须依赖 =ADR-004= 来源映射准确指出调用点与展开点，防止晦涩的内部类型错误。
+3. *泛型多态函数（Parametric Polymorphism）细则*：首版 L2 支持具名类型参数（如 =(Fn ((Vector T)) (? T) :forall (T))= 的具体形态）留待 Stage 2 实施前由小细则钉板，不阻塞 L1 落地。

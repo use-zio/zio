@@ -3,7 +3,7 @@
 #+ORDER: 1
 
 #+BEGIN_QUOTE
-*阅读定位与权威边界*：本文是 *Zio v0.1.0 干净首发* 的权威预期语法与特性契约，综合冻结了 [[../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]、2026-12-02 代数效应四项表面定案、2026-12-03 回调续体方案 A 裁定、[[../design/drafts/adr-079-stack-cont.org][ADR-079]] 栈与屏障收口合同，以及面向 Notez 全栈生态的 WASM/FFI 演进边界。本文去掉探索期历史包袱，作为后续 *M1 裁剪、收口与验收的唯一语言标准*。
+*阅读定位与权威边界*：本总纲汇总 [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]、[[file:../design/drafts/adr-079-stack-cont.org][ADR-079]] 与 WASM/FFI 演进边界，并标出 [[file:../design/adrs.org::#adr-088][ADR-088]] 已采纳、待实现的效应语法与执行模型。现行标签化语法及可运行示例见 [[file:03-control-effects-errors.org][第 3 章]]。
 
 文中明确区分三类状态：
 - *v0.1 冻结目标态（已落地）*：已在当前主干基线（=zio@5f84d33=）通过合同验收；
@@ -32,7 +32,7 @@ v2.0    完全自举：纯 Zio 原生/WASM 后端与 GC，构建机零 Rust 依�
 | 支柱 | 核心冻结契约 | 当前状态（基线 =5f84d33=） |
 |---|---|---|
 | ① 彻底 Lisp-2 | 双槽分离、头位严格函数槽、=#'f= 与 =funcall=/=apply=、惰性 =initform= | *已落地*（Phase 1） |
-| ② 统一控制流与代数效应 | 3 动态帧（=EffectHandler=/=Extent=/=Fluid=）、定案 =handle= 文法、=perform=/=resume=/=discard=、结构化错误与控制流全宏化 | *S1/S2 已合入*；S3–S7 归 M1 |
+| ② 统一控制流与代数效应 | 3 动态帧（=EffectHandler=/=Extent=/=Fluid=）、ADR-088 的一等处理器、=perform=/=resume=/=discard=、结构化错误与控制流全宏化 | *S1/S2 已合入*；S3–S7 归 M1 |
 | ③ 全 =/= 路径模块与包锁定 | 零映射 =/= 路径、纯字面量声明式模块头、双槽导入导出、传递依赖与 =zio.lock= schema 2 | *M1 待收口*（Phase 3–4） |
 | ④ 宏与定义处卫生 | =defsyntax= 定义处卫生模式宏 + =defmacro= 显式不卫生出口 | 语法对象已落地；定义处解析归 M1 |
 | ⑤ ZOS 对象、协议与三谓词 | =eq?=/===/==== 三谓词、=Value::Object= 共享身份 + 单调 ID、多参数分派与事务式类更新 | ZOS 主体已落地；三谓词/身份修复归 M1 |
@@ -125,7 +125,7 @@ Zio =v0.1.0= 彻底告别探索期的“半吊子 Lisp-2（值槽回退）”，
 * 支柱二：统一控制流与代数效应
 
 #+BEGIN_QUOTE
-*状态*：*v0.1 冻结目标态（S1/S2 已合入 =zio/main= @ =5f84d33=；S3–S7 归 M1 收口）*。
+*状态*：*v0.1 目标*。S1/S2 标签化语法是当前可运行基线；以下 ADR-088 效应语法与执行模型已采纳，待实现。
 #+END_QUOTE
 
 Zio =v0.1.0= 将探索期并存的四套控制流（=try/catch=、=with-handlers=/=restart-case=、=perform=/=handle=、=call-cc=/=dynamic-wind=/=unwind-protect=）统一收敛到*一套最小、正交的代数效应内核*之上。
@@ -134,61 +134,41 @@ Zio =v0.1.0= 将探索期并存的四套控制流（=try/catch=、=with-handlers
 
 VM 底层动态栈 =DynFrame= 从 5 变体精简为 3 种正交原语（彻底移除旧 =WithHandlers= 与 =RestartCase=）：
 
-1. *=EffectHandler=*：深处理器边界（=handle=），拦截动态范围内的效应执行并捕获定界续体 =k=。
+1. *效应 Prompt*：记录处理器激活、外侧证据及完成适配器。默认深处理器，按角色选择是否捕获。
 2. *=Extent=*：统一动态作用域清理与重入守卫帧（底层原语 =%with-extent=），以正交策略表达全部清理与重入语义。
 3. *=Fluid=*：动态变量绑定帧（=defvar=/=defparameter= + =binding=），随续体快照一并捕获与恢复，Fiber 创建时继承只读快照且子写隔离。
 
-** 2.2 =handle= 定案文法与核心原语
+** 2.2 现行基线与 ADR-088 目标文法
 
-2026-12-02 四项表面定案冻结了 =handle= 的唯一合法文法（已在 S1/S2 落地验证）：
+现行 S1/S2 使用 =(handle body (:on op params k form...) (:return [v] form...))=，可用空的 =(:options)=，续体恢复投递单值。可运行示例见 [[file:03-control-effects-errors.org][第 3 章]]。
 
-#+BEGIN_SRC text
-(handle body
-  (:options)?
-  (:on op params k form+)*
-  (:return (v)|[v] form+)?)
+ADR-088 以 =(handler clause...)= 为核心构造，普通函数 =(with-handler h thunk)= 安装它，=(handle body clause...)= 为主体首位的内联语法。子句写作 =(op-expr params form...)=（可选前缀 =(&once op-expr params form...)= 声明线性单次），参数表保持纯正 CL 括号与向量解构形态（空 =()= 与 =nil= 在语法对象层区分，不混入续体修饰标记）。每个操作子句与 =&else= 的局部函数槽自动绑定 =resume=（类似 ZOS =call-next-method=），取一等续体句柄用 =#'resume=（逃逸后经 =funcall=/=apply= 调用）；编译器依是否使用及尾位置静态自动分级（未用 =resume= 自动中止、仅尾位单次且未逃逸自动 Tier 0 尾恢复）。=&result= 变换主体正常完成的值，=&else= 处理本层未匹配操作，=&shallow= 命中效应后连同 =&result= 一并卸载，=&state= 在每次安装时建立独立状态。
+
+#+BEGIN_SRC zio :eval never
+;; 【ADR-088 已采纳终版示例】一等 handler + 纯 CL 参数表 + 局部 resume / &result / &state / ZOS 类中止
+(let ((h (handler
+           (&state         ((acc 0)))
+           (&result        (v)      (list :ok v))
+           (:ask           ()       (resume 42))
+           (:add           (n)      (set! acc (+ acc n)) (resume acc))
+           (:choose        (a b)    (list (resume a) (resume b)))
+           (DivisionByZero (e)      (list :div0 (slot-value e :message))))))
+  (println
+    (with-handler h
+      (fn ()
+        (let ((base (perform :ask))
+              (pick (perform :choose 1 2)))
+          (perform :add (+ base pick)))))))
+;; 预期 stdout:
+;; ((:ok 43) (:ok 44))
 #+END_SRC
 
-核心语义细则：
-- *结构约束*：首节点固定为单一 =body= 表达式（多式须显式用 =do=）；至少包含一个 =:on= 或 =:return= 子句。
-- *配置槽*：=(:options)= 位于 =body= 之后、子句之前；=v0.1.0= 仅允许省略或空的 =(:options)=（显式传入未启用键报 =unsupported-handle-option=）；预留未来键 =:restore-handler=（=:reinstall= / =:skip=）、=:resume-limit=（=:many= / =:once= / =:never=）及预留子句 =:otherwise= / =:pass-to-outer=。
-- *效应身份*：=:on= 中的 =op= 可以是关键字（如 =:ask=）或符号（如 =ask=），*关键字 =:ask= 与符号 ='ask= 是彼此独立的效应 ID*。
-- *参数表与独立 =k=*：=params= 支持 CL 括号表（空参 =()= 在原始 =SyntaxNode= 层识别，不折叠为 =nil=）与向量解构表 =[]=；=k= 作为独立定界续体形参，排除出用户 arity 诊断、=&rest=/=&= 与关键字尾部，也对 =&optional= 的 =initform= 不可见。
-- *外侧切出执行*：进入 =:on= 子句（含其 =&optional= =initform=）或 =:return= 子句前，动态帧自动切至当前 =handle= 外侧——子句内再次 =perform= 同名效应会正确向上传播到外层处理器，绝不自捕获死循环。
-- *=:return= 触发时机*：=body= 正常完成（以及每次 =resume= 使 =body= 正常完成）都会在当前 =handle= 外侧运行一次 =:return=；若 =:on= 子句不调用 =resume= 直接返回，则跳过 =:return=，其值直接作为整个 =handle= 的结果。
+操作选择器正常求值，符号字面量须引用，=(make-effect)= 可分配词法标签。ZOS 实例作首参时须单参且继承 =Effect=；类子句按 C3 CPL 判定可匹配，命中多个按书写顺序选择。=&state= 用普通 =set!= 更新词法状态槽，每次恢复从当前激活槽分叉独立快照；普通可变词法槽仍共享。局部 =resume= 与逃逸后的 =funcall= 均支持多值，=resume-with= 在挂起点动态域求值，=throw-to= 快捷注入异常，=discard= 关闭续体。完整语义见 [[file:../design/spec/07-control.org::#r-ctrl-09][R-CTRL-09]]。
 
-普通函数化原语（不在 18 特殊形式内）：
-- =(perform op arg...)=：动态触发效应，=op= 按值求值，必须是符号或关键字（例如 =(perform :ask)= 或 =(perform 'zio/error cond)=）。
-- =(resume k val)=：恢复效应续体 =k=，等价 =(funcall k val)=。*效应续体严格单参*（无载荷显式传 =nil=，多值仅投递主值；整体 =call-cc= 续体保留多值返回，即经典 call/cc 语义）。续体默认支持 *multi-shot*（可多次调用，每次从 =perform= 点重入并返回恢复后的 =handle= 结果）。
-- =(discard k)=：*关闭效应续体*，显式放弃 =k= 并立即按内到外触发其截获栈段中全部 =Extent= 的退出清理（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
-- =(%handles-effect? op)=：私有查询原语（预留公开名 =handles-effect?=、=effect-continuation?=、=effect-continuation-closed?=），仅检查语言层外层动态处理器链，不把调度器内置操作（如 =yield=）混同语言处理器。
+** 2.3 局部切片、回调穿透与屏障边界
 
-#+BEGIN_SRC zio
-;; 深处理器示例：外侧 re-perform、multi-shot 恢复与尾置 :return
-(handle
-  (let [a (perform :choose 1 2)
-        b (perform :choose 10 20)]
-    (+ a b))
-  (:on :choose [x y] k
-    (concat (resume k x) (resume k y)))
-  (:return [v]
-    [v]))
-;; => [11 21 12 22]
-
-;; 关键字 :ask 与符号 'ask 相互隔离；空括号 () 与 [] 均合法
-(handle [(perform :ask) (perform 'ask)]
-  (:on :ask () k (resume k :from-keyword))
-  (:on ask  [] k (funcall k :from-symbol)))
-;; => [:from-keyword :from-symbol]
-#+END_SRC
-
-** 2.3 续体捕获、回调穿透与屏障边界
-
-- *捕获即深拷贝（ADR-079 最终合同）*：VM 采用堆上连续帧链 + 操作数栈，续体捕获（=handle= / =call-cc= / =pause= / =park=）统一深拷贝帧段；不承诺 =rc=1= 原地零拷贝复用。子句静态不引用 =k= 时走零捕获异常快路径。
-- *回调穿透边界（2026-12-03 回调续体范围定案 / 方案 A）*：
-  - =funcall=、=apply=、=#'perform= 已下沉至 VM =exec_call= 帧内直接分发（不启嵌套 =run_loop=），无缝穿透外层 =handle=（已落地）；
-  - =map= / =reduce= 等纯 Zio 高阶遍历在 M1（S6b）迁入 =core.zio= 字节码，使 =perform= 无缝穿透高阶回调；
-  - =Extent= 的 =:on-enter= / =:on-exit= 钩子及外语/宿主 native 回调严守 Continuation Barrier，禁止越界逃逸。
+- *ADR-088 目标*：证据表与相对 Prompt 将效应恢复限制在局部区段。尾恢复和中止零捕获，独占切片可移动，真 multi-shot 使用局部连续值段和帧级 CoW。尾恢复复用须保留完成适配器和清理义务。
+- *回调与调度边界*：=funcall=、=apply=、=#'perform= 已走 VM 分派。=map= / =reduce= 的回调随字节码迁移打通。外语与宿主回调继续受屏障约束。ADR-088 的纯切片仅在同会话、同堆、同线程内经资格检查后可跨轮次或 Fiber。
 
 ** 2.4 可配置 =Extent= 与资源宏正交词表（M1 S3 / S6c）
 
@@ -201,7 +181,7 @@ VM 底层动态栈 =DynFrame= 从 5 变体精简为 3 种正交原语（彻底�
 | =:once= | =:deny= | 合法 | =:on-exit= 至多执行一次，释放后若续体试图重入立即报 =continuation-reentered-released-resource=（=with-open= / =with-lock= / =with-transaction= 默认） |
 | =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
 
-- *清理时机*：=perform= 交出控制权至 =:on= 子句时*不展开栈*（保证 CL =handler-bind= 在信号点执行）；当子句不调用 =resume= 直接返回、调用 =(discard k)=、或发生未捕获逃逸/预算终止时，按动态深度内到外执行全部存活 =Extent= 退出钩子，离界冲突单层折叠为 =WithCleanupError { cause, cleanup, span }=（G1/G2）。
+- *ADR-088 清理合同*：可恢复操作先暂挂，中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌随逻辑 Extent 共享，错误优先级沿用 G1/G2。
 - *资源宏配置槽*：位于绑定向量内第 3 项标签子句，与首条 body 零歧义；固定资源宏只接受 =:once=（传入 =:each-exit= 报 =invalid-resource-option=）：
 
 #+BEGIN_SRC zio
@@ -213,13 +193,13 @@ VM 底层动态栈 =DynFrame= 从 5 变体精简为 3 种正交原语（彻底�
 ** 2.5 =Fluid= 动态变量（M1 S4）
 
 - =defvar= / =defparameter= 定义动态变量，=(binding [*log-level* :debug] body...)= 压入 =DynFrame::Fluid=。
-- 续体捕获与恢复保留对应时刻的动态绑定链；新建 Fiber 继承创建时刻的冻结快照，子 Fiber 内的重绑不影响父 Fiber。
+- 新建 Fiber 继承创建时刻的冻结快照，子 Fiber 重绑与父 Fiber 隔离。ADR-088 规定定界切片只保留 Prompt 内的 Fluid，恢复时叠放在目标调用点外链上。
 
 ** 2.6 结构化错误与上层控制流全宏化（M1 S5 / S6a / S6c）
 
-- *结构化条件对象*：VM 非致命运行时错误统一构造为 ZOS 条件类实例（=condition= ⊃ =error= ⊃ =type-error= / =arithmetic-error= ⊃ =division-by-zero= / =unhandled-effect= 等），经 =(perform 'zio/error cond)= 分发。
+- *结构化条件对象*：VM 非致命运行时错误统一构造为 ZOS 条件类实例（=Condition= → =Error= → =ArithmeticError= → =DivisionByZero= 等），按 ADR-088，经 =Effect= 根下的 =Condition= 实例分发。
   - 条件实例的 =:message= 为*纯文本*（不含调试引号与行号尾缀），位置归 =:span=，载荷归 =:data=；
-  - 对 =zio/error= 调用 =resume= 是类型化错误（可恢复场景使用 restart 或自定义效应）；
+  - =error= 所发事件不可恢复（可恢复场景使用 restart 或自定义效应）；
   - 统一报错入口为 =error=（退役旧 =error!=），移除魔术变量 =*error*=。
 - *普通 =signal= 语义*：可继续条件经 =(signal cond)= 发出，若沿动态链一路未被处理，原地返回 =nil= 且不触发清理；=(error cond)= 未被处理则以原条件逃逸并触发 =Extent= 清理。
 - *上层控制流全部宏化（=dynamic-wind= 保留薄普通函数）*：
@@ -232,9 +212,9 @@ VM 底层动态栈 =DynFrame= 从 5 变体精简为 3 种正交原语（彻底�
 ;; v0.1 结构化 try/catch/finally（正序匹配、ZOS 类层级、无 *error* 魔术变量）
 (try
   (risky-compute x)
-  (catch division-by-zero e
+  (catch DivisionByZero e
     [:zero-div (slot-value e :message)])
-  (catch error e
+  (catch Error e
     [:other-error (slot-value e :message) (slot-value e :data)])
   (finally
     (release-temp!)))
@@ -448,7 +428,7 @@ Zio 采用“*模式宏默认卫生 + 过程宏显式不卫生出口*”的双�
 - *统一 Continuation Barrier 四关卡（ADR-065 / ADR-079）*：
   1. 跨宿主/外语回调动态域内捕获的续体自动打标（5 入口词表：=:host-callback= / =:js-callback= / =:py-sidecar= / =:wasm-export= / =:c-callback=）；
   2. 域退出后在任何 invoke 点重入该续体即报 ={:type :continuation-barrier :boundary <入口>}=（仅会话能力位 =ContinuationEscape=5= 可解除 Gate 2）；
-  3. 跨 =run_token= / 跨 Fiber 归属检查不可豁免；
+  3. 归属检查独立于 Gate 2 能力位。ADR-088 只对合资格的同会话、同堆、同线程纯切片放行跨轮次或 Fiber；
   4. 续体与外语句柄均不可被序列化进静止镜像。
 
 ** 6.4 面向 Notez 全栈需求的 WASM 桥接、回调与异步边界口径
@@ -504,9 +484,9 @@ Notez 的跨平台全栈架构（Web/Desktop/Mobile 共用 =zio/ui= + =zio/graph
 | 循环 | 2 | =loop=、=recur= |
 | 宏定义 | 2 | =defmacro=、=defsyntax= |
 | 模块 | 3 | =module=、=require=、=export= |
-| 代数效应控制 | 1 | =handle= |
+| 代数效应控制 | 1 | =handler=（ADR-088） |
 
-原 59 项中其余 41 项的统一去向：
+原 59 项中其余 41 项的统一去向。ADR-088 另增普通函数 =with-handler=、=resume-with=、=make-effect=，并保留 =handle= 作为内联语法。
 - *降为普通内置函数*：=perform=、=resume=、=discard=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=。
 - *上移为宏（=zio/core=）*：=defun= / =defn=、=let*=、=letfn=、=and= / =or= / =cond= / =when= / =unless=、=quasiquote=（及内部 =unquote= / =unquote-splicing=）、=try= / =catch= / =finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open= / =with-lock= / =with-transaction=、=binding=、=defvar= / =defparameter= / =defconstant=、=defclass= / =defgeneric= / =defmethod= / =update-class= / =call-next-method=、=multiple-value-bind= / =multiple-value-list= / =nth-value= / =multiple-value-call=、=->= / =->>=、=.= / =.!=。
 - *移入 Shape 或退役*：=lambda= 迁入 =zio/shape/cl=（核心头位仍接受 =(lambda ...)=）；=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*= 彻底退役。
@@ -526,6 +506,74 @@ Notez 的跨平台全栈架构（Web/Desktop/Mobile 共用 =zio/ui= + =zio/graph
 2. *最小 Runtime Micro-ABI 铺路（=v1.5=）*：宿主能力已通过 =CapabilitySet= + 少量薄原语（IO、时间、存储、FFI）隔离；M1 剥离 =zio-core= 的归档/压缩等重依赖后，=v1.5= 可顺畅将 CLI / Pkg / Fmt / LSP 100% 迁至 Zio，仅在底部保留约 20–30 个 C ABI 原语。
 3. *三阶段自举固定点贯穿始终*：每次编译器与核心字节码改动均须通过 Stage-1 / Stage-2 / Stage-3 逐字节固定点门禁，为 =v2.0= 切换到纯 Zio 原生/WASM 后端与纯 Zio GC 提供可验证的演进基座。
 
+* 常用语法糖全景速查（ADR-087 ~ ADR-091 目标设计）
+
+Zio 将核心特殊形式收敛为 18 个，把日常高频写法全部以可审计、零魔法的语法糖/宏形式呈现。下表集中汇总已冻结/已采纳的主要语法糖及其语义归属：
+
+| 类别 | 语法糖写法 | 等价展开 / 核心语义 | 来源 |
+|---|---|---|---|
+| *关键字取值* | =(:host cfg)= ／ =(:host cfg "127.0.0.1")= | =(get cfg :host)= ／ =(get cfg :host "127.0.0.1")= | ADR-087 |
+| *线程管道* | =(-> x (inc) (call f 2))= ／ =(->> xs (map #'inc))= | 首位/末位穿线；值槽函数显式用 =(call f ...)= 调用 | ADR-087 |
+| *点链互操作* | =a.b.c= ／ =(a.b.c x)= ／ =(.! a b 1)= ／ =(.trim s)= | =(. a b c)= ／ =(. a b (c x))=（保 =this=）／ =ffi/set!= ／ =(. s (trim))= | ADR-087 |
+| *方法绑定引用* | =#'obj.fn= ／ =#'.trim= | 绑定 =this = obj= 的闭包 ／ 未绑定方法选择器 =(fn [t & args] ...)= | ADR-087 |
+| *向量与 Map 解构* | =(let [[a b & rest] xs {:keys [host port]} cfg] ...)= | 展开层单点脱糖为索引与键提取 | ADR-087 |
+| *CL 参数表与多元数* | =(defun f (x &optional (y (+ x 1)) &key z) ...)= | 按序惰性求值默认值；另支持 =([x] ...) ([x y] ...)= | ADR-087 |
+| *ZOS 精简槽* | =(defclass Point () (x y))= ／ =(fd :readonly true :init 0 :scope :class)= | 裸槽默认推断 =:arg :x=；=:arg nil= 禁传；保留 =:reader=/=:writer=/=:accessor= | ADR-089 |
+| *局部装配* | =(with-layers [L] ...)= ／ =(with-syntax [S] ...)= ／ =(with-assembly [A] ...)= | 词法零开销语法切换 + 动态 =Layer= / =handler=，离块自动还原 | ADR-089 |
+| *内联效应处理* | =(handle body (Op (x) (resume v)) (&once IO (e) ...) (&result (r) r))= | 等价 =(with-handler (handler ...) (fn () body))= | ADR-088 |
+| *资源作用域宏* | =(with-file [f p :read] ...)= ／ =(with-tcp-connect [s h p] ...)= | 展开为 =FSOpen=/=TCPConnect= + =Extent(:cleanup :once :reentry :deny)= | ADR-091 |
+| *固定词法外语块* | =#js(a b)< return a + b; >#= ／ =#js<< ... >>#= ／ =#py(x)< ... >#= | Reader 产出 =(%raw-block ...)=，编译期封装参数化外部函数，禁字符串拼 =eval= | ADR-090 |
+| *命名空间关键字* | =::ready= ／ =::json/ok= | =:当前模块/ready= ／ =:zio/json/ok= | ADR-087 |
+
+#+BEGIN_SRC zio
+;; 【ADR-087 ~ ADR-091 目标设计，待全部落地】语法糖综合示例
+(module app/sugar-tour
+  (require [zio/io :as io]
+           [#js"dayjs" :as dayjs]))
+
+;; 1. ZOS 精简槽：裸槽自动推断 :arg，:init 惰性默认值，:arg nil 保护内部槽
+(defclass HTTPRequest ()
+  (method
+   (url     :type String  :required true :readonly true)
+   (headers :type Map     :init {})
+   (sent?   :type Boolean :init false :arg nil)
+   (retries :type Integer :init 3 :scope :class)))
+
+;; 2. 解构 + 线程管道 + 严格 Lisp-2 (#' 与 call) + 点链互操作
+(defun normalize-headers [raw-lines post-fn]
+  (let [trimmed (->> raw-lines
+                  (map #'.trim)                     ;; 未绑定方法选择器糖
+                  (filter (fn (s) (> (count s) 0))))]
+    (-> trimmed
+      (first)
+      (call post-fn))))                             ;; 管道内调用值槽函数
+
+;; 3. 关键字取值 + 外部 JS 对象点链 + 外语块显式参数头
+(def format-ts #js(iso)< return iso.slice(0, 19).replace("T", " "); >#)
+(def quote-js  #js(s)<< return `raw>#${s}`; >>#)
+
+(defun log-request [req cfg]
+  (let [{:keys [log-path]} cfg
+        env (:env cfg "prod")                       ;; 关键字头位取值糖（带默认值）
+        now (dayjs.utc)                             ;; 头位点链调用
+        ts  (funcall format-ts (now.toISOString))]  ;; 保留 this 的点链调用
+    (io/with-file [out log-path :append]
+      (io/write-line out
+        (str "[" env "] " ts " " (slot-value req :method) " " (slot-value req :url))))))
+
+;; 4. 内联 handle + &state + &result + 局部 Assembly 装配
+(with-assembly [MockNetAssembly]
+  (handle
+    (let [req (make-instance HTTPRequest :method "GET" :url "https://example.com")]
+      (perform :http/send req))
+    (&state [count 0])
+    (:http/send (req)
+      (set! count (+ count 1))
+      (resume {:status 200 :url (slot-value req :url)}))
+    (&result (resp)
+      {:response resp :attempts count})))
+#+END_SRC
+
 * 附录：M1 待收口与裁剪总清单（v0.1.0 唯一验收基准）
 
 下表将八大支柱精确映射为 M1 的收口与裁剪验收项，作为 =v0.1.0= 干净首发前的总检清单：
@@ -533,7 +581,7 @@ Notez 的跨平台全栈架构（Web/Desktop/Mobile 共用 =zio/ui= + =zio/graph
 | 支柱 | v0.1 冻结目标态 | 基线实况（=zio@5f84d33=） | M1 待收口 / 裁剪动作 | 必过核心验收合同 |
 |---|---|---|---|---|
 | ① 彻底 Lisp-2 | 双槽零回退、惰性 =initform=、=#'= 与 =funcall= | *已达标*（Phase 1） | 保持零回退；随 Phase 5 统一特殊形式表 | 既有 Lisp-2 与参数表合同 |
-| ② 统一控制流与效应 | 3 =DynFrame=、定案 =handle=、=Extent= 4 格、=Fluid=、结构化错误、控制流全宏化、=.zioc v2= | S1/S2 已合入主干并验收通过（实证见 =docs/plan/=） | 完成 S3（=Extent=/=discard=/G1/G2）、S4（=Fluid=）、S5（结构化 =zio/error= + =try= 宏化）、S6a（条件/restart 宏化）、S6b（=map=/=reduce= 字节码化）、S6c（资源宏与派生控制流）、S7（退役旧帧/旧指令 + =.zioc v2=） | =effect_contract= + =extent_policy_contract= + =control_macros_contract= + M1 自举固定点 + M2 内存门 + M3 写站点/GC 门 |
+| ② 统一控制流与效应 | 效应 Prompt 与一等处理器（ADR-088）、=Extent= 4 格、=Fluid=、结构化错误、控制流全宏化、=.zioc v2= | S1/S2 已合入主干并验收通过（实证见 =docs/plan/=） | 完成 S3（=Extent=/=discard=/G1/G2）、S4（=Fluid=）、S5（结构化条件 + =try= 宏化）、S6a（条件/restart 宏化）、S6b（=map=/=reduce= 字节码化）、S6c（资源宏与派生控制流）、S7（退役旧帧/旧指令 + =.zioc v2=） | =effect_contract= + =extent_policy_contract= + =control_macros_contract= + M1 自举固定点 + M2 内存门 + M3 写站点/GC 门 |
 | ③ 全 =/= 模块与包锁 | 零映射 =/=、声明式头、=:as= 零污染、双槽导入、=zio.lock= schema 2 | 仍为旧 =:a.b=、无传递锁与 =:foreign=、VM 缺内联 =[:module]= | Phase 3 落地全 =/= 路径、声明式模块头、VM 内联模块、双槽导入、=::kw=、退役 =defpackage=/=package-*=；Phase 4 落地传递依赖、多主版本共存、=edition=、=zio.lock= schema 2 | =module_v1_contract= + =package_v2_lock_contract= + 全仓 =libs/= 自举迁移 |
 | ④ 宏与定义处卫生 | =defsyntax= 定义处解析 + =defmacro= L0 | L0 与基础 =defsyntax= 已在，自由引用仍按调用点 | Phase 3 补齐 =defsyntax= 定义模块卫生解析，收口 =core--*= 私有泄漏 | =hygiene_defsite_contract= + =syntax_object_hygiene_contract= |
 | ⑤ ZOS 与三谓词 | =eq?=/===/====、=Value::Object= 共享句柄 + 单调 ID、集合保型 | 现存 8 谓词、Object 克隆深拷贝且 identity 碰撞 | Phase 5 收敛三谓词、重构 =Value::Object= 共享身份、补齐 =quot=/JSON/Vector =assoc=、清理 =libs/std/= 冲突覆盖 | =equality_v1_contract= + =object_identity_contract= + =amop_contract= |

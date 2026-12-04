@@ -1,0 +1,87 @@
+#+TITLE: ADR-090：固定词法外语／DSL 块（#tag<...>#）与受控编译期工具链收敛
+#+DESCRIPTION: 确立固定词法外壳 #<tag><delim>...<close-delim>#、显式参数头与词法捕获提升、通过局部 Assembly 装配展开器，以及外部编译器统一收敛至项目清单与启动器授权 Toolchain Profile 的安全可复现合同。
+
+* ADR-090：固定词法外语／DSL 块（=#tag<...>#=）与受控编译期工具链收敛
+
+*状态*：*已采纳（语义裁决，2026-12-04）*——正式登记见 [[../adrs.org::#adr-090][adrs.org#adr-090]]。本文为完整设计裁决全文。
+
+*定调*：在 [[file:adr-087-v1-core-freeze.org][ADR-087]]（一等外语模块 =#js"..."=/=#py"..."=/=#c"..."= 与 =.= 链式宏）和 [[file:adr-089-zos-amop-assembly.org][ADR-089]]（双轨局部装配 =Assembly=）的基础上，允许在 Zio 源码中直接书写内联 JS、Python、C 或领域 DSL 代码块，同时严守「Reader 零执行、严禁字符串拼接 =eval=、编译器收敛于构建期授权 Profile、跨界续体套用 Barrier」四条架构红线。
+
+** 背景与问题
+
+Zio 既需要调用外部包（=ADR-087= 决定 6 的外语模块），也常常需要在宿主粘合、前端交互、科学计算、底层胶水或嵌入式 DSL 场景中内联一小段外语代码（JS / Python / C / SQL / WGSL 等）。若缺乏统一的语言级原语，用户往往退化为在字符串里手写转义外语文本并拼接变量做 =eval=，由此产生四类问题：
+
+1. *词法脆弱与工具链失明*：字符串内嵌代码既无源码 Span 映射，又充斥转义噪声；若采用全局可变 =*readtable*= 或 =@py{...}= 等易冲突单字符定界，则会破坏符号规则（=@= 已用于 =,@= 与包版本 =@2=；单层 ={...}= 在 JS/Py 字符串里极易误截断），并破坏 Rust 原生 reader 与自举 =reader.zio= 的双面一致合同。
+2. *注入风险与重复解析*：以字符串拼接向外部脚本注入 Zio 变量既不安全，又无法传递不透明句柄或缓存预编译字节码。
+3. *权限逃逸与构建不可复现*：若允许任意宏或运行期代码直接调用宿主机编译器（=tsc= / =clang= / =rustc= / =zig=），将直接违反最小授权边界与离线制品（=.zioge= / WASI）的可复现性要求。
+4. *多目标切换困难*：同一段 =#js<...>#= 在浏览器 WASM 与 Native QuickJS、或生产与单测沙箱之间，需要可局部切换的编译/执行装配。
+
+** 裁决
+
+*** 1. 固定词法外壳：=#<tag>(params?)<delim>...<close-delim>#=
+
+1. *统一 dispatch 家族*：外语与 DSL 原始块统一归入 =#= dispatch 家族（扩展 [[../spec/01-notation.org][R-NOTA-11]]），*不引入* =@py{...}= 形态。
+2. *词法结构*：
+   - 标签 =<tag>=：紧跟 =#= 的标识符（如 =js=、=py=、=c=、=sql=、=re=），与既有 =#js"pkg"=（双引号模块说明符）和 =#js/name=（包引用）以紧随字符区分，零歧义。
+   - 可选显式参数头 =(<param>...)=：紧跟 =<tag>=、位于开放定界符之前，如 =#js(a b)< ... >#=。
+   - 可升级对称定界符：默认定界符为 =<= 与 =>#=；当块内源码恰好包含 =>#= 时，升级为等长尖括号 =<< ... >>#=、=<<< ... >>>#=（任意正整数 =k= 个 =<= 配对 =k= 个 =>= 加 =#=）。
+   - Reader 层**只做无副作用词法切分，永不执行用户代码或外部编译器**，也不内置任何外语词法分析器；Rust reader 与自举 =reader.zio= 遵循完全一致的扫描规则。
+3. *标准语法节点*：Reader 统一将原始块读为携带精确原始字节 =Span=（含正文起始行列偏移）的标准语法形：
+   #+BEGIN_SRC text
+   #js(x y)< return x.length + y; >#
+   ;; Reader 产出（语义等价表示）：
+   (%raw-block :js (x y) " return x.length + y; " {:span <block-span> :body-span <body-span>})
+   #+END_SRC
+
+*** 2. 语义装配与参数传递（禁止字符串拼接 =eval=）
+
+1. *词法装配展开器*：=%raw-block= 在宏展开与编译阶段按**当前词法作用域绑定的 Tag Handler**（可由模块默认装配或 =ADR-089= 的 =with-syntax= / =with-assembly= 局部覆写）展开，离开作用域立即恢复默认语义，不影响外部模块。未装配对应 tag 的块在编译期立即报类型化错误并指向原始 =Span=。
+2. *显式参数头与词法捕获提升*：
+   - 核心通用形态推荐 *显式参数头*（=#js(x y)< ... >#=）：编译期将该块编译/封装为一个 *接收形参 =(x y)= 的静态外部函数对象*（可直接作为函数值调用，或在头位传入实参），运行期通过标准 FFI 值/句柄契约（[[../spec/13-ffi-embed.org][R-FFI-06]] / [[file:adr-082-cffi-tier1.org][ADR-082]] / [[file:adr-087-v1-core-freeze.org][ADR-087]]）传参，*严禁字符串拼接插值*。
+   - 特定领域 DSL tag（如 =#sql< SELECT * FROM t WHERE id = :id >#=）可在其独立展开器内按自身安全协议解析参数化占位符并生成绑定调用，同样禁止文本拼接。
+3. *两类后端执行模式*：
+   - *托管脚本模式*（如 =:js= 走浏览器 ESM / Native QuickJS，=:py= 走授权 =zio-py= sidecar）：编译期把块预编译为模块片段或脚本单元，运行期受 =:ffi-js= / =:ffi-py= 能力位（[[../spec/13-ffi-embed.org][R-FFI-09]]）fail-closed 门控，复用预编译单元而不逐次重新解析。
+   - *AOT 编译模式*（如 TypeScript/JSX、C/Rust/Zig、Shader 等需要外部编译器的块）：由构建期工具链编译为目标产物（JS chunk / WASM 模块 / 静态或受控原生桥），并链接进编译制品。
+
+#+BEGIN_SRC zio
+;; 1. 显式参数头：编译期静态封装为外部函数，运行期经 FFI 值/句柄桥传参
+(def add-len #js(s n)< return s.length + n; >#)
+(funcall add-len "zio" 4) ;; => 7
+
+;; 2. 内部含 ">#" 时自动升级定界符，Reader 零外语词法依赖
+(def cmp-tag #js(a b)<< return `${a}>#${b}`; >>#)
+
+;; 3. 结合局部 Assembly：测试作用域内替换为 Mock 展开器，外部保持真实后端
+(with-assembly [MockJSAssembly]
+  (funcall #js(x)< return window.innerWidth + x; ># 10))
+#+END_SRC
+
+*** 3. 外部编译器收敛至项目配置与启动器授权 Toolchain Profile
+
+1. *收敛边界（唯一合法入口）*：所有外部编译器配置 *统一收敛在项目清单（=package.zio=）与启动器/构建宿主授予的 Toolchain Profile* 中（声明工具标识、版本约束、可执行白名单与确定性编译标志）。
+2. *严禁越权调用*：候选代码、第三方库、宏、MOP 与默认运行期/REPL 沙箱**一律无权自行启动外部编译器进程**；未配置或未授权对应 toolchain 时，构建期即 fail-closed 报类型化错误（区分「目标不支持」与「工具链未授权」）。
+3. *内容寻址缓存与锁文件*：编译期对 =(tag, toolchain_id, toolchain_version, flags, target, raw_source_sha256)= 计算内容哈希进行缓存，并将外部工具链指纹与产物哈希记入 =zio.lock=（扩展 =:foreign= 节），保证构建可复现。
+4. *离线运行与目标预检*：打包后的制品（=.zioge= / WASI / browser bundle）携带已编译好的外语产物，运行期**不依赖宿主机编译器**；面向不兼容目标（如 WASI 中出现 browser-only =#js= 或未装配 =#py=）在构建期按原始 =Span= 拒绝。
+
+*** 4. 跨界续体屏障与诊断回映
+
+1. *续体屏障完备性*：凡外语块回调进入 Zio 函数，必须无例外纳入 [[../spec/13-ffi-embed.org][R-FFI-07]]（=ADR-065= / =ADR-079= 条文 9）的 Continuation Barrier 覆盖清单；异步挂起统一经 Zio 侧 =(perform 'zio/await ...)= 与 =ADR-088= 调度器协作，不得在外部原生栈帧中恢复 Zio multi-shot 续体。
+2. *Span 回映*：外语编译期诊断与运行期异常均携带 =body-span= 偏移，把错误行列回映到原始 Zio 源文件位置。
+
+** 取代与影响关系
+
+- 扩展 [[../spec/01-notation.org][01-notation.org]]（=R-NOTA-11=）：新增 =#<tag>(params?)<delim>...<close-delim>#= 为合法 =#= dispatch 读法；保留未知无定界 =#foo= 的类型化拒绝。
+- 扩展 [[../spec/13-ffi-embed.org][13-ffi-embed.org]]（=R-FFI-11=）与 [[../packages.org][packages.org]]：在 =ADR-087= 外语模块之上补齐内联外语块与构建期 Toolchain Profile / =zio.lock= 锁定合同。
+- 复用 [[file:adr-089-zos-amop-assembly.org][ADR-089]] 的 =Assembly= / =with-syntax= 作为 tag 展开器的词法作用域载体。
+
+** 验收合同要点
+
+1. *双面词法一致*：Rust reader 与自举 =reader.zio= 对 =#js<...>#=、=#js(a b)<...>#=、升级定界 =#js<<...>>#=、未闭合块与精确 =body-span= 产出完全一致的语法节点。
+2. *局部作用域隔离*：在 =with-syntax= / =with-assembly= 内重绑 tag 展开器只影响该词法块，块外自动还原；未装配 tag 在编译期报类型化错误并指向源 =Span=。
+3. *安全与收敛*：缺能力位（如 =:ffi-js= / =:ffi-py=）运行期报 =capability-denied=；缺授权 Toolchain Profile 构建期 fail-closed 拒绝；确认无任何字符串拼接求值路径，且外语回调触发续体越界时按 =R-FFI-07= 拒绝。
+4. *跨目标与离线产物*：WASI 构建期拒绝不支持的外语块；AOT 编译产物打入制品后在无编译器环境下可离线执行。
+
+** 风险与开放问题
+
+1. *多语言语法高亮与格式化*：固定词法外壳已确保编辑器与格式化工具无需执行代码即可定位块边界与语言 tag；格式化器默认保留块内正文原样不改写。
+2. *开发态 REPL 增量编译*：主合同收敛到构建 Profile；未来若需在开发态 REPL 触发增量外语编译，仅允许由启动器显式传入授权 Toolchain Profile 并复用同一内容寻址缓存，不得开放隐式子进程执行。

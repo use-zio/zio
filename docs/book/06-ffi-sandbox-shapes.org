@@ -16,6 +16,7 @@
 | 协作式调度器、=promise=/=deliver=/=deref=/=future-call= 与同步 =chan= | *当前已实测可用* | 单线程堆（=Value= 恒 =!Send=）；支持作用域取消与自 =deref= 死锁检测 |
 | =libs/std/cl.zio= 基础 CL 宏（=dolist= / =prog1= / =prog2= / =ignore-errors=） | *当前已实测可用* | 当前经 =(require :std.cl)= 引入 |
 | 外语模块说明符 =#js"..."=/=#py"..."=/=#c"..."= 与 =.= / =.!= 链式机制宏（10 种展开形） | *v0.1 目标预期设计* | M1 Phase 4 收口；底层委托 =ffi/{get,set!,invoke,new}= |
+| 固定词法外语／DSL 块 =#tag<...>#= 与编译期工具链收敛 | *已采纳目标设计（ADR-090）* | 显式参数头 =#js(a b)<...>#=、对称升级 =<<...>>#=、编译器收敛至构建 Profile 与锁文件 |
 | 模块头 =(shape cl)=（=zio/shape/cl=）隔离层与四条红线 | *v0.1 目标预期设计* | M1 Phase 5 收口 |
 | 浏览器 WASM Callback Registry 与 JS Promise/微任务调度桥 | *v1.0（M2）生态延伸* | 复用 v0.1 冻结的 =(await p) ≡ (perform 'zio/await p)= 与屏障契约 |
 
@@ -67,6 +68,23 @@
 - *=py/=*：双授权（=--app-py-python= + =--app-py-bridge=）隔离 NDJSON sidecar（=py/start= / =py/eval= / =py/call= / =py/close=）；
 - *=js/=*：浏览器 WASM 目标走 =globalThis= 直通（=js/eval= / =js/prop= / =js/set= / =js/call= / =js/dom-set-text=），Native 目标走 QuickJS 句柄引擎（=js/new= / =js/eval= / =js/call= / =js/call-this=）；
 - *CFFI Tier1（ADR-082）*：支持构建期声明可审计 C 桥（仅 Zio 调用 C）；允许 =i8..i64=/=u8..u64=/=f32=/=f64=/=cstring=/=bytebuffer=/=opaque-handle=/=void=，拒绝裸 =struct=/=union=/函数指针；C 分配内存必须显式释放（不由 Zio GC 释放，释放后用报 =cffi-use-after-free=，双释报 =cffi-double-free=），句柄严禁进入 =.zioge= 镜像。
+
+** 6.1.4 固定词法外语／DSL 块（=#tag<...>#=）与工具链收敛（ADR-090 目标设计）
+
+在模块级外语引入之外，[[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-090]] 规定了内联外语与领域 DSL 代码块的统一形态：
+
+- *固定词法外壳*：=#<tag>(params?)<delim>...<close-delim>#=（如 =#js(a b)< return a + b; >#=、=#py(x)< return x * 2 >#=、=#c(n)< ... >#=）；正文恰含 =>#= 时对称升级为 =<<...>>#=。Reader 零执行、零外语词法依赖，统一产出携带精确 =body-span= 的 =(%raw-block ...)=。
+- *显式参数与局部装配*：编译期封装为参数化外部函数、运行期经 FFI 值/句柄协议传参，严禁字符串拼接 =eval=；块展开器绑定于当前词法作用域，可经 ADR-089 的 =with-syntax= / =with-assembly= 局部切换（例如单测 Mock 或目标切换）。
+- *工具链收敛*：托管脚本（JS/Python）预编译并受能力位 fail-closed 门控；AOT 外部编译器（TS/C/Rust/Zig 等）统一收敛于项目清单 =package.zio= 与启动器授权 Toolchain Profile，构建期按内容哈希缓存并锁定进 =zio.lock=，制品离线运行。跨界回调一律进 R-FFI-07 Continuation Barrier。
+
+#+BEGIN_SRC zio
+;; 【ADR-090 目标设计，待实现】显式参数头外语块与对称升级定界
+(def add-len #js(s n)< return s.length + n; >#)
+(def wrap    #js(a b)<< return `${a}>#${b}`; >>#)
+
+(with-assembly [MockJSAssembly]
+  (funcall add-len "zio" 4))
+#+END_SRC
 
 * 6.2 Capability 沙箱与四类执行预算（当前已实测可用）
 
@@ -169,4 +187,4 @@ Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅
 * 导航与权威参考
 
 - 上一章：[[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图]]
-- 权威设计规范：[[file:../design/spec/08-concurrency.org][spec/08-concurrency]] · [[file:../design/spec/13-ffi-embed.org][spec/13-ffi-embed]] · [[file:../design/spec/14-profiles.org][spec/14-profiles]] · [[file:../design/drafts/adr-082-cffi-tier1.org][ADR-082]] · [[file:../design/drafts/adr-084-unbound-capability.org][ADR-084]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
+- 权威设计规范：[[file:../design/spec/08-concurrency.org][spec/08-concurrency]] · [[file:../design/spec/13-ffi-embed.org][spec/13-ffi-embed]] · [[file:../design/spec/14-profiles.org][spec/14-profiles]] · [[file:../design/drafts/adr-082-cffi-tier1.org][ADR-082]] · [[file:../design/drafts/adr-084-unbound-capability.org][ADR-084]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]] · [[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-089]] · [[file:../design/drafts/adr-090-foreign-blocks-toolchain.org][ADR-090]]

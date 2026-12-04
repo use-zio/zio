@@ -99,7 +99,7 @@
   续体若由局部变量持有，须用 =funcall=/=apply= 显式调用——ADR-072
   严格 Lisp-2 下头位不接受帧层值绑定）。同理，=handle= 子句的 =resume=
   是协议提供的*函数值*（值命名空间），调用它须用 =funcall=
-  （=(funcall resume …)=）——与 CL 的 handler 续延同一纪律。
+  （=(funcall resume …)=）——与 CL 的 handler 续延同一纪律。当前 S1/S2 另提供普通函数 =(resume k val)=，其定界投递为单值。
 - 适用：core 0.7.x（现状）
 - 实现锚点：langs/core/src/special/mod.rs:130-146（AST 面拒绝）；langs/core/src/vm/convert.rs:582/606-607/616-621（编译面）；langs/core/src/vm/engine.rs:1315（CallCC）、:1538（Perform）、:2004-2025（DynamicWind/End）
 - 合同测试：langs/core/tests/continuation_contract.rs::ast_surface_rejects_callcc_with_a_typed_error
@@ -143,11 +143,11 @@
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-050]]（多值不改变返回边界）
 
-*** R-CTRL-08 v1.0 统一控制流内核与可配置 Extent 帧（已裁决·落地中）
+*** R-CTRL-08 v1.0 统一控制流内核与可配置 Extent 帧（ADR-087 合同及其修订）
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 2）
+- 级别：必须。[[../adrs.org][ADR-087]] 决定 2 中的 Extent、Fluid 和宏化方向继续适用，效应文法、恢复与清理以 R-CTRL-09 为准。
 - 正文：VM 动态帧（=DynFrame=）收敛为 3 种正交原语：①*=EffectHandler=*
-  （深处理器 =(handle body (:return [v] …) ((op [args… k]) …))=，
+  （深处理器；以手册第 3 章现行标签化形式为语法入口，
   调用子句前将动态栈切至当前 handler 外侧，使子句内 re-perform 交给
   外层）；②*=Extent=*（=(%with-extent {:policy P :before f :after g} thunk)=，
   以底层 =:policy= 统一全部动态作用域重入语义：=:replay= 进出配对重放，
@@ -157,11 +157,11 @@
   对应 =with-open=/=with-lock=/=with-transaction= 等独占资源宏，上层宏
   可透传覆盖策略）；③*=Fluid=*（=defvar=/=defparameter= + =binding=
   动态变量帧，随续体捕获恢复，Fiber 继承创建时快照）。
-  *续体默认可多次调用（multi-shot）*：=perform= 降为普通函数（支持
+  *ADR-087 原效应接口（已由 R-CTRL-09 修订）*：=perform= 降为普通函数（支持
   运行时动态 op），新增 =resume=、=discard=（显式放弃续体并立即执行
   退出清理）与 =%handler-for=（反射动态处理器）。清理按控制越过
   =handle= 边界或 =discard= 触发（=perform= 交出控制至子句时不展开栈）。
-  保留静态无 =k= 的 pc 表快路径与线性引用计数零拷贝快路径。=map=/=reduce=
+  静态无 =k= 与线性引用计数优化属于目标设计。=map=/=reduce=
   迁入 =core.zio= 字节码以消除 S1 原生回调阻断。=try=/=catch=/=finally=、
   =with-handlers=、=restart-case=、=unwind-protect=、=block=/=return-from=、
   =generator=/=yield=、=await= 全部由宏与普通函数构建。
@@ -169,6 +169,18 @@
 - 实现锚点：待落地（langs/core/src/vm/engine.rs、assets/compiler/compiler.zio、assets/std/core.zio）
 - 合同测试：待补合同（effect_kernel_v1_contract.rs + extent_policy_contract.rs + control_macros_contract.rs）
 - 相关决定：[[../adrs.org][ADR-087]]（决定 2）；[[../adrs.org][ADR-063]]；[[../adrs.org][ADR-043]]
+
+*** R-CTRL-09 一等处理器及定界恢复
+:PROPERTIES:
+:CUSTOM_ID: r-ctrl-09
+:END:
+
+- 级别：必须（[[file:../adrs.org::#adr-088][ADR-088]] 已采纳的目标合同）。现行标签化形式与运行示例见 [[file:../../book/03-control-effects-errors.org][手册第 3 章]]。
+- =(handler clause...)= 依源序在构造处求值操作选择器一次。安装 =(with-handler h thunk)= 时初始化独立 =&state=，再执行 thunk。主体首位的 =(handle body clause...)= 具有同一求值顺序。操作参数接受纯 CL 括号与向量形式，空列表原始语法节点有别于字面 =nil=，参数表不混入续体修饰标记。操作子句与 =&else= 的局部函数槽自动绑定 =resume=（参数 =initform= 中不可见），取一等续体句柄用 =#'resume=；需要显式单次线性契约时用子句头 =(&once op-expr params form+)=。元子句为 =&result=、=&else=、=&shallow=、=&state=。
+- 状态只在子句词法范围可见，初值用构造点词法环境且互不可见。=set!= 按卫生绑定身份解析。状态闭包在同源恢复分支引用对应状态槽，离开该分支沿用自己的词法捕获。子句对自身状态槽的修改留在当前激活槽中，每次恢复从中分叉独立分支槽，逃逸 =#'resume= 捕获逃逸时刻状态种子；普通可变词法槽跨恢复共享。
+- 操作身份类别为关键字、符号、词法标签及合法 ZOS 实例。类仅作选择器，实例首参须单参且继承 =Effect=。内层 Prompt 优先；同层实例按 CPL 判定匹配后取书写最前者，未命中再用本层 =&else=，其形参接收原 op 与 payload 列表。条件及重启见 [[file:11-errors.org::#r-err-09][R-ERR-09]]。
+- 所选子句及参数默认式运行在 Prompt 外侧。深处理器的 =&result= 对主体及每次恢复的正常完成生效；浅处理器（=&shallow=）命中任意效应子句或 =&else= 后，本层分派资格与 =&result= 一并卸载，=&result= 仅在主体本步未触发效应而正常完成时执行一次。体中未引用 =resume=/=#'resume= 的中止子句先完成局部清理再运行子句，并跳过 =&result=。局部 =(resume)= 交付一个 nil，尾随多个实参交付多个值；逃逸的一等续体句柄 =k= 经标准 =funcall=/=apply=/=multiple-value-call= 调用。=(resume-with k thunk)= 在恢复点求值并透传含零值在内的完整结果；=(throw-to k err)= 为在挂起点抛出错误的快捷函数；=(discard k)= 关闭共享句柄并结束尚由其持有的挂起激活。
+- 纯定界切片在同会话、同堆、同线程内可跨轮次与 Fiber，使用目标外链及其预算、授权和取消，内层 Fluid 叠放，逻辑 Extent 放电令牌共享。暂挂、继续及原运行冻结不触发钩子。独占范围、依赖原归属或带宿主标记的切片沿用归属校验；完整续体、park 与 ADR-032 暂停继续各自协议。Gate 1/2 与镜像边界沿用 ADR-065/079。
 
 * 待核实
 

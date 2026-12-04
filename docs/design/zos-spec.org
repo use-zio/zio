@@ -77,7 +77,7 @@ MOP 不只是“列出类的字段”。它应公开​*可查询且有受控定
 | 方法 | specializer、限定符、来源和版本 | 方法构造及受合同约束的调用包装 |
 | 方法组合 | 组合身份、限定符与构造规则 | 有效方法生成及结果组合 |
 
-这些是协议族而非已经固定的完整函数清单。类似 =compute-applicable-methods=​、​=compute-effective-method=​、​=allocate-instance=​、​=slot-value-using-class=​ 的名称表达 AMOP 概念；是否沿用名称、其参数及可重入性需要统一裁决。最小可信机制负责对象身份、受控存储与调用安全；高层策略应能以 Zio 表达。
+这些是协议族而非已经固定的完整函数清单。类似 =compute-applicable-methods=​、​=compute-effective-method=​、​=allocate-instance=​、​=slot-value-using-class=​ 的五大元协议族、内置类快路径守门、双轨局部装配（词法 =with-syntax= + 动态 =Layer= + =Assembly=）、精简槽语法（=:init= / =:arg= / =:scope :class=，保留 =:reader=/=:writer=/=:accessor=）以及缩写全大写命名规范（如 =IOStream=、=TCPSocket=）已由 [[file:adrs.org::#adr-089][ADR-089]] 裁决。最小可信机制负责对象身份、受控存储与调用安全；高层策略应能以 Zio 表达。
 
 MOP 扩展必须声明依赖、保持适用的类／调用不变量，并参与版本与缓存失效。元编程不能把任意原始内存访问或授予宿主权限包装成普通反射。
 
@@ -106,4 +106,4 @@ MOP 扩展必须声明依赖、保持适用的类／调用不变量，并参与�
 
 * 需形成独立决定的细节
 
-需要裁决的重点是：specializer 的完整集合与参数判序／歧义规则；next 替代参数与重复调用；自定义方法组合及 MOP 的精确 API；槽合并／初始化；类更新的迁移时点、原子性与在途版本（后者已由 ADR-068 裁决并落地）。它们不重新打开多分派、标准及自定义组合、MOP 和类重定义这四项方向，也不以实现便利缩小目标。设计决定统一记录于 [[adrs.org][ADR]]。
+需要裁决的重点是：specializer 的完整集合与参数判序／歧义规则；next 替代参数与重复调用；元循环安全锚点细则。自定义方法组合与 AMOP 五大协议族、双轨局部装配与槽简写已由 [[file:adrs.org::#adr-089][ADR-089]] 裁决；类更新的迁移时点、原子性与在途版本已由 [[adrs.org][ADR-068]] 裁决并落地。它们不重新打开多分派、标准及自定义组合、MOP 和类重定义这四项方向，也不以实现便利缩小目标。设计决定统一记录于 [[adrs.org][ADR]]。

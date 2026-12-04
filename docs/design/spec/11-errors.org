@@ -143,10 +143,10 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 验证用例：待补用例
 - 相关决定：D09 合同 §5
 
-*** R-ERR-08 v1.0 错误即条件、正序宏化 try/catch 与重启（已裁决·落地中）
+*** R-ERR-08 v1.0 错误即条件、正序宏化 try/catch 与重启（ADR-087 合同及其修订）
 
-- 级别：必须（已裁决·落地中——[[../adrs.org][ADR-087]] 决定 2；收口 OPEN-ERR-A 选方案 C 与 VERIFY-ERR-1）
-- 正文：*运行时错误统一走条件与效应*：所有非致命运行时 =EvalError= 构造
+- 级别：必须。[[../adrs.org][ADR-087]] 决定 2 的结构化条件与宏化方向继续适用，交付协议以 R-ERR-09 为准。
+- 正文：*ADR-087 原交付协议（已由 R-ERR-09 修订）*：所有非致命运行时 =EvalError= 构造
   为 ZOS 条件类实例（=condition= ⊃ =error= ⊃ =type-error=/=arithmetic-error=
   ⊃ =division-by-zero= / =unhandled-effect= …，用户可用 =defclass= 定义
   子类），经 =(perform 'zio/error c)= 分发；对 =zio/error= 调用 =resume=
@@ -161,6 +161,16 @@ docs/plan/history/specs/2026-10-16-zio-execution-harness-contract.md
 - 实现锚点：待落地（langs/core/src/vm/engine.rs、error.rs、assets/std/core.zio）
 - 合同测试：待补合同（error_condition_v1_contract.rs + try_forward_order_contract.rs）
 - 相关决定：[[../adrs.org][ADR-087]]（决定 2）；[[07-control.org][R-CTRL-08]]
+
+*** R-ERR-09 条件实例分派与信号点协议
+:PROPERTIES:
+:CUSTOM_ID: r-err-09
+:END:
+
+- 级别：必须（[[file:../adrs.org::#adr-088][ADR-088]] 已采纳的目标合同）。本条替代 R-ERR-08 中的符号错误交付。
+- 内核根 =Condition= 继承 =Effect=，=Error= 继承 =Condition=。类选择器依稳定类身份与已提交 C3 CPL 匹配。同一 Prompt 按书写顺序取首个命中；在途选择钉住类版本，后续新事件见提交后的类图。普通实例、特定类重定义与分派缓存的约束见 [[file:07-control.org::#r-ctrl-09][R-CTRL-09]] 和 ADR-068。
+- 非致命运行时错误与 =error= 使用原条件实例和不可恢复交付模式，未匹配时原样上抛。命中未引用 =resume=/=#'resume= 的中止子句正常处理；子句若调用局部 =resume= 或对捕获的 =#'resume= 发起任何恢复调用，报 =effect-cannot-resume=（无需捕获）。=:message=、=:span=、=:data= 仍各司其职。可继续的 =signal= 沿动态链分派，未处理时在信号点返回 =nil=。普通 =perform= 未匹配按 =unhandled-effect= 合同处理。
+- =with-handlers= 的回调在原信号点的动态域运行，正常返回表示拒绝并向外找下一候选。=restart-case= 的重启目标保持信号点可见性。中止型 catch 先离开范围再进入子句；终止优先和清理失败折叠继续遵循 ADR-064。
 
 * 待裁决与待核实
 

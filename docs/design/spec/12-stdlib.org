@@ -177,7 +177,38 @@
 - 实现锚点：langs/core/src/builtins/io.rs:363-434（slurp/spit/bytes）、:353-360（is_typed_io_signal）、:440-461（resource）、:463-546（注册面）
 - 合同测试：runtime_contract.rs；image_contract.rs（buffer）
 - 验证用例：待补用例（spit 覆盖语义）
-- 相关决定：[[../adrs.org][ADR-046]]（I/O 路径规范）
+- 相关决定：[[../adrs.org][ADR-046]]（I/O 路径规范）；Effect-First 目标协议见 R-LIB-15 与 [[../adrs.org::#adr-091][ADR-091]]
+
+*** R-LIB-15 Effect-First 文件与流 IO 协议（已裁决·待落地）
+
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-091][ADR-091]]）
+- 正文：*三层正交 IO*：资源层以 ZOS =IOStream= 统一 =FileStream=、
+  =TCPSocket=、=TLSSocket=、=PipeStream=、=ConsoleStream= 与纯 Zio 装饰流
+  （=BufferedStream= / =UTF8Stream= / =LimitStream= / =MemoryStream=）；
+  效应层以 =IOEffect= 下的 =FSEffect=（=FSOpen=/=FSStat=/=FSExists=/
+  =FSListDir=/=FSMkdir=/=FSRemove=/=FSRename=）、通用 =StreamEffect=
+  （=StreamRead=/=StreamWrite=/=StreamFlush=/=StreamSeek=/=StreamClose=）、
+  =ConsoleEffect= 与 =NetEffect= 走 ADR-088 实例分派；结构化错误归
+  =IOError= 族，宿主能力拒绝保持独立 =CapabilityDenied= 不被吞并。
+  *库面 =zio/io=*：整文件读写以 =read-text=、=read-bytes=、=write-text=、
+  =write-bytes=（支持 =:mode :truncate|:append|:create-new|:atomic=）为
+  主名，保留 =slurp= / =slurp-bytes= / =spit= / =spit-bytes= 为永久兼容
+  别名；提供 =(with-file [f path mode-or-opts] body...)= 及目录/元数据操作
+  （=file-exists?= / =stat= / =list-dir= / =mkdir= / =remove= / =rename=），
+  底层一律经 =perform= 表达。
+  *资源保护与双速执行*：=with-file= 默认套用 ADR-088
+  =Extent(:cleanup :once :reentry :deny)=，防止独占 OS 句柄重复关闭或释放
+  后被续体重入（报 =continuation-reentered-released-resource=）。VM 启动
+  时自动安装根级 =HostIOHandler=（衔接宿主 =IoHost=、授权根与
+  =CapabilitySet=），自定义 Handler 不得绕过宿主授权。同步根级 Handler 走
+  ADR-088 Tier 0 尾恢复零捕获快路径；异步调度器走 =(&once ...)= Tier 2
+  零拷贝移交与 =throw-to= 异常注入。镜像只读资源（=resource-slurp= /
+  =resource-list=）维持镜像数据面不变。
+- 适用：core（ADR-091 目标合同）
+- 实现锚点：待落地（langs/core/src/builtins/io.rs、langs/core/assets/std/io.zio、langs/core/src/vm/）
+- 合同测试：待补合同（effect_io_contract.rs）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-091][ADR-091]]；[[../adrs.org::#adr-088][ADR-088]]；[[../adrs.org::#adr-089][ADR-089]]
 
 *** R-LIB-11 load 与 read-string
 

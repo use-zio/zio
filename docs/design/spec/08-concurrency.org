@@ -8,6 +8,11 @@
 位阶段*：EvalContext 不是 =Send=，同一时刻只有一条执行线；本章写的是
 这个占位实现已可观察的合同，不承诺未来并发执行形态。
 
+*目标分层调度架构（已采纳方向）*：面向纤程软抢占（L0）、Share-Nothing
+多核多 VM 线程池（L1）、OS 多进程隔离池（L2）及基于 =zioge= 摘要的分
+布式计算（L3）的统一效应调度架构见 [[../adrs.org::#adr-092][ADR-092]]
+（全文 [[../drafts/adr-092-tiered-scheduling.org][adr-092-tiered-scheduling.org]]）；随各阶段实施落地时，本章同步占位条款按阶段替换为正式并发合同。
+
 * future 与 promise
 
 *** R-CONC-01 promise / deliver / deref

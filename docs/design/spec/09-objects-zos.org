@@ -125,7 +125,7 @@
 - 实现锚点：langs/core/src/builtins/zos_access.rs:377-441（注册面无写入项）
 - 合同测试：无（缺口不钉）
 - 验证用例：待补用例
-- 相关决定：[[../zos-spec.org]]:80（协议族待裁决）
+- 相关决定：[[../zos-spec.org]]:80（协议族待裁决）；已由 [[../adrs.org::#adr-089][ADR-089]] 裁决补齐 =set-slot!= 与槽协议（见 R-ZOS-10，待落地）
 
 *** R-ZOS-06 类重定义：事务化提交与惰性迁移
 
@@ -213,6 +213,60 @@
 - 合同测试：langs/core/tests/docstring_contract.rs（defclass 的类 doc 与槽 doc；defgeneric 的通用合同与 defmethod 的方法限制）
 - 验证用例：待补用例
 - 相关决定：[[../adrs.org][ADR-080]]（docstring 注释归附制）
+
+*** R-ZOS-10 完整 AMOP、双轨局部装配与精简槽语法（已裁决·待落地）
+
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-089][ADR-089]]）
+- 正文：*完整 AMOP 五大协议族*：建立自举元对象闭环（=StandardObject= /
+  =StandardClass= / =DirectSlotDefinition= / =EffectiveSlotDefinition= /
+  =StandardGenericFunction= / =StandardMethod= / =MethodCombination= /
+  =Layer=），公开类构造/继承、实例与槽（含公开槽写入 =set-slot!= 与
+  =slot-value-using-class= / =set-slot-value-using-class!=）、泛型分派、
+  自定义方法组合（=define-method-combination=）与衔接 ADR-068 的重定义迁移
+  五大可定制泛型元协议族。内置基础值类锁定物理布局不可改写；类与 =Layer=
+  维护快路径位图，未覆写自定义元方法时走固定偏移直读与 PIC。
+  *双轨局部装配（=Assembly=）*：编译期词法装配 =(with-syntax ...)= 负责局部
+  =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器（零运行期开销，不引入全局可
+  变 =*readtable*=）；运行期动态 =Layer=（=deflayer= / =defmethod ... :in L=
+  / =with-layers= / =without-layers=）挂接在 ADR-088 =Fluid= 动态链上，活跃
+  层集合全局 intern 为 =u32= ID（空层 =0= 走原快路径，非零按 =(layer_id,
+  class_versions...)= 命中 O(1) 缓存），仅覆写行为不篡改实例物理布局；
+  =(defassembly ...)= / =(with-assembly ...)= 统一打包语法、=Layer=、ADR-088
+  =handler= 与 tag 展开器；提供 =(active-layers)= 与只读 =(explain-dispatch
+  gf args...)=。
+  *精简槽语法*：支持裸符号槽 =x=、=:init=（惰性默认值）、=:arg=（默认自动推
+  断为 =:<槽名>=，=:arg nil= 显式禁止外部构造传参）、=:scope :instance|:class=、
+  =:readonly true=、=:required true=、=:type T=，并保留 =:reader=/=:writer=/
+  =:accessor= 经典命名；支持 =(:metaclass ...)= 类选项；旧拼写 =:initarg=/
+  =:initform=/=:allocation= 收口至 =zio/shape/cl=。
+  *命名规范*：类型/类/协议/效应/错误/层/装配名遵守缩写全大写 PascalCase
+  （如 =IOStream=、=TCPSocket=、=HTTPRequest=，见 [[file:00-conventions.org][00-conventions]]）。
+- 适用：core（ADR-089 目标合同）
+- 实现锚点：待落地（langs/core/src/zos/、langs/core/src/special/zos_forms.rs、langs/core/assets/compiler/compiler.zio）
+- 合同测试：待补合同（zos_amop_layer_contract.rs）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-089][ADR-089]]；[[../adrs.org::#adr-088][ADR-088]]；[[../adrs.org][ADR-081]]；[[../adrs.org][ADR-085]]
+
+*** R-ZOS-11 Lisp 原生一等类型、行为协议与渐进声明（已裁决·待落地）
+
+- 级别：必须（已裁决·待落地；[[../adrs.org::#adr-093][ADR-093]]，修订 ADR-085 决定 1）
+- 正文：*一等类型代数与协议*：保留 =is-a=（名义类 + C3 继承链）并正式启用
+  =defprotocol= / =extend-protocol= / =satisfies?= 行为协议入口；引入一等
+  类型组合子（=Or=/=?=/=And=/=Not=/=OneOf=/=Vector=/=List=/=Set=/=Map=/
+  =Tuple=/=MapShape=/=Fn=/=Where=）、=deftype=、=(type? v T)= 与
+  =(check-type v T)=，同时约束 =defclass :type= 构造与 =set-slot!= 写入
+  （失败抛 =type-error=）。*零语法侵入声明*：不改 Reader 与 =defun=/=let=/
+  =loop= 原始形态，通过模块头 =(typecheck :off|:warn|:strict)= / =(safety
+  :strict|:boundary|:trust)=、顶层与函数/=let=/=let*=/=loop= 块首统一
+  =declare=（=type=/=ftype=/=returns=/=effects=/=safety=/=ignore=/=ignorable=，
+  函数槽严格用 =#'=）及表达式级 =(the T expr)= 提供渐进静态检查（含
+  Occurrence Typing、可选 =:effects= 闭环与不可变容器 O(1) 类型证人缓存）
+  与编译器特化依据。
+- 适用：core（ADR-093 目标合同，分 Stage 1–3 随 M1–M4 落地）
+- 实现锚点：待落地（langs/core/src/zos/、langs/core/assets/compiler/、contribs/language-server/）
+- 合同测试：待补合同（type_system_contract.rs）
+- 验证用例：待补用例
+- 相关决定：[[../adrs.org::#adr-093][ADR-093]]；[[../adrs.org][ADR-085]]；[[../adrs.org::#adr-089][ADR-089]]；[[../adrs.org::#adr-088][ADR-088]]
 
 * 待核实
 

@@ -16,6 +16,7 @@
 | 事务式类演进 =(update-class ...)= 与旧实例首次触达惰性迁移 | *当前已实测可用* | 缺迁移函数的不兼容变更自动事务回滚 |
 | 三相等谓词收敛（=eq?= / === / ====）与 =Value::Object= O(1) 共享句柄 + 单调 ID | *v0.1 目标预期设计* | M1 Phase 5 收口；当前基线 =(eq? p1 p1)= 实跑为 =false= |
 | 槽写入原语 =set-slot!=、=:reader=/=:writer= 与 =libs/std/protocol.zio= 收口 | *v0.1 目标预期设计* | M1 Phase 5 收口（=setf= 泛化位置留作后续扩展点） |
+| 完整 AMOP 五大协议族、双轨局部装配（=Layer= / =Assembly=）、精简槽语法与缩写全大写命名 | *已采纳目标设计（ADR-089）* | 裸槽默认 =:arg=、=:init=、=:scope :class=、保留 =:reader=/=:writer=/=:accessor=；词法 =with-syntax= + 动态 =with-layers= |
 
 * 5.1 类定义、C3 线性化与槽协议
 
@@ -184,7 +185,44 @@
    (== 1/2 0.5)])   ;; => true
 #+END_SRC
 
+* 5.5 完整 AMOP、双轨局部装配与精简槽语法（ADR-089 目标设计）
+
+在现行 ZOS 基线之上，[[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-089]] 确立了 ZOS 的完整形态，使对象系统同时具备完整 AMOP 可编程性、不污染外部的局部装配能力与更精简的日常语法：
+
+1. *精简槽语法与命名规范*：
+   - 裸符号槽 =x= 自动推断构造参数 =:x=；惰性默认值写作 =:init=，自定义或禁用构造参数写作 =:arg :k= / =:arg nil=，类级共享槽写作 =:scope :class=，约束写作 =:readonly true= / =:required true=，保留 =:reader= / =:writer= / =:accessor= 经典命名（旧 =:initarg=/=:initform=/=:allocation= 收口至 =zio/shape/cl=）。
+   - 类、协议、效应、错误与层命名采用*缩写全大写 PascalCase*（=IOStream=、=TCPSocket=、=HTTPRequest=、=JSONCodec=），完整词与词干截断仅首字母大写（=NetEffect=、=SockRead=）。
+2. *完整 AMOP 与快路径守门*：
+   - 补齐自举元对象闭环与五大标准泛型元协议族（类构造/继承、实例与槽、泛型分派、=define-method-combination= 自定义方法组合、衔接 ADR-068 的重定义迁移）及槽写入原语 =set-slot!=。
+   - 内置基础类锁定物理布局；类与 =Layer= 维护快路径位图，未覆写自定义元方法时直走槽偏移直读与 PIC。
+3. *双轨局部装配（=Assembly=）*：
+   - *词法静态装配* =(with-syntax ...)=：局部 =Shape=、局部宏与 ADR-090 =#tag<...>#= 展开器，编译期消解零运行开销。
+   - *动态 =Layer= 装配* =(deflayer ...)= / =(defmethod ... :in L)= / =(with-layers ...)= / =(without-layers ...)=：挂接在 ADR-088 =Fluid= 动态链上，活跃层集合 intern 为 =u32= ID（空层 =0= 走原快路径，非零按 =(layer_id, class_versions...)= 命中 O(1) 缓存）；只覆写行为、不篡改实例物理布局，并内置 =(active-layers)= 与 =(explain-dispatch gf args...)=。
+   - =(defassembly ...)= / =(with-assembly ...)= 将词法语法、动态 =Layer=、ADR-088 一等 =handler= 与外语 tag 展开器打包为单一作用域装配单元，离开自动恢复原生。
+
+#+BEGIN_SRC zio
+;; 【ADR-089 目标设计，待实现】精简槽语法、动态 Layer 与 Assembly 局部装配
+(defclass IOStream ()
+  ((closed :type Boolean :init false :arg nil)))
+
+(defclass TCPSocket (IOStream)
+  ((fd   :type Integer :required true :readonly true :reader socket-fd)
+   (host :type String  :init "127.0.0.1" :arg [:host :addr])
+   (port :type Integer :required true :readonly true)))
+
+(deflayer AuditLayer)
+
+(defmethod read-chunk :around ((s IOStream) n) :in AuditLayer
+  (let [buf (call-next-method)]
+    (perform :audit/io :bytes (byte-len buf))
+    buf))
+
+;; 仅在 with-layers 作用域内激活审计，外部与并发 Fiber 零污染
+(with-layers [AuditLayer]
+  (read-chunk sock 4096))
+#+END_SRC
+
 * 导航与权威参考
 
 - 上一章：[[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:06-ffi-sandbox-shapes.org][第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层]]
-- 权威设计规范：[[file:../design/spec/09-objects-zos.org][spec/09-objects-zos]] · [[file:../design/zos-spec.org][zos-spec]] · [[file:../design/drafts/adr-081-amop.org][ADR-081]] · [[file:../design/drafts/adr-085-type-hierarchy-slots.org][ADR-085]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
+- 权威设计规范：[[file:../design/spec/09-objects-zos.org][spec/09-objects-zos]] · [[file:../design/zos-spec.org][zos-spec]] · [[file:../design/drafts/adr-081-amop.org][ADR-081]] · [[file:../design/drafts/adr-085-type-hierarchy-slots.org][ADR-085]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]] · [[file:../design/drafts/adr-089-zos-amop-assembly.org][ADR-089]]
