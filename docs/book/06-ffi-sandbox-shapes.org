@@ -1,0 +1,172 @@
+#+TITLE: 第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层
+#+DESCRIPTION: 详解 Zio v0.1 的外语模块说明符（#js/#py/#c）与 . / .! 链式互操作宏、CFFI Tier1 与 Continuation Barrier、默认零权限的 Capability 沙箱与四类执行预算、并发与协作式 Fiber，以及 zio/shape/cl 方言兼容层隔离边界。
+#+ORDER: 7
+
+#+BEGIN_QUOTE
+*阅读指南*：Zio 是一门“薄内核、强边界”的语言：对外通过可审计的 FFI 桥接入 JS / Python / C 与原生宿主，对内通过默认零权限的 =CapabilitySet= 与四类独立预算守住安全边界，对不同 Lisp 方言习惯通过受控的 *Shape 兼容层* 提供友好迁移。
+#+END_QUOTE
+
+* 本章能力状态总表
+
+| 主题 | 状态 | 要点说明 |
+|---|---|---|
+| 现行宿主与外语前缀（=host/=、=rs/=、=py/=、QuickJS/WASM =js/=）与 CFFI Tier1 | *当前已实测可用* | 按 target 与启动器授权装配；CFFI 支持构建期显式 C 桥 |
+| 默认零权限 =CapabilitySet=（8 权限位）、fail-closed 与四类执行预算 | *当前已实测可用* | 绑定始终在场，未授权调用报 =capability-denied=，绝不伪装 =symbol-not-found= |
+| Continuation Barrier 四关卡与 5 入口标签 | *当前已实测可用* | =:host-callback= / =:js-callback= / =:py-sidecar= / =:wasm-export= / =:c-callback= |
+| 协作式调度器、=promise=/=deliver=/=deref=/=future-call= 与同步 =chan= | *当前已实测可用* | 单线程堆（=Value= 恒 =!Send=）；支持作用域取消与自 =deref= 死锁检测 |
+| =libs/std/cl.zio= 基础 CL 宏（=dolist= / =prog1= / =prog2= / =ignore-errors=） | *当前已实测可用* | 当前经 =(require :std.cl)= 引入 |
+| 外语模块说明符 =#js"..."=/=#py"..."=/=#c"..."= 与 =.= / =.!= 链式机制宏（10 种展开形） | *v0.1 目标预期设计* | M1 Phase 4 收口；底层委托 =ffi/{get,set!,invoke,new}= |
+| 模块头 =(shape cl)=（=zio/shape/cl=）隔离层与四条红线 | *v0.1 目标预期设计* | M1 Phase 5 收口 |
+| 浏览器 WASM Callback Registry 与 JS Promise/微任务调度桥 | *v1.0（M2）生态延伸* | 复用 v0.1 冻结的 =(await p) ≡ (perform 'zio/await p)= 与屏障契约 |
+
+* 6.1 跨语言 FFI：外语模块说明符与 =.= 链式互操作
+
+** 6.1.1 一等外语模块说明符（v0.1 目标预期设计，M1 Phase 4）
+
+在声明式 =(require ...)= 中直接引入 JS、Python、C 外部包（保留 =#js/name= 简写）：
+
+#+BEGIN_SRC zio
+;; 【v0.1 目标预期设计 — M1 Phase 4 收口】一等外语模块引入
+(module app/analytics
+  (require [#js"lodash-es" :as _]
+           [#js"@sigma/core" :as sigma]
+           [#py"numpy" :as np]
+           [#c"sqlite3" :as sql]))
+#+END_SRC
+
+四条硬边界：
+1. *单槽 + 强制别名*：外语模块均为单槽模块，强制使用 =:as=，禁止 =:refer :all=（仅在构建期可静态获知导出表时允许显式 =:refer=）。
+2. *按构建目标静态装配*：依赖在构建期 vendor 并写入 =zio.lock= schema 2 的 =:foreign= 节；浏览器 =browser= 目标生成 ESM 桥，=native= 目标走 QuickJS / Python sidecar / CFFI Tier1 包装桥，=wasm-wasi= 目标在构建期直接拒绝 browser-only 依赖。
+3. *值跨界与句柄隔离*：布尔、精确整数/浮点、字符串、字节缓冲按严格规则转换（非有限数与不可表示值类型化拒绝）；复合外语对象驻留为不透明句柄，深度互转显式调用 =js->zio= / =zio->js=。
+4. *能力位 fail-closed*：未授予对应外语能力位（如 =:ffi-js= / =:ffi-py= / =:ffi-c=）时调用直接报类型化 =capability-denied=。
+
+** 6.1.2 =.= / =.!= 链式机制宏（v0.1 目标预期设计，M1 Phase 4）
+
+为保持核心仅有 18 个特殊形式，Zio 将跨语言属性访问、方法调用与点链糖全部收口为独立机制宏 =.= / =.!=，底层仅委托 4 个薄宿主原语：=ffi/get=、=ffi/set!=、=ffi/invoke=、=ffi/new=。
+
+完整 10 种展开形：
+
+| 写法 | 展开等价 | 用途与说明 |
+|---|---|---|
+| =(. obj prop)= | =(ffi/get obj "prop")= | 读取属性 |
+| =(. obj (method a b))= | =(ffi/invoke obj "method" a b)= | 调用方法（保留 =this = obj=） |
+| =(. obj a b (c 1 2) d)= | 链式嵌套 =ffi/get= / =ffi/invoke= | 多级链式访问 |
+| =(.! obj a b val)= | =(ffi/set! (. obj a) "b" val)= | 属性写入 |
+| =(.method obj a b)= | =(. obj (method a b))= | 点前缀方法糖，天然适配 =->= 管道 |
+| =a.b.c=（值位） | =(. a b c)= | 点链符号（不以数字开头、不以 =.= 起止，保护浮点与点对） |
+| =(a.b.c x y)=（头位） | =(. a b (c x y))= | 保留接收者 =this = (. a b)= |
+| =#'_/debounce= | 外语模块导出包装为 Zio 函数 | 兼容 Lisp-2 高阶函数传递 |
+| =#'obj.fn= / =#'(. obj fn)= | 绑定 =this = obj= 的闭包 | 等价 JS =obj.fn.bind(obj)= |
+| =#'.trim= | =(fn [t & args] (apply #'ffi/invoke t "trim" args))= | 未绑定方法选择器，便于 =(map #'.trim xs)= |
+
+** 6.1.3 当前基线外语前缀与 CFFI Tier1（当前已实测可用）
+
+在 M1 Phase 4 落地统一 =.= 宏之前，当前基线已按宿主环境提供四族实测可用前缀：
+- *=host/=*：原生嵌入授权原语族（存储、网络传输、实验、执行隔离等），除 =host/evaluate-isolated= 外全部受策略门控；
+- *=rs/=*：=host/= 的首批别名视角（=rs/http-request=、=rs/db-*=、=rs/read-bytes=、=rs/write-atomic=、=rs/getenv= 等）；
+- *=py/=*：双授权（=--app-py-python= + =--app-py-bridge=）隔离 NDJSON sidecar（=py/start= / =py/eval= / =py/call= / =py/close=）；
+- *=js/=*：浏览器 WASM 目标走 =globalThis= 直通（=js/eval= / =js/prop= / =js/set= / =js/call= / =js/dom-set-text=），Native 目标走 QuickJS 句柄引擎（=js/new= / =js/eval= / =js/call= / =js/call-this=）；
+- *CFFI Tier1（ADR-082）*：支持构建期声明可审计 C 桥（仅 Zio 调用 C）；允许 =i8..i64=/=u8..u64=/=f32=/=f64=/=cstring=/=bytebuffer=/=opaque-handle=/=void=，拒绝裸 =struct=/=union=/函数指针；C 分配内存必须显式释放（不由 Zio GC 释放，释放后用报 =cffi-use-after-free=，双释报 =cffi-double-free=），句柄严禁进入 =.zioge= 镜像。
+
+* 6.2 Capability 沙箱与四类执行预算（当前已实测可用）
+
+** 6.2.1 默认零权限与 8 个核心能力位（ADR-084）
+
+Zio 沙箱采用 *不可变最小授权（Capability-based Security）*：会话构造时默认持有 =CapabilitySet::empty()=，候选代码、第三方库、宏与 MOP 均无法自行扩大权限。
+
+| 位序 | 能力位名称 | 用途 | 脚本 CLI =--grant= 对应 |
+|---:|---|---|---|
+| 0 | =FileRead= | 读取授权根内文件（规范化防 symlink 逃逸） | 宿主策略授予 |
+| 1 | =FileWrite= | 写入授权根内文件 | 宿主策略授予 |
+| 2 | =Network= | 网络请求 | 宿主策略授予 |
+| 3 | =ProcessSpawn= | 启动子进程 | 宿主策略授予 |
+| 4 | =JsEngine= | 调用嵌入式 JS 引擎 | 宿主策略授予 |
+| 5 | =ContinuationEscape= | 仅解除 Continuation Barrier Gate 2（不解除 Gate 3 归属校验） | 宿主会话显式配置 |
+| 6 | =Argv= | 读取脚本命令行参数 =(host/argv)= | =--grant argv= |
+| 7 | =Exit= | 以退出码终止脚本 =(host/exit code)= | =--grant exit= |
+
+*fail-closed 核心保证*：
+- 能力门控的符号（例如 =host/argv=、=host/exit=）始终保持绑定；未授予对应能力时调用会抛出类型化错误 =capability-denied=，*绝不伪装成 =symbol-not-found=*。
+- =require= 模块永远不会隐式携带或提升能力；程序内可通过 =(language-capabilities)= 内省当前环境可见能力。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】默认零权限下调用未授权能力报 capability-denied，可结构化捕获
+(println
+  [(try
+     (host/argv)
+     (catch error e (get e :type)))
+   (map? (language-capabilities))])
+;; 预期 stdout:
+;; ["error" true]
+#+END_SRC
+
+** 6.2.2 四类独立执行预算（绝不相互替代）
+
+嵌入式运行或沙箱评估时，四类资源限制分别记账与触发：
+1. *fuel（步数预算）*：CLI =--step-limit=（默认 =100000=）；
+2. *deadline（墙钟超时）*：CLI =--timeout-ms=（默认 =30000=），超限报 =TimedOut=；
+3. *cancellation（外部取消令牌）*：在共享检查点响应外部取消，报 =Cancelled=（会话仍可复用）；
+4. *recursion depth（递归调用深度）*：CLI =--depth-limit=（默认 =100000=）；尾循环不耗调用深度。
+
+*清理优先级（ADR-064）*：预算耗尽后“终止优先”——仍按动态深度执行已挂接的清理钩子，但只消耗剩余预算、不额外补发；若清理过程再次失败，单层折叠为 =WithCleanupError { cause, cleanup, span }=。注意：不返回检查点的阻塞型 native 调用无法靠 fuel 抢占，需依赖操作系统进程隔离兜底。
+
+* 6.3 协作式并发：Promise、Future、Channel 与 Scheduler（当前已实测可用）
+
+Zio 运行时遵循 *单线程堆不变式*（=Value= 恒 =!Send=，跨线程仅通过消息或镜像/wire 序列化转移）。当前基线提供三组并发原语：
+- *=promise= / =deliver= / =deref= / =future-call=*：在协作调度器纤程内，=(future-call thunk)= 派生独立纤程，=(deref f)= 未就绪时主动 park（不忙等），自 =deref= 报死锁 ={:type :deadlock}=；在无调度器的同步宿主下则急切求值。
+- *=chan= / =send!= / =recv!=*：当前为同步占位通道（有界满写报错、空读返 =nil=，完整背压阻塞通道随并发正式化演进）。
+- *=scheduler-new= / =scheduler-spawn!= / =scheduler-run!= / =scope-new= / =scope-cancel!=*：提供协作式 FIFO 纤程调度与结构化作用域取消。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】Promise 交付、同步通道与协作式调度器
+(let [p (promise)
+      ch (chan 2)
+      sched (scheduler-new)
+      log (make-cell [])]
+  (deliver p :ready)
+  (send! ch 10)
+  (send! ch 20)
+  (scheduler-spawn! sched (fn [] (cell-set! log (conj (cell-get log) :task-1))))
+  (scheduler-spawn! sched (fn [] (cell-set! log (conj (cell-get log) :task-2))))
+  (let [ran (scheduler-run! sched)]
+    (println [(deref p) (recv! ch) (recv! ch) (recv! ch) ran (cell-get log)])))
+;; 预期 stdout:
+;; [:ready 10 20 nil 2 [:task-1 :task-2]]
+#+END_SRC
+
+* 6.4 Shape 兼容层与 =zio/shape/cl=
+
+** 6.4.1 Shape 隔离契约（v0.1 目标预期设计，M1 Phase 5）
+
+为让熟悉 Common Lisp（以及未来 Clojure / Scheme）的开发者快速上手，同时守住 Zio 核心语义的纯粹性，=v0.1.0= 引入受控的 *Shape 兼容层*：
+
+- *启用方式*：在声明式模块头写 =(shape cl)=（每模块至多一个 Shape）；底层即导入标准模块 =zio/shape/cl=，插入 prelude 与模块自身定义之间。
+- *仅允许的三类操作*：
+  1. *别名再导出*：如 =eql= → ===、=identical?= → =eq?=、=lambda= → =fn=；
+  2. *方言宏*：如 =dolist=、=prog1=、=prog2=、=ignore-errors=、=handler-case=、=destructuring-bind=；
+  3. *显式声明遮蔽的 prelude 名字*。
+- *绝不可逾越的四条红线*：
+  1. 不得改变命名空间模型（仍为彻底 Lisp-2，必须写 =#'= 与 =funcall=）；
+  2. 不得改变真值规则（仅 =nil= 与 =false= 为假）；
+  3. 不得改变数值塔或三相等谓词/=Hash= 契约；
+  4. 不得修改核心 Reader 词法。
+
+** 6.4.2 当前基线可用的 CL 风格工具（当前已实测可用）
+
+当前基线中，=libs/std/cl.zio=（以及核心暂留的 CL 别名如 =mapcar=、=1+=、=length=、=member=）已可直接使用；下例演示当前基线无需额外路径配置即可运行的 CL 风格原生函数（=libs/std/cl.zio= 的 =dolist=/=prog1=/=prog2=/=ignore-errors= 可在传入 =--lib-dir libs= 后经 =(require :std.cl)= 引入）：
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】当前基线内建 CL 风格常用函数（M1 Phase 5 起归拢至 zio/shape/cl）
+(println
+  [(mapcar #'1+ '(10 20 30))
+   (length '(a b c))
+   (member 'b '(a b c d))
+   (string-upcase "zio")])
+;; 预期 stdout:
+;; [(11 21 31) 3 (b c d) "ZIO"]
+#+END_SRC
+
+* 导航与权威参考
+
+- 上一章：[[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图]]
+- 权威设计规范：[[file:../design/spec/08-concurrency.org][spec/08-concurrency]] · [[file:../design/spec/13-ffi-embed.org][spec/13-ffi-embed]] · [[file:../design/spec/14-profiles.org][spec/14-profiles]] · [[file:../design/drafts/adr-082-cffi-tier1.org][ADR-082]] · [[file:../design/drafts/adr-084-unbound-capability.org][ADR-084]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]

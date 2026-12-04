@@ -1,0 +1,251 @@
+#+TITLE: 第 3 章：统一控制流、代数效应与条件重启
+#+DESCRIPTION: 全面讲解 Zio v0.1 的基础分支循环与尾调用优化、代数效应内核（handle/perform/resume/discard/%handles-effect?）、可配置 Extent 清理与 Fluid 动态变量、call-cc 与 Continuation Barrier，以及 try/catch/finally 与 Condition/Restart 体系。
+#+ORDER: 4
+
+#+BEGIN_QUOTE
+*阅读指南*：Zio =v0.1.0= 将异常、重启、资源清理、动态变量、生成器与异步统一归约到 *1 个核心特殊形式（=handle=）+ 3 种 VM 动态帧（=EffectHandler= / =Extent= / =Fluid=）*。本章先讲已实测可用的分支/循环与 S1/S2 代数效应，再清晰铺陈 M1 待收口的 =Extent= / =Fluid= / 控制流全宏化目标契约。
+#+END_QUOTE
+
+* 本章能力状态总表
+
+| 主题 | 状态 | 要点说明 |
+|---|---|---|
+| =if= / =do= / =and= / =or= / =cond= / =when= / =unless= 与 =loop=/=recur= + TCO | *当前已实测可用* | =loop= 入口并行绑定、体为单式；真尾位保证常量栈空间 |
+| 标签化 =handle=（主体在前、=(:options)=、=:on=、尾置 =:return=） | *当前已实测可用* | S1 已合入主干；子句在当前 handler 外侧运行，支持 multi-shot 与 O(1) 尾链 |
+| 普通函数化 =perform= / =resume= / =%handles-effect?= 与 =funcall=/=apply= 穿透 | *当前已实测可用* | S2 已合入主干；=zio/error= 效应续体禁止 =resume= |
+| =call-cc=、=dynamic-wind=、=unwind-protect= 与 Continuation Barrier 5 标签 | *当前已实测可用* | 捕获即深拷贝（ADR-079）；屏障四关卡已落地 |
+| 现行 =try/catch=（7 具名类别，正序匹配）与 =with-handlers=/=restart-case= | *当前已实测可用* | 当前仍由 VM 旧动态帧承载，待 M1 宏化到效应内核 |
+| 可配置 =Extent= 四格（=:cleanup= × =:reentry=）、=(discard k)= 与资源宏配置槽 | *v0.1 目标预期设计* | M1 S3 / S6c 收口 |
+| =DynFrame::Fluid= 动态变量与 Fiber 继承隔离（=binding=） | *v0.1 目标预期设计* | M1 S4 收口 |
+| 结构化 ZOS 错误走 =perform 'zio/error=、去除 =*error*=、=map=/=reduce= 字节码穿透、上层控制流全宏化 | *v0.1 目标预期设计* | M1 S5 / S6a / S6b / S6c / S7 收口 |
+
+* 3.1 基础分支、顺序与 =loop=/=recur=
+
+** 3.1.1 分支与短路求值（当前已实测可用）
+
+- =(do e1 e2 ...)=：顺序求值并返回末式结果；空 =(do)= 返回 =nil=（Zio 没有 =begin= 或 =progn=）。
+- =(if test then else?)=：两参时为假返回 =nil=。
+- =(cond (test1 body1...) (test2 body2...) (else fallback...))=：=else= 恒命中，全部未命中返回 =nil=。
+- =(and ...)=（空为 =true=）与 =(or ...)=（空为 =nil=）在头位执行短路求值，返回决定结果的实际值。
+- =(when test body...)= 与 =(unless test body...)=：单分支多表达式语法糖。
+
+** 3.1.2 =loop=/=recur= 与尾调用优化 TCO（当前已实测可用）
+
+- =(loop bindings body)=：
+  - =bindings= 采用*并行绑定*，且绑定名必须为简单符号（不支持解构）；
+  - =body= 必须是*单一表达式*（需要顺序执行多步时显式包 =(do ...)=）；
+  - =(recur new-v1 new-v2 ...)= 仅允许出现在 =loop= 尾位置，参数个数必须与绑定一致。
+- *TCO 保证*：函数真实尾位置的调用与 =recur= 均在 VM 复用当前栈帧，数十万次迭代不溢出；位于非尾位置（如 =let= 初值）的 =loop= 退出调用绝不误发尾调用。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】loop/recur 计算斐波那契与条件分支
+(defun fib [n]
+  (loop [i 0 a 0 b 1]
+    (if (= i n)
+      a
+      (recur (+ i 1) b (+ a b)))))
+
+(println
+  [(fib 0)
+   (fib 10)
+   (cond
+     ((< 5 0) :neg)
+     ((= 5 5) :exact)
+     (else :other))
+   (and 1 2 :ok)
+   (or nil false :fallback)])
+;; 预期 stdout:
+;; [0 55 :exact :ok :fallback]
+#+END_SRC
+
+* 3.2 代数效应内核（=handle= / =perform= / =resume= / =discard=）
+
+代数效应把“发出需要处理的请求（=perform=）”与“决定怎样响应以及是否回到请求点继续执行（=handle= + =resume=）”彻底分离。
+
+** 3.2.1 =handle= 定案文法与核心语义（当前已实测可用）
+
+#+BEGIN_SRC text
+(handle body
+  (:options)?
+  (:on op params k form+)*
+  (:return (v)|[v] form+)?)
+#+END_SRC
+
+必须掌握的六条关键规则：
+1. *主体在前，唯一单一表达式*：首参数恒为 =body=（多式用 =do=），至少写一个 =:on= 或 =:return= 子句。
+2. *配置槽 =(:options)=*：位于 =body= 之后、子句之前；=v0.1.0= 仅允许省略或空的 =(:options)=（传入预留键如 =:restore-handler= 或 =:resume-limit= 报 =unsupported-handle-option=）。
+3. *关键字与符号效应 ID 严格隔离*：=:ask= 与 ='ask= 是两个完全独立的效应名。
+4. *参数表与独立续体 =k=*：=:on= 的 =params= 支持向量解构表 =[]=、空括号 =()= 与 CL 括号参数表；=k= 独立排在参数表后，不计入用户 arity，也对 =&optional= 的 =initform= 不可见。
+5. *外侧切出执行*：进入 =:on= 或 =:return= 子句前，VM 自动将动态帧切至当前 =handle= *外侧*——在子句内再次 =perform= 同名效应会向上交给外层处理器，绝不自捕获死循环。
+6. *=:return= 触发规则*：=body= 正常结束（包括每次 =resume= 后正常结束）都在当前 =handle= 外侧运行一次 =:return=；若 =:on= 子句不调 =resume= 直接返回（abort），则跳过 =:return=，直接返回该子句值。
+
+** 3.2.2 一等函数原语（当前已实测可用 + 目标 =discard=）
+
+- =(perform op arg...)=：普通函数（在函数槽，可取 =#'perform=，可经 =funcall=/=apply= 调用），=op= 在运行期求值为符号或关键字。
+- =(resume k val)=：恢复效应续体 =k=，等价 =(funcall k val)=。*效应续体严格单参*（无载荷传 =nil=，多值仅投递主值）；默认支持 *multi-shot*（可多次调用，每次均重新套回当前深处理器并返回该分支的 =handle= 结果）。
+- =(%handles-effect? op)=：私有查询原语，检查外层动态链是否存在处理 =op= 的语言处理器（不含当前子句自身，也不混同调度器内置操作）。
+- *【v0.1 目标预期设计】* =(discard k)=（M1 S3 收口）：显式关闭效应续体 =k= 并立即触发其截获栈段中全部存活 =Extent= 的清理钩子（重复调用返回 =nil=，关闭后再 =resume= 报 =effect-continuation-closed=）。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】multi-shot 效应、尾置 :return、外侧 re-perform 与关键字/符号隔离
+;; 1. 非确定性选择（multi-shot + :return 装箱）
+(println
+  (handle
+    (let [a (perform :choose 1 2)
+          b (perform :choose 10 20)]
+      (+ a b))
+    (:on :choose [x y] k
+      (concat (resume k x) (resume k y)))
+    (:return [v]
+      [v])))
+
+;; 2. 关键字 :ask 与符号 'ask 隔离；空括号 () 与 [] 均合法；#'perform 穿透 funcall
+(println
+  (handle [(funcall #'perform :ask) (perform 'ask)]
+    (:on :ask () k (resume k :from-keyword))
+    (:on ask  [] k (funcall k :from-symbol))))
+
+;; 3. 外侧切出：内层 :on 子句 re-perform 给外层，且 %handles-effect? 对自身不可见
+(println
+  (handle
+    (handle (perform :log "hi")
+      (:on :log [msg] k
+        (let [inner-sees (%handles-effect? :log)]
+          (resume k [inner-sees (perform :log (str "wrapped:" msg))]))))
+    (:on :log [msg] k
+      (resume k (str "outer:" msg)))))
+;; 预期 stdout:
+;; [11 21 12 22]
+;; [:from-keyword :from-symbol]
+;; [true "outer:wrapped:hi"]
+#+END_SRC
+
+** 3.2.3 续体捕获、回调穿透与 =Extent= / =Fluid= 边界
+
+- *捕获即深拷贝（ADR-079，当前已实测可用）*：VM 采用堆上连续帧链 + 操作数栈，续体捕获（=handle= / =call-cc= / =pause= / =park=）统一深拷贝帧段；若子句静态不引用 =k=，走零捕获异常快路径。尾位置 =perform= / =resume= 链保持 O(1) 栈深。
+- *回调穿透边界（2026-12-03 方案 A）*：
+  - =funcall= / =apply= / =#'perform= 已下沉至 VM 帧内分发，无缝穿透外层 =handle=（*当前已实测可用*）。
+  - =map= / =reduce= 当前仍为 Rust 原生函数，回调内 =perform= 会触及 native 边界报错；M1 S6b 将其迁入 =core.zio= 字节码后即可无缝穿透（*v0.1 目标预期设计*）。
+  - =Extent= 钩子与外语/宿主 native 回调严守 Continuation Barrier，始终禁止越界逃逸。
+
+* 3.3 动态作用域清理（=Extent=）与动态变量（=Fluid=）
+
+** 3.3.1 当前基线：=dynamic-wind=、=unwind-protect= 与 =call-cc=（当前已实测可用）
+
+在 M1 S3 落地统一 =Extent= 帧之前，当前基线并存两个经典清理原语以及一等整续体 =call-cc=（即经典 call/cc）：
+
+- =(dynamic-wind before thunk after)=：每次进入执行 =before=、每次离开执行 =after=；通过 =call-cc= 跳出再跳回时自动配对重放。
+- =(unwind-protect body cleanup...)=：无论 =body= 正常返回还是异常逃逸，保证 =cleanup= 至多执行一次（一次性放电，续体重入不再重跑）。
+- =(call-cc (fn [k] ...))=：捕获整个当前续体（支持多值返回，见 ADR-073；注意 =resume= 仅接受 =handle= 效应续体，调用 =call-cc= 续体请用 =funcall=）。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】call-cc 提前逃逸、unwind-protect 清理与 dynamic-wind 配对进出
+(let [log (make-cell [])]
+  (defun push-log! [x]
+    (cell-set! log (conj (cell-get log) x)))
+  (let [escaped (call-cc
+                  (fn [exit]
+                    (unwind-protect
+                      (do (push-log! :body)
+                          (funcall exit 42))
+                      (push-log! :cleanup))))]
+    (dynamic-wind
+      (fn [] (push-log! :enter))
+      (fn [] (push-log! :work))
+      (fn [] (push-log! :leave)))
+    (println [escaped (cell-get log)])))
+;; 预期 stdout:
+;; [42 [:body :cleanup :enter :work :leave]]
+#+END_SRC
+
+** 3.3.2 可配置 =Extent= 四格与资源宏配置槽（v0.1 目标预期设计，M1 S3 / S6c）
+
+=v0.1.0= 将 =dynamic-wind=、=unwind-protect= 与独占资源清理合并为单一 VM 帧 =DynFrame::Extent=（底层原语 =%with-extent=），统一使用正交短词表 =:cleanup= × =:reentry= 以及 =:on-enter= / =:on-exit=：
+
+| =:cleanup= | =:reentry= | 合法性 | 语义与对应上层原语 |
+|---|---|---|---|
+| =:each-exit= | =:allow= | 合法 | 每次离开跑 =:on-exit=，重入时重放 =:on-enter=（=dynamic-wind=） |
+| =:once= | =:allow= | 合法 | =:on-exit= 至多执行一次，允许后续续体重入且不再重放（=unwind-protect= / =finally=） |
+| =:once= | =:deny= | 合法 | =:on-exit= 至多执行一次；释放后若续体试图重入立即报 =continuation-reentered-released-resource=（=with-open= / =with-lock= / =with-transaction= 默认） |
+| =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
+
+- *清理触发时机*：=perform= 交出控制权至 =:on= 子句时*不展开栈*（保证 =handler-bind= 在信号点执行）；仅当控制越过 =handle= 边界（直接返回/逃逸/预算终止）或调用 =(discard k)= 时按动态深度内到外执行全部存活 =Extent= 退出钩子，离界双错单层折叠为 =WithCleanupError { cause, cleanup, span }=。
+- *资源宏配置槽*：置于绑定向量第 3 项，固定资源宏只接受 =:once=（传入 =:each-exit= 报 =invalid-resource-option=）：
+
+#+BEGIN_SRC zio
+;; 【v0.1 目标预期设计 — M1 S6c 收口】资源宏默认 :cleanup :once、:reentry :deny
+(with-open [s (open-stream path) (:options :reentry :deny)]
+  (read-all s))
+#+END_SRC
+
+** 3.3.3 =Fluid= 动态变量（v0.1 目标预期设计，M1 S4）
+
+- =defvar= / =defparameter= 声明动态变量，=(binding [*log-level* :debug] body...)= 压入 =DynFrame::Fluid=。
+- 续体捕获与恢复保留对应时刻的动态绑定链；新建 Fiber 继承创建时刻的只读冻结快照，子 Fiber 内部重绑与修改绝不影响父 Fiber。
+
+* 3.4 错误处理、Condition 与 Restart
+
+** 3.4.1 当前基线：=try/catch= 与 Condition/Restart（当前已实测可用）
+
+当前基线提供两层错误处理机制：
+
+1. *=try= / =catch=*：按*书写正序首个匹配*分派；支持 7 个具名类别（=any=、=error=、=symbol-not-found=、=uninitialized-binding=、=type-error=、=wrong-arg-count=、=division-by-zero=）。推荐使用三元形式 =(catch 类别 e body...)= 显式绑定错误映射 ={:type ... :message ...}=（避免依赖二元形式的旧魔术变量 =*error*=）。
+2. *Condition / Restart（Common Lisp 风格）*：
+   - =(restart-case body (restart-name (args...) handler-body...))= 在底层定义可恢复策略；
+   - =(with-handlers ((condition-type (fn [c] ...))) body...)= 在高层绑定信号点处理器（不展开栈）；若处理器正常返回则表示拒绝，继续向外层传播；若调用 =(invoke-restart 'name args...)= 则直接跳转至对应重启点并恢复计算；
+   - =(find-restart 'name)= 检查当前动态范围内是否存在可用重启。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】try/catch 正序匹配 + with-handlers / restart-case 信号点恢复
+(defun safe-div [a b]
+  (restart-case
+    (if (= b 0)
+      (signal-condition! 'division-by-zero "divide by zero")
+      (/ a b))
+    (use-value (v) v)
+    (skip () :skipped)))
+
+(println
+  [(try
+     (/ 1 0)
+     (catch division-by-zero e [:div0 (get e :type)])
+     (catch any e [:other (get e :type)]))
+   (with-handlers
+     ((division-by-zero (fn [c] (invoke-restart 'use-value 999))))
+     (+ 1 (safe-div 10 0)))])
+;; 预期 stdout:
+;; [[:div0 "division-by-zero"] 1000]
+#+END_SRC
+
+** 3.4.2 统一结构化错误与控制流全宏化（v0.1 目标预期设计，M1 S5 / S6a / S6c）
+
+M1 收口后，全部错误与控制流统一归口到代数效应内核之上：
+- *结构化条件实例*：非致命运行时错误统一构造为 ZOS 条件类实例（=condition= ⊃ =error= ⊃ =type-error= / =arithmetic-error= ⊃ =division-by-zero= / =unhandled-effect= 等），通过 =(perform 'zio/error cond)= 分发。=:message= 为纯文本（不含调试引号与行号尾缀），位置归 =:span=，载荷归 =:data=；对 ='zio/error= 调用 =resume= 报 =effect-cannot-resume=。
+- *普通 =signal= vs =error=*：可继续条件 =(signal cond)= 一路未被处理时原地返回 =nil=、不触发清理；=(error cond)= 未被处理则以原条件逃逸并触发 =Extent= 清理（旧 =error!= 退役，魔术变量 =*error*= 移除）。
+- *全部上层控制流宏化*：=try/catch/finally=（按 ZOS 类层级正序匹配）、=with-handlers=、=restart-case=、=unwind-protect=、=with-open=/=with-lock=/=with-transaction=、=block=/=return-from=、=generator=/=yield=、=await=（=(perform 'zio/await p)=）全部以 =zio/core= 宏实现（=dynamic-wind= 保留薄普通函数）。
+
+#+BEGIN_SRC zio
+;; 【v0.1 目标预期设计 — M1 S5/S6c 收口】ZOS 类层级 try/catch/finally（无 *error*）
+(try
+  (risky-compute x)
+  (catch division-by-zero e
+    [:zero-div (slot-value e :message)])
+  (catch error e
+    [:other-error (slot-value e :message) (slot-value e :data)])
+  (finally
+    (release-temp!)))
+#+END_SRC
+
+* 3.5 Continuation Barrier 四关卡（当前已实测可用）
+
+当 Zio 代码运行在宿主或外语回调（如 JS 事件、C 回调、WASM 导出）内部时，若把内部捕获的续体带出回调之后再调用，会破坏宿主的栈帧与生命周期不变式。Zio 通过统一 *Continuation Barrier* 四关卡（ADR-065 / ADR-079 / ADR-082）防止越界：
+
+1. *Gate 1（捕获标记）*：在回调动态域内捕获的续体自动打上边界标签（固定 5 入口词表：=:host-callback=、=:js-callback=、=:py-sidecar=、=:wasm-export=、=:c-callback=）。
+2. *Gate 2（调用越界拒绝）*：域退出后在任何 invoke 点重入该续体即报 ={:type :continuation-barrier :boundary <入口>}=（span 指向捕获点；仅会话级例外能力位 =ContinuationEscape= 可解除 Gate 2）。
+3. *Gate 3（归属校验，不可豁免）*：跨运行轮次（=run_token=）或跨 Fiber 调用续体一律报 =effect-continuation-wrong-run= / =effect-continuation-wrong-fiber=。
+4. *Gate 4（表示边界）*：续体不可序列化进 =.zioge= 静止镜像，也无 JSON / FFI 值形态。
+
+* 导航与权威参考
+
+- 上一章：[[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]]
+- 权威设计规范：[[file:../design/spec/07-control.org][spec/07-control]] · [[file:../design/spec/11-errors.org][spec/11-errors]] · [[file:../design/drafts/adr-079-stack-cont.org][ADR-079]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]

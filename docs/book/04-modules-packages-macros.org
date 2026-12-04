@@ -1,0 +1,185 @@
+#+TITLE: 第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏
+#+DESCRIPTION: 详细讲解 Zio v0.1 的全 / 路径声明式模块头、双槽导入导出与遮蔽优先级、工程级包管理与 zio.lock schema 2，以及 defsyntax 默认卫生模式宏与 defmacro 显式不卫生过程宏的用法与边界。
+#+ORDER: 5
+
+#+BEGIN_QUOTE
+*阅读指南*：本章涵盖 Zio 组织大型程序的两个核心支柱——*模块与包锁定*，以及*双轨宏系统*。模块系统正处于从点分 =:a.b= 向全 =/= 路径声明式模块迁移的过渡期，文中逐项对照了当前基线实测写法与 =v0.1.0= 冻结目标写法。
+#+END_QUOTE
+
+* 本章能力状态总表
+
+| 主题 | 状态 | 要点说明 |
+|---|---|---|
+| 现行点分模块 =(module :a.b :export [...] ...)= 与 =require= / =export= / =load= | *当前已实测可用* | AST/meta/VM 三面等价；循环依赖检测与模块根路径防逃逸已落地 |
+| 作者包声明 =package.zio=、项目清单 =zio.pkg= 与 =zio.lock= schema 1 | *当前已实测可用* | 支持 =zio pkg check/install/verify/pack= 与完整性 sidecar |
+| =defsyntax= 模式宏（模板引入绑定自动卫生、字面量词、末尾 =...=） | *当前已实测可用* | 展开期失败归定义位、运行期失败归调用点 |
+| =defmacro= 过程宏、准引用 =`= / =,= / =,@=、=gensym=、=macroexpand-1=/=macroexpand= | *当前已实测可用* | L0 冻结合同，显式不卫生出口 |
+| 全 =/= 路径模块、纯字面量声明式模块头、=./=/=../=/=self/=、=:as= 零污染、双槽导入、=::kw=、退役 =defpackage= | *v0.1 目标预期设计* | M1 Phase 3 收口 |
+| =defsyntax= 模板自由标识符按*宏定义所在模块*解析（完整定义处卫生） | *v0.1 目标预期设计* | M1 Phase 3 收口（消除 =core--*= 私有辅助泄漏） |
+| 传递依赖、多主版本共存（=@2=）、=edition= 门控与 =zio.lock= schema 2（含 =:foreign=） | *v0.1 目标预期设计* | M1 Phase 4 收口 |
+
+* 4.1 全 =/= 路径声明式模块系统
+
+** 4.1.1 命名几何：全 =/= 路径、零映射（v0.1 目标预期设计，M1 Phase 3）
+
+=v0.1.0= 将包、模块与成员限定名全部统一到 =/= 分隔，永久淘汰探索期的点分模块名 =:a.b=，同时把 =.= 完整解放给外语与对象链式互操作：
+
+| 层级 | v0.1 目标写法 | 文件与解析规则 |
+|---|---|---|
+| 包 | =zio/rill=、=vendor/http= | 包全局标识 |
+| 模块 | =zio/rill/cli= | 零字符映射对应 =<包根>/zio/rill/cli.zio= |
+| 成员限定名 | =zio/rill/cli/run= 或别名 =cli/run= | 表达式位置按*最后一个 =/=* 切出成员名；单 =/= 为除法，=m//= 为模块 =m= 的 =/= 成员 |
+| 内建单段根 | =std/str=、=host/read=、=js/eval=、=rs/getenv=、=py/call= | 已授权宿主/内建命名空间 |
+| 同包相对路径 | =./util=、=../common= | 相对当前模块目录解析；严禁越过包根；内联模块拒绝相对路径 |
+| 同包包根锚定 | =self/config= | 锚定当前包根，目录重构稳定且内联模块可用 |
+
+三条模块铁律：
+1. *封装边界*：表达式中的单段前缀先查本文件 =require= 别名，再查已引入单段根；多段前缀须匹配本文件已 =require= 的完整模块路径，*禁止绕过 =require= 直读全局模块表*。
+2. *限定名遵守 Lisp-2*：头位 =(cli/run args)= 读导出函数槽；值位 =cli/*mode*= 读导出值槽；=#'cli/run= 取导出函数对象。
+3. *热重载边界*：同名模块重复注册仅在开发模式（REPL / =--watch=）允许；正式运行模式重复注册直接报错。=defpackage= / =in-package= 及 11 个 =package-*= 原生函数移出核心，模块即唯一命名空间。
+
+** 4.1.2 纯字面量无冒号声明式模块头（v0.1 目标预期设计，M1 Phase 3）
+
+模块头只接受静态字面量、不做运行期求值，让包解析器、LSP 与静态分析无需执行用户代码即可构建完整依赖图：
+
+#+BEGIN_SRC zio
+;; 【v0.1 目标预期设计 — M1 Phase 3 收口】纯字面量无冒号声明式模块头
+(module app/http/server
+  (edition 1)
+  (shape cl)
+  (prelude :exclude [count])
+  (require [zio/json :as json]
+           [./util :as u]
+           [self/config :as cfg]
+           [vendor/http/client@2 :as http2]
+           [app/http/middleware :refer [with-auth] :rename {with-auth auth-wrap}]
+           [#js"lodash-es" :as _])
+  (shadow [filter])
+  (export [start! stop! *config*])
+  (reexport [app/http/routes [route defroute]]))
+
+(defvar *config* (cfg/load-defaults))
+
+(defun start! [port]
+  (let [payload (json/encode {:port port :status ::ready})]
+    (u/log-info payload)))
+#+END_SRC
+
+核心导入导出与遮蔽规则：
+- *=:as= 零污染*：=[zio/json :as json]= 绝不向当前作用域倾倒任何裸名；裸名导入必须显式写 =:refer [x y]= 或 =:refer :all=（支持 =:exclude= 与 =:rename=）。
+- *双槽导入导出*：=(export [foo])= 将 =foo= 在本模块拥有的函数槽、值槽与宏绑定一并导出；导入方各自落回对应槽位。
+- *命名空间关键字*：=::ready= 展开为 =:app/http/server/ready=；=::json/ok= 按别名展开为 =:zio/json/ok=。
+- *遮蔽优先级（高 → 低）*：
+  1. 词法绑定（静默遮蔽一切）
+  2. 模块顶层定义（遮蔽 prelude 允许，未列 =shadow= 给编译警告；与显式 =:refer= 冲突报错除非 =:exclude= / =:rename= / =shadow=）
+  3. 显式 =:refer=（多源同名报错）
+  4. Shape 导出
+  5. prelude（=zio/core=，可用 =(prelude :none)= 或 =(prelude :exclude [...])= 定制）
+
+** 4.1.3 当前基线模块写法对照（当前已实测可用）
+
+在 M1 Phase 3 合入之前，当前基线使用点分模块名 =:a.b= 与关键字选项形式：
+- 模块定义：=(module :demo.math :export [double] (defun double [x] (* x 2)))=；
+- 引入方式：=(require :demo.math)= 展开全部导出，=(require :demo.math :refer [double])= 点名导入，=(require :demo.math :as m)= 将导出装入关键字映射并用 =(get m :double)= 读取（限定名 =demo.math/double= 亦可用）；
+- =load= vs =require=：=load= 在根环境直接求值文件、无隔离无缓存；=require= 隔离模块环境、校验自有导出并缓存，遇循环依赖报 =circular require detected=。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】内联点分模块定义、导出与 require :refer
+(module :demo.math
+  :export [double offset]
+  (def offset 10)
+  (defun double [x] (+ (* x 2) offset)))
+
+(require :demo.math :refer [double offset])
+(println [(double 5) offset])
+;; 预期 stdout:
+;; [20 10]
+#+END_SRC
+
+* 4.2 工程级包管理与 =zio.lock= 锁定
+
+** 4.2.1 当前基线：=package.zio=、=zio.pkg= 与 =zio.lock= schema 1（当前已实测可用）
+
+当前仓库与 CLI 已落地完整的只读声明与锁定闭环：
+- *=package.zio=*（作者包声明，=zio pkg check= 纯语法校验不求值）：顶层 =(package <name> ...)=，支持 =version=、=runtime=、=module=、=dependency=、=script=、=target=（=script= / =web= / =firmware=）、=asset=。
+- *=zio.pkg=*（项目依赖清单，=:schema 1=）：受限纯数据，版本约束支持精确 ="X.Y.Z"= 与插入符 ="^X.Y.Z"=。
+- *=zio.lock= schema 1*：记录直接依赖的 =:version= 与 =:sha256=，支持 =zio pkg install --frozen= / =--offline= 与 =zio pkg verify=。
+- *授权红线*：*安装不等于授权*。包清单中的 =capability= 仅作需求声明，不会在 =require= 时自动放行宿主权限。
+
+** 4.2.2 工程级升级：传递依赖、多主版本共存与 =zio.lock= schema 2（v0.1 目标预期设计，M1 Phase 4）
+
+M1 Phase 4 将包解析升级至生产级工程契约：
+- *传递依赖与多主版本共存*：每个包按自身清单解析传递依赖；依赖图中每个包*每个主版本至多一份*（同主版本收敛至最高兼容版本；不同主版本并存且模块身份隔离，歧义时源码可显式写 =vendor/http/client@2=）。
+- *依赖重命名与 =edition=*：支持本地别名与真实包名分离（={:http {:package "vendor/http" :version "^2"}}=）；包声明 =(edition 1)=，不同 edition 的包可混合依赖。
+- *模块唯一身份*：=(包名, 主版本, sha256, 模块路径)=。
+- *=zio.lock= schema 2*：=:packs= 增补 =:edition= 与 =:deps= 依赖边，并新增 =:foreign= 节锁定外语依赖完整性：
+
+#+BEGIN_SRC zio
+;; 【v0.1 目标预期设计 — M1 Phase 4 收口】zio.lock schema 2 结构
+{:schema 2
+ :packs
+ {"vendor/http@2"
+  {:package "vendor/http"
+   :version "2.3.1"
+   :edition 1
+   :sha256 "<hex64>"
+   :deps {"zio/json" "1.0.0"}}}
+ :foreign
+ {:js
+  {"lodash-es" {:version "4.17.21" :integrity "sha512-<base64>"}}}}
+#+END_SRC
+
+* 4.3 双轨宏系统：=defsyntax=（卫生模式宏）与 =defmacro=（过程宏）
+
+宏在*展开期（编译前）* 把一种语法树改写为另一种语法树。宏存储在*函数槽*中，但绝不是运行时函数——试图把宏传给 =funcall=、=apply= 或 =#'= 会被类型化拒绝。
+
+| 机制 | 语法形态 | 卫生保证 | 错误 span 归属 | 推荐用途 |
+|---|---|---|---|---|
+| *=defsyntax=* | =(defsyntax name (lits...) (pat tmpl)+)= | *默认卫生*：模板引入绑定自动改名防捕获；调用点数据不透明；v0.1 目标补齐模板自由标识符按定义模块解析 | 展开期失败归*定义位*；运行期失败归*调用点* | 绝大多数控制流、语法抽象与 DSL（优先选用） |
+| *=defmacro=* | =(defmacro name [params] body...)= | *显式不卫生出口*（L0 合同）：需避名冲突时显式用 =(gensym)= | 展开期与运行期失败均归*调用点* | 需要编译期任意计算或有意注入受控词法绑定的宏 |
+
+** 4.3.1 =defsyntax= 模式匹配与卫生保护（当前已实测可用 + 目标定义处解析）
+
+- *字面量词表*：=(defsyntax name (else =>) ...)= 中列出的符号按字面名称精确匹配，其余符号作模式变量。
+- *通配符与省略号*：=_= 忽略匹配内容（根模式首位置消耗宏名）；列表末尾支持 =pat ...= 匹配零或多个元素，模板中以 =var ...= 展开（当前向量模式不支持 =...=）。
+- *防变量捕获（已落地）*：模板内 =let=/=let*=/=loop=/=fn=/=defn=/=def= 引入的局部绑定会自动生成全局唯一卫生名，绝不会意外覆盖调用方恰好同名的变量。
+- *【v0.1 目标预期设计 — 定义处卫生（M1 Phase 3）】*：当前基线中，=defsyntax= 模板里引用的自由标识符仍在调用点解析；M1 Phase 3 补齐按*宏定义所在模块*解析后，宏可以安全调用模块未导出的私有辅助函数，彻底消除 =core--*= 命名泄漏。
+
+** 4.3.2 =defmacro=、准引用、=gensym= 与展开观察（当前已实测可用）
+
+- 使用反引号 =`= 构造代码模板，逗号 =,= 插入单个计算出的表达式，=,@= 将列表拼接进周围表单。
+- 避免意外捕获调用方变量时，用 =(gensym "tmp")= 生成唯一符号。
+- 调试宏时使用 =(macroexpand-1 'form)=（展开一层）与 =(macroexpand 'form)=（头位循环展开直到非宏，不下降子表达式）。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】defsyntax 自动卫生防捕获 + defmacro / gensym / macroexpand-1
+;; 1. defsyntax：模板引入的 tmp 不会捕获调用方的同名局部变量 tmp
+(defsyntax or-else (else)
+  ((_ expr else fallback)
+   (let [tmp expr]
+     (if tmp tmp fallback))))
+
+;; 2. defmacro：使用 gensym 生成唯一局部名，返回表达式值同时记录一次计算
+(defmacro with-double-check [expr]
+  (let [v (gensym "val")]
+    `(let [,v ,expr]
+       [,v (* ,v 2)])))
+
+(let [tmp 99]
+  (println
+    [(or-else nil else tmp)              ;; => 99（模板 tmp 未遮蔽调用方 tmp）
+     (or-else 42 else tmp)               ;; => 42
+     (with-double-check (+ 3 4))         ;; => [7 14]（(+ 3 4) 仅求值一次）
+     (first (macroexpand-1 '(or-else a else b)))]))
+;; 预期 stdout:
+;; [99 42 [7 14] let]
+#+END_SRC
+
+#+BEGIN_QUOTE
+*边界提示*：=macrolet=（局部词法宏）不进入 =v0.1.0= 核心，留作后续扩展点；=(eval form)= 在全局根环境求值，看不见调用处的局部词法变量。
+#+END_QUOTE
+
+* 导航与权威参考
+
+- 上一章：[[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]]
+- 权威设计规范：[[file:../design/spec/06-macros.org][spec/06-macros]] · [[file:../design/spec/10-modules.org][spec/10-modules]] · [[file:../design/packages.org][packages.org]] · [[file:../design/drafts/adr-083-module-contract.org][ADR-083]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]

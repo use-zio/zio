@@ -1,34 +1,46 @@
 #+TITLE: Zio 语言手册
-#+DESCRIPTION: 这本手册面向写 Zio 程序的人，包含 Zio v0.1.0 首版权威语法与特性全景，以及当前基线上可实跑的语法速查与语言参考。不要求读者了解 Rust、解释器或 VM 的内部实现。
+#+DESCRIPTION: 面向学习与查阅 Zio 语言的完整手册：包含 Zio v0.1 全特性七章学习与参考文档集、一页式首版权威语法全景，以及当前基线可实跑的语法速查与语言参考。不要求读者了解 Rust、解释器或 VM 内部实现。
 #+ORDER: 0
 
-这本手册面向写 Zio 程序的人，解释怎样阅读表达式、组织数据、定义函数、使用宏，以及处理控制流、模块、对象、外语互操作与错误。不要求读者了解 Rust、解释器或 VM 的内部实现。
+这本手册面向学习与编写 Zio 程序的人，系统讲解词法与集合、彻底 Lisp-2 双槽、参数表与解构、统一控制流与代数效应、全 =/= 路径声明式模块与宏卫生、ZOS 对象与协议、跨语言 FFI 与 Capability 沙箱，以及单一 VM 运行形态与长期演进蓝图。不要求读者了解 Rust、解释器或 VM 的内部实现。
 
-Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数是一等值，命名空间采用彻底 Lisp-2，绑定使用词法作用域，控制流统一构筑在代数效应与可配置动态作用域之上。学习时先掌握普通表达式与函数，再按需要接触效应、宏、模块与对象系统，不必一次使用所有能力。
+Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数是一等值，命名空间采用彻底 Lisp-2，绑定使用词法作用域，控制流统一构筑在代数效应与可配置动态作用域之上。每章均明确区分 *【当前已实测可用】*（已由当前基线 CLI 逐块实跑验证）与 *【v0.1 目标预期设计】*（已冻结契约，待 M1 收口）。
 
-* 已有章节
+* Zio v0.1 全特性学习与参考文档集
 
-| 章节 | 定位与用途 |
-|---+---|
-| [[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]] | *v0.1.0 冻结目标态权威契约*：完整阐述八大支柱（彻底 Lisp-2、代数效应、全 =/= 模块、宏卫生、ZOS 与三谓词、FFI 与 =.= 宏、Shape 隔离、18 核心特殊形式与单 VM）及 M1 裁剪收口验收清单 |
-| [[file:syntax-reference.org][语法速查]] | 当前基线可逐块实跑的写法表、易混规则和八个独立程序，附预期 stdout（M1 收口后统一对齐首版契约） |
+| 章节 | 主题与核心内容 |
+|---|---|
+| [[file:v01-syntax-and-features.org][总纲：Zio v0.1 首版语法与特性全景]] | 一页式权威契约总览：八大支柱冻结结论与 M1 收口验收清单 |
+| [[file:01-lexical-values-collections.org][第 1 章：词法、基础值、数值塔与持久化集合]] | 词法与 =#= 分派、真值与空表、五层精确数值塔、List/Vector/Map/Set 保型操作 |
+| [[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] | 双槽零回退、=#'= 与 =funcall=/=apply=、=let=/=let*=、三形态参数表、解构与多值协议 |
+| [[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]] | =loop=/=recur=、=handle=/=perform=/=resume=/=discard=、=Extent=/=Fluid=、=try/catch=、Condition/Restart 与屏障 |
+| [[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]] | 全 =/= 路径声明式模块头、=zio.lock= schema 2、=defsyntax= 卫生模式宏与 =defmacro= |
+| [[file:05-zos-objects-protocols.org][第 5 章：ZOS 对象系统、协议与三相等谓词]] | =defclass=/C3 线性化、多参数泛型函数与方法组合、事务式 =update-class=、三相等谓词收敛 |
+| [[file:06-ffi-sandbox-shapes.org][第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层]] | =#js=/=#py=/=#c= 与 =.= 链式宏、CFFI Tier1、8 位 Capability 沙箱、四类预算、协作并发与 =(shape cl)= |
+| [[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM 运行形态、.zioc/.zioge 产物与演进蓝图]] | 18 核心特殊形式与单一 VM、=.zioc=/=.zioge= 兼容门、三目标 CLI、=v1.0= 四大生态库与 =v2.0= 零 Rust 自举 |
+
+* 推荐学习路径
+
+1. *鸟瞰全貌（15 分钟）*：先通读[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]]，建立八大支柱的整体心智模型，避免误学已决定退役的探索期写法。
+2. *上手写代码（第 1–2 章）*：依次阅读[[file:01-lexical-values-collections.org][第 1 章]]与[[file:02-lisp2-bindings-params.org][第 2 章]]，掌握数值塔、持久化集合、彻底 Lisp-2 双槽规则、参数表与解构，并可对着 CLI 逐块演练。
+3. *掌握核心特色（第 3–4 章）*：精读[[file:03-control-effects-errors.org][第 3 章]]与[[file:04-modules-packages-macros.org][第 4 章]]，理解 Zio 如何用代数效应（=handle=/=perform=/=Extent=/=Fluid=）统一异常、重启与资源清理，以及如何用 =defsyntax= 编写卫生语法抽象。
+4. *构建系统与互操作（第 5–6 章）*：阅读[[file:05-zos-objects-protocols.org][第 5 章]]与[[file:06-ffi-sandbox-shapes.org][第 6 章]]，掌握 ZOS 多参数分派、事务式类演进、外语模块 =#js=/=#py=/=#c= 与默认零权限的 Capability 沙箱。
+5. *打包交付与看清长线（第 7 章）*：阅读[[file:07-vm-artifacts-roadmap.org][第 7 章]]，熟悉 =.zioc= / =.zioge= 产物、三目标构建命令以及 =v1.0=（Notez 全栈生态）→ =v2.0=（零 Rust 完全自举）演进脉络。
+
+* 既有参考与辅助读物
+
+| 文档 | 定位与用途 |
+|---|---|
+| [[file:syntax-reference.org][语法速查]] | 当前基线可逐块实跑的写法表、易混规则和八个独立程序，附预期 stdout |
 | [[file:language-reference.org][语言参考]] | 当前基线表达式、值、求值顺序、绑定、函数、宏、模块、对象与错误的详细参考 |
 | [[file:sicp-guide.org][SICP 导读与示例]] | 用 Zio 练习构造与解释计算机程序的进阶导读 |
 
-* 学习路线
-
-1. *先看首版全景*：先读[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]]，一次建立 Zio v0.1.0 的八大核心概念与边界，避免误学已决定退役的探索期写法。
-2. *读写表达式*：从[[file:syntax-reference.org::*2. 词法、值与括号][词法、值与括号]]开始，区分调用、符号与引用的数据。
-3. *组合计算与函数*：学习[[file:syntax-reference.org::*3. 求值、绑定与分支][求值、绑定与分支]]与[[file:syntax-reference.org::*5. fn、rest、尾位置与 loop/recur][闭包、rest 与循环]]，掌握彻底 Lisp-2 的函数槽、=#'= 与 =funcall=。
-4. *控制流与宏*：阅读首版全景中的代数效应（=handle=/=perform=/=Extent=）与宏卫生（=defsyntax=/=defmacro=），理解 Zio 如何用最小原语构造全部上层控制流。
-5. *组织模块与生态*：阅读全 =/= 路径声明式模块、包锁定、ZOS 对象与外语互操作（=#js=/=#py=/=#c= 与 =.= 宏）。
-
-速查中的每个 =zio= 代码块都是独立程序，不依赖上一块，可用 =zio -= 从标准输入运行；预期 stdout 紧随其后。安装和宿主装配请查所用发行说明，不将某个平台能力当成所有环境的隐含能力。
+各章标记为「当前已实测可用」的 =zio= 代码块均为独立程序，可用 =zio -= 从标准输入直接运行；预期 stdout 紧随其后。安装和宿主装配请查所用发行说明，不将某个平台能力当成所有环境的隐含能力。
 
 * 语法与设计的边界
 
-本手册明确区分“v0.1.0 冻结目标态”与“当前基线已实跑形态”：[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]]锁定了 =v0.1.0= 干净首发的全部语言契约与 M1 收口清单；[[file:syntax-reference.org][语法速查]]与[[file:language-reference.org][语言参考]]保持与当前基线 CLI 实跑一致，并在 M1 各切片收口后同步更新。
+本手册严格区分“当前基线已实测可用”与“v0.1.0 冻结目标态”；不在手册中混入项目实时进度、内部编号或实时测试通过计数。
 
-语言架构与正式决策见[[../design/index.org][设计文档]]与[[../design/adrs.org][ADR 台账]]；核心设计动机与取舍阐述见[[../blog/index.org][设计阐述]]（推荐先读[[../blog/v01-design-tradeoffs.org][为什么是 Zio v0.1.0]]）；总路线图与实现进度见[[../plan/roadmap.md][路线图]]。
+语言架构与正式决策见[[file:../design/index.org][设计文档]]与[[file:../design/adrs.org][ADR 台账]]；核心设计动机与取舍阐述见[[file:../blog/index.org][设计阐述]]（推荐先读[[file:../blog/v01-design-tradeoffs.org][为什么是 Zio v0.1.0]]）；总路线图与实现基线见[[file:../plan/roadmap.md][路线图]]与[[file:../plan/current.md][当前里程碑]]。
 
 旧的十五章解释器实现教程连同原目录完整保存在 git 历史（docs/plan/history/book/，=git show 5f84d33= 可查）。它们记录实现探索，不作为这本语言手册的学习路线。

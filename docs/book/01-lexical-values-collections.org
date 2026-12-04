@@ -1,0 +1,188 @@
+#+TITLE: 第 1 章：词法、基础值、数值塔与持久化集合
+#+DESCRIPTION: 系统学习 Zio v0.1 的词法规则、注释与文档归附、值域与真值性、五层精确数值塔以及持久化不可变集合（List、Vector、Map、Set），明确区分当前已实测可用与 v0.1 目标预期设计。
+#+ORDER: 2
+
+#+BEGIN_QUOTE
+*阅读指南*：本章是学习 Zio 语言的起点，涵盖从读入源码（Reader）到操作不可变数据的全部基础知识。文中所有标记为 *【当前已实测可用】* 的代码示例均已在当前基线 CLI 逐块运行通过；标记为 *【v0.1 目标预期设计】* 的特性为已冻结契约，将在 M1 阶段收口。
+#+END_QUOTE
+
+* 本章能力状态总表
+
+| 主题 | 状态 | 要点说明 |
+|---|---|---|
+| 词法、注释、=#= 分派、准引用 =`= / =,= / =,@= | *当前已实测可用* | =~= 已退役回归普通符号字符；支持嵌套块注释 =#| ... |#= |
+| 真值性（仅 =nil=/=false= 为假）与空表即 =nil= | *当前已实测可用* | =()=、='()= 与 =nil= 同一 |
+| 五层数值塔（Integer/BigInt/Rational/Float/Complex）与精确除法 | *当前已实测可用* | 机器整数溢出报错不静默回绕；=BigInt= 与 =Float= 不混合 |
+| 持久化不可变集合（List / Vector / Map / Set）与保型操作 | *当前已实测可用* | =Set= 独立持久化实现；=conj=/=into=/=filter=/=take=/=drop= 保型 |
+| 整数商 =(quot a b)=、=json-stringify= 有理数、三相等谓词（=eq?=/===/====） | *v0.1 目标预期设计* | M1 Phase 5 收口；当前基线仍并存 =eq?=/=equal?=/=== 等旧谓词 |
+| 命名空间关键字 =::foo= / =::alias/foo= 与外语说明符 =#js"..."= | *v0.1 目标预期设计* | 随全 =/= 路径模块在 M1 Phase 3–4 收口 |
+
+* 1.1 词法与 Reader 规则
+
+** 1.1.1 分隔符、注释与文档归附（当前已实测可用）
+
+Zio 是一门同像性（homoiconic）Lisp：源码先由 Reader 解析为 S-expression 语法树，再交由展开器与编译器求值。
+
+- *原子边界字符*：空白字符以及 =(= =)= =[= =]= ={= =}= ='= =`= =,= =;= 会终止符号。
+- *=#= 不是原子边界*：出现在非首位时属于符号自身（例如 =foo#bar= 是单个合法符号）。
+- *单行注释*：以 =;= 开始直到行尾。
+- *嵌套块注释*：=#| ... |#= 支持任意深度对等嵌套，词法地位等同空白。
+- *文档注释归附（ADR-080）*：紧邻顶层定义上方的连续 =;;= 注释块（中间无空行、无 =;; ──= 分隔线）会自动归附为该符号的文档字符串，可在运行期用 =(help 'name)= 或 =(documentation 'name)= 查阅；单 =;=、块注释与行尾注释不归附。
+
+** 1.1.2 保留词法与 =#= 分派白名单（当前已实测可用）
+
+| 写法 | 读入结果 | 说明 |
+|---|---|---|
+| =nil= / =()= | =nil= | 空值与空列表完全同一（Common Lisp =NIL= 语义） |
+| =true= / =false= | 布尔值 | 严格区分大小写 |
+| =:ready= / =:a/b= | 关键字（Keyword） | 自求值，常作 Map 键、选项键或效应名 |
+| ='x= | =(quote x)= | 阻止求值，保留符号或数据结构 |
+| `` `x `` / =,x= / =,@xs= | =quasiquote= / =unquote= / =unquote-splicing= | 唯一合法准引用拼写（旧 =~= / =~@= 已永久退役，=~= 是普通符号字符） |
+| =#'f= | =(function f)= | 从函数槽取一等函数对象（见[[file:02-lisp2-bindings-params.org][第 2 章]]） |
+| =#(1 2)= | =[1 2]= | Vector 的另一种字面量写法，打印统一为 =[1 2]= |
+| =#{1 2}= | =(set 1 2)= | 展开为持久化 =Set= 构造调用 |
+| =#\a= / =#\space= / =#\newline= / =#\tab= | 字符（Character） | =str= 返回可读形 ="#\a"=，取单字符字符串用 =(char->string #\a)= |
+| =#C(3 4)= / =#c(3 4)= | 复数（Complex） | 实虚部须同精确或同浮点；精确 =0= 虚部自动剥离为实数 |
+| =#f(inf)= / =#f(-inf)= / =#f(nan)= / =#f(-nan)= | 非有限浮点 | 严格 IEEE-754 位型往返；裸写 =inf=/=nan= 是普通符号而非数字 |
+
+#+BEGIN_QUOTE
+*易错提醒*：字符串字面量支持 =\n=、=\t=、=\r=、=\\=、=\"= 转义；未知转义会原样保留反斜杠与后续字符。源码括号最大嵌套深度为 =4096=，超出报 =NestingTooDeep=。点对 ='(a . b)= 仅在数据语境合法，直接出现在表单求值位置会报类型化错误。
+#+END_QUOTE
+
+** 1.1.3 命名空间关键字与外语标签（v0.1 目标预期设计）
+
+在 M1 Phase 3–4 完成全 =/= 路径模块与 FFI 说明符后，Reader 增补两类前缀：
+- =::ready= 展开为当前模块限定关键字（如 =:app/http/server/ready=）；=::json/ok= 按本文件 =require= 别名展开（如 =:zio/json/ok=）。
+- =#js"lodash-es"=、=#py"numpy"=、=#c"sqlite3"= 用于声明式 =(require ...)= 引入一等外语模块（见[[file:06-ffi-sandbox-shapes.org][第 6 章]]）。
+
+* 1.2 基础值域与真值性
+
+** 1.2.1 真值铁律与空表规则（当前已实测可用）
+
+Zio 只有一条真值规则：*仅 =nil= 与 =false= 为假，其余一切值皆为真*。
+
+- =0=、=0.0=、=""=（空字符串）、=[]=（空向量）、={}=（空映射）、=#{}=（空集合）*全部为真*。
+- 空列表与 =nil= 同一：=(list)= 返回 =nil=，=(list? nil)= 为 =true=，=(cdr nil)= 为 =nil=；但对 =nil= 调用 =(car nil)= 报 =type-error=（与 Scheme 一致，不静默返 =nil=）。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】真值性、空表、字符与准引用
+(println
+  [(if nil :t :f)
+   (if false :t :f)
+   (if 0 :t :f)
+   (if "" :t :f)
+   (if [] :t :f)
+   (list? nil)
+   (str #\a)
+   (char->string #\a)])
+;; 预期 stdout:
+;; [:f :f :t :t :t true "#\\a" "a"]
+#+END_SRC
+
+** 1.2.2 相等谓词：当前基线 vs v0.1 三谓词收敛
+
+相等性是 Lisp 中最容易踩坑的区域，务必分清当前基线与 =v0.1.0= 冻结目标的差异：
+
+| 谓词 | 当前基线行为 | v0.1 目标预期设计（M1 Phase 5） |
+|---|---|---|
+| =(eq? a b)= | 身份相等，但漏判 =Object=/=Continuation= | *身份相等*：全值域自反（含 =Object=/=Continuation=） |
+| =(= a b ...)= | 跨类型数值相等（=(= 1 1.0) => true=），非数值回退结构相等；=(= 0.0 -0.0) => false= | *结构值相等*：与 Map/Set =Hash= 100% 绑定；精确数与浮点不等（=(= 1 1.0) => false=）；=(= 0.0 -0.0) => true= |
+| =(== a b ...)= | 尚未引入 | *跨类型数值相等*：仅接受数值（非数值报 =type-error=）；=(== 1 1.0) => true=，=(== 1/2 0.5) => true=，=NaN= 不等任何数 |
+| =eqv?=/=eql=/=equal?=/=equal=/=equalp= | 当前默认注册在核心 | *移出核心*，按需经 =(shape cl)= 获取 |
+
+* 1.3 五层精确数值塔
+
+** 1.3.1 类型层级与字面量（当前已实测可用）
+
+Zio 提供五层数值子类型，形成从精确到非精确的完整数值塔：
+
+#+BEGIN_SRC text
+Integer (i64)  ⊂  BigInt (任意精度整数)  ⊂  Rational (精确有理数)  ⊂  Float (IEEE-754 f64)  ⊂  Complex (精确或浮点复数)
+#+END_SRC
+
+- *整数字面量*：支持十进制 =42=、十六进制 =0xff=、二进制 =0b1010= 与下划线分组 =1_000_000=；超出 =i64= 范围的整数字面量自动读作 =BigInt=。
+- *有理数字面量*：=7/2=、=-3/6=（读入自动约简为 =-1/2=，分母恒为正；整数值如 =6/3= 自动吸收为 =Integer= =2=；分母为 =0= 报错）。
+- *浮点字面量*：须含小数点或指数标记（=1.5=、=1e3=、=-0.0=）。
+- *谓词层次*：=number?= 对五层全真；=integer?= 对 =Integer=/=BigInt= 为真；=rational?= 对 =Integer=/=BigInt=/=Rational= 为真；=bigint?=、=float?=、=complex?= 分别识别各自具体类型。
+
+** 1.3.2 算术契约与边界规则（当前已实测可用）
+
+1. *机器整数溢出不回绕*：=i64= 运算（=+=/=-=/=*= 等）溢出直接报类型化错误（不静默回绕，也不隐式转浮点）；需要大整数运算时使用超出 =i64= 的字面量或 =BigInt=。
+2. *精确除法*：精确数相除恒保持精确——除尽回落整数（=(/ 6 2) => 3=），除不尽返回约简有理数（=(/ 7 2) => 7/2=），单参取倒数（=(/ 2) => 1/2=）。
+3. *混合规则*：=Integer=/=Rational= 与 =Float= 混合提升为 =Float=；*=BigInt= 与 =Float= 禁止混合*（类型化拒绝，防止隐式精度丢失）。
+4. *除零与非有限浮点*：二元除法除零一律报错（含 =(/ 1.0 0.0)=）；单参乘法逆 =(/ 0.0) => #f(inf)=、=(/ -0.0) => #f(-inf)=。非有限浮点禁止参与 =<= / =>= / =min= / =max= / =sqrt= / =mod= / =rem=。
+5. *取整与余数*：
+   - =floor=、=ceiling=、=truncate=、=round=（半到偶 ties-to-even）；对 =Rational= 返回精确整数，对 =Float= 返回 =Float=。
+   - =(mod a b)= 为 *floor 余数*（符号随除数）；=(rem a b)= 为 *截断余数*（符号随被除数）。
+6. *塔爬升与位运算*：=(sqrt -1) => #c(0 1)=；=(abs #c(3 4)) => 5=（完全平方和保持精确整数）；位运算 =bit-and= / =bit-or= / =bit-xor= / =bit-not= / =bit-shift-left= / =bit-shift-right= 仅接受 64 位 =Integer=。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】数值塔：精确除法、有理数约简、余数语义与复数
+(println
+  [(/ 6 2)
+   (/ 7 2)
+   (/ 2)
+   (+ 1/3 1/6)
+   (mod -7 3)
+   (rem -7 3)
+   (sqrt -1)
+   (abs #c(3 4))
+   (bigint? 1000000000000000000000000)])
+;; 预期 stdout:
+;; [3 7/2 1/2 1/2 2 -1 #c(0 1) 5 true]
+#+END_SRC
+
+** 1.3.3 整数商与 JSON 有理数（v0.1 目标预期设计）
+
+- =(quot a b)=：截断整数商（向零截断，与 =rem= 配对满足 =(+ (* (quot a b) b) (rem a b)) = a=），将在 M1 Phase 5 补齐。
+- =json-stringify= 对 =Rational= 的规范处理与 =json-parse :key-fn= 同步在 M1 Phase 5 补齐。
+
+* 1.4 持久化不可变集合
+
+** 1.4.1 四种核心集合与保型规则（当前已实测可用）
+
+Zio 内置四种持久化、结构共享的不可变集合：
+
+| 集合类型 | 字面量 / 构造 | 核心特征 | 常用操作 |
+|---|---|---|---|
+| *List* | ='(1 2 3)= / =(list 1 2)= / =(cons 1 '(2))= | 单向链表，同像代码承载形式 | =car=、=cdr=、=first=、=rest=、=cons=、=list*=、=append=、=member=、=length= |
+| *Vector* | =[1 2 3]= / =#(1 2 3)= / =(vector 1 2)= | 持久化随机索引数组，打印统一为 =[...]= | =get=、=count=、=conj=、=slice=、=nth=、=sort=、=reverse=、=unique= |
+| *Map* | ={:a 1 :b 2}= / =(hash-map :a 1)= | 持久化哈希映射，偶数项字面量 | =get=、=get-in=、=assoc= / =put=、=assoc-in=、=dissoc=、=update=、=merge=、=keys=、=vals=、=contains?=、=reduce-kv= |
+| *Set* | =#{1 2 3}= / =(set 1 2 3)= | 独立持久化无序集合 | =conj= / =set-conj=、=disj= / =set-disj=、=contains?= / =set-contains?=、=count=、=into= |
+
+核心操作细则与易错点：
+- *保型操作（ADR-069）*：=conj= 严格保持目标集合类型（Vector/List 尾追加、Set 加元素、Map 合并 =[k v]= 或子 Map）；=into= 以*目标集合类型*决定累加结果；=filter=、=take=、=drop=、=slice= 均对 List/Vector 保持原集合类型。
+- *返回类型注意*：当前基线中 =map= 返回 *List*（多集合按最短截断），=sort= / =reverse= / =concat= / =range= / =keys= / =vals= 返回 *Vector*。
+- *=get= 越界行为*：对 Vector 调用二参 =(get v idx)= 越界会报错；三参 =(get v idx default)= 返回默认值。对 Map 缺键二参返回 =nil=，三参返回默认值。
+- *唯一原生可变字节面*：所有持久化集合不可原地修改；需要低层字节可变缓冲时使用 =buffer= / =buffer-set!=，需要单线程可变盒时使用 =make-cell= / =cell-get= / =cell-set!=。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】持久化集合构造、保型 conj/into/filter 与嵌套 Map 更新
+(let [v [10 20 30]
+      m {:user {:name "Zio" :score 1}}
+      s #{:a :b}]
+  (println
+    [(conj v 40)
+     (get v 1)
+     (get v 9 :missing)
+     (filter #'even? [1 2 3 4 5])
+     (get (into {} [[:x 1] [:y 2]]) :y)
+     (get-in (update-in m [:user :score] #'inc) [:user :score])
+     (contains? (conj s :c) :c)
+     (contains? (disj s :a) :a)]))
+;; 预期 stdout:
+;; [[10 20 30 40] 20 :missing [2 4] 2 2 true false]
+#+END_SRC
+
+** 1.4.2 集合相关 v0.1 目标补齐（v0.1 目标预期设计）
+
+M1 Phase 5 将完成以下收口：
+- 补齐 Vector 索引更新 =(assoc [10 20 30] 1 99) => [10 99 30]=；
+- 统一头位关键字查 Map：=(:name {:name "Zio"}) => "Zio"= 及三参默认值 =(:age {:name "Zio"} 0) => 0=（当前基线请使用 =(get m :name)=）；
+- 清理 =libs/std/persistent.zio= 与核心冲突的旧覆盖定义，统一集合变换保型合同。
+
+* 导航与权威参考
+
+- 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]]
+- 总纲契约：[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]]
+- 权威设计规范：[[file:../design/spec/01-notation.org][spec/01-notation]] · [[file:../design/spec/02-values.org][spec/02-values]] · [[file:../design/spec/03-numbers.org][spec/03-numbers]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]

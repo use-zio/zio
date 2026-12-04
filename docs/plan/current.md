@@ -13,7 +13,7 @@
 | `contribs/tensor`、`contribs/python` 解耦 | 已完成 | `contribs/python/zio-lang` 退出 workspace（独立 `Cargo.lock` + 独立门禁 `just test-contribs`）；`contribs/tensor` 纯 Python 单测走同一独立门禁；两者源码保留 |
 | `justfile` + 统一整合报告 | 已完成 | `just check` / `test-unit` / `test-all` / `test-self-host` / `build-wasm` / `test-contribs` / `bench` / `report` / `release-check`；`tools/verify.mjs` 每次运行产出 `target/reports/latest.{md,json}` |
 | CI 对齐 | 已完成 | `.github/workflows/ci.yml` 各步调用 `just`；Python/tensor 独立 job |
-| 首版语法文档（语言线，联合裴相） | 进行中 | 产出落 `docs/book/`，是 M0 退出门禁之一 |
+| 首版语法文档（语言线，联合裴相） | 待门下复验 | 总纲合并且 M-1~M-4 已核销，`docs/book/` 七章全特性文档集及导读已落盘并通过 21/21 CLI 实跑与 org-lint，待顾门下复验放行 |
 
 ## 已知债务（不阻断 M0，登记追踪）
 

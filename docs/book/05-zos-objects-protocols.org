@@ -1,0 +1,190 @@
+#+TITLE: 第 5 章：ZOS 对象系统、协议与三相等谓词
+#+DESCRIPTION: 系统介绍 Zio 对象系统（ZOS）的类定义与 C3 多重继承、槽五态与反射、多参数泛型函数与 :before/:after/:around 方法组合、事务式 update-class 热演进、协议模式，以及 v0.1 三相等谓词收敛与对象共享身份修复。
+#+ORDER: 6
+
+#+BEGIN_QUOTE
+*阅读指南*：Zio 对象系统（ZOS）借鉴 CLOS 的多参数泛型分派与元对象反射，但不把方法绑死在类体内部。任何模块只要看得见泛型函数，就可以为其追加新类型的特化方法；同时类结构支持带迁移函数的事务式重定义。
+#+END_QUOTE
+
+* 本章能力状态总表
+
+| 主题 | 状态 | 要点说明 |
+|---|---|---|
+| =defclass=（=:initarg=/=:initform=/=:accessor=/=:type=）与 C3 线性化 | *当前已实测可用* | 多继承冲突在定义期拒绝；=:initform= 在实例化时惰性求值 |
+| =make-instance=、=slot-value=、=is-a= 与 11 个反射原语 | *当前已实测可用* | 槽未绑定报 =UninitializedBinding=，绝不静默返回 =nil= |
+| =defgeneric= / =defmethod= 多参数分派、=:before=/=:after=/=:around=、=call-next-method= | *当前已实测可用* | 可见即可扩展；在途调用固定方法表快照；歧义类型化拒绝 |
+| 事务式类演进 =(update-class ...)= 与旧实例首次触达惰性迁移 | *当前已实测可用* | 缺迁移函数的不兼容变更自动事务回滚 |
+| 三相等谓词收敛（=eq?= / === / ====）与 =Value::Object= O(1) 共享句柄 + 单调 ID | *v0.1 目标预期设计* | M1 Phase 5 收口；当前基线 =(eq? p1 p1)= 实跑为 =false= |
+| 槽写入原语 =set-slot!=、=:reader=/=:writer= 与 =libs/std/protocol.zio= 收口 | *v0.1 目标预期设计* | M1 Phase 5 收口（=setf= 泛化位置留作后续扩展点） |
+
+* 5.1 类定义、C3 线性化与槽协议
+
+** 5.1.1 =defclass= 与实例化（当前已实测可用）
+
+#+BEGIN_SRC text
+(defclass Name (Super1 Super2 ...)
+  ((slot-name :initarg :k :initform expr :accessor fn :type T) ...))
+#+END_SRC
+
+关键规则：
+- *C3 线性化*：多重继承的类优先级列表（CPL）由 C3 算法计算；若继承图存在循环或排序冲突，在类定义期立即拒绝。
+- *槽选项*：当前基线支持四个槽选项：=:initarg=（构造关键字参数）、=:initform=（实例化时才求值的默认值表达式）、=:accessor=（生成读槽函数）、=:type=（声明式类型标注，参与 =update-class= 变更比对）。
+- *=make-instance= 初始化优先级*：显式 =:initarg= 优先于 =:initform=；重复传入同一 =:initarg= 后者覆盖前者；传入未声明关键字报类型化错误。=:initform= 求值失败则整个构造失败，不留下半初始化实例。
+- *槽协议五态（ADR-085）*：
+  1. 槽不存在 → 读槽报 =slot not found=；
+  2. 槽存在但未初始化 → 读槽报 =UninitializedBinding=（*绝不静默返回 =nil=*）；
+  3. 槽显式绑定为 =nil= → 正常返回 =nil=；
+  4. 只读槽写入 → 报类型化错误（当前基线实例创建后默认只读，待 =set-slot!= 落地兑现）；
+  5. 被拒访问 → 报类型化错误（保留给后续槽级权限扩展）。
+- *单一类型判定与反射*：=(is-a obj Class)= 按「类身份 + C3 CPL + 已提交类版本」判定。全部 11 个反射原语（可直接传入类对象，无需 =find-class=）：=slot-value=、=make-instance=、=is-a=、=class-of=、=class-name=、=class-direct-superclasses=、=class-precedence-list=、=class-slots=、=slot-definitions=、=generic-function-name=、=generic-function-methods=。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】defclass 多重继承 C3 线性化、:initform 惰性求值与反射
+(defclass Named ()
+  ((name :initarg :name :initform "anonymous")))
+
+(defclass Point (Named)
+  ((x :initarg :x :initform 0)
+   (y :initarg :y :initform 0)))
+
+(let [p1 (make-instance Point :x 3 :y 4)
+      p2 (make-instance Point :name "origin")]
+  (println
+    [(slot-value p1 :name)
+     (slot-value p1 :x)
+     (slot-value p2 :name)
+     (slot-value p2 :y)
+     (is-a p1 Point)
+     (is-a p1 Named)
+     (class-of p1)
+     (class-name Point)
+     (count (class-precedence-list Point))]))
+;; 预期 stdout:
+;; ["anonymous" 3 "origin" 0 true true Point Point 2]
+#+END_SRC
+
+* 5.2 多参数泛型函数与方法组合
+
+** 5.2.1 =defgeneric=、=defmethod= 与四段组合（当前已实测可用）
+
+与单分派面向对象语言不同，ZOS 的泛型函数是独立于类的第一等分派单元，可同时按*多个位置实参的运行时类*联合选择最匹配的方法：
+
+- *语法*：
+  - =(defgeneric name (p1 p2 ...))=
+  - =(defmethod name ((p1 ClassA) (p2 ClassB)) body...)=（主方法）
+  - =(defmethod name :before|:after|:around ((p1 ClassA) ...) body...)=（辅助方法）
+  - =(call-next-method)=（在 =:around= 或主方法中调用下一顺位适用方法）
+- *标准方法组合执行次序*：
+  1. *=:around=*：从最具体到最不具体依次包住其余部分，须显式调用 =(call-next-method)= 进入内层；
+  2. *=:before=*：主体前按最具体 → 最不具体依次运行，返回值被忽略；
+  3. *=primary=*：仅运行最具体的主方法，可按需通过 =(call-next-method)= 链式进入父类主方法；
+  4. *=:after=*：主体正常返回后按最不具体 → 最具体依次运行，返回值不替代主体结果（非局部逃逸时不保证运行，请勿拿 =:after= 做资源释放）。
+
+** 5.2.2 AMOP 开放扩展边界（ADR-081，当前已实测可用）
+
+- *可见即可扩展*：任何模块只要可见该泛型函数，即可用 =defmethod= 追加方法，无需修改原类文件。方法集全局共享，追加后立即清空分派缓存。
+- *在途调用快照固定*：某次泛型调用一旦开始，其方法表快照即固定，执行中途动态追加的方法不会干扰本次调用。
+- *歧义严格拒绝*：若两个适用方法在多参数特化上无法按 CPL 排定先后，报类型化歧义错误（绝不按注册先后蒙混）。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】多参数分派 + :before/:after/:around 组合与 call-next-method
+(defclass Shape () ())
+(defclass Circle (Shape) ((r :initarg :r)))
+(defclass Rect (Shape) ((w :initarg :w) (h :initarg :h)))
+
+(defgeneric describe-pair (a b))
+(defmethod describe-pair ((a Circle) (b Rect))
+  [:circle-rect (slot-value a :r) (* (slot-value b :w) (slot-value b :h))])
+(defmethod describe-pair ((a Shape) (b Shape))
+  [:generic-shapes])
+
+(let [trace (make-cell [])]
+  (defun emit! [tag] (cell-set! trace (conj (cell-get trace) tag)))
+  (defgeneric render (s))
+  (defmethod render :around ((s Shape))
+    (emit! :around-in)
+    (let [res (call-next-method)]
+      (emit! :around-out)
+      res))
+  (defmethod render :before ((s Circle)) (emit! :before-circle))
+  (defmethod render ((s Shape))          (emit! :primary-shape) :base)
+  (defmethod render ((s Circle))         (emit! :primary-circle) [(call-next-method) (slot-value s :r)])
+  (defmethod render :after ((s Circle))  (emit! :after-circle))
+
+  (let [c (make-instance Circle :r 5)
+        r (make-instance Rect :w 3 :h 4)]
+    (println
+      [(describe-pair c r)
+       (describe-pair r c)
+       (render c)
+       (cell-get trace)])))
+;; 预期 stdout:
+;; [[:circle-rect 5 12] [:generic-shapes] [:base 5] [:around-in :before-circle :primary-circle :primary-shape :after-circle :around-out]]
+#+END_SRC
+
+* 5.3 事务式类演进（=update-class=）
+
+** 5.3.1 原子重定义与惰性实例迁移（当前已实测可用）
+
+长期运行的 REPL、知识库或服务端程序常需在线演化数据结构。ZOS 提供事务式类重定义（ADR-068）：
+
+- 语法：=(update-class Name supers slots migrations)=，其中 =migrations= 是从*新增/变更/删除槽名*映射到迁移函数 =(fn [old-map] new-val)= 的映射（=old-map= 是旧实例所有槽位构成的 keyword Map）。
+- *事务原子性*：系统自动比对新旧类定义的槽差异（新增、删除、=:type= 改变）。若存在不兼容变更且未提供对应迁移函数，整个更新*事务回滚*，旧类定义丝毫不受影响。
+- *惰性迁移*：提交成功后，新创建的实例直接使用新版本；既有旧实例在*首次被触达*（读槽、泛型分派或反射读取）时自动运行迁移函数升级。在途方法调用保持进入时的旧类版本视图。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】update-class 原子升级类结构并惰性迁移旧实例
+(defclass User ()
+  ((first :initarg :first)
+   (last  :initarg :last)))
+
+(let [u (make-instance User :first "Ada" :last "Lovelace")]
+  (update-class User ()
+    ((full-name :initarg :full-name))
+    {:full-name (fn [old] (str (get old :first) " " (get old :last)))
+     :first     (fn [old] nil)
+     :last      (fn [old] nil)})
+  (println (slot-value u :full-name)))
+;; 预期 stdout:
+;; Ada Lovelace
+#+END_SRC
+
+* 5.4 协议与三相等谓词收敛
+
+** 5.4.1 协议模式（当前实验库 vs v0.1 边界）
+
+在 Zio 中，*协议*并不是另一套与 ZOS 割裂的底层机制，而是建构在泛型函数之上的接口分组习惯：
+- 当前 =libs/std/protocol.zio= 提供实验性宏 =(defprotocol Name (method [args]) ...)=（展开为一组 =defgeneric=）与 =(extend-type Type Protocol (method [this & args] ...))=（展开为首参特化 =defmethod=）。
+- 在 M1 Phase 5 中，将清理 =libs/std/= 与内核冲突的旧覆盖文件，保留纯正的 ZOS 泛型/协议分层；结构类型鸭子判别不进 =v0.1.0= 核心。
+
+** 5.4.2 核心三相等谓词与 =Value::Object= 共享身份（v0.1 目标预期设计，M1 Phase 5）
+
+=v0.1.0= 将彻底消除探索期的 8 个重叠相等谓词，并修复 =Value::Object= 身份语义：
+
+1. *=Value::Object= 共享句柄 + 单调唯一 ID*：
+   - 当前基线中，克隆 =Value::Object= 会深拷贝堆实例且缺少唯一 ID，导致 =(eq? p1 p1)= 实跑为 =false=、同类不同实例在 Map 中哈希碰撞。
+   - M1 Phase 5 将 =Value::Object= 改为 O(1) 共享 =Gc= 句柄并赋予每个实例单调唯一 ID，补齐槽写入原语 =set-slot!=。
+2. *三个正交核心相等谓词*（旧 =eqv?=/=eql=/=equal?=/=equal=/=equalp=/=identical?= 移出核心，按需经 =(shape cl)= 引入）：
+
+| 谓词 | 语义 | 冻结契约 | 示例（v0.1 目标） |
+|---|---|---|---|
+| =(eq? a b)= | *身份相等* | 全值域自反（含 =Object= 与 =Continuation=）；符号/关键字按 intern 身份 | =(eq? p1 p1) => true=；=(eq? p1 p2) => false= |
+| =(= a b ...)= | *结构值相等* | 与 Map/Set =Hash= 100% 绑定；精确整数跨位宽相等；精确数与浮点不等；=0.0= 与 =-0.0= 相等 | =(= 1 1.0) => false=；=(= 0.0 -0.0) => true=；=(= [1 2] [1 2]) => true= |
+| =(== a b ...)= | *跨类型数值相等* | 仅接受数值（非数值报 =type-error=）；跨精确/浮点按精确数学值比较；=NaN= 不等任何数 | =(== 1 1.0) => true=；=(== 1/2 0.5) => true=；=(== #f(nan) #f(nan)) => false= |
+
+#+BEGIN_SRC zio
+;; 【v0.1 目标预期设计 — M1 Phase 5 收口】三相等谓词与共享身份
+(defclass Point () ((x :initarg :x) (y :initarg :y)))
+(let [p1 (make-instance Point :x 0 :y 0)
+      p2 (make-instance Point :x 0 :y 0)]
+  [(eq? p1 p1)      ;; => true（Phase 5 共享句柄与唯一 ID 落地后为 true；当前基线实跑为 false）
+   (eq? p1 p2)      ;; => false
+   (= 1 1.0)        ;; => false（结构值相等，精确与浮点不等）
+   (== 1 1.0)       ;; => true（跨类型数值相等）
+   (== 1/2 0.5)])   ;; => true
+#+END_SRC
+
+* 导航与权威参考
+
+- 上一章：[[file:04-modules-packages-macros.org][第 4 章：/ 路径声明式模块、包锁定与定义处卫生宏]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:06-ffi-sandbox-shapes.org][第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层]]
+- 权威设计规范：[[file:../design/spec/09-objects-zos.org][spec/09-objects-zos]] · [[file:../design/zos-spec.org][zos-spec]] · [[file:../design/drafts/adr-081-amop.org][ADR-081]] · [[file:../design/drafts/adr-085-type-hierarchy-slots.org][ADR-085]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]

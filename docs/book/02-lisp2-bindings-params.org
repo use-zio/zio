@@ -1,0 +1,217 @@
+#+TITLE: 第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构
+#+DESCRIPTION: 深入讲解 Zio v0.1 的彻底 Lisp-2 双命名空间铁律、#' 与 funcall/apply、并行 let 与顺序 let*、flet/labels 局部函数、三形态参数表（&optional/&key/&rest 与惰性 initform）、序列与映射解构，以及多值返回协议。
+#+ORDER: 3
+
+#+BEGIN_QUOTE
+*阅读指南*：Zio =v0.1.0= 彻底告别了“半吊子 Lisp-2（值槽回退）”，确立零回退的双槽规则。掌握本章后，你将不再混淆函数槽与值槽，并能自如编写各类参数表与解构绑定。
+#+END_QUOTE
+
+* 本章能力状态总表
+
+| 主题 | 状态 | 要点说明 |
+|---|---|---|
+| 彻底 Lisp-2 双槽（头位零值槽回退、=#'f=、=funcall=/=apply=） | *当前已实测可用* | Phase 1 已落地于主干，211 原生函数与 =defun=/=defn= 全入函数槽 |
+| 线程宏 =->= / =->>= 新增 =(call f ...)= 步骤 | *当前已实测可用* | 无缝衔接值槽中的函数对象 |
+| =let= 并行绑定、=let*= 顺序绑定、=flet=/=labels=/=letfn=、=set!= | *当前已实测可用* | 支持分组 =((x 1))= 与扁平 =[x 1]= 两种写法 |
+| =def= / =defvar= / =defparameter= / =defconstant= 与未初始化诊断 | *当前已实测可用* | 词法前向自引用报 =UninitializedBinding= |
+| 三形态参数表（向量、case-lambda、CL =&optional=/=&rest=/=&key= 惰性 =initform=） | *当前已实测可用* | 缺参才按序求值 =initform=，可引用前序参数 |
+| 序列解构 =[a b & rest :as all]= 与映射解构 ={:keys [...] :as m}= | *当前已实测可用* | 映射解构当前仅支持 =:keys= 与 =:as=（明确拒绝 =:or=） |
+| Multiple Values（=values= / =multiple-value-bind= / =nth-value=） | *当前已实测可用* | 尾位转发、单值消费点自动取主值 |
+| CL 参数表三元 =supplied-p=（=(y 1 y?)=）与头位关键字 =(:k m)= | *v0.1 目标预期设计* | 当前基线仅支持二元 =(y 1)=；头位关键字与 =supplied-p= 归 M1 收口 |
+
+* 2.1 彻底 Lisp-2 双槽命名空间
+
+** 2.1.1 函数槽与值槽的绝对隔离（当前已实测可用）
+
+在 Zio 中，每个词法作用域与模块都同时维护两张互不干扰的符号表：*函数槽（function slot）* 与 *值槽（value slot）*。
+
+| 槽位 | 谁写入此槽 | 怎样读取或调用 |
+|---|---|---|
+| *函数槽* | 全部原生函数、=defun= / =defn=（永久别名）、=defgeneric= / =defmethod=、=defmacro= / =defsyntax=、=flet= / =labels= / =letfn= | 调用头位 =(f a b)=；取函数对象用 =#'f= 或 =(function f)= |
+| *值槽* | =def=、=defconstant=、=defvar= / =defparameter=、=let= / =let*=、函数形参、=loop= 绑定 | 值位裸符号 =x=；调用其中的函数对象必须写 =(funcall f a b)= 或 =(apply f args)= |
+
+头位调用 =(head arg...)= 遵守封闭解析铁律：
+1. 若 =head= 是核心特殊形式，按特殊形式求值；
+2. 若 =head= 是符号，严格按 *词法函数绑定（=flet=/=labels=/=letfn=）→ 当前模块函数槽 → 显式导入函数槽 → prelude 函数槽* 查找，*永不回退读取值槽*；若值槽存在同名绑定，直接报类型化错误并提示改用 =funcall=；
+3. 若 =head= 是 =(fn ...)= 或 =(lambda ...)=，直接调用该匿名函数；
+4. 其他任意表达式出现在头位（例如 =((make-adder 1) 2)=）类型化拒绝，须显式写 =(funcall (make-adder 1) 2)=。
+
+*为什么这很实用？* 你可以放心把局部变量命名为 =list=、=count=、=map=、=str=、=set=，永远不必担心遮蔽同名全局函数。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】双槽共存、#' 取函数对象、funcall/apply 与线程宏 (call ...)
+(let [list 42
+      scale (fn [factor x] (* factor x))]
+  (println
+    [(list list 1 2)           ;; 头位 list 走函数槽，实参 list 走值槽
+     (map #'inc '(1 2 3))      ;; 高阶函数参数位显式写 #'inc
+     (funcall scale 3 7)       ;; 调用值槽函数用 funcall
+     (apply scale [3 7])       ;; apply 仅展开最后一个序列实参
+     (-> 7
+         inc                   ;; 裸符号步骤走函数槽：(inc 7) => 8
+         (call scale 3))]))    ;; (call f ...) 展开为 (funcall scale 8 3) => 24
+;; 预期 stdout:
+;; [(42 1 2) (2 3 4) 21 21 24]
+#+END_SRC
+
+#+BEGIN_QUOTE
+*常见报错自查*：
+- 头位写了值槽函数 =(scale 3 7)= → 报提示错误（归类 =symbol-not-found=），改写为 =(funcall scale 3 7)=。
+- 参数位忘了写 =#'=（例如 =(map inc '(1 2))=）→ 报函数提示错误，改写为 =(map #'inc '(1 2))=。
+- 对特殊形式或宏取 =#'if= / =#'and= → 类型化拒绝（特殊形式与宏不是运行时函数值）。
+#+END_QUOTE
+
+* 2.2 绑定、作用域与前向引用
+
+** 2.2.1 =let= 并行 vs =let*= 顺序（当前已实测可用）
+
+- *=let= 是并行绑定*：所有初始化表达式在外层环境中求值，彼此不可见，全部算完后一起绑定进新作用域。
+- *=let*= 是顺序绑定*：从前到后逐个求值并立即生效，后一个初值可以引用前一个绑定。
+- 两者同时支持 CL 分组主形 =((x 1) (y 2))= 与扁平形状 =[x 1 y 2]=。
+
+** 2.2.2 局部函数 =flet= / =labels= / =letfn= 与变量变异 =set!=（当前已实测可用）
+
+- *=flet=*：局部函数体捕获*外层*函数环境，不可自递归或互递归（适合局部包装同名外层函数）。
+- *=labels=*（与别名 *=letfn=*）：所有局部函数在同一作用域互相可见，支持自递归与互递归。
+- *=set!=*：仅允许修改已存在的词法或全局*值槽*变量，不可修改函数槽；对未定义变量执行 =set!= 会直接报错（不会静默创建全局变量）。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】let 并行 vs let* 顺序、flet 包装与 labels 互递归
+(let [x 10]
+  (let [x 1
+        y x]                   ;; 并行：y 读到外层的 x=10
+    (let* [a 2
+           b (+ a 3)]          ;; 顺序：b 读到同层的 a=2
+      (labels ((even-n? (n) (if (= n 0) true (odd-n? (- n 1))))
+               (odd-n?  (n) (if (= n 0) false (even-n? (- n 1)))))
+        (println [x y a b (even-n? 6)])))))
+;; 预期 stdout:
+;; [1 10 2 5 true]
+#+END_SRC
+
+** 2.2.3 顶层定义族与未初始化保护（当前已实测可用）
+
+| 形式 | 写入槽位 | 重复定义语义 | 说明 |
+|---|---|---|---|
+| =(defun f ...)= / =(defn f ...)= | 函数槽 | 覆盖重绑 | 二者为永久同义关系 |
+| =(def x expr)= | 值槽 | 覆盖重绑 | 普通顶层或局部定义 |
+| =(defvar *x* expr)= | 值槽 | *已绑定则不求值 =expr=* | 适合保留重载前的动态状态；缺 =expr= 默认绑 =nil= |
+| =(defparameter *x* expr)= | 值槽 | *总是重求值并覆盖* | 适合显式重置动态配置 |
+| =(defconstant PI 3.14)= | 值槽 | 同值幂等，异值拒绝 | 保护常量不被意外改写 |
+
+词法作用域（=fn=/=let=/=loop=/模块体）进入时会预留本层 =def=/=defn=/=defun= 名称：在初始化完成前读取该值槽会报类型化错误 =UninitializedBinding=（可由 =catch uninitialized-binding= 捕获），而在函数体内前向互相调用则完全合法。
+
+* 2.3 三形态参数表与惰性 =initform=
+
+=defun=、=defn=、=fn=、=flet=、=labels= 统一支持三类参数表，按形态自动识别：
+
+** 2.3.1 向量参数表（支持 =& rest= 与解构，当前已实测可用）
+
+- 写法：=[a b]= 或变参 =[a b & rest]=。
+- =& = 后必须恰好有一个 rest 形参（=[a &]= 或 =[a & b c]= 均为编译期错误），收集为 List（无多余实参时为 =nil=）。
+
+** 2.3.2 多子句 =case-lambda=（按实参个数分派，当前已实测可用）
+
+- 写法：参数位置改为多个子句 =(([x] body1) ([x y] body2) ([x y & more] body3))=。
+- 按*书写顺序首个匹配*分派；无子句匹配时抛 =no-matching-arity= 条件。
+
+** 2.3.3 CL 括号参数表（=&optional= / =&rest= / =&key=，当前已实测可用）
+
+- 写法：=(a &optional (b 10) &rest more &key (step 1) (limit (+ a b)))=。
+- 段序严格为 *=Required → &optional → &rest → &key=*；括号参数表不支持向量解构。
+- *惰性 =initform= 合同（已落地）*：=&optional= 与 =&key= 的默认值表达式*仅在对应实参缺失时按序求值*，且可以引用排在它前面的参数；显式传入 =nil= 视作已提供实参，不会触发默认值。
+- *严格参数校验*：无 =&rest=/=&key= 时多传实参报 =too-many-args=；=&key= 遇奇数键值尾、非关键字键或未声明键在函数体执行前即报 =invalid-keyword-arg=。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】CL 括号参数表惰性 initform + case-lambda 多元数分派
+(let [counter (make-cell 0)]
+  (defun greet (name &optional (tag (do (cell-set! counter (inc (cell-get counter)))
+                                        "default"))
+                     &key (sep ": ") (suffix "!"))
+    (str tag sep name suffix))
+  (defun area
+    ([r] (* 3 r r))
+    ([w h] (* w h)))
+  (println
+    [(greet "Zio" "hi")                      ;; 显式提供 tag，不触发默认求值
+     (cell-get counter)                      ;; => 0（证实 initform 惰性）
+     (greet "Zio" nil :suffix "?")           ;; 传 nil 亦视为已提供
+     (cell-get counter)                      ;; => 0
+     (greet "Zio")                           ;; 缺省 tag，此时才求值
+     (cell-get counter)                      ;; => 1
+     (area 4)                                ;; => 48
+     (area 3 5)]))                           ;; => 15
+;; 预期 stdout:
+;; ["hi: Zio!" 0 "nil: Zio?" 0 "default: Zio!" 1 48 15]
+#+END_SRC
+
+#+BEGIN_QUOTE
+*【v0.1 目标预期设计】*：CL 括号参数表的三元 =supplied-p= 标志位（如 =(y 1 y?)= 用于区分“未传参”与“显式传了 =1=”）列在 ADR-087 决定 1 目标中；当前基线仅接受单名 =y= 或二元 =(y 1)=，三元 =supplied-p= 将在 M1 补齐。
+#+END_QUOTE
+
+* 2.4 模式解构（序列与映射）
+
+解构可用于 =let= / =let*= 与*向量参数表*（不支持用于 =loop= 绑定或 CL 括号参数表）：
+
+** 2.4.1 序列解构与映射解构（当前已实测可用）
+
+- *序列解构*：=[a b & rest :as all]=
+  - 支持任意嵌套（如 =[[x y] {:keys [id]}]=）。
+  - 固定位置按索引读取：*若输入序列长度不足，报错*（不静默补 =nil=）。
+  - =& rest= 恒收集为 List；=:as all= 绑定原始整个值。
+- *映射解构*：={:keys [host port] :as cfg}=
+  - 按同名关键字抽取字段（=host= 对应 =:host=）；*缺失键静默绑定为 =nil=*（不报错）。
+  - 可在向量解构内部嵌套，或与 =:as= 组合保留原映射。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】嵌套序列解构 + 映射 :keys/:as 解构
+(defun describe-req [[method path & rest] {:keys [host port] :as cfg}]
+  [method path rest host port (count cfg)])
+
+(let [[a [b c] :as pair] [1 [2 3]]
+      {:keys [name role]} {:name "Zio"}]
+  (println
+    [(describe-req ["GET" "/api" "v1" "ok"] {:host "localhost" :port 8080})
+     [a b c pair name role]]))
+;; 预期 stdout:
+;; [["GET" "/api" ("v1" "ok") "localhost" 8080 2] [1 2 3 [1 [2 3]] "Zio" nil]]
+#+END_SRC
+
+#+BEGIN_QUOTE
+*易错提醒（当前基线边界）*：当前映射解构仅支持 =:keys= 与 =:as=，*明确拒绝 =:or= / =:strs= / =:syms=*（书写 =:or= 会直接报错）。需要缺省值时，先解构再配合 =(or port 8080)= 或 =if= 显式兜底。
+#+END_QUOTE
+
+* 2.5 Multiple Values 多值返回协议（当前已实测可用）
+
+Zio 支持零开销的 Common Lisp 风格多值返回协议：
+
+- *生产多值*：=(values a b c)= 返回多值；=(values)= 返回零值（单值上下文取主值为 =nil=）。
+- *单值消费点自动截断*：把多值放进 =let= 初值、函数实参或表达式操作数时，自动只取主值（第 0 个值），无额外装箱。
+- *多值接收原语*：
+  - =(multiple-value-bind (a b c) form body...)=：绑定名列表*必须用括号 list*（写向量会报错）；缺值补 =nil=，多余值丢弃。
+  - =(multiple-value-list form)=：把全部返回值收成列表。
+  - =(nth-value i form)=：取第 =i=（0 起）个返回值，越界返 =nil=。
+  - =(multiple-value-call #'f form1 form2 ...)=：把所有 =form= 的全部返回值展平后传给 =f=。
+- *尾位置透传*：函数尾位置（含 =funcall=/=apply= 尾位）直接透传全部多值给外层调用者。
+
+#+BEGIN_SRC zio
+;; 【当前已实测可用】多值生产、截断、接收与尾位透传
+(defun divmod-pair [a b]
+  (values (truncate (/ a b)) (rem a b)))
+
+(let [only-q (divmod-pair 17 5)]
+  (multiple-value-bind (q r extra) (divmod-pair 17 5)
+    (println
+      [only-q
+       [q r extra]
+       (multiple-value-list (divmod-pair 17 5))
+       (nth-value 1 (divmod-pair 17 5))
+       (multiple-value-call #'list (values 1 2) (values 3))])))
+;; 预期 stdout:
+;; [3 [3 2 nil] (3 2) 2 (1 2 3)]
+#+END_SRC
+
+* 导航与权威参考
+
+- 上一章：[[file:01-lexical-values-collections.org][第 1 章：词法、基础值、数值塔与持久化集合]] · 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]]
+- 权威设计规范：[[file:../design/spec/04-evaluation.org][spec/04-evaluation]] · [[file:../design/spec/05-callables.org][spec/05-callables]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]
