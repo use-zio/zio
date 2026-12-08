@@ -650,7 +650,9 @@ pub(crate) fn register_with_scope(ctx: &EvalContext, loader_scope: Rc<Cell<usize
         })
         .with_metadata(interp_meta("env")),
     ));
-    state.implementation.set_fn("zio--env".to_string(), lane.clone());
+    state
+        .implementation
+        .set_fn("zio--env".to_string(), lane.clone());
     ctx.compiler_env.set_fn("zio--env".to_string(), lane);
 
     for (name, evaluate) in [("zio-meta-read", false), ("zio-meta-eval", true)] {
@@ -1171,7 +1173,9 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             let value = env
                 .get_fn_gated(name, hide)
                 .or_else(move || root.get_fn_gated(name, hide))
-                .or_else(|| crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name));
+                .or_else(|| {
+                    crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name)
+                });
             Ok(Value::Vector(Arc::new(vector![
                 Value::Boolean(value.is_some()),
                 value.unwrap_or(Value::Nil)
@@ -1191,7 +1195,9 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                     let hide = env.prelude_hides_from(name);
                     move || root.get_fn_gated(name, hide)
                 })
-                .or_else(|| crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name));
+                .or_else(|| {
+                    crate::special::module_forms::resolve_qualified_fn_in(engine, &env, name)
+                });
             if op == "lookup-callable" {
                 Ok(Value::Vector(Arc::new(vector![
                     Value::Boolean(value.is_some()),
@@ -1226,9 +1232,7 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
             }
             // ADR-087 prelude 定制: the root walk re-enters the prelude
             // tier behind the module env that owns the mask.
-            if let Some(value) =
-                root.get_fn_checked_gated(name, env.prelude_hides_from(name))?
-            {
+            if let Some(value) = root.get_fn_checked_gated(name, env.prelude_hides_from(name))? {
                 return Ok(value);
             }
             if let Some(value) =
@@ -1237,7 +1241,9 @@ fn environment(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result
                 return Ok(value);
             }
             if env.get_checked(name)?.is_some()
-                || root.get_checked_gated(name, env.prelude_hides_from(name))?.is_some()
+                || root
+                    .get_checked_gated(name, env.prelude_hides_from(name))?
+                    .is_some()
             {
                 Err(EvalError::head_value_hint(name))
             } else if crate::special::is_special_form_name(name) {
@@ -1382,7 +1388,9 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
             if crate::zos::class::class_object_ref(&args[1])
                 .is_none_or(|class| !crate::zos::class::is_error_class(&class))
             {
-                Err(crate::special::zos_forms::catch_class_selector_error(&args[1]))
+                Err(crate::special::zos_forms::catch_class_selector_error(
+                    &args[1],
+                ))
             } else {
                 Ok(Value::Boolean(true))
             }
@@ -1407,7 +1415,10 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
                     .clone();
                 let projected =
                     crate::special::zos_forms::catch_class_condition(&error, engine.env());
-                state.catch_conditions.borrow_mut().insert(handle, projected);
+                state
+                    .catch_conditions
+                    .borrow_mut()
+                    .insert(handle, projected);
             }
             let projected = state
                 .catch_conditions
@@ -1417,16 +1428,12 @@ fn condition(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<V
                 .unwrap_or(None);
             Ok(projected
                 .and_then(|instance| {
-                    crate::zos::class::effect_instance_class(&instance).and_then(
-                        |instance_class| {
-                            crate::zos::class::class_object_ref(&args[2]).and_then(
-                                |selector_class| {
-                                    crate::zos::class::is_subclass_of(&instance_class, &selector_class)
-                                        .then_some(instance)
-                                },
-                            )
-                        },
-                    )
+                    crate::zos::class::effect_instance_class(&instance).and_then(|instance_class| {
+                        crate::zos::class::class_object_ref(&args[2]).and_then(|selector_class| {
+                            crate::zos::class::is_subclass_of(&instance_class, &selector_class)
+                                .then_some(instance)
+                        })
+                    })
                 })
                 .unwrap_or(Value::Nil))
         }
@@ -2067,10 +2074,7 @@ fn zos(state: &State, args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
             let metaclass = if args.len() == 7 {
                 match &args[6] {
                     Value::Nil => None,
-                    other => Some(crate::zos::class::resolve_metaclass(
-                        &env,
-                        string(other)?,
-                    )?),
+                    other => Some(crate::zos::class::resolve_metaclass(&env, string(other)?)?),
                 }
             } else {
                 None
@@ -2671,10 +2675,9 @@ fn interpreter_slots(
         // at this definition site.
         let (type_name, type_spec) = match fields.get(&keyword("type")) {
             Some(map @ Value::Map(_)) => {
-                let node = SyntaxNode::from_value(map)
-                    .ok_or_else(|| {
-                        EvalError::invalid_form("malformed interpreter slot type form")
-                    })?;
+                let node = SyntaxNode::from_value(map).ok_or_else(|| {
+                    EvalError::invalid_form("malformed interpreter slot type form")
+                })?;
                 validate_node(&node, engine)?;
                 let form = Value::from(node.to_sexp()?);
                 (

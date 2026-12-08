@@ -76,11 +76,17 @@ fn fmt_round_trips_the_head_dot_and_the_dotted_pair() {
     let source = "(. obj a (m 1) d)";
     let once = zio_core::fmt::format_source(source).expect("formats");
     assert!(once.contains(source), "{once:?}");
-    assert!(zio_core::fmt::is_formatted(&once).expect("stable"), "{once:?}");
+    assert!(
+        zio_core::fmt::is_formatted(&once).expect("stable"),
+        "{once:?}"
+    );
     // A dotted pair is printed and re-read as the improper pair it is.
     let pair = zio_core::fmt::format_source("'(1 . 2)").expect("formats");
     assert!(pair.contains("1 . 2"), "{pair:?}");
-    assert!(zio_core::fmt::is_formatted(&pair).expect("stable"), "{pair:?}");
+    assert!(
+        zio_core::fmt::is_formatted(&pair).expect("stable"),
+        "{pair:?}"
+    );
 }
 
 #[test]
@@ -92,10 +98,7 @@ fn dot_notation_is_untouched_by_the_head_dot() {
     // A dot outside a paren list — here the tail dot of a vector — is
     // still refused, exactly as before the head dot existed.
     let error = run(&ctx, "'[1 . 2]").err().expect("the vector dot refuses");
-    assert!(
-        error.to_string().to_lowercase().contains("dot"),
-        "{error}"
-    );
+    assert!(error.to_string().to_lowercase().contains("dot"), "{error}");
 }
 
 // ---------------------------------------------------------------------------
@@ -136,7 +139,10 @@ fn macroexpand_one_shows_the_ffi_chain() {
         ]),
         "{expanded:?}"
     );
-    assert_eq!(body, temp, "the temp threads through the body: {expanded:?}");
+    assert_eq!(
+        body, temp,
+        "the temp threads through the body: {expanded:?}"
+    );
     // A method member invokes through ffi/invoke, receiver first, then
     // the method name and the spliced runtime argument.
     let expanded = expects(&ctx, "(macroexpand-1 '(. obj (m 1)))");
@@ -182,15 +188,30 @@ fn property_reads_and_writes_cross_through_the_handle_bridge() {
     // (. obj prop) — one member, by symbol name.
     assert_eq!(expects(&ctx, "(. obj count)"), Value::Integer(5));
     // Chains read nested properties; keywords name without the colon.
-    assert_eq!(expects(&ctx, "(. obj nest deep)"), Value::String("kept".into()));
-    assert_eq!(expects(&ctx, "(. obj nest :deep)"), Value::String("kept".into()));
+    assert_eq!(
+        expects(&ctx, "(. obj nest deep)"),
+        Value::String("kept".into())
+    );
+    assert_eq!(
+        expects(&ctx, "(. obj nest :deep)"),
+        Value::String("kept".into())
+    );
     // (.! obj a b value) — the last member is the written property; the
     // single-member write targets the object itself.
     assert_eq!(expects(&ctx, "(.! obj count 42)"), Value::Nil);
-    assert_eq!(expects(&ctx, "(js/get e obj \"count\")"), Value::Integer(42));
+    assert_eq!(
+        expects(&ctx, "(js/get e obj \"count\")"),
+        Value::Integer(42)
+    );
     assert_eq!(expects(&ctx, "(.! obj nest deep \"set\")"), Value::Nil);
-    assert_eq!(expects(&ctx, "(. obj nest deep)"), Value::String("set".into()));
-    assert_eq!(expects(&ctx, "(js/get e obj \"count\")"), Value::Integer(42));
+    assert_eq!(
+        expects(&ctx, "(. obj nest deep)"),
+        Value::String("set".into())
+    );
+    assert_eq!(
+        expects(&ctx, "(js/get e obj \"count\")"),
+        Value::Integer(42)
+    );
 }
 
 #[test]
@@ -277,11 +298,10 @@ fn a_non_function_member_and_a_foreign_handle_are_refused_by_name() {
     };
     drop(other);
     let source = format!("(let [x (str \"#js\" {engine_id} \":\" {slot})] (. x k))");
-    let error = run(&ctx, &source).err().expect("the foreign handle refuses");
-    assert!(
-        error.to_string().contains("no JS engine"),
-        "{error}"
-    );
+    let error = run(&ctx, &source)
+        .err()
+        .expect("the foreign handle refuses");
+    assert!(error.to_string().contains("no JS engine"), "{error}");
 }
 
 // ---------------------------------------------------------------------------
@@ -291,11 +311,17 @@ fn a_non_function_member_and_a_foreign_handle_are_refused_by_name() {
 #[test]
 fn the_head_sugar_runs_in_call_position_and_quote_keeps_the_source() {
     let ctx = granted_context();
-    expects(&ctx, "(do (def e (js/new 0)) (def arr (js/eval e \"[1]\")))");
+    expects(
+        &ctx,
+        "(do (def e (js/new 0)) (def arr (js/eval e \"[1]\")))",
+    );
     // (.method obj args…) is (. obj (method args…)): the receiver is
     // the object, the method is bound to it, args evaluate at run time.
     assert_eq!(expects(&ctx, "(.push arr 2)"), Value::Integer(2));
-    assert_eq!(expects(&ctx, "(.join arr \"-\")"), Value::String("1-2".into()));
+    assert_eq!(
+        expects(&ctx, "(.join arr \"-\")"),
+        Value::String("1-2".into())
+    );
     // Every argument after the target splices into the method call:
     // (.max Math 1 5 3) is (. Math (max 1 5 3)).
     expects(&ctx, "(def math (js/eval e \"Math\"))");
@@ -314,7 +340,10 @@ fn the_head_sugar_runs_in_call_position_and_quote_keeps_the_source() {
     assert!(error.to_string().contains("needs a target"), "{error}");
     // An explicit function binding shadows the sugar.
     expects(&ctx, "(defn .push [x] :shadowed)");
-    assert_eq!(expects(&ctx, "(.push arr)"), Value::Keyword("shadowed".into()));
+    assert_eq!(
+        expects(&ctx, "(.push arr)"),
+        Value::Keyword("shadowed".into())
+    );
 }
 
 #[test]
@@ -385,7 +414,9 @@ fn the_bound_reference_resolves_once_and_survives_property_replacement() {
     assert_eq!(expects(&ctx, "(funcall bound)"), Value::Integer(5));
     // The refusals are typed: a method-call member is not a reference,
     // and a receiver-less chain has no method to bind.
-    let error = run(&ctx, "(function (. obj (m 1)))").err().expect("refused");
+    let error = run(&ctx, "(function (. obj (m 1)))")
+        .err()
+        .expect("refused");
     assert!(error.to_string().contains("method name member"), "{error}");
     let error = run(&ctx, "(function (. obj))").err().expect("refused");
     assert!(
@@ -421,7 +452,9 @@ fn the_new_faces_fail_closed_without_the_grant_and_on_revocation() {
         "(ffi/bind (js/eval (js/new 0) \"({m: function () { return 1; }})\") \"m\")".to_string(),
         "(ffi/new (js/eval (js/new 0) \"Date\"))".to_string(),
     ] {
-        let error = run(&ctx, &form).err().unwrap_or_else(|| panic!("{form} ran"));
+        let error = run(&ctx, &form)
+            .err()
+            .unwrap_or_else(|| panic!("{form} ran"));
         assert!(denied(&error), "{form}: {error}");
     }
     // The warm bound callable re-checks the grant on every call.
@@ -454,7 +487,9 @@ fn without_the_grant_every_dot_form_fails_closed() {
         "(.! obj count 2)".to_string(),
         "(ffi/get obj \"count\")".to_string(),
     ] {
-        let error = run(&ctx, &form).err().unwrap_or_else(|| panic!("{form} ran"));
+        let error = run(&ctx, &form)
+            .err()
+            .unwrap_or_else(|| panic!("{form} ran"));
         assert!(denied(&error), "{form}: {error}");
     }
 }
@@ -524,7 +559,11 @@ fn the_head_chain_calls_the_final_member_with_its_this_binding() {
     let Value::List(items, _) = &quoted else {
         panic!("the chain head reads as a list, got {quoted:?}")
     };
-    assert_eq!(items[0], Value::Symbol("obj.helper.add".into()), "{quoted:?}");
+    assert_eq!(
+        items[0],
+        Value::Symbol("obj.helper.add".into()),
+        "{quoted:?}"
+    );
     // An explicit function binding of the dotted name shadows the chain.
     expects(&ctx, "(defn obj.helper.add [x] :fn)");
     assert_eq!(
@@ -540,22 +579,13 @@ fn slashed_names_numbers_and_literals_stay_off_the_chain_faces() {
     // A slashed dotted name is a module-qualified reference, never a
     // chain: with no module loaded it is the plain typed miss.
     let error = run(&ctx, "demo.math/run").err().expect("refused");
-    assert!(
-        error.to_string().contains("symbol not found"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("symbol not found"), "{error}");
     let error = run(&ctx, "(demo.math/run 1)").err().expect("refused");
-    assert!(
-        error.to_string().contains("demo.math/run"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("demo.math/run"), "{error}");
     // Numbers are numbers: the reader never makes 1.5 a symbol.
     assert_eq!(expects(&ctx, "1.5"), Value::Float(1.5));
     // A dotted symbol with no receiver anywhere is a typed miss naming
     // the real receiver, not a JS crossing.
     let error = run(&ctx, "nothere.deep").err().expect("refused");
-    assert!(
-        error.to_string().contains("nothere"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("nothere"), "{error}");
 }

@@ -1,7 +1,7 @@
 {
   "name": "@lszio/zio",
-  "version": "0.7.5",
-  "description": "Zio general-purpose Lisp toolchain for Linux: REPL, scripts, bytecode compiler, runtime images, formatter and language server",
+  "version": "0.0.1",
+  "description": "Zio general-purpose Lisp toolchain: REPL, scripts, bytecode compiler, runtime images and formatter",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -18,8 +18,7 @@
   ],
   "type": "commonjs",
   "bin": {
-    "zio": "bin/zio.js",
-    "zio-lsp": "bin/zio-lsp.js"
+    "zio": "bin/zio.js"
   },
   "files": [
     "bin",

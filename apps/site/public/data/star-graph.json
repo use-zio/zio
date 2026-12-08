@@ -1286,7 +1286,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，八个工具覆盖完整生命周期。 initialize → not…",
+   "summary": "zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，十五个工具覆盖会话生命周期与受控实验。 initialize…",
    "children": [],
    "prereq": [],
    "related": [
@@ -1442,7 +1442,7 @@
    "kind": "page",
    "module": "concepts",
    "parent": "map-view",
-   "summary": "仓库布局即架构边界： langs/ 语言本体：core、cli、wasi、mcp libs/ 领域中立内置包：std、numa、rill、interop、plugins contribs/ 可…",
+   "summary": "仓库布局即架构边界： langs/ 语言核心 core，以及 CLI、WASI、MCP 工具 libs/ 领域中立内置包：std、numa、rill、interop、plugins contr…",
    "children": [],
    "prereq": [],
    "related": [],

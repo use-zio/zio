@@ -1,0 +1,35 @@
+# ESP32（riscv32imc-esp-espidf）compile-only track — ADR-076, and
+# docs/plan/platforms.md for the matrix and the honest limits. Everything
+# below is target-scoped: host, wasm32-unknown-unknown and wasm32-wasip1
+# builds never read this table.
+#
+# Prerequisites (this file cannot install them):
+#   * rustup nightly with the rust-src component — the target is tier 3
+#     and has no prebuilt std:
+#       rustup toolchain install nightly --component rust-src
+#   * the riscv32-esp-elf toolchain (crosstool-NG esp-16.2.0_20261109 or
+#     the espup-prebuilt equivalent) and `ldproxy`, both on PATH.
+#   * for an elf (not just the zio-core rlib): an installed ESP-IDF SDK
+#     (~1.5GB) plus an esp-idf-sys application crate; see
+#     docs/design/drafts/esp32-milestone-a.md.
+#
+# Build the compile gate (rlib + std, linker never reached):
+#   PATH="$HOME/.cargo/bin:$RISCV32_ESP_ELF/bin:$PATH" \
+#     cargo +nightly build -p zio-core \
+#       --target riscv32imc-esp-espidf \
+#       -Zbuild-std=std,panic_abort
+#
+# `build-std` deliberately stays out of this file: `[unstable] build-std`
+# has no per-target scope and would make every host build compile std from
+# source. Pass it on the command line as above.
+
+[target.riscv32imc-esp-espidf]
+# The target spec already defaults to `panic="abort"`; the flag is stated
+# explicitly so the pairing with build-std's `panic_abort` crate is
+# visible here and cannot drift silently if that default ever changes.
+rustflags = ["-C", "panic=abort"]
+
+# No `linker` key on purpose: an ESP-IDF application links through
+# `ldproxy`, which esp-idf-sys drives — it injects `--ldproxy-linker` and
+# the IDF linker scripts at link time, so pinning a linker name here
+# would be wrong. A `cargo check` / rlib build never reaches the linker.

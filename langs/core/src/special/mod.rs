@@ -156,9 +156,9 @@ pub fn special_form_handler(name: &str) -> Option<SpecialHandler> {
         "with-layers" => {
             |args, doc, env, tail, engine| layer_forms::do_with_layers(args, doc, env, tail, engine)
         }
-        "without-layers" => {
-            |args, doc, env, tail, engine| layer_forms::do_without_layers(args, doc, env, tail, engine)
-        }
+        "without-layers" => |args, doc, env, tail, engine| {
+            layer_forms::do_without_layers(args, doc, env, tail, engine)
+        },
         "call-next-method" => {
             |args, _doc, env, _, engine| zos_forms::do_call_next_method(args, env, engine)
         }

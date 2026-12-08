@@ -38,11 +38,7 @@ fn ctx() -> zio_core::context::EvalContext {
     bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap")
 }
 
-fn run(
-    ctx: &zio_core::context::EvalContext,
-    name: &str,
-    source: &str,
-) -> Result<Value, EvalError> {
+fn run(ctx: &zio_core::context::EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
     zio_core::bytecode::run_source(ctx, name, source)
 }
 
@@ -117,8 +113,8 @@ fn one_assembly_composes_all_three_lanes_and_restores_them() {
     // The handler lane restored too: the same effect is unhandled one
     // form later, on the context the unit defined into.
     let context = run_setup(&source);
-    let err = run(&context, "unhandled", "(perform :ping 7)")
-        .expect_err("the handler lane must restore");
+    let err =
+        run(&context, "unhandled", "(perform :ping 7)").expect_err("the handler lane must restore");
     assert_unhandled_effect(&err);
 }
 
@@ -248,7 +244,10 @@ seen
 #[test]
 fn an_unknown_assembly_is_a_typed_compile_refusal() {
     let err = run_err("(with-assembly [Missing] 1)");
-    assert!(err.contains("assembly Missing is not defined"), "got: {err}");
+    assert!(
+        err.contains("assembly Missing is not defined"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -334,7 +333,6 @@ fn an_error_unwinding_through_the_body_restores_every_lane() {
         .expect_err("the handler lane must restore on the unwind path too");
     assert_unhandled_effect(&err);
 }
-
 
 /// ADR-088 §1 (prompt completion): a `:handlers` clause that returns
 /// WITHOUT calling its resume continuation completes the prompt — the
@@ -474,8 +472,7 @@ fn probe_wire_fresh_context_refuses_the_process_local_declaration_pin() {
     let fresh = ctx();
     run(&fresh, "probe-common-b", PROBE_COMMON).expect("fresh common defs");
     run(&fresh, "probe-def-b", PROBE_DEF_B).expect("fresh generation B");
-    let restored =
-        zio_core::bytecode::deserialize_module(&wire).expect("the wire must restore");
+    let restored = zio_core::bytecode::deserialize_module(&wire).expect("the wire must restore");
     let err = zio_core::bytecode::execute_module(&fresh, &restored)
         .expect_err("the wire module must refuse its process-local declaration pin");
     let text = err.to_string().to_lowercase();

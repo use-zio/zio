@@ -137,7 +137,7 @@ case "$broken_out" in
 esac
 
 # A manifest cannot hash itself: the archive checksum covers that file.
-ZIO_PROFILE=debug bash "$root/tools/install.sh" "$work/dist"
+bash "$root/tools/package.sh" core -o "$work/dist" --profile debug
 python3 - "$work/dist" <<'PY'
 import hashlib
 import json

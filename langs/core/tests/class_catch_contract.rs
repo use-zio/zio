@@ -37,10 +37,12 @@ fn vm_face(source: &str) -> Result<Value, String> {
 }
 
 fn faces() -> [(&'static str, fn(&str) -> Result<Value, String>); 3] {
-    [("bootstrap", bootstrap_face), ("meta", meta_face), ("vm", vm_face)]
+    [
+        ("bootstrap", bootstrap_face),
+        ("meta", meta_face),
+        ("vm", vm_face),
+    ]
 }
-
-const DEFINE_BOOM: &str = "(defclass Boom (Error) ()) ";
 
 // ── 1. written order, mixed with category clauses ───────────────────────
 
@@ -96,12 +98,9 @@ fn first_matching_clause_in_source_order_wins_on_every_face() {
     for (source, expected) in cases {
         let expected = Value::Keyword(expected.trim_start_matches(':').into());
         for (face, eval) in faces() {
-            let value = eval(source)
-                .unwrap_or_else(|e| panic!("{face}: {expected:?} must win: {e}"));
-            assert_eq!(
-                value, expected,
-                "{face}: first match in written order"
-            );
+            let value =
+                eval(source).unwrap_or_else(|e| panic!("{face}: {expected:?} must win: {e}"));
+            assert_eq!(value, expected, "{face}: first match in written order");
         }
     }
 }
@@ -152,15 +151,18 @@ fn native_division_by_zero_message_is_plain_text_with_a_real_span_on_every_face(
     let message_source = "(try (/ 1 0) (catch DivisionByZero e (slot-value e :message)))";
     let span_source = "(try (/ 1 0) (catch DivisionByZero e (get (slot-value e :span) :line)))";
     for (face, eval) in faces() {
-        let message =
-            eval(message_source).unwrap_or_else(|e| panic!("{face}: message probe: {e}"));
+        let message = eval(message_source).unwrap_or_else(|e| panic!("{face}: message probe: {e}"));
         assert_eq!(
             message,
             Value::String("division by zero".into()),
             "{face}: plain-text message"
         );
         let line = eval(span_source).unwrap_or_else(|e| panic!("{face}: span probe: {e}"));
-        assert_eq!(line, Value::Integer(1), "{face}: the span is the error's own");
+        assert_eq!(
+            line,
+            Value::Integer(1),
+            "{face}: the span is the error's own"
+        );
     }
 }
 
@@ -182,7 +184,10 @@ fn unmatched_class_clause_propagates_and_finally_still_runs_on_every_face() {
     for (face, eval) in faces() {
         let value = eval(source).unwrap_or_else(|e| panic!("{face}: {e}"));
         let text = format!("{value:?}");
-        assert!(text.contains("outer"), "{face}: unmatched propagates: {text}");
+        assert!(
+            text.contains("outer"),
+            "{face}: unmatched propagates: {text}"
+        );
         assert!(text.contains("finally"), "{face}: finally ran: {text}");
     }
 }
@@ -207,7 +212,10 @@ fn finally_wraps_body_handler_and_success_paths_on_every_face() {
             text.contains("body") && text.contains("catch") && text.contains("finally"),
             "{face}: error path order body→catch→finally: {text}"
         );
-        assert!(text.contains("success"), "{face}: finally on success: {text}");
+        assert!(
+            text.contains("success"),
+            "{face}: finally on success: {text}"
+        );
     }
 }
 
@@ -245,9 +253,8 @@ fn selector_not_under_the_error_root_is_refused_before_the_body_on_every_face() 
                       (catch Plain e :unreached))] \
                     [outcome ran]))";
     for (face, eval) in faces() {
-        let error = eval(source).expect_err(&format!(
-            "{face}: a non-Error class selector is refused"
-        ));
+        let error =
+            eval(source).expect_err(&format!("{face}: a non-Error class selector is refused"));
         assert!(
             error.contains("is not under the kernel Error root"),
             "{face}: {error}"

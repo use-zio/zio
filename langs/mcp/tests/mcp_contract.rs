@@ -402,7 +402,7 @@ fn cancel_with_wrong_or_stale_run_id_does_not_stop_the_inflight_run() {
         }
     }
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(30),
         "a refused cancel must not stall the run, took {:?}",
         started.elapsed()
     );

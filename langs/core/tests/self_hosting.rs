@@ -21,9 +21,9 @@ impl zio_core::observer::Observer for NoInterpretedFrontend {
                         | "compiler.zio"
                         | "reader.zio"
                         | "expand.zio"
-                    | "evaluator.zio"
-                    | "analyze.zio"
-                    | "declare.zio"
+                        | "evaluator.zio"
+                        | "analyze.zio"
+                        | "declare.zio"
                 ) && !name.starts_with("<zio-interpreter/")
                     && name != "trivial.zio",
                 "compiled frontend reentered Stage 0 AST: {event:?} in {name}"

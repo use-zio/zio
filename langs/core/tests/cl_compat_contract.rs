@@ -153,7 +153,10 @@ fn defvar_binds_when_unbound() {
 
 #[test]
 fn defvar_keeps_an_existing_binding_without_evaluating_the_init() {
-    assert_faces_value("(def tuned 99) (defvar tuned (error! 'should-not-run)) tuned", "99");
+    assert_faces_value(
+        "(def tuned 99) (defvar tuned (error! 'should-not-run)) tuned",
+        "99",
+    );
 }
 
 #[test]

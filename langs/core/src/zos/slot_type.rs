@@ -94,13 +94,17 @@ fn walk(
                 }
                 .into(),
             )),
-            Walk::Resolve => walk_leaf(&Value::Symbol(
-                match form {
-                    Value::Keyword(k) => k.trim_start_matches(':').to_string(),
-                    _ => unreachable!("matched above"),
-                }
-                .into(),
-            ), env, mode),
+            Walk::Resolve => walk_leaf(
+                &Value::Symbol(
+                    match form {
+                        Value::Keyword(k) => k.trim_start_matches(':').to_string(),
+                        _ => unreachable!("matched above"),
+                    }
+                    .into(),
+                ),
+                env,
+                mode,
+            ),
         },
         Value::List(items, None) => {
             let Some(Value::Symbol(head)) = items.front() else {
@@ -219,8 +223,7 @@ fn walk_fn_args(
                         // (literal key, type): only the second is a type.
                         let walked_type =
                             walk(&doublet[1], env, engine, mode, depth + 1, factories)?;
-                        walked_section
-                            .push(Value::list(vec![doublet[0].clone(), walked_type]));
+                        walked_section.push(Value::list(vec![doublet[0].clone(), walked_type]));
                     } else {
                         walked_section.push(entry.clone());
                     }
@@ -233,11 +236,7 @@ fn walk_fn_args(
     Ok(Value::list(walked))
 }
 
-fn walk_leaf(
-    spec: &Value,
-    env: &Gc<crate::env::Env>,
-    mode: Walk,
-) -> Result<Value, EvalError> {
+fn walk_leaf(spec: &Value, env: &Gc<crate::env::Env>, mode: Walk) -> Result<Value, EvalError> {
     match mode {
         // Capture keeps the leaf NAME: judgment resolves leaf names
         // through the environment at check time, so a `deftype` or user
@@ -380,8 +379,10 @@ fn collect_fn_args(item: &Value, out: &mut Vec<Value>) {
 /// iteration order is neither stable across instances nor across
 /// faces.
 fn sorted_map_entries(entries: &im::HashMap<Value, Value>) -> Vec<(Value, Value)> {
-    let mut pairs: Vec<(Value, Value)> =
-        entries.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut pairs: Vec<(Value, Value)> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     pairs.sort_by_cached_key(|(key, _)| {
         crate::vm::frontend::canonical_key(key)
             .unwrap_or_else(|_| format!("unorderable:{}", key.value_type()))

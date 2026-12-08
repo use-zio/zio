@@ -25,8 +25,8 @@
 //!   and the heap is capped by its memory limit; both failures are
 //!   named, and the context stays usable afterwards.
 
-pub mod interop;
 pub mod block;
+pub mod interop;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -35,9 +35,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rquickjs::{
+    Context, Ctx, Module, Object, Persistent, Runtime, Value as JsValue,
     loader::{Loader, Resolver},
     module::Declared,
-    Ctx, Context, Module, Object, Persistent, Runtime, Value as JsValue,
 };
 
 static NEXT_ENGINE: AtomicU64 = AtomicU64::new(1);
@@ -261,7 +261,6 @@ impl Engine {
     pub fn is_live(&self, handle: Handle) -> bool {
         handle.engine == self.id
             && self
-
                 .slots
                 .lock()
                 .expect("slot map")
@@ -618,7 +617,12 @@ struct VendorResolver {
 }
 
 impl Resolver for VendorResolver {
-    fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str) -> rquickjs::Result<String> {
+    fn resolve<'js>(
+        &mut self,
+        _ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+    ) -> rquickjs::Result<String> {
         if !name.starts_with('.') {
             return Err(rquickjs::Error::new_resolving_message(
                 base,
@@ -694,7 +698,6 @@ impl Loader for VendorLoader {
     }
 }
 
-
 impl Engine {
     /// A vendor realm: a QuickJS realm whose module loader resolves
     /// imports only inside the one materialized vendor package root —
@@ -704,9 +707,12 @@ impl Engine {
     pub fn with_vendor_snapshot(files: BTreeMap<String, String>) -> Result<Self> {
         let engine = Engine::new()?;
         let files = Arc::new(files);
-        engine
-            .runtime
-            .set_loader(VendorResolver { files: files.clone() }, VendorLoader { files });
+        engine.runtime.set_loader(
+            VendorResolver {
+                files: files.clone(),
+            },
+            VendorLoader { files },
+        );
         Ok(engine)
     }
 
@@ -721,13 +727,12 @@ impl Engine {
         let source = source.as_bytes().to_vec();
         let (handle, promise_slot) = context.with(|ctx| {
             let ctx = &ctx;
-            let module = Module::declare(ctx.clone(), name, source)
-                .map_err(|error| {
-                    BoundaryError::new(format!("vendored entry failed to declare: {error}"))
-                })?;
-            let (module, promise) = module.eval().map_err(|error| {
-                BoundaryError::new(format!("vendored module failed: {error}"))
+            let module = Module::declare(ctx.clone(), name, source).map_err(|error| {
+                BoundaryError::new(format!("vendored entry failed to declare: {error}"))
             })?;
+            let (module, promise) = module
+                .eval()
+                .map_err(|error| BoundaryError::new(format!("vendored module failed: {error}")))?;
             let namespace: Object = module.namespace().map_err(|error| {
                 BoundaryError::new(format!("vendored module namespace: {error}"))
             })?;
@@ -747,10 +752,13 @@ impl Engine {
         {}
         let settled = context.with(|ctx| {
             let ctx = &ctx;
-            let value = self.resolve(ctx, Handle {
-                engine: self.id,
-                slot: promise_slot,
-            })?;
+            let value = self.resolve(
+                ctx,
+                Handle {
+                    engine: self.id,
+                    slot: promise_slot,
+                },
+            )?;
             let settled = matches!(
                 value.as_promise().map(|promise| promise.state()),
                 Some(rquickjs::promise::PromiseState::Resolved)

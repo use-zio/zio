@@ -77,4 +77,4 @@ flowchart TD
 - 观测关闭不构造 Trace 载荷；开启时事件有上限并保护敏感值。查询示例不自动执行示例。
 - 包管理、FFI 和平台能力以具体 profile 组合，未声明的宿主能力不能被当作默认可用。
 
-正式设计取舍只在 [[adrs.org][ADR]]记录；设计阐述见[[../blog/language-philosophy.org][语言哲学]]，实际工作进入[[../plan/README.md][计划]]。
+正式设计取舍只在 [[adrs.org][ADR]]记录；设计动机与代价见[[language-rationale.org][设计动机与取舍]]，实际工作进入[[../plan/README.md][计划]]。

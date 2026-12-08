@@ -415,10 +415,12 @@ fn eval_inner(
 /// stack segment; below this, `maybe_grow` allocates a fresh segment of
 /// [`EVAL_STACK_SEGMENT`] bytes. The red zone is small because eval
 /// frames are individually small; the segment is what a deep-but-flat
-/// recursion burst allocates at once.
-#[cfg(not(target_arch = "wasm32"))]
+/// recursion burst allocates at once. wasm32 and ESP-IDF have no segment
+/// machinery, so both bound depth explicitly instead (see the apply arm
+/// below and docs/plan/platforms.md).
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 const EVAL_RED_ZONE: usize = 64 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 const EVAL_STACK_SEGMENT: usize = 32 * 1024 * 1024;
 
 fn eval_inner_observed(
@@ -511,9 +513,7 @@ fn eval_inner_observed(
             // binding route and takes the shared typed refusal here,
             // before the chain rewrite can split it into a receiver.
             if crate::hygiene::is_defsite_spelling(s) {
-                return Err(
-                    crate::hygiene::defsite_capture_conflict(s).with_opt_span(*span),
-                );
+                return Err(crate::hygiene::defsite_capture_conflict(s).with_opt_span(*span));
             }
             // ADR-087 D6: the a.b.c value chain — a dotted symbol that
             // names no value binding (and no module export) reads as the
@@ -576,24 +576,23 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
             .get_defsite(key)
             .or_else(|| crate::special::module_forms::defsite_relocate(engine, key))
             .ok_or_else(|| defsite_lane_miss(key).with_opt_span(*span))?;
-        return fn_value
-            .ok_or_else(|| EvalError::function_hint(key.clone()).with_opt_span(*span));
+        return fn_value.ok_or_else(|| EvalError::function_hint(key.clone()).with_opt_span(*span));
     }
     if let Sexp::Symbol(name, span) = first {
         if crate::hygiene::is_defsite_spelling(name) {
-            return Err(
-                crate::hygiene::defsite_capture_conflict(name).with_opt_span(*span),
-            );
+            return Err(crate::hygiene::defsite_capture_conflict(name).with_opt_span(*span));
         }
         if let Some(value) = env.get_fn_checked(name)? {
             return Ok(value);
         }
-        if let Some(value) =
-            engine.env().get_fn_gated(name, env.prelude_hides_from(name))
+        if let Some(value) = engine
+            .env()
+            .get_fn_gated(name, env.prelude_hides_from(name))
         {
             return Ok(value);
         }
-        if let Some(value) = crate::special::module_forms::resolve_qualified_fn_in(engine, env, name)
+        if let Some(value) =
+            crate::special::module_forms::resolve_qualified_fn_in(engine, env, name)
         {
             return Ok(value);
         }
@@ -632,7 +631,7 @@ fn eval_head(first: &Sexp, env: &Gc<Env>, engine: &dyn EvalEngine) -> Result<Val
 /// binding was never installed in this process (the def module moved on
 /// without re-running the require install).
 fn defsite_lane_miss(key: &str) -> EvalError {
-    EvalError::symbol_not_found(key.clone())
+    EvalError::symbol_not_found(key)
 }
 
 fn eval_list(
@@ -650,10 +649,10 @@ fn eval_list(
     // anything evaluates.
     if let Sexp::Keyword(_, _) = first {
         if list.len() != 2 {
-            return Err(EvalError::invalid_form(
-                "keyword call head requires exactly one argument",
-            )
-            .with_opt_span(span));
+            return Err(
+                EvalError::invalid_form("keyword call head requires exactly one argument")
+                    .with_opt_span(span),
+            );
         }
         let mut get_call: Vector<Sexp> = Vector::new();
         get_call.push_back(Sexp::Symbol("get".to_string(), span));
@@ -678,9 +677,7 @@ fn eval_list(
         // expansion — it takes the shared typed refusal, never the dot
         // faces and never a trusted-binding lookup.
         if crate::hygiene::is_defsite_spelling(name) {
-            return Err(
-                crate::hygiene::defsite_capture_conflict(name).with_opt_span(span),
-            );
+            return Err(crate::hygiene::defsite_capture_conflict(name).with_opt_span(span));
         }
         if crate::macros::dot_head_member(name).is_some() {
             let bound = env
@@ -726,8 +723,7 @@ fn eval_list(
                     || crate::special::module_forms::resolve_qualified_in(engine, env, name)
                         .is_some();
                 if !valued {
-                    if let Some(rewritten) =
-                        crate::macros::dot_chain_head_rewrite(name, list, span)
+                    if let Some(rewritten) = crate::macros::dot_chain_head_rewrite(name, list, span)
                     {
                         return eval_inner(&rewritten, env, tail, engine);
                     }
@@ -975,10 +971,11 @@ pub fn apply(
             // with a structured error instead of a stack abort. The
             // segment grower keeps those frames off the thread's
             // initial stack, so the depth ceiling — not the OS stack
-            // limit — is the binding constraint. wasm32 has no segment
-            // machinery; its hosts bound depth explicitly. Expression
-            // nesting is bounded by the reader's nesting ceiling, so
-            // the grower is not needed per evaluated node.
+            // limit — is the binding constraint. wasm32 and ESP-IDF
+            // have no segment machinery; their hosts bound depth
+            // explicitly. Expression nesting is bounded by the
+            // reader's nesting ceiling, so the grower is not needed
+            // per evaluated node.
             let observation = engine.observation();
             let _depth = match observation.enter_depth() {
                 Ok(guard) => guard,
@@ -989,7 +986,7 @@ pub fn apply(
                     ));
                 }
             };
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
             return stacker::maybe_grow(EVAL_RED_ZONE, EVAL_STACK_SEGMENT, || {
                 let env = if f.rest_param.is_some() {
                     Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
@@ -998,7 +995,7 @@ pub fn apply(
                 };
                 engine.eval_expr(&f.body, &env, true)
             });
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
             {
                 let env = if f.rest_param.is_some() {
                     Env::bind_variadic(&f.env, &f.params, &f.rest_param, &args)?
@@ -1115,6 +1112,16 @@ mod tests {
         let env = Gc::new(Env::new(None));
         builtins::setup_env(&env);
         EvalContext::new(env)
+    }
+
+    /// A full language context: the real `bootstrap::language_context`
+    /// assembly, whose BASE env carries the stdlib source and the compiled
+    /// `map`/`reduce`/`mapcar` artifact (ADR-087 S6b). `make_ctx` installs
+    /// only the builtins, so a stdlib-level test written against it sees
+    /// neither `filter`/`defstruct` nor the higher-order traversals.
+    fn language_ctx() -> EvalContext {
+        crate::bootstrap::language_context(crate::bootstrap::ModuleRoots::empty())
+            .expect("language context")
     }
 
     fn run(program: &str) -> Result<Value, EvalError> {
@@ -1288,7 +1295,9 @@ mod tests {
 
     #[test]
     fn test_variadic_fn() {
-        let ctx = make_ctx();
+        // `reduce` is the compiled higher-order artifact installed by the
+        // language bootstrap, not a builtin `make_ctx` carries.
+        let ctx = language_ctx();
         let s = test_read("(defn sum [& nums] (reduce (function +) 0 nums))").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(sum 1 2 3 4)").unwrap();
@@ -1307,10 +1316,9 @@ mod tests {
 
     #[test]
     fn test_map_filter_reduce() {
-        let ctx = make_ctx();
-        let stdlib = include_str!("../assets/std/core.zio");
-        let stdlib = test_read(&format!("(do\n{stdlib}\n)")).unwrap();
-        eval_in_context(&stdlib, &ctx).unwrap();
+        // `filter` (via the stdlib source) and `map`/`reduce` (via the
+        // compiled artifact) live in the language bootstrap's base env.
+        let ctx = language_ctx();
         assert_eq!(
             eval_in_context(&test_read("(map (fn [x] (* x 2)) [1 2 3])").unwrap(), &ctx).unwrap(),
             Value::from_spine(Arc::new(vector![
@@ -1535,15 +1543,12 @@ mod tests {
 
     #[test]
     fn test_defstruct() {
-        // defstruct creates constructor + accessors via stdlib macro.
-        // Load the full stdlib wrapped in (do ...) like the CLI does.
-        let ctx = make_ctx();
-        let stdlib = include_str!("../assets/std/core.zio");
-        let wrapped = format!("(do\n{stdlib}\n)");
-        let s = test_read(&wrapped).unwrap();
-        eval_in_context(&s, &ctx).unwrap();
+        // defstruct creates constructor + accessors via the stdlib macro,
+        // whose expansion calls the compiled `map` traversal — both come
+        // from the language bootstrap's base env.
+        let ctx = language_ctx();
 
-        // Now define a struct and use it
+        // Define a struct and use it
         let s = test_read("(defstruct point [x y])").unwrap();
         eval_in_context(&s, &ctx).unwrap();
         let s = test_read("(def p (point 10 20))").unwrap();
@@ -2023,13 +2028,13 @@ mod tests {
         );
     }
 
-    /// Like `run`, but with the stdlib loaded — needed for tests that
-    /// exercise stdlib-level functions (assoc, reduce-kv, last, empty?).
+    /// Like `run`, but against the full language bootstrap — the context
+    /// the stdlib-level functions (`assoc`, `reduce-kv`, `last`, `empty?`)
+    /// and the compiled `map`/`reduce` traversals actually resolve in.
     fn run_std(program: &str) -> Result<Value, EvalError> {
-        let ctx = make_ctx();
-        let stdlib = include_str!("../assets/std/core.zio");
-        let s = test_read(&format!("(do\n{stdlib}\n{program}\n)")).unwrap();
-        eval_in_context(&s, &ctx)
+        let ctx = language_ctx();
+        let sexp = test_read(program).map_err(|e| EvalError::custom(e.to_string()))?;
+        eval_in_context(&sexp, &ctx)
     }
 
     #[test]
@@ -2230,9 +2235,11 @@ mod tests {
             run("(eval (car (list '(+ 40 2))))").unwrap(),
             Value::Integer(42)
         );
-        // runtime-constructed function is callable
+        // runtime-constructed function is callable — through `funcall`:
+        // after ADR-087 a call head must be a symbol, `(fn …)`, `(lambda …)`
+        // or a keyword, never an arbitrary expression.
         assert_eq!(
-            run("((eval (list 'fn '[x] (list '* 2 'x))) 21)").unwrap(),
+            run("(funcall (eval (list 'fn '[x] (list '* 2 'x))) 21)").unwrap(),
             Value::Integer(42)
         );
         // eval runs in the global env: caller locals are not visible

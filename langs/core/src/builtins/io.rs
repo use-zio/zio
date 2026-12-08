@@ -59,7 +59,19 @@ static PRN_META: NativeMetadata = NativeMetadata {
     category: "io",
 };
 
-static READ_LINE_META: NativeMetadata = NativeMetadata {
+const WRITE_STDOUT_META: NativeMetadata = NativeMetadata {
+    params: &["s"],
+    rest: None,
+    doc: "(write-stdout s) — 把字符串 s 直接写入进程 stdout 并立即 flush，绕过求值器的输出面。协议服务器用。",
+    category: "io",
+};
+const READ_STDIN_BYTES_META: NativeMetadata = NativeMetadata {
+    params: &["n"],
+    rest: None,
+    doc: "(read-stdin-bytes n) — 从标准输入精确读取 n 个 UTF-8 字节并返回字符串；短读或非 UTF-8 报错。用于 LSP Content-Length 等帧协议。",
+    category: "io",
+};
+const READ_LINE_META: NativeMetadata = NativeMetadata {
     params: &[],
     rest: None,
     doc: "(read-line) — 从标准输入读一行，返回去掉行尾换行的字符串。
@@ -232,6 +244,42 @@ pub fn read_line(_args: &[Value], engine: &dyn EvalEngine) -> Result<Value, Eval
             Ok(Value::String(trimmed.to_string()))
         }
     }
+}
+
+/// (write-stdout s) — write s to the process stdout and flush, bypassing
+/// the evaluator's output surface. Protocol servers need exact framed
+/// bytes: a captured or effect-buffered `print` would delay a response.
+pub fn write_stdout(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let Value::String(text) = &args[0] else {
+        return Err(EvalError::type_error("string", args[0].value_type()));
+    };
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| EvalError::custom(format!("stdout write error: {e}")))?;
+    Ok(Value::Nil)
+}
+
+/// (read-stdin-bytes n) — exact framed read for protocol servers.
+const MAX_STDIN_FRAME: usize = 16 * 1024 * 1024;
+
+pub fn read_stdin_bytes(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::wrong_arg_count(1, args.len()));
+    }
+    let Value::Integer(n) = args[0] else {
+        return Err(EvalError::type_error("integer", args[0].value_type()));
+    };
+    if n < 0 || n as usize > MAX_STDIN_FRAME {
+        return Err(EvalError::invalid_form(format!(
+            "read-stdin-bytes: n must be between 0 and {MAX_STDIN_FRAME}"
+        )));
+    }
+    engine.io().read_stdin_bytes(n as usize).map(Value::String)
 }
 
 /// (pprint value) → nil — pretty-print a value with indentation.
@@ -481,6 +529,19 @@ pub fn register(env: &Gc<Env>) {
         "read-line".into(),
         Value::NativeFunction(Arc::new(
             NativeFn::new("read-line", read_line).with_metadata(&READ_LINE_META),
+        )),
+    );
+    env.set_fn(
+        "write-stdout".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("write-stdout", write_stdout).with_metadata(&WRITE_STDOUT_META),
+        )),
+    );
+    env.set_fn(
+        "read-stdin-bytes".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("read-stdin-bytes", read_stdin_bytes)
+                .with_metadata(&READ_STDIN_BYTES_META),
         )),
     );
     env.set_fn(

@@ -63,9 +63,11 @@ pub(crate) fn compiler_form(value: &Value) -> Result<Value, EvalError> {
         // route re-enters it).
         NodeKind::DsRef => Value::Symbol(match node.value.as_deref() {
             Some(key) => key.to_string(),
-            None => return Err(crate::error::EvalError::invalid_form(
-                "malformed definition-site reference node",
-            )),
+            None => {
+                return Err(crate::error::EvalError::invalid_form(
+                    "malformed definition-site reference node",
+                ));
+            }
         }),
         _ => Value::from(node.to_sexp()?),
     })
@@ -220,9 +222,7 @@ pub(crate) fn canonical_key(value: &Value) -> Result<String, EvalError> {
         // imaginary parts. An exact integer and a bigint with the same
         // value collide ON PURPOSE: `=` says they are one value, so
         // they are one key.
-        Value::BigInt(_) | Value::Rational(_) => {
-            serde_json::Value::String(value.to_string())
-        }
+        Value::BigInt(_) | Value::Rational(_) => serde_json::Value::String(value.to_string()),
         Value::Complex(c) => serde_json::Value::Array(vec![
             serde_json::Value::String(canonical_key(&c.0)?),
             serde_json::Value::String(canonical_key(&c.1)?),
@@ -495,7 +495,6 @@ pub(crate) fn macro_from_artifact(
     };
     Ok(macro_of_function(name, &function))
 }
-
 
 /// Build a defsyntax macro value from its rules form WITHOUT installing
 /// it (ADR-087 §3 compile-time seam): the module body compilation puts

@@ -23,6 +23,12 @@
 //!   an inner attribute that decides the whole file's contents, so it
 //!   must be a crate root rather than a module.
 
+// One include of the shared three-face parity helper for the whole suite;
+// the contract modules below reach it as `crate::face_support` instead of
+// re-including the file (which would be a duplicate module).
+#[path = "face_support.rs"]
+mod face_support;
+
 #[path = "amop_contract.rs"]
 mod amop_contract;
 #[path = "archive_contract.rs"]
@@ -55,12 +61,10 @@ mod collections_set_contract;
 mod compiled_literal_contract;
 #[path = "concurrency_contract.rs"]
 mod concurrency_contract;
-#[path = "condition_restart_contract.rs"]
-mod condition_restart_contract;
 #[path = "condition_delivery_contract.rs"]
 mod condition_delivery_contract;
-#[path = "core_special_forms_contract.rs"]
-mod core_special_forms_contract;
+#[path = "condition_restart_contract.rs"]
+mod condition_restart_contract;
 #[path = "continuation_barrier_contract.rs"]
 mod continuation_barrier_contract;
 #[path = "continuation_contract.rs"]
@@ -69,6 +73,8 @@ mod continuation_contract;
 mod control_macros_contract;
 #[path = "control_transfer_contract.rs"]
 mod control_transfer_contract;
+#[path = "core_special_forms_contract.rs"]
+mod core_special_forms_contract;
 #[path = "destructuring_contract.rs"]
 mod destructuring_contract;
 #[path = "docstring_contract.rs"]
@@ -103,12 +109,12 @@ mod heap_lifecycle_contract;
 mod host_io_contract;
 #[path = "image_contract.rs"]
 mod image_contract;
-#[path = "layer_contract.rs"]
-mod layer_contract;
 #[path = "lambda_list_contract.rs"]
 mod lambda_list_contract;
 #[path = "lambda_list_lazy_initform_contract.rs"]
 mod lambda_list_lazy_initform_contract;
+#[path = "layer_contract.rs"]
+mod layer_contract;
 #[path = "let_loop_tail_contract.rs"]
 mod let_loop_tail_contract;
 #[path = "lexer_literal_contract.rs"]
@@ -145,20 +151,24 @@ mod observer_contract;
 mod package_contract;
 #[path = "pause_resume_contract.rs"]
 mod pause_resume_contract;
+#[path = "protocol_contract.rs"]
+mod protocol_contract;
 #[path = "query_contract.rs"]
 mod query_contract;
 #[path = "reader_dispatch_contract.rs"]
 mod reader_dispatch_contract;
+#[path = "resume_delivery_contract.rs"]
+mod resume_delivery_contract;
 #[path = "runtime_contract.rs"]
 mod runtime_contract;
 #[path = "scheduler_contract.rs"]
 mod scheduler_contract;
-#[path = "resume_delivery_contract.rs"]
-mod resume_delivery_contract;
 #[path = "semantic_contract.rs"]
 mod semantic_contract;
 #[path = "shape_cl_contract.rs"]
 mod shape_cl_contract;
+#[path = "slot_type_contract.rs"]
+mod slot_type_contract;
 #[path = "stdlib_contract.rs"]
 mod stdlib_contract;
 #[path = "stdlib_span_contract.rs"]
@@ -181,16 +191,12 @@ mod termination_priority_contract;
 mod toolchain_contract;
 #[path = "try_catch_category_contract.rs"]
 mod try_catch_category_contract;
-#[path = "type_hierarchy_contract.rs"]
-mod type_hierarchy_contract;
 #[path = "type_algebra_contract.rs"]
 mod type_algebra_contract;
-#[path = "protocol_contract.rs"]
-mod protocol_contract;
+#[path = "type_hierarchy_contract.rs"]
+mod type_hierarchy_contract;
 #[path = "uninitialized_binding_contract.rs"]
 mod uninitialized_binding_contract;
-#[path = "slot_type_contract.rs"]
-mod slot_type_contract;
 #[path = "update_class_contract.rs"]
 mod update_class_contract;
 #[path = "vfs_contract.rs"]

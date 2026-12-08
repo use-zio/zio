@@ -101,7 +101,6 @@ fn protocol_library_contract() {
     );
 }
 
-
 #[test]
 fn entity_library_contract() {
     let out = run_contract("entity.zio");

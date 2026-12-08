@@ -1001,7 +1001,10 @@ fn cells_read_write_and_isolate_a_private_slot() {
         // The cell survives the scope that made it.
         ("(cell-get ((fn [] (make-cell 7))))", "7"),
         // Any value fits the box, functions included.
-        ("(let [c (make-cell #'inc)] (funcall (cell-get c) 41))", "42"),
+        (
+            "(let [c (make-cell #'inc)] (funcall (cell-get c) 41))",
+            "42",
+        ),
     ]);
 }
 

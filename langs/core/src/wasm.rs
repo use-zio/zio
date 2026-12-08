@@ -1,6 +1,14 @@
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std. Gated with
+// the JS identity counter itself (feature "wasm"), so a host build of
+// this module imports nothing unused.
+#[cfg(all(feature = "wasm", target_os = "espidf"))]
+use portable_atomic::AtomicU64;
+#[cfg(all(feature = "wasm", not(target_os = "espidf")))]
+use std::sync::atomic::AtomicU64;
+
 #[cfg(feature = "wasm")]
 use crate::context::EvalContext;
 #[cfg(feature = "wasm")]
@@ -113,7 +121,7 @@ fn js_error(error: EvalError) -> JsValue {
 // inert, and every operation is an ordinary namespaced function.
 
 #[cfg(feature = "wasm")]
-static NEXT_JS_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_JS_IDENTITY: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "wasm")]
 thread_local! {

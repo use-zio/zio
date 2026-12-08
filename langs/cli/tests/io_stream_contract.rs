@@ -234,17 +234,17 @@ fn buffered_stream_hits_buffer_without_inner_io() {
         "buffered",
         &out,
         &[
-            "2",                       // 2 次内层读：第 1 次拉 8 字节，第 2、3 次读命中缓冲
+            "2", // 2 次内层读：第 1 次拉 8 字节，第 2、3 次读命中缓冲
             "abc",
             "def",
             "ghijklmnop",
-            "0",                       // 5 字节写入全部滞留缓冲
-            "1",                       // wbuf 满 8 → 恰好一次底层写
-            "1",                       // flush 空缓冲零底层写
-            "2",                       // close 冲净余量 → 第二次底层写
+            "0", // 5 字节写入全部滞留缓冲
+            "1", // wbuf 满 8 → 恰好一次底层写
+            "1", // flush 空缓冲零底层写
+            "2", // close 冲净余量 → 第二次底层写
             "qrstuvwxyz1234567890xy",
             ":stream-closed",
-            "nil",                     // close 幂等
+            "nil", // close 幂等
         ],
     );
 }
@@ -559,8 +559,16 @@ fn with_open_refuses_allow_on_exclusive_resource() {
         "exclusive_allow",
         &out,
         &[
-            ":exclusive-refused", "1", "true", "true", "true",
-            ":wrapped-refused", "1", "true", ":inherited-refused", "1",
+            ":exclusive-refused",
+            "1",
+            "true",
+            "true",
+            "true",
+            ":wrapped-refused",
+            "1",
+            "true",
+            ":inherited-refused",
+            "1",
         ],
     );
 }
@@ -692,7 +700,10 @@ fn io_face_rejects_when_library_backend_is_absent() {
         "io face without its library root must reject the run"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("zio.io"), "expected module refusal: {stderr}");
+    assert!(
+        stderr.contains("zio.io"),
+        "expected module refusal: {stderr}"
+    );
 }
 
 // ── 运行期端到端（门控）：根级回退 consult 落地后去 ignore ──────────
@@ -838,7 +849,8 @@ fn native_cli_denies_path_outside_granted_root() {
     (do (with-file [f "{}" :read] 'opened) 'no-refusal)
     (catch any e
       (if (str-contains? (get e :message) "capability-denied") "denied" "wrong-category"))))"#,
-        outside.display()));
+        outside.display()
+    ));
     assert!(ok, "denial contract failed: {out}{err}");
     expect_lines("denied", &out, &["denied"]);
 }

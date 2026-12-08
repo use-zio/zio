@@ -21,6 +21,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Instant;
 
+// ADR-076/077: riscv32imc (ESP32-C3) has no 64-bit atomics in std; on
+// espidf the counters come from portable-atomic. Every other target keeps
+// std's type, so the layout and instructions are unchanged there.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
+
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::value::{FutureCell, Value};
@@ -54,13 +62,6 @@ pub(crate) const FUTURE_DEREF_OP: &str = "future-deref";
 /// synchronous native call on the VM thread, between two `run!` calls,
 /// which is why every refusal here is a plain same-thread table lookup.
 pub(crate) const PARK_OP: &str = "park";
-
-/// ADR-092 L0: the op marker carried by the VM's soft reduction yield.
-/// NEVER registered, so a user `perform` of any same-named label still
-/// raises UnhandledEffect or books a true park; the driver tells the
-/// yield from a park by `ParkedEffect`'s typed `reduction_yield` flag
-/// alone — this string is display/debug only.
-pub(crate) const REDUCTION_YIELD_OP: &str = "reduction-yield";
 
 /// ADR-092 L0: the default size of one fiber turn's soft reduction
 /// slice, in reductions (function calls + loop back edges). A pure
@@ -194,7 +195,7 @@ pub struct SchedulerState {
 /// scheduler's identically-numbered request. The counter is monotonic
 /// and never reused, so a stale token can never be mistaken for a fresh
 /// request.
-static NEXT_REQUEST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Mint the next process-wide wait-request identity.
 pub(crate) fn next_request_id() -> u64 {
@@ -208,7 +209,7 @@ pub(crate) fn next_request_id() -> u64 {
 /// would pass as another activation's captured owner. The counter is
 /// monotonic and never reused, so an identity can never be mistaken for
 /// a later fiber's.
-static NEXT_FIBER_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_FIBER_IDENTITY: AtomicU64 = AtomicU64::new(1);
 
 /// Mint the next process-wide fiber identity.
 pub(crate) fn next_fiber_identity() -> u64 {
@@ -259,16 +260,16 @@ impl SchedulerState {
         let doomed: Vec<u64> = self
             .fibers
             .iter()
-            .filter(|(_, fiber)| fiber.scope.map_or(false, |s| subtree.contains(&s)))
+            .filter(|(_, fiber)| fiber.scope.is_some_and(|s| subtree.contains(&s)))
             .map(|(token, _)| *token)
             .collect();
         for token in doomed {
             self.harvest(token, "scope cancelled");
         }
         self.ready
-            .retain(|fid| self.fibers.get(fid).map_or(false, |fiber| !fiber.cancelled));
+            .retain(|fid| self.fibers.get(fid).is_some_and(|fiber| !fiber.cancelled));
         self.timers
-            .retain(|(_, fid)| self.fibers.get(fid).map_or(false, |fiber| !fiber.cancelled));
+            .retain(|(_, fid)| self.fibers.get(fid).is_some_and(|fiber| !fiber.cancelled));
     }
 
     /// T2-S3: exit a scope — detach its subtree from the tree. The
@@ -355,7 +356,7 @@ impl SchedulerState {
             let owned = self
                 .waits
                 .get(&request)
-                .map_or(false, |entry| entry.fiber == token);
+                .is_some_and(|entry| entry.fiber == token);
             if owned {
                 self.waits.remove(&request);
             }
@@ -430,8 +431,7 @@ impl SchedulerState {
                 scope,
                 snapshot: None,
                 entry: Some(entry),
-                base_layers: crate::vm::engine::current_layer_frames()
-                    .unwrap_or_default(),
+                base_layers: crate::vm::engine::current_layer_frames().unwrap_or_default(),
                 future: Some(cell),
                 identity,
                 waiting: None,
@@ -702,9 +702,7 @@ pub(crate) fn run_fiber(
             // restored from the snapshot, so an interleaved fiber's
             // delivery cannot leak into this one.
             match snapshot.captured_values() {
-                Some(values) if !values.is_empty() => {
-                    crate::mvalues::set((*values).clone())
-                }
+                Some(values) if !values.is_empty() => crate::mvalues::set((*values).clone()),
                 _ => crate::mvalues::clear(),
             }
             snapshot.clone()

@@ -9,9 +9,9 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bootstrap;
     use im::Vector;
     use std::sync::Arc;
-    use crate::bootstrap;
 
     fn ctx() -> EvalContext {
         bootstrap::language_context(crate::bootstrap::ModuleRoots::empty()).unwrap()
@@ -227,8 +227,12 @@ mod tests {
     fn defconstant_is_idempotent_and_rejects_a_different_value() {
         let c = ctx();
         assert_eq!(
-            run_source(&c, "t", "(defconstant limit 100) (defconstant limit 100) limit")
-                .unwrap(),
+            run_source(
+                &c,
+                "t",
+                "(defconstant limit 100) (defconstant limit 100) limit"
+            )
+            .unwrap(),
             Value::Integer(100)
         );
         let error =
@@ -245,7 +249,7 @@ mod tests {
     /// `define-constant-local` — the validator, not a run-time panic.
     #[test]
     fn constant_instructions_validate_their_indexes() {
-        use crate::vm::convert::{value_to_instruction, validate_function};
+        use crate::vm::convert::{validate_function, value_to_instruction};
 
         let mut slots = Vec::new();
         let bad_doc = value_to_instruction(
@@ -324,9 +328,10 @@ mod tests {
 
         let mut c2 = ctx();
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        c2.observation.set_pause_request(std::sync::Arc::new(
-            crate::observer::PauseRequest::new(std::sync::Arc::clone(&flag)),
-        ));
+        c2.observation
+            .set_pause_request(std::sync::Arc::new(crate::observer::PauseRequest::new(
+                std::sync::Arc::clone(&flag),
+            )));
         let state = match run_source(&c2, "t", PROGRAM) {
             Err(crate::error::EvalError::Paused { state, .. }) => *state,
             other => panic!("the always-due pause must capture: {other:?}"),

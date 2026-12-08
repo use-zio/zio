@@ -44,7 +44,13 @@ use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 
 // Set while tracing encounters a `RefCell`/`Mutex` it cannot read: the
 // collection runs at an allocation inside that borrow, so the collection

@@ -298,6 +298,7 @@ true
 | =(require [app/util :refer :all])= | 显式导入全部导出（可配 =:exclude=​／=:rename=​） |
 | =(u/t 3)=​、​=u/t= | 别名前缀限定名遵守 Lisp-2：头位读导出函数槽，值位读导出值槽（双槽保真） |
 | =(app/util/t 3)= | canonical 完整路径限定名：只解析本文件已 =require=​ 的模块，不隐式加载文件 |
+| =::ready=​、​=::alias/foo= | 命名空间关键字：模块内展开为当前模块 canonical 路径 =:app/util/ready=​；=::alias/foo=​ 按本文件 =require=​ 别名展开；quoted 容器内同样展开；顶层脚本没有模块作用域，类型化拒绝 |
 
 legacy 点分／关键字头（=(module :demo.math :export [...])=​ 与 =(require :demo.math ...)=​）仍可运行，是兼容入口不是 v1 首选，语义差异有两点：=:as=​ 建立的是*关键字映射*（=(get math :double)=​，不是 =math/double=​ 命名空间），且*不写 =:refer= 时仍默认导入全部 exports*。
 
@@ -362,7 +363,9 @@ Error: symbol not found: app/util/hidden
 
 详见[[language-reference.org#zos-对象与多分派][ZOS 对象与多分派]]。写法包括 =defclass=​、​=make-instance=​、​=slot-value=​、​=defgeneric=​、​=defmethod=​；方法参数可写符号或 =(name Class)=​，分派可约束多个参数。类使用 C3 继承线性化；支持 primary、​=:before=​、​=:after=​、​=:around=​ 与 =call-next-method=​。方法多步 body 使用单个 =do=​，不由此推导完整 MOP 的 API。
 
-组合概念为 around 包裹主链，before 在 primary 前，after 在 primary 后；具体继承优先级和 next-method 边界仍以对象合同为准。槽选项 =:reader=​／=:writer=​／=:accessor=​ 带程序写下的名字时安装同名可调用绑定（读、写、读写），默认读写面仍是 =slot-value=​／=set-slot!=​（ADR-089 不按槽名自动生成访问函数）；任意 =:initarg=​ 到槽名映射不能据此推断，示例使用同名槽关键字。​=defpackage=​ 声明一等符号 Package（​=:use [...]=​／​=:export [...]=​ 关键字子句；详见[[language-reference.org#符号-package][语言参考]]），不替代模块加载，不管理依赖版本。
+组合概念为 around 包裹主链，before 在 primary 前，after 在 primary 后；具体继承优先级和 next-method 边界仍以对象合同为准。槽选项 =:reader=​／=:writer=​／=:accessor=​ 带程序写下的名字时安装同名可调用绑定（读、写、读写），默认读写面仍是 =slot-value=​／=set-slot!=​（ADR-089 不按槽名自动生成访问函数）；任意 =:initarg=​ 到槽名映射不能据此推断，示例使用同名槽关键字。​=defpackage=​ 声明一等符号 Package（​=:use [...]=​／​=:export [...]=​ 关键字子句；详见[[language-reference.org#符号-package][语言参考]]），不替代模块加载，不管理依赖版本；ADR-087 决定 4 已决定把它移出 v1 核心，当前是 legacy 兼容面。
+
+*类型代数（ADR-093 L1）*：=deftype=​、=(the T expr)=​、=(type? v T)=​、=(check-type v T)=​ 与组合子 =Or=／=And=／=Not=／=?=／=OneOf=／=Vector=／=List=／=Set=／=Map=／=Tuple=／=MapShape=／=Fn=／=Where=​ 都是普通宏或内置函数，不是特殊形式，也不增加 reader 语法；判定失败是类型化 =type-error=​。详见[[language-reference.org#类型代数与声明][语言参考·类型代数与声明]]。
 
 *示例 6：双参数约束和 around。*
 #+ZIO_TEST: stdout

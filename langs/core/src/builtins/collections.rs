@@ -966,7 +966,6 @@ pub fn member(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalErr
 
 // ── Sequence Operations ────────────────────────────────────────────
 
-
 pub fn apply_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.is_empty() {
         return Err(EvalError::wrong_arg_count_min(1, 0));
@@ -1089,7 +1088,10 @@ pub fn resume_with_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value,
             args[1].value_type(),
         ));
     }
-    Err(EvalError::resume_with_request(continuation, args[1].clone()))
+    Err(EvalError::resume_with_request(
+        continuation,
+        args[1].clone(),
+    ))
 }
 
 /// `(throw-to k err)` — ADR-088 §3: the standard shortcut for injecting
@@ -1215,7 +1217,10 @@ pub(crate) fn validate_with_handler_operands(args: &[Value]) -> Result<(), EvalE
         ));
     }
     if !matches!(args[1], Value::Function(_) | Value::NativeFunction(_)) {
-        return Err(EvalError::type_error("zero-arg thunk", args[1].value_type()));
+        return Err(EvalError::type_error(
+            "zero-arg thunk",
+            args[1].value_type(),
+        ));
     }
     Ok(())
 }
@@ -1311,8 +1316,7 @@ pub fn signal_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, Eval
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
-    if crate::zos::class::is_lexical_effect_tag(&args[0])
-    {
+    if crate::zos::class::is_lexical_effect_tag(&args[0]) {
         // ADR-088 §2: the signal/error face delivers REAL condition
         // instances only — a make-effect lexical label is a perform
         // id (identity tag with a user payload), never a condition.
@@ -1398,11 +1402,13 @@ pub fn make_effect_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, 
     // ADR-088 §2: the mint mark — the ONLY place a lexical label is
     // born. The header bit, not the class identity, is what separates
     // a label from a real `(make-instance Effect)`.
-    instance.header.flags = instance.header.flags.with(crate::zos::object::ObjectFlags::EFFECT_TAG);
+    instance.header.flags = instance
+        .header
+        .flags
+        .with(crate::zos::object::ObjectFlags::EFFECT_TAG);
     instance.slots.borrow_mut().insert("name".into(), name);
     Ok(Value::object(Box::new(instance)))
 }
-
 
 // ── Collection Access ──────────────────────────────────────────────
 
@@ -1935,8 +1941,7 @@ pub fn register(env: &Gc<Env>) {
     env.set_fn(
         "handles-effect?".into(),
         Value::NativeFunction(Arc::new(
-            NativeFn::new("handles-effect?", handles_effect_fn)
-                .with_metadata(&HANDLES_EFFECT_META),
+            NativeFn::new("handles-effect?", handles_effect_fn).with_metadata(&HANDLES_EFFECT_META),
         )),
     );
     env.set_fn(

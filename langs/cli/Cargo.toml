@@ -53,4 +53,4 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # "zio"` would rename the target, and cargo only sets
 # `CARGO_BIN_EXE_zio-cli` for the name it knows — which every
 # integration test resolves the binary through. The installed name is
-# `zio`; tools/install.sh does the rename.
+# `zio`; tools/build.sh does the rename.

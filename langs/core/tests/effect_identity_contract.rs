@@ -12,7 +12,6 @@
 //! registry by cell identity, so every test here also pins that a
 //! same-name user binding cannot substitute for a root.
 
-use std::sync::Mutex;
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::error::EvalError;
 use zio_core::value::Value;

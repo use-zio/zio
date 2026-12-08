@@ -404,9 +404,8 @@ fn every_multi_shot_resume_runs_return_clause_once_outside_handler() {
 fn resume_is_multi_shot_each_call_reenters_from_the_perform_point() {
     // The same resume value called twice: each call re-runs the rest of
     // the body from the perform point (the perform takes the new value).
-    let value = vm_value(
-        "(handle (perform 'tick 0) ('tick (n) (let [x (resume 1)] [x (resume 2)])))",
-    );
+    let value =
+        vm_value("(handle (perform 'tick 0) ('tick (n) (let [x (resume 1)] [x (resume 2)])))");
     assert_text(&value, "1");
     assert_text(&value, "2");
 }
@@ -644,7 +643,11 @@ fn perform_inside_reduce_and_map_walk_in_traversal_order() {
         "(handle (reduce (fn [acc x] (perform 'add acc x)) 0 [1 2 3])
            ('add (a b) (resume (+ a b))))",
     );
-    assert_eq!(reduce, Value::Integer(6), "reduce callback perform must resume");
+    assert_eq!(
+        reduce,
+        Value::Integer(6),
+        "reduce callback perform must resume"
+    );
 
     let order = vm_value(
         "(do (def log (make-cell []))
@@ -1219,7 +1222,10 @@ fn new_clause_params_distinguish_empty_paren_from_literal_nil() {
     assert_text(&value, "zero-args");
     for source in ["(handler (:op nil :x))", "(handler (:op ((a) (b)) :x))"] {
         let error = vm_eval("fx", source).unwrap_err();
-        assert!(error.contains("invalid-effect-parameters"), "{source}: {error}");
+        assert!(
+            error.contains("invalid-effect-parameters"),
+            "{source}: {error}"
+        );
     }
 }
 
@@ -1232,7 +1238,10 @@ fn resume_slot_delivers_zero_one_and_many_values() {
           (handle (perform :b 3) (:b (n) (resume (* n 2))))]",
     );
     let text = format!("{value:?}");
-    assert!(text.contains("Nil") && text.contains("Integer(6)"), "{text}");
+    assert!(
+        text.contains("Nil") && text.contains("Integer(6)"),
+        "{text}"
+    );
     let value = vm_value(
         "(handle (multiple-value-bind (x y) (perform :mv) (list x y))\n (:mv () (resume 1 2)))",
     );
@@ -1329,11 +1338,7 @@ fn handler_symbol_op_expr_resolves_as_value_expression() {
 /// related span pointing at the first clause.
 #[test]
 fn new_clause_rejects_duplicate_literal_ops() {
-    let error = vm_eval(
-        "fx",
-        "(handle :body (:x () :v) (:x () :w))",
-    )
-    .unwrap_err();
+    let error = vm_eval("fx", "(handle :body (:x () :v) (:x () :w))").unwrap_err();
     assert!(error.contains("duplicate-effect-clause"), "{error}");
 }
 
@@ -1355,15 +1360,12 @@ fn bootstrap_face_rejects_handler_as_typed_refusal() {
 /// and every resumed-slice completion, but an abortive clause skips it.
 #[test]
 fn deep_result_wraps_normal_and_resumed_completions_and_skips_abortive() {
-    let value = vm_value(
-        "(handle (perform :op 2) (:op (x) (resume (* x 10))) (&result (v) (* v 100)))",
-    );
+    let value =
+        vm_value("(handle (perform :op 2) (:op (x) (resume (* x 10))) (&result (v) (* v 100)))");
     assert_eq!(format!("{value:?}"), "Integer(2000)");
     let value = vm_value("(handle 100 (&result (v) (* v 100)))");
     assert_eq!(format!("{value:?}"), "Integer(10000)");
-    let value = vm_value(
-        "(handle (perform :op 2) (:op (x) :aborted) (&result (v) (* v 100)))",
-    );
+    let value = vm_value("(handle (perform :op 2) (:op (x) :aborted) (&result (v) (* v 100)))");
     assert_eq!(
         format!("{value:?}"),
         "Keyword(\"aborted\")",
@@ -1392,7 +1394,10 @@ fn deep_result_works_through_the_first_class_handler_face() {
 #[test]
 fn deep_result_is_unique_per_handler() {
     let error = vm_eval("fx", "(handle :body (&result (v) v) (&result (v) v))").unwrap_err();
-    assert!(error.contains("&result must appear at most once"), "{error}");
+    assert!(
+        error.contains("&result must appear at most once"),
+        "{error}"
+    );
 }
 
 /// (&state ((acc 0)) :m) carries an extra tail after the bindings
@@ -1426,7 +1431,10 @@ fn else_clause_catches_unmatched_ops_with_op_and_payload_list() {
     let text = format!("{value:?}");
     assert!(text.contains("100"), "{text}");
     assert!(text.contains("14"), "{text}");
-    assert!(text.contains("proxied") && text.contains("unknown"), "{text}");
+    assert!(
+        text.contains("proxied") && text.contains("unknown"),
+        "{text}"
+    );
     assert!(text.contains("Integer(1), Integer(2)"), "{text}");
 }
 
@@ -1463,7 +1471,10 @@ fn first_class_handler_else_matches_the_inline_face() {
            (with-handler h (fn [] (perform :anything 1 2))))",
     );
     let text = format!("{value:?}");
-    assert!(text.contains("proxied") && text.contains("anything"), "{text}");
+    assert!(
+        text.contains("proxied") && text.contains("anything"),
+        "{text}"
+    );
     assert!(text.contains("Integer(1), Integer(2)"), "{text}");
 }
 
@@ -1512,17 +1523,17 @@ fn else_clause_rejects() {
     )
     .unwrap_err();
     assert!(dup.contains("&else must appear at most once"), "{dup}");
-    let dup_handler = vm_eval(
-        "fx",
-        "(handler (&else (op args) :a) (&else (op args) :b))",
-    )
-    .unwrap_err();
+    let dup_handler =
+        vm_eval("fx", "(handler (&else (op args) :a) (&else (op args) :b))").unwrap_err();
     assert!(
         dup_handler.contains("&else must appear at most once"),
         "{dup_handler}"
     );
     let nil_params = vm_eval("fx", "(handle :body (&else nil :v))").unwrap_err();
-    assert!(nil_params.contains("invalid-effect-parameters"), "{nil_params}");
+    assert!(
+        nil_params.contains("invalid-effect-parameters"),
+        "{nil_params}"
+    );
     let bare = vm_eval("fx", "(handle :body (&else (op args)))").unwrap_err();
     assert!(bare.contains("&else needs params and a body"), "{bare}");
 }
@@ -1569,7 +1580,6 @@ fn shallow_resume_graft_survives_the_first_class_face() {
         "List([Keyword(\"inner\"), Integer(42)], None)"
     );
 }
-
 
 /// After the shallow hit the outer prompt's dispatch stays unloaded: the
 /// second perform inside the resumed body is NOT re-intercepted by it and

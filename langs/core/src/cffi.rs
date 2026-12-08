@@ -24,7 +24,13 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 use std::thread::ThreadId;
 
 use crate::barrier::{self, Boundary};

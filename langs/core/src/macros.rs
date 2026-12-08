@@ -29,11 +29,7 @@ pub fn apply_macro(
                     // ADR-087 定义处卫生: the macro's captured env is
                     // the definition site its free template references
                     // resolve against.
-                    return crate::hygiene::expand_hygienic_rules_in(
-                        &m.body,
-                        args,
-                        Some(&m.env),
-                    );
+                    return crate::hygiene::expand_hygienic_rules_in(&m.body, args, Some(&m.env));
                 }
             }
         }
@@ -130,11 +126,7 @@ pub fn dot_head_rewrite(
 /// Numbers never reach here — the reader lexes `1.5` as a number — and
 /// quoted data never does (quote keeps the symbol a symbol).
 pub fn dot_chain_segments(name: &str) -> Option<Vec<&str>> {
-    if name.contains('/')
-        || name.starts_with('.')
-        || name.ends_with('.')
-        || name.contains("..")
-    {
+    if name.contains('/') || name.starts_with('.') || name.ends_with('.') || name.contains("..") {
         return None;
     }
     let segments: Vec<&str> = name.split('.').collect();
@@ -161,10 +153,7 @@ pub fn dot_chain_head_rewrite(
         rewritten.push_back(Sexp::Symbol((*segment).to_string(), span));
     }
     let mut call: Vector<Sexp> = Vector::new();
-    call.push_back(Sexp::Symbol(
-        segments[segments.len() - 1].to_string(),
-        span,
-    ));
+    call.push_back(Sexp::Symbol(segments[segments.len() - 1].to_string(), span));
     for item in list.iter().skip(1) {
         call.push_back(item.clone());
     }
@@ -175,10 +164,7 @@ pub fn dot_chain_head_rewrite(
 /// ADR-087 D6: the value-position rewrite `a.b.c` → `(. a b c)` — the
 /// same chain the explicit spelling evaluates, one evaluation per
 /// receiver step through the mechanism macro's gensym lets.
-pub fn dot_chain_value_rewrite(
-    name: &str,
-    span: Option<crate::span::Span>,
-) -> Option<Sexp> {
+pub fn dot_chain_value_rewrite(name: &str, span: Option<crate::span::Span>) -> Option<Sexp> {
     let segments = dot_chain_segments(name)?;
     let mut rewritten: Vector<Sexp> = Vector::new();
     rewritten.push_back(Sexp::Symbol(".".into(), span));

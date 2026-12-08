@@ -23,7 +23,8 @@ static ACTIVE_LAYERS_META: NativeMetadata = NativeMetadata {
     params: &[],
     rest: None,
     category: "zos",
-    doc: "(active-layers) — 返回当前动态作用域内直接激活的层名向量（优先级序，内层与列表后项优先）。
+    doc:
+        "(active-layers) — 返回当前动态作用域内直接激活的层名向量（优先级序，内层与列表后项优先）。
 无层激活时返回空向量；只读，不改变任何分派状态。
   (active-layers)
   ;; => []",
@@ -43,7 +44,9 @@ static EXPLAIN_DISPATCH_META: NativeMetadata = NativeMetadata {
 
 /// Resolve a generic function from a value: either a `GFObject` or a
 /// typed failure.
-fn generic_function_from_value(value: &Value) -> Result<Gc<crate::zos::gf::GenericFunction>, EvalError> {
+fn generic_function_from_value(
+    value: &Value,
+) -> Result<Gc<crate::zos::gf::GenericFunction>, EvalError> {
     let Value::Object(object) = value else {
         return Err(EvalError::type_error(
             "generic function",

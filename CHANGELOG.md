@@ -3,6 +3,15 @@
 本文件从 0.3.0 起维护；此前版本的历史见 `plan/release.md` 与 `plan/history/`。
 语义变化以 docs/book 为准，本文件记录可观察差异与发布物。
 
+## 0.0.1 — 2026-12-09
+
+- **版本基线重置**：workspace、内部 crate 要求、两个 npm 包、Python crate 与构建身份统一为 `0.0.1`；`tools/bump-version.sh --check` 纳入快速门，版本变更只允许走专门 release MR，禁止普通 MR 直接改版本。
+- **仓库瘦身**：移除 `docs/blog/` 与重复总纲，设计动机迁入 `docs/design/language-rationale.org`；清理无引用脚本与旧站点迁移工具。
+- **语法审计**：新增 `docs/plan/syntax-audit.md`，以 63 个注册特殊形式对照规范/手册/实现，修正状态计数与手册重复层。
+- **工程质量**：全仓 `cargo fmt` 与 clippy 清零；镜像入口补齐 keyword/rational/complex/set 根值；`just check` 259/259。
+- **构建与发行**：`tools/install.sh` 拆为 `tools/build.sh`（编译）与 `tools/package.sh`（装配+manifest）；门禁收敛为 `check/ci/wasm/release/selfhost`；`release.yml` 单工作流按 `core/lsp/mcp` 组件轴发布。
+- **产物与分发**：归档统一为 `<component>-<version>-<target>.<ext>`；打包模板迁入 `contribs/packaging/`（Homebrew、Guix、pacman、nfpm），首版支持三条社区渠道；`zio-lsp` 改为 Zio 自身构建，`zio-mcp` 保留 Rust bootstrap。
+
 ## 0.7.5 — 未发布
 
 - **CI 止血与格式债销账**：`tools/project-status.sh` 去除 `rg` 强依赖（GitHub `ubuntu-latest` 未预装 `rg` 导致 `build and test` 门必挂）、`apps/site/scripts/check-build-info.mjs` 不再硬编码版本号（改与 `Cargo.toml` workspace version 对账，修 `0.7.4 ≠ 0.7.3` 漂移）；独立提交清零 74 个文件的 `cargo fmt` 历史债，`cargo fmt --all -- --check` 全仓 0 违规；清掉 3 处编译期警告。

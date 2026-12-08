@@ -160,14 +160,12 @@ pub fn do_loop(
         return Err(EvalError::invalid_form("loop requires a body"));
     }
 
-
     // ADR-087 定义处卫生: a lane key is never a bindable name — refused
     // before any initializer runs, same contract as the VM's Declare
     // guard.
     for name in &names {
         crate::hygiene::check_defsite_binder(name, None)?;
     }
-
 
     let mut values: Vec<Value> = Vec::new();
     for init in &inits {

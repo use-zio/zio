@@ -38,8 +38,7 @@ use zio_core::error::EvalError;
 use zio_core::interpreter;
 use zio_core::value::Value;
 
-#[path = "face_support.rs"]
-mod face_support;
+use crate::face_support;
 
 #[derive(Debug, Clone, Copy)]
 enum Face {
@@ -70,11 +69,9 @@ fn value(source: &str) -> Value {
             .unwrap_or_else(|error| panic!("{face:?}: {source} failed: {error}"));
         match &result {
             None => result = Some(val),
-            Some(first) => face_support::assert_same_observation(
-                first,
-                &val,
-                &format!("{face:?}: {source}"),
-            ),
+            Some(first) => {
+                face_support::assert_same_observation(first, &val, &format!("{face:?}: {source}"))
+            }
         }
     }
     result.expect("at least one face")
@@ -317,17 +314,13 @@ fn where_predicate_false_is_a_mismatch_but_its_errors_keep_their_own_type() {
             \n       (catch any e (get e :message)))",
         )
         .expect("the predicate's own error propagates");
-        assert!(
-            caught.to_string().contains("boom"),
-            "{face:?}: {caught}"
-        );
+        assert!(caught.to_string().contains("boom"), "{face:?}: {caught}");
     }
 }
 
 // ── 5. deftype 具名类型与定义处捕获 ──────────────────────────────────
 
-const PORT_DEF: &str =
-    "(deftype Port (Where Integer (fn (n) (and (>= n 1) (<= n 65535)))))\n";
+const PORT_DEF: &str = "(deftype Port (Where Integer (fn (n) (and (>= n 1) (<= n 65535)))))\n";
 
 #[test]
 fn deftype_names_a_first_class_type_object() {
@@ -340,7 +333,10 @@ fn deftype_names_a_first_class_type_object() {
         panic!("expected a vector, got {v:?}");
     };
     let expected = booleans(&[true, false, false, false]);
-    assert_eq!(Value::Vector(std::sync::Arc::new((**parts).clone().take(4))), expected);
+    assert_eq!(
+        Value::Vector(std::sync::Arc::new((**parts).clone().take(4))),
+        expected
+    );
     assert_eq!(parts[4], Value::Keyword("named".into()));
     assert_eq!(parts[5], Value::Symbol("Type".into()));
 }
@@ -408,7 +404,10 @@ fn descriptors_expose_kind_and_parts_for_reflection() {
         vector_of([
             Value::Keyword("or".into()),
             Value::Keyword("vector".into()),
-            vector_of([Value::Keyword("read".into()), Value::Keyword("write".into())])
+            vector_of([
+                Value::Keyword("read".into()),
+                Value::Keyword("write".into())
+            ])
         ])
     );
 }
@@ -524,12 +523,9 @@ fn deftype_predicates_and_descriptors_survive_a_real_image_roundtrip() {
         &format!("{PORT_DEF}{{:port Port :desc (Vector Port)}}"),
     )
     .expect("build descriptors");
-    let image = zio_core::image::save::save_image(
-        &ctx1,
-        &[root],
-        &zio_core::image::ImageLimits::default(),
-    )
-    .expect("save image");
+    let image =
+        zio_core::image::save::save_image(&ctx1, &[root], &zio_core::image::ImageLimits::default())
+            .expect("save image");
 
     let ctx2 = context();
     let restored = zio_core::image::restore::restore_image(

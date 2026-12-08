@@ -13,11 +13,7 @@ fn ctx() -> zio_core::context::EvalContext {
     bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap")
 }
 
-fn run(
-    ctx: &zio_core::context::EvalContext,
-    name: &str,
-    source: &str,
-) -> Result<Value, EvalError> {
+fn run(ctx: &zio_core::context::EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
     zio_core::bytecode::run_source(ctx, name, source)
 }
 
@@ -50,7 +46,8 @@ fn with_syntax_assembles_at_compile_time_and_never_runs_the_body() {
 (list probe body-runs)
 "
     );
-    let value = run(&ctx(), "assemble", &source).expect("with-syntax assembly must compile and run");
+    let value =
+        run(&ctx(), "assemble", &source).expect("with-syntax assembly must compile and run");
     // Inside the assembled body: the handler had already run at compile
     // time (zjs-runs == 1) while the generated runtime body had NOT
     // (body-runs == 0) — compilation assembled it, execution runs it.
@@ -143,9 +140,13 @@ fn the_assembly_is_lexical_nesting_shadows_and_exit_restores() {
 fn a_block_outside_every_frame_is_refused_on_the_same_context() {
     // The previous form's frame must be gone: a context that keeps
     // running after a with-syntax form sees no stale assembly.
-    let mut context = ctx();
-    run(&context, "ok", "(defun h [tag params body spans] (list 'quote :ok)) (with-syntax [(js h)] #js< a >#)")
-        .expect("the assembled form must compile");
+    let context = ctx();
+    run(
+        &context,
+        "ok",
+        "(defun h [tag params body spans] (list 'quote :ok)) (with-syntax [(js h)] #js< a >#)",
+    )
+    .expect("the assembled form must compile");
     let error = run(&context, "outside", "#js< b >#")
         .expect_err("the handler must not outlive its with-syntax form");
     assert!(
@@ -156,13 +157,21 @@ fn a_block_outside_every_frame_is_refused_on_the_same_context() {
 
 #[test]
 fn a_compile_error_inside_the_frame_does_not_leak_it() {
-    let mut context = ctx();
-    run(&context, "ok", "(defun h [tag params body spans] (list 'quote :ok))")
-        .expect("the handler must compile");
+    let context = ctx();
+    run(
+        &context,
+        "ok",
+        "(defun h [tag params body spans] (list 'quote :ok))",
+    )
+    .expect("the handler must compile");
     // The body's compile error aborts between frame open and close; the
     // guard drops the dead frame so the next form is untouched.
-    run(&context, "broken", "(with-syntax [(js h)] (this-is-not-bound #js< a >#))")
-        .expect_err("the broken body must fail compilation");
+    run(
+        &context,
+        "broken",
+        "(with-syntax [(js h)] (this-is-not-bound #js< a >#))",
+    )
+    .expect_err("the broken body must fail compilation");
     let error = run(&context, "after", "#js< b >#")
         .expect_err("a failed compile must not leave its frame behind");
     assert!(
@@ -215,7 +224,11 @@ fn a_hand_written_raw_block_head_with_wrong_arity_is_a_typed_error() {
     // The %raw-block head is compiler-reserved: a literal list headed by
     // it with anything but the reader's (tag params body) shape is a
     // typed diagnostic at the block's span — never an index panic.
-    for source in ["(%raw-block :js)", "(%raw-block)", "(%raw-block :js nil \"b\" :extra)"] {
+    for source in [
+        "(%raw-block :js)",
+        "(%raw-block)",
+        "(%raw-block :js nil \"b\" :extra)",
+    ] {
         let error = run(&ctx(), "hand", source)
             .expect_err("a malformed raw-block head must fail compilation");
         let message = error.to_string();
@@ -234,10 +247,22 @@ fn a_hand_written_raw_block_head_with_wrong_kinds_is_a_typed_error() {
     // refused at the block's span — never mis-read by the datum
     // conversions.
     for (source, expected) in [
-        ("(%raw-block \"js\" nil \"b\")", "raw block tag must be a keyword node, got string"),
-        ("(%raw-block :js [s n] \"b\")", "raw block params must be a nil or flat name list node, got vector"),
-        ("(%raw-block :js (s) :not-a-string)", "raw block body must be a string node, got keyword"),
-        ("(%raw-block :js (s 1) \"b\")", "raw block params must be a flat list of name nodes"),
+        (
+            "(%raw-block \"js\" nil \"b\")",
+            "raw block tag must be a keyword node, got string",
+        ),
+        (
+            "(%raw-block :js [s n] \"b\")",
+            "raw block params must be a nil or flat name list node, got vector",
+        ),
+        (
+            "(%raw-block :js (s) :not-a-string)",
+            "raw block body must be a string node, got keyword",
+        ),
+        (
+            "(%raw-block :js (s 1) \"b\")",
+            "raw block params must be a flat list of name nodes",
+        ),
     ] {
         let error = run(&ctx(), "hand", source)
             .expect_err("a malformed raw-block head must fail compilation");

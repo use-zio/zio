@@ -261,10 +261,7 @@ pub fn metaclass_name(class: &ClassRef, env: &Gc<crate::env::Env>) -> String {
 /// `(eq? (class-of C) MC)` holds in every face. A metaclass that is not
 /// bound in the environment (a synthetic canonical) presents a fresh
 /// class object.
-pub fn metaclass_object(
-    class: &ClassRef,
-    env: &Gc<crate::env::Env>,
-) -> Result<Value, EvalError> {
+pub fn metaclass_object(class: &ClassRef, env: &Gc<crate::env::Env>) -> Result<Value, EvalError> {
     let metaclass = effective_metaclass(class, env);
     if let Some(value) = env.get(&metaclass.name) {
         if let Some(denoted) = class_object_ref(&value) {
@@ -289,12 +286,11 @@ pub fn new_class_object(class: &ClassRef) -> Value {
 /// will be an instance of. The name must denote a class object — a
 /// wrong binding rejects the definition before any transaction starts.
 pub fn resolve_metaclass(env: &Gc<crate::env::Env>, name: &str) -> Result<ClassRef, EvalError> {
-    let value = env.get(name).ok_or_else(|| {
-        EvalError::custom(format!("metaclass not found: {name}"))
-    })?;
-    class_object_ref(&value).ok_or_else(|| {
-        EvalError::custom(format!("metaclass must be a class object: {name}"))
-    })
+    let value = env
+        .get(name)
+        .ok_or_else(|| EvalError::custom(format!("metaclass not found: {name}")))?;
+    class_object_ref(&value)
+        .ok_or_else(|| EvalError::custom(format!("metaclass must be a class object: {name}")))
 }
 
 /// Class-identity equality for metaclass options: the same revision of
@@ -525,12 +521,14 @@ pub fn is_effect_class(class: &ClassRef) -> bool {
         if !visited.insert(resolved.cell_id()) {
             return false;
         }
-        resolved.version.as_ref().is_some_and(|version| {
-            version.identity.kernel_root() == Some(KernelRoot::Effect)
-        }) || resolved
-            .superclasses
-            .iter()
-            .any(|sc| marked_effect(sc, visited))
+        resolved
+            .version
+            .as_ref()
+            .is_some_and(|version| version.identity.kernel_root() == Some(KernelRoot::Effect))
+            || resolved
+                .superclasses
+                .iter()
+                .any(|sc| marked_effect(sc, visited))
     }
     marked_effect(class, &mut std::collections::HashSet::new())
 }
@@ -568,12 +566,14 @@ pub fn is_error_class(class: &ClassRef) -> bool {
         if !visited.insert(resolved.cell_id()) {
             return false;
         }
-        resolved.version.as_ref().is_some_and(|version| {
-            version.identity.kernel_root() == Some(KernelRoot::Error)
-        }) || resolved
-            .superclasses
-            .iter()
-            .any(|sc| marked_error(sc, visited))
+        resolved
+            .version
+            .as_ref()
+            .is_some_and(|version| version.identity.kernel_root() == Some(KernelRoot::Error))
+            || resolved
+                .superclasses
+                .iter()
+                .any(|sc| marked_error(sc, visited))
     }
     marked_error(class, &mut std::collections::HashSet::new())
 }
@@ -599,7 +599,10 @@ pub fn effect_instance_class(value: &Value) -> Option<ClassRef> {
         // 首参则拒绝).
         return None;
     }
-    let Some(instance) = object.inner().as_any().downcast_ref::<crate::value::ZosInstance>()
+    let Some(instance) = object
+        .inner()
+        .as_any()
+        .downcast_ref::<crate::value::ZosInstance>()
     else {
         return None;
     };
@@ -776,7 +779,6 @@ pub fn install_effect_roots(env: &Gc<crate::env::Env>) {
     bind_class(env, "Error", &error);
     bind_class(env, "ArithmeticError", &arithmetic);
     bind_class(env, "DivisionByZero", &division);
-
 }
 
 // ── ADR-087 决定 2 / R-ERR-09: the ONE shared condition projection ──
@@ -805,10 +807,7 @@ pub fn install_effect_roots(env: &Gc<crate::env::Env>) {
 /// `EvalError::is_language_catchable`), or a bare host with no
 /// bootstrapped roots. The caller keeps the original `EvalError` in
 /// every `None` case.
-pub(crate) fn project_error_condition(
-    e: &EvalError,
-    env: &Gc<crate::env::Env>,
-) -> Option<Value> {
+pub(crate) fn project_error_condition(e: &EvalError, env: &Gc<crate::env::Env>) -> Option<Value> {
     if !e.is_language_catchable() {
         return None;
     }
@@ -895,7 +894,7 @@ pub(crate) fn error_condition_instance(
     span: Value,
     data: Option<Value>,
 ) -> Value {
-    let mut instance = crate::value::ZosInstance::new(class);
+    let instance = crate::value::ZosInstance::new(class);
     {
         let mut slots = instance.slots.borrow_mut();
         slots.insert("message".to_string(), Value::String(message.to_string()));
@@ -1903,8 +1902,11 @@ pub fn define_class(
             // with — swapping a class's metaclass is not a slot change
             // and has no migration story, so it is refused (the old
             // revision stays in effect).
-            let committed_metaclass =
-                current.metaclass.borrow().clone().or_else(|| canonical_standard_class(env));
+            let committed_metaclass = current
+                .metaclass
+                .borrow()
+                .clone()
+                .or_else(|| canonical_standard_class(env));
             // ADR-089: a redefinition keeps the metaclass it committed
             // with — swapping a class's metaclass is not a slot change
             // and has no migration story, so it is refused (the old
@@ -2013,23 +2015,26 @@ pub fn update_class(
         return Err(kernel_root_refusal(name));
     }
     let current = identity.current();
-            // ADR-089: the metaclass a class committed with is part of that
-            // class's identity — a transaction cannot swap it (the old
-            // revision stays in effect). An unrecorded metaclass IS the
-            // standard one.
-            let committed_metaclass =
-                current.metaclass.borrow().clone().or_else(|| canonical_standard_class(env));
-            if let Some(requested) = metaclass.as_ref() {
-                if !same_class(requested, &committed_metaclass) {
-                    return Err(EvalError::custom(format!(
-                        "class {name} is already defined with metaclass {} — a redefinition cannot change the metaclass",
-                        committed_metaclass
-                            .as_ref()
-                            .map(|meta| meta.name.clone())
-                            .unwrap_or_else(|| "StandardClass".into())
-                    )));
-                }
-            }
+    // ADR-089: the metaclass a class committed with is part of that
+    // class's identity — a transaction cannot swap it (the old
+    // revision stays in effect). An unrecorded metaclass IS the
+    // standard one.
+    let committed_metaclass = current
+        .metaclass
+        .borrow()
+        .clone()
+        .or_else(|| canonical_standard_class(env));
+    if let Some(requested) = metaclass.as_ref() {
+        if !same_class(requested, &committed_metaclass) {
+            return Err(EvalError::custom(format!(
+                "class {name} is already defined with metaclass {} — a redefinition cannot change the metaclass",
+                committed_metaclass
+                    .as_ref()
+                    .map(|meta| meta.name.clone())
+                    .unwrap_or_else(|| "StandardClass".into())
+            )));
+        }
+    }
     let diff = diff_slots(&current.slots, &slots);
     check_compatible(&diff, &migrations, name, "update-class")?;
     let next = build_revision(
@@ -2038,7 +2043,7 @@ pub fn update_class(
         supers,
         slots,
         doc,
-                committed_metaclass,
+        committed_metaclass,
         migrations,
         engine,
     )?;

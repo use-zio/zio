@@ -1,5 +1,5 @@
 #+TITLE: Zio 语言手册
-#+DESCRIPTION: 面向学习与查阅 Zio 语言的完整手册：包含 Zio v0.1 全特性七章学习与参考文档集、一页式首版权威语法全景，以及当前基线可实跑的语法速查与语言参考。不要求读者了解 Rust、解释器或 VM 内部实现。
+#+DESCRIPTION: 面向学习与查阅 Zio 语言的完整手册：包含 Zio v0.1 全特性七章学习与参考文档集，以及当前基线可实跑的语法速查与语言参考。不要求读者了解 Rust、解释器或 VM 内部实现。
 #+ORDER: 0
 
 这本手册面向学习与编写 Zio 程序的人，系统讲解词法与集合、彻底 Lisp-2 双槽、参数表与解构、统一控制流与代数效应、全 =/= 路径声明式模块与宏卫生、ZOS 对象与协议、跨语言 FFI 与 Capability 沙箱，以及单一 VM 运行形态与长期演进蓝图。不要求读者了解 Rust、解释器或 VM 的内部实现。
@@ -10,7 +10,6 @@ Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数�
 
 | 章节 | 主题与核心内容 |
 |---|---|
-| [[file:v01-syntax-and-features.org][总纲：Zio v0.1 首版语法与特性全景]] | 一页式权威契约总览：八大支柱冻结结论与 M1 收口验收清单 |
 | [[file:01-lexical-values-collections.org][第 1 章：词法、基础值、数值塔与持久化集合]] | 词法与 =#= 分派、真值与空表、五层精确数值塔、List/Vector/Map/Set 保型操作 |
 | [[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]] | 双槽零回退、=#'= 与 =funcall=/=apply=、=let=/=let*=、三形态参数表、解构与多值协议 |
 | [[file:03-control-effects-errors.org][第 3 章：统一控制流、代数效应与条件重启]] | =loop=/=recur=、=handle=/=perform=/=resume=/=discard=、=Extent=/=Fluid=、=try/catch=、Condition/Restart 与屏障 |
@@ -21,7 +20,7 @@ Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数�
 
 * 推荐学习路径
 
-1. *鸟瞰全貌（15 分钟）*：先通读[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]]，建立八大支柱的整体心智模型，避免误学已决定退役的探索期写法。
+1. *鸟瞰全貌（15 分钟）*：先读[[file:syntax-reference.org][语法速查]]的写法表，再读[[file:07-vm-artifacts-roadmap.org][第 7 章]]的 18 核心特殊形式与版本演进；冻结裁决见[[file:../design/adrs.org][ADR-087／ADR-088]]。
 2. *上手写代码（第 1–2 章）*：依次阅读[[file:01-lexical-values-collections.org][第 1 章]]与[[file:02-lisp2-bindings-params.org][第 2 章]]，掌握数值塔、持久化集合、彻底 Lisp-2 双槽规则、参数表与解构，并可对着 CLI 逐块演练。
 3. *掌握核心特色（第 3–4 章）*：精读[[file:03-control-effects-errors.org][第 3 章]]与[[file:04-modules-packages-macros.org][第 4 章]]，理解 Zio 如何用代数效应（=handle=/=perform=/=Extent=/=Fluid=）统一异常、重启与资源清理，以及如何用 =defsyntax= 编写卫生语法抽象。
 4. *构建系统与互操作（第 5–6 章）*：阅读[[file:05-zos-objects-protocols.org][第 5 章]]与[[file:06-ffi-sandbox-shapes.org][第 6 章]]，掌握 ZOS 多参数分派、事务式类演进、外语模块 =#js=/=#py=/=#c= 与默认零权限的 Capability 沙箱。
@@ -31,7 +30,7 @@ Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数�
 
 | 文档 | 定位与用途 |
 |---|---|
-| [[file:syntax-reference.org][语法速查]] | 当前基线可逐块实跑的写法表、易混规则和八个独立程序，附预期 stdout |
+| [[file:syntax-reference.org][语法速查]] | 当前基线可逐块实跑的写法表、易混规则和一组独立程序，附预期 stdout |
 | [[file:language-reference.org][语言参考]] | 当前基线表达式、值、求值顺序、绑定、函数、宏、模块、对象与错误的详细参考 |
 | [[file:sicp-guide.org][SICP 导读与示例]] | 用 Zio 练习构造与解释计算机程序的进阶导读 |
 
@@ -51,6 +50,6 @@ Zio 是以同像性为基础的通用 Lisp：程序可表示为数据，函数�
 
 本手册严格区分“当前基线已实测可用”与“v0.1.0 冻结目标态”；不在手册中混入项目实时进度、内部编号或实时测试通过计数。
 
-语言架构与正式决策见[[file:../design/index.org][设计文档]]与[[file:../design/adrs.org][ADR 台账]]；核心设计动机与取舍阐述见[[file:../blog/index.org][设计阐述]]（推荐先读[[file:../blog/v01-design-tradeoffs.org][为什么是 Zio v0.1.0]]）；总路线图与实现基线见[[file:../plan/roadmap.md][路线图]]与[[file:../plan/current.md][当前里程碑]]。
+语言架构与正式决策见[[file:../design/index.org][设计文档]]与[[file:../design/adrs.org][ADR 台账]]；核心设计动机与取舍阐述见[[file:../design/language-rationale.org][设计动机与取舍]]；总路线图与实现基线见[[file:../plan/roadmap.md][路线图]]与[[file:../plan/current.md][当前里程碑]]。
 
 旧的十五章解释器实现教程连同原目录完整保存在 git 历史（docs/plan/history/book/，=git show 5f84d33= 可查）。它们记录实现探索，不作为这本语言手册的学习路线。

@@ -342,9 +342,7 @@ fn error_unmatched_skips_non_matching_prompt() {
 /// namespace: category `error`, the message rendered on the object.
 #[test]
 fn legacy_message_string_error_unchanged() {
-    let value = vm_value(
-        "(try (error \"boom\") (catch error e (get e :message)))",
-    );
+    let value = vm_value("(try (error \"boom\") (catch error e (get e :message)))");
     assert_text(&value, "boom");
     let error = vm_eval("cond.zio", "(error)").unwrap_err();
     assert!(error.contains("error"), "{error}");

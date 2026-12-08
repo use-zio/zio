@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 description = "WASI-only Zio application runtime: WASI imports only, payload compiled in per application."
 keywords = ["language", "wasi", "wasm", "runtime"]

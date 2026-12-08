@@ -21,10 +21,10 @@ use zio_core::bootstrap::{
     ModuleRoots, language_context, language_context_with_graph, language_context_with_io,
 };
 use zio_core::context::EvalContext;
-use zio_core::module::{ForeignPin, PackageGraph, PackageNode};
 use zio_core::error::EvalError;
 use zio_core::harness::{Capability, CapabilitySet};
 use zio_core::io::CapturingIoHost;
+use zio_core::module::{ForeignPin, PackageGraph, PackageNode};
 use zio_core::value::{NativeFn, Value};
 
 mod build_info;
@@ -32,9 +32,9 @@ mod bundle;
 mod commands;
 // The lifecycle module consumes the trusted-host providers (check /
 // prepare / run pre-validation); lean builds keep the plain run only.
+mod foreign_require;
 #[cfg(feature = "host-platform")]
 mod image_lifecycle;
-mod foreign_require;
 mod package_manifest;
 mod package_target;
 mod pkg;
@@ -126,15 +126,10 @@ fn make_ctx(parts: (ModuleRoots, Option<Rc<PackageGraph>>)) -> Result<EvalContex
     language_context_with_graph(roots, graph)
 }
 
-fn repl_ctx() -> Result<EvalContext, EvalError> {
-    // The REPL outlives its inputs; a runaway recursive experiment must
-    // report an error, not take the whole session down with the stack.
-    let (roots, graph) = language_parts(&[])?;
-    repl_ctx_from((roots, graph))
-}
-
 fn repl_ctx_from(parts: (ModuleRoots, Option<Rc<PackageGraph>>)) -> Result<EvalContext, EvalError> {
     let ctx = make_ctx(parts)?;
+    // The REPL outlives its inputs; a runaway recursive experiment must
+    // report an error, not take the whole session down with the stack.
     ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
     // ADR-087 D4.5 热重载边界: the REPL is a development run — same-name
     // module re-registration (hot reload) is allowed here and keeps the
@@ -251,7 +246,9 @@ fn script_ctx(path: &str, extra_roots: &[PathBuf]) -> Result<Rc<EvalContext>, Ev
             None => std::env::current_dir(),
         }
         .map_err(|error| {
-            EvalError::custom(format!("cannot resolve script authorization root {path}: {error}"))
+            EvalError::custom(format!(
+                "cannot resolve script authorization root {path}: {error}"
+            ))
         })?;
         let files = zio_host::authority_file_host(&script_dir)?;
         zio_core::bootstrap::language_context_with_io_and_graph(

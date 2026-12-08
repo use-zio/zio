@@ -111,6 +111,26 @@ python_crate_version() {
   ' "$PY_CARGO"
 }
 
+# The standalone python crate's zio-core dependency version requirement.
+python_core_dependency_version() {
+  awk '
+    /^[ \t]*\[[^]]+\][ \t]*$/ {
+      section = $0
+      gsub(/^[ \t]*\[|\][ \t]*$/, "", section)
+      next
+    }
+    section == "dependencies" && /^[ \t]*zio-core[ \t]*=/ {
+      if (match($0, /version[ \t]*=[ \t]*"[^"]*"/)) {
+        v = substr($0, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", v)
+        sub(/"$/, "", v)
+        print v
+        exit
+      }
+    }
+  ' "$PY_CARGO"
+}
+
 # ── Reading and writing a package.json version ───────────────────
 #
 # JSON has no comments and no "replace this key" primitive, so the
@@ -214,6 +234,13 @@ check_mode() {
     mismatches=$((mismatches + 1))
   fi
 
+  actual="$(python_core_dependency_version)"
+  if [ "$actual" != "$expected" ]; then
+    printf 'version mismatch: %s [dependencies] zio-core version = "%s" (expected "%s")\n' \
+      "$PY_CARGO" "$actual" "$expected" >&2
+    mismatches=$((mismatches + 1))
+  fi
+
   # The wheel reads its version from Cargo.toml (maturin, dynamic =
   # ["version"]). A hardcoded version here would put a second number
   # into the release, and Cargo itself rejects a project that declares
@@ -293,11 +320,17 @@ bump_mode() {
     elsif ($section eq "package" && /^[ \t]*version[ \t]*=/) {
       s/(version[ \t]*=[ \t]*")[^"]*(")/$1$ENV{NEW_VERSION}$2/;
     }
+    elsif ($section eq "dependencies" && /^[ \t]*zio-core[ \t]*=/) {
+      s/(version[ \t]*=[ \t]*")[^"]*(")/$1$ENV{NEW_VERSION}$2/;
+    }
   ' "$PY_CARGO" > "$tmp"
   mv "$tmp" "$PY_CARGO"
 
   # Update workspace entries while keeping the resolved third-party versions.
   cargo update --workspace
+  # The standalone python crate has its own lockfile; moving its zio-core
+  # requirement must move that lock entry too, or --locked breaks.
+  cargo update --manifest-path "$PY_CARGO" -p zio-core
 
   # The npm build identity states the version of the artifact it was
   # built from; regenerate it so the package does not claim to be an
@@ -308,7 +341,7 @@ bump_mode() {
   printf '  %s [workspace.package] and the %s internal crate requirements\n' \
     "$CARGO_TOML" "$(printf '%s' "$DEP_CRATES" | wc -w | tr -d ' ')"
   printf '  %s\n  %s\n' "$NODE_CORE_PKG" "$NODE_PKG"
-  printf '  %s [package] (python binding crate)\n' "$PY_CARGO"
+  printf '  %s [package] and zio-core requirement (python binding crate)\n' "$PY_CARGO"
   printf '  Cargo.lock (regenerated)\n'
   printf '  contribs/node/zio-core/build-info.json (regenerated)\n'
 

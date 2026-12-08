@@ -80,7 +80,12 @@ fn defsite_reference_is_not_captured_by_a_consumer_binding() {
 (flet ((times10-helper [x] (* x 1000))) (times10 4))";
     for face in [Face::Ast, Face::Meta, Face::Vm] {
         let value = run(face, source);
-        assert_eq!(value, int(40), "{} face: the defsite helper must answer", face.name());
+        assert_eq!(
+            value,
+            int(40),
+            "{} face: the defsite helper must answer",
+            face.name()
+        );
     }
 }
 
@@ -184,8 +189,16 @@ fn exported_macro_resolves_its_definition_site_private_fn() {
     let root = Root::new("cross");
     let load = "(require [pkg/defsite :refer [times10]])";
     for (face, value) in [
-        ("vm", root.run_vm("load", load).and_then(|_| root.run_vm("use", "(times10 4)"))),
-        ("ast", root.run_ast("load", load).and_then(|_| root.run_ast("use", "(times10 4)"))),
+        (
+            "vm",
+            root.run_vm("load", load)
+                .and_then(|_| root.run_vm("use", "(times10 4)")),
+        ),
+        (
+            "ast",
+            root.run_ast("load", load)
+                .and_then(|_| root.run_ast("use", "(times10 4)")),
+        ),
     ] {
         let value = value.unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         assert_eq!(value, int(40), "{face} face");
@@ -288,7 +301,9 @@ fn binding_the_published_lane_key_is_refused_not_a_capture() {
         .run_ast("bind", bind)
         .expect_err("binding the lane key must be a typed refusal");
     assert!(
-        error.to_string().contains("cannot be read, bound or exported"),
+        error
+            .to_string()
+            .contains("cannot be read, bound or exported"),
         "typed capture-conflict expected, got: {error}"
     );
     // The refusal never executes past its own binder: with the same
@@ -333,14 +348,16 @@ fn interpreter_env_cannot_reach_the_lane() {
             "vm" => root.run_vm("leak", leak),
             _ => root.run_ast("leak", leak),
         };
-        let error = result
-            .expect_err("the lane must not answer through the public interpreter/env");
+        let error =
+            result.expect_err("the lane must not answer through the public interpreter/env");
         // The native's own op gate is the pinned seam here: the marker
         // flows as DATA (the variable's value — the bare marker symbol
         // is never re-read as a name), so the public `interpreter/env`
         // refuses the lane op by name on both faces.
         assert!(
-            error.to_string().contains("definition-site lane is private"),
+            error
+                .to_string()
+                .contains("definition-site lane is private"),
             "{face} face: typed lane refusal expected, got: {error}"
         );
     }
@@ -350,7 +367,9 @@ fn interpreter_env_cannot_reach_the_lane() {
         .run_ast("identity", "(interpreter/env :identity 0)")
         .expect_err("the durable identity must not answer through the public surface");
     assert!(
-        error.to_string().contains("definition-site lane is private"),
+        error
+            .to_string()
+            .contains("definition-site lane is private"),
         "typed lane refusal expected, got: {error}"
     );
     // The private routes are untouched: the macro call still answers

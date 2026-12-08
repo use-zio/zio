@@ -27,7 +27,13 @@
 //! are unchanged.
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 
 use crate::error::SpanContext;
 

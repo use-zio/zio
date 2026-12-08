@@ -22,12 +22,11 @@ use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::image::{restore, save, ImageLimits};
+use zio_core::image::{ImageLimits, restore, save};
 use zio_core::interpreter;
 use zio_core::value::Value;
 
-#[path = "face_support.rs"]
-mod face_support;
+use crate::face_support;
 
 #[derive(Debug, Clone, Copy)]
 enum Face {
@@ -284,7 +283,11 @@ fn an_update_class_let_captured_predicate_judges_the_new_revision() {
         panic!("expected the observation vector, got {v:?}");
     };
     let items: Vec<Value> = items.iter().cloned().collect();
-    assert_eq!(items[0], Value::Integer(3), "the carried-over value is re-judged");
+    assert_eq!(
+        items[0],
+        Value::Integer(3),
+        "the carried-over value is re-judged"
+    );
     assert_eq!(items[1], Value::Keyword("rejected".into()), "1 < lo = 2");
     assert_eq!(items[2], Value::Keyword("rejected".into()), "7 > 6");
 }
@@ -374,9 +377,7 @@ fn a_leaf_refuses_an_unbound_type_name() {
 
 #[test]
 fn the_class_shared_seed_is_judged_inside_the_transaction() {
-    let message = error(
-        "(defclass Reg () ((count :type Integer :scope :class :init \"bad\")))",
-    );
+    let message = error("(defclass Reg () ((count :type Integer :scope :class :init \"bad\")))");
     assert!(
         message.contains("declared type"),
         "a violating seed aborts the definition: {message}"
@@ -548,8 +549,12 @@ fn a_declared_slot_type_survives_a_real_image_round_trip() {
     )
     .expect("the refusal");
     assert_eq!(refused, Value::Keyword("rejected".into()));
-    let accepted = bootstrap::eval_source(&ctx2, "slot_type_image.zio", "(do (set-slot! d :face 6) (slot-value d :face))")
-        .expect("the accepted write");
+    let accepted = bootstrap::eval_source(
+        &ctx2,
+        "slot_type_image.zio",
+        "(do (set-slot! d :face 6) (slot-value d :face))",
+    )
+    .expect("the accepted write");
     assert_eq!(accepted, Value::Integer(6));
 }
 
@@ -610,8 +615,7 @@ fn a_restored_slot_still_resolves_its_private_leaf_type() {
            (make-instance box :i (make-instance Item)))",
     )
     .expect("the instance");
-    let image =
-        save::save_image(&ctx1, &[box_instance], &ImageLimits::default()).expect("save");
+    let image = save::save_image(&ctx1, &[box_instance], &ImageLimits::default()).expect("save");
     let ctx2 = context();
     let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default())
         .expect("restore")

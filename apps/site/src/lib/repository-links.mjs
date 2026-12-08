@@ -6,7 +6,7 @@ const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 // Keep root Markdown canonical: links into the site's own content pages
 // become site routes; every other repository-relative link points at the
 // actual repository on GitHub — the docs corpus (docs/design, docs/book,
-// docs/blog, docs/plan) is internal and no longer rendered as site routes.
+// docs/plan) is internal and no longer rendered as site routes.
 export default {
   name: 'repository-links',
   link(node, ctx) {

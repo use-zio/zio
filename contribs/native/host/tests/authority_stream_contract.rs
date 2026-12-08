@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use zio_core::io::{EntryKind, HostStream, IoHost, OpenMode, StreamPos};
+use zio_core::io::{EntryKind, IoHost, OpenMode, StreamPos};
 use zio_core::vfs::VfsHost;
 use zio_host::{HostPolicy, external_mounts};
 
@@ -38,11 +38,7 @@ impl Scratch {
 }
 
 /// `open_file` refusals without requiring `Debug` on the handle type.
-fn refused_open(
-    host: &dyn IoHost,
-    path: &str,
-    mode: OpenMode,
-) -> zio_core::error::EvalError {
+fn refused_open(host: &dyn IoHost, path: &str, mode: OpenMode) -> zio_core::error::EvalError {
     match host.open_file(path, mode) {
         Ok(_) => panic!("open {path} under {mode:?} must be refused"),
         Err(error) => error,
@@ -122,8 +118,13 @@ fn authority_stream_modes_seek_eof_and_close() {
     rw.close().unwrap();
 
     // :create-new refuses an existing target and creates a fresh one.
-    assert_class(&refused_open(&host, &log, OpenMode::CreateNew), "already-exists");
-    let created = host.open_file(&format!("{point}/fresh.txt"), OpenMode::CreateNew).unwrap();
+    assert_class(
+        &refused_open(&host, &log, OpenMode::CreateNew),
+        "already-exists",
+    );
+    let created = host
+        .open_file(&format!("{point}/fresh.txt"), OpenMode::CreateNew)
+        .unwrap();
     created.close().unwrap();
     assert!(host.file_exists(&format!("{point}/fresh.txt")).unwrap());
 
@@ -133,7 +134,10 @@ fn authority_stream_modes_seek_eof_and_close() {
         "artifact-unavailable",
     );
     host.make_dir(&format!("{point}/dir"), false).unwrap();
-    assert_class(&refused_open(&host, &format!("{point}/dir"), OpenMode::Read), "invalid-input");
+    assert_class(
+        &refused_open(&host, &format!("{point}/dir"), OpenMode::Read),
+        "invalid-input",
+    );
 }
 
 #[test]
@@ -150,7 +154,9 @@ fn authority_read_write_mode_needs_both_grant_faces() {
     let read_point = mount_point(&mounts, &read_root.0);
     let write_point = mount_point(&mounts, &write_root.0);
 
-    let reader = host.open_file(&format!("{read_point}/r.txt"), OpenMode::Read).unwrap();
+    let reader = host
+        .open_file(&format!("{read_point}/r.txt"), OpenMode::Read)
+        .unwrap();
     assert_eq!(reader.read(16).unwrap(), b"readonly");
     reader.close().unwrap();
     assert_class(
@@ -205,10 +211,26 @@ fn authority_final_object_boundary_refuses_symlink_escape() {
     // refuses the final component — the link is never resolved, so no
     // check-then-open race exists.
     std::os::unix::fs::symlink(outside.0.join("secret.txt"), root.0.join("escape")).unwrap();
-    assert_class(&refused_open(&host, &format!("{point}/escape"), OpenMode::Read), "capability-denied");
-    assert_class(&host.read_file_bytes(&format!("{point}/escape")).unwrap_err(), "capability-denied");
-    assert_class(&host.write_file_bytes(&format!("{point}/escape"), b"x").unwrap_err(), "capability-denied");
-    assert_class(&host.stat_path(&format!("{point}/escape")).unwrap_err(), "capability-denied");
+    assert_class(
+        &refused_open(&host, &format!("{point}/escape"), OpenMode::Read),
+        "capability-denied",
+    );
+    assert_class(
+        &host
+            .read_file_bytes(&format!("{point}/escape"))
+            .unwrap_err(),
+        "capability-denied",
+    );
+    assert_class(
+        &host
+            .write_file_bytes(&format!("{point}/escape"), b"x")
+            .unwrap_err(),
+        "capability-denied",
+    );
+    assert_class(
+        &host.stat_path(&format!("{point}/escape")).unwrap_err(),
+        "capability-denied",
+    );
 
     // A symlinked intermediate directory is equally refused: the
     // boundary walks intermediate components with directory
@@ -216,7 +238,11 @@ fn authority_final_object_boundary_refuses_symlink_escape() {
     let outside_dir = outside.0.clone();
     std::os::unix::fs::symlink(&outside_dir, root.0.join("dirlink")).unwrap();
     assert_class(
-        &refused_open(&host, &format!("{point}/dirlink/secret.txt"), OpenMode::Read),
+        &refused_open(
+            &host,
+            &format!("{point}/dirlink/secret.txt"),
+            OpenMode::Read,
+        ),
         "capability-denied",
     );
 
@@ -234,11 +260,14 @@ fn authority_rename_and_fs_ops_within_the_grant() {
     let host = VfsHost::new(zio_core::io::BufferIoHost::new(), None, mounts.clone()).unwrap();
     let point = mount_point(&mounts, &root.0);
 
-    host.write_file_bytes(&format!("{point}/a.txt"), b"payload").unwrap();
+    host.write_file_bytes(&format!("{point}/a.txt"), b"payload")
+        .unwrap();
 
     // Missing source: not-found, nothing moved.
     assert_class(
-        &host.rename_path(&format!("{point}/missing.txt"), &format!("{point}/b.txt")).unwrap_err(),
+        &host
+            .rename_path(&format!("{point}/missing.txt"), &format!("{point}/b.txt"))
+            .unwrap_err(),
         "artifact-unavailable",
     );
 
@@ -246,20 +275,25 @@ fn authority_rename_and_fs_ops_within_the_grant() {
     // original bytes intact.
     host.make_dir(&format!("{point}/destdir"), false).unwrap();
     assert_class(
-        &host.rename_path(&format!("{point}/a.txt"), &format!("{point}/destdir")).unwrap_err(),
+        &host
+            .rename_path(&format!("{point}/a.txt"), &format!("{point}/destdir"))
+            .unwrap_err(),
         "backend-failed",
     );
     assert_eq!(std::fs::read(root.0.join("a.txt")).unwrap(), b"payload");
 
     // A legal rename preserves the bytes and removes the source.
-    host.rename_path(&format!("{point}/a.txt"), &format!("{point}/b.txt")).unwrap();
+    host.rename_path(&format!("{point}/a.txt"), &format!("{point}/b.txt"))
+        .unwrap();
     assert!(!host.file_exists(&format!("{point}/a.txt")).unwrap());
     assert_eq!(std::fs::read(root.0.join("b.txt")).unwrap(), b"payload");
 
     // stat / list shapes.
-    host.write_file_bytes(&format!("{point}/z.txt"), b"12345").unwrap();
+    host.write_file_bytes(&format!("{point}/z.txt"), b"12345")
+        .unwrap();
     host.make_dir(&format!("{point}/sub"), false).unwrap();
-    host.write_file_bytes(&format!("{point}/sub/n.txt"), b"n").unwrap();
+    host.write_file_bytes(&format!("{point}/sub/n.txt"), b"n")
+        .unwrap();
     let file_meta = host.stat_path(&format!("{point}/z.txt")).unwrap();
     assert_eq!(file_meta.kind, EntryKind::File);
     assert_eq!(file_meta.size, 5);
@@ -269,17 +303,29 @@ fn authority_rename_and_fs_ops_within_the_grant() {
         host.list_dir(&point).unwrap(),
         vec!["b.txt", "destdir", "sub", "z.txt"]
     );
-    assert_class(&host.stat_path(&format!("{point}/absent")).unwrap_err(), "artifact-unavailable");
-    assert_class(&host.list_dir(&format!("{point}/z.txt")).unwrap_err(), "capability-denied");
+    assert_class(
+        &host.stat_path(&format!("{point}/absent")).unwrap_err(),
+        "artifact-unavailable",
+    );
+    assert_class(
+        &host.list_dir(&format!("{point}/z.txt")).unwrap_err(),
+        "capability-denied",
+    );
 
     // mkdir: recursive creates missing parents; existing is idempotent.
-    host.make_dir(&format!("{point}/deep/deeper"), true).unwrap();
+    host.make_dir(&format!("{point}/deep/deeper"), true)
+        .unwrap();
     host.make_dir(&format!("{point}/sub"), false).unwrap();
     assert!(host.file_exists(&format!("{point}/deep/deeper")).unwrap());
 
     // remove: non-empty without recursive is refused and keeps its
     // children; recursive goes through the boundary level by level.
-    assert_class(&host.remove_path(&format!("{point}/sub"), false).unwrap_err(), "invalid-input");
+    assert_class(
+        &host
+            .remove_path(&format!("{point}/sub"), false)
+            .unwrap_err(),
+        "invalid-input",
+    );
     assert!(host.file_exists(&format!("{point}/sub/n.txt")).unwrap());
     host.remove_path(&format!("{point}/sub"), true).unwrap();
     assert!(!host.file_exists(&format!("{point}/sub/n.txt")).unwrap());
@@ -289,7 +335,9 @@ fn authority_rename_and_fs_ops_within_the_grant() {
     );
     host.remove_path(&format!("{point}/z.txt"), false).unwrap();
     assert_class(
-        &host.remove_path(&format!("{point}/z.txt"), false).unwrap_err(),
+        &host
+            .remove_path(&format!("{point}/z.txt"), false)
+            .unwrap_err(),
         "artifact-unavailable",
     );
 }
@@ -301,16 +349,21 @@ fn authority_atomic_commit_point_keeps_original_intact() {
     let host = VfsHost::new(zio_core::io::BufferIoHost::new(), None, mounts.clone()).unwrap();
     let point = mount_point(&mounts, &root.0);
 
-    host.write_file_bytes(&format!("{point}/data.txt"), b"original-bytes").unwrap();
+    host.write_file_bytes(&format!("{point}/data.txt"), b"original-bytes")
+        .unwrap();
 
     // The commit is the rename: new bytes appear whole.
-    host.write_file_bytes_atomic(&format!("{point}/data.txt"), b"replaced").unwrap();
+    host.write_file_bytes_atomic(&format!("{point}/data.txt"), b"replaced")
+        .unwrap();
     assert_eq!(std::fs::read(root.0.join("data.txt")).unwrap(), b"replaced");
 
     // A refusal before the commit point (target is a directory) never
     // disturbs anything and leaves no temporary litter behind.
     host.make_dir(&format!("{point}/adir"), false).unwrap();
-    assert!(host.write_file_bytes_atomic(&format!("{point}/adir"), b"x").is_err());
+    assert!(
+        host.write_file_bytes_atomic(&format!("{point}/adir"), b"x")
+            .is_err()
+    );
     let litter: Vec<_> = std::fs::read_dir(&root.0)
         .unwrap()
         .filter_map(|e| e.ok())

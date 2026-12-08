@@ -7,17 +7,20 @@
 
 * 概念
 
-zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，八个工具覆盖完整生命周期。
+zio-mcp 是把语言会话暴露为 Model Context Protocol 服务的执行端：stdio 上的 JSON-RPC，十五个工具覆盖会话生命周期与受控实验。
 
 #+BEGIN_SRC text
 initialize → notifications/initialized
-tools: create_session / compile / eval / run
-       cancel / pause / resume / close_session
+harness tools: create_session / compile / eval / run
+               cancel / pause / resume / close_session
+experiment tools: experiment_describe / experiment_create_session
+                  experiment_run / experiment_observe
+                  experiment_cancel / experiment_reset / experiment_close
 #+END_SRC
 
 * 设计思路
 
-MCP 面与会话内核共享语言语义（同一个 harness 合同）：AI 代理与人类 REPL 说话的是同一套行为，没有"AI 专用方言"。会话是服务端状态：每会话独立上下文、授权由服务启动方给定、预算熔断与会话拆除有明确合同。已知缺口如实跟踪：文件基座 per-run 重建（跨 run 的文件持续性）是 issue #31 记录的基座矛盾。MCP 的分发形态：随产物安装 + 作为能力包按需下载（包管理工作包方向）。
+MCP 面与会话内核共享语言语义（同一个 harness 合同）：AI 代理与人类 REPL 说话的是同一套行为，没有"AI 专用方言"。会话是服务端状态：每会话独立上下文、授权由服务启动方给定、预算熔断与会话拆除有明确合同。已知缺口如实跟踪：文件基座 per-run 重建（跨 run 的文件持续性）是 issue #31 记录的基座矛盾。MCP 的分发形态：独立工具产物，按 `mcp-v*` tag 单独发布，不进入核心 `zio` 归档；Zio 自举实现需先补齐宿主 seam，见仓库 `docs/plan/tooling-selfhost.md`。
 
 * 延伸知识
 

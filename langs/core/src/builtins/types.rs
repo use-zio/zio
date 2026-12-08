@@ -115,10 +115,10 @@ pub fn make_descriptor(kind: &str, parts: Vec<Value>) -> Value {
         .slots
         .borrow_mut()
         .insert("kind".into(), Value::Keyword(kind.into()));
-    instance
-        .slots
-        .borrow_mut()
-        .insert("parts".into(), Value::Vector(Arc::new(parts.into_iter().collect())));
+    instance.slots.borrow_mut().insert(
+        "parts".into(),
+        Value::Vector(Arc::new(parts.into_iter().collect())),
+    );
     instance.header.flags = instance.header.flags.with(ObjectFlags::TYPE_DESCRIPTOR);
     Value::object(Box::new(instance))
 }
@@ -129,7 +129,6 @@ pub fn make_descriptor(kind: &str, parts: Vec<Value>) -> Value {
 pub fn is_descriptor(value: &Value) -> bool {
     as_type_instance(value).is_some()
 }
-
 
 /// Is this value a descriptor instance? Requires BOTH the kernel class
 /// identity (by flag, rechecked against the canonical class) and the
@@ -154,9 +153,7 @@ fn descriptor_slot(instance: &ZosInstance, name: &str) -> Option<Value> {
 fn descriptor_kind_of(instance: &ZosInstance) -> Result<String, EvalError> {
     match descriptor_slot(instance, "kind") {
         Some(Value::Keyword(k)) => Ok(k),
-        _ => Err(EvalError::custom(
-            "malformed type descriptor: missing kind",
-        )),
+        _ => Err(EvalError::custom("malformed type descriptor: missing kind")),
     }
 }
 
@@ -216,7 +213,10 @@ pub fn render_descriptor(desc: &Value) -> String {
 }
 
 fn type_check_error(expected: impl std::fmt::Display, got: &Value) -> EvalError {
-    EvalError::type_check_error(format!("{expected}"), crate::zos::class::value_class_name(got))
+    EvalError::type_check_error(
+        format!("{expected}"),
+        crate::zos::class::value_class_name(got),
+    )
 }
 
 // ── Judgment kernel ──────────────────────────────────────────────
@@ -224,7 +224,11 @@ fn type_check_error(expected: impl std::fmt::Display, got: &Value) -> EvalError 
 /// The single judgment entry: does `value` belong to the type `desc`?
 /// `desc` may be a `Type` descriptor object, a class-name symbol (builtin
 /// leaf, user class or `deftype` name), or a quoted combinator form.
-pub fn type_matches(desc: &Value, value: &Value, engine: &dyn crate::context::EvalEngine) -> Result<bool, EvalError> {
+pub fn type_matches(
+    desc: &Value,
+    value: &Value,
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<bool, EvalError> {
     type_matches_at(desc, value, engine, 0)
 }
 
@@ -252,7 +256,12 @@ fn type_matches_at(
             // A class object judges nominally through the single `is-a`
             // entry (ADR-085 决定 2); anything else is a malformed type.
             if let Value::Object(cell) = desc {
-                if cell.inner().header().flags.contains(ObjectFlags::CLASS_OBJECT) {
+                if cell
+                    .inner()
+                    .header()
+                    .flags
+                    .contains(ObjectFlags::CLASS_OBJECT)
+                {
                     return crate::zos::class::is_a(value, desc, engine);
                 }
             }
@@ -298,7 +307,12 @@ fn leaf_matches(
                 return type_matches_at(&bound, value, engine, depth + 1);
             }
             if let Value::Object(cell) = &bound {
-                if cell.inner().header().flags.contains(ObjectFlags::CLASS_OBJECT) {
+                if cell
+                    .inner()
+                    .header()
+                    .flags
+                    .contains(ObjectFlags::CLASS_OBJECT)
+                {
                     return crate::zos::class::is_a(value, &bound, engine);
                 }
             }
@@ -443,22 +457,20 @@ fn kind_matches(
                 _ => Ok(false),
             }
         }
-        "tuple" => {
-            match value {
-                Value::List(items, None) => {
-                    if items.len() != parts.len() {
+        "tuple" => match value {
+            Value::List(items, None) => {
+                if items.len() != parts.len() {
+                    return Ok(false);
+                }
+                for (item, expected) in items.iter().zip(parts.iter()) {
+                    if !type_matches_at(expected, item, engine, depth + 1)? {
                         return Ok(false);
                     }
-                    for (item, expected) in items.iter().zip(parts.iter()) {
-                        if !type_matches_at(expected, item, engine, depth + 1)? {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
                 }
-                _ => Ok(false),
+                Ok(true)
             }
-        }
+            _ => Ok(false),
+        },
         "map-shape" => {
             let shape = part(0)?;
             let Value::Map(shape_entries) = shape else {
@@ -713,22 +725,27 @@ fn call_predicate(
     engine: &dyn crate::context::EvalEngine,
 ) -> Result<bool, EvalError> {
     let verdict = match pred {
-        Value::Function(_) | Value::NativeFunction(_) => {
-            drive(crate::eval::apply(pred.clone(), vec![value.clone()], engine)?, engine)?
-        }
+        Value::Function(_) | Value::NativeFunction(_) => drive(
+            crate::eval::apply(pred.clone(), vec![value.clone()], engine)?,
+            engine,
+        )?,
         // A predicate NAMED by a symbol resolves in the ambient
         // environment: function slot first (Lisp-2), then the value slot.
         Value::Symbol(name) => {
             let callable = resolve_predicate_name(name, engine)?;
-            drive(crate::eval::apply(callable, vec![value.clone()], engine)?, engine)?
+            drive(
+                crate::eval::apply(callable, vec![value.clone()], engine)?,
+                engine,
+            )?
         }
         Value::List(_, _) => {
             let sexp = crate::macros::value_to_sexp(pred)?;
             match drive(engine.eval_expr(&sexp, engine.env(), false)?, engine)? {
                 // The form evaluated to the predicate: apply it.
-                callable @ (Value::Function(_) | Value::NativeFunction(_)) => {
-                    drive(crate::eval::apply(callable, vec![value.clone()], engine)?, engine)?
-                }
+                callable @ (Value::Function(_) | Value::NativeFunction(_)) => drive(
+                    crate::eval::apply(callable, vec![value.clone()], engine)?,
+                    engine,
+                )?,
                 // A form that already computes a verdict (rare, allowed).
                 verdict => verdict,
             }
@@ -757,7 +774,10 @@ fn resolve_predicate_name(
         Some(callable @ (Value::Function(_) | Value::NativeFunction(_))) => Ok(callable),
         Some(other) => Err(EvalError::type_check_error(
             "a callable Where predicate",
-            format!("{name} is bound to {}", crate::zos::class::value_class_name(&other)),
+            format!(
+                "{name} is bound to {}",
+                crate::zos::class::value_class_name(&other)
+            ),
         )),
         None => {
             let detail = if engine.env().get_fn(name).is_some() {
@@ -773,7 +793,10 @@ fn resolve_predicate_name(
     }
 }
 
-fn drive(mut result: TailResult, engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn drive(
+    mut result: TailResult,
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     loop {
         match result {
             TailResult::Value(v) => return Ok(v),
@@ -789,7 +812,10 @@ fn drive(mut result: TailResult, engine: &dyn crate::context::EvalEngine) -> Res
 
 /// `(type? val T)` → boolean. Judgment never mutates anything; only a
 /// malformed descriptor raises (typed, `type-error`).
-pub fn type_q_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn type_q_fn(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -799,7 +825,10 @@ pub fn type_q_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Res
 /// `(check-type val T)` → val. Failure raises a `TypeCheck` error carrying
 /// the rendered descriptor and the offending value's class; catchable as
 /// `type-error` (ADR-093 决定 7: the same error family as slot `:type`).
-pub fn check_type_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn check_type_fn(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -812,7 +841,10 @@ pub fn check_type_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) ->
 }
 
 /// `(type-kind T)` → keyword — the descriptor's kind (`:or`, `:named`, …).
-pub fn type_kind_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn type_kind_fn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -826,7 +858,10 @@ pub fn type_kind_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) ->
 }
 
 /// `(type-parts T)` → vector — the descriptor's parts payload.
-pub fn type_parts_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn type_parts_fn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -842,7 +877,10 @@ pub fn type_parts_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -
 /// `(types-make kind parts)` → Type object — the first-class constructor
 /// behind the combinator macros. `kind` is a keyword; `parts` a vector of
 /// sub-descriptors (symbols, forms or Type objects).
-pub fn types_make_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn types_make_fn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -871,7 +909,10 @@ pub fn types_make_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -
 /// Predicate forms inside `TypeForm` are evaluated ONCE, here, in the
 /// definition environment, and the resulting callables are stored — that
 /// is the definition-site capture ADR-093 §2 requires.
-pub fn types_named_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn types_named_fn(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -894,7 +935,10 @@ pub fn types_named_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -
 /// signature declares `:effects`). Accepts a `Fn` descriptor or the
 /// quoted `(Fn …)` form; this is the input surface the L2 static
 /// checker reads (ADR-093 §4).
-pub fn fn_signature_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn fn_signature_fn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::wrong_arg_count(1, args.len()));
     }
@@ -951,7 +995,14 @@ pub fn fn_signature_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine)
     entries.insert(Value::Keyword("keys".into()), Value::Map(keys));
     entries.insert(
         Value::Keyword("effects".into()),
-        Value::Vector(Arc::new(signature.effects.clone().unwrap_or_default().into_iter().collect())),
+        Value::Vector(Arc::new(
+            signature
+                .effects
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        )),
     );
     entries.insert(
         Value::Keyword("closed".into()),
@@ -959,7 +1010,6 @@ pub fn fn_signature_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine)
     );
     Ok(Value::Map(entries))
 }
-
 
 /// Recursively turn predicate forms into evaluated callables, keeping
 /// everything else (symbols, literals, sub-descriptors) as-is. This is the
@@ -1092,7 +1142,6 @@ T 是 Fn 描述符或引用的 (Fn …) 形式，返回 map：
   (fn-signature (Fn (String Port &key (:timeout-ms (? Integer))) String :effects (NetEffect)))",
 };
 
-
 const TYPES_MAKE_META: NativeMetadata = NativeMetadata {
     params: &["kind", "parts"],
     rest: None,
@@ -1115,7 +1164,9 @@ TypeForm 中 Where 谓词形式在此求值一次并捕获（定义处捕获）�
 pub fn register(env: &Gc<Env>) {
     env.set_fn(
         "type?".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("type?", type_q_fn).with_metadata(&TYPE_Q_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("type?", type_q_fn).with_metadata(&TYPE_Q_META),
+        )),
     );
     env.set_fn(
         "check-type".into(),

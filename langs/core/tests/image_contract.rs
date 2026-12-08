@@ -317,7 +317,7 @@ fn a_self_referencing_instance_survives_the_round_trip() {
          b",
     )
     .expect("roots");
-    let image = encode(&[roots.clone()]);
+    let image = encode(std::slice::from_ref(&roots));
     let ctx2 = context();
     let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
     let instance = instance_of(&restored[0]);
@@ -345,7 +345,7 @@ fn a_class_shared_slot_may_hold_an_instance_of_that_class() {
          h",
     )
     .expect("roots");
-    let image = encode(&[roots.clone()]);
+    let image = encode(std::slice::from_ref(&roots));
     let ctx2 = context();
     let restored = restore::restore_image(&ctx2, &image, &ImageLimits::default()).expect("restore");
     let instance = instance_of(&restored[0]);
@@ -371,8 +371,12 @@ fn encoding_the_same_live_graph_twice_produces_the_same_image() {
          m",
     )
     .expect("roots");
-    let first = encode(&[roots.clone()]).canonical().expect("canonical");
-    let second = encode(&[roots.clone()]).canonical().expect("canonical");
+    let first = encode(std::slice::from_ref(&roots))
+        .canonical()
+        .expect("canonical");
+    let second = encode(std::slice::from_ref(&roots))
+        .canonical()
+        .expect("canonical");
     assert_eq!(first, second, "the same live graph encodes identically");
 }
 
@@ -436,6 +440,10 @@ fn restored_generic_functions_keep_their_distinct_identities() {
         restored[0], restored[1],
         "the GF identity is part of its equality — they must not compare equal"
     );
+    // The keys are restored object values: `Hash` reads the identity minted at
+    // construction (plus the class name), which cannot change while they key
+    // the set — that identity is exactly what the assertion checks.
+    #[allow(clippy::mutable_key_type)]
     let mut keys = std::collections::HashSet::new();
     keys.insert(restored[0].clone());
     keys.insert(restored[1].clone());
@@ -1025,7 +1033,8 @@ fn a_restored_lexical_effect_tag_is_a_performable_op_again() {
 fn two_aliases_of_one_label_in_one_image_restore_as_one_object() {
     let ctx1 = context();
     let tag = bootstrap::eval_source(&ctx1, "tag.zio", "(make-effect :tally)").expect("tag");
-    let image = save::save_image(&ctx1, &[tag.clone(), tag], &ImageLimits::default()).expect("save");
+    let image =
+        save::save_image(&ctx1, &[tag.clone(), tag], &ImageLimits::default()).expect("save");
     let tag_nodes = image
         .nodes
         .iter()
@@ -1112,7 +1121,8 @@ fn mixed_kernel_metadata_on_a_tag_node_is_refused_typed() {
     for extra in [4u64, 8] {
         // 4 = TYPE_DESCRIPTOR, 8 = PROTOCOL_OBJECT.
         let mut image =
-            save::save_image(&ctx1, &[tag.clone()], &ImageLimits::default()).expect("save");
+            save::save_image(&ctx1, std::slice::from_ref(&tag), &ImageLimits::default())
+                .expect("save");
         for node in &mut image.nodes {
             if node.kind == "instance" {
                 let flags = node.payload["flags"].as_u64().expect("flags");
@@ -1120,8 +1130,7 @@ fn mixed_kernel_metadata_on_a_tag_node_is_refused_typed() {
             }
         }
         let ctx2 = context();
-        let error =
-            restore::restore_image(&ctx2, &image, &ImageLimits::default()).unwrap_err();
+        let error = restore::restore_image(&ctx2, &image, &ImageLimits::default()).unwrap_err();
         let text = error.to_string();
         assert!(
             text.contains("effect tag") && text.contains("kernel"),

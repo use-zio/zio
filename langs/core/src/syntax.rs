@@ -827,7 +827,10 @@ pub(crate) fn strip_dsrefs_to_spelling(sexp: Sexp) -> Sexp {
             entries
                 .into_iter()
                 .map(|(key, value)| {
-                    (strip_dsrefs_to_spelling(key), strip_dsrefs_to_spelling(value))
+                    (
+                        strip_dsrefs_to_spelling(key),
+                        strip_dsrefs_to_spelling(value),
+                    )
                 })
                 .collect(),
             span,
@@ -882,6 +885,30 @@ pub fn register(env: &Gc<crate::env::Env>) {
                     .map_err(|e| e.into_eval(name))
             })
             .with_metadata(&READ_SYNTAX_META),
+        )),
+    );
+    const FORMAT_SOURCE_META: NativeMetadata = NativeMetadata {
+        params: &["source"],
+        rest: None,
+        doc: "format-source (source) — 用 `zio fmt` 的同一布局器格式化源码并返回字符串；语法错误原样报错。\n  ;; => (format-source \"(+  1 2)\") => \"(+ 1 2)\"",
+        category: "syntax",
+    };
+    env.set_fn(
+        "format-source".into(),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("format-source", |args, _| {
+                if args.len() != 1 {
+                    return Err(crate::error::EvalError::wrong_arg_count(1, args.len()));
+                }
+                let Value::String(source) = &args[0] else {
+                    return Err(crate::error::EvalError::type_error(
+                        "string",
+                        args[0].value_type(),
+                    ));
+                };
+                crate::fmt::format_source(source).map(Value::String)
+            })
+            .with_metadata(&FORMAT_SOURCE_META),
         )),
     );
     env.set_fn(

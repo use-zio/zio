@@ -42,7 +42,7 @@ use serde_json::Value as Json;
 
 use zio_core::context::EvalContext;
 use zio_core::error::EvalError;
-use zio_core::gc::{Gc, Trace};
+use zio_core::gc::Gc;
 use zio_core::value::{NativeFn, ObjectCell, Value};
 use zio_core::zos::object::{Class, ObjectFlags, ObjectHeader, ZosObject};
 

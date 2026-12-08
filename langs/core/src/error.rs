@@ -150,11 +150,26 @@ pub(crate) fn condition_span_value(span: Option<Span>) -> Value {
         return Value::Nil;
     };
     let mut map = im::HashMap::new();
-    map.insert(Value::Keyword("source".into()), Value::Integer(span.source_id.0 as i64));
-    map.insert(Value::Keyword("start".into()), Value::Integer(span.start.0 as i64));
-    map.insert(Value::Keyword("end".into()), Value::Integer(span.end.0 as i64));
-    map.insert(Value::Keyword("line".into()), Value::Integer(span.line as i64));
-    map.insert(Value::Keyword("col".into()), Value::Integer(span.col as i64));
+    map.insert(
+        Value::Keyword("source".into()),
+        Value::Integer(span.source_id.0 as i64),
+    );
+    map.insert(
+        Value::Keyword("start".into()),
+        Value::Integer(span.start.0 as i64),
+    );
+    map.insert(
+        Value::Keyword("end".into()),
+        Value::Integer(span.end.0 as i64),
+    );
+    map.insert(
+        Value::Keyword("line".into()),
+        Value::Integer(span.line as i64),
+    );
+    map.insert(
+        Value::Keyword("col".into()),
+        Value::Integer(span.col as i64),
+    );
     Value::Map(map)
 }
 
@@ -977,7 +992,6 @@ impl EvalError {
             span: SpanContext::DUMMY,
         }
     }
-
 
     pub fn symbol_not_found(name: impl Into<String>) -> Self {
         EvalError::SymbolNotFound(name.into(), SpanContext::DUMMY)

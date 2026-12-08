@@ -1,10 +1,12 @@
 # nfpm packaging for the Linux archives of a Zio release.
 #
+# This file is a TEMPLATE and lives at contribs/packaging/nfpm.yaml.
+#
 # The .deb and .rpm packages wrap the SAME tree the tarball carries:
-# the installer stages `<archive>/bin/…` and `<archive>/share/…`, and
+# tools/package.sh stages `<archive>/bin/…` and `<archive>/share/…`, and
 # nfpm maps that tree onto the filesystem layout the distributions
-# expect (`/usr/lib/zio` for the tree, `/usr/bin/zio*` for the
-# launchers).
+# expect (`/usr/lib/zio` for the tree, `/usr/bin/zio` for the
+# launcher).
 #
 # Two targets, one per architecture: the release job renders this
 # template through env vars (ZIO_NFPM_ARCH, ZIO_NFPM_VERSION,
@@ -24,26 +26,19 @@ maintainer: Zio contributors <zio@users.noreply.github.com>
 description: |
   Zio is a general-purpose Lisp with macros, a self-hosted compiler and
   native/WebAssembly tooling. This package installs the `zio` language
-  entry point, the `zio-lsp` language server and the `zio-mcp`
-  execution service, together with the standard library and the
-  toolchain sources they load at runtime.
+  entry point together with the standard library and the toolchain
+  sources it loads at runtime. The `zio-lsp` language server and the
+  `zio-mcp` execution service are released on their own tag families and
+  install separately; they are not part of this package.
 vendor: use-zio
 homepage: https://github.com/use-zio/zio
 license: MIT
 changelog: https://github.com/use-zio/zio/blob/main/CHANGELOG.md
 
 contents:
-  # Explicit launcher binaries with executable permissions.
+  # Explicit launcher binary with executable permissions.
   - src: "${ZIO_NFPM_STAGE}/bin/zio"
     dst: "/usr/lib/zio/bin/zio"
-    file_info:
-      mode: 0755
-  - src: "${ZIO_NFPM_STAGE}/bin/zio-lsp"
-    dst: "/usr/lib/zio/bin/zio-lsp"
-    file_info:
-      mode: 0755
-  - src: "${ZIO_NFPM_STAGE}/bin/zio-mcp"
-    dst: "/usr/lib/zio/bin/zio-mcp"
     file_info:
       mode: 0755
   - src: "${ZIO_NFPM_STAGE}/bin/zio-env.sh"
@@ -58,15 +53,9 @@ contents:
   - src: "${ZIO_NFPM_STAGE}/share/"
     dst: "/usr/lib/zio/share/"
     type: tree
-  # The launchers on PATH.
+  # The launcher on PATH.
   - src: "/usr/lib/zio/bin/zio"
     dst: "/usr/bin/zio"
-    type: symlink
-  - src: "/usr/lib/zio/bin/zio-lsp"
-    dst: "/usr/bin/zio-lsp"
-    type: symlink
-  - src: "/usr/lib/zio/bin/zio-mcp"
-    dst: "/usr/bin/zio-mcp"
     type: symlink
   # The documentation a distribution ships by convention.
   - src: "${ZIO_NFPM_STAGE}/share/zio/docs/"

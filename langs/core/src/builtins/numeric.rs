@@ -22,6 +22,12 @@ use crate::gc::Gc;
 use crate::value::{NativeFn, NativeMetadata, Value};
 use std::sync::Arc;
 
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
+
 /// A real numeric argument, kept in whichever type it was written as.
 /// The fold below holds one of these, so an all-integer call never
 /// allocates a float and a mixed call widens once instead of per operand.
@@ -1969,7 +1975,7 @@ pub fn bit_shift_right(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value
 /// xorshift64* state. Zero would lock the generator, so it is seeded
 /// from the system clock on first use and re-seeded if the clock ever
 /// hands back zero.
-static RNG_STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RNG_STATE: AtomicU64 = AtomicU64::new(0);
 
 fn next_u64() -> u64 {
     use std::sync::atomic::Ordering::Relaxed;
@@ -2716,7 +2722,9 @@ pub fn register(env: &Gc<Env>) {
     );
     env.set_fn(
         "quot".into(),
-        Value::NativeFunction(Arc::new(NativeFn::new("quot", quot).with_metadata(&QUOT_META))),
+        Value::NativeFunction(Arc::new(
+            NativeFn::new("quot", quot).with_metadata(&QUOT_META),
+        )),
     );
     env.set_fn(
         "floor".into(),

@@ -14,7 +14,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use zio_core::error::EvalError;
-use zio_core::io::{EntryKind as HostEntryKind, EntryMeta, HostStream, IoHost, OpenMode, StreamPos};
+use zio_core::io::{
+    EntryKind as HostEntryKind, EntryMeta, HostStream, IoHost, OpenMode, StreamPos,
+};
 use zio_core::vfs::ExternalMount;
 
 use super::filesystem::{Authority, EntryKind, EntryStat};
@@ -28,13 +30,12 @@ pub(super) struct AuthorityIoHost {
     base: PathBuf,
 }
 
-
-#[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(unix)]
 use std::io::{Read as _, Seek as _, Write as _};
 #[cfg(not(unix))]
 use std::io::{Read as _, Seek as _, Write as _};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd};
 impl AuthorityIoHost {
     /// 把剥离后的相对路径解析到 base 之下。绑定宿主不猜路径：绝对
     /// 形式意味着调用方指名了授权根之外的对象（ADR-091 错误类：
@@ -100,7 +101,6 @@ fn open_error(path: &str, error: std::io::Error) -> EvalError {
     EvalError::custom(format!("backend-failed: open {path}: {error}"))
 }
 
-
 /// 授权边界打开的真实文件句柄（ADR-091 `FileStream` 的宿主基座）。
 /// `close` 精确一次（取走 `Option<File>`，描述符随之关闭）；关闭后
 /// 一切操作是类型化 `stream-closed` 拒绝；最后一个引用被丢弃时即使
@@ -136,7 +136,7 @@ impl HostStream for AuthorityStream {
                     return Err(EvalError::custom(format!(
                         "backend-failed: read {}: {e}",
                         self.path
-                    )))
+                    )));
                 }
             }
         }
@@ -153,9 +153,8 @@ impl HostStream for AuthorityStream {
                 self.path
             )));
         }
-        file.write_all(bytes).map_err(|e| {
-            EvalError::custom(format!("backend-failed: write {}: {e}", self.path))
-        })?;
+        file.write_all(bytes)
+            .map_err(|e| EvalError::custom(format!("backend-failed: write {}: {e}", self.path)))?;
         Ok(bytes.len() as u64)
     }
 

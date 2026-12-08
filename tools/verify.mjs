@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Zio 统一测试运行器与整合报告（M0）。
 //
-//   node tools/verify.mjs --profile <fast|all|ci|wasm|selfhost|release>
-//   just report <profile>        # 等价入口
+//   node tools/verify.mjs --profile <check|ci|wasm|release|selfhost>
+//   just verify <profile>        # 等价入口
 //
 // 每次运行产出单份整合报告：target/reports/latest.md（人读）与
 // latest.json（机器读），各门完整输出落 target/reports/logs/<gate>.log。
@@ -29,7 +29,7 @@ function parseArgs(argv) {
     if (a === '--profile') profile = argv[++i];
     else if (a.startsWith('--profile=')) profile = a.slice('--profile='.length);
     else if (a === '-h' || a === '--help') {
-      console.log('usage: node tools/verify.mjs --profile <fast|all|ci|wasm|selfhost|release>');
+      console.log('usage: node tools/verify.mjs --profile <check|ci|wasm|release|selfhost>');
       process.exit(0);
     } else {
       console.error(`未知参数：${a}`);
@@ -72,12 +72,14 @@ const needsWasm = () => {
 
 const GATES = {
   'fmt-check': { recipe: ['fmt-check'], title: '格式化检查' },
+  version: { recipe: ['version-check'], title: '版本同步检查' },
   lint: { recipe: ['lint'], title: 'Clippy lint' },
   build: { recipe: ['build'], title: '全目标构建' },
   unit: { recipe: ['test-unit'], title: '核心单测（--lib）' },
   contract: { recipe: ['test-contract'], title: '全量 workspace 合同' },
   wasm: { recipe: ['test-wasm'], title: 'WASM 引擎 + npm 合同', prereq: needsWasm },
   lsp: { recipe: ['test-lsp'], title: 'LSP 构建 + 协议探针', prereq: needsPython('lsp') },
+  mcp: { recipe: ['test-mcp'], title: 'MCP 构建 + stdio 合同探针' },
   'contribs-python': { recipe: ['test-python'], title: 'Python 绑定（standalone）', prereq: needsPython('python 绑定') },
   'contribs-tensor': { recipe: ['test-tensor'], title: 'tensor CPU 合同', prereq: needsPythonModule('torch', 'tensor') },
   'self-host': { recipe: ['test-self-host-raw'], title: '三阶段自举固定点' },
@@ -87,17 +89,15 @@ const GATES = {
 
 const PROFILES = {
   // 日常开发默认门禁（目标 < 2 min）
-  fast: ['fmt-check', 'lint', 'unit'],
-  // 全量回归：合同 + WASM + LSP + contribs（剥离自举）
-  all: ['fmt-check', 'lint', 'build', 'contract', 'wasm', 'lsp', 'contribs-python', 'contribs-tensor'],
-  // CI rust 侧（WASM 在 web job 跑）
-  ci: ['fmt-check', 'lint', 'build', 'contract', 'lsp', 'contribs-python', 'contribs-tensor'],
+  check: ['fmt-check', 'version', 'lint', 'unit'],
+  // CI rust 侧（WASM 在 web job 跑）：全量回归剥离 WASM 与自举
+  ci: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-python', 'contribs-tensor'],
   // CI web 侧
   wasm: ['wasm'],
+  // 发布前：ci + WASM + 发布产物与一致性断言
+  release: ['fmt-check', 'version', 'lint', 'build', 'contract', 'lsp', 'mcp', 'contribs-python', 'contribs-tensor', 'wasm', 'build-cli', 'release-consistency'],
   // 自举固定点（独立档位）
   selfhost: ['build-cli', 'self-host'],
-  // 发布前
-  release: ['fmt-check', 'lint', 'build', 'contract', 'wasm', 'lsp', 'contribs-python', 'contribs-tensor', 'build-cli', 'release-consistency'],
 };
 
 // ── 运行一门 ─────────────────────────────────────────────────────────
@@ -198,7 +198,8 @@ function sha256(path) {
 const ARTIFACTS = [
   'target/debug/zio-cli',
   'target/release/zio-cli',
-  'target/debug/zio-lsp',
+  'target/lsp-selftest/bin/zio-lsp',
+  'target/mcp-selftest/bin/zio-mcp',
   'apps/site/public/wasm/zio_core.wasm',
   'apps/site/public/wasm/zio_core.js',
   'contribs/node/zio-core/build-info.json',

@@ -679,6 +679,10 @@ impl IoHost for GrantIoHost {
         self.inner.read_line()
     }
 
+    fn read_stdin_bytes(&self, n: usize) -> Result<String, EvalError> {
+        self.inner.read_stdin_bytes(n)
+    }
+
     fn current_dir(&self) -> Result<String, EvalError> {
         self.inner.current_dir()
     }
@@ -798,14 +802,14 @@ pub fn run_fmt(argv: &[String]) -> Result<(), EvalError> {
 // ── zio lsp ───────────────────────────────────────────────────────
 
 const LSP_USAGE: &str = "Usage: zio lsp\n\
-       \x20        start the language server that ships beside this binary (--stdio)\n";
+       \x20        start the independently installed zio-lsp (--stdio)\n";
 
-/// Start the language server that belongs to this `zio`.
+/// Start the language server installed beside this `zio`, or on PATH.
 ///
-/// The language entry point is one binary a user installs, so the
-/// language server is reached through it: `zio lsp` runs the `zio-lsp`
-/// installed next to it, with the arguments passed through. Editors may
-/// still start `zio-lsp` directly — both paths run the same server.
+/// The language server is a separate artifact with its own release
+/// cadence: `zio lsp` execs `zio-lsp` from the same directory when it is
+/// there, otherwise lets the platform resolve it. Editors may start
+/// `zio-lsp` directly — both paths run the same server.
 pub fn run_lsp(argv: &[String]) -> i32 {
     if argv.iter().any(|arg| arg == "--help" || arg == "-h") {
         print!("{LSP_USAGE}");

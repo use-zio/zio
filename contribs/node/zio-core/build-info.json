@@ -1,10 +1,10 @@
 {
   "name": "zio",
-  "version": "0.7.5",
-  "commit": "a077bd6483b935a11da49e604fb244c0f7efc020",
+  "version": "0.0.1",
+  "commit": "3d0aa100c3b06271e2a2a0f7d3c46140f9e73c7b",
   "ref": "main",
-  "build_time": "2026-11-30T18:55:50Z",
-  "target": "macos-arm64",
+  "build_time": "2026-12-08T06:21:47Z",
+  "target": "linux-x86_64",
   "profile": "release",
   "dirty": true
 }

@@ -719,9 +719,7 @@ fn foreign_module_spans_are_utf8_byte_accurate() {
     // tag, the string node the full `"…"` literal (quotes included,
     // like every string atom).
     let source = "#py\"nu中\"";
-    let Sexp::List(items, Some(list_span)) =
-        &read_with_source(source, SourceId(1)).unwrap()
-    else {
+    let Sexp::List(items, Some(list_span)) = &read_with_source(source, SourceId(1)).unwrap() else {
         panic!("list node expected")
     };
     assert_eq!((list_span.start.0, list_span.end.0), (0, source.len()));
@@ -746,8 +744,7 @@ fn foreign_module_spans_are_utf8_byte_accurate() {
     // A name may span lines: the literal span still starts at its
     // opening quote.
     let multiline = "#js\"a\nb\"";
-    let Sexp::List(items, Some(list_span)) =
-        &read_with_source(multiline, SourceId(1)).unwrap()
+    let Sexp::List(items, Some(list_span)) = &read_with_source(multiline, SourceId(1)).unwrap()
     else {
         panic!("list node expected")
     };
@@ -872,7 +869,12 @@ fn meta_reader_agrees_with_native_reader_on_foreign_module_spans() {
     );
     assert_eq!(
         node_span(&tag_node),
-        (tag_span.start.0, tag_span.end.0, tag_span.line, tag_span.col)
+        (
+            tag_span.start.0,
+            tag_span.end.0,
+            tag_span.line,
+            tag_span.col
+        )
     );
     let name_node = node_child(&node, 2);
     let Value::Map(name_map) = &name_node else {
@@ -884,7 +886,12 @@ fn meta_reader_agrees_with_native_reader_on_foreign_module_spans() {
     );
     assert_eq!(
         node_span(&name_node),
-        (name_span.start.0, name_span.end.0, name_span.line, name_span.col)
+        (
+            name_span.start.0,
+            name_span.end.0,
+            name_span.line,
+            name_span.col
+        )
     );
 }
 

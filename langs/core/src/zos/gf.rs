@@ -333,17 +333,13 @@ impl GenericFunction {
         h
     }
 
-
     /// The dispatch sources in priority order: every active layer that
     /// has methods for this GF (its inherited supers already expanded
     /// into the order), then the base method table. A layer registration
     /// never merges into the base table — the base is the LAST source,
     /// reachable behind the layer through `call-next-method` (基础 GF
     /// 隔离).
-    fn dispatch_sources(
-        &self,
-        layers: Option<&ActiveLayers>,
-    ) -> Vec<(Source, Vec<Gc<Method>>)> {
+    fn dispatch_sources(&self, layers: Option<&ActiveLayers>) -> Vec<(Source, Vec<Gc<Method>>)> {
         let mut sources = Vec::new();
         if let Some(layers) = layers {
             let table = self.layer_methods.borrow();
@@ -385,9 +381,7 @@ impl GenericFunction {
                 .collect();
             self.sort_by_cpl(&mut applicable, arg_classes);
             for pair in applicable.windows(2) {
-                if self.cpl_compare(&pair[0], &pair[1], arg_classes)
-                    == std::cmp::Ordering::Equal
-                {
+                if self.cpl_compare(&pair[0], &pair[1], arg_classes) == std::cmp::Ordering::Equal {
                     return Err(EvalError::custom(format!(
                         "ambiguous applicable methods for {}: two {} methods have identical specializers and cannot be ordered without registration sequence (in {})",
                         self.name,
@@ -425,8 +419,7 @@ impl GenericFunction {
             self.plan_group(sources, arg_classes, MethodQualifier::Before, "before")?;
         let (primary, _) =
             self.plan_group(sources, arg_classes, MethodQualifier::Primary, "primary")?;
-        let (after, _) =
-            self.plan_group(sources, arg_classes, MethodQualifier::After, "after")?;
+        let (after, _) = self.plan_group(sources, arg_classes, MethodQualifier::After, "after")?;
         Ok(DispatchResult {
             around,
             before,
@@ -500,8 +493,7 @@ impl GenericFunction {
             .iter()
             .filter_map(|(source, _)| match source {
                 Source::Layer(id) => Some(Value::String(
-                    crate::zos::layer::layer_name(*id)
-                        .unwrap_or_else(|| format!("layer#{id}")),
+                    crate::zos::layer::layer_name(*id).unwrap_or_else(|| format!("layer#{id}")),
                 )),
                 Source::Base => None,
             })
@@ -516,8 +508,7 @@ impl GenericFunction {
             ("primary", MethodQualifier::Primary, "primary"),
             ("after", MethodQualifier::After, "after"),
         ] {
-            let (_, trail) =
-                self.plan_group(&sources, arg_classes, qualifier, label)?;
+            let (_, trail) = self.plan_group(&sources, arg_classes, qualifier, label)?;
             let entries: Vec<Value> = trail
                 .into_iter()
                 .map(|(source, specializers)| {
@@ -623,10 +614,7 @@ mod tests {
         gf.add_method(m1.clone());
 
         let res = gf
-            .dispatch(
-                &[int_cls.clone(), int_cls.clone(), int_cls.clone()],
-                None,
-            )
+            .dispatch(&[int_cls.clone(), int_cls.clone(), int_cls.clone()], None)
             .expect("single applicable method");
         assert_eq!(res.primary.len(), 1);
 

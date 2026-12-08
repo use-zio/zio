@@ -33,7 +33,7 @@ jobs:
       # 全部经 just 档位运行并产出整合报告（target/reports/latest.{md,json}）。
       # 2h 自举固定点剥离到独立档位（just test-self-host），不进 CI。
       - name: Gates via just (fmt, lint, build, contracts, LSP, contribs)
-        run: just report ci
+        run: just verify ci
 
       - name: Project status and evidence links
         run: bash tools/project-status.sh --check
@@ -76,7 +76,7 @@ jobs:
 
       # build-wasm + 引擎版本身份断言 + npm 包合同，产出整合报告。
       - name: WASM gates via just
-        run: just report wasm
+        run: just verify wasm
 
       - name: Build site assets
         working-directory: apps/site

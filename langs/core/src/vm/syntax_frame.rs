@@ -149,7 +149,7 @@ pub(crate) fn install_tag_handler(
         None => {
             return Err(EvalError::custom(
                 "tag handler installed outside with-syntax: no assembling frame in the current compile unit",
-            ))
+            ));
         }
     };
     let tag = match &args[0] {
@@ -159,7 +159,7 @@ pub(crate) fn install_tag_handler(
             return Err(EvalError::type_error(
                 "symbol, keyword, or string",
                 other.value_type(),
-            ))
+            ));
         }
     };
     // A named handler arrives as the resolved function value; an inline
@@ -247,8 +247,7 @@ pub(crate) fn expand_tag(
             parts.len()
         )));
     }
-    let (tag_node, params_node, body_node) =
-        (parts[0].clone(), parts[1].clone(), parts[2].clone());
+    let (tag_node, params_node, body_node) = (parts[0].clone(), parts[1].clone(), parts[2].clone());
     let tag_node = SyntaxNode::from_value(&tag_node)
         .ok_or_else(|| invalid("raw block tag must be a keyword node".into()))?;
     if tag_node.kind != NodeKind::Keyword {
@@ -257,9 +256,8 @@ pub(crate) fn expand_tag(
             kind_name(&tag_node.kind)
         )));
     }
-    let params_node = SyntaxNode::from_value(&params_node).ok_or_else(|| {
-        invalid("raw block params must be a nil or flat name list node".into())
-    })?;
+    let params_node = SyntaxNode::from_value(&params_node)
+        .ok_or_else(|| invalid("raw block params must be a nil or flat name list node".into()))?;
     if !matches!(params_node.kind, NodeKind::Nil | NodeKind::List) {
         return Err(invalid(format!(
             "raw block params must be a nil or flat name list node, got {} node",
@@ -286,9 +284,8 @@ pub(crate) fn expand_tag(
     let tag = tag_node
         .value
         .ok_or_else(|| invalid("raw block tag must be a keyword node".into()))?;
-    let params = node_datum(&params_node).ok_or_else(|| {
-        invalid("raw block params must be a nil or flat name list node".into())
-    })?;
+    let params = node_datum(&params_node)
+        .ok_or_else(|| invalid("raw block params must be a nil or flat name list node".into()))?;
     let body = body_node
         .value
         .ok_or_else(|| invalid("raw block body must be a string node".into()))?;
@@ -332,17 +329,35 @@ pub(crate) fn expand_tag(
 /// spans, in the syntax layer's wire shape (`:source :start :end :line
 /// :col`). A missing span stays `nil` — hand-assembled nodes carry no
 /// source, and the map never invents offsets.
-fn provenance(block_span: Option<crate::span::Span>, body_span: Option<crate::span::Span>) -> Value {
+fn provenance(
+    block_span: Option<crate::span::Span>,
+    body_span: Option<crate::span::Span>,
+) -> Value {
     fn span_map(span: Option<crate::span::Span>) -> Value {
         let Some(span) = span else {
             return Value::Nil;
         };
         let mut map = im::HashMap::new();
-        map.insert(Value::Keyword("source".into()), Value::Integer(span.source_id.0 as i64));
-        map.insert(Value::Keyword("start".into()), Value::Integer(span.start.0 as i64));
-        map.insert(Value::Keyword("end".into()), Value::Integer(span.end.0 as i64));
-        map.insert(Value::Keyword("line".into()), Value::Integer(span.line as i64));
-        map.insert(Value::Keyword("col".into()), Value::Integer(span.col as i64));
+        map.insert(
+            Value::Keyword("source".into()),
+            Value::Integer(span.source_id.0 as i64),
+        );
+        map.insert(
+            Value::Keyword("start".into()),
+            Value::Integer(span.start.0 as i64),
+        );
+        map.insert(
+            Value::Keyword("end".into()),
+            Value::Integer(span.end.0 as i64),
+        );
+        map.insert(
+            Value::Keyword("line".into()),
+            Value::Integer(span.line as i64),
+        );
+        map.insert(
+            Value::Keyword("col".into()),
+            Value::Integer(span.col as i64),
+        );
         Value::Map(map)
     }
     let mut map = im::HashMap::new();
@@ -424,11 +439,7 @@ mod tests {
     #[test]
     fn tag_assembly_is_bounded_by_the_frontend_base() {
         let _unit = FrontendBase::enter();
-        FRAMES.with(|frames| {
-            frames
-                .borrow_mut()
-                .push(vec![("js".into(), Value::Nil)])
-        });
+        FRAMES.with(|frames| frames.borrow_mut().push(vec![("js".into(), Value::Nil)]));
         assert!(resolve_tag("js").is_some());
 
         let _nested = FrontendBase::enter();

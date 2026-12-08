@@ -28,8 +28,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-
-
 use crate::context::EvalContext;
 use crate::context::EvalEngine;
 use crate::env::Env;
@@ -69,6 +67,10 @@ impl IoHost for ScopedFsHost {
 
     fn read_line(&self) -> Result<String, EvalError> {
         self.base.read_line()
+    }
+
+    fn read_stdin_bytes(&self, n: usize) -> Result<String, EvalError> {
+        self.base.read_stdin_bytes(n)
     }
 
     fn current_dir(&self) -> Result<String, EvalError> {
@@ -172,7 +174,7 @@ fn handle_identity(value: &Value, what: &str) -> Result<u64, EvalError> {
             return Err(EvalError::custom(format!(
                 "invalid-input: {what} needs an opaque host stream handle, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     identity.ok_or_else(|| {
@@ -185,7 +187,11 @@ fn handle_identity(value: &Value, what: &str) -> Result<u64, EvalError> {
 /// The live stream behind a handle value — registry membership in the
 /// CURRENT context is the authorization. Forged, foreign and closed
 /// handles all refuse with the same class (no membership oracle).
-fn live_stream(value: &Value, what: &str, engine: &dyn EvalEngine) -> Result<Arc<dyn HostStream>, EvalError> {
+fn live_stream(
+    value: &Value,
+    what: &str,
+    engine: &dyn EvalEngine,
+) -> Result<Arc<dyn HostStream>, EvalError> {
     let identity = handle_identity(value, what)?;
     engine.host_stream(identity).ok_or_else(|| {
         EvalError::custom(format!(
@@ -214,7 +220,6 @@ fn open_mode_of(mode: &Value) -> Result<OpenMode, EvalError> {
         ))),
     }
 }
-
 
 fn path_of(value: &Value, what: &str) -> Result<String, EvalError> {
     match value {
@@ -253,7 +258,7 @@ fn host_read(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
             return Err(EvalError::custom(format!(
                 "invalid-input: %host-read needs a non-negative byte count, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     let bytes = stream.read(max)?;
@@ -271,7 +276,7 @@ fn host_write(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
             return Err(EvalError::custom(format!(
                 "invalid-input: %host-write needs a Buffer, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     let written = stream.write(&bytes)?;
@@ -297,7 +302,7 @@ fn host_seek(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
             return Err(EvalError::custom(format!(
                 "invalid-input: %host-seek needs an integer offset, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     let pos = match &args[2] {
@@ -315,14 +320,14 @@ fn host_seek(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
             other => {
                 return Err(EvalError::custom(format!(
                     "invalid-input: seek whence :{other} must be :start :current or :end"
-                )))
+                )));
             }
         },
         other => {
             return Err(EvalError::custom(format!(
                 "invalid-input: %host-seek needs a keyword whence, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     let position = stream.seek(pos)?;
@@ -354,6 +359,9 @@ fn host_stat(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError
         EntryKind::Directory => Value::Keyword("directory".into()),
         EntryKind::Other => Value::Keyword("other".into()),
     };
+    // The keys are freshly minted `:keyword` values used as inert identifiers
+    // here and never mutated, so hashing them cannot change behind the map.
+    #[allow(clippy::mutable_key_type)]
     let mut object = HashMap::new();
     object.insert(Value::Keyword("kind".into()), kind);
     object.insert(
@@ -386,7 +394,11 @@ fn host_list_dir(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalE
     let path = path_of(&args[0], "%host-list-dir")?;
     let names = engine.io().list_dir(&path)?;
     Ok(Value::Vector(Arc::new(
-        names.into_iter().map(Value::String).collect::<Vec<_>>().into(),
+        names
+            .into_iter()
+            .map(Value::String)
+            .collect::<Vec<_>>()
+            .into(),
     )))
 }
 
@@ -401,7 +413,7 @@ fn host_mkdir(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErro
             return Err(EvalError::custom(format!(
                 "invalid-input: %host-mkdir needs a boolean recursive flag, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     engine.io().make_dir(&path, recursive)?;
@@ -419,7 +431,7 @@ fn host_remove(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalErr
             return Err(EvalError::custom(format!(
                 "invalid-input: %host-remove needs a boolean recursive flag, got {}",
                 other.value_type()
-            )))
+            )));
         }
     };
     engine.io().remove_path(&path, recursive)?;
@@ -676,4 +688,3 @@ fn op_is_io_effect(op: &Value, module_env: &Gc<Env>) -> bool {
         &crate::zos::class::committed_class(&root_class),
     )
 }
-

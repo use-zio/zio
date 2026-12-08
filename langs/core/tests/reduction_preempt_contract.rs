@@ -25,7 +25,6 @@
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
-use zio_core::context::EvalContext;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, RunResult, Session, SessionDefaults};
 
@@ -162,7 +161,7 @@ fn ordinary_synchronous_script_entry_is_never_preempted() {
     ));
     match &out {
         Value::Vector(v) => {
-            assert_eq!(v[0], Value::Integer(19_999_0000), "driver loop intact");
+            assert_eq!(v[0], Value::Integer(199_990_000), "driver loop intact");
             let events = trace(&v[1]);
             assert_eq!(
                 events,
@@ -358,12 +357,8 @@ fn the_freeze_boundary_charges_the_same_at_every_block_phase() {
     let mut drifts: Vec<(usize, i64)> = Vec::new();
     for pad in [0, 5, 15] {
         let loop_body = phase_loop(pad);
-        let plain = bytecode::compile_source(
-            &compile_ctx,
-            "phase-plain.zio",
-            &loop_body,
-        )
-        .expect("compile plain loop");
+        let plain = bytecode::compile_source(&compile_ctx, "phase-plain.zio", &loop_body)
+            .expect("compile plain loop");
         let fibered = bytecode::compile_source(
             &compile_ctx,
             "phase-fibered.zio",

@@ -121,16 +121,20 @@ fn initforms_are_parallel_sibling_reference_refused() {
 // 4. The body and op-exprs cannot see the state (compile-time blindness).
 #[test]
 fn body_and_op_expr_cannot_see_state() {
-    assert!(vm_eval(
-        "state-c",
-        "(handle acc (&state ((acc 0))) (:tick () (resume nil)))",
-    )
-    .is_err());
-    assert!(vm_eval(
-        "state-c",
-        "(handle (perform acc) (&state ((acc 0))) (acc () (resume nil)))",
-    )
-    .is_err());
+    assert!(
+        vm_eval(
+            "state-c",
+            "(handle acc (&state ((acc 0))) (:tick () (resume nil)))",
+        )
+        .is_err()
+    );
+    assert!(
+        vm_eval(
+            "state-c",
+            "(handle (perform acc) (&state ((acc 0))) (acc () (resume nil)))",
+        )
+        .is_err()
+    );
 }
 
 // 5. Duplicate simple names in one declaration are refused.
@@ -387,11 +391,13 @@ fn result_clause_sees_state() {
 // 17. The AST/bootstrap face keeps refusing handle forms (VM-only rule).
 #[test]
 fn bootstrap_face_refuses() {
-    assert!(bootstrap_eval(
-        "state-ast",
-        "(handle (perform :tick) (&state ((acc 0))) (:tick () (resume nil)))",
-    )
-    .is_err());
+    assert!(
+        bootstrap_eval(
+            "state-ast",
+            "(handle (perform :tick) (&state ((acc 0))) (:tick () (resume nil)))",
+        )
+        .is_err()
+    );
 }
 // 18. CONSTRAINT ① PIN — the state view is passed from THIS call's
 //    matched prompt, never read off the innermost chain: the body's inner
@@ -595,13 +601,15 @@ fn param_defaults_see_state_and_preceding_params_never_resume() {
     );
     assert_text(&v, "(3 10)");
     // The default's `resume` reference is unbound there (compile-time).
-    assert!(vm_eval(
-        "state-c",
-        "(handle (perform :tick)
+    assert!(
+        vm_eval(
+            "state-c",
+            "(handle (perform :tick)
            (&state ((acc 0)))
            (:tick (&optional (v (resume acc))) (resume acc)))",
-    )
-    .is_err());
+        )
+        .is_err()
+    );
 }
 
 // 27. §1.1: &result reuses the SAME CL lambda-list desugar as the op

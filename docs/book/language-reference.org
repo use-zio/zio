@@ -1,6 +1,6 @@
 #+TITLE: Zio 语言参考
 #+DESCRIPTION: 本章解释怎样写 Zio 表达式，以及这些形式怎样求值。语言由值、词法作用域、控制流和可观察行为定义，不由实现语言、源码目录或某次测试结果定义。
-#+ORDER: 2
+#+ORDER: 9
 
 本章解释怎样写 Zio 表达式，以及这些形式怎样求值。语言由值、词法作用域、控制流和可观察行为定义，不由实现语言、源码目录或某次测试结果定义。
 
@@ -402,6 +402,27 @@ Error: import conflict: requiring app.b would install x, but x is already import
 
 *legacy 兼容入口（点分／关键字头，非 v1 首选）*：模块名写作冒号点分 =:demo.math=​（或 =(module :demo.math :export [...])=​ 头）时保留 ADR-024 细则旧语义——​=:as alias=​ 额外建立关键字到导出值的映射（=(get math :double)=​），不要把 alias 当作 =math/double=​ 命名空间（限定名与别名是两条独立通道），且​*不写 :refer 时默认导入全部 exports，即使写了 :as*​；冒号头与点分头的向量 spec 糖衣同样走这条 legacy 通道。
 
+*命名空间关键字*：写作 =::ready=​／=::alias/foo=​（reader 仍读作关键字，展开发生在求值面）。模块内 =::ready=​ 读作当前模块 canonical 路径上的关键字（模块 =app/http/server=​ 中是 =:app/http/server/ready=​）；=::alias/foo=​ 按本文件 =require=​ 的别名展开为 loader 校验的 canonical 路径；quoted 容器（=quote=​、向量、映射字面量）内的命名空间关键字同样展开。顶层脚本没有模块作用域，裸 =::ready=​ 是类型化拒绝；别名未在本作用域 =require=​ 时同样类型化拒绝。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(module app/util
+  (edition 1)
+  (export [label])
+  (def label "util"))
+(module app/main
+  (edition 1)
+  (require [app/util :as u])
+  (export [run])
+  (defn run [] [::ready ::u/label]))
+(require [app/main :refer [run]])
+(println (run))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[:app/main/ready :app/util/label]
+#+END_SRC
+
 #+ZIO_TEST: stdout
 #+BEGIN_SRC lisp
 (module :demo.math :export [double]
@@ -525,6 +546,27 @@ y
 
 
 类重定义是**显式事务**。=(update-class= name supers slots migrations)= 比较当前版本与新定义，算出槽的增、删与类型变更；每个不兼容变更都要配一个迁移函数（形如 =(fn (old) new-value)=，old 是旧槽映射），缺迁移函数则事务被拒绝、旧版本原样生效。提交是原子的：类的当前版本指针一次切换；在途的方法调用按它解析时的版本钉帧，不受提交影响；既有实例在首次被观察（读槽、分派、读元数据）时按迁移函数惰性升级，迁移失败则实例留在旧版本并报错。=(defclass=) 对已存在的类名是*无迁移*的重定义：兼容的变更直接提交，不兼容的变更报错并指向 =update-class=。
+
+** 类型代数与声明
+
+ADR-093 的 L1 面不增加特殊形式与 reader 语法：类型描述符是一等 =Type= 对象，全部类型写法都是 =core.zio= 的普通宏，判定由 =(type? v T)=、=(check-type v T)= 与协议谓词 =(satisfies? v P)= 完成。=deftype= 命名类型，=(the T expr)= 是表达式级断言；组合子 =Or=／=And=／=Not=／=?=／=OneOf=／=Vector=／=List=／=Set=／=Map=／=Tuple=／=MapShape=／=Fn=／=Where= 只描述类型，不执行值。=Where= 的谓词位与 =MapShape= 的形状映射是*字面位置*：谓词在书写处求值为可调用值，形状映射按数据判定（允许额外键，只有 =(? T)= 声明的键可缺席）。=Fn= 在 Stage 1 验证可调用性与可证元数下界，深签名检查归 L2。断言失败是类型化 =type-error=，可被 =try= 捕获。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(println
+  [(type? {:host "h" :port 80 :tls true} (MapShape {:host String :port Integer :tls (? Boolean)}))
+   (type? {:host "h"}                   (MapShape {:host String :port Integer :tls (? Boolean)}))
+   (type? {:host "h" :port 80 :extra 1} (MapShape {:host String :port Integer :tls (? Boolean)}))
+   (type? (fn (x) x) (Fn (Integer) Boolean))
+   (type? 5          (Fn (Integer) Boolean))
+   (type? 5  (And Integer (Where Integer (fn [n] (> n 0)))))
+   (type? -1 (And Integer (Where Integer (fn [n] (> n 0)))))
+   (the Integer 7)])
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+[true false true true false true false 7]
+#+END_SRC
 
 * 错误、try／catch 与 finally 边界
 
@@ -685,6 +727,24 @@ JavaScript 互操作库包装一个嵌入式引擎（​=js/new=​、​=js/eva
 - 方法用 =js/invoke=​（或包装的 =invoke=​）带接收者调用，保持 =this=​。
 - 回调（​=js/on=​）同步；失败的宿主回调在 Zio 边界以名报错。
 - 引擎默认没有 FS/network/process 权限；无限循环经 interrupt handler 中断、 heap cap 经 memory limit 触发，均为具名错误且 context 事后可重用。
+
+*外语模块说明符的 Reader 读法*：=#js"name"=​／=#py"name"=​／=#c"name"=​ 不加载、不执行，也不绑定 loader，只读作 =(%foreign-module <tag> "name")=​ 语法节点；说明符的 =require=​ 消费、=:foreign=​ 锁与能力授予属于构建/宿主面，不在 Reader 阶段发生。
+
+#+ZIO_TEST: stdout
+#+BEGIN_SRC zio
+(println (syntax->data
+  (first (read-syntax "#js\"lodash-es\"" "foreign.zio"))))
+(println (syntax->data
+  (first (read-syntax "#py\"numpy\"" "foreign.zio"))))
+(println (syntax->data
+  (first (read-syntax "#c\"sqlite3\"" "foreign.zio"))))
+#+END_SRC
+#+RESULTS:
+#+BEGIN_SRC text
+(%foreign-module :js "lodash-es")
+(%foreign-module :py "numpy")
+(%foreign-module :c "sqlite3")
+#+END_SRC
 
 * 显式元循环工具
 

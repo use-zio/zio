@@ -57,6 +57,7 @@ fn arguments_cross_as_values_never_as_code() {
     assert_eq!(outcome, JsOutcome::Integer(hostile.len() as i64));
 }
 
+#[test]
 fn a_compile_failure_points_into_the_body() {
     let js = engine();
     let body = "  let ok = 1;\n  let bad = ;";
@@ -83,9 +84,7 @@ fn a_runtime_failure_points_into_the_body() {
             "  if (n === 0) {\n    throw new Error('boom');\n  }\n  return n;",
         )
         .expect("compiles");
-    let failure = js
-        .call_block(&block, &[JsArg::Int(0)])
-        .expect_err("throws");
+    let failure = js.call_block(&block, &[JsArg::Int(0)]).expect_err("throws");
     assert_eq!(failure.kind, BlockFailureKind::Runtime);
     let position = failure.position.expect("the throw site is on a body line");
     assert_eq!(position.line, 2);
@@ -182,7 +181,9 @@ fn artifacts_are_refused_unless_the_host_vouches_for_them() {
     tampered[last] ^= 0xff;
     let tampered_trusted =
         TrustedBlockArtifact::new(tampered, zio_core::archive::sha256_hex(&artifact));
-    let error = js.load_block_artifact(&tampered_trusted).expect_err("refused");
+    let error = js
+        .load_block_artifact(&tampered_trusted)
+        .expect_err("refused");
     assert!(error.message.contains("digest"), "{}", error.message);
 
     // And a foreign bytecode version is refused before QuickJS sees it.
@@ -190,7 +191,9 @@ fn artifacts_are_refused_unless_the_host_vouches_for_them() {
     foreign[8] = foreign[8].wrapping_add(1);
     let foreign_digest = zio_core::archive::sha256_hex(&foreign);
     let foreign_trusted = TrustedBlockArtifact::new(foreign, foreign_digest);
-    let error = js.load_block_artifact(&foreign_trusted).expect_err("refused");
+    let error = js
+        .load_block_artifact(&foreign_trusted)
+        .expect_err("refused");
     assert!(
         error.message.contains("bytecode version"),
         "{}",
@@ -300,6 +303,9 @@ fn a_hostile_string_argument_is_data_at_the_language_boundary() {
 }
 
 #[test]
+// The span map's keys are inert `:keyword` identities; nothing mutates
+// a key after insertion, so hashing is stable for the map's lifetime.
+#[allow(clippy::mutable_key_type)]
 fn failures_anchor_to_the_body_span_the_caller_supplies() {
     let ctx = granted_context();
     // The body as the tag expansion would hand it over, sitting inside a

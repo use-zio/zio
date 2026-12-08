@@ -28,7 +28,10 @@ fn zio_sources(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let skip = |p: std::path::Component| {
         let s = p.as_os_str().to_string_lossy();
-        s == "target" || s == ".git" || s == "node_modules"
+        // `tmp/` and `dist/` are scratch/build output, not tracked
+        // workspace sources; an untracked probe there must not fail the
+        // workspace lint for code the repository does not carry.
+        s == "target" || s == ".git" || s == "node_modules" || s == "tmp" || s == "dist"
     };
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

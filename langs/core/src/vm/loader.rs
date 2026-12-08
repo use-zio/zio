@@ -3,8 +3,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use im::vector;
-
 use crate::context::{EvalContext, EvalEngine, EvalRuntime};
 use crate::error::EvalError;
 use crate::sexp::Sexp;
@@ -317,20 +315,18 @@ pub fn register(ctx: &EvalContext) {
     // boot, marker-keyed, never a shadowable name.
     register_into.set_defsite(
         "compiler/assembly-seal,ds-lane",
-        Some(Value::NativeFunction(Arc::new(
-            NativeFn::new("compiler/assembly-seal", |args, engine| {
-                super::assembly::assembly_seal(args, engine)
-            }),
-        ))),
+        Some(Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/assembly-seal",
+            |args, engine| super::assembly::assembly_seal(args, engine),
+        )))),
         None,
     );
     register_into.set_defsite(
         "compiler/assembly-check,ds-lane",
-        Some(Value::NativeFunction(Arc::new(
-            NativeFn::new("compiler/assembly-check", |args, engine| {
-                super::assembly::assembly_check(args, engine)
-            }),
-        ))),
+        Some(Value::NativeFunction(Arc::new(NativeFn::new(
+            "compiler/assembly-check",
+            |args, engine| super::assembly::assembly_check(args, engine),
+        )))),
         None,
     );
     // The compile face's declaration data reader: the view the
@@ -423,8 +419,11 @@ fn compiler_shape_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Valu
         return Ok(Value::Nil);
     }
     let segments = crate::module::module_path_segments("zio/shape/cl");
-    let module =
-        crate::special::module_forms::ensure_module_loaded(engine, Some("zio/shape/cl"), &segments)?;
+    let module = crate::special::module_forms::ensure_module_loaded(
+        engine,
+        Some("zio/shape/cl"),
+        &segments,
+    )?;
     let mut pairs = Vec::with_capacity(module.exports.len() * 2);
     for name in &module.exports {
         // A Shape export lands in the consumer's FUNCTION slot only when
@@ -497,7 +496,9 @@ fn compiler_import_macros(args: &[Value], engine: &dyn EvalEngine) -> Result<Val
                 };
                 let segments = crate::module::module_path_segments(&path);
                 let Ok(module) = crate::special::module_forms::ensure_module_loaded(
-                    engine, Some(&path), &segments,
+                    engine,
+                    Some(&path),
+                    &segments,
                 ) else {
                     continue;
                 };
@@ -721,7 +722,7 @@ fn run_forms(
         Ok(_) => {
             return Err(EvalError::custom(
                 "zio--top-declares did not return a vector of forms",
-            ))
+            ));
         }
         Err(e) => return Err(e),
     };
@@ -763,10 +764,7 @@ fn run_forms(
         unit.push_back(form.clone());
         let compiled = call_frontend(
             zio_compile.clone(),
-            vec![
-                Value::String(name.into()),
-                Value::Vector(Arc::new(unit)),
-            ],
+            vec![Value::String(name.into()), Value::Vector(Arc::new(unit))],
             ctx,
         )
         .map_err(|error| refront_expansion_span(error, form, ctx));

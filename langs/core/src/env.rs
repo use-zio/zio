@@ -1,7 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
@@ -33,7 +39,6 @@ pub(crate) struct SlotValueEntry {
     pub(crate) site: u64,
     pub(crate) value: Value,
 }
-
 
 /// The pre-install state of one import slot (R-MOD-13 回滚保真): a
 /// require that fails half-way restores the slots it overwrote —
@@ -335,7 +340,11 @@ impl Env {
     /// Fallible since R-MOD-13: the call is the value-definition shadow
     /// checkpoint, so a definition over an unshadowed import is refused
     /// before the initializer even evaluates.
-    pub fn begin_definition(&self, key: String, definition_site: Option<Span>) -> Result<(), EvalError> {
+    pub fn begin_definition(
+        &self,
+        key: String,
+        definition_site: Option<Span>,
+    ) -> Result<(), EvalError> {
         // ADR-087 定义处卫生: a lane key is never a bindable name. The
         // check rides the definition checkpoint every binding form pays
         // (`def`/`defvar` family here, the meta `:begin-define`), before
@@ -372,7 +381,11 @@ impl Env {
     /// reserving a function definition IS the definition reaching this
     /// scope — an unshadowed import conflict is refused here, before the
     /// import mark would have been dropped.
-    pub fn reserve_fn_definition(&self, key: String, definition_site: Option<Span>) -> Result<(), EvalError> {
+    pub fn reserve_fn_definition(
+        &self,
+        key: String,
+        definition_site: Option<Span>,
+    ) -> Result<(), EvalError> {
         if self
             .pending_fns
             .borrow()
@@ -447,17 +460,16 @@ impl Env {
         self.defsites
             .borrow_mut()
             .get_or_insert_with(Box::default)
-            .insert(
-                key.to_string(),
-                DefsiteSlot { fn_value, value },
-            );
+            .insert(key.to_string(), DefsiteSlot { fn_value, value });
     }
 
     /// Read ONLY this env's lane table.
     pub fn get_defsite_owned(&self, key: &str) -> Option<(Option<Value>, Option<Value>)> {
-        self.defsites.borrow().as_ref().and_then(|m| m.get(key)).map(
-            |slot| (slot.fn_value.clone(), slot.value.clone()),
-        )
+        self.defsites
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.get(key))
+            .map(|slot| (slot.fn_value.clone(), slot.value.clone()))
     }
 
     /// Chain-walking lane read (the `Sexp::DsRef`/`Value::DsRef`
@@ -477,16 +489,11 @@ impl Env {
     /// registration (a redefinition replaces the entry, nothing
     /// historical survives), and dies with the env: no process-global
     /// table, no retained historical values or handlers.
-    pub(crate) fn resolve_declaration_owner(
-        &self,
-        name: &str,
-    ) -> Option<(String, Option<Value>)> {
+    pub(crate) fn resolve_declaration_owner(&self, name: &str) -> Option<(String, Option<Value>)> {
         if self.data.borrow().contains_key(name) {
             let identity = self.defsite_identity();
             let lane = format!("{name}{}asm-{}", crate::hygiene::DEFSITE_MARK, identity);
-            let registered = self
-                .get_defsite_owned(&lane)
-                .and_then(|(_, value)| value);
+            let registered = self.get_defsite_owned(&lane).and_then(|(_, value)| value);
             return Some((identity, registered));
         }
         self.outer
@@ -814,12 +821,17 @@ impl Env {
                     .insert(key.to_string(), value.clone());
             }
             None => {
-                self.fns.borrow_mut().as_mut().and_then(|fns| fns.remove(key));
+                self.fns
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|fns| fns.remove(key));
             }
         }
         match &snapshot.value {
             Some(value) => {
-                self.data.borrow_mut().insert(key.to_string(), value.clone());
+                self.data
+                    .borrow_mut()
+                    .insert(key.to_string(), value.clone());
             }
             None => {
                 self.data.borrow_mut().remove(key);
@@ -867,7 +879,10 @@ impl Env {
                             .insert(key.clone(), v);
                     }
                     None => {
-                        self.fns.borrow_mut().as_mut().and_then(|fns| fns.remove(&key));
+                        self.fns
+                            .borrow_mut()
+                            .as_mut()
+                            .and_then(|fns| fns.remove(&key));
                     }
                 }
                 match value {
@@ -932,7 +947,10 @@ impl Env {
         }
         drop(ledger);
         self.imports.borrow_mut().remove(key);
-        self.fns.borrow_mut().as_mut().and_then(|fns| fns.remove(key));
+        self.fns
+            .borrow_mut()
+            .as_mut()
+            .and_then(|fns| fns.remove(key));
         self.data.borrow_mut().remove(key);
         self.bump();
     }

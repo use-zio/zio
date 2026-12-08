@@ -542,10 +542,11 @@ impl IoHost for VfsHost {
         // mirror) is a typed refusal before anything moves.
         match (self.route(from)?, self.route(to)?) {
             (Route::Workspace(a), Route::Workspace(b)) => self.workspace.rename_path(&a, &b),
-            (
-                Route::External { host: a, rest: ra },
-                Route::External { host: b, rest: rb },
-            ) if Arc::ptr_eq(a, b) => a.rename_path(&ra, &rb),
+            (Route::External { host: a, rest: ra }, Route::External { host: b, rest: rb })
+                if Arc::ptr_eq(a, b) =>
+            {
+                a.rename_path(&ra, &rb)
+            }
             (Route::Mirror { path, .. }, _) | (_, Route::Mirror { path, .. }) => {
                 Err(EvalError::read_only_path(path))
             }

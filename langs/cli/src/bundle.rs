@@ -425,7 +425,7 @@ fn write_wasi_app(payload: &str, input_name: &str, output: &Path) -> Result<(), 
     let _ = std::fs::remove_file(&payload_file);
     if !status.success() {
         return Err(EvalError::custom(
-            "the WASI runtime build failed; run tools/build-wasi.sh to check the target",
+            "the WASI runtime build failed; ensure the wasm32-wasip1 target is installed (rustup target add wasm32-wasip1)",
         ));
     }
     let built = root.join("target/wasm32-wasip1/release/zio-wasi.wasm");

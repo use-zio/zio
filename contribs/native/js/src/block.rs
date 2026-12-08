@@ -29,9 +29,9 @@
 //! [`TrustedBlockArtifact`] exists to keep the two channels apart — and
 //! no `js/*` binding exposes artifact loading to Zio code.
 
+use rquickjs::{Module, WriteOptions};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use rquickjs::{Module, WriteOptions};
 
 use rquickjs::Value as JsValue;
 
@@ -162,24 +162,21 @@ impl Engine {
         let context = &self.context;
         context.with(|ctx| -> Result<CompiledBlock, BlockFailure> {
             let ctx = &ctx;
-            let declared = Module::declare(ctx.clone(), module_name.clone(), source).map_err(
-                |error| self.block_failure(ctx, BlockFailureKind::Compile, error, &module_name, body),
-            )?;
+            let declared =
+                Module::declare(ctx.clone(), module_name.clone(), source).map_err(|error| {
+                    self.block_failure(ctx, BlockFailureKind::Compile, error, &module_name, body)
+                })?;
             // Serialize while the module is still only declared:
             // QuickJS refuses to write bytecode of an evaluated module.
-            let bytecode = declared
-                .write(WriteOptions::default())
-                .map_err(|error| {
-                    BlockFailure::compile(format!("cannot serialize the compiled block: {error}"))
-                })?;
+            let bytecode = declared.write(WriteOptions::default()).map_err(|error| {
+                BlockFailure::compile(format!("cannot serialize the compiled block: {error}"))
+            })?;
             let (evaluated, _promise) = declared.eval().map_err(|error| {
                 self.block_failure(ctx, BlockFailureKind::Compile, error, &module_name, body)
             })?;
-            let exported: JsValue = evaluated
-                .get("default")
-                .map_err(|error| {
-                    BlockFailure::compile(format!("block wrapper produced no default export: {error}"))
-                })?;
+            let exported: JsValue = evaluated.get("default").map_err(|error| {
+                BlockFailure::compile(format!("block wrapper produced no default export: {error}"))
+            })?;
             if exported.as_function().is_none() {
                 return Err(BlockFailure::compile(
                     "block wrapper did not produce a function",
@@ -222,15 +219,21 @@ impl Engine {
                 .ok_or_else(|| BlockFailure::compile("block handle is not a JS function"))?;
             let mut call_args = rquickjs::function::Args::new(ctx.clone(), args.len());
             for arg in args {
-                let value = arg
-                    .to_js(ctx)
-                    .map_err(|error| BlockFailure::compile(format!("js argument refused: {error}")))?;
-                call_args
-                    .push_arg(value)
-                    .map_err(|error| BlockFailure::compile(format!("js argument refused: {error}")))?;
+                let value = arg.to_js(ctx).map_err(|error| {
+                    BlockFailure::compile(format!("js argument refused: {error}"))
+                })?;
+                call_args.push_arg(value).map_err(|error| {
+                    BlockFailure::compile(format!("js argument refused: {error}"))
+                })?;
             }
             let returned: JsValue = function.call_arg(call_args).map_err(|error| {
-                self.block_failure(ctx, BlockFailureKind::Runtime, error, &block.module_name, &block.body)
+                self.block_failure(
+                    ctx,
+                    BlockFailureKind::Runtime,
+                    error,
+                    &block.module_name,
+                    &block.body,
+                )
             })?;
             self.take_callback_error()
                 .map_err(|error| BlockFailure::compile(error.to_string()))?;
@@ -272,11 +275,9 @@ impl Engine {
             let (evaluated, _promise) = declared.eval().map_err(|error| {
                 BlockFailure::compile(format!("cannot evaluate the loaded block: {error}"))
             })?;
-            let exported: JsValue = evaluated
-                .get("default")
-                .map_err(|error| {
-                    BlockFailure::compile(format!("block artifact has no default export: {error}"))
-                })?;
+            let exported: JsValue = evaluated.get("default").map_err(|error| {
+                BlockFailure::compile(format!("block artifact has no default export: {error}"))
+            })?;
             if exported.as_function().is_none() {
                 return Err(BlockFailure::compile(
                     "block artifact did not produce a function",
@@ -315,9 +316,7 @@ impl Engine {
         let exception = rquickjs::Exception::from_value(caught).ok();
         let (message, stack) = match &exception {
             Some(exception) => (
-                exception
-                    .message()
-                    .unwrap_or_else(|| error.to_string()),
+                exception.message().unwrap_or_else(|| error.to_string()),
                 exception.stack(),
             ),
             None => (error.to_string(), None),
@@ -384,13 +383,52 @@ fn is_js_identifier(name: &str) -> bool {
 /// Reserved words cannot be parameter names: module code is strict, and
 /// strict parameter lists reject them.
 const RESERVED: &[&str] = &[
-    "await", "break", "case", "catch", "class", "const", "continue",
-    "debugger", "default", "delete", "do", "else", "enum", "export",
-    "extends", "false", "finally", "for", "function", "if", "implements",
-    "import", "in", "instanceof", "interface", "let", "new", "null",
-    "package", "private", "protected", "public", "return", "static",
-    "super", "switch", "this", "throw", "true", "try", "typeof", "var",
-    "void", "while", "with", "yield",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
 ];
 
 /// Map the first stack frame of `module_name` back into the body. The
@@ -504,16 +542,15 @@ fn malformed(why: impl fmt::Display) -> BlockFailure {
 }
 
 fn decode_artifact(bytes: &[u8]) -> Result<(Vec<String>, String, Vec<u8>), BlockFailure> {
-    let mut reader = Reader {
-        bytes,
-        pos: 0,
-    };
+    let mut reader = Reader { bytes, pos: 0 };
     if reader.take(MAGIC.len())? != &MAGIC[..] {
         return Err(malformed("bad magic"));
     }
     let format = reader.u8()?;
     if format != FORMAT_VERSION {
-        return Err(malformed(format!("format version {format} is not supported")));
+        return Err(malformed(format!(
+            "format version {format} is not supported"
+        )));
     }
     let declared_bc = reader.u8()?;
     if declared_bc != BC_VERSION {
@@ -566,4 +603,3 @@ impl<'a> Reader<'a> {
         String::from_utf8(raw.to_vec()).map_err(|_| malformed("text is not UTF-8"))
     }
 }
-

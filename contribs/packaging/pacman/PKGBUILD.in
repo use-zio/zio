@@ -1,0 +1,43 @@
+# Maintainer: Zio contributors <zio@users.noreply.github.com>
+#
+# This file is a TEMPLATE and lives at contribs/packaging/pacman/.
+# The release job renders it with the exact version, the exact archive
+# URL and the exact sha256 of that archive, then publishes the result as
+# `PKGBUILD`. A placeholder that survives rendering is a broken package,
+# so the render step fails on leftovers.
+#
+# The package wraps the prebuilt x86_64 glibc core archive
+# (`zio-<version>-x86_64-unknown-linux-gnu.tar.gz`) rather than building
+# from source: the archive already carries the language binary, the
+# standard library and the toolchain sources it loads at runtime.
+# `zio-lsp` and `zio-mcp` are separate releases and are not packaged
+# here.
+
+pkgname=zio-bin
+pkgver={{VERSION}}
+pkgrel=1
+pkgdesc="General-purpose Lisp with macros, a self-hosted compiler and native tooling"
+arch=('x86_64')
+url="https://github.com/use-zio/zio"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+provides=('zio')
+conflicts=('zio')
+options=('!strip')
+source_x86_64=("{{URL}}")
+sha256sums_x86_64=('{{SHA256}}')
+
+package() {
+  # The whole distribution tree lands under /usr/lib/zio: the launcher
+  # cannot find its standard library without it.
+  install -d "$pkgdir/usr/lib/zio"
+  cp -a "{{ARCHIVE_DIR}}/." "$pkgdir/usr/lib/zio/"
+
+  # The launcher on PATH.
+  install -d "$pkgdir/usr/bin"
+  ln -s /usr/lib/zio/bin/zio "$pkgdir/usr/bin/zio"
+
+  # Documentation a distribution ships by convention.
+  install -d "$pkgdir/usr/share/doc/zio"
+  cp -a "{{ARCHIVE_DIR}}/share/zio/docs/." "$pkgdir/usr/share/doc/zio/"
+}

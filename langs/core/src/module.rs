@@ -3,10 +3,10 @@ use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::sexp::Sexp;
 use crate::span::SourceId;
-use std::collections::{HashMap, HashSet};
 use crate::value::Value;
-use unicode_normalization::UnicodeNormalization;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 /// ADR-087 D5.3: the unique identity of a loaded module —
 /// (package, major, sha256, module path). The module cache binds this
 /// identity: two majors of one package load side by side, and one pack
@@ -325,7 +325,6 @@ pub fn module_path_segments(name: &str) -> Vec<String> {
         .collect()
 }
 
-
 /// R-MOD-13 v1: a colon-free `/`-path module name (`pkg/util`). Names
 /// like this select the declarative module semantics; legacy dotted and
 /// keyword names keep the pre-v1 behavior.
@@ -445,8 +444,7 @@ impl ModuleScope {
         if self.prefixes.contains_key(prefix) {
             return Ok(false);
         }
-        self.prefixes
-            .insert(prefix.to_string(), module.to_string());
+        self.prefixes.insert(prefix.to_string(), module.to_string());
         Ok(true)
     }
 
@@ -591,7 +589,10 @@ pub fn classify_v1_require_shape(path: &str) -> Result<V1RequireShape, EvalError
     {
         return Ok(V1RequireShape::Relative);
     }
-    if trimmed.split('/').any(|segment| segment.is_empty() || segment == "." || segment == "..") {
+    if trimmed
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
         return Err(EvalError::invalid_form(format!(
             "require spec path {path} has an empty or dot segment"
         )));
@@ -629,7 +630,6 @@ pub fn split_require_major(path: &str) -> Result<(String, Option<u64>), EvalErro
     };
     Ok((base, Some(major)))
 }
-
 
 /// One foreign dependency the lock pins (ADR-087 D6): a vendored
 /// non-Zio artifact leaf of the resolution graph. Plain data the host's
@@ -767,7 +767,11 @@ impl PackageGraph {
     /// when `dir` sits inside a granted package root. `dir` is
     /// canonicalized through the IoHost first, so a symlinked source
     /// directory resolves to the tree it really lives in.
-    fn owner_of(&self, dir: &Path, io: &dyn crate::io::IoHost) -> Result<Option<PackageOwner>, EvalError> {
+    fn owner_of(
+        &self,
+        dir: &Path,
+        io: &dyn crate::io::IoHost,
+    ) -> Result<Option<PackageOwner>, EvalError> {
         let Ok(real) = io.canonicalize_path(&dir.to_string_lossy()) else {
             return Ok(None);
         };
@@ -776,7 +780,10 @@ impl PackageGraph {
         for pack in self.packs.values() {
             if real.starts_with(&pack.root) {
                 let depth = pack.root.components().count();
-                if best.map(|(_, best_depth)| depth > best_depth).unwrap_or(true) {
+                if best
+                    .map(|(_, best_depth)| depth > best_depth)
+                    .unwrap_or(true)
+                {
                     best = Some((pack, depth));
                 }
             }
@@ -827,7 +834,9 @@ impl PackageGraph {
         module_path.set_extension(""); // strip ".zio"
         Ok((
             real_file,
-            module_path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"),
+            module_path
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
         ))
     }
 
@@ -862,13 +871,12 @@ impl PackageGraph {
         io: &dyn crate::io::IoHost,
     ) -> Result<Resolution, EvalError> {
         match classify_v1_require_shape(path)? {
-            V1RequireShape::Relative => {
-                self.resolve_relative(path, source_dir, file_backed, io)
-                    .map(Resolution::Graph)
-            }
-            V1RequireShape::SelfAnchor => {
-                self.resolve_self_anchor(path, source_dir, io).map(Resolution::Graph)
-            }
+            V1RequireShape::Relative => self
+                .resolve_relative(path, source_dir, file_backed, io)
+                .map(Resolution::Graph),
+            V1RequireShape::SelfAnchor => self
+                .resolve_self_anchor(path, source_dir, io)
+                .map(Resolution::Graph),
             V1RequireShape::Package => self.resolve_package(path, source_dir, io),
         }
     }
@@ -997,7 +1005,9 @@ impl PackageGraph {
                 let locked: Vec<&PackageNode> = self
                     .packs
                     .values()
-                    .filter(|pack| base == pack.package || base.starts_with(&format!("{}/", pack.package)))
+                    .filter(|pack| {
+                        base == pack.package || base.starts_with(&format!("{}/", pack.package))
+                    })
                     .collect();
                 if let Some(first) = locked.first() {
                     if let Some(major) = major {
@@ -1027,8 +1037,10 @@ impl PackageGraph {
                 ))
             }
             _ => {
-                let majors: Vec<String> =
-                    candidates.iter().map(|pack| pack.major.to_string()).collect();
+                let majors: Vec<String> = candidates
+                    .iter()
+                    .map(|pack| pack.major.to_string())
+                    .collect();
                 Err(EvalError::custom(format!(
                     "require {path}: package {} is locked at majors {}; write the major explicitly, e.g. {base}@{}",
                     candidates[0].package,
@@ -1039,7 +1051,6 @@ impl PackageGraph {
         }
     }
 }
-
 
 /// One v1 `require` spec: `[path :as alias :refer [names]|:all
 /// :exclude [names] :rename {old new}]` (R-MOD-13).
@@ -1181,7 +1192,10 @@ impl ModuleHeader {
     /// parse error, never a silent overwrite.
     fn merge_checked(&mut self, fragment: ModuleHeader) -> Result<(), EvalError> {
         let duplicates = [
-            ("edition", fragment.edition.is_some() && self.edition.is_some()),
+            (
+                "edition",
+                fragment.edition.is_some() && self.edition.is_some(),
+            ),
             ("shape", fragment.shape.is_some() && self.shape.is_some()),
             (
                 "typecheck",
@@ -1734,9 +1748,10 @@ fn parse_header_clause(clause: &Sexp) -> Result<Option<ModuleHeader>, EvalError>
 pub fn parse_declarative_header(args: &[Sexp]) -> Result<Option<(ModuleHeader, usize)>, EvalError> {
     let name = match args.first() {
         Some(Sexp::Symbol(s, _))
-            if is_v1_module_name(s)
-                || (!s.contains(':') && !s.contains('.')) =>
-            s.as_str(),
+            if is_v1_module_name(s) || (!s.contains(':') && !s.contains('.')) =>
+        {
+            s.as_str()
+        }
         _ => return Ok(None),
     };
     let _ = name;

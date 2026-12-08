@@ -1408,9 +1408,9 @@
          artifacts (if (nil? rel) [] (get rel "artifacts" []))
          archives (filter (fn [a]
                             (let [n (get a "name" "")]
-                              (and (or (str-starts-with? n "zio-linux-")
-                                       (str-starts-with? n "zio-macos-")
-                                       (str-starts-with? n "zio-windows-"))
+                              (and (str-starts-with? n "zio-")
+                                   (not (or (str-starts-with? n "zio-lsp-")
+                                            (str-starts-with? n "zio-mcp-")))
                                    (or (site--ends-with? n ".tar.gz") (site--ends-with? n ".zip")))))
                           artifacts)
          dl-url (fn [name]

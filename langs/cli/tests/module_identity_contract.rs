@@ -21,14 +21,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("cli crate lives at langs/cli below workspace root")
-        .to_path_buf()
-}
-
 struct Sandbox {
     /// Temporary root; NOT a project (no manifest here — bare-script
     /// cases run from it).
@@ -139,7 +131,10 @@ fn seed_project(sandbox: &Sandbox) {
         "2.0.0",
         &[
             ("vendor/http/client.zio", CLIENT_V2),
-            ("vendor/http/util.zio", "(defn u-tag [] \"pack-util\")\n(export u-tag)\n"),
+            (
+                "vendor/http/util.zio",
+                "(defn u-tag [] \"pack-util\")\n(export u-tag)\n",
+            ),
         ],
     );
     sandbox.seed_pack("vendor/json", "1.0.0", &[("vendor/json/codec.zio", CODEC)]);
@@ -319,7 +314,10 @@ fn declarative_module_header_resolves_relative_self_and_pack_paths() {
     let sandbox = Sandbox::fresh();
     seed_project(&sandbox);
     let script = sandbox.project.join("app.zio");
-    sandbox.write(&script, "(require [demo/cli :as cli])\n(println (cli/run))\n");
+    sandbox.write(
+        &script,
+        "(require [demo/cli :as cli])\n(println (cli/run))\n",
+    );
     println!(
         "# command: zio app.zio  (demo/cli header: ./util, self/config, vendor/http/client, cwd {})",
         sandbox.project.display()
@@ -350,7 +348,10 @@ fn schema1_lock_still_runs_and_bare_scripts_get_no_package_root() {
         "{:schema 1 :packs {\"vendor/http\" {:version \"2.0.0\" :sha256 \"aaa2\"}}}\n",
     );
     let script = sandbox.project.join("app.zio");
-    sandbox.write(&script, "(require [vendor/http/client :as http])\n(println (http/fetch \"s\"))\n");
+    sandbox.write(
+        &script,
+        "(require [vendor/http/client :as http])\n(println (http/fetch \"s\"))\n",
+    );
     println!(
         "# command: zio app.zio  (schema-1 lock, cwd {})",
         sandbox.project.display()

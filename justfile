@@ -1,17 +1,21 @@
 # Zio 分层工程入口（M0 定稿）
 #
-# 档位一览：
-#   just check          日常开发默认门禁：fmt + lint + 快速单测（目标 < 2 min）
-#   just test-unit      核心单测（workspace 全部 --lib 目标）
-#   just test-all       全量回归：合同 + WASM + LSP + contribs（剥离 2h 自举）
-#   just test-self-host 三阶段自举固定点（独立档位，release 档，>1h）
-#   just build-wasm     重建浏览器 WASM 产物
-#   just report         运行指定档位并产出 target/reports/latest.{md,json}
-#   just release-check  发布前版本/产物一致性门禁
+# 统一门禁入口：
+#   just verify <profile>   check | ci | wasm | release | selfhost
+#     check      日常开发默认门禁：fmt-check + lint + 快速单测（目标 < 2 min）
+#     ci         全量回归（CI rust 侧）：合同 + LSP + MCP + contribs
+#     wasm       WASM 引擎构建 + 版本身份 + npm 合同
+#     release    发布前：ci + wasm + release CLI 构建 + 一致性断言
+#     selfhost   三阶段自举固定点（独立档位，release 档，>1h）
 #
-# 每个 verify 驱动的档位（check/test-all/test-self-host/release-check）都经
-# tools/verify.mjs 运行并产出单份整合报告；单门 recipe 可独立调用。
-# CI（.github/workflows/ci.yml）的每个 job 调用 `just report <profile>`。
+# 薄别名（与上表等价，仅省一次参数）：
+#   just check           = just verify check
+#   just test            = just verify ci
+#   just test-self-host  = just verify selfhost
+#   just release-check   = just verify release
+#
+# 每个档位经 tools/verify.mjs 运行并产出单份整合报告；单门 recipe 可独立调用。
+# CI（.github/workflows/ci.yml）的每个 job 调用 `just verify <profile>`。
 
 set positional-arguments
 
@@ -29,6 +33,10 @@ fmt:
 # 格式化检查（只读）
 fmt-check:
     cargo fmt --all -- --check
+
+# 版本同步门：Cargo workspace、内部依赖、npm 两包、Python crate
+version-check:
+    bash tools/bump-version.sh --check
 
 # Clippy lint：允许列表与 CI 完全一致（单一来源就是本文件）
 # result_large_err：S1/S2 合入后 EvalError 体积变大触发（211 处，集中在
@@ -77,13 +85,16 @@ build:
 
 # ── 测试档位 ─────────────────────────────────────────────────────────
 
-# 核心单测：workspace 全部 --lib 目标（合同测试走 test-all）
+# 核心单测：workspace 全部 --lib 目标（合同测试走 ci 档）
 test-unit:
     env RUST_MIN_STACK=134217728 cargo test --locked --workspace --all-features --lib
 
-# 日常开发默认门禁：fmt + lint + 快速单测，产出整合报告
-check:
-    node tools/verify.mjs --profile fast
+# 统一门禁入口：check | ci | wasm | release | selfhost
+verify profile:
+    node tools/verify.mjs --profile "{{profile}}"
+
+# 日常开发默认门禁：fmt + lint + 快速单测
+check: (verify "check")
 
 # 定向合同：just test-contract effect_contract（其余参数透传 cargo test --）
 test-contract *args:
@@ -94,13 +105,11 @@ test-contract *args:
 test-org-syntax *args:
     env RUST_MIN_STACK=134217728 cargo test --locked -p zio-cli --test org_syntax_contract -- "$@"
 
-# 全量回归：合同 + WASM + LSP + contribs（剥离 2h 自举，见 test-self-host）
-test-all:
-    node tools/verify.mjs --profile all
+# 全量回归：合同 + LSP + MCP + contribs（剥离 WASM 与自举）
+test: (verify "ci")
 
 # 三阶段自举固定点验证（独立档位：release 构建 + --ignored 自举合同）
-test-self-host:
-    node tools/verify.mjs --profile selfhost
+test-self-host: (verify "selfhost")
 
 # 自举固定点原始命令（verify.mjs 的 selfhost 档调用；也可独立使用）
 test-self-host-raw:
@@ -138,14 +147,19 @@ test-wasm:
     node --test contribs/node/zio/package-contract.test.mjs
     node --test contribs/node/zio-core/build-info.test.mjs
 
-# LSP 门禁：构建 zio-lsp + 协议探针
+# LSP 门禁：用 zio 自身构建 apps/lsp/main.zio + 协议探针
 test-lsp:
-    cargo build --locked -p zio-lsp
-    python3 tools/lsp_probe.py target/debug/zio-lsp
+    tools/build.sh lsp -o target/lsp-selftest/bin/zio-lsp
+    python3 tools/lsp_probe.py target/lsp-selftest/bin/zio-lsp
+
+# MCP 门禁：构建 zio-mcp + 完整 stdio 合同探针
+test-mcp:
+    tools/build.sh mcp -o target/mcp-selftest/bin/zio-mcp
+    ZIO_MCP_BIN=target/mcp-selftest/bin/zio-mcp node tools/mcp_live_test.mjs
 
 # Release CLI 构建
 build-cli:
-    cargo build --locked --release -p zio-cli
+    tools/build.sh core --profile release
 
 # ── 基准 ─────────────────────────────────────────────────────────────
 
@@ -155,14 +169,8 @@ bench SCALE="1":
 
 # ── 报告与发布 ───────────────────────────────────────────────────────
 
-# 运行指定档位并生成整合报告：fast | all | ci | wasm | selfhost | release
-report profile="fast":
-    node tools/verify.mjs --profile "{{profile}}"
-
-# 发布前门禁：版本同步 + release 档全量（含产物 SHA 与一致性断言）
-release-check:
-    bash tools/bump-version.sh --check
-    node tools/verify.mjs --profile release
+# 发布前门禁：ci + wasm + release CLI + 一致性断言（见 tools/verify.mjs）
+release-check: (verify "release")
 
 # 重新生成生成性状态清单（提交前跑；CI 用 --check 校验）
 status:

@@ -30,12 +30,12 @@
 //! a package-manager fetch is the `pkg` command family's audited
 //! channel, never the language runtime's.
 
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
 #[cfg(feature = "js-engine")]
 use sha2::{Digest, Sha256};
 #[cfg(feature = "js-engine")]
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use zio_core::context::{EvalContext, ForeignRequireQuery};
 use zio_core::env::Env;
@@ -140,12 +140,8 @@ fn load_vendored(
     pin: &ForeignPin,
 ) -> Result<Module, EvalError> {
     let reference = format!("#{}/{}", pin.ecosystem, pin.package);
-    let retained = pkg::foreign_artifact_path(
-        &pin.ecosystem,
-        &pin.package,
-        &pin.version,
-        &pin.integrity,
-    );
+    let retained =
+        pkg::foreign_artifact_path(&pin.ecosystem, &pin.package, &pin.version, &pin.integrity);
     if !retained.exists() {
         return Err(EvalError::custom(format!(
             "require {reference}: the retained vendor artifact {} is missing; run \
@@ -229,7 +225,6 @@ fn load_vendored(
     )))
 }
 
-
 /// The deterministic materialization root for one locked artifact:
 /// `$ZIO_HOME/foreign/js/<package>/<version>/<integrity>/`. Same lock
 /// identity, same tree — so a repeat require reuses the extracted
@@ -253,11 +248,7 @@ fn foreign_cache_dir(pin: &ForeignPin) -> PathBuf {
 #[cfg(feature = "js-engine")]
 fn materialize(verified: &BTreeMap<PathBuf, Vec<u8>>, pin: &ForeignPin) -> Result<(), EvalError> {
     let cache = foreign_cache_dir(pin);
-    let staging = cache.with_file_name(format!(
-        ".{}.tmp-{}",
-        pin.integrity,
-        staging_tag()
-    ));
+    let staging = cache.with_file_name(format!(".{}.tmp-{}", pin.integrity, staging_tag()));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|error| {
         EvalError::custom(format!(
@@ -408,7 +399,10 @@ fn package_root_of(verified: &BTreeMap<PathBuf, Vec<u8>>) -> Option<PathBuf> {
         let Some(top) = components.next() else {
             continue;
         };
-        if components.next() != Some(std::path::Component::Normal(std::ffi::OsStr::new("package.json")))
+        if components.next()
+            != Some(std::path::Component::Normal(std::ffi::OsStr::new(
+                "package.json",
+            )))
             || components.next().is_some()
         {
             continue;
@@ -442,7 +436,9 @@ fn esm_entry(
     let text = std::str::from_utf8(bytes)
         .map_err(|_| EvalError::custom(format!("{reference}: package.json is not UTF-8")))?;
     let manifest = zio_core::builtins::json::parse_str(text).map_err(|error| {
-        EvalError::custom(format!("{reference}: package.json is not valid JSON: {error}"))
+        EvalError::custom(format!(
+            "{reference}: package.json is not valid JSON: {error}"
+        ))
     })?;
     let field = |name: &str| {
         manifest

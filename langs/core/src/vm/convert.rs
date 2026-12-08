@@ -849,9 +849,7 @@ pub(crate) fn value_to_instruction(
             };
             Instruction::DefineConstant(str_arg(1)?, doc)
         }
-        "define-constant-local" => {
-            Instruction::DefineConstantLocal(int_arg(1)?, str_arg(2)?)
-        }
+        "define-constant-local" => Instruction::DefineConstantLocal(int_arg(1)?, str_arg(2)?),
         "head-not-callable" => Instruction::HeadNotCallable,
         "jump" => Instruction::Jump(int_arg(1)?),
         "jump-false" => Instruction::JumpFalse(int_arg(1)?),
@@ -1513,7 +1511,10 @@ pub(crate) fn constant_to_value(
         Constant::Map(entries) => {
             let mut map: ImHashMap<Value, Value> = ImHashMap::new();
             for (k, v) in entries.iter() {
-                map.insert(indexed_constant(_all, *k, env)?, indexed_constant(_all, *v, env)?);
+                map.insert(
+                    indexed_constant(_all, *k, env)?,
+                    indexed_constant(_all, *v, env)?,
+                );
             }
             Value::Map(map)
         }
@@ -1904,9 +1905,7 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         Instruction::SetEffectHandlerReturn => {
             v(Value::Keyword("set-effect-handler-return".into()))
         }
-        Instruction::SetEffectHandlerElse => {
-            v(Value::Keyword("set-effect-handler-else".into()))
-        }
+        Instruction::SetEffectHandlerElse => v(Value::Keyword("set-effect-handler-else".into())),
         Instruction::SetEffectHandlerOnce(n) => vv(
             Value::Keyword("set-effect-handler-once".into()),
             Value::Integer(*n as i64),
@@ -1922,13 +1921,11 @@ pub(crate) fn instruction_to_value(i: &Instruction, slots: &[GlobalSlot]) -> Val
         }
         Instruction::EndEffectHandler => v(Value::Keyword("end-effect-handler".into())),
         Instruction::DeliverPending => v(Value::Keyword("deliver-pending".into())),
-        Instruction::EffectHandlerWithStates(clauses, states) => {
-            Value::Vector(Arc::new(vector![
-                Value::Keyword("effect-handler-with-states".into()),
-                Value::Integer(*clauses as i64),
-                Value::Integer(*states as i64),
-            ]))
-        }
+        Instruction::EffectHandlerWithStates(clauses, states) => Value::Vector(Arc::new(vector![
+            Value::Keyword("effect-handler-with-states".into()),
+            Value::Integer(*clauses as i64),
+            Value::Integer(*states as i64),
+        ])),
         Instruction::StateLoad(n) => vv(
             Value::Keyword("state-load".into()),
             Value::Integer(*n as i64),

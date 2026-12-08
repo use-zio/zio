@@ -953,10 +953,14 @@ fn root_kind(value: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::Symbol(_) => "symbol",
         Value::DsRef(_) => "dsref",
+        Value::Keyword(_) => "keyword",
         Value::Char(_) => "char",
+        Value::Rational(_) => "rational",
+        Value::Complex(_) => "complex",
         Value::List(_, _) => "list",
         Value::Vector(_) => "vector",
         Value::Map(_) => "map",
+        Value::Set(_) => "set",
         _ => unreachable!("identity carriers and refused values never inline at root"),
     }
 }

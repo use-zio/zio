@@ -22,17 +22,12 @@ fn ctx() -> zio_core::context::EvalContext {
     bootstrap::language_context(ModuleRoots::empty()).expect("bootstrap")
 }
 
-fn run(
-    ctx: &zio_core::context::EvalContext,
-    name: &str,
-    source: &str,
-) -> Result<Value, EvalError> {
+fn run(ctx: &zio_core::context::EvalContext, name: &str, source: &str) -> Result<Value, EvalError> {
     zio_core::bytecode::run_source(ctx, name, source)
 }
 
 fn run_ok(source: &str) -> Value {
-    run(&ctx(), "with-handler-dynscope", source)
-        .expect("program must compile and run")
+    run(&ctx(), "with-handler-dynscope", source).expect("program must compile and run")
 }
 
 const COMMON: &str = r#"

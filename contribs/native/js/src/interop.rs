@@ -19,12 +19,6 @@ use zio_core::harness::Capability;
 use zio_core::span::{BytePos, SourceId, Span};
 use zio_core::value::{NativeFn, Value};
 
-/// Live engines plus every handle handed to Zio. QuickJS contexts are
-/// single-threaded (`Rc`-backed, not `Send`), so this table is an `Rc`
-/// side table shared by the `js/*` closures rather than anything
-/// cross-thread. Handles are namespaced by engine id, so two engines can
-/// never hand each other's values back.
-
 /// The host-reserved defsite lane key for the managed-block native
 /// (ADR-087 定义处卫生 lane, ADR-090 §2.1). FIXED — never a process env
 /// id — so a compiled wire (image/module artifact) carrying the default
@@ -37,6 +31,12 @@ use zio_core::value::{NativeFn, Value};
 /// registration; the `JsEngine` grant is still re-checked at compile,
 /// load and every call.
 const MANAGED_BLOCK_LANE_KEY: &str = "js/block-compile,ds-host";
+
+/// Live engines plus every handle handed to Zio. QuickJS contexts are
+/// single-threaded (`Rc`-backed, not `Send`), so this table is an `Rc`
+/// side table shared by the `js/*` closures rather than anything
+/// cross-thread. Handles are namespaced by engine id, so two engines can
+/// never hand each other's values back.
 #[derive(Clone, Default)]
 struct Engines {
     inner: Rc<RefCell<HashMap<u64, Rc<Engine>>>>,
@@ -72,7 +72,9 @@ impl Engines {
         }
         let engine = Rc::new(Engine::new().map_err(js_error)?);
         *self.block_engine.borrow_mut() = Some(Rc::clone(&engine));
-        self.inner.borrow_mut().insert(engine.id(), Rc::clone(&engine));
+        self.inner
+            .borrow_mut()
+            .insert(engine.id(), Rc::clone(&engine));
         Ok(engine)
     }
 }
@@ -239,27 +241,24 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
     // lane, so a strong `Rc` capture would cycle context → env →
     // native → context and pin the session.
     let ctx_for_compile = Rc::downgrade(&ctx);
-    let js_block_compile_native = Arc::new(NativeFn::new(
-        "js/block-compile",
-        move |args, _| {
-            let ctx = ctx_for_compile.upgrade().ok_or_else(|| {
-                EvalError::custom("the JS block host context is gone")
-            })?;
-            require_js_capability(&ctx)?;
-            expect(args, 2)?;
-            if args.len() > 3 {
-                return Err(EvalError::wrong_arg_count_range(2, 3, args.len()));
-            }
-            let params = block_params(&args[0])?;
-            let body = text(&args[1])?;
-            let span = body_span(args.get(2), &ctx)?;
-            let engine = engines_for_block.block_engine()?;
-            let block = engine
-                .compile_block(&params, &body)
-                .map_err(|failure| block_failure_error(failure, span, &ctx))?;
-            Ok(block_callable(engine, block, span, &ctx))
-        },
-    ));
+    let js_block_compile_native = Arc::new(NativeFn::new("js/block-compile", move |args, _| {
+        let ctx = ctx_for_compile
+            .upgrade()
+            .ok_or_else(|| EvalError::custom("the JS block host context is gone"))?;
+        require_js_capability(&ctx)?;
+        expect(args, 2)?;
+        if args.len() > 3 {
+            return Err(EvalError::wrong_arg_count_range(2, 3, args.len()));
+        }
+        let params = block_params(&args[0])?;
+        let body = text(&args[1])?;
+        let span = body_span(args.get(2), &ctx)?;
+        let engine = engines_for_block.block_engine()?;
+        let block = engine
+            .compile_block(&params, &body)
+            .map_err(|failure| block_failure_error(failure, span, &ctx))?;
+        Ok(block_callable(engine, block, span, &ctx))
+    }));
     // The public binding stays the ordinary user-callable API, rebindable
     // like any fn. The trusted runtime route for the default assembly is
     // separate: the native also binds in the root env's PRIVATE defsite
@@ -277,8 +276,10 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
         Some(Value::NativeFunction(Arc::clone(&js_block_compile_native))),
         None,
     );
-    ctx.env
-        .set_fn("js/block-compile".into(), Value::NativeFunction(js_block_compile_native));
+    ctx.env.set_fn(
+        "js/block-compile".into(),
+        Value::NativeFunction(js_block_compile_native),
+    );
     // ADR-090 relocation: `(js/block-load digest span?)` loads a block
     // artifact the *host* vouched for out of band. Zio code names a
     // digest and can never supply bytes — the table is written only
@@ -376,7 +377,7 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
                 _ => {
                     return Err(EvalError::invalid_form(format!(
                         "(ffi/invoke …) needs {name} to be a function member, got a plain value"
-                    )))
+                    )));
                 }
             };
             let call_args = args[2..]
@@ -432,7 +433,7 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
                 _ => {
                     return Err(EvalError::invalid_form(format!(
                         "(ffi/bind …) needs {name} to be a function member, got a plain value"
-                    )))
+                    )));
                 }
             };
             let engines = engines_for_ffi_bind.clone();
@@ -471,9 +472,9 @@ pub fn register(ctx: Rc<EvalContext>) -> BlockHost {
     let ctx_for_default = Rc::downgrade(&ctx);
     let lane_key_for_default = MANAGED_BLOCK_LANE_KEY.to_string();
     let native = Arc::new(NativeFn::new("js-default-block", move |args, _| {
-        let ctx = ctx_for_default.upgrade().ok_or_else(|| {
-            EvalError::custom("the JS block host context is gone")
-        })?;
+        let ctx = ctx_for_default
+            .upgrade()
+            .ok_or_else(|| EvalError::custom("the JS block host context is gone"))?;
         default_block_expansion(&ctx, &engines_for_default, &lane_key_for_default, args)
     }));
     ctx.set_tag_default("js", Value::NativeFunction(native));
@@ -717,21 +718,25 @@ fn default_block_expansion(
 /// against the context's source map: the compile-time anchor for a
 /// default-assembly failure. A missing body span stays `None` — the map
 /// never invents offsets.
-fn provenance_body_span(
-    value: &Value,
-    ctx: &EvalContext,
-) -> Result<Option<Span>, EvalError> {
+// The keys are `:keyword` identities and this rebuilt map is only read, so no
+// key is ever mutated and its hash cannot change while it keys the map.
+#[allow(clippy::mutable_key_type)]
+fn provenance_body_span(value: &Value, ctx: &EvalContext) -> Result<Option<Span>, EvalError> {
     let Value::Map(map) = value else {
-        return Err(EvalError::type_error("block provenance map", value.value_type()));
+        return Err(EvalError::type_error(
+            "block provenance map",
+            value.value_type(),
+        ));
     };
     // `:body` nil or absent is the no-span case (hand-assembled block
     // data carries none) — the map never invents offsets, so the anchor
     // simply stays `None`. Only a non-map provenance value is a shape
     // error.
     let body = match map.get(&Value::Keyword("body".into())) {
-        Some(Value::Map(body)) => {
-            body.clone().into_iter().collect::<std::collections::HashMap<_, _>>()
-        }
+        Some(Value::Map(body)) => body
+            .clone()
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>(),
         _ => return Ok(None),
     };
     let field = |name: &str| -> Result<usize, EvalError> {
@@ -762,6 +767,9 @@ fn provenance_body_span(
 /// rewritten into the `{:source-id n :start b :end e}` shape
 /// `js/block-compile`'s span reader expects. `None` when the seam had no
 /// body span, in which case the expansion keeps the two-argument shape.
+// The keys are `:keyword` identities copied from the provenance map and never
+// mutated, so the rebuilt map's hashes stay stable for its whole life.
+#[allow(clippy::mutable_key_type)]
 fn provenance_body_arg(value: &Value) -> Option<Value> {
     let body = provenance_body(value)?;
     let mut map = std::collections::HashMap::new();
@@ -807,10 +815,7 @@ fn block_params(value: &Value) -> Result<Vec<String>, EvalError> {
         .map(|item| match item {
             Value::String(inner) => Ok(inner.clone()),
             Value::Symbol(inner) | Value::Keyword(inner) => Ok(inner.clone()),
-            other => Err(EvalError::type_error(
-                "parameter name",
-                other.value_type(),
-            )),
+            other => Err(EvalError::type_error("parameter name", other.value_type())),
         })
         .collect()
 }
@@ -840,14 +845,11 @@ fn body_span(value: Option<&Value>, ctx: &EvalContext) -> Result<Option<Span>, E
     let source_id = field("source-id")?;
     let start = field("start")?;
     let end = field("end")?;
-    let file = ctx
-        .source_map
-        .get(SourceId(source_id))
-        .ok_or_else(|| {
-            EvalError::invalid_form(format!(
-                "the body span map names unknown source {source_id}"
-            ))
-        })?;
+    let file = ctx.source_map.get(SourceId(source_id)).ok_or_else(|| {
+        EvalError::invalid_form(format!(
+            "the body span map names unknown source {source_id}"
+        ))
+    })?;
     if start > end || end > file.source.len() {
         return Err(EvalError::invalid_form(
             "the body span map does not fit its source",
@@ -861,11 +863,7 @@ fn body_span(value: Option<&Value>, ctx: &EvalContext) -> Result<Option<Span>, E
 /// the original body: to the failing line's start within it when the
 /// engine mapped a position (ADR-090: 错误对原始 body span), to the
 /// whole body otherwise.
-fn block_failure_error(
-    failure: BlockFailure,
-    span: Option<Span>,
-    ctx: &EvalContext,
-) -> EvalError {
+fn block_failure_error(failure: BlockFailure, span: Option<Span>, ctx: &EvalContext) -> EvalError {
     let message = match failure.position {
         Some(position) => format!(
             "js-block {} error at body line {}, column {}, byte offset {}: {}",
@@ -875,7 +873,11 @@ fn block_failure_error(
             position.offset,
             failure.message
         ),
-        None => format!("js-block {} error: {}", failure.kind.name(), failure.message),
+        None => format!(
+            "js-block {} error: {}",
+            failure.kind.name(),
+            failure.message
+        ),
     };
     let anchor = match (span, failure.position) {
         (Some(body_span), Some(position)) => {
@@ -922,16 +924,16 @@ pub fn vendor_module_slots(
         };
         files.insert(relative.to_string_lossy().to_string(), source.to_string());
     }
-    let source = files.get(entry).ok_or_else(|| {
-        EvalError::custom(format!(
-            "the vendored entry {entry} is missing from the verified package"
-        ))
-    })?
-    .clone();
+    let source = files
+        .get(entry)
+        .ok_or_else(|| {
+            EvalError::custom(format!(
+                "the vendored entry {entry} is missing from the verified package"
+            ))
+        })?
+        .clone();
     let engine = Rc::new(Engine::with_vendor_snapshot(files).map_err(js_error)?);
-    let namespace = engine
-        .load_vendor_entry(entry, &source)
-        .map_err(js_error)?;
+    let namespace = engine.load_vendor_entry(entry, &source).map_err(js_error)?;
     let exports = engine.vendor_exports(namespace).map_err(js_error)?;
     let mut slots = Vec::with_capacity(exports.len());
     for (name, export) in exports {

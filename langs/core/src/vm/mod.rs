@@ -12,8 +12,9 @@
 //! `crate::bytecode` remains the public façade: every historical
 //! `crate::bytecode::*` path resolves here through its re-exports.
 
-mod convert;
 pub(crate) mod assembly;
+mod convert;
+pub(crate) mod engine;
 pub(crate) mod frontend;
 pub(crate) mod loader;
 pub(crate) mod scheduler;
@@ -21,7 +22,6 @@ mod syntax_frame;
 #[cfg(test)]
 mod tests;
 mod types;
-pub(crate) mod engine;
 mod wire;
 
 pub(crate) use convert::*;

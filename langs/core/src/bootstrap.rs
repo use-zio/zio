@@ -199,10 +199,7 @@ impl LoadProfile {
     }
 
     /// Arm package-aware require resolution (ADR-087 D4/D5).
-    pub fn with_package_graph(
-        mut self,
-        graph: std::rc::Rc<crate::module::PackageGraph>,
-    ) -> Self {
+    pub fn with_package_graph(mut self, graph: std::rc::Rc<crate::module::PackageGraph>) -> Self {
         self.packages = Some(graph);
         self
     }
@@ -239,9 +236,7 @@ impl LoadProfile {
         if let Some(module) = self.modules.borrow().find(mod_name).cloned() {
             return Ok(module);
         }
-        let path = self
-            .roots
-            .resolve_with_io(&name_str, self.io.as_ref())?;
+        let path = self.roots.resolve_with_io(&name_str, self.io.as_ref())?;
         self.modules.borrow_mut().begin_loading(&path)?;
         let result = (|| {
             let source = self.io.read_file(&path.to_string_lossy())?;
@@ -442,7 +437,6 @@ impl LoadProfile {
         Box::new(move |mod_name: &[String]| profile.resolves(mod_name))
     }
 }
-
 
 /// The shared base environment: natives, syntax helpers and stdlib —
 /// everything both user code and the compiler resolve mechanism names

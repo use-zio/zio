@@ -134,10 +134,7 @@ fn catch_with_a_binding_name_in_the_type_position_is_rejected() {
     // hint — before the body runs, on both faces.
     let error =
         bootstrap_eval("catch-trap", r#"(try (error "boom") (catch e :never))"#).unwrap_err();
-    assert!(
-        error.contains("unbound variable: e"),
-        "{error}"
-    );
+    assert!(error.contains("unbound variable: e"), "{error}");
     assert!(
         error.contains("names a function"),
         "the value read of a function-slot name keeps the #'e hint: {error}"

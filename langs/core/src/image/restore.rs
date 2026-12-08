@@ -289,9 +289,23 @@ impl Builder<'_> {
                                 .unwrap_or(inner),
                             _ => inner,
                         },
+                        Some("rational") => match &inner {
+                            Value::String(text) => text
+                                .parse::<num_rational::Ratio<num_bigint::BigInt>>()
+                                .map(|r| Value::Rational(Arc::new(r)))
+                                .unwrap_or(inner),
+                            _ => inner,
+                        },
                         _ => inner,
                     };
                     return Ok(coerced);
+                }
+                if map.get("kind").and_then(|k| k.as_str()) == Some("complex") {
+                    self.entering(path)?;
+                    let real = self.payload_value(&map["real"], &format!("{path}.real"))?;
+                    let imag = self.payload_value(&map["imag"], &format!("{path}.imag"))?;
+                    self.depth -= 1;
+                    return Ok(Value::Complex(Arc::new((real, imag))));
                 }
                 self.entering(path)?;
                 let built = if let Some(items) = map.get("items").and_then(|i| i.as_array()) {
@@ -389,6 +403,25 @@ impl Builder<'_> {
                     .and_then(|s| s.chars().next())
                     .unwrap_or('\0'),
             ),
+            "rational" => node.payload["value"]
+                .as_str()
+                .and_then(|text| text.parse::<num_rational::Ratio<num_bigint::BigInt>>().ok())
+                .map(|ratio| Value::Rational(Arc::new(ratio)))
+                .unwrap_or(Value::Nil),
+            "complex" => {
+                let real = self.payload_value(&node.payload["real"], &format!("{path}.real"))?;
+                let imag = self.payload_value(&node.payload["imag"], &format!("{path}.imag"))?;
+                Value::Complex(Arc::new((real, imag)))
+            }
+            "set" => {
+                let mut values = im::Vector::new();
+                if let Some(items) = node.payload["items"].as_array() {
+                    for (index, item) in items.iter().enumerate() {
+                        values.push_back(self.payload_value(item, &format!("{path}[{index}]"))?);
+                    }
+                }
+                Value::set(values)
+            }
             "list" | "vector" => {
                 let mut values = im::Vector::new();
                 if let Some(items) = node.payload["items"].as_array() {
@@ -828,10 +861,9 @@ impl Builder<'_> {
                 // resolves the name; `type_env` is `None` after a
                 // restore — the `initform_env` degradation precedent).
                 let type_spec = match def.get("type-spec") {
-                    Some(payload) if !payload.is_null() => Some(self.payload_value(
-                        payload,
-                        &format!("{path}.slots.type-spec"),
-                    )?),
+                    Some(payload) if !payload.is_null() => {
+                        Some(self.payload_value(payload, &format!("{path}.slots.type-spec"))?)
+                    }
                     _ => def["type"]
                         .as_str()
                         .map(|declared| Value::Symbol(declared.to_string())),
@@ -843,8 +875,7 @@ impl Builder<'_> {
                 // judges the leaf through the engine environment.
                 let type_env = match def.get("type-env") {
                     Some(payload) if !payload.is_null() => {
-                        let env_id =
-                            Self::ref_id(payload, &format!("{path}.slots.type-env"))?;
+                        let env_id = Self::ref_id(payload, &format!("{path}.slots.type-env"))?;
                         Some(self.env(env_id)?)
                     }
                     _ => None,
@@ -970,10 +1001,7 @@ impl Builder<'_> {
             .contains(crate::zos::object::ObjectFlags::EFFECT_TAG)
         {
             if instance.header.flags.contains(ObjectFlags::TYPE_DESCRIPTOR)
-                || instance
-                    .header
-                    .flags
-                    .contains(ObjectFlags::PROTOCOL_OBJECT)
+                || instance.header.flags.contains(ObjectFlags::PROTOCOL_OBJECT)
             {
                 return Err(EvalError::invalid_form(format!(
                     "effect tag with mixed kernel metadata at {path}: the EFFECT_TAG mark is incompatible with TYPE_DESCRIPTOR/PROTOCOL_OBJECT"
@@ -998,8 +1026,7 @@ impl Builder<'_> {
             .contains(crate::zos::object::ObjectFlags::TYPE_DESCRIPTOR)
         {
             instance.header.class = crate::builtins::types::type_class();
-        }
-        else if instance
+        } else if instance
             .header
             .flags
             .contains(crate::zos::object::ObjectFlags::PROTOCOL_OBJECT)
@@ -1165,8 +1192,7 @@ fn decode_scope(
             .ok_or_else(|| invalid("required must be an array"))?
         {
             scope.required.insert(
-                name
-                    .as_str()
+                name.as_str()
                     .ok_or_else(|| invalid("required entry must be a string"))?
                     .to_string(),
             );
@@ -1178,8 +1204,7 @@ fn decode_scope(
             .ok_or_else(|| invalid("shadow must be an array"))?
         {
             scope.shadow.push(
-                name
-                    .as_str()
+                name.as_str()
                     .ok_or_else(|| invalid("shadow entry must be a string"))?
                     .to_string(),
             );
@@ -1196,8 +1221,7 @@ fn decode_scope(
             .ok_or_else(|| invalid("prelude-hidden must be an array"))?
         {
             scope.prelude_hidden.push(
-                name
-                    .as_str()
+                name.as_str()
                     .ok_or_else(|| invalid("prelude-hidden entry must be a string"))?
                     .to_string(),
             );

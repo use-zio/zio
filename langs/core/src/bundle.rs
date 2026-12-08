@@ -259,6 +259,10 @@ impl IoHost for BundleIoHost {
         self.base.read_line()
     }
 
+    fn read_stdin_bytes(&self, n: usize) -> Result<String, EvalError> {
+        self.base.read_stdin_bytes(n)
+    }
+
     fn current_dir(&self) -> Result<String, EvalError> {
         self.base.current_dir()
     }

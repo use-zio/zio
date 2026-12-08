@@ -11,8 +11,7 @@ use zio_core::interpreter;
 use zio_core::value::Value;
 use zio_core::{CapabilitySet, Session, SessionDefaults};
 
-#[path = "face_support.rs"]
-mod face_support;
+use crate::face_support;
 
 #[derive(Debug, Clone, Copy)]
 enum Face {

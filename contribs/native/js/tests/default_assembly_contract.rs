@@ -90,16 +90,13 @@ fn revoking_the_grant_refuses_the_warmed_default_block_at_the_call_path() {
     run_source(&ctx, "test.zio", "(def f #js(s)< return s.length; >#)")
         .expect("the callable binds");
     let block = run_source(&ctx, "test.zio", "f").expect("the binding reads back");
-    let value = match zio_core::eval::apply(
-        block.clone(),
-        vec![Value::String("abcd".into())],
-        &*ctx,
-    )
-    .expect("calls under the grant")
-    {
-        zio_core::special::TailResult::Value(value) => value,
-        other => panic!("expected a value, got {other:?}"),
-    };
+    let value =
+        match zio_core::eval::apply(block.clone(), vec![Value::String("abcd".into())], &*ctx)
+            .expect("calls under the grant")
+        {
+            zio_core::special::TailResult::Value(value) => value,
+            other => panic!("expected a value, got {other:?}"),
+        };
     assert_eq!(value, Value::Integer(4));
     // Revoke after warm-up: the hit path refuses, not just compilation.
     ctx.set_capabilities(CapabilitySet::empty());
@@ -117,10 +114,15 @@ fn a_bad_body_is_a_compile_time_diagnostic_anchored_to_the_source() {
     let prefix = "(def bad #js(x)<";
     let body = " let bad = ; ";
     let source = format!("{prefix}{body}>#)");
-    let error = run_source(&ctx, "test.zio", &source).err().expect("does not compile");
+    let error = run_source(&ctx, "test.zio", &source)
+        .err()
+        .expect("does not compile");
     let text = error.to_string();
     // The body-relative coordinates ride the message…
-    assert!(text.contains("js-block compile error at body line 1"), "{text}");
+    assert!(
+        text.contains("js-block compile error at body line 1"),
+        "{text}"
+    );
     // …and the diagnostic anchors to the body's own span in the Zio
     // source: the body starts right after the `#js(x)<` opener.
     let EvalError::Custom(_, span) = &error else {
@@ -128,7 +130,10 @@ fn a_bad_body_is_a_compile_time_diagnostic_anchored_to_the_source() {
     };
     let span = span.span.expect("anchored to the original source");
     assert_eq!(span.start.0, prefix.len());
-    let file = ctx.source_map.get(span.source_id).expect("registered source");
+    let file = ctx
+        .source_map
+        .get(span.source_id)
+        .expect("registered source");
     assert_eq!(&file.source[span.start.0..span.start.0 + body.len()], body);
 }
 
@@ -139,7 +144,9 @@ fn a_runtime_failure_anchors_to_the_original_body_span() {
     let body = "  if (n === 0) {\n    throw new Error('boom');\n  }\n  return n;";
     let source = format!("{prefix}{body}>#)");
     run_source(&ctx, "test.zio", &source).expect("compiles and defines");
-    let error = run_source(&ctx, "test.zio", "(funcall f 0)").err().expect("throws");
+    let error = run_source(&ctx, "test.zio", "(funcall f 0)")
+        .err()
+        .expect("throws");
     let text = error.to_string();
     assert!(text.contains("body line 2"), "{text}");
     assert!(text.contains("boom"), "{text}");
@@ -150,8 +157,15 @@ fn a_runtime_failure_anchors_to_the_original_body_span() {
     };
     let span = span.span.expect("anchored to the original source");
     assert_eq!(span.start.0, prefix.len() + 17);
-    let file = ctx.source_map.get(span.source_id).expect("registered source");
-    assert!(file.source[span.start.0..].starts_with("    throw"), "{}", file.source);
+    let file = ctx
+        .source_map
+        .get(span.source_id)
+        .expect("registered source");
+    assert!(
+        file.source[span.start.0..].starts_with("    throw"),
+        "{}",
+        file.source
+    );
 }
 
 #[test]
@@ -335,8 +349,8 @@ fn the_default_lane_survives_a_module_wire_into_a_fresh_registered_context() {
         "(funcall #js(x)< return x + 1; ># 6)",
     )
     .expect("the bare block compiles through the default lane");
-    let value = zio_core::bytecode::execute_module(&ctx_a, &module)
-        .expect("session A executes the module");
+    let value =
+        zio_core::bytecode::execute_module(&ctx_a, &module).expect("session A executes the module");
     assert_eq!(value, Value::Integer(7));
     let wire = zio_core::bytecode::serialize_module(&module).expect("the wire serializes");
 

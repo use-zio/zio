@@ -7,16 +7,16 @@ members = ["langs/core", "langs/cli", "langs/wasi", "langs/mcp", "contribs/nativ
 # libpython/linking concerns into the default gates.
 exclude = ["contribs/python/zio-lang"]
 
+# Shared identity only. `description`/`keywords`/`categories`/`homepage`
+# are per-member fields: a workspace-level value that no member inherits
+# is an unused field (cargo warns), so each publishing member states its
+# own where it needs one.
 [workspace.package]
-version = "0.7.5"
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/use-zio/zio"
-homepage = "https://github.com/use-zio/zio"
 authors = ["lszio"]
-description = "A general-purpose Lisp with macros, a first-stage self-hosted compiler, and native/WebAssembly tooling"
-keywords = ["language", "compiler", "lisp", "self-hosting", "interpreter"]
-categories = ["compilers", "development-tools"]
 
 # Internal crates carry a version requirement alongside the path, because
 # a member that is published to crates.io cannot depend on a path
@@ -29,11 +29,11 @@ categories = ["compilers", "development-tools"]
 # explicit false is what lets langs/wasi inherit this entry with
 # `default-features = false` — cargo rejects that override against an
 # implied `true`.
-zio-core = { version = "0.7.5", path = "langs/core", default-features = false }
-zio-host = { version = "0.7.5", path = "contribs/native/host" }
-zio-js = { version = "0.7.5", path = "contribs/native/js" }
-zio-py = { version = "0.7.5", path = "contribs/native/py" }
-zio-proc = { version = "0.7.5", path = "contribs/native/proc" }
+zio-core = { version = "0.0.1", path = "langs/core", default-features = false }
+zio-host = { version = "0.0.1", path = "contribs/native/host" }
+zio-js = { version = "0.0.1", path = "contribs/native/js" }
+zio-py = { version = "0.0.1", path = "contribs/native/py" }
+zio-proc = { version = "0.0.1", path = "contribs/native/proc" }
 
 # The published binaries: `zio` is the language entry point and `zio-lsp`
 # the language server. Everything else in the release tree is data

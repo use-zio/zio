@@ -1,6 +1,9 @@
 //! Artifact model: modules, functions, constants, opcodes; provenance.
 
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
 use std::cell::{OnceCell, RefCell};
+#[cfg(not(target_os = "espidf"))]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
 
@@ -927,7 +930,7 @@ pub enum Instruction {
 /// legacy R-ERR-05 category name, or a class selector whose value rides
 /// the operand stack at install time.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum CatchSelector {
+pub enum CatchSelector {
     /// A frozen R-ERR-05 category name (`extract_error_type` output, or
     /// the wildcard `any`). Matched against the error's category exactly
     /// as before.
@@ -941,16 +944,6 @@ pub(crate) enum CatchSelector {
     /// `handler` instruction; the install pops the values into the
     /// frame in written order.
     Class,
-}
-
-impl CatchSelector {
-    /// The legacy category name of a `Category` entry.
-    pub(crate) fn category(&self) -> Option<&str> {
-        match self {
-            CatchSelector::Category(name) => Some(name),
-            CatchSelector::Class => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

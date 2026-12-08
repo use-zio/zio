@@ -27,7 +27,7 @@
 
 在声明式 =(require ...)= 中直接引入 JS、Python、C 外部包（保留 =#js/name= 简写）：
 
-#+ZIO_TEST: skip host Reader 读法与 #js vendored-ESM 声明式消费/执行已实装（模块头与体走同一 spec 路径、锁 :foreign 摘要校验、单槽 + 强制 :as；Reader 读法的实跑例见 v01 §6.1）；本例整跑仅余宿主前提：#js 两项需 vendored 制品、锁 :foreign 身份与 --grant js 的工程夹具（doc runner 空目录零授权，不装配），#py/#c 尚无原生运行时 require 路径（类型化拒绝，不承诺对等特性）
+#+ZIO_TEST: skip host Reader 读法与 #js vendored-ESM 声明式消费/执行已实装（模块头与体走同一 spec 路径、锁 :foreign 摘要校验、单槽 + 强制 :as；Reader 读法的实跑例见语言参考 §JavaScript 库互操作）；本例整跑仅余宿主前提：#js 两项需 vendored 制品、锁 :foreign 身份与 --grant js 的工程夹具（doc runner 空目录零授权，不装配），#py/#c 尚无原生运行时 require 路径（类型化拒绝，不承诺对等特性）
 #+BEGIN_SRC zio
 ;; 【#js 已实装（需 vendored 工程夹具与授权）；#py/#c 无运行时路径】一等外语模块引入
 (module app/analytics

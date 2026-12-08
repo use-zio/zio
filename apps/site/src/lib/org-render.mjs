@@ -7,10 +7,9 @@
 //
 // Relative links inside org files are repository links: links into the
 // site's own content pages become site routes, everything else points at
-// the repository on GitHub — the docs corpus (design/book/blog/plan) is
-// internal and no longer rendered as site routes (same contract as the md
-// pipeline's repository-links.mjs, applied here because the org pipeline
-// never had it).
+// the repository on GitHub — the docs corpus (design/book/plan) is internal
+// and no longer rendered as site routes (the same link contract as
+// repository-links.mjs, applied here because the org pipeline never had it).
 
 import { fileURLToPath } from 'node:url';
 import { unified } from 'unified';
@@ -21,8 +20,7 @@ import { visit } from 'unist-util-visit';
 
 // github-style slugs must keep CJK; drop punctuation, join with '-', dedupe
 // across the page via a shared seen-set. slugOf is the pure per-heading part;
-// the md→org converter reuses it so cross-file anchors land on the ids that
-// rehypeZioDoc actually emits.
+// makeSlugger adds the dedupe suffix for repeated headings.
 export function slugOf(text) {
   let slug = text
     .trim()
@@ -43,7 +41,7 @@ function makeSlugger() {
 }
 
 // Repository root: apps/site/src/lib → four levels up. Kept in sync with
-// repository-links.mjs, which resolves md links the same way.
+// repository-links.mjs, which resolves the same repository link contract.
 const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 
 function toPosix(p) {

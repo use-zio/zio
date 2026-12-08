@@ -34,14 +34,20 @@
 //! (shadowing semantics, `gensym` escape, call-site spans) is frozen as
 //! the explicit unhygienic exit.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
-use crate::error::EvalError;
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
+
 use crate::env::Env;
+use crate::error::EvalError;
 use crate::gc::Gc;
-use crate::value::Value;
 use crate::sexp::Sexp;
 use crate::span::Span;
+use crate::value::Value;
 
 /// The head a `defsyntax` body is stored under. `defmacro` bodies use
 /// `syntax-rules`; `defsyntax` bodies use this head so the expander can
@@ -793,10 +799,7 @@ fn resolve_defsite_at(tree: &mut HNode, def_env: &Gc<Env>, depth: QuasiDepth) {
         HNode::Ident { name, ctx } => {
             // Data positions (inside a quasiquote, outside an active
             // unquote) hold literal symbols, never references.
-            if depth == QuasiDepth::Code
-                && ctx.role == IdentRole::Template
-                && name != "_"
-            {
+            if depth == QuasiDepth::Code && ctx.role == IdentRole::Template && name != "_" {
                 if let Some(key) = defsite_bind(name, def_env) {
                     *name = key;
                     ctx.role = IdentRole::Defsite;
@@ -1234,11 +1237,7 @@ mod tests {
     fn ds_key(env: &Gc<Env>, name: &str) -> String {
         format!("{name}{}ds-env{}", crate::hygiene::DEFSITE_MARK, env.id())
     }
-    fn expand_in(
-        def_env: Option<&Gc<Env>>,
-        rules_src: &str,
-        args: &[&str],
-    ) -> String {
+    fn expand_in(def_env: Option<&Gc<Env>>, rules_src: &str, args: &[&str]) -> String {
         let rules = one(rules_src);
         let args: Vec<Sexp> = args.iter().map(|a| one(a)).collect();
         expand_hygienic_rules_in(&rules, &args, def_env)
@@ -1249,8 +1248,11 @@ mod tests {
     #[test]
     fn free_reference_to_a_defsite_private_helper_binds_to_the_definition_env() {
         let env = def_env_with(&[("helper", Value::Integer(1))]);
-        let out =
-            expand_in(Some(&env), "(defsyntax-rules () ((call x) (helper x)))", &["21"]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (helper x)))",
+            &["21"],
+        );
         let key = ds_key(&env, "helper");
         assert_eq!(out, format!("({key} 21)"), "got {out}");
         // The private binding lives ONLY in the definition env's lane —
@@ -1265,8 +1267,11 @@ mod tests {
     #[test]
     fn unowned_free_reference_keeps_the_frozen_call_site_reading() {
         let env = def_env_with(&[("other", Value::Integer(1))]);
-        let out =
-            expand_in(Some(&env), "(defsyntax-rules () ((call x) (helper x)))", &["21"]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (helper x)))",
+            &["21"],
+        );
         assert_eq!(out, "(helper 21)");
         // No definition env attached: the pre-defsite reading, unchanged.
         let out = expand_in(None, "(defsyntax-rules () ((call x) (helper x)))", &["21"]);
@@ -1286,14 +1291,20 @@ mod tests {
             &["2"],
         );
         assert!(out.starts_with("(let [local__hyg_"), "got {out}");
-        assert!(out.contains(&format!("({} local__hyg_", ds_key(&env, "helper"))), "got {out}");
+        assert!(
+            out.contains(&format!("({} local__hyg_", ds_key(&env, "helper"))),
+            "got {out}"
+        );
     }
 
     #[test]
     fn quoted_template_data_is_not_defsite_renamed() {
         let env = def_env_with(&[("helper", Value::Integer(1))]);
-        let out =
-            expand_in(Some(&env), "(defsyntax-rules () ((call x) (list 'helper x)))", &["21"]);
+        let out = expand_in(
+            Some(&env),
+            "(defsyntax-rules () ((call x) (list 'helper x)))",
+            &["21"],
+        );
         assert_eq!(out, "(list (quote helper) 21)");
     }
 
@@ -1309,7 +1320,10 @@ mod tests {
             "(defsyntax-rules () ((call f x) (helper (f x))))",
             &["(fn [v] v)", "helper"],
         );
-        assert_eq!(out, format!("({} ((fn [v] v) helper))", ds_key(&env, "helper")));
+        assert_eq!(
+            out,
+            format!("({} ((fn [v] v) helper))", ds_key(&env, "helper"))
+        );
     }
 
     #[test]
@@ -1383,8 +1397,7 @@ mod tests {
             &["21"],
         );
         assert_eq!(
-            out,
-            "(list (quasiquote (outer (quasiquote (inner (unquote (helper 21)))))))",
+            out, "(list (quasiquote (outer (quasiquote (inner (unquote (helper 21)))))))",
             "got {out}"
         );
     }
@@ -1416,9 +1429,8 @@ mod tests {
         // active depth-1 unquote reference IS a dep, an inactive nested
         // -backquote one is not.
         let env = def_env_with(&[("helper", Value::Integer(1))]);
-        let active = one(
-            "(defsyntax-rules () ((m x) (list (quasiquote (tag (unquote (helper x)))))))",
-        );
+        let active =
+            one("(defsyntax-rules () ((m x) (list (quasiquote (tag (unquote (helper x)))))))");
         let idents: Vec<String> = defsite_deps(&active, &env)
             .into_iter()
             .map(|d| d.ident)

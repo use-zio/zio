@@ -161,7 +161,13 @@ fn declared_edge_resolves_pack_and_identity() {
 
     // One declared major: the unversioned spelling resolves to it.
     let single = graph_of(
-        vec![pack("vendor/http@2", "vendor/http", 2, "sha-2", pack_v2.clone())],
+        vec![pack(
+            "vendor/http@2",
+            "vendor/http",
+            2,
+            "sha-2",
+            pack_v2.clone(),
+        )],
         &[("http", "vendor/http@2")],
         None,
     );
@@ -201,14 +207,26 @@ fn pack_modules_need_edges_only_for_other_packages() {
     write_file(&pack_http.join("vendor/http/client.zio"), "(def two 2)\n");
     write_file(&pack_http.join("vendor/http/util.zio"), "(def u 1)\n");
     write_file(&pack_json.join("vendor/json/codec.zio"), "(def codec 1)\n");
-    let mut http = pack("vendor/http@2", "vendor/http", 2, "sha-2", pack_http.clone());
+    let mut http = pack(
+        "vendor/http@2",
+        "vendor/http",
+        2,
+        "sha-2",
+        pack_http.clone(),
+    );
     http.1
         .deps
         .insert("json".to_string(), "vendor/json@1".to_string());
     let graph = graph_of(
         vec![
             http,
-            pack("vendor/json@1", "vendor/json", 1, "sha-json", pack_json.clone()),
+            pack(
+                "vendor/json@1",
+                "vendor/json",
+                1,
+                "sha-json",
+                pack_json.clone(),
+            ),
         ],
         &[],
         None,
@@ -216,7 +234,8 @@ fn pack_modules_need_edges_only_for_other_packages() {
     let inside = pack_http.join("vendor/http");
 
     // A pack module's own package needs no edge.
-    let (file, _, _, _, _) = expect_graph(graph.resolve("vendor/http/util", Some(&inside), true, &IO));
+    let (file, _, _, _, _) =
+        expect_graph(graph.resolve("vendor/http/util", Some(&inside), true, &IO));
     assert_eq!(file, pack_http.join("vendor/http/util.zio"));
 
     // A declared pack edge authorizes the child pack.
@@ -272,10 +291,7 @@ fn relative_paths_stay_inside_the_package_root() {
 
     // Relative requires are a module-file capability.
     let error = error_text(graph.resolve("./util", Some(&demo), false, &IO));
-    assert!(
-        error.contains("module file"),
-        "unexpected error: {error}"
-    );
+    assert!(error.contains("module file"), "unexpected error: {error}");
 
     // A directory outside any package root gets no guessed root.
     let error = error_text(graph.resolve("./util", Some(&root), true, &IO));
@@ -307,7 +323,10 @@ fn self_anchor_resolves_the_package_root() {
     // guessed.
     let bare = PackageGraph::default();
     let error = error_text(bare.resolve("self/config", Some(&root), false, &IO));
-    assert!(error.contains("does not guess"), "unexpected error: {error}");
+    assert!(
+        error.contains("does not guess"),
+        "unexpected error: {error}"
+    );
     assert!(bare.resolve("self/config", None, false, &IO).is_err());
 }
 

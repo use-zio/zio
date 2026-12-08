@@ -50,10 +50,20 @@ wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", optional = true, features = ["Document", "Element", "Window", "HtmlElement", "console"] }
 
+# ADR-076/077: riscv32imc (ESP32-C3) has no A extension, so std carries no
+# AtomicU64 there. portable-atomic supplies the same type on that target
+# through its critical-section backend (esp-idf provides the
+# implementation); the host and wasm32 builds never enable this dependency
+# and keep std's atomics unchanged. See docs/plan/platforms.md.
+[target.'cfg(target_os = "espidf")'.dependencies]
+portable-atomic = { version = "1", features = ["critical-section"] }
+
 # Deep non-tail recursion grows the evaluator onto fresh stack segments
 # instead of aborting the host on the thread's initial stack. wasm32 has
-# no segment machinery and relies on explicit depth ceilings.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# no segment machinery and relies on explicit depth ceilings; ESP-IDF's
+# newlib has no mmap/mprotect either, so espidf takes the same explicit
+# ceiling path instead of the segment grower.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "espidf")))'.dependencies]
 stacker = "0.1"
 
 [features]

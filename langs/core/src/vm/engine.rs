@@ -14,10 +14,14 @@ use crate::error::EvalError;
 use crate::macros;
 use crate::sexp::Sexp;
 use crate::special::TailResult;
-use crate::value::{Condition, Function, Macro, NativeFn, Value};
+use crate::value::{Condition, Function, NativeFn, Value};
 
 use super::*;
 use crate::gc::Gc;
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 
 // ─── VM entry from the eval layer ────────────────────────────────────────
 
@@ -665,7 +669,7 @@ pub(crate) enum DynFrame {
 /// every clone (live frame, captured slice, boundary re-mount), so a
 /// relative slice's resume can locate its own Prompt inside the resume
 /// call point's current evidence root.
-static PROMPT_ACTIVATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static PROMPT_ACTIVATION: AtomicU64 = AtomicU64::new(1);
 
 fn next_prompt_activation() -> u64 {
     PROMPT_ACTIVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -906,7 +910,7 @@ impl DynFrame {
 /// `resume-with` zero-arg closure; `Throw` is the unconverted `throw-to`
 /// payload the resume point's dispatch owns.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ResumeDelivery {
+pub enum ResumeDelivery {
     Thunk(Value),
     Throw(Value),
 }
@@ -1237,7 +1241,7 @@ unsafe impl crate::gc::Trace for Continuation {
     }
 }
 
-static RUN_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static RUN_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 // P0-5 ④ probe support: the pending-resume depth of the active run(s) on
 // this thread. Effect pushes/pops are rare (effect machinery only), so a
@@ -1280,7 +1284,7 @@ fn effect_pending_pop() {
 /// continuation re-entry compares extents, not syntactic positions: two
 /// activations of the same source form are different extents (WP-06
 /// slice 2).
-static WIND_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static WIND_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_wind_id() -> u64 {
     WIND_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -3000,7 +3004,7 @@ fn dispatch_perform<'a>(
     // face declines THROUGH its ordinary call result — routing it
     // into the parked exit instead made a second `resume` of the
     // same continuation deliver the clause's value (docs/book
-    // v01-syntax-and-features:168, 03-control-effects-errors:215).
+    // 03-control-effects-errors:215).
     let mut decline_token: Option<u64> = None;
     if let Some(pending_exit) = parked_exit {
         effect_pending_push();
@@ -3010,9 +3014,7 @@ fn dispatch_perform<'a>(
             .borrow()
             .get(handler_idx)
             .and_then(|frame| frame_activation(frame));
-        if delivery_site.is_none()
-            && matches!(mode, crate::error::DeliveryMode::Error)
-        {
+        if delivery_site.is_none() && matches!(mode, crate::error::DeliveryMode::Error) {
             decline_token = Some(next_prompt_activation());
         }
         state.pending_resumes.push(PendingDelivery {
@@ -5249,7 +5251,7 @@ fn exec_dynamic<'a>(
             // exit hook, so a hook failure or a re-entry can never run
             // it twice; an already-discharged `:once` token skips the
             // hook entirely. The legacy cell (no policy) always runs.
-            let run = policy.as_ref().map_or(true, |p| p.consume_for_exit())
+            let run = policy.as_ref().is_none_or(|p| p.consume_for_exit())
                 // ADR-088 §5.1: a policy extent's absent exit hook is
                 // `nil` and runs nothing; the legacy dynamic-wind keeps
                 // its established parameter error (calling `nil`).
@@ -5629,7 +5631,7 @@ fn resolve_state_slot<T>(
 fn consume_staged_state_locals(
     state: &mut RunState<'_>,
     target: &FunctionRecord,
-    next_locals: &mut Vec<LocalSlot>,
+    next_locals: &mut [LocalSlot],
 ) -> Result<(), EvalError> {
     if target.state_locals.is_empty() {
         return Ok(());
@@ -6044,12 +6046,12 @@ fn predicate_factories(value: Value) -> Result<VecDeque<Value>, EvalError> {
 /// semantics). Contract revision: docs/plan/history/audit-remediation.md P-4.
 pub const FUEL_BLOCK: u64 = 16;
 
-pub(crate) fn run_loop<'a>(
+pub(crate) fn run_loop(
     module: Arc<ModuleArtifact>,
     fn_index: usize,
     locals: Vec<LocalSlot>,
     lexical_env: &Gc<Env>,
-    engine: &'a dyn EvalEngine,
+    engine: &dyn EvalEngine,
     resume_from: Option<&Continuation>,
 ) -> Result<Value, EvalError> {
     run_loop_inner(
@@ -6902,7 +6904,7 @@ fn run_loop_inner<'a>(
                                                         // error.
                                                         let run = policy
                                                             .as_ref()
-                                                            .map_or(true, |p| p.consume_for_exit())
+                                                            .is_none_or(|p| p.consume_for_exit())
                                                             && (policy.is_none()
                                                                 || after != Value::Nil);
                                                         if run {
@@ -7810,7 +7812,7 @@ fn resume_continuation<'a>(
                 // genuine re-entry; the `:once` cells never re-establish
                 // the resource. The legacy cell (no policy) replays as
                 // WP-06 slice 2 defined.
-                let replay = policy.as_ref().map_or(true, |p| p.replays_entry());
+                let replay = policy.as_ref().is_none_or(|p| p.replays_entry());
                 if replay
                     && !skip_before.contains(id)
                     // A policy extent's absent entry hook is `nil` and
@@ -8139,7 +8141,7 @@ pub(crate) fn discard_owned_extents(
                 // The real-exit protocol: consume the release token BEFORE
                 // the after hook. `owned` guarantees no live branch shares
                 // this extent, so consuming here cannot strand one.
-                let run_after = policy.as_ref().map_or(true, |p| p.consume_for_exit());
+                let run_after = policy.as_ref().is_none_or(|p| p.consume_for_exit());
                 if run_after && *after != Value::Nil {
                     if let Err(e) = call_value(after.clone(), Vec::new(), engine)
                         && first_failure.is_none()

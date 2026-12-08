@@ -68,8 +68,7 @@ pub fn do_defclass_at(
     if slots_idx >= args.len() {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
-    let slots =
-        parse_slot_definitions(&args[slots_idx], fallback_span, env, engine, predicates)?;
+    let slots = parse_slot_definitions(&args[slots_idx], fallback_span, env, engine, predicates)?;
 
     // The class identity, the revision chain and the transaction live in
     // the ZOS layer (ADR-068): `defclass` on a name that already denotes
@@ -118,24 +117,6 @@ pub fn do_update_class(
 
 /// The transaction with the migration map already evaluated — the
 /// instruction face compiles the map and hands the value over.
-pub fn do_update_class_with_migrations(
-    args: &[Sexp],
-    migrations: Vec<(String, Value)>,
-    doc: &FormDoc,
-    env: &Gc<Env>,
-    engine: &dyn EvalEngine,
-) -> Result<TailResult, EvalError> {
-    do_update_class_with_migrations_at(
-        args,
-        migrations,
-        doc,
-        args.first().and_then(Sexp::span),
-        env,
-        engine,
-        None,
-    )
-}
-
 pub fn do_update_class_with_migrations_at(
     args: &[Sexp],
     migrations: Vec<(String, Value)>,
@@ -233,7 +214,9 @@ fn parse_class_options(
                     return Err(EvalError::invalid_form("(:metaclass MC) names a class"));
                 };
                 if metaclass.is_some() {
-                    return Err(EvalError::invalid_form(":metaclass given twice in one defclass"));
+                    return Err(EvalError::invalid_form(
+                        ":metaclass given twice in one defclass",
+                    ));
                 }
                 metaclass = Some(crate::zos::class::resolve_metaclass(env, name)?);
             }
@@ -476,8 +459,7 @@ fn parse_slot_definitions(
                             }
                             Sexp::List(..) => {
                                 let form = Value::from(slot_items[i].clone());
-                                type_name =
-                                    Some(crate::builtins::types::render_descriptor(&form));
+                                type_name = Some(crate::builtins::types::render_descriptor(&form));
                                 type_form = Some(form);
                             }
                             other => {
@@ -509,9 +491,9 @@ fn parse_slot_definitions(
         // compiled register, not an `Env` binding, so the raw form
         // cannot be re-evaluated at the class handler.
         let type_spec = match (&type_form, predicates.as_deref_mut()) {
-            (Some(form), Some(factories)) => Some(
-                crate::zos::slot_type::resolve_with_predicates(form, env, engine, factories)?,
-            ),
+            (Some(form), Some(factories)) => Some(crate::zos::slot_type::resolve_with_predicates(
+                form, env, engine, factories,
+            )?),
             (Some(form), None) => Some(crate::zos::slot_type::resolve(form, env, engine)?),
             (None, _) => None,
         };
@@ -727,9 +709,9 @@ pub fn do_defmethod(
     // by an expression that must evaluate to a layer value.
     let mut layer: Option<u32> = None;
     if matches!(args.get(arg_idx), Some(Sexp::Keyword(k, _)) if k == "in" || k == ":in") {
-        let layer_expr = args.get(arg_idx + 1).ok_or_else(|| {
-            EvalError::invalid_form("defmethod :in requires a layer name")
-        })?;
+        let layer_expr = args
+            .get(arg_idx + 1)
+            .ok_or_else(|| EvalError::invalid_form("defmethod :in requires a layer name"))?;
         let layer_value = engine.eval_expr(layer_expr, env, false)?.into_value();
         layer = Some(crate::zos::layer::LayerObject::layer_id(&layer_value)?);
         arg_idx += 2;
@@ -975,10 +957,10 @@ fn is_known_condition_type(name: &str) -> bool {
 ///   the first position to name a condition type and the second to be a
 ///   plain symbol, so `(catch any (log v) retry)` — a two-element clause
 ///   whose handler happens to start with a call — keeps its meaning.
-/// ADR-087 决定 2: the first position may also be a CLASS selector — any
-/// name outside the frozen R-ERR-05 category list. It resolves as an
-/// ordinary value (a lexical class value keeps value resolution; never a
-/// compile-time eval) ONCE per try evaluation, before the protected body.
+///   ADR-087 决定 2: the first position may also be a CLASS selector — any
+///   name outside the frozen R-ERR-05 category list. It resolves as an
+///   ordinary value (a lexical class value keeps value resolution; never a
+///   compile-time eval) ONCE per try evaluation, before the protected body.
 enum CatchSelector {
     Category(String),
     Class(Sexp),
@@ -1150,15 +1132,15 @@ pub fn do_try(
                         match projected.as_ref().unwrap() {
                             Some(instance) => {
                                 match crate::zos::class::effect_instance_class(instance) {
-                                    Some(instance_class) => crate::zos::class::class_object_ref(
-                                        class_value,
-                                    )
-                                    .is_some_and(|selector_class| {
-                                        crate::zos::class::is_subclass_of(
-                                            &instance_class,
-                                            &selector_class,
-                                        )
-                                    }),
+                                    Some(instance_class) => {
+                                        crate::zos::class::class_object_ref(class_value)
+                                            .is_some_and(|selector_class| {
+                                                crate::zos::class::is_subclass_of(
+                                                    &instance_class,
+                                                    &selector_class,
+                                                )
+                                            })
+                                    }
                                     None => false,
                                 }
                             }
@@ -1177,12 +1159,13 @@ pub fn do_try(
                         // tested (eq?-identical with an explicit
                         // `(error inst)`); a category clause keeps the
                         // error-object map (FIX-CATCH-BIND).
-                        let bound =
-                            match (&selectors[index], projected.as_ref().and_then(|p| p.as_ref()))
-                            {
-                                (Some(_), Some(instance)) => instance.clone(),
-                                (Some(_), None) | (None, _) => error_object(&e),
-                            };
+                        let bound = match (
+                            &selectors[index],
+                            projected.as_ref().and_then(|p| p.as_ref()),
+                        ) {
+                            (Some(_), Some(instance)) => instance.clone(),
+                            (Some(_), None) | (None, _) => error_object(&e),
+                        };
                         catch_env.set(name.clone(), bound);
                     }
                     // The handler runs in the CALLER's tail position, not in
@@ -1238,10 +1221,7 @@ pub(crate) fn error_object(e: &EvalError) -> Value {
         _ => None,
     };
     if let Some((expected, got)) = fields {
-        object.insert(
-            Value::Keyword("expected".into()),
-            Value::String(expected),
-        );
+        object.insert(Value::Keyword("expected".into()), Value::String(expected));
         object.insert(Value::Keyword("got".into()), Value::String(got));
     }
     // ADR-067: the typed self-deref deadlock names the future it is
@@ -1312,9 +1292,9 @@ pub(crate) fn catch_class_selector_error(value: &Value) -> EvalError {
                 crate::zos::object::value_short(value)
             ))
         }
-        Some(_) => EvalError::invalid_form(
-            "internal: catch class selector validation passed unexpectedly",
-        ),
+        Some(_) => {
+            EvalError::invalid_form("internal: catch class selector validation passed unexpectedly")
+        }
     }
 }
 
@@ -1341,7 +1321,9 @@ pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
         | EvalError::HeadValueHint(..)
         | EvalError::SpecialFormHint(..) => "symbol-not-found",
         EvalError::UninitializedBinding { .. } => "uninitialized-binding",
-        EvalError::TypeError { .. } | EvalError::TypeCheck { .. } | EvalError::NotAGenericFunction { .. } => "type-error",
+        EvalError::TypeError { .. }
+        | EvalError::TypeCheck { .. }
+        | EvalError::NotAGenericFunction { .. } => "type-error",
         EvalError::WrongArgCount { .. }
         | EvalError::WrongArgCountMin { .. }
         | EvalError::WrongArgCountRange { .. }
@@ -1386,7 +1368,10 @@ pub(crate) fn extract_error_type(e: &EvalError) -> &'static str {
 /// namespace; a lexical user class that merely spells `Error` carries no
 /// kernel mark and never enters the instance face.
 pub fn do_error_fn(args: &[Value], _engine: &dyn EvalEngine) -> Result<Value, EvalError> {
-    if let Some(class) = args.first().and_then(crate::zos::class::effect_instance_class) {
+    if let Some(class) = args
+        .first()
+        .and_then(crate::zos::class::effect_instance_class)
+    {
         if !crate::zos::class::is_error_class(&class) {
             return Err(EvalError::invalid_form(format!(
                 "invalid-error-condition: {} is an instance of the kernel Effect family but not of the Error root — deliver non-error conditions with signal",

@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use zio_core::archive_tar::{GZIP_MAGIC, TarLimits, extract_tar_gz};
 use zio_core::bindings::Binding;
 use zio_core::error::EvalError;
-use zio_core::gc::{Gc, Trace};
+use zio_core::gc::Gc;
 use zio_core::image::zioge::{ExternalEntry, ExternalKind};
 use zio_core::io::IoHost;
 use zio_core::value::{ObjectCell, Value};

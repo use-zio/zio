@@ -54,8 +54,14 @@ fn context() -> (EvalContext, Arc<BufferIoHost>) {
     let io = Arc::new(BufferIoHost::with_files(vec![
         ("/contracts/zio/shape/cl.zio".into(), SHAPE_CL_SOURCE.into()),
         ("/contracts/zio/test/alt.zio".into(), ALT_SOURCE.into()),
-        ("/contracts/zio/test/plainfn.zio".into(), PLAINFN_SOURCE.into()),
-        ("/contracts/zio/test/absent.zio".into(), ABSENT_SOURCE.into()),
+        (
+            "/contracts/zio/test/plainfn.zio".into(),
+            PLAINFN_SOURCE.into(),
+        ),
+        (
+            "/contracts/zio/test/absent.zio".into(),
+            ABSENT_SOURCE.into(),
+        ),
     ]));
     let roots = ModuleRoots::new_with_io(vec![PathBuf::from("/contracts")], io.as_ref())
         .expect("virtual module root");
@@ -199,7 +205,6 @@ fn second_spec_in_one_require_clause_claims_against_the_shape() {
 "#;
     assert_faces_value(source, literal(":alt-prog1"));
 }
-
 
 /// ①（反向）未声明 Shape 的模块先出现也照旧拒绝——隔离与装载顺序无
 /// 关，来自「Shape 只进声明它的模块 env」这一件事本身。

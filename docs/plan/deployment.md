@@ -16,4 +16,4 @@ docker compose -f docker-compose.dokploy.yml -f docker-compose.local.yml up --bu
 
 检查首页、语法、参考、星图、Live 实验与 `/data/concepts-graph.json`。在浏览器执行示例并核对页脚版本、commit 与部署修订。改动 `langs/` 源码时按仓库约定重建 WASM，再构建镜像。构建与本地检查的结果分别记录，线上验证以实际入口为准。
 
-[容器切换验收](history/2026-11-22-s2-container-compose-acceptance.md)记录首次镜像和 Compose 验证。[静态站部署旧规程](history/deployment-static-site.md)保留原运维记录。
+首次镜像与 Compose 验证、静态站旧部署规程均保存在 git 历史（`docs/plan/history/` 已移除）；当前入口只以本文件和部署工作流为准。

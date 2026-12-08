@@ -32,11 +32,7 @@ fn assert_class(error: &zio_core::error::EvalError, class: &str) {
 }
 
 /// `open_file` refusals without requiring `Debug` on the handle type.
-fn refused_open(
-    host: &dyn IoHost,
-    path: &str,
-    mode: OpenMode,
-) -> zio_core::error::EvalError {
+fn refused_open(host: &dyn IoHost, path: &str, mode: OpenMode) -> zio_core::error::EvalError {
     match host.open_file(path, mode) {
         Ok(_) => panic!("open {path} under {mode:?} must be refused"),
         Err(error) => error,
@@ -89,7 +85,10 @@ fn virtual_stream_modes_seek_eof_and_close_reclaim() {
     rw.close().unwrap();
 
     // :create-new refuses an existing target and succeeds on a fresh one.
-    assert_class(&refused_open(&host, "/log.txt", OpenMode::CreateNew), "already-exists");
+    assert_class(
+        &refused_open(&host, "/log.txt", OpenMode::CreateNew),
+        "already-exists",
+    );
     assert!(host.open_file("/fresh.txt", OpenMode::CreateNew).is_ok());
 
     // A read-mode handle refuses writes.
@@ -118,23 +117,41 @@ fn virtual_stat_list_mkdir_remove_rename_contract() {
 
     // Missing stat/list targets are not-found; a file is not a
     // directory to list.
-    assert_class(&host.stat_path("/absent").unwrap_err(), "artifact-unavailable");
+    assert_class(
+        &host.stat_path("/absent").unwrap_err(),
+        "artifact-unavailable",
+    );
     assert_class(&host.list_dir("/z.txt").unwrap_err(), "invalid-input");
-    assert_class(&host.make_dir("/z.txt", false).unwrap_err(), "invalid-input");
+    assert_class(
+        &host.make_dir("/z.txt", false).unwrap_err(),
+        "invalid-input",
+    );
 
     // remove: a non-empty directory without recursive is refused and
     // keeps its children; with recursive it goes away entirely.
-    assert_class(&host.remove_path("/docs", false).unwrap_err(), "invalid-input");
+    assert_class(
+        &host.remove_path("/docs", false).unwrap_err(),
+        "invalid-input",
+    );
     assert!(host.file_exists("/docs/deep/n.txt").unwrap());
     host.remove_path("/docs", true).unwrap();
     assert!(!host.file_exists("/docs/deep/n.txt").unwrap());
-    assert_class(&host.remove_path("/docs", true).unwrap_err(), "artifact-unavailable");
+    assert_class(
+        &host.remove_path("/docs", true).unwrap_err(),
+        "artifact-unavailable",
+    );
     host.remove_path("/z.txt", false).unwrap();
-    assert_class(&host.remove_path("/z.txt", false).unwrap_err(), "artifact-unavailable");
+    assert_class(
+        &host.remove_path("/z.txt", false).unwrap_err(),
+        "artifact-unavailable",
+    );
 
     // rename: missing source is not-found; a legal rename preserves
     // the bytes and removes the source.
-    assert_class(&host.rename_path("/absent.txt", "/moved.txt").unwrap_err(), "artifact-unavailable");
+    assert_class(
+        &host.rename_path("/absent.txt", "/moved.txt").unwrap_err(),
+        "artifact-unavailable",
+    );
     host.rename_path("/a.txt", "/renamed.txt").unwrap();
     assert_eq!(host.read_file_bytes("/renamed.txt").unwrap(), b"x");
     assert!(!host.file_exists("/a.txt").unwrap());
@@ -150,7 +167,10 @@ fn virtual_quota_breach_at_commit_leaves_original_intact() {
     let refused = host
         .write_file_bytes_atomic("/data.txt", b"way too many bytes")
         .unwrap_err();
-    assert!(matches!(refused, zio_core::error::EvalError::QuotaExceeded { .. }));
+    assert!(matches!(
+        refused,
+        zio_core::error::EvalError::QuotaExceeded { .. }
+    ));
     assert_eq!(host.read_file_bytes("/data.txt").unwrap(), b"original");
 
     // Same for the plain write face.
@@ -168,7 +188,10 @@ fn virtual_quota_breach_at_commit_leaves_original_intact() {
     let stream = host.open_file("/data.txt", OpenMode::ReadWrite).unwrap();
     stream.write(b"but this overflows the quota").unwrap();
     let commit = stream.close().unwrap_err();
-    assert!(matches!(commit, zio_core::error::EvalError::QuotaExceeded { .. }));
+    assert!(matches!(
+        commit,
+        zio_core::error::EvalError::QuotaExceeded { .. }
+    ));
     assert!(stream.is_closed());
     assert_eq!(host.read_file_bytes("/data.txt").unwrap(), b"original");
 }
@@ -209,13 +232,17 @@ fn capability_gate_covers_the_fs_face_without_new_bits() {
         "capability-denied: FileWrite"
     );
     assert_eq!(
-        none.write_file_bytes_atomic(target, b"x").unwrap_err().to_string(),
+        none.write_file_bytes_atomic(target, b"x")
+            .unwrap_err()
+            .to_string(),
         "capability-denied: FileWrite"
     );
 
     // ReadWrite needs both bits at once.
-    let read_only =
-        CapabilityEnforcingIoHost::new(inner.clone(), CapabilitySet::from_bits([Capability::FileRead]));
+    let read_only = CapabilityEnforcingIoHost::new(
+        inner.clone(),
+        CapabilitySet::from_bits([Capability::FileRead]),
+    );
     assert!(read_only.open_file(target, OpenMode::Read).is_ok());
     assert_eq!(
         refused_open(&read_only, target, OpenMode::ReadWrite).to_string(),
@@ -250,7 +277,7 @@ fn capability_gate_covers_the_fs_face_without_new_bits() {
 
 #[test]
 fn host_stream_handles_are_context_owned_and_dropped_with_the_context() {
-    use zio_core::bootstrap::{language_context_with_io, ModuleRoots};
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
     let make = || {
         language_context_with_io(
             ModuleRoots::empty(),
@@ -288,11 +315,8 @@ fn host_stream_handles_are_context_owned_and_dropped_with_the_context() {
     // observable at the resource itself: the never-closed write buffer
     // commits on that drop, so the bytes land in the host's table.
     let host = Arc::new(BufferIoHost::new());
-    let ctx = language_context_with_io(
-        ModuleRoots::empty(),
-        Arc::clone(&host) as Arc<dyn IoHost>,
-    )
-    .unwrap();
+    let ctx = language_context_with_io(ModuleRoots::empty(), Arc::clone(&host) as Arc<dyn IoHost>)
+        .unwrap();
     let stream = ctx.io.open_file("/x.txt", OpenMode::Write).unwrap();
     stream.write(b"payload").unwrap();
     let observer = Arc::downgrade(&stream);
@@ -313,7 +337,7 @@ const ZIO_IO_SOURCE: &str = include_str!("../../../libs/zio/io.zio");
 
 #[test]
 fn root_io_installer_takes_the_fallback_only_for_an_absent_library() {
-    use zio_core::bootstrap::{language_context_with_io, ModuleRoots};
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
     use zio_core::hostio::install_root_io_handler;
 
     // Absent: no granted roots at all — `zio.io` cannot resolve, and
@@ -346,7 +370,7 @@ fn root_io_installer_takes_the_fallback_only_for_an_absent_library() {
 
 #[test]
 fn real_bridge_mints_a_context_owned_handle_that_refuses_foreign_use() {
-    use zio_core::bootstrap::{language_context_with_io, ModuleRoots};
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
     use zio_core::bytecode::run_source;
 
     let host = Arc::new(BufferIoHost::with_files(vec![(
@@ -407,7 +431,7 @@ f
 
 #[test]
 fn lazy_gate_refuses_unrelated_ops_without_touching_the_library() {
-    use zio_core::bootstrap::{language_context_with_io, ModuleRoots};
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
     use zio_core::bytecode::run_source;
 
     // A granted root that COULD resolve the real zio.io — the fixture
@@ -437,7 +461,7 @@ fn lazy_gate_refuses_unrelated_ops_without_touching_the_library() {
 
 #[test]
 fn lazy_gate_authorizes_only_the_loaded_module_committed_ioeffect() {
-    use zio_core::bootstrap::{language_context_with_io, ModuleRoots};
+    use zio_core::bootstrap::{ModuleRoots, language_context_with_io};
     use zio_core::bytecode::run_source;
 
     // (a) A fixture module that does NOT define IOEffect: a same-named

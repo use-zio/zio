@@ -668,8 +668,14 @@ fn non_keyword_option_key_is_refused() {
 #[test]
 fn out_of_vocabulary_policy_values_are_refused_per_axis() {
     for (src, fragment) in [
-        ("(%with-extent {:cleanup :sometimes} :body)", ":cleanup must be :each-exit or :once"),
-        ("(%with-extent {:reentry :maybe} :body)", ":reentry must be :allow or :deny"),
+        (
+            "(%with-extent {:cleanup :sometimes} :body)",
+            ":cleanup must be :each-exit or :once",
+        ),
+        (
+            "(%with-extent {:reentry :maybe} :body)",
+            ":reentry must be :allow or :deny",
+        ),
     ] {
         let error = compile_refusal(src);
         let message = error.to_string();

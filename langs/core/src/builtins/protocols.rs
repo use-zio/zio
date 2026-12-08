@@ -18,11 +18,11 @@
 
 use std::sync::Arc;
 
+use crate::env::Env;
 use crate::error::EvalError;
 use crate::gc::Gc;
 use crate::special::TailResult;
 use crate::value::{NativeFn, NativeMetadata, Value, ZosInstance};
-use crate::env::Env;
 use crate::zos::object::{ClassRef, ObjectFlags};
 
 // ── Protocol objects ─────────────────────────────────────────────
@@ -46,8 +46,7 @@ pub fn is_protocol_object(value: &Value) -> bool {
     let Some(inst) = cell.inner().as_any().downcast_ref::<ZosInstance>() else {
         return false;
     };
-    inst.header.flags.contains(ObjectFlags::PROTOCOL_OBJECT)
-        && inst.header.class.name == "Protocol"
+    inst.header.flags.contains(ObjectFlags::PROTOCOL_OBJECT) && inst.header.class.name == "Protocol"
 }
 
 fn as_protocol(value: &Value) -> Result<&ZosInstance, EvalError> {
@@ -87,7 +86,7 @@ fn protocol_methods(instance: &ZosInstance) -> Result<Vec<String>, EvalError> {
                         return Err(EvalError::type_check_error(
                             "a method name symbol",
                             crate::zos::class::value_class_name(other),
-                        ))
+                        ));
                     }
                 }
             }
@@ -108,10 +107,7 @@ fn protocol_impls(instance: &ZosInstance) -> Result<im::HashMap<Value, Value>, E
     }
 }
 
-fn set_protocol_impls(
-    instance: &ZosInstance,
-    impls: im::HashMap<Value, Value>,
-) {
+fn set_protocol_impls(instance: &ZosInstance, impls: im::HashMap<Value, Value>) {
     instance
         .slots
         .borrow_mut()
@@ -165,7 +161,10 @@ fn class_of(value: &Value, engine: &dyn crate::context::EvalEngine) -> Result<Cl
 /// typed refusal, and so is a duplicate method name: the declared method
 /// set is the capability contract (ADR-093 §2.2), `extend-protocol`
 /// refuses to install anything outside it.
-pub fn protocol_make_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn protocol_make_fn(
+    args: &[Value],
+    _engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -175,7 +174,7 @@ pub fn protocol_make_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine
             return Err(EvalError::type_check_error(
                 "a protocol name symbol",
                 crate::zos::class::value_class_name(other),
-            ))
+            ));
         }
     };
     let specs = match &args[1] {
@@ -184,13 +183,16 @@ pub fn protocol_make_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine
             return Err(EvalError::type_check_error(
                 "a method specification vector",
                 crate::zos::class::value_class_name(other),
-            ))
+            ));
         }
     };
     let mut methods: Vec<Value> = Vec::with_capacity(specs.len());
     for spec in &specs {
         let method = protocol_method_name(spec)?;
-        if methods.iter().any(|m| matches!(m, Value::Symbol(existing) if *existing == method)) {
+        if methods
+            .iter()
+            .any(|m| matches!(m, Value::Symbol(existing) if *existing == method))
+        {
             return Err(EvalError::type_check_error(
                 format!("a protocol {name} with distinct method names"),
                 format!("duplicate method {method}"),
@@ -203,10 +205,10 @@ pub fn protocol_make_fn(args: &[Value], _engine: &dyn crate::context::EvalEngine
         .slots
         .borrow_mut()
         .insert("name".into(), Value::Symbol(name));
-    instance
-        .slots
-        .borrow_mut()
-        .insert("methods".into(), Value::Vector(Arc::new(methods.into_iter().collect())));
+    instance.slots.borrow_mut().insert(
+        "methods".into(),
+        Value::Vector(Arc::new(methods.into_iter().collect())),
+    );
     instance
         .slots
         .borrow_mut()
@@ -243,7 +245,10 @@ fn protocol_method_name(spec: &Value) -> Result<String, EvalError> {
 /// and records the implementation; bumps the protocol epoch so caches can
 /// invalidate. Extension order: each call overwrites the method entry for
 /// that class — last extension wins, deterministically.
-pub fn protocol_extend_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn protocol_extend_fn(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 4 {
         return Err(EvalError::wrong_arg_count(4, args.len()));
     }
@@ -255,7 +260,7 @@ pub fn protocol_extend_fn(args: &[Value], engine: &dyn crate::context::EvalEngin
             return Err(EvalError::type_check_error(
                 "a method name symbol",
                 crate::zos::class::value_class_name(other),
-            ))
+            ));
         }
     };
     let callable = &args[3];
@@ -268,10 +273,7 @@ pub fn protocol_extend_fn(args: &[Value], engine: &dyn crate::context::EvalEngin
     let declared = protocol_methods(protocol)?;
     if !declared.contains(&method) {
         return Err(EvalError::type_check_error(
-            format!(
-                "a method declared by protocol {}",
-                protocol_name(protocol)
-            ),
+            format!("a method declared by protocol {}", protocol_name(protocol)),
             format!("undeclared method {method}"),
         ));
     }
@@ -287,7 +289,7 @@ pub fn protocol_extend_fn(args: &[Value], engine: &dyn crate::context::EvalEngin
                         return Err(EvalError::type_check_error(
                             "a class object or builtin class name",
                             format!("{name} is bound to something else"),
-                        ))
+                        ));
                     }
                 },
                 None => (name.clone(), Value::Nil),
@@ -298,17 +300,16 @@ pub fn protocol_extend_fn(args: &[Value], engine: &dyn crate::context::EvalEngin
                 let Value::Object(cell) = other else {
                     unreachable!("identity_of_class_object checked the shape");
                 };
-                let name =
-                    crate::zos::class::committed_class(&cell.inner().header().class)
-                        .name
-                        .clone();
+                let name = crate::zos::class::committed_class(&cell.inner().header().class)
+                    .name
+                    .clone();
                 (name, identity)
             }
             None => {
                 return Err(EvalError::type_check_error(
                     "a class object or class name symbol",
                     crate::zos::class::value_class_name(other),
-                ))
+                ));
             }
         },
     };
@@ -319,10 +320,7 @@ pub fn protocol_extend_fn(args: &[Value], engine: &dyn crate::context::EvalEngin
     };
     entry.insert(Value::Symbol(method), callable.clone());
     entry.insert(Value::String("identity".into()), identity);
-    impls.insert(
-        Value::String(class_name.clone()),
-        Value::Map(entry),
-    );
+    impls.insert(Value::String(class_name.clone()), Value::Map(entry));
     set_protocol_impls(protocol, impls);
     // Epoch bump: redefinition/extension invalidation hook (ADR-093 §2).
     let epoch = match private_slot(protocol, "epoch") {
@@ -370,7 +368,10 @@ fn find_impl(
 /// result. The first argument's class selects the implementation; a class
 /// with no applicable implementation is a typed refusal (`type-error`),
 /// never a silent fallback.
-pub fn protocol_dispatch_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn protocol_dispatch_fn(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::wrong_arg_count_min(3, args.len()));
     }
@@ -381,7 +382,7 @@ pub fn protocol_dispatch_fn(args: &[Value], engine: &dyn crate::context::EvalEng
             return Err(EvalError::type_check_error(
                 "a method name symbol",
                 crate::zos::class::value_class_name(other),
-            ))
+            ));
         }
     };
     let receiver = &args[2];
@@ -403,7 +404,10 @@ pub fn protocol_dispatch_fn(args: &[Value], engine: &dyn crate::context::EvalEng
 /// declares. A non-protocol second argument is a typed refusal —
 /// `satisfies?` never doubles as a class predicate (`is-a` keeps that
 /// role), and vice versa.
-pub fn satisfies_q_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+pub fn satisfies_q_fn(
+    args: &[Value],
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     if args.len() != 2 {
         return Err(EvalError::wrong_arg_count(2, args.len()));
     }
@@ -419,11 +423,7 @@ pub fn satisfies_q_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -
                     Some(recorded) => identity_matches(recorded, &value_class),
                     None => true,
                 };
-                if identity_ok
-                    && entry
-                        .get(&Value::Symbol(method.clone().into()))
-                        .is_some()
-                {
+                if identity_ok && entry.get(&Value::Symbol(method.clone().into())).is_some() {
                     found = true;
                     break;
                 }
@@ -436,7 +436,10 @@ pub fn satisfies_q_fn(args: &[Value], engine: &dyn crate::context::EvalEngine) -
     Ok(Value::Boolean(true))
 }
 
-fn drive(mut result: TailResult, engine: &dyn crate::context::EvalEngine) -> Result<Value, EvalError> {
+fn drive(
+    mut result: TailResult,
+    engine: &dyn crate::context::EvalEngine,
+) -> Result<Value, EvalError> {
     loop {
         match result {
             TailResult::Value(v) => return Ok(v),

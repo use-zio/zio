@@ -13,7 +13,7 @@
 | 自举字节码编译器 + Rust 字节码 VM（CLI / REPL / =--app= 统一走 VM） | *当前已实测可用* | 已验证 Stage 1/2/3 三阶段自举固定点 |
 | =.zioc= v1 便携编译模块与 =.zioge= v1 通用镜像（=save=/=inspect=/=check=/=prepare=/=run=） | *当前已实测可用* | =.zioge= 实行 =same major.minor= 兼容门与确定性 ZIP 构建 |
 | 三构建目标（=native= / =browser= / =wasm-wasi=）与 =zio= CLI 工具链 | *当前已实测可用* | 含 =zio fmt=、=zio lsp=、=zio pkg=、=zio image=、=zio build= |
-| 18 核心特殊形式（59 → 18）、退役 =interpreter.rs=、收缩 =eval.rs=、=.zioc= 升 v2 | *v0.1 目标预期设计* | M1 Phase 2–5 收口，全仓统一单一 VM 语义面 |
+| 18 核心特殊形式（63 → 18）、退役 =interpreter.rs=、收缩 =eval.rs=、=.zioc= 升 v2 | *v0.1 目标预期设计* | M1 Phase 2–5 收口，全仓统一单一 VM 语义面 |
 | 四大生态库（=zio/datalog=、=zio/db=、=zio/ui= + =zio/web=、=zio/graph=）与 WASM 回调/Promise 桥 | *v1.0（M2）生态蓝图* | 由跨平台 Org-mode 知识平台 Notez 全栈落地验证 |
 | 工具链全 Zio 化 + Runtime Micro-ABI（=v1.5=）与零 Rust 完全自举（=v2.0=） | *v1.5 / v2.0 演进蓝图* | 纯 Zio 后端与 GC，构建机无需 =rustc=/=cargo= 达成固定点 |
 
@@ -21,7 +21,7 @@
 
 ** 7.1.1 为什么收敛到 18 核心特殊形式与唯一 VM（v0.1 目标预期设计，M1 收口）
 
-探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来沉重的三倍维护税。=v0.1.0= 将核心特殊形式从现行 *59 项*（主分发表 57 项，总计 59 项）精准压至 *18 项*（移出 41 项），确立自举编译器 + 字节码 VM 为唯一 100% 语义权威面：
+探索期并存的三套执行面（Rust AST 求值器 =eval.rs=、元循环解释器 =interpreter.rs= + =evaluator.zio=、字节码 VM =vm/engine.rs=）带来沉重的三倍维护税。=v0.1.0= 将核心特殊形式从现行 *63 项*（=special_form_handler= 注册臂，=core_special_forms_contract.rs= 钉住）精准压至 *18 项*（移出 45 项），确立自举编译器 + 字节码 VM 为唯一 100% 语义权威面：
 
 | 分组 | 数量 | 18 个冻结核心特殊形式 |
 |---|---|---|
@@ -33,7 +33,7 @@
 | 模块 | 3 | =module=、=require=、=export= |
 | 代数效应控制 | 1 | =handler=（ADR-088） |
 
-其余 41 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =funcall= 调用），并保留 =handle= 作等义内联语法：
+其余 45 项全部有清晰归宿；ADR-088 另增普通函数 =with-handler=、=resume-with=、=throw-to=、=make-effect=（=resume= 转为子句局部词法函数，逃逸句柄经 =#'resume= + =funcall= 调用），并保留 =handle= 作等义内联语法：
 - *降为普通内置函数*：=perform=、=discard=、=%with-extent=、=%handles-effect?=、=call-cc=、=dynamic-wind=、=signal=、=error=、=invoke-restart=、=find-restart=、=values=、=documentation=、=condition?=；
 - *上移为 =zio/core= 宏*：=defun=/=defn=、=let*=、=letfn=、=and=/=or=/=cond=/=when=/=unless=、=quasiquote=（及内部 =unquote=/=unquote-splicing=）、=try=/=catch=/=finally=、=unwind-protect=、=with-handlers=、=restart-case=、=with-open=/=with-lock=/=with-transaction=、=binding=、=defvar=/=defparameter=/=defconstant=、=defclass=/=defgeneric=/=defmethod=/=update-class=/=call-next-method=、=multiple-value-bind=/=multiple-value-list=/=nth-value=/=multiple-value-call=、=->=/=->>=、=.= / =.!=；
 - *迁入 Shape 或彻底退役*：=lambda= 迁入 =zio/shape/cl=（核心头位仍接受 =(lambda ...)=）；=error!=、=signal-condition!=、=defpackage= 与 11 个 =package-*= 彻底退役。
@@ -156,5 +156,5 @@ v2.0    完全自举：纯 Zio 原生/WASM 代码生成后端、纯 Zio GC 与 F
 * 导航与权威参考
 
 - 上一章：[[file:06-ffi-sandbox-shapes.org][第 6 章：跨语言 FFI、Capability 沙箱与 Shape 兼容层]] · 目录：[[file:index.org][Zio 语言手册首页]]
-- 总纲与设计取舍：[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]] · [[file:../blog/v01-design-tradeoffs.org][为什么是 Zio v0.1.0]]
+- 设计取舍：[[file:../design/language-rationale.org][设计动机与取舍]]
 - 权威设计规范与路线：[[file:../design/zioge.org][zioge.org]] · [[file:../design/spec/14-profiles.org][spec/14-profiles]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]] · [[file:../plan/roadmap.md][总路线图]]

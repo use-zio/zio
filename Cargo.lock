@@ -328,6 +328,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1158,6 +1164,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51bae2ac328883f7acdfea3d66a7c35751187f870bc81f94563733a154d7a670"
 dependencies = [
  "plotters-backend",
+]
+
+[[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+dependencies = [
+ "critical-section",
 ]
 
 [[package]]
@@ -2300,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "zio-cli"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "flate2",
  "im",
@@ -2316,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "zio-core"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "criterion",
  "flate2",
@@ -2326,6 +2341,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "parking_lot",
+ "portable-atomic",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2340,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "zio-host"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "flate2",
  "libc",
@@ -2359,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "zio-js"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "rquickjs",
  "zio-core",
@@ -2367,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "zio-lsp"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zio-core",
@@ -2375,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "zio-mcp"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "parking_lot",
  "serde",
@@ -2386,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "zio-proc"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -2394,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "zio-py"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "serde_json",
  "zio-core",
@@ -2403,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "zio-wasi"
-version = "0.7.5"
+version = "0.0.1"
 dependencies = [
  "zio-core",
 ]

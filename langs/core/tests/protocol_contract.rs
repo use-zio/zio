@@ -24,8 +24,7 @@ use zio_core::error::EvalError;
 use zio_core::interpreter;
 use zio_core::value::Value;
 
-#[path = "face_support.rs"]
-mod face_support;
+use crate::face_support;
 
 #[derive(Debug, Clone, Copy)]
 enum Face {
@@ -56,11 +55,9 @@ fn value(source: &str) -> Value {
             .unwrap_or_else(|error| panic!("{face:?}: {source} failed: {error}"));
         match &result {
             None => result = Some(val),
-            Some(first) => face_support::assert_same_observation(
-                first,
-                &val,
-                &format!("{face:?}: {source}"),
-            ),
+            Some(first) => {
+                face_support::assert_same_observation(first, &val, &format!("{face:?}: {source}"))
+            }
         }
     }
     result.expect("at least one face")
@@ -171,7 +168,6 @@ fn dispatch_walks_the_cpl_most_specific_first() {
         \n(protocol-dispatch Speak 'say (make-instance dog))",
     );
     assert_eq!(v, Value::String("generic".into()));
-
 }
 #[test]
 fn dispatch_without_an_implementation_is_a_catchable_type_error() {
@@ -200,13 +196,9 @@ fn builtin_leaf_classes_extend_and_dispatch_by_name() {
     );
     assert_eq!(
         v,
-        vector_of([
-            Value::String("int".into()),
-            Value::Boolean(true),
-        ])
+        vector_of([Value::String("int".into()), Value::Boolean(true),])
     );
 }
-
 
 #[test]
 fn re_extension_last_wins_deterministically() {
@@ -264,9 +256,8 @@ fn kernel_protocol_records_refuse_instantiation() {
 fn duplicate_method_declarations_are_refused() {
     let message = error("(defprotocol P (m [this]) (m [that]))");
     assert!(message.contains("m"), "message: {message}");
-    let caught = value(
-        "(try (defprotocol P (m [this]) (m [that])) (catch type-error e (get e :type)))",
-    );
+    let caught =
+        value("(try (defprotocol P (m [this]) (m [that])) (catch type-error e (get e :type)))");
     assert_eq!(caught, Value::String("type-error".into()));
 }
 

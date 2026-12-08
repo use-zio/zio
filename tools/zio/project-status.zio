@@ -37,14 +37,23 @@
           0
           (member-count (subs after (+ open 1) close)))))))
 
-;; 注册臂形状："name" => …（行首引号 + " =>"）。与旧 shell 统计
-;; （rg '^\s*"[^"]+" =>'）同一语义，只是把正则换成字符串判断。
+;; 注册臂形状："name" => …（行首引号 + " =>"），且只统计
+;; special_form_handler 的分发表，不统计文件后段的其他 match 臂。
 (defn count-special-forms []
-  (count (filter (fn [line]
-                   (let [trimmed (str-trim line)]
-                     (and (str-starts-with? trimmed "\"")
-                          (str-contains? line "\" =>"))))
-                 (slurp-lines "langs/core/src/special/mod.rs"))))
+  ;; Only the dispatch table counts. The same file has unrelated match
+  ;; arms (def/defn/quasiquote/restart-case) further down; scanning the
+  ;; whole file inflated the count by four.
+  (let* [source (slurp "langs/core/src/special/mod.rs")
+         head (str-index-of source "pub fn special_form_handler")
+         tail (str-index-of source "_ => return None,")]
+    (if (or (< head 0) (< tail 0) (<= tail head))
+      (error "special_form_handler dispatch table not found")
+      (let [table (subs source head tail)]
+        (count (filter (fn [line]
+                         (let [trimmed (str-trim line)]
+                           (and (str-starts-with? trimmed "\"")
+                                (str-contains? line "\" =>"))))
+                       (str-split "\n" table)))))))
 
 ;; file|status|marker：第二列恰为 "runnable" 的行数。
 (defn count-runnable-examples []

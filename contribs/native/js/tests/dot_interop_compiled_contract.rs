@@ -42,15 +42,9 @@ fn the_dot_faces_run_identically_through_the_compiled_frontend() {
     );
     // Head sugar: (.method obj args…) compiles to the same (. obj (method))
     // expansion on the compiled path, methods bound to the receiver.
-    assert_eq!(
-        expects(&ctx, "(.getN obj)"),
-        Value::Integer(5)
-    );
+    assert_eq!(expects(&ctx, "(.getN obj)"), Value::Integer(5));
     // The explicit chain spelling agrees.
-    assert_eq!(
-        expects(&ctx, "(. obj (getN))"),
-        Value::Integer(5)
-    );
+    assert_eq!(expects(&ctx, "(. obj (getN))"), Value::Integer(5));
     // The unbound selector reads the member on the target it is given.
     assert_eq!(
         expects(
@@ -94,10 +88,7 @@ fn the_compiled_dot_chain_reads_and_calls_through_the_same_helpers() {
     );
     // A slashed name stays a module-qualified reference, never a chain.
     let error = run(&ctx, "demo.math/run").err().expect("refused");
-    assert!(
-        error.to_string().contains("symbol not found"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("symbol not found"), "{error}");
 }
 
 #[test]
@@ -112,7 +103,9 @@ fn the_compiled_dot_faces_fail_closed_without_the_grant() {
         // as a separate form), so the alias carries the crossing.
         "(def b (let [o (js/eval (js/new 0) \"({ n: 1 })\")] #'o.getN))",
     ] {
-        let error = run(&ctx, form).err().unwrap_or_else(|| panic!("{form} ran"));
+        let error = run(&ctx, form)
+            .err()
+            .unwrap_or_else(|| panic!("{form} ran"));
         assert!(
             matches!(&error, zio_core::error::EvalError::CapabilityDenied { capability, .. }
                 if capability.as_str() == "JsEngine"),
@@ -134,10 +127,7 @@ fn the_compiled_refusals_stay_typed() {
     // A slashed dotted name is a module-qualified reference, never a
     // chain: with no module loaded it is a plain miss, not a JS crossing.
     let error = run(&ctx, "(def b #'demo.math/run)").err().expect("refused");
-    assert!(
-        error.to_string().contains("symbol not found"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("symbol not found"), "{error}");
 }
 
 // ADR-087 §6.2: the compiled chain yields to the effective binding
@@ -202,7 +192,10 @@ fn the_whole_file_unit_compiles_the_chain_faces_identically() {
         run(&ctx, "deep.a.b.c").expect("value chain"),
         Value::Integer(42)
     );
-    assert_eq!(run(&ctx, "(via-unit)").expect("head chain"), Value::Integer(13));
+    assert_eq!(
+        run(&ctx, "(via-unit)").expect("head chain"),
+        Value::Integer(13)
+    );
     assert_eq!(
         run(&ctx, "alias").expect("unit local alias"),
         Value::Keyword("alias".into())

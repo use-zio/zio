@@ -74,13 +74,11 @@ fn strings_of(value: &Value) -> Vec<String> {
 
 #[test]
 fn a_layer_method_does_not_touch_the_base_method_table() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer Audit ())\n\
 (defmethod describe (x) :in Audit \"audit\")\n\
-[(describe 1) (with-layers [Audit] (describe 1))]",
-    );
+[(describe 1) (with-layers [Audit] (describe 1))]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -94,13 +92,11 @@ fn a_layer_method_does_not_touch_the_base_method_table() {
 
 #[test]
 fn a_layer_method_registered_after_the_base_still_leaves_the_base_alone() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (deflayer Audit ())\n\
 (defmethod describe (x) :in Audit \"audit\")\n\
 (defmethod describe (x) \"base\")\n\
-[(describe 1) (with-layers [Audit] (describe 1))]",
-    );
+[(describe 1) (with-layers [Audit] (describe 1))]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -112,8 +108,7 @@ fn a_layer_method_registered_after_the_base_still_leaves_the_base_alone() {
 
 #[test]
 fn later_list_entries_win_and_the_overridden_method_stays_behind() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (deflayer B ())\n\
@@ -121,13 +116,20 @@ fn later_list_entries_win_and_the_overridden_method_stays_behind() {
 (defmethod describe (x) :in B \"b\")\n\
 [(with-layers [A B] (describe 1))\n\
  (with-layers [B A] (describe 1))\n\
- (with-layers [A] (with-layers [B] (describe 1)))]",
-    );
+ (with-layers [A] (with-layers [B] (describe 1)))]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
-    assert_eq!(items[0], Value::String("b".into()), "[A B] is nested A then B");
-    assert_eq!(items[1], Value::String("a".into()), "[B A] is nested B then A");
+    assert_eq!(
+        items[0],
+        Value::String("b".into()),
+        "[A B] is nested A then B"
+    );
+    assert_eq!(
+        items[1],
+        Value::String("a".into()),
+        "[B A] is nested B then A"
+    );
     assert_eq!(
         items[2],
         Value::String("b".into()),
@@ -137,13 +139,11 @@ fn later_list_entries_win_and_the_overridden_method_stays_behind() {
 
 #[test]
 fn the_overridden_method_is_reachable_through_call_next_method() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (defmethod describe (x) :in A (str \"a:\" (call-next-method)))\n\
-(with-layers [A] (describe 1))",
-    );
+(with-layers [A] (describe 1))");
     assert_eq!(
         v,
         Value::String("a:base".into()),
@@ -155,27 +155,23 @@ fn the_overridden_method_is_reachable_through_call_next_method() {
 
 #[test]
 fn without_layers_named_removes_only_that_layer() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (deflayer B ())\n\
 (defmethod describe (x) :in A \"a\")\n\
 (defmethod describe (x) :in B \"b\")\n\
-(with-layers [A B] (without-layers [B] (describe 1)))",
-    );
+(with-layers [A B] (without-layers [B] (describe 1)))");
     assert_eq!(v, Value::String("a".into()));
 }
 
 #[test]
 fn without_layers_all_masks_the_inherited_layers() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (defmethod describe (x) :in A \"a\")\n\
-(with-layers [A] (without-layers :all (describe 1)))",
-    );
+(with-layers [A] (without-layers :all (describe 1)))");
     assert_eq!(
         v,
         Value::String("base".into()),
@@ -185,15 +181,13 @@ fn without_layers_all_masks_the_inherited_layers() {
 
 #[test]
 fn layers_activated_inside_the_barrier_still_stack_on_the_cleared_base() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (deflayer B ())\n\
 (defmethod describe (x) :in A \"a\")\n\
 (defmethod describe (x) :in B \"b\")\n\
-(with-layers [A] (without-layers :all (with-layers [B] (describe 1))))",
-    );
+(with-layers [A] (without-layers :all (with-layers [B] (describe 1))))");
     assert_eq!(
         v,
         Value::String("b".into()),
@@ -203,15 +197,13 @@ fn layers_activated_inside_the_barrier_still_stack_on_the_cleared_base() {
 
 #[test]
 fn a_masked_layer_does_not_enter_through_inheritance() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer Parent ())\n\
 (deflayer Child (Parent))\n\
 (defmethod describe (x) :in Parent \"parent\")\n\
 (defmethod describe (x) :in Child \"child\")\n\
-(with-layers [Child] (without-layers [Parent] (describe 1)))",
-    );
+(with-layers [Child] (without-layers [Parent] (describe 1)))");
     assert_eq!(
         v,
         Value::String("child".into()),
@@ -221,14 +213,12 @@ fn a_masked_layer_does_not_enter_through_inheritance() {
 
 #[test]
 fn an_inherited_layer_method_applies_when_the_super_is_active() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer Parent ())\n\
 (deflayer Child (Parent))\n\
 (defmethod describe (x) :in Parent \"parent\")\n\
-(with-layers [Child] (describe 1))",
-    );
+(with-layers [Child] (describe 1))");
     assert_eq!(
         v,
         Value::String("parent".into()),
@@ -240,14 +230,12 @@ fn an_inherited_layer_method_applies_when_the_super_is_active() {
 
 #[test]
 fn a_caught_error_restores_the_outer_layer_set() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (defmethod describe (x) :in A \"a\")\n\
 [(try (with-layers [A] (error \"boom\")) (catch any e (describe 1)))\n\
- (describe 1)]",
-    );
+ (describe 1)]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -269,8 +257,7 @@ fn an_error_leaves_no_layer_on_the_chain_for_later_code() {
     // evaluation runs on a fresh chain — the harness guarantee), so the
     // leak surface is code that CONTINUES on the same chain after the
     // extent was abandoned: a top-level catch. Nothing may leak.
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (defmethod describe (x) :in A \"a\")\n\
@@ -278,8 +265,7 @@ fn an_error_leaves_no_layer_on_the_chain_for_later_code() {
 (try (with-layers [A] (error \"boom\")) (catch any e nil))\n\
 (set! probe (describe 1))\n\
 (with-layers [A] (set! probe (describe 1)))\n\
-probe",
-    );
+probe");
     assert_eq!(
         v,
         Value::String("a".into()),
@@ -295,16 +281,14 @@ fn an_in_flight_call_keeps_the_method_set_it_entered_with() {
     // flight: the inner dispatch sees the SAME active set (one frozen
     // snapshot per activation), and the outer scope is back to the base
     // dispatch afterwards.
-    let v = run(
-        "(defgeneric g1 (x))\n\
+    let v = run("(defgeneric g1 (x))\n\
 (defgeneric g2 (x))\n\
 (defmethod g1 (x) \"g1-base\")\n\
 (defmethod g2 (x) \"g2-base\")\n\
 (deflayer A ())\n\
 (defmethod g1 (x) :in A (str \"g1a:\" (g2 1)))\n\
 (defmethod g2 (x) :in A \"g2a\")\n\
-[(with-layers [A] (g1 0)) (g1 1) (g2 1)]",
-    );
+[(with-layers [A] (g1 0)) (g1 1) (g2 1)]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -327,8 +311,7 @@ fn a_continuation_captured_in_a_layer_folds_onto_the_target_chain() {
     // LayerBegin instruction, so the ONLY way `describe` sees the layer
     // is the captured `DynFrame::Layer` payload folding onto the
     // current chain. The final exit restores the outer set exactly.
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (defmethod describe (x) :in A \"a\")\n\
@@ -342,12 +325,15 @@ fn a_continuation_captured_in_a_layer_folds_onto_the_target_chain() {
   (if (= visited 1) (funcall k \"resume\") nil)\n\
   (set! resumed (describe 1)))\n\
 (set! outer (describe 1))\n\
-[visited resumed outer]",
-    );
+[visited resumed outer]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
-    assert_eq!(items[0], Value::Integer(2), "the re-entry ran the body once more");
+    assert_eq!(
+        items[0],
+        Value::Integer(2),
+        "the re-entry ran the body once more"
+    );
     assert_eq!(
         items[1],
         Value::String("a".into()),
@@ -365,8 +351,7 @@ fn a_barrier_rides_a_continuation_as_a_real_mask() {
     // A continuation captured inside `without-layers :all` keeps the
     // barrier: re-entry masks the outer layer again (MaskAll is a real
     // barrier, not bookkeeping).
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
 (defmethod describe (x) :in A \"a\")\n\
@@ -379,8 +364,7 @@ fn a_barrier_rides_a_continuation_as_a_real_mask() {
     (set! visited (+ visited 1))\n\
     (if (= visited 1) (funcall k \"resume\") nil)\n\
     (set! resumed (describe 1))))\n\
-[visited resumed]",
-    );
+[visited resumed]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -396,13 +380,11 @@ fn a_barrier_rides_a_continuation_as_a_real_mask() {
 
 #[test]
 fn explain_dispatch_lists_the_hit_layer_and_the_combination_order() {
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer Audit ())\n\
 (defmethod describe (x) :in Audit \"audit\")\n\
-(get (with-layers [Audit] (explain-dispatch (function describe) 1)) :layers)",
-    );
+(get (with-layers [Audit] (explain-dispatch (function describe) 1)) :layers)");
     assert_eq!(
         strings_of(&v),
         vec!["Audit".to_string()],
@@ -414,22 +396,18 @@ fn explain_dispatch_lists_the_hit_layer_and_the_combination_order() {
 fn explain_dispatch_runs_no_method_body() {
     // The method body would signal an error if it ran; the explanation
     // must not run it.
-    let v = run(
-        "(defgeneric describe (x))\n\
+    let v = run("(defgeneric describe (x))\n\
 (defmethod describe (x) (error \"must not run\"))\n\
 (deflayer Audit ())\n\
 (defmethod describe (x) :in Audit (error \"must not run either\"))\n\
-(get (with-layers [Audit] (explain-dispatch (function describe) 1)) :gf)",
-    );
+(get (with-layers [Audit] (explain-dispatch (function describe) 1)) :gf)");
     assert_eq!(v, Value::String("describe".into()));
 }
 
 #[test]
 fn active_layers_is_an_ordinary_function_reachable_through_funcall() {
-    let v = run(
-        "(deflayer A ())\n\
-[(active-layers) (funcall (function active-layers))]",
-    );
+    let v = run("(deflayer A ())\n\
+[(active-layers) (funcall (function active-layers))]");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -439,11 +417,9 @@ fn active_layers_is_an_ordinary_function_reachable_through_funcall() {
 
 #[test]
 fn active_layers_reports_the_directly_activated_layers_in_priority_order() {
-    let v = run(
-        "(deflayer A ())\n\
+    let v = run("(deflayer A ())\n\
 (deflayer B ())\n\
-(with-layers [A B] (active-layers))",
-    );
+(with-layers [A B] (active-layers))");
     assert_eq!(strings_of(&v), vec!["B".to_string(), "A".to_string()]);
 }
 
@@ -458,8 +434,7 @@ fn active_layers_reports_the_directly_activated_layers_in_priority_order() {
 /// B（目标）]，切片退出后目标链精确还原为 [B]（与下方屏障例一致）。
 #[test]
 fn a_slice_resumed_under_b_sees_b_plus_c() {
-    let v = run(
-        "(do\n\
+    let v = run("(do\n\
 (defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
@@ -481,8 +456,7 @@ fn a_slice_resumed_under_b_sees_b_plus_c() {
   (with-layers [B]\n\
     (let [value (funcall saved 42)]\n\
       [value (active-layers)])))\n\
-[handled seen resumed])",
-    );
+[handled seen resumed])");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -516,8 +490,7 @@ fn a_slice_resumed_under_b_sees_b_plus_c() {
 /// B 复原），离切片读 [B]（屏障与 C 都随切片离开）。A 在 Prompt 外。
 #[test]
 fn a_barrier_in_the_slice_masks_the_target_chain_and_restores_it() {
-    let v = run(
-        "(do\n\
+    let v = run("(do\n\
 (deflayer A ())\n\
 (deflayer B ())\n\
 (deflayer C ())\n\
@@ -536,8 +509,7 @@ fn a_barrier_in_the_slice_masks_the_target_chain_and_restores_it() {
   (with-layers [B]\n\
     (let [value (funcall saved 42)]\n\
       [value (active-layers)])))\n\
-[masked restored-in-slice resumed])",
-    );
+[masked restored-in-slice resumed])");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -567,8 +539,7 @@ fn a_barrier_in_the_slice_masks_the_target_chain_and_restores_it() {
 /// 须仍然看到创建时刻的 A（而不是运行点的外链），驱动侧自己仍看到 B。
 #[test]
 fn a_spawned_fiber_keeps_the_creation_time_layer_set() {
-    let v = run(
-        "(do\n\
+    let v = run("(do\n\
 (defgeneric describe (x))\n\
 (defmethod describe (x) \"base\")\n\
 (deflayer A ())\n\
@@ -586,8 +557,7 @@ fn a_spawned_fiber_keeps_the_creation_time_layer_set() {
 (scheduler-run! outside-sched)\n\
 (with-layers [B]\n\
   (scheduler-run! under-b-sched))\n\
-[driven-outside driven-under-b (with-layers [B] (describe 1))])",
-    );
+[driven-outside driven-under-b (with-layers [B] (describe 1))])");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -614,8 +584,7 @@ fn a_spawned_fiber_keeps_the_creation_time_layer_set() {
 /// 增量），驱动侧的 B 被底链屏障遮蔽；驱动侧自己仍是 B。
 #[test]
 fn a_fiber_own_increment_stacks_above_its_frozen_base() {
-    let v = run(
-        "(do\n\
+    let v = run("(do\n\
 (deflayer A ())\n\
 (deflayer B ())\n\
 (deflayer C ())\n\
@@ -628,8 +597,7 @@ fn a_fiber_own_increment_stacks_above_its_frozen_base() {
       (set! seen (active-layers))))))\n\
 (with-layers [B]\n\
   (scheduler-run! sched))\n\
-[seen (with-layers [B] (active-layers))])",
-    );
+[seen (with-layers [B] (active-layers))])");
     let Value::Vector(items) = &v else {
         panic!("expected a vector, got {v:?}");
     };
@@ -645,7 +613,7 @@ fn a_fiber_own_increment_stacks_above_its_frozen_base() {
     );
 }
 
- // ── 负例 ────────────────────────────────────────────────────────────
+// ── 负例 ────────────────────────────────────────────────────────────
 
 #[test]
 fn an_in_before_the_specializer_list_is_the_pinned_misplacement() {

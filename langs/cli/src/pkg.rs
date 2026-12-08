@@ -58,8 +58,8 @@ fn packs_dir() -> PathBuf {
 /// lock format as a project `zio.lock` (`:schema 1`, `:packs {…}`). A
 /// global add writes version + sha256; a global remove deletes the
 /// entry; `install -g` re-materializes every entry. Global packs never
-/// touch a project's `zio.lock` and never widen `locked_pack_roots` —
-/// script authorization roots read the project lock only.
+/// touch a project's `zio.lock` and never widen the project lock's
+/// pack roots — script authorization roots read the project lock only.
 const GLOBAL_MANIFEST: &str = "global.zio";
 
 fn global_manifest_path() -> PathBuf {
@@ -504,8 +504,8 @@ fn foreign_ref(reference: &str) -> Result<Option<(String, String)>, String> {
     };
     let ecosystem = &rest[..sep];
     let package = match rest.as_bytes()[sep] {
-        b'@' => &rest[sep..],   // `#js@scope/name` -> `@scope/name`
-        _ => &rest[sep + 1..],  // `#js/lodash-es` -> `lodash-es`
+        b'@' => &rest[sep..],  // `#js@scope/name` -> `@scope/name`
+        _ => &rest[sep + 1..], // `#js/lodash-es` -> `lodash-es`
     };
     if ecosystem.is_empty()
         || package.is_empty()
@@ -530,7 +530,13 @@ fn foreign_ref(reference: &str) -> Result<Option<(String, String)>, String> {
 /// is (alias, ecosystem, package, spec).
 fn partition_roots(
     roots: &BTreeMap<String, DepSpec>,
-) -> Result<(BTreeMap<String, DepSpec>, Vec<(String, String, String, DepSpec)>), String> {
+) -> Result<
+    (
+        BTreeMap<String, DepSpec>,
+        Vec<(String, String, String, DepSpec)>,
+    ),
+    String,
+> {
     let mut packs = BTreeMap::new();
     let mut foreign = Vec::new();
     for (alias, spec) in roots {
@@ -929,13 +935,9 @@ fn drop_manifest_dep(project: &Path, name: &str) -> Result<(), String> {
 /// first three plus the authorization root live here, the path is the
 /// module's own location under `root`.
 pub struct LockedPack {
-    /// Lock key: `package@major`.
-    pub key: String,
     pub package: String,
     pub major: u64,
-    pub version: String,
     pub sha256: String,
-    pub edition: u64,
     /// Cache root the loader mounts for this pack.
     pub root: PathBuf,
     /// Dependency edges: local alias -> child lock key. The graph stays
@@ -955,9 +957,9 @@ pub struct ForeignLock {
 
 /// The locked graph, queryable exactly like the schema-2 lock: packs
 /// by key with their alias edges, the project's root aliases resolved
-/// to nodes, and the foreign section. `locked_pack_roots` stays the
-/// flat-roots convenience; consumers that must respect dependency
-/// edges (module identity, same-name major disambiguation) read this.
+/// to nodes, and the foreign section. Each pack's `root` is its flat
+/// cache root; consumers that must respect dependency edges (module
+/// identity, same-name major disambiguation) read this graph.
 pub struct LockedGraph {
     pub packs: BTreeMap<String, LockedPack>,
     /// Manifest alias -> lock key, for the roots the project declared.
@@ -979,12 +981,9 @@ pub fn locked_graph(project: &Path) -> Result<LockedGraph, String> {
         graph.packs.insert(
             key.clone(),
             LockedPack {
-                key: key.clone(),
                 package: pack.package.clone(),
                 major: pack.major,
-                version: pack.version.clone(),
                 sha256: pack.sha256.clone(),
-                edition: pack.edition,
                 root: packs_dir().join(&pack.package).join(&pack.version),
                 deps: pack.deps.clone(),
             },
@@ -1009,18 +1008,6 @@ pub fn locked_graph(project: &Path) -> Result<LockedGraph, String> {
         }
     }
     Ok(graph)
-}
-
-/// Cache roots for every pack the project lockfile pins, in key order.
-/// Called from `language_roots`, so a corrupt lockfile fails the run
-/// instead of silently dropping the roots — a lockfile that lies about
-/// its packs is exactly the wrong answer this layer exists to prevent.
-pub fn locked_pack_roots(project: &Path) -> Result<Vec<PathBuf>, String> {
-    Ok(locked_graph(project)?
-        .packs
-        .values()
-        .map(|pack| pack.root.clone())
-        .collect())
 }
 
 // ── Registry ────────────────────────────────────────────────────
@@ -1293,14 +1280,12 @@ fn find_foreign(
         }
     };
     let version = format_version(&chosen);
-    let artifact = versions[&version]
-        .get("universal")
-        .ok_or_else(|| {
-            format!(
-                "foreign {ecosystem}/{package} {version}: a per-target entry is a backend \
+    let artifact = versions[&version].get("universal").ok_or_else(|| {
+        format!(
+            "foreign {ecosystem}/{package} {version}: a per-target entry is a backend \
                  artifact, not a vendored closure; only :universal is lockable"
-            )
-        })?;
+        )
+    })?;
     let archive_ref = archive_of(artifact, package, &version)?;
     Ok((version, archive_ref))
 }
@@ -2009,7 +1994,11 @@ pub(crate) fn foreign_artifact_path(
     version: &str,
     integrity: &str,
 ) -> PathBuf {
-    retained_archive_path(&format!("foreign/{ecosystem}/{package}"), version, integrity)
+    retained_archive_path(
+        &format!("foreign/{ecosystem}/{package}"),
+        version,
+        integrity,
+    )
 }
 
 /// Retain one foreign artifact under its digest: a digest-matching
@@ -2311,8 +2300,7 @@ fn resolve_graph(
             // the whole external dependency closure) is retained under
             // its digest. References the manifest no longer declares
             // drop out, exactly like unreachable packs.
-            let mut foreign: BTreeMap<String, BTreeMap<String, (String, String)>> =
-                BTreeMap::new();
+            let mut foreign: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
             for (alias, ecosystem, package, spec) in &foreign_roots {
                 let constraint = parse_constraint(&spec.constraint)
                     .map_err(|error| format!("{MANIFEST}: dependency {alias}: {error}"))?;
@@ -2616,7 +2604,7 @@ fn cmd_remove(project: &Path, args: &[String]) -> Result<(), String> {
         .ok_or_else(|| "usage: zio pkg remove <name>".to_string())?;
     if let Some((ecosystem, package)) = foreign_ref(name)? {
         let roots = manifest_deps(project)?;
-        if roots.get(name).is_none() {
+        if !roots.contains_key(name) {
             return Err(format!(
                 "foreign dependency \"{name}\" is not in {}",
                 project.join(MANIFEST).display()
@@ -3201,8 +3189,7 @@ fn cmd_verify(project: &Path, args: &[String]) -> Result<(), String> {
                             .flatten()
                             .map(|entry| entry.path())
                             .filter(|path| {
-                                path
-                                    .file_name()
+                                path.file_name()
                                     .map(|name| name.to_string_lossy().ends_with(".tar.gz"))
                                     .unwrap_or(false)
                             })
@@ -3555,8 +3542,8 @@ pub fn run_top_level(args: &[String]) -> Result<bool, String> {
 /// project `zio.lock` (`:schema 1`, `:packs {name {:version … :sha256 …}}`),
 /// written by `add` with version + sha256, shrunk by `remove`,
 /// re-materialized by `install`. No project `zio.pkg`/`zio.lock` is
-/// read or written, and `locked_pack_roots` keeps reading the project
-/// lock only, so a global install never widens script authorization.
+/// read or written, and the script-authorization roots still come from
+/// the project lock only, so a global install never widens them.
 fn global(command: &str, args: &[String]) -> Result<(), String> {
     let rest: Vec<String> = args
         .iter()

@@ -776,7 +776,7 @@ state-bindings := ((name init) ...) | [name init ...]
 |---|---|---|---|
 | =:each-exit= | =:allow= | 合法 | 每次离开跑 =:after=，重入时重放 =:before=（=dynamic-wind=） |
 | =:once= | =:allow= | 合法 | =:after= 至多执行一次，允许后续续体重入且不再重放（=unwind-protect= / =finally=） |
-| =:once= | =:deny= | 合法 | =:after= 至多执行一次；释放后若续体试图重入立即报 =continuation-reentered-released-resource=（=with-open= / =with-lock= / =with-transaction= 默认） |
+| =:once= | =:deny= | 合法 | =:after= 至多执行一次；释放后若续体试图重入立即报 =continuation-reentered-released-resource=（当前已实现的 =with-open=／=with-file= 默认；=with-lock=／=with-transaction= 仍是目标宏） |
 | =:each-exit= | =:deny= | *拒绝* | 进入前即报 =invalid-extent-option-combination= |
 
 - *ADR-088 清理合同*：可恢复操作先暂挂，原激活继续时无需重跑钩子；中止型操作先清理再进入子句。子句退出、逃逸、终止或 =discard= 清理本段仍持有的挂起范围。一次性放电令牌防止重复执行。

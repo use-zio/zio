@@ -5,7 +5,7 @@ name = "zio-lang"
 # track [workspace.package] in the root Cargo.toml — tools/bump-version.sh
 # now owns that sync point, and pyproject.toml keeps dynamic = ["version"]
 # so the wheel cannot drift from this number.
-version = "0.7.5"
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/use-zio/zio"
@@ -35,7 +35,7 @@ path = "src/lib.rs"
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "abi3-py39"] }
 # Path dep on the workspace's core crate, kept semantically identical to
 # the workspace entry (same version requirement, default-features off).
-zio-core = { version = "0.7.5", path = "../../../langs/core", default-features = false }
+zio-core = { version = "0.0.1", path = "../../../langs/core", default-features = false }
 parking_lot = "0.12"
 
 [features]

@@ -163,7 +163,10 @@ fn throw_to_is_caught_at_the_suspended_point_and_the_slice_continues() {
            (:boom [] (throw-to #'resume \"injected\")))",
     );
     let text = format!("{value}");
-    assert!(text.contains("caught") && text.contains("injected"), "{text}");
+    assert!(
+        text.contains("caught") && text.contains("injected"),
+        "{text}"
+    );
 }
 
 /// An instance the restored chain does not match propagates the typed
@@ -288,7 +291,6 @@ fn once_gate_stays_consumed_when_the_thunk_raises_into_the_slice() {
     assert!(text.contains("refused"), "{text}");
     assert!(!text.contains("again"), "{text}");
 }
-
 
 // ── 5. discard: close gate, aliases, idempotence ────────────────────────
 

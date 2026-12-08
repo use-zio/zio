@@ -15,8 +15,7 @@ use zio_core::error::EvalError;
 use zio_core::interpreter;
 use zio_core::value::Value;
 
-#[path = "face_support.rs"]
-mod face_support;
+use crate::face_support;
 
 #[derive(Debug, Clone, Copy)]
 enum Face {
@@ -240,11 +239,7 @@ fn the_builtin_surface_has_no_open_extension_point() {
 fn standard_class_is_its_own_class() {
     // 元对象闭环的底：StandardClass 自身为自身的类。
     let v = value("(eq? (class-of StandardClass) StandardClass)");
-    assert_eq!(
-        v,
-        Value::Boolean(true),
-        "the meta bottom closes on itself"
-    );
+    assert_eq!(v, Value::Boolean(true), "the meta bottom closes on itself");
 }
 
 #[test]

@@ -49,15 +49,14 @@ struct LayerRegistry {
     next_set: u32,
 }
 
-static REGISTRY: std::sync::LazyLock<Mutex<LayerRegistry>> =
-    std::sync::LazyLock::new(|| {
-        Mutex::new(LayerRegistry {
-            layers: HashMap::new(),
-            sets: HashMap::new(),
-            next_layer: 0,
-            next_set: 0,
-        })
-    });
+static REGISTRY: std::sync::LazyLock<Mutex<LayerRegistry>> = std::sync::LazyLock::new(|| {
+    Mutex::new(LayerRegistry {
+        layers: HashMap::new(),
+        sets: HashMap::new(),
+        next_layer: 0,
+        next_set: 0,
+    })
+});
 
 /// Register a freshly defined layer and return its interned id.
 pub fn define_layer(name: String, supers: Vec<u32>) -> u32 {
@@ -345,9 +344,7 @@ mod tests {
         let a = define_layer("A".into(), vec![]);
         let b = define_layer("B".into(), vec![]);
         // with-layers [A B] ≡ nested A { B { } } → B wins.
-        let frames = vec![LayerFrame::Activate {
-            ids: vec![a, b],
-        }];
+        let frames = vec![LayerFrame::Activate { ids: vec![a, b] }];
         assert_eq!(fold_direct(&frames), vec![b, a]);
     }
 

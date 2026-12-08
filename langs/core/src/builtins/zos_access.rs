@@ -171,7 +171,6 @@ fn is_kernel_private_object(value: &Value) -> bool {
         || crate::builtins::protocols::is_protocol_object(value)
 }
 
-
 /// (slot-value instance slot-name) → value
 pub fn slot_value_fn(args: &[Value], engine: &dyn EvalEngine) -> Result<Value, EvalError> {
     if args.len() != 2 {

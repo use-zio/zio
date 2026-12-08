@@ -9,7 +9,6 @@
 //! reaches the refusal.
 
 use std::fs;
-use std::path::PathBuf;
 
 use zio_core::bootstrap::{self, ModuleRoots};
 use zio_core::bytecode;
@@ -25,8 +24,10 @@ fn run_ast(ctx: &EvalContext, name: &str, src: &str) -> Result<Value, EvalError>
     bootstrap::eval_source(ctx, name, src)
 }
 
-const FACES: [(&str, fn(&EvalContext, &str, &str) -> Result<Value, EvalError>); 2] =
-    [("vm", run_vm), ("ast", run_ast)];
+const FACES: [(
+    &str,
+    fn(&EvalContext, &str, &str) -> Result<Value, EvalError>,
+); 2] = [("vm", run_vm), ("ast", run_ast)];
 
 /// A production run: the same assembly `script_ctx` builds. No dev
 /// reload opt-in.
@@ -36,7 +37,7 @@ fn prod_ctx() -> EvalContext {
     ctx
 }
 
-/// A development run: exactly what the CLI `repl_ctx` builds.
+/// A development run: exactly what the CLI `repl_ctx_from` builds.
 fn dev_ctx() -> EvalContext {
     let ctx = prod_ctx();
     ctx.set_dev_module_reload(true);
@@ -174,8 +175,12 @@ fn loader_file_module_reentering_written_name_is_exempt() {
     for (face, run) in FACES {
         let ctx = bootstrap::language_context(roots.clone()).expect("language context");
         ctx.set_depth_ceiling(zio_core::harness::DEFAULT_RUN_DEPTH);
-        let value = run(&ctx, "script", "(require [app/wrapped :refer []]) app/wrapped/tag")
-            .unwrap_or_else(|e| panic!("{face}: file module load failed: {e}"));
+        let value = run(
+            &ctx,
+            "script",
+            "(require [app/wrapped :refer []]) app/wrapped/tag",
+        )
+        .unwrap_or_else(|e| panic!("{face}: file module load failed: {e}"));
         assert_eq!(value, Value::String("w1".into()), "{face}");
     }
     let _ = fs::remove_dir_all(&dir);

@@ -16,7 +16,7 @@ set -euo pipefail
 #
 # Archive names keep the pack- prefix. Do NOT point this output at
 # the native dist/ tree: release-info first_archive globs dist/*
-# lexicographically and pack-*.tar.gz would win over zio-linux-*
+# lexicographically and pack-*.tar.gz would win over zio-<version>-<target>*
 # without a manifest.json. Native dist archives are integrated
 # separately.
 #

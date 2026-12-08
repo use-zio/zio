@@ -3,6 +3,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+// ADR-076/077: espidf (riscv32imc) has no AtomicU64 in std.
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
+
 use crate::context::EvalEngine;
 use crate::env::Env;
 use crate::error::EvalError;
@@ -194,7 +200,7 @@ impl ZosInstance {
 /// The process-wide object identity counter (ADR-087 决定 3: every heap
 /// object carries a unique identity, so `eq?` never confuses two of
 /// them).
-static NEXT_OBJECT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_OBJECT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Mint the next unique object identity.
 pub fn next_object_identity() -> u64 {
@@ -1071,7 +1077,11 @@ impl Hash for Value {
                 std::mem::discriminant(self).hash(state);
                 // The signed zeros are one value under `=` (R-VAL-11),
                 // bits (R-VAL-10: NaN 自等自散列).
-                let bits = if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() };
+                let bits = if *f == 0.0 {
+                    0.0f64.to_bits()
+                } else {
+                    f.to_bits()
+                };
                 bits.hash(state);
             }
             Value::DsRef(s) => {
@@ -1574,7 +1584,9 @@ mod tests {
     #[test]
     fn test_float_equality() {
         assert_eq!(Value::Float(f64::NAN), Value::Float(f64::NAN));
-        assert_ne!(Value::Float(0.0), Value::Float(-0.0));
+        // ADR-087 决定 3 / R-VAL-11: the two signed zeros are one value,
+        // and a NaN is equal only to a same-bit NaN (asserted above).
+        assert_eq!(Value::Float(0.0), Value::Float(-0.0));
     }
 
     #[test]

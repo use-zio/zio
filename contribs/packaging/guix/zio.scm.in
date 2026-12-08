@@ -1,0 +1,67 @@
+;;; Guix package definition for Zio.
+;;;
+;;; This file is a TEMPLATE and lives at contribs/packaging/guix/.
+;;; The release job renders it with the exact version, the exact archive
+;;; URL and the exact sha256 (hex) of that archive, then publishes the
+;;; result as `zio.scm`. A placeholder that survives rendering is a
+;;; broken package, so the render step fails on leftovers.
+;;;
+;;; The package wraps the prebuilt x86_64 glibc core archive
+;;; (`zio-<version>-x86_64-unknown-linux-gnu.tar.gz`): the archive
+;;; already carries the language binary, the standard library and the
+;;; toolchain sources it loads at runtime, so this definition unpacks it
+;;; whole instead of rebuilding the compiler. `zio-lsp` and `zio-mcp`
+;;; are separate releases and are not packaged here.
+;;;
+;;; Build a rendered file with:
+;;;
+;;;   guix build -f zio.scm
+
+(use-modules (guix packages)
+             (guix download)
+             (guix base16)
+             (guix build-system trivial)
+             (guix licenses)
+             (gnu packages base)
+             (gnu packages compression))
+
+(package
+  (name "zio")
+  (version "{{VERSION}}")
+  (source (origin
+            (method url-fetch)
+            (uri "{{URL}}")
+            ;; (guix base16) exports the hex decoder under this name.
+            (sha256 (base16-string->bytevector "{{SHA256_HEX}}"))))
+  (build-system trivial-build-system)
+  (arguments
+   (list
+    #:modules '((guix build utils))
+    #:builder
+    '(begin
+       (use-modules (guix build utils))
+       (let* ((out (assoc-ref %outputs "out"))
+              (src (assoc-ref %build-inputs "source"))
+              (tar (assoc-ref %build-inputs "tar"))
+              (gzip (assoc-ref %build-inputs "gzip")))
+         (mkdir-p out)
+         ;; The archive unpacks to {{ARCHIVE_DIR}}/, whose name is the
+         ;; archive basename; strip it so bin/ and share/ land directly
+         ;; in the output.  The trivial build system has no implicit
+         ;; PATH, so point tar at the gzip we ship as an input.
+         (setenv "PATH" (string-append tar "/bin:" gzip "/bin"))
+         (invoke (string-append tar "/bin/tar")
+                 "--strip-components=1" "-xzf" src "-C" out)))))
+  (native-inputs
+   (list tar gzip))
+  (supported-systems '("x86_64-linux"))
+  (synopsis "General-purpose Lisp with macros, a self-hosted compiler and native tooling")
+  (description
+   "Zio is a general-purpose Lisp with macros, a self-hosted compiler and
+native/WebAssembly tooling.  This package installs the prebuilt language
+distribution: the @code{zio} entry point together with the standard
+library and the toolchain sources it loads at runtime.  The @code{zio-lsp}
+language server and the @code{zio-mcp} execution service are separate
+releases and are not part of this package.")
+  (home-page "https://github.com/use-zio/zio")
+  (license license:expat))

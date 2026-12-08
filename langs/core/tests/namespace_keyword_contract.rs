@@ -93,8 +93,8 @@ fn scoped_current_module_keyword() {
     let root = Root::new("scoped");
     let script = "(require [app/http/server :refer []]) app/http/server/kw";
     for (face, run) in BOTH_FACES {
-        let value = run(&root, "script", script)
-            .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
+        let value =
+            run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         assert_eq!(value, kw("app/http/server/ready"), "{face} face");
     }
 }
@@ -110,8 +110,8 @@ fn quoted_namespace_keyword_expands() {
     // script-level refusal the scoped test pins).
     let script = "(require [app/http/server :refer []]) app/http/server/quoted";
     for (face, run) in BOTH_FACES {
-        let value = run(&root, "script", script)
-            .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
+        let value =
+            run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         let items = match &value {
             Value::Vector(items) => items.iter().cloned().collect::<Vec<_>>(),
             other => panic!("{face} face: expected vector, got {other:?}"),
@@ -128,7 +128,11 @@ fn quoted_namespace_keyword_expands() {
         let Value::Vector(inner) = &items[2] else {
             panic!("{face} face: expected vector, got {:?}", items[2])
         };
-        assert_eq!(inner[0], kw("app/http/server/ready"), "{face} quoted vector");
+        assert_eq!(
+            inner[0],
+            kw("app/http/server/ready"),
+            "{face} quoted vector"
+        );
     }
 }
 
@@ -139,8 +143,8 @@ fn alias_keyword_expands_to_canonical_path() {
     let root = Root::new("alias");
     let script = "(require [app/user :refer []]) app/user/alias-kw";
     for (face, run) in BOTH_FACES {
-        let value = run(&root, "script", script)
-            .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
+        let value =
+            run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         assert_eq!(value, kw("zio/json/ok"), "{face} face");
     }
 }
@@ -175,8 +179,8 @@ fn keyword_head_uses_expanded_key() {
     let script = "(require [app/http/server :refer []]) \
                   (app/http/server/head app/http/server/tag-map)";
     for (face, run) in BOTH_FACES {
-        let value = run(&root, "script", script)
-            .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
+        let value =
+            run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         assert_eq!(value, Value::Integer(41), "{face} face");
     }
 }
@@ -188,8 +192,8 @@ fn missing_alias_is_typed_refusal() {
     let root = Root::new("missing-alias");
     let script = "(require [app/missing :refer []]) 1";
     for (face, run) in BOTH_FACES {
-        let error = run(&root, "script", script)
-            .expect_err("{face} face: missing alias must be refused");
+        let error =
+            run(&root, "script", script).expect_err("{face} face: missing alias must be refused");
         let message = error.to_string();
         assert!(
             message.contains("::nope/x") && message.contains("json"),
@@ -204,8 +208,8 @@ fn empty_member_is_typed_refusal() {
     let root = Root::new("empty-member");
     for (face, run) in BOTH_FACES {
         for token in ["::", "::json/"] {
-            let error = run(&root, "script", token)
-                .expect_err("{face} face: {token} must be refused");
+            let error =
+                run(&root, "script", token).expect_err("{face} face: {token} must be refused");
             assert!(
                 error.to_string().contains("empty member"),
                 "{face} face typed refusal for {token}, got: {error}"
@@ -227,8 +231,8 @@ fn external_invocation_keeps_defining_module_literal() {
                   (require [app/user :refer []]) \
                   [app/user/alias-kw ::json/ok]";
     for (face, run) in BOTH_FACES {
-        let value = run(&root, "script", script)
-            .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
+        let value =
+            run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         let Value::Vector(items) = &value else {
             panic!("{face} face: expected vector, got {value:?}")
         };
@@ -260,8 +264,8 @@ fn plain_keywords_are_unchanged() {
                   [:foo ':foo {:foo 1} (get {:foo 5} :foo) (= :a :a) \
                    app/http/server/kw]";
     for (face, run) in BOTH_FACES {
-        let value = run(&root, "script", script)
-            .unwrap_or_else(|e| panic!("{face} face failed: {e}"));
+        let value =
+            run(&root, "script", script).unwrap_or_else(|e| panic!("{face} face failed: {e}"));
         let Value::Vector(items) = &value else {
             panic!("{face} face: expected vector, got {value:?}")
         };

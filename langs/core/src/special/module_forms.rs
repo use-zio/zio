@@ -247,10 +247,7 @@ pub(crate) fn ensure_module_loaded(
             let name = module.name.clone();
             engine.register_module(module);
             return engine.find_module(&name).ok_or_else(|| {
-                EvalError::custom(format!(
-                    "module not found after load: {}",
-                    name.join(".")
-                ))
+                EvalError::custom(format!("module not found after load: {}", name.join(".")))
             });
         }
         // No package-aware loader: the legacy refusals hold.
@@ -423,9 +420,7 @@ pub(crate) fn install_require_spec(
         if let Some(macro_value) = macro_value {
             defsite_macros.push(macro_value);
         }
-        if let Err(error) =
-            env.set_imported_slots(target, fn_value, value, &source, re_import)
-        {
+        if let Err(error) = env.set_imported_slots(target, fn_value, value, &source, re_import) {
             for (name, snapshot) in &snapshots {
                 env.restore_import_slot(name, snapshot);
             }
@@ -500,15 +495,6 @@ fn install_defsite_deps(env: &Gc<Env>, macro_value: &Value) {
     }
 }
 
-/// Install one v1 `reexport` entry (R-MOD-13): the re-exported names
-/// land in this module's env as imports and join its export table.
-/// Returns the names to export.
-///
-/// Transactional like `install_require_spec`: every name is checked
-/// against the source module's export surface and against this env's
-/// bindings before the first import lands, and a failure restores the
-/// slots it overwrote.
-
 /// ADR-087 prelude 定制: install the header's prelude mask into `scope`,
 /// validating every `:exclude` name against the ONE published prelude
 /// surface — the shared base env the bootstrap assembles. A name that is
@@ -549,6 +535,15 @@ pub(crate) fn install_prelude_mask(
     }
     Ok(())
 }
+
+/// Install one v1 `reexport` entry (R-MOD-13): the re-exported names
+/// land in this module's env as imports and join its export table.
+/// Returns the names to export.
+///
+/// Transactional like `install_require_spec`: every name is checked
+/// against the source module's export surface and against this env's
+/// bindings before the first import lands, and a failure restores the
+/// slots it overwrote.
 pub(crate) fn install_reexport(
     env: &Gc<Env>,
     reexport: &crate::module::ReexportSpec,
@@ -563,8 +558,7 @@ pub(crate) fn install_reexport(
         reexport.names.clone()
     };
     let re_import = env.is_required(&source);
-    let mut resolved: Vec<(String, Option<Value>, Option<Value>)> =
-        Vec::with_capacity(names.len());
+    let mut resolved: Vec<(String, Option<Value>, Option<Value>)> = Vec::with_capacity(names.len());
     for name in &names {
         if !module.exports.contains(name) {
             return Err(EvalError::custom(format!(
@@ -589,13 +583,9 @@ pub(crate) fn install_reexport(
     let mut defsite_macros: Vec<Value> = Vec::new();
     for (name, fn_value, value) in resolved {
         snapshots.push((name.clone(), env.snapshot_import_slot(&name)));
-        if let Some(macro_value) =
-            fn_value.as_ref().filter(|v| is_hygienic_rules_macro(v))
-        {
+        if let Some(macro_value) = fn_value.as_ref().filter(|v| is_hygienic_rules_macro(v)) {
             defsite_macros.push(macro_value.clone());
-        } else if let Some(macro_value) =
-            value.as_ref().filter(|v| is_hygienic_rules_macro(v))
-        {
+        } else if let Some(macro_value) = value.as_ref().filter(|v| is_hygienic_rules_macro(v)) {
             defsite_macros.push(macro_value.clone());
         }
         if let Err(error) =
@@ -614,8 +604,6 @@ pub(crate) fn install_reexport(
     env.note_required(&source);
     Ok(installed)
 }
-
-
 
 // ── export ────────────────────────────────────────────────────────
 
@@ -1020,7 +1008,8 @@ fn scope_owner(env: &Gc<Env>) -> Option<Gc<Env>> {
 pub(crate) fn expand_ns_keyword_in_env(raw: &str, env: &Gc<Env>) -> Result<String, EvalError> {
     // The scope is cloned out of the borrow before the owning `Gc`
     // temporary drops: `module_scope()` hands out a `Ref` tied to it.
-    let scope = scope_owner(env).and_then(|owner| owner.module_scope().map(|scope| (*scope).clone()));
+    let scope =
+        scope_owner(env).and_then(|owner| owner.module_scope().map(|scope| (*scope).clone()));
     match scope {
         Some(scope) => crate::module::expand_namespace_keyword(raw, Some(&scope)),
         None => crate::module::expand_namespace_keyword(raw, None),

@@ -1,0 +1,262 @@
+;; Self-hosted Zio language server (stdio, Content-Length framed).
+;;
+;; Source of truth: this program is the shipped `zio-lsp` when
+;; `tools/build.sh lsp` builds it from this file.
+;; It analyzes source as data with `read-syntax`; it never evaluates
+;; the edited document.
+
+(def documents {})
+
+(defn send [message]
+  (let [body (json-stringify message)]
+    (write-stdout (str "Content-Length: " (buffer-length (bytes body)) "\r\n\r\n" body))))
+
+(defn parse-length [line]
+  (let* [trimmed (str-trim line)
+         colon (str-index-of trimmed ":")]
+    (if (< colon 0)
+      nil
+      (string->number (str-trim (subs trimmed (+ colon 1) (count trimmed)))))))
+
+(defn read-headers [length]
+  (let [line (read-line)]
+    (if (nil? line)
+      nil
+      (let [trimmed (str-trim line)]
+        (if (= "" trimmed)
+          length
+          (if (str-starts-with? (str-lower trimmed) "content-length:")
+            (read-headers (parse-length trimmed))
+            (read-headers length)))))))
+
+(defn read-message []
+  (let [length (read-headers nil)]
+    (if (nil? length)
+      nil
+      (json-parse (read-stdin-bytes length)))))
+
+(defn point [line char]
+  {:line line :character char})
+
+(defn span-line [span]
+  (- (get span :line) 1))
+
+(defn span-char [span]
+  (- (get span :col) 1))
+
+(defn span-range [node]
+  (let* [span (get node :span)
+         line (span-line span)
+         char (span-char span)
+         value (get node :value)
+         width (if (string? value) (count value) 1)]
+    {:start (point line char)
+     :end (point line (+ char width))}))
+
+(defn def-form? [head]
+  (or (= head "defn")
+      (= head "defun")
+      (= head "def")
+      (= head "defmacro")
+      (= head "defclass")
+      (= head "defgeneric")
+      (= head "defmethod")))
+
+(defn definition-of [node]
+  (if (not= (get node :kind) :list)
+    nil
+    (let [children (get node :children)]
+      (if (< (count children) 2)
+        nil
+        (let [head (get (nth children 0) :value)
+              name-node (nth children 1)]
+          (if (and (def-form? head) (= (get name-node :kind) :symbol))
+            {:name (get name-node :value)
+             :node name-node
+             :container node}
+            nil))))))
+
+(defn definitions [nodes]
+  (filter (fn [entry] (not (nil? entry)))
+          (map #'definition-of nodes)))
+
+(defn symbol-of [entry]
+  {:name (get entry :name)
+   :kind 12
+   :range (span-range (get entry :container))
+   :selectionRange (span-range (get entry :node))})
+
+(defn find-in-children [children line char index]
+  (if (>= index (count children))
+    nil
+    (let [found (find-at (nth children index) line char)]
+      (if (nil? found)
+        (find-in-children children line char (+ index 1))
+        found))))
+
+(defn find-at [node line char]
+  (if (= (get node :kind) :symbol)
+    (let* [span (get node :span)
+           node-line (span-line span)
+           node-char (span-char span)
+           width (count (get node :value))]
+      (if (and (= node-line line)
+               (>= char node-char)
+               (< char (+ node-char width)))
+        node
+        nil))
+    (find-in-children (get node :children) line char 0)))
+
+(defn find-symbol [nodes line char index]
+  (if (>= index (count nodes))
+    nil
+    (let [found (find-at (nth nodes index) line char)]
+      (if (nil? found)
+        (find-symbol nodes line char (+ index 1))
+        found))))
+
+(defn find-definition [entries name index]
+  (if (>= index (count entries))
+    nil
+    (let [entry (nth entries index)]
+      (if (= (get entry :name) name)
+        entry
+        (find-definition entries name (+ index 1))))))
+
+(defn collect-refs [node name acc]
+  (let [hit (if (and (= (get node :kind) :symbol)
+                     (= (get node :value) name))
+              (conj acc node)
+              acc)]
+    (loop [children (get node :children) index 0 out hit]
+      (if (>= index (count children))
+        out
+        (recur children (+ index 1) (collect-refs (nth children index) name out))))))
+
+(defn refs [nodes name]
+  (loop [index 0 out []]
+    (if (>= index (count nodes))
+      out
+      (recur (+ index 1) (collect-refs (nth nodes index) name out)))))
+
+(defn location [uri node]
+  {:uri uri :range (span-range node)})
+
+(defn document-text [uri]
+  (get documents uri ""))
+
+(defn document-nodes [uri]
+  (read-syntax (document-text uri) uri))
+
+(defn handle-initialize [id]
+  (send {:jsonrpc "2.0"
+         :id id
+         :result {:capabilities {:positionEncoding "utf-16"
+                                 :textDocumentSync 1
+                                 :documentSymbolProvider true
+                                 :definitionProvider true
+                                 :referencesProvider true
+                                 :documentFormattingProvider true}
+                  :serverInfo {:name "zio-lsp" :version "0.1.0"}}}))
+
+(defn handle-open [params]
+  (let* [document (get params "textDocument" {})
+        uri (get document "uri" "")]
+    (set! documents (assoc documents uri (get document "text" "")))
+    (send {:jsonrpc "2.0"
+           :method "textDocument/publishDiagnostics"
+           :params {:uri uri :diagnostics []}})))
+
+(defn handle-change [params]
+  (let* [document (get params "textDocument" {})
+         uri (get document "uri" "")
+         changes (get params "contentChanges" [])
+         last (if (> (count changes) 0) (nth changes (- (count changes) 1)) {})
+         text (get last "text" "")]
+    (set! documents (assoc documents uri text))
+    (send {:jsonrpc "2.0"
+           :method "textDocument/publishDiagnostics"
+           :params {:uri uri :diagnostics []}})))
+
+(defn handle-close [params]
+  (let [uri (get (get params "textDocument" {}) "uri" "")]
+    (set! documents (dissoc documents uri))))
+
+(defn handle-symbols [id params]
+  (let [uri (get (get params "textDocument" {}) "uri" "")]
+    (send {:jsonrpc "2.0"
+           :id id
+           :result (map #'symbol-of (definitions (document-nodes uri)))})))
+
+(defn handle-definition [id params]
+  (let* [uri (get (get params "textDocument" {}) "uri" "")
+         position (get params "position" {})
+         line (get position "line" 0)
+         char (get position "character" 0)
+         nodes (document-nodes uri)
+         symbol (find-symbol nodes line char 0)]
+    (if (nil? symbol)
+      (send {:jsonrpc "2.0" :id id :result nil})
+      (let [target (find-definition (definitions nodes) (get symbol :value) 0)]
+        (send {:jsonrpc "2.0" :id id
+               :result (if (nil? target) nil (location uri (get target :node)))})))))
+
+(defn handle-references [id params]
+  (let* [uri (get (get params "textDocument" {}) "uri" "")
+         position (get params "position" {})
+         line (get position "line" 0)
+         char (get position "character" 0)
+         nodes (document-nodes uri)
+         symbol (find-symbol nodes line char 0)]
+    (if (nil? symbol)
+      (send {:jsonrpc "2.0" :id id :result []})
+      (send {:jsonrpc "2.0" :id id
+             :result (map (fn [node] (location uri node))
+                          (refs nodes (get symbol :value)))}))))
+
+(defn handle-formatting [id params]
+  (let* [uri (get (get params "textDocument" {}) "uri" "")
+         text (document-text uri)
+         formatted (format-source text)
+         lines (count (str-split "\n" text))]
+    (send {:jsonrpc "2.0" :id id
+           :result [{:range {:start (point 0 0) :end (point lines 0)}
+                     :newText formatted}]})))
+
+(defn dispatch [message]
+  (let [id (get message "id" nil)
+        method (get message "method" "")]
+    (if (= method "initialize")
+      (handle-initialize id)
+      (if (= method "initialized")
+        nil
+        (if (= method "textDocument/didOpen")
+          (handle-open (get message "params" {}))
+          (if (= method "textDocument/didChange")
+            (handle-change (get message "params" {}))
+            (if (= method "textDocument/didClose")
+              (handle-close (get message "params" {}))
+              (if (= method "textDocument/documentSymbol")
+            (handle-symbols id (get message "params" {}))
+            (if (= method "textDocument/definition")
+              (handle-definition id (get message "params" {}))
+              (if (= method "textDocument/references")
+                (handle-references id (get message "params" {}))
+                (if (= method "textDocument/formatting")
+                  (handle-formatting id (get message "params" {}))
+                  (if (= method "shutdown")
+                    (send {:jsonrpc "2.0" :id id :result nil})
+                    (if (= method "exit")
+                      :exit
+                      (if (not (nil? id))
+                        (send {:jsonrpc "2.0" :id id
+                               :error {:code -32601 :message (str "method not found: " method)}})
+                        nil))))))))))))))
+
+(loop [message (read-message)]
+  (if (nil? message)
+    nil
+    (let [outcome (dispatch message)]
+      (if (= outcome :exit)
+        nil
+        (recur (read-message))))))

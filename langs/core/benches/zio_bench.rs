@@ -72,9 +72,8 @@ fn verify_vm(ctx: &EvalContext, module: &Value, expected: &str, label: &str) {
 /// state that drifts across iterations would silently become a cheap
 /// error path, so the shape is asserted every time.
 fn timed_vm(ctx: &EvalContext, module: &Value, label: &str) -> Value {
-    let value = bytecode::execute_module(ctx, module)
-        .unwrap_or_else(|e| panic!("{label}: measured run failed: {e}"));
-    value
+    bytecode::execute_module(ctx, module)
+        .unwrap_or_else(|e| panic!("{label}: measured run failed: {e}"))
 }
 
 /// A full language context with the stdlib and the compiled frontend

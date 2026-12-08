@@ -26,4 +26,4 @@ Zio 的元循环解释器（reader/evaluator/expander）与自宿编译器都是
 
 * 延伸阅读
 
-这些立场逐条落在[[/map/][语言地图]]的节点里；正式决定见仓库 `docs/design/adrs.org`；历史背景与取舍在 `docs/blog/`。
+这些立场逐条落在[[/map/][语言地图]]的节点里；正式决定见仓库 `docs/design/adrs.org`；动机与取舍见 `docs/design/language-rationale.org`。

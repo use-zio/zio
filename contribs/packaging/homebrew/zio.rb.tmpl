@@ -1,0 +1,83 @@
+# Homebrew formula for Zio.
+#
+# This file is a TEMPLATE and lives at contribs/packaging/homebrew/.
+# The release job renders it with the exact version and the exact
+# sha256 of each published archive, and attaches the result to the
+# GitHub release as `zio.rb`. A formula with a placeholder checksum is
+# not a formula — it is a broken install — so the template carries no
+# default and the render step fails when a checksum is missing.
+#
+# The archives are the same ones the npm CLI and the installers fetch:
+# one tar.gz per target, named `<component>-<version>-<target>.tar.gz`,
+# each with a `.sha256` sidecar. The formula points at the release URL
+# for the exact tag, so `brew install` fetches the bytes this release
+# published and nothing else.
+#
+# Only the language distribution (`zio`) is packaged here. The
+# `zio-lsp` language server and the `zio-mcp` execution service are
+# separate releases and are not installed by this formula.
+
+class Zio < Formula
+  desc "General-purpose Lisp with macros, a self-hosted compiler and native tooling"
+  homepage "https://github.com/use-zio/zio"
+  version "{{VERSION}}"
+  license "MIT"
+
+  on_macos do
+    if Hardware::CPU.arm?
+      url "{{BASE_URL}}/zio-{{VERSION}}-aarch64-apple-darwin.tar.gz"
+      sha256 "{{SHA256_MACOS_AARCH64}}"
+    else
+      url "{{BASE_URL}}/zio-{{VERSION}}-x86_64-apple-darwin.tar.gz"
+      sha256 "{{SHA256_MACOS_X86_64}}"
+    end
+  end
+
+  on_linux do
+    if Hardware::CPU.arm?
+      url "{{BASE_URL}}/zio-{{VERSION}}-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "{{SHA256_LINUX_AARCH64}}"
+    else
+      url "{{BASE_URL}}/zio-{{VERSION}}-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "{{SHA256_LINUX_X86_64}}"
+    end
+  end
+
+  def install
+    # The archive carries the language distribution: bin/ with the `zio`
+    # launcher and share/ with the standard library and the toolchain
+    # sources it loads at runtime. The tree is installed whole, because a
+    # launcher that cannot find its stdlib is not an installation. The
+    # language server and the execution service are separate releases and
+    # are not installed by this formula.
+    root = if Dir["*"].length == 1 && File.directory?(Dir["*"].first)
+             Dir["*"].first
+           else
+             "."
+           end
+    libexec.install Dir["#{root}/*"]
+    bin.install_symlink libexec/"bin/zio"
+
+    # The installed tree finds its own standard library through
+    # ZIO_PATH; a Homebrew install points it at the tree it landed in.
+    (libexec/"bin/zio-env.sh").chmod 0755
+    (bin/"zio-env.sh").write <<~SH
+      export ZIO_PATH="#{libexec}/share/zio"
+      export PATH="#{libexec}/bin:$PATH"
+    SH
+  end
+
+  def caveats
+    <<~EOS
+      The `zio` launcher reads its standard library from ZIO_PATH. The
+      `zio-env.sh` script in the same bin directory sets that variable
+      and puts the launcher on PATH:
+
+        source #{bin}/zio-env.sh
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/zio version --json")
+  end
+end

@@ -26,12 +26,18 @@ const REPO = "use-zio/zio";
 const VERSION = require("./package.json").version;
 const BASE = `https://github.com/${REPO}/releases/download/v${VERSION}`;
 
+// Release archives are named <component>-<version>-<target>.<ext>: the
+// version is part of the basename, and so is the full Rust target
+// triple, which is also the name of the directory the archive unpacks
+// to. This wrapper resolves the five host pairs below out of the seven
+// native targets the release publishes; the musl Linux builds are
+// reachable only by downloading them from the release directly.
 const TARGETS = {
-  "linux-x64": "zio-linux-x86_64.tar.gz",
-  "linux-arm64": "zio-linux-aarch64.tar.gz",
-  "darwin-x64": "zio-macos-x86_64.tar.gz",
-  "darwin-arm64": "zio-macos-aarch64.tar.gz",
-  "win32-x64": "zio-windows-x86_64.zip",
+  "linux-x64": `zio-${VERSION}-x86_64-unknown-linux-gnu.tar.gz`,
+  "linux-arm64": `zio-${VERSION}-aarch64-unknown-linux-gnu.tar.gz`,
+  "darwin-x64": `zio-${VERSION}-x86_64-apple-darwin.tar.gz`,
+  "darwin-arm64": `zio-${VERSION}-aarch64-apple-darwin.tar.gz`,
+  "win32-x64": `zio-${VERSION}-x86_64-pc-windows-msvc.zip`,
 };
 
 const key = `${process.platform}-${process.arch}`;

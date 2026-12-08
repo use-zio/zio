@@ -766,7 +766,10 @@ fn threading_splices_inline_caller_data_verbatim() {
         // pattern variable `x` must not leak into the caller's fn
         // parameter — the corrupted expansion (fn [[1 2 3]] …) used to
         // die in destructuring validation.
-        ("(->> [1 2 3] (map #'inc) (map (fn [x] (* x x))))", "(4 9 16)"),
+        (
+            "(->> [1 2 3] (map #'inc) (map (fn [x] (* x x))))",
+            "(4 9 16)",
+        ),
         // First-step inline fn.
         ("(->> [1 2 3] (map (fn [x] (* x x))))", "(1 4 9)"),
         // -> and call steps with inline fns.
@@ -800,7 +803,11 @@ fn threading_splices_inline_caller_data_verbatim() {
     ] {
         for (face, result) in [("ast", run(src)), ("vm", vm_run(src))] {
             let value = result.unwrap_or_else(|e| panic!("{face}: {src} failed: {e}"));
-            assert_eq!(value.to_string(), expected, "{face}: {src} produced {value}");
+            assert_eq!(
+                value.to_string(),
+                expected,
+                "{face}: {src} produced {value}"
+            );
         }
     }
 }

@@ -257,5 +257,5 @@ M1 Phase 5 将完成以下收口：
 * 导航与权威参考
 
 - 目录：[[file:index.org][Zio 语言手册首页]] · 下一章：[[file:02-lisp2-bindings-params.org][第 2 章：彻底 Lisp-2 双槽模型、绑定、参数表与解构]]
-- 总纲契约：[[file:v01-syntax-and-features.org][Zio v0.1 首版语法与特性全景]]
+- 路线与冻结裁决：[[file:07-vm-artifacts-roadmap.org][第 7 章：单一 VM、18 核心特殊形式与演进蓝图]] · [[file:../design/adrs.org][ADR-087／ADR-088]]
 - 权威设计规范：[[file:../design/spec/01-notation.org][spec/01-notation]] · [[file:../design/spec/02-values.org][spec/02-values]] · [[file:../design/spec/03-numbers.org][spec/03-numbers]] · [[file:../design/drafts/adr-087-v1-core-freeze.org][ADR-087]]

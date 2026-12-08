@@ -41,7 +41,11 @@
 //!   identity mismatch — never a later symbol-not-found.
 use crate::error::EvalError;
 use crate::gc::{Gc, Trace};
-use crate::value::{ObjectCell, Value};
+use crate::value::Value;
+#[cfg(target_os = "espidf")]
+use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+use std::sync::atomic::AtomicU64;
 
 /// The opaque `defassembly` declaration: the single source of truth for
 /// one assembly's lanes and version. Lives behind `Value::Object`, so
@@ -149,8 +153,7 @@ impl std::fmt::Display for AssemblyDeclaration {
 /// The declaration ordinal counter: bare, monotonic, no clock and no
 /// randomness. Process-local by design — the portable version identity
 /// is the declaration's `source`, never this number.
-static ASSEMBLY_DECL_COUNTER: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static ASSEMBLY_DECL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// The defsite lane key the declaration registry lives under: the
 /// assembly's own name plus the owning env's defsite identity — the
@@ -183,7 +186,11 @@ fn declaration<'a>(name: &str, value: &'a Value) -> Result<&'a AssemblyDeclarati
             value.value_type()
         )));
     };
-    match object.inner().as_any().downcast_ref::<AssemblyDeclaration>() {
+    match object
+        .inner()
+        .as_any()
+        .downcast_ref::<AssemblyDeclaration>()
+    {
         Some(declaration) => Ok(declaration),
         None => Err(EvalError::custom(format!(
             "{name} is not a defassembly value: got a {}",
@@ -209,18 +216,29 @@ pub(crate) fn assembly_seal(
     }
     let name = match &args[0] {
         Value::Symbol(s) => s.clone(),
-        other => return Err(EvalError::type_error("assembly name symbol", other.value_type())),
+        other => {
+            return Err(EvalError::type_error(
+                "assembly name symbol",
+                other.value_type(),
+            ));
+        }
     };
     let Value::Map(map) = &args[1] else {
-        return Err(EvalError::type_error("a defassembly value", args[1].value_type()));
+        return Err(EvalError::type_error(
+            "a defassembly value",
+            args[1].value_type(),
+        ));
     };
     if !map
         .get(&Value::Keyword("zio--assembly".into()))
         .is_some_and(|v| matches!(v, Value::Boolean(true)))
     {
-        return Err(EvalError::type_error("a defassembly value", args[1].value_type()));
+        return Err(EvalError::type_error(
+            "a defassembly value",
+            args[1].value_type(),
+        ));
     }
-    let mut lane = |key: &str| -> Result<Vec<Value>, EvalError> {
+    let lane = |key: &str| -> Result<Vec<Value>, EvalError> {
         match map.get(&Value::Keyword(key.into())) {
             Some(Value::Vector(items)) => Ok(items.iter().cloned().collect()),
             _ => Err(EvalError::custom(format!(
@@ -268,7 +286,12 @@ pub(crate) fn assembly_view(
     }
     let name = match &args[1] {
         Value::Symbol(s) => s.clone(),
-        other => return Err(EvalError::type_error("assembly name symbol", other.value_type())),
+        other => {
+            return Err(EvalError::type_error(
+                "assembly name symbol",
+                other.value_type(),
+            ));
+        }
     };
     let declaration = declaration(&name, &args[0])?;
     let mut view = im::HashMap::new();
@@ -328,16 +351,29 @@ pub(crate) fn assembly_check(
     }
     let name = match &args[0] {
         Value::Symbol(s) => s.clone(),
-        other => return Err(EvalError::type_error("assembly name symbol", other.value_type())),
+        other => {
+            return Err(EvalError::type_error(
+                "assembly name symbol",
+                other.value_type(),
+            ));
+        }
     };
     let pinned_decl = match &args[1] {
         Value::Integer(i) if *i >= 0 => *i as u64,
-        other => return Err(EvalError::type_error("a declaration ordinal", other.value_type())),
+        other => {
+            return Err(EvalError::type_error(
+                "a declaration ordinal",
+                other.value_type(),
+            ));
+        }
     };
     let pinned_source = match &args[2] {
         Value::String(s) => s.clone(),
         other => {
-            return Err(EvalError::type_error("a declaration source", other.value_type()))
+            return Err(EvalError::type_error(
+                "a declaration source",
+                other.value_type(),
+            ));
         }
     };
     // The runtime twin of the compile face's `interpreter/env :lookup`:
@@ -418,7 +454,12 @@ pub(crate) fn assembly_lane(
     }
     let key = match &args[1] {
         Value::Keyword(k) if k == "layers" || k == "handlers" => k.clone(),
-        other => return Err(EvalError::type_error(":layers or :handlers", other.value_type())),
+        other => {
+            return Err(EvalError::type_error(
+                ":layers or :handlers",
+                other.value_type(),
+            ));
+        }
     };
     let declaration = declaration("assembly", &args[0])?;
     let lane = match key.as_str() {
@@ -432,9 +473,9 @@ pub(crate) fn assembly_lane(
         Value::Integer(i) => {
             let index = usize::try_from(*i)
                 .map_err(|_| EvalError::custom("assembly lane index must not be negative"))?;
-            lane.get(index).cloned().ok_or_else(|| {
-                EvalError::index_out_of_bounds(index, lane.len())
-            })
+            lane.get(index)
+                .cloned()
+                .ok_or_else(|| EvalError::index_out_of_bounds(index, lane.len()))
         }
         other => Err(EvalError::type_error(
             "nil or an integer index",

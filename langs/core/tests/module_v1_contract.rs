@@ -199,7 +199,8 @@ fn import_conflict_rolls_back_partial_import() {
         .run_vm("script", script)
         .expect_err("missing export must fail");
     assert!(
-        err.to_string().contains("does not export owned binding missing"),
+        err.to_string()
+            .contains("does not export owned binding missing"),
         "typed failure, got: {err}"
     );
     // `run` must NOT survive the failed require.
@@ -302,10 +303,7 @@ fn duplicate_target_in_refer_is_typed_error() {
     let err = root
         .run_vm("script", script)
         .expect_err("rename collision must fail");
-    assert!(
-        err.to_string().contains("installs tag twice"),
-        "got: {err}"
-    );
+    assert!(err.to_string().contains("installs tag twice"), "got: {err}");
 }
 
 /// `:refer` reads the module's EXPORT SURFACE: a private binding is
@@ -435,10 +433,7 @@ fn circular_require_is_typed_and_retryable() {
     let err = root
         .run_vm("script", "(require [pkg/s])")
         .expect_err("self-require must fail");
-    assert!(
-        err.to_string().contains("circular require"),
-        "got: {err}"
-    );
+    assert!(err.to_string().contains("circular require"), "got: {err}");
 }
 
 /// A vector require spec in the header is a declarative clause on the
@@ -504,11 +499,17 @@ fn member_slash_qualified_name_resolves() {
 fn exclude_drops_names_from_both_selection_shapes() {
     let root = Root::new("exclude");
     let value = root
-        .run_vm("script", "(require [pkg/base :refer :all :exclude [tag]]) (run 1)")
+        .run_vm(
+            "script",
+            "(require [pkg/base :refer :all :exclude [tag]]) (run 1)",
+        )
         .expect("all-minus-excluded");
     assert_eq!(value, int(2));
     let probe = root
-        .run_vm("probe", "(require [pkg/base :refer :all :exclude [tag]]) tag")
+        .run_vm(
+            "probe",
+            "(require [pkg/base :refer :all :exclude [tag]]) tag",
+        )
         .expect_err("excluded name must stay unbound");
     assert!(
         probe.to_string().contains("symbol not found"),
@@ -516,11 +517,17 @@ fn exclude_drops_names_from_both_selection_shapes() {
     );
     // Explicit refer list: the excluded name is dropped, the others land.
     let value = root
-        .run_vm("script2", "(require [pkg/base :refer [run tag] :exclude [tag]]) (run 41)")
+        .run_vm(
+            "script2",
+            "(require [pkg/base :refer [run tag] :exclude [tag]]) (run 41)",
+        )
         .expect("explicit-minus-excluded");
     assert_eq!(value, int(42));
     let probe = root
-        .run_vm("probe2", "(require [pkg/base :refer [run tag] :exclude [tag]]) tag")
+        .run_vm(
+            "probe2",
+            "(require [pkg/base :refer [run tag] :exclude [tag]]) tag",
+        )
         .expect_err("excluded explicit name must stay unbound");
     assert!(
         probe.to_string().contains("symbol not found"),
@@ -530,10 +537,7 @@ fn exclude_drops_names_from_both_selection_shapes() {
     let value = root
         .run_vm("script3", "(require [pkg/base]) [pkg/base/tag]")
         .expect("qualified access survives exclusion");
-    assert_eq!(
-        Root::vector(&value)[0],
-        Value::String("base-v1".into())
-    );
+    assert_eq!(Root::vector(&value)[0], Value::String("base-v1".into()));
 }
 
 /// `(shape cl)` translates into a trailing require of the Shape
@@ -552,7 +556,8 @@ fn shape_clause_requires_the_shape_surface() {
     .expect("write zio/shape/cl.zio");
     let src = "(module pkg/shaped (edition 1) (shape cl)\
                (defn go [] (when-shape true 1 2)) (export [go]))";
-    root.run_ast("shaped", src).expect("shape module on AST face");
+    root.run_ast("shaped", src)
+        .expect("shape module on AST face");
     let script = "(require [pkg/shaped :refer [go]]) (go)";
     let value = root.run_vm("script", script).expect("use shaped module");
     assert_eq!(value, int(1));
@@ -567,10 +572,7 @@ fn shape_clause_requires_the_shape_surface() {
     let err = root
         .run_vm("lib", "(module pkg/scheme (edition 1) (shape scheme))")
         .expect_err("scheme shape is the open item");
-    assert!(
-        err.to_string().contains("not enabled"),
-        "got: {err}"
-    );
+    assert!(err.to_string().contains("not enabled"), "got: {err}");
 }
 
 /// ADR-087 D4.3 直列 spec: a header `(require [pkg/base :as b])` is a
@@ -608,8 +610,14 @@ fn inline_require_single_spec_aliases_without_bare_pollution() {
         run.unwrap_or_else(|e| panic!("{face} face failed: {e}"));
     }
     for (face, run) in [
-        ("vm", root.run_vm("leak-use", "(require [pkg/leak :refer [leak]]) (leak)")),
-        ("ast", root.run_ast("leak-use", "(require [pkg/leak :refer [leak]]) (leak)")),
+        (
+            "vm",
+            root.run_vm("leak-use", "(require [pkg/leak :refer [leak]]) (leak)"),
+        ),
+        (
+            "ast",
+            root.run_ast("leak-use", "(require [pkg/leak :refer [leak]]) (leak)"),
+        ),
     ] {
         let err = run.expect_err("{face}: bare `run` must stay unbound");
         assert!(
@@ -636,7 +644,8 @@ fn inline_require_multi_spec_installs_and_rolls_back() {
     let src = "(module pkg/multi (edition 1)\
                (require [pkg/base :refer [run]] [pkg/other :refer [bump]])\
                (defn go [] [(run 40) (bump 1)]) (export [go]))";
-    root.run_vm("lib", src).expect("multi-spec module on VM face");
+    root.run_vm("lib", src)
+        .expect("multi-spec module on VM face");
     root.run_ast_fresh("lib", src)
         .expect("multi-spec module on AST face");
     let value = root
@@ -670,8 +679,20 @@ fn inline_require_multi_spec_installs_and_rolls_back() {
 fn inline_require_malformed_spec_is_typed_on_both_faces() {
     let root = Root::new("inline-malformed");
     for (face, run) in [
-        ("vm", root.run_vm("lib", "(module pkg/bad (edition 1) (require [pkg/base :as]))")),
-        ("ast", root.run_ast("lib", "(module pkg/bad (edition 1) (require [pkg/base :as]))")),
+        (
+            "vm",
+            root.run_vm(
+                "lib",
+                "(module pkg/bad (edition 1) (require [pkg/base :as]))",
+            ),
+        ),
+        (
+            "ast",
+            root.run_ast(
+                "lib",
+                "(module pkg/bad (edition 1) (require [pkg/base :as]))",
+            ),
+        ),
     ] {
         let err = run.expect_err("{face}: optionless :as must fail");
         assert!(
@@ -681,8 +702,20 @@ fn inline_require_malformed_spec_is_typed_on_both_faces() {
     }
     // A missing export fails the module definition at install time.
     for (face, run) in [
-        ("vm", root.run_vm("lib2", "(module pkg/bad2 (edition 1) (require [pkg/base :refer [missing]]))")),
-        ("ast", root.run_ast("lib2", "(module pkg/bad2 (edition 1) (require [pkg/base :refer [missing]]))")),
+        (
+            "vm",
+            root.run_vm(
+                "lib2",
+                "(module pkg/bad2 (edition 1) (require [pkg/base :refer [missing]]))",
+            ),
+        ),
+        (
+            "ast",
+            root.run_ast(
+                "lib2",
+                "(module pkg/bad2 (edition 1) (require [pkg/base :refer [missing]]))",
+            ),
+        ),
     ] {
         let err = run.expect_err("{face}: missing export must fail");
         assert!(
@@ -712,7 +745,10 @@ fn inline_reexport_forwards_named_and_multiple_entries() {
     root.run_ast_fresh("lib", src)
         .expect("inline reexport on AST face");
     let value = root
-        .run_vm("use", "(require [pkg/mid :refer [run bump own]]) [(run 41) (bump 1) (own)]")
+        .run_vm(
+            "use",
+            "(require [pkg/mid :refer [run bump own]]) [(run 41) (bump 1) (own)]",
+        )
         .expect("reexported names land bare");
     assert_eq!(Root::vector(&value), vec![int(42), int(3), int(1)]);
     let value = root
@@ -721,11 +757,13 @@ fn inline_reexport_forwards_named_and_multiple_entries() {
     assert_eq!(value, int(42));
     // A malformed entry is a typed parse error, not a body form.
     let err = root
-        .run_vm("bad", "(module pkg/bad (edition 1) (reexport [pkg/base run]))")
+        .run_vm(
+            "bad",
+            "(module pkg/bad (edition 1) (reexport [pkg/base run]))",
+        )
         .expect_err("name entry must fail");
     assert!(
-        err.to_string()
-            .contains("reexport names must be"),
+        err.to_string().contains("reexport names must be"),
         "got: {err}"
     );
 }
@@ -819,9 +857,7 @@ fn shadow_gate_covers_definition_kinds_and_spares_scripts() {
         ("defmacro", "(defmacro run [] 1)"),
         ("def", "(def run 1)"),
     ] {
-        let src = format!(
-            "(module pkg/k (edition 1) (require [pkg/base :refer [run]]) {form})"
-        );
+        let src = format!("(module pkg/k (edition 1) (require [pkg/base :refer [run]]) {form})");
         let err = root
             .run_vm("kinds", &src)
             .expect_err("{kind} over an unshadowed import must fail");
@@ -870,11 +906,14 @@ fn probe_vm_module_def_leak() {
                (defmacro m [] 7)\
                (export [run tag m]))";
     run("lib", lib).expect("lib");
-    for (what, src) in [("m", "m"), ("tag", "tag"), ("pkg/good qualified", "(require [pkg/good]) (pkg/good/m)")] {
+    for (what, src) in [
+        ("m", "m"),
+        ("tag", "tag"),
+        ("pkg/good qualified", "(require [pkg/good]) (pkg/good/m)"),
+    ] {
         match run(&format!("probe-{what}"), src) {
             Ok(v) => println!("PROBE {what}: visible: {v:?}"),
             Err(e) => println!("PROBE {what}: unbound: {e}"),
         }
     }
 }
-

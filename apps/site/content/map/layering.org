@@ -9,7 +9,7 @@
 仓库布局即架构边界：
 
 #+BEGIN_SRC text
-langs/     语言本体：core、cli、wasi、mcp
+langs/     语言核心 core，以及 CLI、WASI、MCP 工具
 libs/      领域中立内置包：std、numa、rill、interop、plugins
 contribs/  可信宿主/引擎/传输/编辑器适配 + npm 打包
 apps/      语言站点与应用消费者
@@ -18,6 +18,8 @@ apps/      语言站点与应用消费者
 * 设计思路
 
 分层的准入规则：=libs/= 只收"领域中立词汇"（持久集合、CLI 解析、数值——任何 Zio 程序都可能有用的东西）；业务领域包归各自仓库。=contribs/= 收"可信但有外语属性"的东西：Rust 引擎、Python 桥、编辑器扩展。消费者（loom/groiz——agent 编排栈）持有业务，不反向定义语言语义；学习评价、发布治理、应用状态机不进 core。这条边界防止了语言仓库变成万能仓库——多数语言生态的慢性病。
+
+=langs/core/= 是核心语言语义的唯一来源；=langs/cli/= 与 =langs/wasi/= 是语言仓库内的 CLI 与 WASI 运行时入口。语言服务器 =apps/lsp/main.zio=（Zio 自身实现，独立构建）与 MCP 执行服务 =langs/mcp/= 是独立工具产物，不参与核心语言语义的定义。
 
 * 延伸知识
 

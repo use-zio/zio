@@ -596,9 +596,7 @@ pub(crate) fn instruction_to_wire(i: &Instruction, slots: &[GlobalSlot]) -> Wire
         Instruction::Define(s) => WireInstruction::Define(s.clone()),
         Instruction::DefineFn(s) => WireInstruction::DefineFn(s.clone()),
         Instruction::DefineIfUnbound(s) => WireInstruction::DefineIfUnbound(s.clone()),
-        Instruction::DefineConstant(s, doc) => {
-            WireInstruction::DefineConstant(s.clone(), *doc)
-        }
+        Instruction::DefineConstant(s, doc) => WireInstruction::DefineConstant(s.clone(), *doc),
         Instruction::DefineConstantLocal(slot, s) => {
             WireInstruction::DefineConstantLocal(*slot, s.clone())
         }
@@ -1279,8 +1277,7 @@ mod tests {
         // by two variants (serde would silently route both through one
         // rename) or a stale pinned entry must fail here rather than
         // dilute the per-variant guarantee.
-        let mut encoded_ops_set: Vec<&str> =
-            encoded_ops.iter().map(String::as_str).collect();
+        let mut encoded_ops_set: Vec<&str> = encoded_ops.iter().map(String::as_str).collect();
         encoded_ops_set.sort_unstable();
         encoded_ops_set.dedup();
         assert_eq!(
@@ -1368,8 +1365,6 @@ mod tests {
     /// defaulting to empty. Old bytecode must stay readable verbatim.
     #[test]
     fn old_wire_without_state_fields_decodes() {
-    use crate::vm::convert::{validate_declarations, validate_function};
-
         let wire = serde_json::json!({
             "version": MODULE_VERSION,
             "name": "pre-state-artifact",

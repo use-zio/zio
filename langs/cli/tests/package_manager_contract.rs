@@ -1732,6 +1732,7 @@ fn pack_staging(sandbox: &Sandbox, dir: &Path, out: &Path) -> String {
 /// A three-pack graph fixture:
 /// - `graph/base` 1.0.0 and 1.1.0 (plain), 2.0.0 (declares edition 2);
 /// - `graph/lib2` 2.0.0 depending on graph/base ^1, 3.0.0 on ^2.
+///
 /// Every archive is built by the real `zio pkg pack`; the index is a
 /// real local registry. Returns the index it wrote.
 fn seed_graph_registry(sandbox: &Sandbox) {
@@ -2218,12 +2219,7 @@ fn install_drops_the_subtree_a_re_resolved_parent_abandons() {
         r#"{"loos/parent" "^1.0"
                     "loos/grand" "^1.0"}"#,
     );
-    schema1_pin(
-        &sandbox,
-        "loos/parent",
-        "1.0.0",
-        &shas["loos/parent 1.0.0"],
-    );
+    schema1_pin(&sandbox, "loos/parent", "1.0.0", &shas["loos/parent 1.0.0"]);
 
     // The old lock pins parent 1.0.0 (whose edge drags child and deep
     // in), but grand requires parent ^1.1. The re-resolved parent
@@ -2279,12 +2275,7 @@ fn a_relaxed_parent_lets_this_run_child_rise_to_the_highest_compatible() {
         r#"{"loos/parent" "^1.0"
                     "loos/grand" "^1.0"}"#,
     );
-    schema1_pin(
-        &sandbox,
-        "loos/parent",
-        "1.0.0",
-        &shas["loos/parent 1.0.0"],
-    );
+    schema1_pin(&sandbox, "loos/parent", "1.0.0", &shas["loos/parent 1.0.0"]);
 
     let out = sandbox.run_ok(&["pkg", "install"], &sandbox.project);
     println!("# command: zio pkg install (parent relaxes its child pin)");
@@ -2321,11 +2312,16 @@ fn vendor_artifact(sandbox: &Sandbox, name: &str, version: &str) -> (String, Pat
         format!("{{\"name\":\"{name}\",\"version\":\"{version}\"}}\n"),
     )
     .expect("write vendor payload");
-    let file = sandbox.registry.join(format!("vendor-{}-{}.tar.gz", name.replace('/', "-"), version));
+    let file = sandbox.registry.join(format!(
+        "vendor-{}-{}.tar.gz",
+        name.replace('/', "-"),
+        version
+    ));
     let tar_gz = fs::File::create(&file).expect("create vendor archive");
     let encoder = GzEncoder::new(tar_gz, Compression::default());
     let mut tar = Builder::new(encoder);
-    tar.append_dir_all(name, &dir).expect("write vendor archive");
+    tar.append_dir_all(name, &dir)
+        .expect("write vendor archive");
     drop(tar);
     let bytes = fs::read(&file).expect("read vendor archive");
     (sha256_bytes(&bytes), file)
@@ -2504,13 +2500,19 @@ fn js_foreign_frozen_consumes_and_refuses_drift_without_writing() {
     let sandbox = Sandbox::fresh();
     seed_foreign_registry(
         &sandbox,
-        &[("lodash-es", "4.17.21", true), ("lodash-es", "4.18.0", true)],
+        &[
+            ("lodash-es", "4.17.21", true),
+            ("lodash-es", "4.18.0", true),
+        ],
     );
     init_project(&sandbox);
     sandbox.run_ok(&["pkg", "add", "#js/lodash-es@^4.17"], &sandbox.project);
     let healthy = lockfile_text(&sandbox);
 
-    sandbox.run_ok(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    sandbox.run_ok(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
     println!("# command: zio pkg install --frozen --offline (foreign leaf)");
     assert_eq!(
         lockfile_text(&sandbox),
@@ -2521,12 +2523,19 @@ fn js_foreign_frozen_consumes_and_refuses_drift_without_writing() {
     // A manifest dependency the lock does not answer is drift.
     let drifted = healthy.replace(":foreign", ":foreignx");
     fs::write(sandbox.project.join("zio.lock"), &drifted).expect("drop the foreign section");
-    let out = sandbox.run_err(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    let out = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
     assert!(
         out.contains("--frozen") && out.contains("#js/lodash-es") && out.contains("missing"),
         "a missing foreign entry refuses frozen: {out}"
     );
-    assert_eq!(lockfile_text(&sandbox), drifted, "the refusal writes nothing");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        drifted,
+        "the refusal writes nothing"
+    );
 
     // An entry the manifest does not declare is equally drift.
     let orphan = healthy.replace(
@@ -2534,25 +2543,41 @@ fn js_foreign_frozen_consumes_and_refuses_drift_without_writing() {
         "\"4.18.0\"}\n   \"ghost-pkg\" {:version \"9.9.9\" :integrity \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}",
     );
     fs::write(sandbox.project.join("zio.lock"), &orphan).expect("add a ghost entry");
-    let out = sandbox.run_err(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    let out = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
     assert!(
         out.contains("--frozen") && out.contains("ghost-pkg") && out.contains("not in zio.pkg"),
         "an undeclared foreign entry refuses frozen: {out}"
     );
-    assert_eq!(lockfile_text(&sandbox), orphan, "the refusal writes nothing");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        orphan,
+        "the refusal writes nothing"
+    );
 
     // A constraint the locked version no longer satisfies refuses too.
     let mut widened = fs::read_to_string(sandbox.project.join("zio.pkg")).expect("manifest");
-    let at = widened.find("\"#js/lodash-es\"").expect("manifest reference");
+    let at = widened
+        .find("\"#js/lodash-es\"")
+        .expect("manifest reference");
     let constraint_at = widened[at..].find("^4.17").expect("caret constraint");
     widened.replace_range(at + constraint_at..at + constraint_at + 5, "^9.0");
     fs::write(sandbox.project.join("zio.pkg"), &widened).expect("widen the constraint");
-    let out = sandbox.run_err(&["pkg", "install", "--frozen", "--offline"], &sandbox.project);
+    let out = sandbox.run_err(
+        &["pkg", "install", "--frozen", "--offline"],
+        &sandbox.project,
+    );
     assert!(
         out.contains("--frozen") && out.contains("does not satisfy"),
         "an unsatisfied locked version refuses frozen: {out}"
     );
-    assert_eq!(lockfile_text(&sandbox), orphan, "the refusal writes nothing");
+    assert_eq!(
+        lockfile_text(&sandbox),
+        orphan,
+        "the refusal writes nothing"
+    );
 }
 
 /// Only the audited registry channel locks a foreign artifact: a cold
@@ -2645,7 +2670,8 @@ fn esm_vendor_artifact(
     // npm-style layout: one top-level directory (`package/` — npm
     // spells even scoped names that way), so the materialized root is
     // the single directory carrying package.json.
-    tar.append_dir_all("package", &dir).expect("write esm vendor archive");
+    tar.append_dir_all("package", &dir)
+        .expect("write esm vendor archive");
     drop(tar);
     let bytes = fs::read(&file).expect("read esm vendor archive");
     (sha256_bytes(&bytes), file)
@@ -2889,7 +2915,12 @@ fn js_foreign_module_header_require_shares_the_body_install() {
 fn js_foreign_require_refuses_ungranted_undeclared_missing_mismatched_and_refer() {
     // The denied grant is a typed capability-denied at the require site.
     let sandbox = Sandbox::fresh();
-    esm_vendor_artifact(&sandbox, "mathkit", "1.0.0", "export function f() { return 1; }\n");
+    esm_vendor_artifact(
+        &sandbox,
+        "mathkit",
+        "1.0.0",
+        "export function f() { return 1; }\n",
+    );
     seed_foreign_registry(&sandbox, &[("mathkit", "1.0.0", true)]);
     init_project(&sandbox);
     sandbox.run_ok(&["pkg", "add", "#js/mathkit"], &sandbox.project);
@@ -2912,10 +2943,7 @@ fn js_foreign_require_refuses_ungranted_undeclared_missing_mismatched_and_refer(
         "(require [#js\"ghost\" :as ghost])\n",
     )
     .expect("write the ghost script");
-    let out = sandbox.run_err(
-        &["--grant", "js", "other.zio"],
-        &sandbox.project,
-    );
+    let out = sandbox.run_err(&["--grant", "js", "other.zio"], &sandbox.project);
     assert!(
         out.contains("ghost") && out.contains("not a declared foreign dependency"),
         "an undeclared foreign require refuses by name: {out}"

@@ -11,14 +11,14 @@
 | `tools/` 过时脚本清理 | 已完成 | `md2org.mjs`、`test-org-cjk.mjs`、`record-vm-baseline.sh`、`test-record-vm-baseline.sh`、`test-benchmark-contract.sh`、`live-lab.{html,mjs}` 删除；基准统一收口 `just bench`；`a01-browser-harness.mjs` 迁为 `langs/cli/tests/browser-harness.mjs`（`bundle_contract.rs` 仍消费） |
 | `docs/plan/` 收敛 | 已完成 | `history/`（59 份）与六份并行计划删除，全文在 git 历史；活文档收敛为 `roadmap.md` + `current.md` + `status.md`；语言章节计划迁 `docs/design/`，ESP32 存档迁 `docs/design/drafts/` |
 | `contribs/tensor`、`contribs/python` 解耦 | 已完成 | `contribs/python/zio-lang` 退出 workspace（独立 `Cargo.lock` + 独立门禁 `just test-contribs`）；`contribs/tensor` 纯 Python 单测走同一独立门禁；两者源码保留 |
-| `justfile` + 统一整合报告 | 已完成 | `just check` / `test-unit` / `test-all` / `test-self-host` / `build-wasm` / `test-contribs` / `bench` / `report` / `release-check`；`tools/verify.mjs` 每次运行产出 `target/reports/latest.{md,json}` |
+| `justfile` + 统一整合报告 | 已完成 | `just check` / `test-unit` / `test` / `test-self-host` / `build-wasm` / `test-contribs` / `bench` / `verify` / `release-check`；`tools/verify.mjs` 每次运行产出 `target/reports/latest.{md,json}` |
 | CI 对齐 | 已完成 | `.github/workflows/ci.yml` 各步调用 `just`；Python/tensor 独立 job |
 | 首版语法文档（语言线，联合裴相） | 待门下复验 | 总纲合并且 M-1~M-4 已核销，`docs/book/` 七章全特性文档集及导读已落盘并通过 21/21 CLI 实跑与 org-lint，待顾门下复验放行 |
 
 ## 已知债务（不阻断 M0，登记追踪）
 
 - `clippy::result_large_err` 已加入 lint 白名单：S1/S2 后 EvalError 体积变大（211 处触发，集中 contribs/native）。M1 error 表达层收缩（Box 化）后摘除。
-- `docs/blog/`、`docs/design/adrs.org` 正文中的历史语境引用部分指向已清理的 `docs/plan/history/`：全文均在 git 历史，M1 目录规范化时一并改为历史提交锚点。
+- `docs/design/adrs.org` 正文中的历史语境引用部分指向已清理的 `docs/plan/history/`：全文均在 git 历史，M1 目录规范化时一并改为历史提交锚点。
 - 站点 `apps/site/public/data/site-content.json` 为构建产物，随下次 `apps/site` 资产构建刷新。
 
 ## 下一步（M1 预告）
@@ -246,6 +246,28 @@ WASM `a8f4b8ca…` 上完成：模块语法／模块教程／相等谓词三页�
 console，Node live 4/4。终态两探针确认 `&once` 原样与旧差异相同；普通
 `funcall #'perform` 子句中止仍返回 `(:wrong :clause-value)`（待补面，
 复验在途）。
+
+## 仓库瘦身、语法审计与产物分层（2026-12-08）
+
+**文档与脚本**：`docs/blog/` 移除，仅把首版取舍迁入 `docs/design/language-rationale.org`；删除重复总纲 `docs/book/v01-syntax-and-features.org`、过期站点迁移脚本与无引用工具脚本（`tools/test-report.mjs`、`release-check.sh`、`build-wasi.sh`、`smoke-self-build.sh`）。`docs/plan/README.md` 现列三份活文档与七份参考文档；全仓 `docs/blog`/`v01-syntax` 引用清零，文档相对链接检查 0 缺失。
+
+**语法审计**：新增 [`syntax-audit.md`](syntax-audit.md)，以 `special/mod.rs` 分发表为权威镜像，逐项对照 63 个特殊形式、reader 形式、模块头与宏层形式；修正 `status.md` 的 67 计数（生成器误计 4 个非注册 match 臂）与 07 章旧基数，收窄 `with-lock`/`with-transaction` 的「当前可用」误标。手册收敛为速查 + 语言参考两层。
+
+**代码整洁**：`cargo fmt --all` 后 `just fmt-check` 通过；`just lint` 通过（清除全部 unused/dead-code/private-interface/clippy 诊断，未新增 crate 级 allow；两处 `mutable_key_type` 仅对惰性 keyword/身份键做局部 justification）。`just check` 259/259 通过。
+
+**行为合同**：改动 crate（core/cli/host/js/mcp/lsp）全量 `cargo test` 通过；`just test-org-syntax` 23/23；`just test-lsp` 全部 language-service 检查通过；`just test-mcp` 11/11；`just test-wasm` 重建并通过引擎身份合同；`tools/project-status.sh --check` 通过；`apps/site` 构建通过。镜像入口补齐 keyword/rational/complex/set 根值（`image_lifecycle_contract` 18/18）。
+
+**产物分层**：核心 `v*` 归档只含 `bin/zio` 与标准 share 树；`zio-lsp` / `zio-mcp` 由同一个 `.github/workflows/release.yml` 的组件轴（`core`/`lsp`/`mcp`）在 `lsp-v*`/`mcp-v*` 独立发布，npm `@lszio/zio` 不再发布 `zio-lsp` shim。`tools/package.sh lsp -o <dir>` 实测 staged 产物只有 `bin/zio-lsp` + `manifest.json`，且探针通过；`mcp` 仍按 Rust 组件 staging。`docs/plan/platforms.md` 给出 native/browser/WASI/ESP32 目标矩阵与 ESP32 编译门；`.cargo/config.toml`、`portable-atomic` 与 stacker cfg 已就位（本机未装 ESP32 工具链，未实跑交叉编译）。
+
+**工具自举**：`zio-lsp` 已改为 Zio 自身构建。新增 `read-stdin-bytes`、`write-stdout`、`format-source` 内置，并以既有 `read-syntax` 的 span 数据实现 [`apps/lsp/main.zio`](../../apps/lsp/main.zio)；`tools/package.sh lsp -o <dir>` 先用 bootstrap `zio` 编译 `.zioc` 再 `zio build` 成单文件，并装配 `bin/zio-lsp` + `manifest.json`。staged release 产物逐项通过 `tools/lsp_probe.py`（initialize/utf-16、symbols、definition、references、diagnostics、不执行文档、formatting、shutdown/exit 0）。`zio-mcp` 仍是 Rust bootstrap：harness 的 compile/diagnostics、Budgets、CapabilitySet 与受限 runner 没有语言内置，MCP 探针无法在不削弱断言的前提下通过，详见 [`tooling-selfhost.md`](tooling-selfhost.md)。
+
+**构建与打包分离**：`tools/build.sh <core|lsp|mcp>` 只负责编译与产物定位（`-o` 可选，默认 `target/<triple>/<profile>/<crate>`），`tools/package.sh <core|lsp|mcp> -o DIR` 负责把恰好一个二进制装配成发行树并写 `manifest.json`；原先混在一起的单脚本安装入口与组件环境变量选择一并删除。验证入口收敛为 `just check`（快速门）、`just test`（全量回归）与 `just verify <profile>`（`check`/`ci`/`wasm`/`release`/`selfhost`，产出单份 `target/reports/latest.{md,json}`）。发行侧由单个 `.github/workflows/release.yml` 覆盖 `core`/`lsp`/`mcp` 三个组件轴，工具发布不再单独成流。
+
+**精简验证**：`just verify ci` 实跑 7 pass / 0 fail / 1 skip（tensor 无 torch），2308 tests；`just check` 259/259。`tools/package.sh` 对 core/lsp/mcp 的 debug 与 release 装配均生成预期树与 `manifest.json`，release 的 LSP/MCP 探针通过；`tools/build.sh` 的 `-o`、`--profile`、`--target` 与 LSP 自举路径均已实跑。四个 workflow 通过唯一键 YAML 解析，项目状态 `--check` 通过。
+
+**发行打包**：打包适配迁至 [`contribs/packaging/`](../../contribs/packaging)，不保留别名；Homebrew、Guix、pacman 与 nfpm（`.deb`/`.rpm`）模板同址维护，`zio-lsp`/`zio-mcp` 仍走各自独立发布。发行归档统一命名 `<component>-<version>-<target>.<ext>`（`component` 为 `zio`/`zio-lsp`/`zio-mcp`，`version` 为去掉前导 `v` 的 tag，目标为 Rust triple，Unix 用 `tar.gz`、Windows 用 `zip`），校验文件为 `<archive>.sha256`，解压顶层目录即归档基名。模板只在 release 渲染阶段填入版本与校验值，带占位符的模板不得随发行发布。本轮实跑：`package.sh` 按新命名生成 core 与 `zio-lsp`/`zio-mcp` 的树与 manifest；渲染后的 `zio.rb`/`PKGBUILD`/`zio.scm` 无占位符，`makepkg --printsrcinfo`、`bash -n`、Guile reader 与 npm 包合同均通过；下载页过滤已接受 `zio-<version>-<target>` 且排除工具归档。
+
+**版本基线**：全仓版本重置为 `0.0.1`，`tools/bump-version.sh --check` 纳入 `check`/`ci`/`release` 门禁；普通 MR 禁止改版本，只有 release MR 可用 bump 脚本同步全部副本，并须更新 CHANGELOG、重建 WASM、通过 `just version-check` 与 `just verify release`。
 
 ## 工作纪律
 

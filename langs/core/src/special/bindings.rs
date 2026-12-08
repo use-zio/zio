@@ -346,8 +346,7 @@ pub fn do_function(
                     env,
                     engine,
                 )? {
-                    return crate::eval::eval_in_env(&expanded, engine, env)
-                        .map(TailResult::Value);
+                    return crate::eval::eval_in_env(&expanded, engine, env).map(TailResult::Value);
                 }
             }
             // ADR-087 §6.2: `#'obj.fn` — a dotted symbol with no `/`
@@ -366,8 +365,7 @@ pub fn do_function(
                     env,
                     engine,
                 )? {
-                    return crate::eval::eval_in_env(&expanded, engine, env)
-                        .map(TailResult::Value);
+                    return crate::eval::eval_in_env(&expanded, engine, env).map(TailResult::Value);
                 }
             }
             if crate::special::is_special_form_name(s) {

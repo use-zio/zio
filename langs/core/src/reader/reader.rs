@@ -633,14 +633,8 @@ fn read_from_tokens(
                     // <name>)` — the same list-of-existing-atoms shape
                     // as `%raw-block`, with the same span conventions.
                     // The reader loads nothing and binds no loader.
-                    let val = build_foreign_module(
-                        &token.text,
-                        tag_end,
-                        start,
-                        end,
-                        &span_of,
-                    )
-                    .map_err(|e| e.at(span_of(start, end)))?;
+                    let val = build_foreign_module(&token.text, tag_end, start, end, &span_of)
+                        .map_err(|e| e.at(span_of(start, end)))?;
                     if let Some(parent) = stack.last_mut() {
                         push_form(parent, val)?;
                     } else {

@@ -81,11 +81,9 @@ pub fn do_deflayer(
                     "deflayer superlayers must be layer names",
                 ));
             };
-            let value = env
-                .get_checked(super_name)?
-                .ok_or_else(|| {
-                    EvalError::custom(format!("deflayer: no layer named {super_name}"))
-                })?;
+            let value = env.get_checked(super_name)?.ok_or_else(|| {
+                EvalError::custom(format!("deflayer: no layer named {super_name}"))
+            })?;
             supers.push(LayerObject::layer_id(&value)?);
         }
     }
@@ -175,4 +173,3 @@ pub fn do_without_layers(
     };
     eval_in_scope(frame, args, env, tail, engine)
 }
-

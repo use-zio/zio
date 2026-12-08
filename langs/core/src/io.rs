@@ -1,6 +1,6 @@
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use parking_lot::Mutex;
 
 use crate::error::EvalError;
 
@@ -11,6 +11,17 @@ pub trait IoHost: Send + Sync {
     fn print(&self, msg: &str) -> Result<(), EvalError>;
     fn println(&self, msg: &str) -> Result<(), EvalError>;
     fn read_line(&self) -> Result<String, EvalError>;
+
+    /// Read exactly `n` bytes from standard input as UTF-8. Named
+    /// refusal by default: a host that cannot serve a framed stdin
+    /// stream says so instead of returning a short read. Protocol
+    /// servers (LSP Content-Length framing) use this; line-oriented
+    /// `read_line` cannot substitute.
+    fn read_stdin_bytes(&self, _n: usize) -> Result<String, EvalError> {
+        Err(EvalError::custom(
+            "host does not grant exact stdin byte reads",
+        ))
+    }
 
     /// Working directory used to resolve relative paths. Sandboxed hosts
     /// may return an error to disallow path resolution.
@@ -124,15 +135,19 @@ pub struct StdIoHost;
 impl IoHost for StdIoHost {
     fn print(&self, msg: &str) -> Result<(), EvalError> {
         use std::io::Write;
-        print!("{msg}");
-        std::io::stdout()
-            .flush()
-            .map_err(|e| EvalError::custom(format!("stdout flush error: {e}")))
+        let mut out = std::io::stdout().lock();
+        out.write_all(msg.as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|e| EvalError::custom(format!("stdout write error: {e}")))
     }
 
     fn println(&self, msg: &str) -> Result<(), EvalError> {
-        println!("{msg}");
-        Ok(())
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        out.write_all(msg.as_bytes())
+            .and_then(|()| out.write_all(b"\n"))
+            .and_then(|()| out.flush())
+            .map_err(|e| EvalError::custom(format!("stdout write error: {e}")))
     }
 
     fn read_line(&self) -> Result<String, EvalError> {
@@ -141,6 +156,16 @@ impl IoHost for StdIoHost {
             .read_line(&mut buffer)
             .map_err(|e| EvalError::custom(format!("stdin read error: {e}")))?;
         Ok(buffer)
+    }
+
+    fn read_stdin_bytes(&self, n: usize) -> Result<String, EvalError> {
+        use std::io::Read;
+        let mut bytes = vec![0u8; n];
+        std::io::stdin()
+            .read_exact(&mut bytes)
+            .map_err(|e| EvalError::custom(format!("stdin exact read of {n} bytes failed: {e}")))?;
+        String::from_utf8(bytes)
+            .map_err(|e| EvalError::custom(format!("stdin frame is not UTF-8: {e}")))
     }
 
     fn current_dir(&self) -> Result<String, EvalError> {
@@ -416,7 +441,8 @@ impl FileTable {
             .collect();
         for key in files {
             if let Some(bytes) = self.entries.remove(&key) {
-                self.entries.insert(format!("{to}{}", &key[from.len()..]), bytes);
+                self.entries
+                    .insert(format!("{to}{}", &key[from.len()..]), bytes);
             }
         }
         let subdirs: Vec<String> = self
@@ -672,9 +698,7 @@ impl IoHost for BufferIoHost {
             }
             OpenMode::CreateNew => {
                 if table.entries.contains_key(path) {
-                    return Err(EvalError::custom(format!(
-                        "already-exists: open: {path}"
-                    )));
+                    return Err(EvalError::custom(format!("already-exists: open: {path}")));
                 }
                 table.checked_insert(path, Vec::new())?;
                 Ok(Arc::new(BufferStream {
@@ -752,7 +776,11 @@ impl IoHost for BufferIoHost {
         let parent = match path.rfind('/') {
             Some(0) => "/",
             Some(i) => &path[..i],
-            None => return Err(EvalError::custom("invalid-input: virtual directories are absolute paths")),
+            None => {
+                return Err(EvalError::custom(
+                    "invalid-input: virtual directories are absolute paths",
+                ));
+            }
         };
         if !table.is_dir(parent) {
             return Err(fs_unavailable("mkdir (missing parent)", path));
@@ -779,7 +807,11 @@ impl IoHost for BufferIoHost {
         let parent = match to.rfind('/') {
             Some(0) => "/",
             Some(i) => &to[..i],
-            None => return Err(EvalError::custom("invalid-input: rename target must be an absolute path")),
+            None => {
+                return Err(EvalError::custom(
+                    "invalid-input: rename target must be an absolute path",
+                ));
+            }
         };
         if !table.is_dir(parent) {
             return Err(fs_unavailable("rename target parent", to));
@@ -824,10 +856,6 @@ pub(crate) fn fs_unavailable(what: &str, path: &str) -> EvalError {
 
 pub(crate) fn fs_invalid(detail: impl std::fmt::Display) -> EvalError {
     EvalError::custom(format!("invalid-input: {detail}"))
-}
-
-pub(crate) fn fs_failed(what: &str, error: std::io::Error) -> EvalError {
-    EvalError::custom(format!("backend-failed: {what}: {error}"))
 }
 
 pub(crate) fn stream_closed(path: &str) -> EvalError {
@@ -944,7 +972,10 @@ impl Drop for BufferStream {
     fn drop(&mut self) {
         let state = self.state.get_mut();
         if state.writable && !state.closed {
-            let _ = self.files.lock().checked_insert(&self.key, state.bytes.clone());
+            let _ = self
+                .files
+                .lock()
+                .checked_insert(&self.key, state.bytes.clone());
         }
     }
 }

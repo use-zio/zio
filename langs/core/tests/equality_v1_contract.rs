@@ -75,8 +75,10 @@ const OBJECT_PROBE: &str = r#"
 #[test]
 fn eq_is_reflexive_on_every_identity_bearing_value() {
     // Immediates answer by value (R-VAL-07).
-    faces_display("(list (eq? nil nil) (eq? 'a 'a) (eq? :a :a) (eq? 1 1) (eq? 1/2 1/2))",
-                  "(true true true true true)");
+    faces_display(
+        "(list (eq? nil nil) (eq? 'a 'a) (eq? :a :a) (eq? 1 1) (eq? 1/2 1/2))",
+        "(true true true true true)",
+    );
     // The same NaN bit pattern is the same immediate.
     faces_display("(eq? #f(nan) #f(nan))", "true");
     // A clone shares the handle: lists, vectors and sets are Arc
@@ -87,8 +89,10 @@ fn eq_is_reflexive_on_every_identity_bearing_value() {
     // same text, are never eq?.
     faces_display("(eq? \"ab\" \"ab\")", "false");
     // Independently built collections are distinct values.
-    faces_display("(list (eq? [1 2] [1 2]) (eq? #{1} #{1}) (eq? {:a 1} {:a 1}))",
-                  "(false false false)");
+    faces_display(
+        "(list (eq? [1 2] [1 2]) (eq? #{1} #{1}) (eq? {:a 1} {:a 1}))",
+        "(false false false)",
+    );
 }
 
 #[test]
@@ -108,17 +112,26 @@ fn equality_is_hash_bound_structural_equality() {
     // through the literal, and exact bigint arithmetic stays exact.
     faces_display("(= (* 9223372036854775808 2) 18446744073709551616)", "true");
     // Exact vs float: the exact/inexact boundary is the answer.
-    faces_display("(list (= 1 1.0) (= 1/2 0.5) (= 9007199254740993 9007199254740993.0))",
-                  "(false false false)");
+    faces_display(
+        "(list (= 1 1.0) (= 1/2 0.5) (= 9007199254740993 9007199254740993.0))",
+        "(false false false)",
+    );
     // Float value equality: the signed zeros are one value; a NaN is
     // its own equivalence class.
-    faces_display("(list (= 2.0 2.0) (= 0.0 -0.0) (= #f(nan) #f(nan)))",
-                  "(true true true)");
+    faces_display(
+        "(list (= 2.0 2.0) (= 0.0 -0.0) (= #f(nan) #f(nan)))",
+        "(true true true)",
+    );
     // Everything non-numeric stays structural.
-    faces_display("(list (= \"a\" \"a\") (= [1 2] [1 2]) (= '(1 2) [1 2]) (= :a :a) (= nil nil))",
-                  "(true true false true true)");
+    faces_display(
+        "(list (= \"a\" \"a\") (= [1 2] [1 2]) (= '(1 2) [1 2]) (= :a :a) (= nil nil))",
+        "(true true false true true)",
+    );
     // not= is the negation under the same rules.
-    faces_display("(list (not= 1 1.0) (not= 0.0 -0.0) (not= 1 1))", "(true false false)");
+    faces_display(
+        "(list (not= 1 1.0) (not= 0.0 -0.0) (not= 1 1))",
+        "(true false false)",
+    );
 }
 
 #[test]
@@ -154,14 +167,20 @@ fn map_and_set_keys_obey_the_same_equality() {
     faces_display("(get {#f(nan) :nan} #f(nan))", ":nan");
     faces_display("(count (conj #{#f(nan)} 1))", "2");
     // Exact and float never share a key.
-    faces_display("(list (get {1 :int} 1.0 nil) (get {1.0 :float} 1 nil))", "(nil nil)");
+    faces_display(
+        "(list (get {1 :int} 1.0 nil) (get {1.0 :float} 1 nil))",
+        "(nil nil)",
+    );
 }
 
 // ── == (cross-type numeric) ───────────────────────────────────────
 
 #[test]
 fn cross_type_equality_compares_true_values() {
-    faces_display("(list (== 1 1.0) (== 1/2 0.5) (== 2 2))", "(true true true)");
+    faces_display(
+        "(list (== 1 1.0) (== 1/2 0.5) (== 2 2))",
+        "(true true true)",
+    );
     // The float's exact binary expansion decides: 1/3 has no exact
     // float, 2^53+1 has no exact float, 18446744073709551616 does.
     faces_display("(== 1/3 0.3333333333333333)", "false");
@@ -170,8 +189,10 @@ fn cross_type_equality_compares_true_values() {
     // Float = float compares numerically: the signed zeros tie, NaN
     // equals no number — not even itself.
     faces_display("(== 0.0 -0.0)", "true");
-    faces_display("(list (== #f(nan) #f(nan)) (== #f(nan) 1) (== #f(nan) 0.0))",
-                  "(false false false)");
+    faces_display(
+        "(list (== #f(nan) #f(nan)) (== #f(nan) 1) (== #f(nan) 0.0))",
+        "(false false false)",
+    );
     // Numbers only: a non-number is a typed refusal, not a false.
     faces_refuse("(== 1 \"one\")");
     faces_refuse("(== :a 1)");
@@ -188,7 +209,10 @@ fn cross_type_equality_compares_true_values() {
 #[test]
 fn ordering_agrees_with_cross_type_equality() {
     // compare(1, 1.0) is Equal: neither < nor > holds, and == says so.
-    faces_display("(list (< 1 1.0) (> 1 1.0) (== 1 1.0))", "(false false true)");
+    faces_display(
+        "(list (< 1 1.0) (> 1 1.0) (== 1 1.0))",
+        "(false false true)",
+    );
     faces_display("(<= 1 1.0)", "true");
 }
 
@@ -196,8 +220,10 @@ fn ordering_agrees_with_cross_type_equality() {
 
 #[test]
 fn quot_truncates_toward_zero_exactly() {
-    faces_display("(list (quot 7 2) (quot -7 2) (quot 7 -2) (quot -7 -2))",
-                  "(3 -3 -3 3)");
+    faces_display(
+        "(list (quot 7 2) (quot -7 2) (quot 7 -2) (quot -7 -2))",
+        "(3 -3 -3 3)",
+    );
     // Exact halves stay exact through the ratio form.
     faces_display("(list (quot 7/2 2) (quot -7/2 2))", "(1 -1)");
     // Beyond the machine range the ratio form has no edge.
@@ -215,7 +241,10 @@ fn json_stringify_encodes_rationals_as_tagged_values() {
     // A rational has no JSON number form that survives a round trip
     // (1/3 has no exact float), so it carries the tagged form the
     // keyword/symbol values use — and reads back exactly.
-    faces_display("(json-stringify 1/2)", "\"{\\\"$rational\\\":\\\"1/2\\\"}\"");
+    faces_display(
+        "(json-stringify 1/2)",
+        "\"{\\\"$rational\\\":\\\"1/2\\\"}\"",
+    );
     faces_display("(json-parse (json-stringify 1/2))", "1/2");
     faces_display("(json-parse (json-stringify -3/4))", "-3/4");
 }
@@ -225,9 +254,18 @@ fn json_rational_tag_is_strict_canonical_and_lossless() {
     // The tagged text is the strictly reduced, non-integer exact
     // display: 6/4 reads back from the tower as 3/2, and the sign
     // rides the numerator.
-    faces_display("(json-stringify 6/4)", "\"{\\\"$rational\\\":\\\"3/2\\\"}\"");
-    faces_display("(json-stringify -3/4)", "\"{\\\"$rational\\\":\\\"-3/4\\\"}\"");
-    faces_display("(json-stringify 1/3)", "\"{\\\"$rational\\\":\\\"1/3\\\"}\"");
+    faces_display(
+        "(json-stringify 6/4)",
+        "\"{\\\"$rational\\\":\\\"3/2\\\"}\"",
+    );
+    faces_display(
+        "(json-stringify -3/4)",
+        "\"{\\\"$rational\\\":\\\"-3/4\\\"}\"",
+    );
+    faces_display(
+        "(json-stringify 1/3)",
+        "\"{\\\"$rational\\\":\\\"1/3\\\"}\"",
+    );
 
     // Recognition: exactly one key whose text is a legal canonical
     // rational display reads back as the exact value.
@@ -236,18 +274,32 @@ fn json_rational_tag_is_strict_canonical_and_lossless() {
     // Everything else — a non-reduced pair, a non-rational text, a
     // non-string, an integral text, a second key — is an ordinary
     // map, the same fall-through discipline $keyword/$symbol follow.
-    faces_display("(get (json-parse \"{\\\"$rational\\\":\\\"2/4\\\"}\") \"$rational\")",
-                  "\"2/4\"");
-    faces_display("(count (json-parse \"{\\\"$rational\\\":\\\"abc\\\"}\"))", "1");
+    faces_display(
+        "(get (json-parse \"{\\\"$rational\\\":\\\"2/4\\\"}\") \"$rational\")",
+        "\"2/4\"",
+    );
+    faces_display(
+        "(count (json-parse \"{\\\"$rational\\\":\\\"abc\\\"}\"))",
+        "1",
+    );
     faces_display("(count (json-parse \"{\\\"$rational\\\":42}\"))", "1");
-    faces_display("(count (json-parse \"{\\\"$rational\\\":\\\"2\\\"}\"))", "1");
-    faces_display("(count (json-parse \"{\\\"$rational\\\":\\\"1/2\\\",\\\"x\\\":1}\"))", "2");
+    faces_display(
+        "(count (json-parse \"{\\\"$rational\\\":\\\"2\\\"}\"))",
+        "1",
+    );
+    faces_display(
+        "(count (json-parse \"{\\\"$rational\\\":\\\"1/2\\\",\\\"x\\\":1}\"))",
+        "2",
+    );
 
     // Nesting keeps every layer exact and the round trip is lossless
     // under the structural `=`.
     faces_display("(json-parse (json-stringify [1/2 [-3/4]]))", "[1/2 [-3/4]]");
     faces_display("(get (json-parse (json-stringify {:a 1/2})) \"a\")", "1/2");
-    faces_display("(= (json-parse (json-stringify [1/2 -3/4])) [1/2 -3/4])", "true");
+    faces_display(
+        "(= (json-parse (json-stringify [1/2 -3/4])) [1/2 -3/4])",
+        "true",
+    );
 
     // The original ordinary JSON behaviours are untouched: keyword/
     // symbol tagging still round-trips and a `$`-prefixed object key

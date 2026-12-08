@@ -171,13 +171,9 @@ pub trait ModuleRegistry {
     /// The package-aware require loader seam (ADR-087 D4/D5), when the
     /// host assembled a package graph. `None` keeps the legacy
     /// name-based resolution and its refusal of relative/self paths.
-    fn call_path_loader(
-        &self,
-        _query: &PathRequireQuery,
-    ) -> Option<Result<Module, EvalError>> {
+    fn call_path_loader(&self, _query: &PathRequireQuery) -> Option<Result<Module, EvalError>> {
         None
     }
-
 
     /// Whether this context evaluates the body of a module file the
     /// loader loaded from disk (ADR-087 D4). Only such a context
@@ -587,8 +583,7 @@ impl EvalContext {
     /// a layer-free program interns nothing and a layered one reads a
     /// frozen `Rc` per call.
     pub(crate) fn refresh_active_layers(&self) {
-        *self.active_layers.borrow_mut() =
-            crate::zos::layer::snapshot(&self.layer_frames.borrow());
+        *self.active_layers.borrow_mut() = crate::zos::layer::snapshot(&self.layer_frames.borrow());
     }
 
     /// Replace the granted set. Only a launcher calls this: candidate
@@ -637,7 +632,6 @@ impl EvalContext {
     pub(crate) fn root_io_failure(&self) -> Option<EvalError> {
         self.root_io_failure.borrow().clone()
     }
-
 
     /// Register a host stream under a minted handle object's identity
     /// (ADR-091 §3.2). Only the root handler's bridge calls this.
@@ -743,7 +737,6 @@ impl EvalContext {
             Err(EvalError::custom("execution stopped: step ceiling reached"))
         }
     }
-
 
     /// Full assembly: loader, I/O, and the SourceMap a nested module
     /// registers its own source into, so every span — script, REPL input,

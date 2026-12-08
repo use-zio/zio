@@ -34,15 +34,14 @@ zio                 # 交互会话
 cargo run -p zio-cli -- hello.zio
 ```
 
-安装渠道、版本、平台与发行边界见[发行说明](docs/plan/release.md)；不从语言设计目标推导安装包能力。
+安装渠道、版本、平台与发行边界见[发行说明](docs/plan/release.md)；发行归档统一命名为 `<component>-<version>-<target>.<ext>`（校验文件为 `<archive>.sha256`），不从语言设计目标推导安装包能力。
 
 ## 阅读路径
 
 | 目录 | 回答的问题 | 入口 |
 | --- | --- | --- |
-| [`docs/design/`](docs/design/index.org) | 语言是什么，遵守什么合同，为什么作出这些架构决定？ | [语言地图](docs/design/language-map.org) · [架构](docs/design/zio-architecture.org) · [ADRs](docs/design/adrs.org) |
+| [`docs/design/`](docs/design/index.org) | 语言是什么，遵守什么合同，为什么作出这些架构决定？ | [语言地图](docs/design/language-map.org) · [架构](docs/design/zio-architecture.org) · [ADRs](docs/design/adrs.org) · [设计动机与取舍](docs/design/language-rationale.org) |
 | [`docs/book/`](docs/book/index.org) | 怎样读写 Zio 程序？ | [语法速查](docs/book/syntax-reference.org) · [详细语言参考](docs/book/language-reference.org) |
-| [`docs/blog/`](docs/blog/index.org) | 关键设计的动机、替代方案与代价是什么？ | [设计阐述索引](docs/blog/index.org) |
 | [`docs/plan/`](docs/plan/README.md) | 实现在哪里，接下来做什么，如何验证？ | [路线图](docs/plan/roadmap.md) · [当前里程碑](docs/plan/current.md) · [特性矩阵](docs/plan/feature-matrix.md) · [基准方案](docs/plan/benchmarks.md) |
 
 设计与决策不维护完成率、测试数或发布进度；这些只在 `docs/plan/` 中记录。旧规格、实现教程和验收记录已随 docs/plan 瘦身移出仓库（全文在 git 历史，`5f84d33` 及之前），不能作为当前规范或本轮验收。`docs/` 语料是仓库内部内容，站点只发布产品面（入门、语法、参考与下载）。
@@ -51,7 +50,7 @@ cargo run -p zio-cli -- hello.zio
 
 - `langs/`：语言、编译器、运行时与工具链。
 - `libs/`：内置包——std（持久集合/datalog/protocol/entity/pipeline）、numa（数值/向量/张量）、rill（CLI 解析）与 interop（JS 互操作包装）；只收领域中立词汇，领域包归各自仓库。
-- `contribs/`：可信宿主、外部引擎、传输、编辑器与 npm 打包适配（`contribs/node/`）。
+- `contribs/`：可信宿主、外部引擎、传输、编辑器、npm 打包适配（`contribs/node/`）与发行打包适配（`contribs/packaging/`：Homebrew、Guix、pacman、nfpm）。
 - `apps/`：语言站点和应用消费者。
 
 GC、数值、IO、Trace 等机制通过明确合同组合；Zio 自身承担越来越多的前端、库和策略。模块化不要求活动堆热切换 GC，也不要求全部值装箱或全部机制用同一种实现语言。

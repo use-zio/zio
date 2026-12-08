@@ -184,8 +184,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                                     let mut depth = 1usize;
                                     let mut terminated = false;
                                     while let Some((_, c)) = chars.next() {
-                                        if c == '|' && chars.peek().map(|&(_, n)| n) == Some('#')
-                                        {
+                                        if c == '|' && chars.peek().map(|&(_, n)| n) == Some('#') {
                                             chars.next();
                                             depth -= 1;
                                             if depth == 0 {
@@ -368,9 +367,7 @@ pub fn scan_foreign_module(input: &str, hash: usize) -> Option<ForeignModuleScan
             _ => j += 1,
         }
     }
-    Some(ForeignModuleScan::Unterminated {
-        end: bytes.len(),
-    })
+    Some(ForeignModuleScan::Unterminated { end: bytes.len() })
 }
 /// ADR-090: probe a raw foreign/DSL block at the `#` at byte `hash`.
 /// Shape: `#tag(params?)<k … >k#`. The `<` run must IMMEDIATELY follow

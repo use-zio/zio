@@ -243,10 +243,7 @@ type EvalFn = fn(&str, &str) -> Result<Value, String>;
 
 #[test]
 fn with_handler_resolves_through_the_function_namespace_on_both_faces() {
-    for (face, eval) in [
-        ("ast", bootstrap_eval as EvalFn),
-        ("vm", vm_eval as EvalFn),
-    ] {
+    for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
         // The plain head-position call IS the ordinary call path.
         let value = eval("wh", "(with-handler (fn [t] :declined) (fn [] :body))")
             .unwrap_or_else(|e| panic!("{face}: {e}"));
@@ -288,10 +285,7 @@ fn with_handler_agrees_under_module_imports_on_both_faces() {
                       (with-handler (fn [t] (funcall t)) thunk)))\n\
                     (require :mods.fx)\n\
                     (mods.fx/install (fn [] :ok))";
-    for (face, eval) in [
-        ("ast", bootstrap_eval as EvalFn),
-        ("vm", vm_eval as EvalFn),
-    ] {
+    for (face, eval) in [("ast", bootstrap_eval as EvalFn), ("vm", vm_eval as EvalFn)] {
         let value = eval("mods-fx", consumer).unwrap_or_else(|e| panic!("{face}: {e}"));
         assert!(
             matches!(&value, Value::Keyword(k) if k == "ok"),
@@ -337,4 +331,3 @@ fn ast_face_rejects_vm_only_mechanism_heads_by_adr() {
         );
     }
 }
-

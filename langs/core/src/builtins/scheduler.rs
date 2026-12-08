@@ -262,8 +262,7 @@ fn scheduler_spawn(
             // ADR-089 决定 2: the creation-time frozen layer snapshot
             // becomes the fiber's base chain; later activations and
             // masks on either side must not pollute each other.
-            base_layers: crate::vm::engine::current_layer_frames()
-                .unwrap_or_default(),
+            base_layers: crate::vm::engine::current_layer_frames().unwrap_or_default(),
             scope: None,
             future: None,
             identity,

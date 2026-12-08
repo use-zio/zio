@@ -7,9 +7,9 @@ mod filesystem;
 mod mount;
 #[path = "storage_vfs.rs"]
 mod vfs;
-pub use mount::{authority_file_host, external_mounts};
 use crate::{HostPolicy, values};
 use filesystem::{Authority, EntryKind};
+pub use mount::{authority_file_host, external_mounts};
 use parking_lot::Mutex;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, OpenFlags, params_from_iter};

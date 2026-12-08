@@ -86,7 +86,10 @@ fn excluded_name_local_definition_wins() {
         ("vm", root.run_vm("local", src)),
         ("ast", root.run_ast("local", src)),
     ] {
-        assert_eq!(value.unwrap_or_else(|e| panic!("{face} face failed: {e}")), int(42));
+        assert_eq!(
+            value.unwrap_or_else(|e| panic!("{face} face failed: {e}")),
+            int(42)
+        );
     }
 }
 
@@ -104,7 +107,10 @@ fn excluded_name_explicit_refer_wins() {
         ("vm", root.run_vm("refer", src)),
         ("ast", root.run_ast("refer", src)),
     ] {
-        assert_eq!(value.unwrap_or_else(|e| panic!("{face} face failed: {e}")), int(7));
+        assert_eq!(
+            value.unwrap_or_else(|e| panic!("{face} face failed: {e}")),
+            int(7)
+        );
     }
 }
 
@@ -193,7 +199,8 @@ fn excluding_a_mechanism_name_is_a_typed_error() {
 #[test]
 fn excluding_an_unknown_name_is_a_typed_error() {
     let root = Root::new();
-    let src = "(module m/t (prelude :exclude [no-such-prelude-binding]) (export [f]) (defn f [] 1))";
+    let src =
+        "(module m/t (prelude :exclude [no-such-prelude-binding]) (export [f]) (defn f [] 1))";
     for (face, value) in [
         ("vm", root.run_vm("unknown", src)),
         ("ast", root.run_ast("unknown", src)),
@@ -228,15 +235,13 @@ fn duplicate_prelude_clause_is_a_parse_error() {
 /// stays visible).
 #[test]
 fn prelude_mask_persists_through_image() {
-    let root = Root::new();
     let src = "\
 (module m/t (prelude :exclude [count]) (export [mk])
   (defn mk [] (fn [x] x)))
 (m/t/mk)";
     let ctx = Root::context();
     let closure = bootstrap::eval_source(&ctx, "masked", src).expect("module with mask");
-    let image =
-        image::save::save_image(&ctx, &[closure], &ImageLimits::default()).expect("encode");
+    let image = image::save::save_image(&ctx, &[closure], &ImageLimits::default()).expect("encode");
 
     let restored = image::restore::restore_image(&ctx, &image, &ImageLimits::default())
         .expect("restore")
@@ -418,16 +423,13 @@ fn zio_core_surface_refuses_special_forms_and_mechanism_names() {
 /// landed binding's provenance.
 #[test]
 fn prelude_mask_and_refer_persist_through_image() {
-    let root = Root::new();
     let src = "\
 (module m/t (prelude :none) (require [zio/core :refer [count]]) (export [mk])
   (defn mk [] (fn [x] x)))
 (m/t/mk)";
     let ctx = Root::context();
-    let closure =
-        bootstrap::eval_source(&ctx, "masked-refer", src).expect("module with mask");
-    let image =
-        image::save::save_image(&ctx, &[closure], &ImageLimits::default()).expect("encode");
+    let closure = bootstrap::eval_source(&ctx, "masked-refer", src).expect("module with mask");
+    let image = image::save::save_image(&ctx, &[closure], &ImageLimits::default()).expect("encode");
 
     let restored = image::restore::restore_image(&ctx, &image, &ImageLimits::default())
         .expect("restore")
